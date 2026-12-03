@@ -11,8 +11,10 @@ const RELEASE_SOURCE = 'unbuilt';
 
 import { CONTRACT_VERSION, CORE_RELEASE } from './index.mjs';
 
+export const DEFAULT_GLOBAL_TEMPLATE_CATALOG = 'https://cookbooks.tendriller.dev/templates/index.json';
+
 /** Public navigation only. This document grants no account or device authority. */
-export function onboardingDescriptor(base) {
+export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL_TEMPLATE_CATALOG } = {}) {
   const origin = new URL(base).origin;
   const url = (path) => new URL(path, origin).href;
   return {
@@ -25,10 +27,12 @@ export function onboardingDescriptor(base) {
     start_here: url(ASSISTANT_GUIDES.build),
     agent_instructions: url('/agent.md'),
     starter: url('/downloads/tendriller-first-app.tgz'),
+    templates: { global: templateCatalogUrl || DEFAULT_GLOBAL_TEMPLATE_CATALOG },
     firstApp: { release: {
       manifest: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/manifest.json`,
       archive: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/tendriller-first-app-${CORE_RELEASE}.tgz`,
-      sqlArchive: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/tendriller-first-app-sql-${CORE_RELEASE}.tgz`,
+      // Alias kept for backwards compatibility: the single universal kit includes lazy-loaded sqlite-cas.wasm.
+      sqlArchive: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/tendriller-first-app-${CORE_RELEASE}.tgz`,
     } },
     capabilities: url('/.well-known/tendriller-capabilities.json'),
     documentation: {
@@ -45,6 +49,8 @@ export function onboardingDescriptor(base) {
       browser: url('/docs/BROWSER_API.md'),
       cli: url('/docs/tools/CLI.md'),
       multi_page_agents: url('/docs/MULTI_PAGE_AGENTS.md'),
+      project_hub: url('/docs/PROJECT_HUB.md'),
+      live_tunnels: url('/docs/LIVE_TUNNELS.md'),
       conversation_delivery: url(ASSISTANT_GUIDES.conversation),
       oauth: url(ASSISTANT_GUIDES.oauth),
       pricing: url(ASSISTANT_GUIDES.pricing),

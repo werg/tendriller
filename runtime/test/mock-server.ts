@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { REMOVAL_GATE_SCRIPT } from '../../server/src/removal-gate';
+import { RUNTIME_RETRY_SCRIPT } from '../../server/src/runtime-retry';
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const asset = (path: string) => readFileSync(join(root, 'dist/runtime/assets', path));
 const runtimeManifest = JSON.parse(asset('manifest.json').toString());
@@ -52,7 +53,7 @@ export class MockServer {
     const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${publicationBase}"><script>window.__TENDRIL__=${JSON.stringify(cfg)};</script>` +
       (page.noSw ? '<script>window.__TENDRIL_NO_SW__=true</script>' : '') +
       (page.injection === 'host' || page.injection === 'deferred'
-        ? `<script defer src="${this.runtimeUrl(page)}tendril.js"></script>${page.injection === 'host' ? REMOVAL_GATE_SCRIPT : ''}`
+        ? `${page.injection === 'host' ? RUNTIME_RETRY_SCRIPT : ''}<script defer data-tendril-runtime src="${this.runtimeUrl(page)}tendril.js"></script>${page.injection === 'host' ? REMOVAL_GATE_SCRIPT : ''}`
         : `<script src="${this.runtimeUrl(page)}tendril.js"></script>`) + `<title>Page ${page.id}</title></head><body>${page.html}</body></html>`;
     const publication = { html, files, manifest }; page.publications.set(version, publication); return publication;
   }

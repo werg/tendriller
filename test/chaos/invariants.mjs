@@ -2,9 +2,14 @@
 // { kind: 'agent' | 'tab', id, slug, rows: [{ text, operationId, author }] }.
 // Tab rows carry the 12-character author prefix the notes template renders.
 import { tokenOf } from './text.mjs';
+import { HISTORY_INVARIANTS } from './history-actions.mjs';
+import { OPEN_INVARIANTS } from './open-actions.mjs';
+import { HOSTED_INVARIANTS } from './hosted-actions.mjs';
+import { FORK_INVARIANTS } from './forks-actions.mjs';
 
 export const INVARIANTS = Object.freeze({
   'unique-operation-ids': 'No operation ID appears twice in one view.',
+  'action-exercised': 'An action that ran in a run did its real work at least once (e.g. reducer.slow submitted a call to an installed slow reducer), so a preset cannot pass vacuously when its setup always fails.',
   'single-application-per-intent': 'A submitted note (token) appears at most once per view.',
   'known-authors': 'Every row is authored by the agent device or an enrolled browser device.',
   'author-matches-submitter': 'The agent query attributes each note to the device that submitted it.',
@@ -19,7 +24,7 @@ export const INVARIANTS = Object.freeze({
   'no-page-errors': 'No uncaught page errors or unhandled rejections in any tab.',
   'draft-survives-reload': 'Typed draft text survives a reload of the same tab.',
   'converges': 'At a heal phase every saved note reaches the agent query and every open tab before the deadline.',
-  'not-stuck-connecting': 'At a heal phase every open tab is locally ready with a current snapshot, and each profile has a tab connected to a peer on every page it shows, before the deadline.',
+  'not-stuck-connecting': 'At a heal phase every open tab is locally ready with a current snapshot and connected to a peer, before the deadline (every tab networks for itself).',
   'persists-across-reload': 'At a heal phase every saved note is still shown after reloading each tab.',
   'live-update': 'At a heal phase every tab without a typed draft runs the latest confirmed UI publication.',
   'injected-fault': 'Test-only: a deliberately injected failure used to demonstrate shrinking.',
@@ -30,6 +35,7 @@ export const INVARIANTS = Object.freeze({
   'admission-completes': 'At a heal phase every approved guest device has been admitted.',
   'invite-admits': 'A device presenting a valid on-log invite for its account is admitted by an online member without anyone approving it (checked without traffic shaping).',
   'same-snapshot': 'At a heal phase every member tab of a page renders the same materialized snapshot digest.',
+  'responsive-during-long-reducer': 'While every device replays an operation whose single reducer call runs for seconds, each open tab answers a read and stores a save within 5 s, keeps its peer connection, and the agent program answers its attach CLI within 10 s.',
   // Media (call page; media and features presets).
   'call-join': 'An admitted participant who clicks "Join call" is in the call within 30 s.',
   'call-stays-joined': 'At a heal phase a participant who joined and did not leave, reload, close or get removed is still in the call (faults recovered).',
@@ -44,6 +50,10 @@ export const INVARIANTS = Object.freeze({
   'viewer-never-writes': 'A note saved on a device invited with the read-only role never appears in the agent query or any tab (its own included, once healed).',
   'viewer-reads': 'A device invited with the read-only role is admitted by an online member and, at heal, shows every saved note like any member.',
   'removed-cannot-join': 'A device removed from the call page shows in nobody\'s grid, renders nobody\'s media, and is not a member of the page.',
+  ...HISTORY_INVARIANTS,
+  ...OPEN_INVARIANTS,
+  ...HOSTED_INVARIANTS,
+  ...FORK_INVARIANTS,
 });
 
 /** Mean luminance (0..255) above which a rendered video tile shows a picture, and below which it is black. */
@@ -279,4 +289,25 @@ export function checkViewerWrites(view, notes) {
     return note?.status === 'viewer' && note.slug === view.slug
       ? [{ invariant: 'viewer-never-writes', view: view.id, slug: view.slug, token: note.token, viewer: note.profile, operationId: row.operationId ?? null }] : [];
   });
+}
+
+/**
+ * What counts as an action having done its real work (`action-exercised`). A preset whose key
+ * action errors or no-ops every time would otherwise pass with action errors only.
+ */
+export const EXERCISED = Object.freeze({
+  'reducer.slow': result => result?.installed === true && result?.submitted === true,
+  'history.bigState': result => Number(result?.state?.n) > 0,
+  'mcp.write': result => Boolean(result?.operationId) && !result?.error,
+  'mcp.read': result => !result?.error,
+  'source.publish': result => typeof result?.treeRoot === 'string',
+  'fork.create': result => typeof result?.logId === 'string',
+});
+
+/** action-exercised over a run's entries: each listed action that ran (not skipped) did its work at least once. */
+export function checkExercised(entries) {
+  const ran = Object.groupBy(entries.filter(entry => EXERCISED[entry.name] && (entry.status === 'ok' || entry.status === 'error')), entry => entry.name);
+  return Object.entries(ran).flatMap(([name, list]) => list.some(entry => entry.status === 'ok' && EXERCISED[name](entry.result)) ? [] : [{
+    invariant: 'action-exercised', exercised: name, attempts: list.length, errors: list.filter(entry => entry.status === 'error').length,
+    first: list[0].error?.split('\n')[0]?.slice(0, 300) ?? JSON.stringify(list[0].result ?? null).slice(0, 300) }]);
 }

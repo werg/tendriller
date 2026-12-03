@@ -2,7 +2,7 @@
 // and on a slower page only when time budgets are enforced.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { budgetsFrom, check, mergeBudgets } from '../bench/gate.mjs';
+import { budgetsFrom, check, counterKey, mergeBudgets } from '../bench/gate.mjs';
 
 const stat = (median, max = median, p90 = max) => ({ median, max, p90, min: median });
 const scenario = (counters, data = 3000) => ({
@@ -78,4 +78,18 @@ test('writing only the large-page budgets keeps every other budget', () => {
   assert.deepEqual(merged.scenarios.cold, existing.scenarios.cold);
   assert.deepEqual(merged.scenarios.large, fresh.scenarios.large);
   assert.throws(() => budgetsFrom(result(), { scenarios: ['large'] }), /no large scenario/);
+});
+
+test('reducer counters are budgeted by export, not module hash: a standard-module edit keeps its budget', () => {
+  assert.equal(counterKey('reducer.metered.9ffe46c1:attestedAdmission.fuel'), 'reducer.metered.attestedAdmission.fuel');
+  assert.equal(counterKey('cbor.encode'), 'cbor.encode');
+  const before = result({ 'cbor.encode': 464, 'reducer.metered.9ffe46c1:attestedAdmission.fuel': 312, 'reducer.metered.1111aaaa:default.calls': 4, 'reducer.metered.2222bbbb:default.calls': 6 });
+  const budgets = budgetsFrom(before);
+  assert.equal(budgets.scenarios.cold.counters['reducer.metered.attestedAdmission.fuel'], 312 * 3 + 50);
+  assert.equal(budgets.scenarios.cold.counters['reducer.metered.default.calls'], 10 * 3 + 50);
+  // The admission module re-hashed (53b32974): same budget, no new-counter allowance.
+  const after = result({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': 312, 'reducer.metered.3333cccc:default.calls': 10 });
+  assert.deepEqual(check(after, budgets).filter(row => !row.ok), []);
+  const hot = result({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': 312 * 3 + 51, 'reducer.metered.3333cccc:default.calls': 10 });
+  assert.deepEqual(check(hot, budgets).filter(row => !row.ok).map(row => row.metric), Array(4).fill('reducer.metered.attestedAdmission.fuel'));
 });

@@ -21,7 +21,7 @@ const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 /** The Chronolog archives that match the repository's installed (engine-bundled) packages. */
 export async function selectChronologArchives(root) {
   const archives = {};
-  for (const [role, name] of [['session', 'peer-session'], ['authority', 'authority']]) {
+  for (const [role, name] of [['session', 'peer-session'], ['authority', 'authority'], ['pack', 'pack']]) {
     const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
     const candidates = [join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`),
       join(root, 'dist', `chronolog-${name}-${proof.source}.tgz`)];
@@ -76,7 +76,7 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     };
     const esbuild = [await pack('esbuild'), await pack(`@esbuild/${process.platform}-${process.arch}`)];
     await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', ...cacheArgs,
-      archive('sdk'), archive('tools'), chronolog.authority, chronolog.session, ...esbuild]);
+      archive('sdk'), archive('kit'), archive('tools'), chronolog.authority, chronolog.pack, chronolog.session, ...esbuild]);
 
     const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
@@ -89,7 +89,7 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     const created = {};
     for (const slug of pages) {
       log(`bench: create, prepare (browser-first) and publish page ${slug}`);
-      const page = await setup(['new', slug, '--template', 'notes', '--name', `Bench ${slug}`, '--icon', '📝']);
+      const page = await setup(['new', slug, '--template', 'notes', '--name', `Bench ${slug}`, '--icon', '📝', '--agent-handle', `bench-${slug}`]);
       await setup(['init', slug, '--browser-first']);
       const publication = await setup(['deploy', slug]);
       const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));

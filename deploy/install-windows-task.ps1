@@ -13,7 +13,7 @@ foreach ($path in @($launcher, (Join-Path $directory 'tendriller.json'))) {
   if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing agent workspace file: $path" }
 }
 $version = & $node --version
-if ($LASTEXITCODE -ne 0 -or ([Version]$version.TrimStart('v')).Major -lt 24) { throw 'The agent program requires Node 24 or newer.' }
+if ($LASTEXITCODE -ne 0 -or ([Version]$version.TrimStart('v')) -lt [Version]'22.15.0') { throw 'The agent program requires Node 22.15 or newer.' }
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 # Windows paths cannot contain double quotes. Keep both paths individually quoted.
 $action = New-ScheduledTaskAction -Execute $node -Argument "`"$launcher`" agent run" -WorkingDirectory $directory

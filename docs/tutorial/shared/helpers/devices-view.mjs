@@ -7,13 +7,29 @@
 // passkey lets the owner's new devices open the page with no other device online). All actions run in the owner
 // (its signer and keys); this page only calls them and re-renders the next coherent state.
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
+import { requestHomeSharing } from '@tendriller/core/home-sharing';
+import { adoptDesign, icon, avatar, toast, copyButton, badge } from '../ui/design.mjs';
 const short = key => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const roleOf = member => member.administrator ? 'Administrator' : member.writer ? 'Can edit' : 'Can read';
 const isKeyring = member => member.subject === 'keyring';
+const isHomeKeyring = member => isKeyring(member) && Boolean(member.scopes?.includes('keyring:home'));
+const HOME_URL_STORAGE_KEY = 'tendril:home-url';
 const PASSKEY_PITCH = 'With a passkey, your new devices open this page instantly.';
 const PASSKEY_ERRORS = { prf_unsupported: 'This passkey or browser can’t open pages. Your new devices keep waiting for your agent or another device instead.',
   cancelled: 'The passkey prompt was closed. Try again when you are ready.', failed: 'The passkey did not work this time. Try again.' };
 const grantRole = grant => grant?.administrator ? 'admin' : grant?.writer ? 'writer' : 'reader';
+const ROLE_WORDS = { admin: 'as an administrator', writer: 'able to edit', reader: 'able to read' };
+/** The waiting banner: phase copy, plus the account's known role and the fingerprint to compare. */
+function waitingText(value) {
+  if (value.denied) return 'An administrator declined this browser. Ask them to approve it, then reload this page to request again.';
+  const base = value.accountRole && value.phase === 'waiting-admission'
+    ? `This is a new device of an account that already uses this page. Waiting for a member to come online to let it in (${ROLE_WORDS[value.accountRole]}). Keep this page open; it continues on its own.`
+    : value.accountRole && value.phase === 'waiting-approval'
+      ? `This is a new device of an account that already uses this page. An administrator must approve it (this page uses paranoid mode); it then joins ${ROLE_WORDS[value.accountRole]}. Keep this page open; it continues on its own.`
+      : WAITING[value.phase] ?? '';
+  return base && (value.phase === 'waiting-admission' || value.phase === 'waiting-approval') && value.fingerprint
+    ? `${base} Device fingerprint: ${value.fingerprint}.` : base;
+}
 const WAITING = {
   'waiting-admission': `Waiting for one of your devices or your agent to come online to let this browser in. Keep this page open; it retries automatically. ${PASSKEY_PITCH}`,
   'waiting-approval': 'Signed in. An administrator must approve this browser on one of their devices (this page uses paranoid mode). It retries automatically.',
@@ -31,11 +47,9 @@ const element = (tag, { dataset, ariaLabel, ...props } = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
   for (const [key, value] of Object.entries(dataset ?? {})) node.dataset[key] = value;
   if (ariaLabel) node.setAttribute('aria-label', ariaLabel);
-  node.append(...children.filter(child => child !== null && child !== undefined)); return node;
+  node.append(...children.filter(child => child !== null && child !== undefined && child !== false)); return node;
 };
-/** A self-styled badge so every starter shows administrators without extra CSS. */
-const adminBadge = () => { const node = element('span', { className: 'admin-badge', textContent: 'Admin', title: 'Administrator: can approve and remove devices and change access settings' });
-  node.style.cssText = 'display:inline-block;padding:0 .4em;border:1px solid currentColor;border-radius:.6em;font-size:.8em;font-weight:600'; return node; };
+const adminBadge = () => { const node = badge('Admin', 'info', { dot: false }); node.classList.add('admin-badge'); node.title = 'Administrator: can approve and remove devices and change access settings'; return node; };
 // Device linking always uses the same gesture: the computer shows a code, the phone's own
 // camera app opens it. A waiting computer shows an "admit me" link (a member phone opening it
 // lets this exact key in); a member device shows a single-use invite (a new phone opening it
@@ -53,107 +67,297 @@ const qrBlock = (text, label) => {
   const box = element('div', { className: 'device-link-qr' }); box.innerHTML = svg; return box;
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const button = (text, onClick, props = {}) => { const node = element('button', { type: 'button', className: 'secondary', textContent: text, ...props }); node.addEventListener('click', onClick); return node; };
+const button = (text, onClick, { className = 'ds-btn secondary sm', iconName, ...props } = {}) => {
+  const node = element('button', { type: 'button', className, ...props }, iconName ? icon(iconName) : null, text);
+  node.addEventListener('click', onClick); return node;
+};
+/** Ask in place, next to the button that asked (never a browser dialog). The confirm button carries `data-action="confirm-<action>"`. */
+function ask(trigger, { message, yes = 'Remove', no = 'Keep', action = 'confirm', tone = 'danger' }) {
+  return new Promise(resolve => {
+    const ok = button(yes, () => done(true), { className: `ds-btn sm${tone === 'danger' ? ' danger' : ''}`, dataset: { action: `confirm-${action}` } });
+    const cancel = button(no, () => done(false), { dataset: { action: `cancel-${action}` } });
+    const box = element('span', { className: `ds-confirm${tone === 'danger' ? '' : ' neutral'}`, role: 'group', ariaLabel: message }, element('span', { textContent: message }), ok, cancel);
+    const done = result => { box.remove(); trigger.hidden = false; trigger.focus(); resolve(result); };
+    box.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); done(false); } });
+    trigger.hidden = true; trigger.after(box); cancel.focus();
+  });
+}
+/** A segmented choice (radio buttons) styled like the design system's. */
+function segmented(name, options, value, label) {
+  const group = element('div', { className: 'ds-seg', role: 'radiogroup', ariaLabel: label });
+  for (const [v, text] of options) group.append(element('label', {}, element('input', { type: 'radio', name, value: v, checked: v === value }), text));
+  return Object.assign(group, { get value() { return group.querySelector('input:checked')?.value ?? value; }, set value(v) { const input = group.querySelector(`input[value="${v}"]`); if (input) input.checked = true; } });
+}
+const STYLE = `
+.dv [hidden],.dv[hidden]{display:none!important}
+.dv,.dv *{box-sizing:border-box}
+.dv{display:grid;gap:1.1rem;min-width:0}
+.dv .dv-h{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.dv h3{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted);display:flex;align-items:center;gap:.4rem}
+.dv section{display:grid;gap:.6rem;min-width:0}
+.dv .admission-banner{margin:0;padding:.8rem 1rem;border-radius:14px;border:1px solid color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 9%,var(--ds-surface));display:grid;gap:.5rem}
+.dv .admission-banner .row{display:flex;gap:.45rem;flex-wrap:wrap;align-items:center}
+.dv .admission-stuck{padding:.8rem 1rem;border-radius:14px;border:1px solid color-mix(in srgb,var(--ds-danger) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-danger) 7%,var(--ds-surface));display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+.dv .admission-stuck p{margin:0;flex:1 1 14rem}
+.dv .card{padding:1rem 1.1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface);display:grid;gap:.6rem;justify-items:start}
+.dv .card p{margin:0}
+.dv .card-head{display:flex;gap:.75rem;align-items:center}
+.dv .card-head .bubble{display:grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));color:var(--ds-accent-ink,var(--ds-accent));flex:none}
+.dv .card-head .bubble .ds-icon{width:1.3rem;height:1.3rem}
+.dv .card-head b{display:block}.dv .card-head span{color:var(--ds-muted);font-size:.88rem}
+.dv .device-link:empty,.dv .passkey-unlock:empty,.dv .home-unlock:empty{display:none}
+.dv .home-unlock .row{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;width:100%}
+.dv .home-unlock .row input{flex:1 1 13rem;min-width:0}
+.dv .device-link-qr{padding:.6rem;border-radius:14px;background:#fff;border:1px solid var(--ds-line);justify-self:center}
+.dv .device-link-qr svg{display:block;width:13rem;height:13rem}
+.dv .check-code{font:700 1.05rem ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;padding:.1rem .45rem;border-radius:8px;background:var(--ds-surface-2)}
+.dv ul{list-style:none;margin:0;padding:0;display:grid;gap:.45rem}
+.dv .admission-notices:empty{display:none}
+.dv .admission-notices li{display:flex;gap:.6rem;align-items:center;padding:.6rem .8rem;border-radius:12px;border:1px solid var(--ds-line);background:var(--ds-surface-2);font-size:.9rem}
+.dv .admission-notices li>span{flex:1}
+.dv .admission-notices li[data-kind=snapshot-rejected],.dv .admission-notices li[data-kind=error],.dv .admission-notices li[data-kind=rejected]{border-color:color-mix(in srgb,var(--ds-danger) 35%,var(--ds-line))}
+.dv .admission-notices li[data-kind=new-device],.dv .admission-notices li[data-kind=passkey-added]{border-color:color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line))}
+.dv .person{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.15rem .7rem;align-items:center;padding:.6rem .75rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
+.dv .person .ds-avatar{grid-row:1/3}
+.dv .person .who{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;font-weight:650;min-width:0}
+.dv .person .who .you{font-weight:500;color:var(--ds-muted)}
+.dv .person .detail{grid-column:2;font-size:.8rem;color:var(--ds-muted);overflow-wrap:anywhere}
+.dv .person .acts{grid-row:1/3;grid-column:3;display:flex;gap:.35rem;flex-wrap:wrap;justify-content:flex-end}
+.dv .admission-pending .person{border-color:color-mix(in srgb,var(--ds-warn) 45%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 6%,var(--ds-surface))}
+@media(max-width:520px){.dv .person{grid-template-columns:auto minmax(0,1fr)}.dv .person .acts{grid-row:auto;grid-column:1/-1;justify-content:flex-start}}
+.dv .admission-summary{margin:0;font-size:.86rem;color:var(--ds-muted)}
+.dv .admission-invite{display:grid;gap:.75rem;padding:1rem 1.1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface)}
+.dv .admission-invite .field{display:grid;gap:.3rem}
+.dv .admission-invite .field>span{font-size:.82rem;font-weight:650;color:var(--ds-muted)}
+.dv .admission-invite .hint{margin:0;font-size:.82rem;color:var(--ds-muted)}
+.dv .invite-created{display:grid;gap:.5rem;padding:.8rem .9rem;border-radius:14px;background:color-mix(in srgb,var(--ds-accent) 7%,var(--ds-surface));border:1px solid color-mix(in srgb,var(--ds-accent) 30%,var(--ds-line))}
+.dv .invite-created:empty{display:none}
+.dv .invite-created .row{display:flex;gap:.4rem;align-items:center}.dv .invite-created .row input{flex:1;min-width:0}
+.dv .admission-invites li{display:flex;gap:.6rem;align-items:center;padding:.55rem .75rem;border-radius:12px;background:var(--ds-surface-2);border:1px solid var(--ds-line);font-size:.88rem}
+.dv .admission-invites li>span{flex:1;min-width:0}.dv .admission-invites li small{display:block;color:var(--ds-muted)}
+.dv .admission-invites li[data-state=revoked],.dv .admission-invites li[data-state=expired]{opacity:.6}
+.dv .admission-invites:empty::after{content:"No invites yet.";font-size:.86rem;color:var(--ds-muted)}
+.dv .setting{display:flex;gap:1rem;align-items:center;justify-content:space-between;padding:.75rem .9rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
+.dv .setting>span{display:grid;gap:.1rem}.dv .setting small{color:var(--ds-muted);font-size:.82rem}
+.dv .setting select{width:auto}
+.dv .device-key-details{font-size:.88rem}.dv .device-key-details summary{cursor:pointer;color:var(--ds-muted);font-weight:600}
+.dv .device-key-details .row{display:flex;gap:.4rem;align-items:center;margin-top:.5rem}.dv .device-key-details input{flex:1;min-width:0;font:.8rem ui-monospace,SFMono-Regular,Menlo,monospace}
+.dv .dv-status{margin:0;font-size:.86rem;color:var(--ds-muted)}.dv .dv-status:empty{display:none}
+`;
 
-/** Mount into `root` (an empty section). Returns { close }. */
-export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null }) {
-  const ids = { mode: `${root.id || 'devices'}-paranoid`, kind: `${root.id || 'devices'}-invite-kind`, owner: `${root.id || 'devices'}-owner-grant` };
-  const banner = element('p', { role: 'status', className: 'admission-banner' });
-  const status = element('p', { role: 'status', className: 'muted' });
+/**
+ * Mount into `root` (an empty section). Returns { close }.
+ * `onAttention()` is called when the view needs the person's eyes even if it is tucked away in a sheet:
+ * an opened "admit this device" code, an invite being presented, or a device waiting for approval.
+ * `onAttentionEnd()` reports completion; the page decides whether its sheet should close.
+ */
+export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null, onAttentionEnd = null }) {
+  adoptDesign(document, { page: false });
+  if (!document.getElementById('dv-style')) document.head.append(element('style', { id: 'dv-style', textContent: STYLE }));
+  const prefix = root.id || 'devices';
+  const ids = { mode: `${prefix}-paranoid`, kind: `${prefix}-invite-kind`, role: `${prefix}-invite-role`, days: `${prefix}-invite-days`, owner: `${prefix}-owner-grant` };
+  const PENDING_ATTENTION_KEY = `tendril:devices-pending-attention:${session.applicationId ?? pageUrl}:${prefix}`;
+  const readPendingAttention = () => { try { return sessionStorage.getItem(PENDING_ATTENTION_KEY) === '1'; } catch { return false; } };
+  const writePendingAttention = value => { try { if (value) sessionStorage.setItem(PENDING_ATTENTION_KEY, '1'); else sessionStorage.removeItem(PENDING_ATTENTION_KEY); } catch {} };
+  const attention = () => { try { onAttention?.(); } catch { /* the page's own concern */ } };
+  const dismissAttention = () => {
+    try {
+      onAttentionEnd?.();
+    } catch { /* the page's own concern */ }
+  };
+  let inviteAttention = false, pendingAttention = readPendingAttention();
+  const banner = element('div', { role: 'status', className: 'admission-banner' });
+  const setBanner = (text, ...extra) => { banner.replaceChildren(element('span', { textContent: text }), ...extra); banner.hidden = !text; };
+  const status = element('p', { role: 'status', className: 'dv-status' });
   const linkCard = element('div', { className: 'device-link' });
   // Passkey unlock: set up on an administrator device, used on a waiting one. Hidden where the
   // page turned it off (`configuration.passkey: 'off'`) or the browser has no WebAuthn PRF.
   const passkeyCard = element('div', { className: 'passkey-unlock', dataset: { passkey: 'none' } });
+  // Home Tendril pre-cleared unlock: works in every browser (no WebAuthn PRF required).
+  const homeUnlockCard = element('div', { className: 'home-unlock', dataset: { homeUnlock: 'none' } });
   const scope = passkeyScope(configuration), serviceOrigin = configuration?.serviceOrigin ?? null;
   let passkeyShown = null, passkeyControl = null, passkeyAllowed = false;
+  let homeUnlockShown = null, homeUnlockEditing = false, homeSharing;
   void passkeySupported().then(value => { passkeyAllowed = value; if (state) renderPasskey(state); });
   let linkShown = null, invitePanel = null, waitingSince = null, graceTimer;
   const notices = element('ul', { className: 'admission-notices', ariaLabel: 'Device notices' });
   // `status.stuck`: a reducer hung on this device and later updates wait; an administrator skips it.
   const stuckCard = element('div', { className: 'admission-stuck', role: 'alert', hidden: true });
   let stuckShown = null;
-  // The full key lets an administrator approve this device from another device or the CLI.
-  const selfKey = element('input', { id: 'public-key', readOnly: true, spellcheck: false });
-  const selfKeyLabel = element('label', { htmlFor: 'public-key', textContent: 'This device’s key' });
+  // The full key lets an administrator approve this device from another device or the CLI;
+  // it stays collapsed so ordinary users aren't greeted by a 64-character hex string.
+  const selfKey = element('input', { id: 'public-key', readOnly: true, spellcheck: false, className: 'ds-input' });
+  const selfKeyDetails = element('details', { className: 'device-key-details' },
+    element('summary', { textContent: 'This device’s technical key' }),
+    element('div', { className: 'row' }, element('label', { htmlFor: 'public-key', className: 'dv-h', textContent: 'This device’s key' }), selfKey, copyButton(() => selfKey.value, { label: 'Copy' })),
+    element('p', { className: 'dv-status', textContent: 'An administrator can approve this device by this key from another device or the command line.' }));
   const members = element('ul', { className: 'admission-members' }), pending = element('ul', { className: 'admission-pending' });
-  const pendingSection = element('div', {}, element('h3', { textContent: 'Waiting to join' }), pending);
-  const mode = element('input', { type: 'checkbox', id: ids.mode });
-  const modeLabel = element('label', { htmlFor: ids.mode }, mode, ' Paranoid mode: verify everything yourself; slower page loads',
-    element('span', { className: 'muted', textContent: ' Every new device needs your approval, no snapshot is trusted and all page code is metered. Devices admitted before stay; review them below.' }));
+  const pendingSection = element('section', {}, element('h3', {}, icon('clock'), 'Waiting to join'), pending);
+  const summary = element('p', { className: 'admission-summary' });
+
+  // Security settings: a switch and a choice, each with a sentence that says what it means.
+  const mode = element('input', { type: 'checkbox', id: ids.mode, className: 'ds-switch', role: 'switch' });
+  const modeLabel = element('label', { className: 'setting', htmlFor: ids.mode },
+    element('span', {}, element('b', { textContent: 'Paranoid mode: verify everything yourself' }),
+      element('small', { textContent: 'Every new device needs your approval, no snapshot is trusted and all page code is metered. Pages load more slowly. Devices already in stay.' })), mode);
   // The signed admission policy names the rights the owner's own signed-in devices receive.
-  const ownerGrant = element('select', { id: ids.owner }, element('option', { value: 'admin', textContent: 'Administrator' }), element('option', { value: 'writer', textContent: 'Can edit' }), element('option', { value: 'reader', textContent: 'Can read' }));
-  const ownerGrantRow = element('p', {}, element('label', { htmlFor: ids.owner, textContent: 'Your own signed-in devices join as ' }), ownerGrant,
-    element('span', { className: 'muted', textContent: ' Administrators can remove any device; every admission is listed here.' }));
-  const summary = element('p', { className: 'muted admission-summary' });
-  const inviteForm = element('form', { className: 'admission-invite' });
-  const kind = element('select', { id: ids.kind }, element('option', { value: 'email', textContent: 'One person, by email' }), element('option', { value: 'open', textContent: 'Single-use link' }), element('option', { value: 'public', textContent: 'Public link (several people)' }));
-  const email = element('input', { type: 'email', placeholder: 'friend@example.com', autocomplete: 'off', ariaLabel: 'Invitee email' });
-  const role = element('select', { ariaLabel: 'Invite role' }, element('option', { value: 'reader', textContent: 'Can read' }), element('option', { value: 'writer', textContent: 'Can edit' }), element('option', { value: 'admin', textContent: 'Administrator' }));
-  const max = element('input', { type: 'number', min: '1', max: '100000', placeholder: 'No limit', ariaLabel: 'Maximum people for a public link' });
-  const days = element('input', { type: 'number', min: '1', max: '90', value: '7', ariaLabel: 'Invite expires after days' });
-  const created = element('p', { role: 'status' }), invites = element('ul', { className: 'admission-invites' });
-  inviteForm.append(element('label', { htmlFor: ids.kind, textContent: 'Invite someone' }), kind, email, element('label', { textContent: 'Role' }), role,
-    element('label', { textContent: 'Public link limit' }), max, element('label', { textContent: 'Expires after (days)' }), days, element('button', { type: 'submit', textContent: 'Create invite' }), created);
-  const adminTools = element('div', {}, element('h3', { textContent: 'Access settings' }), modeLabel, ownerGrantRow, inviteForm, element('h3', { textContent: 'Invites' }), invites);
-  root.replaceChildren(element('h2', { id: `${root.id || 'devices'}-heading`, textContent: 'Devices and access' }), banner, stuckCard, passkeyCard, linkCard, notices, selfKeyLabel, selfKey,
-    element('h3', { textContent: 'Devices and agents with access' }), summary, members, pendingSection, adminTools, status);
-  let state, closed = false;
+  const ownerGrant = element('select', { id: ids.owner, className: 'ds-input' }, element('option', { value: 'admin', textContent: 'Administrator' }), element('option', { value: 'writer', textContent: 'Can edit' }), element('option', { value: 'reader', textContent: 'Can read' }));
+  const ownerGrantRow = element('div', { className: 'setting' },
+    element('span', {}, element('label', { htmlFor: ids.owner }, element('b', { textContent: 'Your own new devices join as' })),
+      element('small', { textContent: 'When you sign in on another phone or computer. Administrators can remove any device.' })), ownerGrant);
+
+  // Invite: who (email, a one-time link, a public link), what they may do, and for how long.
+  const inviteForm = element('form', { className: 'admission-invite', noValidate: true });
+  const kind = segmented(ids.kind, [['email', 'By email'], ['open', 'One-time link'], ['public', 'Public link']], 'email', 'Kind of invite');
+  const kindHint = element('p', { className: 'hint' });
+  const email = element('input', { type: 'email', placeholder: 'friend@example.com', autocomplete: 'email', ariaLabel: 'Invitee email', className: 'ds-input' });
+  const emailField = element('label', { className: 'field' }, element('span', { textContent: 'Their email' }), email);
+  const role = segmented(ids.role, [['reader', 'Can read'], ['writer', 'Can edit'], ['admin', 'Administrator']], 'writer', 'Invite role');
+  const days = segmented(ids.days, [['1', '1 day'], ['7', '1 week'], ['30', '30 days']], '7', 'Invite expires after');
+  const max = element('input', { type: 'number', min: '1', max: '100000', placeholder: 'No limit', ariaLabel: 'Maximum people for a public link', className: 'ds-input', inputMode: 'numeric' });
+  const maxField = element('label', { className: 'field' }, element('span', { textContent: 'How many people at most' }), max);
+  const created = element('div', { role: 'status', className: 'invite-created' }), invites = element('ul', { className: 'admission-invites', ariaLabel: 'Invites' });
+  const KIND_HINTS = { email: 'Only someone signed in with this email can use it.', open: 'Anyone who opens the link first gets in; it then stops working.', public: 'Anyone with the link can join until it expires. Best for read-only pages.' };
+  const syncInviteFields = () => {
+    emailField.hidden = kind.value !== 'email';
+    maxField.hidden = kind.value !== 'public';
+    kindHint.textContent = KIND_HINTS[kind.value];
+    if (kind.value === 'public' && role.value !== 'reader') role.value = 'reader';
+  };
+  kind.addEventListener('change', syncInviteFields);
+  syncInviteFields();
+  inviteForm.append(
+    element('div', { className: 'field' }, element('span', { textContent: 'How' }), kind, kindHint),
+    emailField, maxField,
+    element('div', { className: 'field' }, element('span', { textContent: 'They can' }), role),
+    element('div', { className: 'field' }, element('span', { textContent: 'The invite works for' }), days),
+    element('div', {}, element('button', { type: 'submit', className: 'ds-btn' }, icon('send'), 'Create invite')), created);
+  const adminTools = element('div', { className: 'dv' },
+    element('section', {}, element('h3', {}, icon('send'), 'Invite someone'), inviteForm),
+    element('section', {}, element('h3', {}, icon('inbox'), 'Invites'), invites),
+    element('section', {}, element('h3', {}, icon('shield'), 'Security'), modeLabel, ownerGrantRow));
+  root.classList.add('dv');
+  root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, stuckCard, homeUnlockCard, passkeyCard, linkCard, notices,
+    element('section', {}, element('h3', {}, icon('user'), 'Who has access'), summary, members), pendingSection, adminTools, selfKeyDetails, status);
+  banner.hidden = true;
+  let state, closed = false, pendingSeen = '';
   const seen = new Set((() => { try { return JSON.parse(storage?.getItem('admission:seen') ?? '[]'); } catch { return []; } })());
   const call = async (name, ...args) => {
     status.textContent = 'Working…';
-    try { const result = await session.extensions.call(name, args); status.textContent = ''; return result; }
-    catch (error) { status.textContent = `Could not complete that: ${error.message ?? error}`; throw error; }
+    // A removal that needs a key group this device does not hold finishes on a holder's next visit.
+    try { const result = await session.extensions.call(name, args); status.textContent = typeof result?.note === 'string' ? result.note : ''; return result; }
+    catch (error) { status.textContent = ''; toast(`Couldn’t do that: ${error.message ?? error}`, { tone: 'danger' }); throw error; }
   };
   /** Keyed list rendering: nodes keep identity (and focus) by stable public key. */
   function renderList(list, items, keyOf, build) {
     const existing = new Map([...list.children].map(node => [node.dataset.key, node])), wanted = new Set(items.map(keyOf));
     for (const [key, node] of existing) if (!wanted.has(key)) node.remove();
     for (const item of items) {
-      const key = keyOf(item), next = build(item); next.dataset.key = key;
-      const current = existing.get(key), focused = current?.contains(document.activeElement) ? document.activeElement?.dataset.action : null;
+      const key = keyOf(item), current = existing.get(key);
+      // A row with an open in-place question keeps it until answered.
+      if (current?.querySelector('.ds-confirm')) { list.append(current); continue; }
+      const next = build(item); next.dataset.key = key;
+      const focused = current?.contains(document.activeElement) ? document.activeElement?.dataset.action : null;
       if (current) current.replaceWith(next); list.append(next);
       if (focused) next.querySelector(`[data-action="${focused}"]`)?.focus();
     }
   }
+  const person = ({ key, name, you, badges = [], detail, acts = [], dataset = {} }) => element('li', { className: 'person', dataset },
+    avatar(key, { name }), element('span', { className: 'who' }, name, you ? element('span', { className: 'you', textContent: you }) : null, ...badges),
+    element('span', { className: 'detail', textContent: detail }), element('span', { className: 'acts' }, ...acts));
+  const noticeText = item => item.kind === 'new-device' ? `New ${item.subject === 'agent' ? 'agent' : 'device'} signed in: ${item.label ?? 'device'} (${short(item.publicKey)}).`
+    : item.kind === 'pending' ? `${item.label ?? 'A device'} (${short(item.publicKey)}) is waiting: ${REASONS[item.reason] ?? item.reason}.`
+      : item.kind === 'rejected' ? `Rejected sign-in from ${item.label ?? 'a device'}${item.publicKey ? ` (${short(item.publicKey)})` : ''}: ${REASONS[item.reason] ?? item.reason}.`
+        : item.kind === 'passkey-added' ? 'Passkey unlock was set up: your new devices can open this page with your passkey.'
+          : item.kind === 'error' ? `Admission sync error: ${item.error ?? 'unknown error'}.`
+            // Security notice: the session already discarded the bundle and re-derived from signed history.
+            : item.kind === 'snapshot-rejected' ? `A snapshot from ${item.label ?? 'a member'}${item.publicKey ? ` (${short(item.publicKey)})` : ''} did not match the page’s history and was discarded.`
+              : 'This device was removed.';
+  const NOTICE_ICONS = { 'new-device': 'devices', pending: 'clock', rejected: 'shield', 'passkey-added': 'key', error: 'alert', 'snapshot-rejected': 'shield' };
   function render(value) {
     if (closed || !value) return; state = value; if (selfKey.value !== value.publicKey) selfKey.value = value.publicKey;
-    banner.textContent = WAITING[value.phase] ?? ''; banner.hidden = !WAITING[value.phase];
-    if (value.error && value.phase !== 'admitted') banner.textContent += ` (Last attempt: ${value.error}.)`;
+    if (!banner.dataset.busy) {
+      setBanner(waitingText(value));
+      if (value.error && value.phase !== 'admitted' && banner.textContent) banner.firstChild.textContent += ` (Last attempt: ${value.error}.)`;
+    }
+    if (inviteAttention && value.phase === 'admitted' && !banner.dataset.busy) {
+      inviteAttention = false;
+      dismissAttention();
+    }
     renderLink(value);
+    renderHomeUnlock(value);
     renderPasskey(value);
     renderStuck(value);
     renderList(notices, value.notices.filter(item => !seen.has(item.id) && item.kind !== 'removed' || item.kind === 'removed' && item.self), item => item.id, item => element('li', { dataset: { kind: item.kind } },
-      item.kind === 'new-device' ? `New ${item.subject === 'agent' ? 'agent' : 'device'} signed in: ${item.label ?? 'device'} (${short(item.publicKey)}).`
-        : item.kind === 'pending' ? `${item.label ?? 'A device'} (${short(item.publicKey)}) is waiting: ${REASONS[item.reason] ?? item.reason}.`
-          : item.kind === 'rejected' ? `Rejected sign-in from ${item.label ?? 'a device'}${item.publicKey ? ` (${short(item.publicKey)})` : ''}: ${REASONS[item.reason] ?? item.reason}.`
-            : item.kind === 'passkey-added' ? 'Passkey unlock was set up: your new devices can open this page with your passkey.'
-            : item.kind === 'error' ? `Admission sync error: ${item.error ?? 'unknown error'}.`
-              // Security notice: the session already discarded the bundle and re-derived from signed history.
-              : item.kind === 'snapshot-rejected' ? `A snapshot from ${item.label ?? 'a member'}${item.publicKey ? ` (${short(item.publicKey)})` : ''} did not match the page’s history and was discarded.`
-              : 'This device was removed.',
-      button('Dismiss', () => { seen.add(item.id); try { storage?.setItem('admission:seen', JSON.stringify([...seen].slice(-50))); } catch {} render(state); }, { dataset: { action: 'dismiss' } })));
+      icon(NOTICE_ICONS[item.kind] ?? 'info'), element('span', { textContent: noticeText(item) }),
+      button('Dismiss', () => { seen.add(item.id); try { storage?.setItem('admission:seen', JSON.stringify([...seen].slice(-50))); } catch {} render(state); }, { className: 'ds-btn ghost sm', dataset: { action: 'dismiss' } })));
     const admins = value.members.filter(member => member.administrator).length;
     summary.textContent = `${value.members.length} with access · ${admins} administrator${admins === 1 ? '' : 's'}${value.administrator ? ' (including this one)' : ''}`;
-    renderList(members, value.members, member => member.publicKey, member => element('li', { dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } },
-      element('strong', { textContent: member.self ? `${member.label} (this ${value.subject === 'agent' ? 'agent' : 'device'})` : member.label }), ' ',
-      member.administrator ? adminBadge() : null, member.administrator ? ' ' : null,
-      element('span', { className: 'muted', textContent: isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
-        : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject} · key ${short(member.publicKey)}${member.accountId ? ` · account ${member.accountId}` : ''}` }),
-      value.administrator && !member.self ? button(isKeyring(member) ? 'Remove passkey' : `Remove ${member.subject === 'agent' ? 'agent' : 'device'}`, () => {
-        const question = isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device. The page key is rotated.'
-          : `Remove ${member.label} (${short(member.publicKey)})? It loses access to new changes and the page key is rotated.`;
-        if (confirm(question)) void call('admission.remove', member.publicKey).catch(() => {});
-      }, { dataset: { action: 'remove' } }) : null));
+    renderList(members, value.members, member => member.publicKey, member => {
+      const kindWord = member.subject === 'agent' ? 'agent' : 'device';
+      const homeRing = isHomeKeyring(member);
+      const remove = value.administrator && !member.self ? button(homeRing ? 'Remove Home unlock' : isKeyring(member) ? 'Remove passkey' : `Remove ${kindWord}`, async () => {
+        const message = homeRing
+          ? 'Remove Home Tendril unlock? New devices will wait for your agent, passkey, or another device.'
+          : isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
+            : `Remove ${member.label}? It stops getting new changes; the page key is rotated.`;
+        if (await ask(remove, { message, action: 'remove' })) void call('admission.remove', member.publicKey).then(() => toast(`Removed ${member.label}`)).catch(() => {});
+      }, { className: 'ds-btn ghost sm', iconName: 'trash', dataset: { action: 'remove' } }) : null;
+      // An account's role lasts while any of its devices is a member: removing all of them ends it.
+      const account = member.attested?.accountId;
+      const removeAll = value.administrator && !member.self && member.subject === 'device' && account &&
+        !value.members.some(other => other.self && other.attested?.accountId === account)
+        ? button('Remove all their devices', async () => {
+          const count = value.members.filter(other => other.attested?.accountId === account && other.subject === 'device').length;
+          if (await ask(removeAll, { message: `Remove all ${count} device${count === 1 ? '' : 's'} of ${account}? New ones need an invite or approval again.`, yes: 'Remove all', action: 'remove-account' }))
+            void call('admission.removeAccount', account).catch(() => {});
+        }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
+      return person({ key: member.publicKey, name: homeRing ? 'Home Tendril unlock' : member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
+        badges: [member.administrator ? adminBadge() : null],
+        detail: homeRing
+          ? `Lets devices logged into your Home Tendril in · key ${short(member.publicKey)}`
+          : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
+            : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject} · key ${short(member.publicKey)}${member.accountId ? ` · account ${member.accountId}` : ''}`,
+        acts: [remove, removeAll], dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } });
+    });
     pendingSection.hidden = value.pending.length === 0;
-    renderList(pending, value.pending, item => item.publicKey, item => element('li', {},
-      element('strong', { textContent: item.label }), ' ', element('span', { className: 'muted', textContent: `${item.email ?? item.accountId} · key ${short(item.publicKey)} · ${REASONS[item.reason] ?? item.reason}` }),
-      value.administrator ? button('Approve this device', () => void call('admission.approve', item.publicKey).catch(() => {}), { className: '', dataset: { action: 'approve' } }) : element('span', { className: 'muted', textContent: ' An administrator can approve it.' })));
+    renderList(pending, value.pending, item => item.publicKey, item => {
+      const deny = value.administrator ? button('Deny', async () => {
+        if (await ask(deny, { message: `Deny ${item.fingerprint ?? short(item.publicKey)}? It stays out until approved.`, yes: 'Deny', action: 'deny' })) void call('admission.remove', item.publicKey).catch(() => {});
+      }, { className: 'ds-btn ghost sm', dataset: { action: 'deny' } }) : null;
+      return person({ key: item.publicKey, name: item.accountRole ? `${item.email ?? item.accountId} wants to add a new device` : item.label,
+        detail: item.accountRole
+          ? `fingerprint ${item.fingerprint ?? short(item.publicKey)} · joins ${ROLE_WORDS[item.accountRole]} · compare the fingerprint on the new device`
+          : `${item.email ?? item.accountId} · key ${short(item.publicKey)} · ${REASONS[item.reason] ?? item.reason}`,
+        acts: value.administrator
+          ? [button('Approve this device', () => void call('admission.approve', item.publicKey).then(() => toast('Approved: that device is in')).catch(() => {}), { className: 'ds-btn sm', iconName: 'check', dataset: { action: 'approve' } }), deny]
+          : [element('span', { className: 'dv-status', textContent: 'Pending with an administrator.' })],
+        dataset: { accountRole: item.accountRole ?? '' } });
+    });
+    // A new device waiting for this administrator: bring the view forward once per new request.
+    const pendingKeys = value.administrator ? value.pending.map(item => item.publicKey).sort().join() : '';
+    if (pendingKeys && pendingKeys !== pendingSeen && !pendingKeys.split(',').every(key => pendingSeen.includes(key))) {
+      if (!root.closest('dialog[open].ds-sheet')) { pendingAttention = true; writePendingAttention(true); }
+      attention();
+    } else if (!pendingKeys && pendingAttention && !banner.dataset.busy) {
+      pendingAttention = false;
+      writePendingAttention(false);
+      dismissAttention();
+    }
+    pendingSeen = pendingKeys;
     adminTools.hidden = !value.administrator;
     mode.checked = value.paranoid === true; mode.disabled = !value.administrator;
     if (document.activeElement !== ownerGrant) ownerGrant.value = grantRole(value.ownerGrant); ownerGrant.disabled = !value.administrator;
-    renderList(invites, value.invites, item => item.inviteId, item => element('li', {},
-      `${item.binding.kind === 'email' ? `For ${item.binding.email}` : item.binding.kind === 'open' ? 'Single-use link' : `Public link${item.maxUses ? ` (up to ${item.maxUses})` : ''}`} · ${item.role === 'admin' ? 'administrator' : item.role === 'writer' ? 'can edit' : 'can read'} · used ${item.redemptions}${item.maxUses ? `/${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `expires ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}`,
-      !item.revoked && !item.expired ? button('Revoke', () => void call('admission.revokeInvite', item.inviteId).catch(() => {}), { dataset: { action: 'revoke' } }) : null));
+    renderList(invites, value.invites, item => item.inviteId, item => {
+      const stateWord = item.revoked ? 'revoked' : item.expired ? 'expired' : 'active';
+      const who = item.binding.kind === 'email' ? `For ${item.binding.email}` : item.binding.kind === 'open' ? 'One-time link' : `Public link${item.maxUses ? ` (up to ${item.maxUses})` : ''}`;
+      const revoke = stateWord === 'active' ? button('Revoke', async () => {
+        if (await ask(revoke, { message: 'Revoke this invite? The link stops working.', yes: 'Revoke', action: 'revoke' })) void call('admission.revokeInvite', item.inviteId).catch(() => {});
+      }, { className: 'ds-btn ghost sm', dataset: { action: 'revoke' } }) : null;
+      return element('li', { dataset: { state: stateWord } }, icon(item.binding.kind === 'email' ? 'user' : 'link'),
+        element('span', {}, who, element('small', { textContent: `${item.role === 'admin' ? 'Administrator' : item.role === 'writer' ? 'Can edit' : 'Can read'} · used ${item.redemptions}${item.maxUses ? ` of ${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `until ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}` })),
+        revoke);
+    });
   }
   function renderStuck(value) {
     const key = value.stuck ? `${value.stuck.opId}:${value.administrator}` : null;
@@ -161,50 +365,112 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     stuckShown = key; stuckCard.hidden = !value.stuck;
     if (!value.stuck) { stuckCard.replaceChildren(); return; }
     const opId = value.stuck.opId;
-    stuckCard.replaceChildren(element('p', { textContent: 'A data update is stuck; an administrator can skip it.' }),
-      value.administrator ? button('Skip this update', () => {
-        if (confirm('Skip this update on every device? It is recorded as skipped and never applied; later updates continue.')) void call('admission.quarantine', opId).catch(() => {});
-      }, { dataset: { action: 'quarantine' } }) : null);
+    const skip = value.administrator ? button('Skip this update', async () => {
+      if (await ask(skip, { message: 'Skip it on every device? It’s recorded as skipped; later updates continue.', yes: 'Skip it', action: 'quarantine' })) void call('admission.quarantine', opId).catch(() => {});
+    }, { className: 'ds-btn sm', dataset: { action: 'quarantine' } }) : null;
+    stuckCard.replaceChildren(icon('alert'), element('p', { textContent: value.administrator ? 'One data update is stuck on this device, so later ones are waiting. You can skip it.' : 'A data update is stuck; an administrator can skip it.' }), ...(skip ? [skip] : []));
+  }
+  const cardHead = (iconName, title, sub) => element('div', { className: 'card-head' }, element('span', { className: 'bubble' }, icon(iconName)), element('div', {}, element('b', { textContent: title }), sub ? element('span', { textContent: sub }) : null));
+  function readSavedHomeUrl() {
+    if (configuration?.homeUrl) return configuration.homeUrl;
+    try { return storage?.getItem?.(HOME_URL_STORAGE_KEY) || localStorage.getItem(HOME_URL_STORAGE_KEY) || ''; }
+    catch { return ''; }
+  }
+  function saveHomeUrl(url) {
+    try { storage?.setItem?.(HOME_URL_STORAGE_KEY, url); } catch {}
+    try { localStorage.setItem(HOME_URL_STORAGE_KEY, url); } catch {}
+  }
+  function renderHomeUnlock(value) {
+    const keyrings = value.keyrings ?? [];
+    const hasHome = keyrings.some(k => k.scope === 'home');
+    const waiting = value.phase === 'waiting-admission' && value.keyringUnlock && hasHome;
+    const savedHome = readSavedHomeUrl();
+    const kind = waiting ? `unlock:${savedHome && !homeUnlockEditing ? 'saved' : 'input'}`
+      : value.phase === 'admitted' && hasHome ? 'on' : 'none';
+    if (kind === homeUnlockShown) return;
+    homeUnlockShown = kind;
+    homeUnlockCard.dataset.homeUnlock = kind.split(':')[0];
+    homeUnlockCard.classList.toggle('card', kind !== 'none');
+    if (kind.startsWith('unlock:')) {
+      const note = element('p', { role: 'status', className: 'dv-status' });
+      const launchBounce = rawUrl => {
+        let parsed;
+        try { parsed = new URL(rawUrl.trim()); } catch { note.textContent = 'Enter a valid https:// Home Tendril address.'; return; }
+        try {
+          homeSharing?.close();
+          const connection=homeSharing=requestHomeSharing(session,parsed.href);
+          saveHomeUrl(parsed.href);
+          note.textContent='Waiting for your Home to authorize this device…';
+          void connection.ready.then(()=>{note.textContent='Device authorized.';}).catch(error=>{note.textContent=error.message;});
+        } catch { note.textContent = 'Use a secure Home address and enable session storage.'; }
+      };
+      if (savedHome && !homeUnlockEditing) {
+        const openBtn = button('Open via Home', () => launchBounce(savedHome), { className: 'ds-btn sm', iconName: 'key', dataset: { action: 'home-unlock' } });
+        const changeBtn = button('Use another Home', () => { homeUnlockEditing = true; homeUnlockShown = null; renderHomeUnlock(state); }, { className: 'ds-btn ghost sm' });
+        homeUnlockCard.replaceChildren(
+          cardHead('key', 'Open via your Home Tendril', 'Home verifies your device and current recovery keys.'),
+          element('p', { textContent: 'This page is linked to your Home Tendril. Home verifies a grant for this device and shares the keys it needs.' }),
+          element('div', { className: 'row' }, openBtn, changeBtn),
+          note,
+        );
+      } else {
+        const input = element('input', { type: 'url', value: savedHome, placeholder: 'https://home-xxxx.tendriller.site/', ariaLabel: 'Home Tendril address', className: 'ds-input' });
+        const form = element('form', { className: 'row', noValidate: true }, input, element('button', { type: 'submit', className: 'ds-btn sm' }, icon('key'), 'Open via Home'));
+        form.addEventListener('submit', ev => { ev.preventDefault(); launchBounce(input.value); });
+        homeUnlockCard.replaceChildren(
+          cardHead('key', 'Open via your Home Tendril', 'Works in every browser with zero server trust.'),
+          element('p', { textContent: 'Open this page from your Home Tendril, or enter your Home address below to authorize this device. Expired recovery keys require renewal by a current page administrator.' }),
+          form,
+          note,
+        );
+      }
+    } else if (kind === 'on') {
+      homeUnlockCard.replaceChildren(cardHead('key', 'Home Tendril unlock is on', 'Home authorizes your devices while its recovery keys remain current.'));
+    } else {
+      homeUnlockCard.replaceChildren();
+    }
   }
   function renderPasskey(value) {
-    const keyrings = value.keyrings ?? [];
+    const keyrings = (value.keyrings ?? []).filter(k => k.scope !== 'home');
     const has = keyrings.length > 0;
-    // A waiting device unlocks with the scope of a keyring the page holds (the configured one first).
+    // A waiting device unlocks with the scope of a passkey keyring the page holds (the configured one first).
     const unlockScope = keyrings.some(k => k.scope === scope) ? scope : keyrings[0]?.scope ?? scope;
-    const kind = !passkeyAllowed || scope === 'off' && !value.keyringUnlock ? 'none'
-      : value.keyringUnlock ? `unlock:${unlockScope}`
+    const canPasskeyUnlock = (value.passkeyUnlock ?? value.keyringUnlock) && has;
+    const kind = !passkeyAllowed || scope === 'off' && !canPasskeyUnlock ? 'none'
+      : canPasskeyUnlock ? `unlock:${unlockScope}`
         : value.phase === 'admitted' && value.keyringEnroll && !keyrings.some(k => k.scope === scope) && scope !== 'off' ? `setup:${scope}`
           : value.phase === 'admitted' && has ? 'on' : 'none';
     if (kind === passkeyShown) return;
     passkeyShown = kind; passkeyCard.dataset.passkey = kind.split(':')[0];
+    passkeyCard.classList.toggle('card', kind !== 'none');
     passkeyControl?.close(); passkeyControl = null;
-    const note = element('p', { role: 'status', className: 'muted passkey-status' });
+    const note = element('p', { role: 'status', className: 'dv-status passkey-status' });
     const report = code => { note.textContent = PASSKEY_ERRORS[code] ?? PASSKEY_ERRORS.failed; };
     if (kind.startsWith('unlock:')) {
       passkeyControl = passkeyButton({ mode: 'unlock', scope: unlockScope, serviceOrigin, logId: value.logId, onError: report,
-        onUnsupported: () => { passkeyCard.replaceChildren(); },
+        onUnsupported: () => { passkeyCard.replaceChildren(); passkeyCard.classList.remove('card'); },
         onSecret: async secret => {
           note.textContent = 'Opening with your passkey…';
           try { await session.extensions.call('admission.keyring.unlock', [secret]); note.textContent = 'Opened with your passkey.'; }
           catch (error) { note.textContent = `${error.message ?? error}`; }
         } });
-      passkeyCard.replaceChildren(element('h3', { textContent: 'Open this page with your passkey' }),
+      passkeyCard.replaceChildren(cardHead('key', 'Open this page with your passkey', 'No need to wait for another device.'),
         element('p', { textContent: 'You set up a passkey for this page. Use it to open the page here now, without waiting for your agent or another device.' }),
         passkeyControl.element, note);
     } else if (kind.startsWith('setup:')) {
       passkeyControl = passkeyButton({ mode: 'setup', scope, serviceOrigin, logId: value.logId, onError: report,
-        onUnsupported: () => { passkeyCard.replaceChildren(); },
+        onUnsupported: () => { passkeyCard.replaceChildren(); passkeyCard.classList.remove('card'); },
         onNeedCreate: () => { note.textContent = 'No passkey yet. Create one; your password manager or phone keeps it.'; },
         onSecret: async secret => {
           note.textContent = 'Setting up your passkey…';
           try { await session.extensions.call('admission.keyring.enroll', [secret, { scope }]); note.textContent = 'Passkey set up. Your new devices open this page instantly.'; }
           catch (error) { note.textContent = `Could not set up the passkey: ${error.message ?? error}`; }
         } });
-      passkeyCard.replaceChildren(element('h3', { textContent: 'Open this page instantly on new devices' }),
+      passkeyCard.replaceChildren(cardHead('key', 'Open this page instantly on new devices', 'Even when your agent and other devices are offline.'),
         element('p', { textContent: 'Set up a passkey so this page opens instantly on your new devices, even when your agent and your other devices are offline.' }),
         passkeyControl.element, note);
     } else if (kind === 'on') {
-      passkeyCard.replaceChildren(element('p', { className: 'muted', textContent: 'Passkey unlock is on: your new devices open this page instantly with your passkey.' }));
+      passkeyCard.replaceChildren(cardHead('key', 'Passkey unlock is on', 'Your new devices open this page instantly with your passkey.'));
     } else passkeyCard.replaceChildren();
   }
   function renderLink(value) {
@@ -216,19 +482,21 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const kind = waiting ? (!graceOver ? 'none' : phoneLike() ? 'waiting-phone' : 'waiting-computer') : value.canAdmit ? 'member' : 'none';
     if (kind === linkShown) return;
     linkShown = kind; invitePanel = null;
+    linkCard.classList.toggle('card', kind !== 'none');
     if (kind === 'waiting-computer') {
       const link = new URL(pageUrl); link.hash = `admit=${value.publicKey}`;
-      linkCard.replaceChildren(element('h3', { textContent: 'Let this computer in with your phone' }),
+      linkCard.replaceChildren(cardHead('phone', 'Let this computer in with your phone', 'Your phone must already have this page.'),
         qrBlock(link.href, 'Scan with your phone'),
-        element('p', { textContent: `Point your phone's camera at this code. It opens this page on your phone, which lets this computer in. Check code: ${checkCode(value.publicKey)}.` }),
-        element('p', { className: 'muted', textContent: 'Or simply open this page on any other device that already has it.' }));
+        element('p', {}, 'Point your phone’s camera at this code. It opens this page on your phone, which lets this computer in. Check code: ', element('span', { className: 'check-code', textContent: checkCode(value.publicKey) }), '.'),
+        element('p', { className: 'dv-status', textContent: 'Or simply open this page on any other device that already has it.' }));
     } else if (kind === 'waiting-phone') {
-      linkCard.replaceChildren(element('p', { textContent: 'To let this phone in, open this page on your computer or another device that already has it. If that screen shows a code, point this phone’s camera at it.' }));
+      linkCard.replaceChildren(cardHead('devices', 'Let this phone in', null),
+        element('p', { textContent: 'To let this phone in, open this page on your computer or another device that already has it. If that screen shows a code, point this phone’s camera at it.' }));
     } else if (kind === 'member') {
-      const show = button('Add a device', () => void showInvite(state), { dataset: { action: 'link-device' } });
-      linkCard.replaceChildren(element('p', { className: 'muted', textContent: phoneLike()
+      const show = button('Add a device', () => { show.disabled = true; void showInvite(state).finally(() => { show.disabled = false; }); }, { className: 'ds-btn sm', iconName: 'plus', dataset: { action: 'link-device' } });
+      linkCard.replaceChildren(cardHead(phoneLike() ? 'devices' : 'phone', phoneLike() ? 'Add a computer' : 'Add your phone', phoneLike()
         ? 'Adding a computer? Open this page on it and point this phone’s camera at the code it shows.'
-        : 'Adding a phone? Show a code and point the phone’s camera at it.' }), show);
+        : 'Adding a phone? Show a code and point the phone’s camera at it.'), show);
     } else linkCard.replaceChildren();
   }
   async function showInvite(value) {
@@ -236,42 +504,55 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const invite = await call('admission.invite', { binding: { kind: 'open' }, role, expiresInMs: LINK_MINUTES * 60_000 }).catch(() => null);
     if (!invite) return;
     const link = new URL(pageUrl); link.hash = invite.fragment;
-    invitePanel = element('div', {}, qrBlock(link.href, 'Scan with the new phone'),
+    invitePanel?.remove();
+    invitePanel = element('div', { style: 'display:grid;gap:.5rem;justify-items:center;width:100%' }, qrBlock(link.href, 'Scan with the new phone'),
       element('p', { textContent: `Point the new phone's camera at this code. It works once, for ${LINK_MINUTES} minutes.` }));
     linkCard.append(invitePanel);
   }
   // Opened from a waiting computer's code: let exactly that key in (same-account devices are
   // admitted automatically by the refresh; others after one confirmation naming the account).
   async function admitScanned(publicKey) {
-    banner.hidden = false; banner.textContent = 'Letting your other device in…';
-    for (let attempt = 0; attempt < 8 && !closed; attempt++) {
-      const current = await call('admission.refresh').catch(() => null);
-      if (current?.members.some(member => member.publicKey === publicKey)) { banner.textContent = 'Done: your other device is in.'; return; }
-      if (current && current.phase !== 'admitted') { banner.textContent = 'This device is not in yet either. Open the code with a device that already has this page.'; return; }
-      const entry = current?.canAdmit ? current.pending.find(item => item.publicKey === publicKey) : null;
-      if (entry) {
-        const who = [entry.label, entry.accountId].filter(Boolean).join(', ') || 'this device';
-        if (!confirm(`Let in ${who}? Its screen shows check code ${checkCode(publicKey)}. Only accept if they match.`)) { banner.textContent = 'Not let in.'; return; }
-        await call('admission.approve', publicKey).then(() => { banner.textContent = 'Done: that device is in.'; }).catch(() => { banner.textContent = 'Could not let that device in; ask it to reload and scan again.'; });
-        return;
+    banner.dataset.busy = '1'; attention();
+    setBanner('Letting your other device in…');
+    try {
+      for (let attempt = 0; attempt < 8 && !closed; attempt++) {
+        const current = await call('admission.refresh').catch(() => null);
+        if (current?.members.some(member => member.publicKey === publicKey)) { setBanner('Done: your other device is in.'); return; }
+        if (current && current.phase !== 'admitted') { setBanner('This device is not in yet either. Open the code with a device that already has this page.'); return; }
+        const entry = current?.canAdmit ? current.pending.find(item => item.publicKey === publicKey) : null;
+        if (entry) {
+          const who = [entry.label, entry.accountId].filter(Boolean).join(', ') || 'this device';
+          // The one security question: the codes on both screens must match.
+          const answer = await new Promise(resolve => {
+            const yes = button('Yes, let it in', () => resolve(true), { className: 'ds-btn sm', iconName: 'check', dataset: { action: 'confirm-admit' } });
+            const no = button('Not this one', () => resolve(false), { dataset: { action: 'cancel-admit' } });
+            setBanner(`Let in ${who}? Only if its screen shows check code ${checkCode(publicKey)}.`, element('div', { className: 'row' }, yes, no));
+            yes.focus();
+          });
+          if (!answer) { setBanner('Not let in.'); return; }
+          setBanner('Letting it in…');
+          await call('admission.approve', publicKey).then(() => { setBanner('Done: that device is in.'); }).catch(() => { setBanner('Could not let that device in; ask it to reload and scan again.'); });
+          return;
+        }
+        await sleep(1500); // Its sign-in may still be reaching the host.
       }
-      await sleep(1500); // Its sign-in may still be reaching the host.
-    }
-    banner.textContent = 'That device’s sign-in did not arrive. Reload it and scan its code again.';
+      setBanner('That device’s sign-in did not arrive. Reload it and scan its code again.');
+    } finally { delete banner.dataset.busy; }
   }
-  mode.addEventListener('change', () => void call('admission.paranoid', mode.checked).catch(() => { mode.checked = state?.paranoid === true; }));
-  ownerGrant.addEventListener('change', () => void call('admission.ownerGrant', ownerGrant.value).catch(() => { ownerGrant.value = grantRole(state?.ownerGrant); }));
-  const syncKind = () => { email.hidden = kind.value !== 'email'; max.hidden = kind.value !== 'public'; if (kind.value === 'public' && role.value !== 'reader') role.value = 'reader'; };
-  kind.addEventListener('change', syncKind); syncKind();
+  mode.addEventListener('change', () => void call('admission.paranoid', mode.checked).then(() => toast(mode.checked ? 'Paranoid mode is on' : 'Paranoid mode is off')).catch(() => { mode.checked = state?.paranoid === true; }));
+  ownerGrant.addEventListener('change', () => void call('admission.ownerGrant', ownerGrant.value).then(() => toast('Saved')).catch(() => { ownerGrant.value = grantRole(state?.ownerGrant); }));
   inviteForm.addEventListener('submit', event => {
     event.preventDefault();
-    const binding = kind.value === 'email' ? { kind: 'email', email: email.value } : kind.value === 'open' ? { kind: 'open' } : { kind: 'public', max: max.value ? Number(max.value) : null };
+    if (kind.value === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.value.trim())) { toast('Type their email address first.', { tone: 'danger' }); email.focus(); return; }
+    const binding = kind.value === 'email' ? { kind: 'email', email: email.value.trim() } : kind.value === 'open' ? { kind: 'open' } : { kind: 'public', max: max.value ? Number(max.value) : null };
     void call('admission.invite', { binding, role: role.value, expiresInMs: Number(days.value || 7) * 86_400_000 }).then(invite => {
       // Invitees use the service's invite route (`invite.link`): it signs them in and opens the page for them.
       const href = invite.link ?? Object.assign(new URL(pageUrl), { hash: invite.fragment }).href;
-      const field = element('input', { readOnly: true, value: href, ariaLabel: 'Invite link' });
-      created.replaceChildren('Share this link only with the invitee. It carries the invite secret; this page will not show it again. ', field,
-        button('Copy link', () => void navigator.clipboard?.writeText(href).then(() => { created.append(' Copied.'); }).catch(() => field.select())));
+      const field = element('input', { readOnly: true, value: href, ariaLabel: 'Invite link', className: 'ds-input' });
+      const shareBtn = typeof navigator.share === 'function' ? button('Share', () => void navigator.share({ url: href }).catch(() => {}), { iconName: 'send' }) : null;
+      created.replaceChildren(element('b', { textContent: binding.kind === 'email' ? `Invite for ${binding.email} is ready` : 'Your invite link is ready' }),
+        element('div', { className: 'row' }, field, copyButton(href, { label: 'Copy link', className: 'ds-btn sm' }), shareBtn),
+        element('p', { className: 'hint', textContent: 'Send it only to them: the link is the key. This page won’t show it again.' }));
       field.focus(); field.select(); email.value = '';
     }).catch(() => {});
   });
@@ -281,7 +562,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const fragment = location.hash.slice(1);
   if (/^invite=[0-9a-f]{32}\.[0-9a-f]{64}$/u.test(fragment)) {
     history.replaceState(history.state, '', location.pathname + location.search);
-    banner.hidden = false; banner.textContent = 'Presenting your invite…';
+    inviteAttention = !root.closest('dialog[open].ds-sheet');
+    setBanner('Presenting your invite…'); attention();
     void call('admission.redeem', fragment).then(render).catch(() => {});
   }
   const scanned = /^admit=([0-9A-Za-z_-]{32,128})$/u.exec(fragment);
@@ -289,5 +571,5 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     history.replaceState(history.state, '', location.pathname + location.search);
     void admitScanned(scanned[1]);
   }
-  return Object.freeze({ get state() { return state; }, close() { closed = true; clearTimeout(graceTimer); passkeyControl?.close(); stop(); } });
+  return Object.freeze({ get state() { return state; }, close() { closed = true; clearTimeout(graceTimer); homeSharing?.close(); passkeyControl?.close(); stop(); } });
 }

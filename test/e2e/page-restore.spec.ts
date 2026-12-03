@@ -40,7 +40,7 @@ test('an archived page whose host copy was deleted is re-seeded by tendril page 
     }
     const modules = join(app, 'node_modules');
     // The pinned Chronolog packages and the bundler with their whole (hoisted) dependency closure.
-    const closure = new Set<string>(), pending = ['@chronolog/peer-session', '@chronolog/authority', 'ws', 'esbuild', `@esbuild/${process.platform}-${process.arch}`];
+    const closure = new Set<string>(), pending = ['@chronolog/peer-session', '@chronolog/authority', '@chronolog/pack', 'ws', 'esbuild', `@esbuild/${process.platform}-${process.arch}`];
     for (let name; (name = pending.pop());) {
       if (closure.has(name)) continue;
       closure.add(name);
@@ -49,6 +49,7 @@ test('an archived page whose host copy was deleted is re-seeded by tendril page 
     }
     for (const name of closure) await cp(resolve('node_modules', name), join(modules, name), { recursive: true, dereference: true });
     await cp(resolve('dist/sdk'), join(modules, '@tendriller/core'), { recursive: true, dereference: true });
+    await cp(resolve('dist/kit'), join(modules, '@tendriller/kit'), { recursive: true, dereference: true });
     await cp(resolve('dist/tools'), join(modules, '@tendriller/tools'), { recursive: true, dereference: true });
 
     await tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', `restore-${Date.now().toString(36)}`);

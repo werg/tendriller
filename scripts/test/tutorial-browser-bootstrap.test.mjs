@@ -24,7 +24,8 @@ const built = await build({
       builder.onResolve({ filter: /^@tendriller\/core\/admission$/ }, () => ({ path: root + 'session/admission.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/authority$/ }, () => ({ path: root + 'contract/authority.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/branches$/ }, () => ({ path: root + 'session/branches.mjs' }));
-      builder.onResolve({ filter: /^@tendriller\/core\/browser-branches$/ }, () => ({ path: root + 'session/browser-branches.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/core\/(browser-branches|home-unlock|home-sharing)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/core\/publication$/ }, () => ({ path: root + 'session/publication.mjs' }));
     },
   }],
 });
@@ -169,7 +170,7 @@ async function prepareBrowserFork(device, metadata) {
 function forkConfiguration(configuration, prepared) {
   return { ...configuration, forkHandoff: {
     requestId: 'retained-browser-fork', sourceOrigin: 'https://source.pages.example',
-    parentLogId: prepared.parentLogId, mode: prepared.mode, label: 'Retained fork', keepParentWriters: false,
+    parentLogId: prepared.parentLogId, mode: prepared.mode, label: 'Retained fork', keepParentWriters: false, lifetime: 'ad_hoc', starter: 'state',
   } };
 }
 
@@ -305,6 +306,10 @@ test('cold bootstrap gets its control evidence in one request and retains it bef
     const created = await withBrowser(fetcher, () => bootstrapBrowser({ configuration, device: first, signal }));
     const evidence = { kind: 'fixture-evidence', payload: { logId: created.logId }, data: null };
     host.state.checkpoints.set('fixture', peer.encodeRecord(evidence));
+    // A public node the genesis does not name, standing in for a rotation's lockbox set.
+    const { encodeCasNode, hashCasNode } = await import('@chronolog/peer-session/kernel');
+    const lockboxSet = encodeCasNode(new TextEncoder().encode('{"stand-in":"lockbox set"}'));
+    host.state.publicCas.set(hashCasNode(lockboxSet), lockboxSet);
     // Besides the one genesis + control request, a never-opened device sends its early enrollment
     // (and a snapshot fetch) while the bootstrap runs: before the session can exist.
     const requests = [];
@@ -340,6 +345,15 @@ test('cold bootstrap gets its control evidence in one request and retains it bef
     assert.equal(warmRequests, 0);
     assert.equal(cached.controlRevision, opened.controlRevision);
     assert.deepEqual(cached.checkpoints, opened.checkpoints);
+    // The cache is bounded: genesis, the nodes it names, evidence and keys. The control ops, snapshot
+    // and lockbox nodes grow with members and rotations (19 MB at 400 members outgrew a browser
+    // metadata record); the session keeps them in its store.
+    assert.deepEqual(cached.publicOps, []);
+    assert.equal(cached.controlSnapshot, undefined);
+    const named = new Set(JSON.stringify(cached.genesis).match(/[0-9a-f]{64}/gu));
+    assert.ok(opened.casNodes.some(node => node.hash === hashCasNode(lockboxSet)), 'the bootstrap delivered the control node');
+    assert.ok(!cached.casNodes.some(node => node.hash === hashCasNode(lockboxSet)), 'the genesis cache does not copy it');
+    assert.ok(cached.casNodes.some(node => named.has(node.hash)), 'the reducer modules the genesis names stay cached');
   } finally {
     await Promise.all([first.close(), second.close()]);
   }

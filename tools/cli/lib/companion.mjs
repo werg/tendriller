@@ -1,68 +1,127 @@
-// `tendril session …`: the per-session companion page from any agent's shell, plus the
-// Claude Code hooks that carry page messages into a running Claude Code session.
+// `tendril session …`: per-session companion pages across Claude Code, Codex, Antigravity
+// and other agentic coding harnesses, with ref-counted on-demand shared client lifecycle.
 //
-// A session is an agent conversation (Claude Code session id, Codex thread, …). Its page is a
-// template instance whose instance.json records `session.id`; commands find it through
-// --page, --agent-session or the environment (CLAUDE_CODE_SESSION_ID, TENDRIL_SESSION). Writes go
-// through the running `tendril agent run` (one signer, attached for one call).
+// A session is an agent conversation (Claude Code session_id, Codex thread/session_id,
+// Antigravity conversationId, or TENDRIL_SESSION). Its page is a template instance whose
+// instance.json records `session.id`. Active sessions hold leases in `.tendriller/sessions/leases/`;
+// when no standing `tendril agent run` is running, the first session spawns one `--on-demand`
+// shared daemon that shuts down cleanly once every session closes.
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { attachPage } from './agent.mjs';
-import { createPageFromTemplate, findSessionInstance, listInstances, listTemplates, rawParams } from './templates.mjs';
+import {
+  acquireLease, ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLease, sweepLeases, touchLease,
+} from './session-leases.mjs';
+import { createPageFromTemplate, detectRepoRoot, findSessionInstance, listInstances, listTemplates, rawParams } from './templates.mjs';
+import { agentBio, agentHandle } from './workspace.mjs';
 
 const fail = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,200}$/u;
 const sha = text => createHash('sha256').update(text).digest('hex');
-const op = name => `${name}-${randomBytes(12).toString('hex')}`;
+
 /** The workspace's own copy of a starter helper (its kit), so page and CLI share one domain. */
-const kitModule = (workspace, path) => pathToFileURL(join(workspace.root, path)).href;
+const kitModule = (workspace, path) => {
+  const local = join(workspace.root, path);
+  if (existsSync(local)) return pathToFileURL(local).href;
+  const pkgPath = join(workspace.root, 'node_modules', '@tendriller', 'kit', path.replace(/^shared\//, ''));
+  if (existsSync(pkgPath)) return pathToFileURL(pkgPath).href;
+  return `@tendriller/kit/${path.replace(/^shared\//, '').replace(/\.mjs$/, '')}`;
+};
 const sessionFile = (workspace, id) => join(workspace.paths.secret, 'sessions', `${sha(id).slice(0, 32)}.json`);
 
-/** The session id: --agent-session, then the host's own variable, then TENDRIL_SESSION. */
+/** The session id: --agent-session, then the harness's own variable, then TENDRIL_SESSION. */
 export function sessionIdFrom(flags = {}, env = process.env) {
-  const id = flags['agent-session'] ?? env.CLAUDE_CODE_SESSION_ID ?? env.TENDRIL_SESSION;
-  if (id === undefined) return null;
+  const id = flags['agent-session']
+    ?? env.CLAUDE_CODE_SESSION_ID
+    ?? env.CODEX_THREAD_ID
+    ?? env.CODEX_SESSION_ID
+    ?? env.ANTIGRAVITY_CONVERSATION_ID
+    ?? env.TENDRIL_SESSION;
+  if (id === undefined || id === '') return null;
   if (!SESSION_ID.test(String(id))) throw fail('session_id_invalid', 'A session id is 1-200 characters of letters, digits and . _ : -.');
   return String(id);
 }
+
 /** Which agent host runs this shell, from the variables each host sets. */
 export function detectHost(env = process.env) {
   if (env.CLAUDE_CODE_SESSION_ID || env.CLAUDECODE) return 'claude-code';
-  if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX) return 'codex';
-  if (env.ANTIGRAVITY_CONVERSATION_ID) return 'antigravity';
+  if (env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CODEX_SANDBOX) return 'codex';
+  if (env.ANTIGRAVITY_CONVERSATION_ID || env.ANTIGRAVITY_LS_ADDRESS) return 'antigravity';
   return env.TENDRIL_SESSION_HOST || 'agent';
 }
-function repoRoot(cwd) {
-  try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; }
-  catch { return null; }
+
+function normalizeHarness(value, input = {}, env = process.env) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (raw === 'claude' || raw === 'claude-code') return 'claude-code';
+  if (raw === 'codex') return 'codex';
+  if (raw === 'antigravity' || raw === 'agy') return 'antigravity';
+  if (typeof input.conversationId === 'string' || typeof input.hookEventName === 'string') return 'antigravity';
+  if (typeof input.session_id === 'string') {
+    if (typeof input.turn_id === 'string' || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CODEX_SANDBOX) return 'codex';
+    return 'claude-code';
+  }
+  const detected = detectHost(env);
+  if (detected !== 'agent') return detected;
+  return 'claude-code';
 }
 
-async function readRecord(workspace, id) {
+function repoRoot(cwd) {
+  try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || detectRepoRoot(cwd); }
+  catch { return detectRepoRoot(cwd); }
+}
+
+function parseMetaFlags(flags = {}) {
+  let meta = null;
+  if (flags.meta !== undefined) {
+    try {
+      const parsed = JSON.parse(String(flags.meta));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw fail('meta_invalid', '--meta must be a JSON object.');
+      }
+      meta = { ...parsed };
+    } catch (error) {
+      if (error.code === 'meta_invalid') throw error;
+      throw fail('meta_invalid', '--meta must be a valid JSON object.');
+    }
+  }
+  if (flags.severity !== undefined) {
+    meta = { ...(meta ?? {}), severity: String(flags.severity).trim() };
+  }
+  if (flags.file !== undefined) {
+    meta = { ...(meta ?? {}), file: String(flags.file).trim() };
+  }
+  return meta;
+}
+
+export async function readSessionRecord(workspace, id) {
   try { return JSON.parse(await readFile(sessionFile(workspace, id), 'utf8')); } catch { return null; }
 }
-async function writeRecord(workspace, id, record) {
+export async function writeSessionRecord(workspace, id, record) {
   const path = sessionFile(workspace, id);
   await mkdir(join(workspace.paths.secret, 'sessions'), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomBytes(6).toString('hex')}.tmp`;
   await writeFile(temporary, JSON.stringify(record) + '\n', { mode: 0o600 });
   await rename(temporary, path);
 }
+const readRecord = readSessionRecord;
+const writeRecord = writeSessionRecord;
 
 /** The companion page instance for --page, --agent-session or this shell's session. */
 async function companionPage(workspace, flags) {
   if (flags.page) return { slug: (await workspace.page(flags.page)).slug };
   const id = sessionIdFrom(flags);
-  if (!id) throw fail('session_required', 'Name the page with --page SLUG or the session with --agent-session ID (Claude Code sets CLAUDE_CODE_SESSION_ID).');
+  if (!id) throw fail('session_required', 'Name the page with --page SLUG or the session with --agent-session ID (Claude Code sets CLAUDE_CODE_SESSION_ID, Codex sets CODEX_THREAD_ID, Antigravity sets ANTIGRAVITY_CONVERSATION_ID).');
   const instance = await findSessionInstance(workspace.root, id);
   if (!instance) throw fail('session_page_missing', 'This session has no companion page yet. Start one with tendril session start --title "…" when real work begins.');
   return instance;
 }
 
-async function withCompanion(workspace, slug, run, { signal, timeoutMs = 15_000 } = {}) {
+async function withCompanion(workspace, slug, run, { signal, timeoutMs = 15_000, sessionId = null } = {}) {
+  if (sessionId) await touchLease(workspace, sessionId, { slug }).catch(() => {});
   const { createCompanion } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
   const owned = await attachPage(workspace, slug, { signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]) });
   try { return await run(createCompanion(owned.session, { flushMs: 0 }), owned.session); }
@@ -74,13 +133,13 @@ const stored = async operation => {
 };
 
 /** Retry attaching while `tendril agent run` picks up a page it has not opened yet. */
-async function attachSoon(workspace, slug, run, { signal, waitMs = 20_000 } = {}) {
+async function attachSoon(workspace, slug, run, { signal, waitMs = 20_000, sessionId = null } = {}) {
   const deadline = Date.now() + waitMs;
   for (;;) {
-    try { return await withCompanion(workspace, slug, run, { signal }); }
+    try { return await withCompanion(workspace, slug, run, { signal, sessionId }); }
     catch (error) {
       if (error.code !== 'OWNER_UNREACHABLE' || Date.now() > deadline) throw error;
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await new Promise(resolve => setTimeout(resolve, 400));
     }
   }
 }
@@ -88,50 +147,110 @@ async function attachSoon(workspace, slug, run, { signal, waitMs = 20_000 } = {}
 const list = value => value === undefined ? undefined : String(value).split(',').map(item => item.trim()).filter(Boolean);
 const number = (value, name) => { if (value === undefined) return undefined; const n = Number(value); if (!Number.isFinite(n)) throw fail('invalid_number', `--${name} takes a number.`); return n; };
 
-/** Start (or resume) this session's companion page. */
+/** Start (or resume) this session's companion page, auto-starting an on-demand shared client if needed. */
 async function startSession(workspace, flags, signal) {
   const id = sessionIdFrom(flags) ?? `local-${randomBytes(8).toString('hex')}`;
-  const cwd = process.cwd(), repo = repoRoot(cwd);
+  const cwd = process.cwd(), repo = flags.repo ? resolve(flags.repo) : repoRoot(cwd);
   const raw = rawParams(flags);
   if (flags.title !== undefined) raw.title = flags.title;
   if (flags.goal !== undefined) raw.goal = flags.goal;
   const host = flags.host ?? detectHost();
-  const created = await createPageFromTemplate(workspace, { template: flags.template ?? 'session', params: raw, signal,
-    session: { id, host, cwd, ...(repo ? { repo } : {}), title: flags.title } });
-  const record = { ...(await readRecord(workspace, id)), id, host, cwd, slug: created.slug, pageUrl: created.page_url, startedAt: created.session?.startedAt ?? new Date().toISOString(), delivered: (await readRecord(workspace, id))?.delivered ?? [] };
+  const existing = await findSessionInstance(workspace.root, id);
+  const requestedHandle = flags['agent-handle'] ?? flags.handle;
+  const requestedBio = flags['agent-bio'] ?? flags.bio;
+  if (!existing && !requestedHandle) {
+    throw fail(
+      'agent_handle_required',
+      'Choose a descriptive, distinct --handle for this session\'s agent (for example --handle review-pilot or --handle release-captain). Agents cannot connect to a page without choosing an appropriate name for themselves.',
+    );
+  }
+  const cleanHandle = requestedHandle !== undefined ? agentHandle(requestedHandle) : undefined;
+  const cleanBio = requestedBio !== undefined ? agentBio(requestedBio) : undefined;
+  const created = await createPageFromTemplate(workspace, {
+    template: flags.template ?? 'session',
+    ...(flags.preset ? { preset: flags.preset } : {}),
+    params: raw, signal,
+    ...(repo ? { repoRoot: repo } : {}),
+    ...(cleanHandle ? { agentHandle: cleanHandle } : {}),
+    ...(cleanBio !== undefined ? { agentBio: cleanBio } : {}),
+    session: { id, host, cwd, ...(repo ? { repo } : {}), title: flags.title },
+  });
+  const prev = await readRecord(workspace, id);
+  const { endedAt: _clearedEnd, ...prevActive } = prev ?? {};
+  const record = {
+    ...prevActive, id, host, cwd, slug: created.slug, pageUrl: created.page_url,
+    startedAt: created.session?.startedAt ?? new Date().toISOString(),
+    delivered: prev?.delivered ?? [],
+  };
   await writeRecord(workspace, id, record);
+  // Hold a ref-counted lease before starting/reusing the shared agent daemon.
+  await acquireLease(workspace, { sessionId: id, host, slug: created.slug }).catch(() => {});
+  let daemon = null;
+  if (!flags['no-auto-agent']) {
+    daemon = await ensureAgentRunning(workspace, {
+      ...(flags.cli ? { cli: flags.cli } : {}),
+      ...(flags['idle-grace'] !== undefined ? { idleGraceSec: number(flags['idle-grace'], 'idle-grace') } : {}),
+      signal,
+    }).catch(() => null);
+  }
   let initial = 'skipped';
   if (!created.resumed) {
     try {
       await attachSoon(workspace, created.slug, async companion => {
-        await companion.session({ title: created.params?.title ?? flags.title ?? created.slug, ...(created.params?.goal ? { goal: created.params.goal } : {}), host, ...(repo ? { repo: basename(repo) } : {}), state: 'active' });
+        await companion.session({
+          title: created.params?.title ?? flags.title ?? created.slug,
+          ...(created.params?.goal ? { goal: created.params.goal } : {}),
+          host, ...(repo ? { repo: basename(repo) } : {}), state: 'active',
+        });
         await companion.status(flags.status ?? 'Starting work', { phase: 'starting' });
-      }, { signal });
+      }, { signal, sessionId: id });
       initial = 'written';
     } catch (error) { initial = error.code === 'OWNER_UNREACHABLE' ? 'agent_program_not_running' : (error.code ?? 'failed'); }
   }
-  return { ...created, session: id, initial,
+  return {
+    ...created, session: id, initial, ...(daemon ? { daemon } : {}),
     next: initial === 'agent_program_not_running'
       ? `Start tendril agent run (it admits the person's browser and accepts these updates), then give the person ${created.open_url ? 'open_url' : 'page_url'}.`
-      : `Give the person ${created.open_url ? 'open_url' : 'page_url'}. Keep it current: tendril session status "…", tendril session todo add "…", tendril session event "…".` };
+      : `Give the person ${created.open_url ? 'open_url' : 'page_url'}. Keep it current: tendril session status "…", tendril session todo add "…", tendril session event "…".`,
+  };
 }
 
 /** Everything `tendril session <action>` does. */
 export async function sessionCommand(workspace, args, flags, { signal } = {}) {
   const [action, ...rest] = args;
   if (action === 'start') return startSession(workspace, flags, signal);
-  if (action === 'templates') return (await listTemplates(workspace.root)).filter(item => item.session);
+  if (action === 'templates') {
+    const repo = flags.repo ? resolve(flags.repo) : repoRoot(process.cwd());
+    return (await listTemplates(workspace.root, { ...(repo ? { repoRoot: repo } : {}) })).filter(item => item.session);
+  }
   if (action === 'list') return (await listInstances(workspace.root)).filter(item => item.session).map(item => ({ slug: item.slug, template: item.template, session: item.session }));
-  if (action === 'hooks-config') return claudeHooksConfig(workspace, flags);
-  if (action === 'hook') return claudeHook(workspace, rest[0], flags, { signal });
+  if (action === 'leases') {
+    const [swept, state, socketReachable] = await Promise.all([
+      sweepLeases(workspace), readDaemonState(workspace), isAgentSocketReachable(workspace),
+    ]);
+    const daemon = state
+      ? { ...state, socketReachable }
+      : (socketReachable ? { mode: 'standing', alive: true, pid: null, socketReachable: true } : null);
+    return { workspace: workspace.root, daemon, active: swept.active, evicted: swept.evicted };
+  }
+  if (action === 'hooks-config') return harnessHooksConfig(workspace, flags);
+  if (action === 'install') return installSessionHooks(workspace, flags);
+  if (action === 'hook') return harnessHook(workspace, rest[0], flags, { signal });
   const page = await companionPage(workspace, flags);
-  const run = fn => withCompanion(workspace, page.slug, fn, { signal });
+  const currentSessionId = sessionIdFrom(flags) ?? page.session?.id ?? null;
+  if (action !== 'end' && !flags['no-auto-agent']) {
+    if (currentSessionId) await touchLease(workspace, currentSessionId, { slug: page.slug, create: true, host: detectHost() }).catch(() => {});
+    await ensureAgentRunning(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), signal }).catch(() => {});
+  }
+  const run = fn => withCompanion(workspace, page.slug, fn, { signal, sessionId: currentSessionId });
   const text = (index = 0, label = 'text') => { const value = rest.slice(index).join(' ').trim(); if (!value) throw fail('text_required', `Supply the ${label}.`); return value; };
+  const meta = parseMetaFlags(flags);
   switch (action) {
     case 'status': return run(async c => stored(await c.status(text(), { ...(flags.phase ? { phase: flags.phase } : {}), ...(flags.detail ? { detail: flags.detail } : {}), ...(flags.progress !== undefined ? { progress: number(flags.progress, 'progress') } : {}) })));
-    case 'todo': return todo(run, rest, flags);
-    case 'point': return run(async c => stored(await c.notes.keyPoint(text(), { kind: flags.kind ?? 'note', ...(flags.id ? { id: flags.id } : {}) })));
-    case 'event': return run(async c => stored(await c.log.event(text(), { kind: flags.kind ?? 'info', ...(flags.detail ? { detail: flags.detail } : {}), ...(flags.url ? { url: flags.url } : {}) })));
+    case 'todo': return todo(run, rest, flags, meta);
+    case 'point': return run(async c => stored(await c.notes.keyPoint(text(), { kind: flags.kind ?? 'note', ...(flags.id ? { id: flags.id } : {}), ...(meta ? { meta } : {}) })));
+    case 'event': return run(async c => stored(await c.log.event(text(), { kind: flags.kind ?? 'info', ...(flags.detail ? { detail: flags.detail } : {}), ...(flags.url ? { url: flags.url } : {}), ...(meta ? { meta } : {}) })));
+    case 'data': return sessionData(run, rest);
     case 'metric': {
       const [name, value] = rest;
       if (!name || value === undefined) throw fail('metric_required', 'Use tendril session metric NAME VALUE [--unit %] [--group machine].');
@@ -143,7 +262,7 @@ export async function sessionCommand(workspace, args, flags, { signal } = {}) {
       let parsed; try { parsed = JSON.parse(points); } catch { throw fail('chart_points_invalid', 'Points are a JSON array of [x, y] pairs.'); }
       return run(async c => stored(await c.chart.series(chart, series, parsed, { ...(flags.title ? { title: flags.title } : {}), ...(flags.kind ? { kind: flags.kind } : {}), ...(flags.unit !== undefined ? { unit: flags.unit } : {}) })));
     }
-    case 'artifact': return run(async c => stored(await c.artifact(text(), { kind: flags.kind ?? 'link', ...(flags.url ? { url: flags.url } : {}), ...(flags.note ? { note: flags.note } : {}) })));
+    case 'artifact': return run(async c => stored(await c.artifact(text(), { kind: flags.kind ?? 'link', ...(flags.url ? { url: flags.url } : {}), ...(flags.note ? { note: flags.note } : {}), ...(meta ? { meta } : {}) })));
     case 'ask': return run(async c => { const asked = await c.ask(text(), { ...(flags.options ? { options: list(flags.options) } : {}), ...(flags.detail ? { detail: flags.detail } : {}) }); return { id: asked.id, ...(await stored(asked.op)), next: 'The answer arrives as a page message (tendril session inbox / wait).' }; });
     case 'approval': return run(async c => { const asked = await c.approval(text(), { ...(flags.detail ? { detail: flags.detail } : {}) }); return { id: asked.id, ...(await stored(asked.op)), next: 'Wait for the decision (tendril session wait) before the step it guards.' }; });
     case 'say': return run(async c => stored(await c.say(text())));
@@ -157,15 +276,40 @@ export async function sessionCommand(workspace, args, flags, { signal } = {}) {
     case 'show': return run(async c => ({ slug: page.slug, view: await c.view(), pending: await c.inbox() }));
     case 'wait': return waitForMessages(workspace, page, flags, signal);
     case 'end': return endSession(workspace, page, flags, signal);
-    default: throw fail('session_action_unknown', 'Use tendril session start|status|todo|point|event|metric|chart|artifact|ask|approval|say|inbox|reply|wait|show|end|list|templates|hooks-config|hook.');
+    default: throw fail('session_action_unknown', 'Use tendril session start|status|todo|point|event|data|metric|chart|artifact|ask|approval|say|inbox|reply|wait|show|end|list|leases|templates|hooks-config|install|hook.');
   }
 }
 
-async function todo(run, [sub, ...rest], flags) {
+async function sessionData(run, [sub, key, ...rest]) {
+  if (sub === 'set') {
+    if (!key) throw fail('data_key_required', 'Use tendril session data set KEY JSON.');
+    const raw = rest.join(' ').trim();
+    if (!raw) throw fail('data_json_required', 'Use tendril session data set KEY JSON.');
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { throw fail('data_json_invalid', 'tendril session data set takes valid JSON as the value.'); }
+    return run(async c => ({ key, ...(await stored(await c.data.set(key, parsed))) }));
+  }
+  if (sub === 'delete') {
+    if (!key) throw fail('data_key_required', 'Use tendril session data delete KEY.');
+    return run(async c => ({ key, ...(await stored(await c.data.delete(key))) }));
+  }
+  if (sub === 'get') {
+    return run(async c => {
+      const view = await c.view();
+      const data = view.data ?? {};
+      const meta = view.dataMeta ?? {};
+      if (key) return { key, value: Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null, meta: meta[key] ?? null };
+      return { data, meta };
+    });
+  }
+  throw fail('data_action_unknown', 'Use tendril session data set KEY JSON | delete KEY | get [KEY].');
+}
+
+async function todo(run, [sub, ...rest], flags, meta = null) {
   const value = rest.join(' ').trim();
   const need = label => { if (!value) throw fail('todo_required', `Supply the ${label}.`); return value; };
   switch (sub) {
-    case 'add': return run(async c => { const added = await c.todos.add(need('task title'), { ...(flags.id ? { id: flags.id } : {}), ...(flags.estimate !== undefined ? { estimate: number(flags.estimate, 'estimate') } : {}), ...(flags.note ? { note: flags.note } : {}) }); return { id: added.id, ...(await stored(added.op)) }; });
+    case 'add': return run(async c => { const added = await c.todos.add(need('task title'), { ...(flags.id ? { id: flags.id } : {}), ...(flags.estimate !== undefined ? { estimate: number(flags.estimate, 'estimate') } : {}), ...(flags.note ? { note: flags.note } : {}), ...(meta ? { meta } : {}) }); return { id: added.id, ...(await stored(added.op)) }; });
     case 'start': return run(async c => stored(await c.todos.start(need('task id'))));
     case 'done': return run(async c => stored(await c.todos.done(need('task id'))));
     case 'block': return run(async c => stored(await c.todos.update(need('task id'), { state: 'blocked', ...(flags.note ? { note: flags.note } : {}) })));
@@ -193,7 +337,8 @@ const keyOf = message => `${message.author}:${message.operationId}`;
 /**
  * Block until a page message arrives that no hook or waiter delivered yet, print it and exit
  * (run it as a background task; the host re-invokes the agent when it exits). While waiting
- * it announces itself as the handler that is listening, so the page shows “Agent listening”.
+ * it announces itself as the handler that is listening and refreshes its session lease so an
+ * on-demand daemon stays alive until the waiter finishes.
  */
 async function waitForMessages(workspace, page, flags, signal) {
   const timeoutMs = Math.min(Math.max(Number(flags.timeout ?? 1800), 1), 86_400) * 1000;
@@ -201,8 +346,20 @@ async function waitForMessages(workspace, page, flags, signal) {
   const { createCompanion, pendingMessages } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
   const { announceAgentPresence } = await import(kitModule(workspace, 'shared/helpers/agent-requests.mjs'));
   const lifetime = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
+  const waiterLeaseId = `wait:${sessionId}:${process.pid}`;
+  const host = detectHost();
+  await touchLease(workspace, sessionId, { host, slug: page.slug, create: true }).catch(() => {});
+  await acquireLease(workspace, { sessionId: waiterLeaseId, host, slug: page.slug, pid: process.pid, ttlMs: Math.max(timeoutMs + 60_000, 120_000) }).catch(() => {});
+  const heartbeat = setInterval(() => {
+    void touchLease(workspace, sessionId, { slug: page.slug }).catch(() => {});
+    void touchLease(workspace, waiterLeaseId, { slug: page.slug }).catch(() => {});
+  }, 60_000);
+  heartbeat.unref?.();
   const owned = await attachPage(workspace, page.slug, { signal: lifetime });
-  const card = announceAgentPresence(owned.session, { handle: workspace.config.agent.handle, bio: workspace.config.agent.bio ?? '', role: 'session', topics: ['chat'], state: 'listening', isPrimary: true, route: 'session-wait', signal: lifetime });
+  const wsPage = await workspace.page(page.slug).catch(() => null);
+  const pageHandle = wsPage?.handle ?? workspace.config.agent.handle;
+  const pageBio = wsPage?.bio !== undefined ? wsPage.bio : (workspace.config.agent.bio ?? '');
+  const card = announceAgentPresence(owned.session, { handle: pageHandle, bio: pageBio, role: 'session', topics: ['chat'], state: 'listening', isPrimary: true, route: 'session-wait', signal: lifetime });
   try {
     createCompanion(owned.session);
     for (;;) {
@@ -217,11 +374,16 @@ async function waitForMessages(workspace, page, flags, signal) {
       catch (error) { if (lifetime.aborted) return { slug: page.slug, messages: [], timedOut: true, next: 'No page message arrived; start tendril session wait again to keep listening.' }; throw error; }
       if (lifetime.aborted) return { slug: page.slug, messages: [], timedOut: true };
     }
-  } finally { await card.close().catch(() => {}); await owned.detach().catch(() => {}); }
+  } finally {
+    clearInterval(heartbeat);
+    await releaseLease(workspace, waiterLeaseId).catch(() => {});
+    await card.close().catch(() => {});
+    await owned.detach().catch(() => {});
+  }
 }
 
-/** Final status, then archive (lifecycle contract of #168) unless the page is pinned or --keep. */
-async function endSession(workspace, page, flags, signal) {
+/** Final status, archive (unless pinned or --keep), and release the session lease immediately. */
+async function endSession(workspace, page, flags, signal, { sessionId } = {}) {
   const summary = flags.summary ?? 'Session ended';
   const written = await withCompanion(workspace, page.slug, async c => {
     await c.status(summary, { phase: 'ended' });
@@ -229,7 +391,13 @@ async function endSession(workspace, page, flags, signal) {
     return true;
   }, { signal }).catch(error => error.code ?? 'failed');
   const archived = flags.keep ? { action: 'kept' } : await archivePage(workspace, page.slug, signal);
-  return { slug: page.slug, finalStatus: written === true ? 'written' : written, ...archived };
+  const resolvedId = sessionId ?? sessionIdFrom(flags) ?? page.session?.id ?? null;
+  if (resolvedId) {
+    const prev = (await readRecord(workspace, resolvedId)) ?? { id: resolvedId, delivered: [] };
+    await writeRecord(workspace, resolvedId, { ...prev, slug: page.slug, endedAt: new Date().toISOString() }).catch(() => {});
+  }
+  const leaseReleased = resolvedId ? await releaseLease(workspace, resolvedId).catch(() => false) : false;
+  return { slug: page.slug, finalStatus: written === true ? 'written' : written, leaseReleased, ...archived };
 }
 
 /** Archive through the page lifecycle (#168) unless the person pinned the page to keep it. */
@@ -265,9 +433,22 @@ export function messageInstructions(messages) {
   ].join('\n');
 }
 
-// ---------------------------------------------------------------------------------------
-// Claude Code hooks. Each hook reads its JSON on stdin and must never break the session: any
-// failure prints nothing and exits 0. See docs/SESSION_PAGES.md.
+/** What a hook or waiter tells the model about new Project Hub messages addressed to its @handle. */
+export function hubMessageInstructions(messages, { handle, slug } = {}) {
+  const lines = messages.map(message => {
+    const when = message.atMs ? new Date(message.atMs).toTimeString().slice(0, 5) : '';
+    const room = message.room ? `#${message.room}` : '#main';
+    const from = message.fromHandle ? `@${message.fromHandle}` : 'person';
+    return `- [${when} ${room} from ${from}] ${String(message.text ?? '').replace(/\s+/gu, ' ').slice(0, 1500)} (id ${message.operationId})`;
+  });
+  return [
+    `New message${messages.length === 1 ? '' : 's'} on Project Hub ${slug ?? ''} addressed to @${handle ?? 'this-session'}:`,
+    ...lines,
+    `Answer with tendril hub reply --handle ${handle ?? '<handle>'} --to <id> "…" (or tendril hub say --handle ${handle ?? '<handle>'} --room <channel> "…").`,
+  ].join('\n');
+}
+// Each hook reads its JSON on stdin and must never break the session: any failure prints
+// nothing and exits 0. See docs/SESSION_PAGES.md.
 
 async function readStdin() {
   if (process.stdin.isTTY) return {};
@@ -288,84 +469,352 @@ async function pendingFor(workspace, instance, sessionId, { includeDelivered = f
   } finally { await owned.detach().catch(() => {}); }
 }
 
-function startGuidance(templates) {
+function startGuidance(templates, { workspaceRoot, harness, sessionId, hubSlug = null } = {}) {
+  const sessionFlag = harness === 'codex' && sessionId ? ` --agent-session ${sessionId}` : '';
+  const waitHint = harness === 'antigravity'
+    ? 'When the person wants to steer while you are idle, run `tendril session wait` (or `tendril hub wait --handle <name>`) as a non-daemon background command (IsDaemon: false) so its completion reactively wakes you, and re-arm it after handling each message.'
+    : harness === 'codex'
+      ? 'Page messages arrive automatically on prompt, tool boundaries, and turn end. For unattended steering while idle, keep `tendril session wait` / `tendril hub wait --handle <name>` running in the background or use `consumers/codex-queue.mjs`.'
+      : 'Page messages arrive in your context after tool calls and at turn end; when the person wants to steer while you are idle, keep `tendril session wait` / `tendril hub wait --handle <name>` running as a background task and run it again after each message.';
+  const endHint = harness === 'antigravity'
+    ? 'Always run `tendril hub end --handle <name>` or `tendril session end --summary "…"` when work finishes so leases release and the shared on-demand client shuts down when no sessions remain.'
+    : 'When the work finishes, run `tendril hub end --handle <name>` or `tendril session end --summary "…"` (SessionEnd also closes the session and releases its daemon lease automatically).';
+  const hasRepoTemplates = templates.some(item => item.scope === 'repo');
   return [
-    'Tendriller session pages are available in this environment (workspace ' + process.env.TENDRIL_WORKSPACE + ').',
-    'Rules: a one-off question gets no page. When real implementation work starts (several steps, minutes or longer), or whenever the person asks, start a companion page and give them its URL:',
-    '  tendril session start --template <name> --title "<short task title>" --goal "<one sentence>"',
-    'Choose the template that matches the conversation:',
-    ...templates.map(item => `  - ${item.name}: ${item.description}${item.choose?.length ? ` Choose for: ${item.choose.join('; ')}.` : ''}`),
-    'Then keep it current as you work: tendril session status "…" [--phase working|waiting|blocked], tendril session todo set \'["…"]\' / todo start|done ID, tendril session point "…" --kind decision|finding|risk, tendril session event "…" --kind milestone|test|commit, tendril session artifact "PR #12" --url …, tendril session metric cpu 42 --unit %.',
-    'Ask before risky steps with tendril session approval "…" and wait for the decision. Page messages arrive in your context after tool calls and at turn end; answer with tendril session reply --to ID "…". When the person wants to steer while you are idle, keep tendril session wait running as a background task and run it again after each message.',
+    `Tendriller session pages and Project Hubs are available in this environment (workspace ${workspaceRoot ?? process.env.TENDRIL_WORKSPACE}).`,
+    ...(hubSlug ? [
+      `This repository has a central Project Command Center (${hubSlug}). Prefer joining it for shared multi-agent state, channels, worktrees, plans, and custom widgets:`,
+      `  tendril hub join --handle <distinct-handle> --title "<short task title>" --goal "<one sentence>"`,
+    ] : []),
+    'Rules: a one-off question gets no page unless the user explicitly asks. When real implementation work starts (several steps, minutes or longer), or whenever the person asks, choose a descriptive, distinct --handle for this session (never a generic placeholder like personal-agent or agent), connect to the Project Hub (`tendril hub join`) or start a standalone companion page, and give them its URL:',
+    `  tendril session start${sessionFlag} --handle <distinct-handle> --template <name> --title "<short task title>" --goal "<one sentence>"`,
+    'The first session auto-starts the shared on-demand Tendriller client (or reuses an existing one) and stops it once all sessions end.',
+    hasRepoTemplates
+      ? 'Prefer this repo\'s bespoke templates (`[repo]`) when they match the task:'
+      : 'Choose the template that matches the conversation (or scaffold repo-specific ones in `.tendriller/templates/` with `tendril template new <name> --from session --repo .`):',
+    ...templates.map(item => {
+      const presetList = item.presets ? Object.keys(item.presets) : [];
+      const presetNote = presetList.length ? ` Presets (--preset): ${presetList.join(', ')}.` : '';
+      return `  - ${item.scope === 'repo' ? '[repo] ' : ''}${item.name}: ${item.description}${item.choose?.length ? ` Choose for: ${item.choose.join('; ')}.` : ''}${presetNote}`;
+    }),
+    `Keep it current as you work: tendril session status "…" [--phase working|waiting|blocked], tendril session todo set '["…"]' / todo start|done ID, tendril session point "…" --kind decision|finding|risk [--severity P0|P1|P2] [--file path] [--meta JSON], tendril session event "…" --kind milestone|test|commit, tendril session data set <key> <json>, tendril session artifact "PR #12" --url …, tendril session metric cpu 42 --unit %.`,
+    'Ask before risky steps with tendril session approval "…" and wait for the decision. Answer page messages with tendril session reply --to ID "…".',
+    waitHint,
+    endHint,
   ].join('\n');
 }
 
-/** `tendril session hook session-start|prompt|post-tool|stop|session-end` for Claude Code. */
-export async function claudeHook(workspace, event, flags, { signal, input: given } = {}) {
+function formatContextOutput(harness, eventName, context) {
+  if (harness === 'antigravity') {
+    return { injectSteps: [{ systemMessage: { systemMessage: context } }] };
+  }
+  return { hookSpecificOutput: { hookEventName: eventName, additionalContext: context } };
+}
+
+function formatStopBlockOutput(harness, reason) {
+  if (harness === 'antigravity') {
+    return { decision: 'continue', reason };
+  }
+  return { decision: 'block', reason };
+}
+
+function normalizeEvent(event, input = {}) {
+  const raw = String(event ?? input.hookEventName ?? input.hook_event_name ?? '').trim().toLowerCase();
+  if (raw === 'session-start' || raw === 'sessionstart') return 'session-start';
+  if (raw === 'prompt' || raw === 'userpromptsubmit' || raw === 'user-prompt-submit') return 'prompt';
+  if (raw === 'pre-invocation' || raw === 'preinvocation') return 'pre-invocation';
+  if (raw === 'post-tool' || raw === 'posttooluse' || raw === 'post-tool-use') return 'post-tool';
+  if (raw === 'stop') return 'stop';
+  if (raw === 'session-end' || raw === 'sessionend') return 'session-end';
+  return raw;
+}
+
+/**
+ * `tendril session hook [--harness claude|codex|antigravity] session-start|prompt|pre-invocation|post-tool|stop|session-end`
+ */
+export async function harnessHook(workspace, event, flags = {}, { signal, input: given } = {}) {
   const input = given ?? await readStdin();
-  const sessionId = typeof input.session_id === 'string' && SESSION_ID.test(input.session_id) ? input.session_id : sessionIdFrom(flags);
+  const harness = normalizeHarness(flags.harness ?? flags.host, input);
+  const ev = normalizeEvent(event, input);
+  const rawId = typeof input.session_id === 'string'
+    ? input.session_id
+    : typeof input.conversationId === 'string'
+      ? input.conversationId
+      : null;
+  const sessionId = rawId && SESSION_ID.test(rawId) ? rawId : sessionIdFrom(flags);
   if (!sessionId) return undefined;
   try {
     const instance = await findSessionInstance(workspace.root, sessionId);
-    if (event === 'session-start') {
-      const record = (await readRecord(workspace, sessionId)) ?? { id: sessionId, delivered: [] };
-      await writeRecord(workspace, sessionId, { ...record, id: sessionId, host: 'claude-code', cwd: input.cwd ?? process.cwd(), source: input.source ?? 'startup', seenAt: new Date().toISOString(), ...(instance ? { slug: instance.slug } : {}) });
-      // Later Bash calls find the workspace and its `tendril` without a global install.
-      if (process.env.CLAUDE_ENV_FILE) await writeFile(process.env.CLAUDE_ENV_FILE, `export TENDRIL_WORKSPACE=${JSON.stringify(workspace.root)}\nexport PATH=${JSON.stringify(join(workspace.root, 'node_modules', '.bin'))}:"$PATH"\n`, { flag: 'a' });
+    const existingRecord = await readRecord(workspace, sessionId);
+    const hubSession = existingRecord?.hub && typeof existingRecord.hub === 'object' ? existingRecord.hub : null;
+    const sessionEnded = Boolean(existingRecord?.endedAt);
+    if (ev === 'session-start') {
+      const prev = existingRecord ?? { id: sessionId, delivered: [] };
+      await writeRecord(workspace, sessionId, {
+        ...prev,
+        id: sessionId,
+        host: harness,
+        cwd: input.cwd ?? process.cwd(),
+        source: input.source ?? 'startup',
+        seenAt: new Date().toISOString(),
+        ...(instance ? { slug: instance.slug } : {}),
+      });
+      // Claude Code: export TENDRIL_WORKSPACE and local node_modules/.bin to later Bash calls.
+      if (harness === 'claude-code' && process.env.CLAUDE_ENV_FILE) {
+        await writeFile(
+          process.env.CLAUDE_ENV_FILE,
+          `export TENDRIL_WORKSPACE=${JSON.stringify(workspace.root)}\nexport PATH=${JSON.stringify(join(workspace.root, 'node_modules', '.bin'))}:"$PATH"\n`,
+          { flag: 'a' },
+        );
+      }
       let context;
-      if (instance) {
+      if (instance && !sessionEnded) {
+        await acquireLease(workspace, { sessionId, host: harness, slug: instance.slug }).catch(() => {});
+        if (!flags['no-auto-agent']) await ensureAgentRunning(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), signal }).catch(() => {});
         const page = await workspace.page(instance.slug);
         const pending = await pendingFor(workspace, instance, sessionId, { includeDelivered: true, signal }).catch(() => []);
         context = `This session's companion page is ${page.page_url} (tendril page ${instance.slug}). Keep it current with tendril session status/todo/event/point.${pending.length ? '\n' + messageInstructions(pending) : ''}`;
         if (pending.length) await markDelivered(workspace, sessionId, pending.map(keyOf));
-      } else if (flags.eager) {
-        const started = await startSession(workspace, { ...flags, 'agent-session': sessionId, host: 'claude-code' }, signal);
+      } else if (hubSession?.slug && !sessionEnded) {
+        const leaseId = `hub:${hubSession.sessionId ?? sessionId}`;
+        await acquireLease(workspace, { sessionId: leaseId, host: harness, slug: hubSession.slug }).catch(() => {});
+        if (!flags['no-auto-agent']) await ensureAgentRunning(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), signal }).catch(() => {});
+        const page = await workspace.page(hubSession.slug).catch(() => null);
+        const { pendingHubMessages } = await import('./hub.mjs');
+        const pending = await pendingHubMessages(workspace, { slug: hubSession.slug, handle: hubSession.handle, channel: hubSession.channel, signal }).catch(() => []);
+        context = `This session is connected to Project Hub ${page?.page_url ?? hubSession.slug} as @${hubSession.handle} in #${hubSession.channel ?? 'main'}. Keep it current with tendril hub status/say/plan/widget and close with tendril hub end --handle ${hubSession.handle}.${pending.length ? '\n' + hubMessageInstructions(pending, hubSession) : ''}`;
+        if (pending.length) await markDelivered(workspace, sessionId, pending.map(keyOf));
+      } else if (flags.eager && !sessionEnded) {
+        const started = await startSession(workspace, { ...flags, 'agent-session': sessionId, host: harness }, signal);
         context = `This session's companion page is ${started.open_url ?? started.page_url}. Give the person this URL. Keep it current with tendril session status/todo/event/point.`;
       } else {
         process.env.TENDRIL_WORKSPACE ??= workspace.root;
-        context = startGuidance((await listTemplates(workspace.root)).filter(item => item.session));
+        const hookRepo = repoRoot(input.cwd ?? process.cwd());
+        const { findHubConfig } = await import('./hub.mjs');
+        const hubConfig = await findHubConfig(input.cwd ?? process.cwd()).catch(() => null);
+        const hubSlug = hubConfig?.config.slug ?? null;
+        context = startGuidance((await listTemplates(workspace.root, { ...(hookRepo ? { repoRoot: hookRepo } : {}) })).filter(item => item.session), { workspaceRoot: workspace.root, harness, sessionId, hubSlug });
       }
-      return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } };
+      return formatContextOutput(harness, 'SessionStart', context);
     }
-    if (!instance) return undefined;
-    if (event === 'session-end') {
-      if (flags.keep) return undefined;
-      await endSession(workspace, instance, { summary: input.reason === 'clear' ? 'Session cleared' : 'Session ended' }, signal);
+
+    if (ev === 'session-end') {
+      const summary = input.reason === 'clear' ? 'Session cleared' : 'Session ended';
+      if (hubSession?.slug && !sessionEnded && !flags.keep) {
+        const { endHubSessionRecord } = await import('./hub.mjs');
+        await endHubSessionRecord(workspace, {
+          slug: hubSession.slug,
+          sessionId: hubSession.sessionId ?? sessionId,
+          handle: hubSession.handle,
+          recordId: sessionId,
+          summary,
+          signal,
+        }).catch(() => {});
+      }
+      if (!instance || sessionEnded || flags.keep) {
+        await releaseLease(workspace, sessionId).catch(() => {});
+        if (hubSession?.sessionId) await releaseLease(workspace, `hub:${hubSession.sessionId}`).catch(() => {});
+        return undefined;
+      }
+      await endSession(workspace, instance, { summary }, signal, { sessionId });
       return undefined;
     }
-    if (event === 'post-tool') {
-      // At most one check every 10 s while tools run; most tool calls cost one file read.
+
+    if ((!instance && !hubSession?.slug) || sessionEnded) {
+      if (ev === 'stop' && harness === 'antigravity' && input.fullyIdle) {
+        await releaseLease(workspace, sessionId).catch(() => {});
+        if (hubSession?.sessionId) await releaseLease(workspace, `hub:${hubSession.sessionId}`).catch(() => {});
+      }
+      return undefined;
+    }
+
+    const activeSlug = instance ? instance.slug : hubSession.slug;
+    const activeLeaseId = instance ? sessionId : `hub:${hubSession.sessionId ?? sessionId}`;
+
+    // Active session (standalone companion or hub-only): refresh its lease (do not re-create on stop).
+    await touchLease(workspace, activeLeaseId, { slug: activeSlug, host: harness, create: ev !== 'stop' }).catch(() => {});
+
+    if (ev === 'post-tool' || (ev === 'pre-invocation' && Number(input.invocationNum ?? 0) > 0)) {
+      const intervalSec = Number(flags.every ?? (ev === 'pre-invocation' ? 8 : 10));
       const record = (await readRecord(workspace, sessionId)) ?? { id: sessionId, delivered: [] };
-      if (Date.now() - (record.checkedAt ?? 0) < Number(flags.every ?? 10) * 1000) return undefined;
+      if (Date.now() - (record.checkedAt ?? 0) < intervalSec * 1000) return undefined;
       await writeRecord(workspace, sessionId, { ...record, checkedAt: Date.now() });
     }
-    const fresh = await pendingFor(workspace, instance, sessionId, { signal });
-    if (event === 'stop') {
-      // Keep working while page messages wait: block this stop once per message.
-      if (!fresh.length) return undefined;
-      await markDelivered(workspace, sessionId, fresh.map(keyOf));
-      return { decision: 'block', reason: messageInstructions(fresh) };
+
+    const fetchFresh = async () => {
+      if (instance) return pendingFor(workspace, instance, sessionId, { signal });
+      const { pendingHubMessages } = await import('./hub.mjs');
+      const delivered = new Set((await readRecord(workspace, sessionId))?.delivered ?? []);
+      const pending = await pendingHubMessages(workspace, { slug: hubSession.slug, handle: hubSession.handle, channel: hubSession.channel, signal });
+      return pending.filter(message => !delivered.has(keyOf(message)));
+    };
+    const formatFresh = fresh => instance ? messageInstructions(fresh) : hubMessageInstructions(fresh, hubSession);
+
+    if (ev === 'stop') {
+      const alreadyContinuing = input.stop_hook_active === true || input.continuationActive === true;
+      if (alreadyContinuing) return undefined;
+      const fresh = await fetchFresh().catch(() => []);
+      if (fresh.length) {
+        await markDelivered(workspace, sessionId, fresh.map(keyOf));
+        return formatStopBlockOutput(harness, formatFresh(fresh));
+      }
+      // Antigravity has no SessionEnd event: trim idle lease TTL when fully idle so an abandoned
+      // conversation does not hold an on-demand daemon open forever.
+      if (harness === 'antigravity' && input.fullyIdle === true) {
+        await touchLease(workspace, activeLeaseId, { slug: activeSlug, ttlMs: 15 * 60_000 }).catch(() => {});
+      }
+      return undefined;
     }
+
+    const fresh = await fetchFresh();
     if (!fresh.length) return undefined;
     await markDelivered(workspace, sessionId, fresh.map(keyOf));
-    return { hookSpecificOutput: { hookEventName: event === 'prompt' ? 'UserPromptSubmit' : 'PostToolUse', additionalContext: messageInstructions(fresh) } };
+    const eventName = ev === 'prompt' ? 'UserPromptSubmit' : ev === 'pre-invocation' ? 'PreInvocation' : 'PostToolUse';
+    return formatContextOutput(harness, eventName, formatFresh(fresh));
   } catch { return undefined; }
 }
 
-/** The `.claude/settings.json` hooks block for this workspace (absolute paths). */
-export function claudeHooksConfig(workspace, flags = {}) {
-  const cli = flags.cli ?? join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs');
-  if (!flags.cli && !existsSync(cli)) throw fail('tendril_cli_missing', `${cli} is missing; run npm ci --ignore-scripts in the workspace, or pass --cli PATH.`, 1);
-  const command = event => `node ${JSON.stringify(cli)} --workspace ${JSON.stringify(workspace.root)} session hook ${event}${event === 'session-start' && flags.eager ? ' --eager' : ''}`;
-  const entry = (event, timeout, matcher) => [{ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: command(event), timeout }] }];
+/** Backwards-compatible alias for Claude Code hook callers/tests. */
+export const claudeHook = (workspace, event, flags = {}, options = {}) =>
+  harnessHook(workspace, event, { harness: 'claude', ...flags }, options);
+
+function buildHookCommand(workspace, { harness, event, portable = false, eager = false, cli } = {}) {
+  const harnessFlag = harness && harness !== 'claude-code' ? ` --harness ${harness}` : '';
+  const eagerFlag = event === 'session-start' && eager ? ' --eager' : '';
+  if (portable) {
+    return `command -v tendril >/dev/null 2>&1 && exec tendril session hook${harnessFlag} ${event}${eagerFlag} || exit 0`;
+  }
+  const defaultMjs = join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs');
+  const isSea = process.env.TENDRILLER_SEA === '1' || /[/\\]tendril(?:-[^/\\]+)?(?:\.exe)?$/iu.test(process.execPath);
+  const resolvedCli = cli ?? (existsSync(defaultMjs) ? defaultMjs : (isSea ? process.execPath : defaultMjs));
+  if (!cli && !existsSync(resolvedCli)) throw fail('tendril_cli_missing', `${resolvedCli} is missing; run npm ci --ignore-scripts in the workspace, pass --cli PATH, or use --portable.`, 1);
+  const runner = /\.[mc]?js$/iu.test(resolvedCli) ? `node ${JSON.stringify(resolvedCli)}` : JSON.stringify(resolvedCli);
+  return `${runner} --workspace ${JSON.stringify(workspace.root)} session hook${harnessFlag} ${event}${eagerFlag}`;
+}
+
+/** Generate hook configuration for Claude Code, Codex, Antigravity, or all three. */
+export function harnessHooksConfig(workspace, flags = {}) {
+  const target = String(flags.harness ?? 'claude').trim().toLowerCase();
+  const portable = Boolean(flags.portable);
+  const eager = Boolean(flags.eager);
+  const cli = flags.cli;
+
+  const claudeOrCodex = harness => {
+    const cmd = event => buildHookCommand(workspace, { harness, event, portable, eager, cli });
+    const entry = (event, timeout, matcher) => [{ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: cmd(event), timeout }] }];
+    return {
+      hooks: {
+        SessionStart: entry('session-start', 30, 'startup|resume|clear|compact'),
+        UserPromptSubmit: entry('prompt', 10),
+        PostToolUse: entry('post-tool', 10, '*'),
+        Stop: entry('stop', 10),
+        SessionEnd: entry('session-end', 20),
+      },
+      ...(harness === 'claude-code' && !portable ? { env: { TENDRIL_WORKSPACE: workspace.root } } : {}),
+    };
+  };
+
+  const antigravity = () => {
+    const cmd = event => buildHookCommand(workspace, { harness: 'antigravity', event, portable, eager, cli });
+    return {
+      'tendriller-session': {
+        SessionStart: [{ type: 'command', command: cmd('session-start'), timeout: 30 }],
+        PreInvocation: [{ type: 'command', command: cmd('pre-invocation'), timeout: 10 }],
+        Stop: [{ type: 'command', command: cmd('stop'), timeout: 10 }],
+      },
+    };
+  };
+
+  if (target === 'claude' || target === 'claude-code') return claudeOrCodex('claude-code');
+  if (target === 'codex') return claudeOrCodex('codex');
+  if (target === 'antigravity' || target === 'agy') return antigravity();
+  if (target === 'all') {
+    return {
+      claude: { file: '.claude/settings.json', config: claudeOrCodex('claude-code') },
+      codex: { file: '.codex/hooks.json', config: claudeOrCodex('codex') },
+      antigravity: { file: '.agents/hooks.json', config: antigravity() },
+    };
+  }
+  throw fail('harness_unknown', `Unknown --harness ${target}. Use claude, codex, antigravity or all.`);
+}
+
+/** Backwards-compatible alias for Claude Code hooks-config callers/tests. */
+export const claudeHooksConfig = (workspace, flags = {}) => harnessHooksConfig(workspace, { ...flags, harness: 'claude' });
+
+const isTendrilHookEntry = entry => {
+  const list = Array.isArray(entry?.hooks) ? entry.hooks : [entry];
+  return list.some(h => typeof h?.command === 'string' && /\btendril(?:\.mjs)?["']?\s+.*session\s+hook\b/u.test(h.command));
+};
+
+async function mergeJsonFile(filePath, mutator) {
+  let existing = {};
+  let existed = false;
+  if (existsSync(filePath)) {
+    existed = true;
+    try { existing = JSON.parse(await readFile(filePath, 'utf8')); }
+    catch { throw fail('hook_config_invalid', `${filePath} is not valid JSON; fix it before running tendril session install.`, 1); }
+  }
+  const next = mutator(existing);
+  await mkdir(join(filePath, '..'), { recursive: true });
+  const tmp = `${filePath}.${randomBytes(6).toString('hex')}.tmp`;
+  await writeFile(tmp, JSON.stringify(next, null, 2) + '\n');
+  await rename(tmp, filePath);
+  return { file: filePath, status: existed ? 'updated' : 'created' };
+}
+
+function mergeHookMap(existingHooks, incomingHooks) {
+  const merged = { ...(existingHooks && typeof existingHooks === 'object' ? existingHooks : {}) };
+  for (const [event, entries] of Object.entries(incomingHooks)) {
+    const prev = Array.isArray(merged[event]) ? merged[event].filter(item => !isTendrilHookEntry(item)) : [];
+    merged[event] = [...prev, ...entries];
+  }
+  return merged;
+}
+
+/**
+ * Install per-repo session hooks for Claude Code (`.claude/settings.json`), Codex (`.codex/hooks.json`),
+ * and/or Antigravity (`.agents/hooks.json`) safely without clobbering unrelated user hooks.
+ */
+export async function installSessionHooks(workspace, flags = {}) {
+  const repo = resolve(flags.repo ?? process.cwd());
+  const raw = String(flags.harness ?? 'all').trim().toLowerCase();
+  const targets = raw === 'all' ? ['claude', 'codex', 'antigravity'] : [raw];
+  const portable = flags.portable !== false && !flags.local;
+  const written = [];
+  for (const target of targets) {
+    if (target === 'claude' || target === 'claude-code') {
+      const cfg = harnessHooksConfig(workspace, { ...flags, harness: 'claude', portable });
+      written.push(await mergeJsonFile(join(repo, '.claude', 'settings.json'), existing => ({
+        ...existing,
+        hooks: mergeHookMap(existing.hooks, cfg.hooks),
+        ...(cfg.env ? { env: { ...(existing.env ?? {}), ...cfg.env } } : {}),
+      })));
+    } else if (target === 'codex') {
+      const cfg = harnessHooksConfig(workspace, { ...flags, harness: 'codex', portable });
+      written.push(await mergeJsonFile(join(repo, '.codex', 'hooks.json'), existing => ({
+        ...existing,
+        hooks: mergeHookMap(existing.hooks, cfg.hooks),
+      })));
+    } else if (target === 'antigravity' || target === 'agy') {
+      const cfg = harnessHooksConfig(workspace, { ...flags, harness: 'antigravity', portable });
+      written.push(await mergeJsonFile(join(repo, '.agents', 'hooks.json'), existing => ({
+        ...existing,
+        ...cfg,
+      })));
+    } else {
+      throw fail('harness_unknown', `Unknown --harness ${target}. Use claude, codex, antigravity or all.`);
+    }
+  }
+  const hasRepoTemplates = existsSync(join(repo, '.tendriller', 'templates'));
   return {
-    hooks: {
-      SessionStart: entry('session-start', 30, 'startup|resume|clear|compact'),
-      UserPromptSubmit: entry('prompt', 10),
-      PostToolUse: entry('post-tool', 10, '*'),
-      Stop: entry('stop', 10),
-      SessionEnd: entry('session-end', 20),
-    },
-    env: { TENDRIL_WORKSPACE: workspace.root },
+    repo,
+    portable,
+    files: written,
+    hasRepoTemplates,
+    next: portable
+      ? (hasRepoTemplates
+        ? 'Commit the hook files and .tendriller/templates/, set your machine default once (`tendril workspace default <workspace-dir>`), and ensure `tendril` is on PATH. Contributors without Tendriller see zero noise (hooks fail open).'
+        : 'Before relying on the generic session page, design 2–3 bespoke repo templates in `.tendriller/templates/` (`tendril template new <name> --from session --repo .`) tailored to your recurring tasks and verify them visually at desktop and phone widths. Then commit the hooks + templates and run `tendril workspace default <workspace-dir>` once.')
+      : 'Local hooks installed with absolute paths (keep out of Git or rerun with --portable to share).',
   };
 }

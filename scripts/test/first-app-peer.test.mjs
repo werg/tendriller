@@ -15,7 +15,16 @@ const APPLICATION = 'f'.repeat(64);
 // (public session with identity.publicKey, status/onStatus, query, command/materialized) plus the
 // separate participation controller. Cleanup order is recorded so close semantics are observed.
 const files = {
-  'shared/native-page.mjs': `export async function openNativePage(context) {
+  'node_modules/@tendriller/kit/package.json': JSON.stringify({
+    name: '@tendriller/kit',
+    type: 'module',
+    exports: {
+      './native-page': './native-page.mjs',
+      './media/*': './media/*.mjs',
+      './helpers/*': './helpers/*.mjs',
+    },
+  }),
+  'node_modules/@tendriller/kit/native-page.mjs': `export async function openNativePage(context) {
   const calls = globalThis.__qualificationCalls, status = { canAuthor: true, phase: 'ready', database: 'ready', materializationError: null, connectionRevision: 3 };
   if (globalThis.__qualificationFailOpen) throw Error('open failed');
   const signal = new AbortController().signal;
@@ -31,15 +40,14 @@ const files = {
     command: async (name, input, options) => { globalThis.__qualificationCommands.push({ name, input, options }); return operation(options.operationId, input); },
     close: async () => { throw Error('The page owner closes the session, never the qualification page directly'); } };
   const participation = { status: { phase: 'connected', connectedPeers: [${JSON.stringify(browser)}], connectionRevision: 3 },
-    pendingWork: { network: false, checkpoint: { evaluating: false, scheduled: false, deferred: false, writing: false, auditScheduled: true, auditing: false }, controlSnapshot: false },
     // The rendezvous controller reports only the selected live route kind, never application byte counters.
     onStatus: () => () => {}, diagnostics: async () => [{ peerId: ${JSON.stringify(browser)}, kind: 'direct' }] };
   return { session, participation, ownerInstanceId: 'owner-instance', async close() { calls.push('owner'); } };
 }`,
-  'shared/media/inference-service.mjs': `export function servePeerInference({ allowedDevices, maxRequests }) {
+  'node_modules/@tendriller/kit/media/inference-service.mjs': `export function servePeerInference({ allowedDevices, maxRequests }) {
   return { snapshot: () => ({ admitted: 0, allowedDevices, maxRequests }), async close() { globalThis.__qualificationCalls.push('inference'); } };
 }`,
-  'shared/helpers/signal-request.mjs': `export function serveSignalRequests(_session, { signal }) {
+  'node_modules/@tendriller/kit/helpers/signal-request.mjs': `export function serveSignalRequests(_session, { signal }) {
   return new Promise(resolve => signal.addEventListener('abort', () => { globalThis.__qualificationCalls.push('requests'); resolve(); }, { once: true }));
 }
 `,
@@ -125,9 +133,6 @@ test('local readiness and diagnostics use local status only and expose separate 
   assert.equal(diagnostics.participation.phase, 'connected');
   assert.equal(diagnostics.setupReadiness.ready, true);
   assert.equal(diagnostics.signalRequests.state, 'running');
-  const work = await peer.request('pending-work');
-  assert.equal(work.network, false);
-  assert.equal(work.checkpoint.auditScheduled, true, 'reports local audit work separately from network settlement');
   await owner.close();
 });
 

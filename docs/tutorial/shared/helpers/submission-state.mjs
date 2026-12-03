@@ -4,19 +4,19 @@ export function createSubmissionState(onChange = () => {}) {
   const snapshot = () => {
     const waitingKeys = state.admissionPhase === 'waiting-keys';
     const available = state.attached && state.keyReady && state.storageReady && !waitingKeys && state.admissionPhase !== 'removed';
-    const keyMessage = state.admissionPhase === 'removed' ? 'This browser was removed from the page. New edits are disabled; its local copy and keys are deleted from this device once the removal is confirmed.'
-      : state.admissionPhase === 'waiting-approval' ? 'This browser is waiting for approval in paranoid mode. See Devices and access.'
-      : waitingKeys ? 'This browser is admitted and waiting for the latest page key. See Devices and access.'
-      : state.readOnly ? 'This browser has read-only access to this page.'
-      : 'This device is waiting to be admitted to the page. See Devices and access; admitted devices can continue writing.';
+    const keyMessage = state.admissionPhase === 'removed' ? 'This browser was removed from the page, so it can’t make changes. Its copy and keys are deleted here once the removal is confirmed.'
+      : state.admissionPhase === 'waiting-approval' ? 'This browser is waiting for an administrator to approve it. Your draft is kept; see Devices & access.'
+      : waitingKeys ? 'You’re in. This browser is waiting for the latest page key from another device; your draft is kept.'
+      : state.readOnly ? 'You can read this page but not change it. Ask an administrator for edit access.'
+      : 'This device is waiting to be admitted to the page. Your draft is kept; see Devices & access to let it in.';
     return Object.freeze({ ...state, available, canSubmit: available && !state.working,
       canInspect: state.attached && !state.working && Boolean(state.selected),
       canRetry: available && !state.working && Boolean(state.selected) && Boolean(state.observed?.stored || state.pending?.operationId === state.selected) && !state.observed?.excluded,
-      message: !state.attached ? 'Opening this device’s retained local session. Your draft remains editable.'
+      message: !state.attached ? 'Opening your copy on this device… You can keep typing.'
         : (!state.keyReady || waitingKeys || state.admissionPhase === 'removed') ? keyMessage
-        : !state.storageReady ? 'Local storage is unavailable. Your draft has not been submitted.'
-        : state.working ? 'Storing the exact signed intent on this device.'
-        : 'Save is available, including offline. Materialized outcomes can change when earlier work arrives.',
+        : !state.storageReady ? 'Local storage is unavailable, so nothing was saved yet. Your draft is still here.'
+        : state.working ? 'Saving on this device…'
+        : 'Save is available, including offline. Results can still shift if an earlier edit from another device arrives.',
     });
   };
   const update = patch => { state = { ...state, ...patch }; onChange(snapshot()); };
@@ -31,6 +31,6 @@ export function createSubmissionState(onChange = () => {}) {
       if (!snapshot()[kind === 'retry' ? 'canRetry' : 'canSubmit']) throw Error(snapshot().message);
       update({ working: true }); return () => update({ working: false });
     },
-    failure(error, original) { return `${error.message ?? error} ${original ? `Inspect or retry the retained operation ${original.operationId} with its original input and ID.` : 'No durable acknowledgment was received; keep your draft and inspect the original operation before retrying.'}`; },
+    failure(error, original) { return `${String(error.message ?? error).replace(/\.$/, '')}. ${original ? `Your change is kept as ${original.operationId}: send it again from Needs attention; it won’t be duplicated.` : 'No durable acknowledgment was received; keep your draft and inspect the original operation before retrying.'}`; },
   };
 }

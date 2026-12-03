@@ -81,7 +81,7 @@ describe('boot hints', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('Content-Type')).toBe('application/wasm');
       expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
-      if (url.includes('_publications/')) expect(response.headers.get('Cache-Control')).toBe('private, max-age=31536000, immutable');
+      if (url.includes('_publications/')) expect(response.headers.get('Cache-Control')).toBe('private, max-age=300');
     }
   });
 });

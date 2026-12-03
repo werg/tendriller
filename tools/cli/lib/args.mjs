@@ -1,12 +1,22 @@
 // Minimal argument parser. Flags in BOOLEAN never take a value; every other
 // `--flag` takes the next argument (or `--flag=value`). `--` ends flag parsing.
 // Short flags: -f (file), -h (help).
+//
+// A switch missing here silently takes the next argument as its value (`--from-dir --message M`
+// fails, `--from-dir dir` eats the folder). tools/cli/test/args.test.mjs keeps this set in step
+// with the help text: every flag written bare in a `[...]` group there, and every flag the CLI reads
+// with `Boolean(flags…)`, must be listed; no flag documented with a value may be.
 
 export const BOOLEAN = new Set([
   "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
   "check-network", "all", "check", "clear", "reassign", "swap", "writer", "admin",
-  "open", "public", "latest", "pack", "skip-dry-run", "wasi", "no-schema", "no-dedup",
-  "plan", "force", "keep-local", "no-publish", "keep", "dry-run", "eager", "follow-parent", "keep-parent-writers", "announce",
+  "open", "public", "latest", "pack", "verify", "closed-imports", "skip-dry-run", "wasi", "no-schema", "no-dedup",
+  "plan", "force", "keep-local", "no-install", "no-publish", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
+  "paranoid", "no-paranoid", "hidden", "restricted", "archived", "apply",
+  // session, hub, tunnel & on-demand daemon
+  "on-demand", "no-auto-agent", "portable", "local", "done", "once", "with-preview", "allow-readers",
+  // source
+  "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell",
 ]);
 /** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
 export const REPEATABLE = new Set(["param"]);

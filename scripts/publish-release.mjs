@@ -18,7 +18,7 @@ if (manifest.source_commit !== source || (process.env.GITHUB_SHA && process.env.
   throw new Error('The release manifest and workflow must identify the exact checked-out source commit.');
 }
 const tag = `source-${source}`;
-verifyReleaseArtifacts(root, manifest);
+verifyReleaseArtifacts(root, manifest, { requireSea: true });
 
 // Callers may add generated metadata files after the ref; discovery is always last.
 const files = [...manifest.artifacts.map(artifact => artifact.file), ...process.argv.slice(3), 'manifest.json'];

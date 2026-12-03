@@ -12,14 +12,15 @@ import { requireHostAttestationIdentity } from './host-attestation';
 import { HttpError } from './http';
 import { notifyDiscoveryWatchers } from './discovery';
 import { withAuthorityMutation } from './authority';
-import { activeLogId, admissionPolicy, recordMemberAccount, rosterMembers, type ControlInvite, type ControlState } from './control-state';
+import { activeLogId, admissionPolicy, isParanoid, memberAccountIds, publicationsBranches, recordMemberAccount, rosterMembers, type ControlInvite, type ControlState } from './control-state';
+import { sendPushNotification, vapidConfig } from './push';
 import { readControlState } from './control-replay';
-import { maybeSignGroupAttestation } from './groups/org-groups';
 import type { Tendril } from './tendril';
 
 /** Attestations are short-lived evidence; online members admit within minutes. */
 export const ATTESTATION_TTL_MS = 10 * 60_000;
-const PENDING_LIMIT = 64;
+/** Pending host attestations kept per page (newest first): enough for a class or an event joining at once. */
+const PENDING_LIMIT = 1024;
 
 export type HostAttestationV2Payload = HostAttestationPayload & {
   readonly subject: 'device' | 'agent';
@@ -36,6 +37,12 @@ export type HostAttestationV2Payload = HostAttestationPayload & {
   readonly inviteId: string | null;
   readonly issuedAt: number;
   readonly nonce: string;
+  /**
+   * The account's verified org groups that this page's on-log policies name (`$admission`
+   * group rules, `$publications` `read.groups`): canonical (lowercase, ascending, distinct, at
+   * most `MAX_ATTESTED_GROUPS`). Absent for agents. Branch reads by group use only these.
+   */
+  readonly groups?: readonly string[];
 };
 
 export interface SignedHostAttestationV2 {
@@ -110,12 +117,15 @@ const randomHex = (bytes: number) => bytesToHex(crypto.getRandomValues(new Uint8
 
 async function signAttestation(
   t: Tendril,
-  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'label' | 'inviteId'> & { readonly pqWrapKey?: string },
+  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'label' | 'inviteId'> & { readonly pqWrapKey?: string; readonly groups?: readonly string[] },
 ): Promise<SignedHostAttestationV2> {
   const host = await requireHostAttestationIdentity(t.env);
   const now = t.now();
   const logId = activeLogId(t);
+  // One host-attestation primitive: a member record (`grant: 'member'`) here; a host pass is the
+  // same record with `grant: 'pass'` (`issueHostPass`, authority.ts).
   const payload: HostAttestationV2Payload = {
+    grant: 'member',
     subject: fields.subject,
     pageId: t.tid,
     logId,
@@ -126,6 +136,7 @@ async function signAttestation(
     ...(fields.pqWrapKey ? { pqWrapKey: fields.pqWrapKey } : {}),
     label: fields.label,
     inviteId: fields.inviteId,
+    ...(fields.groups ? { groups: [...fields.groups] } : {}),
     issuedAt: now,
     expiresAtMs: now + ATTESTATION_TTL_MS,
     nonce: randomHex(32),
@@ -228,6 +239,7 @@ export async function attestDevice(
     ...(input.pqWrapKey ? { pqWrapKey: input.pqWrapKey } : {}),
     label: 'Browser device',
     inviteId: checked?.invite.inviteId ?? null,
+    groups: await attestedGroups(t, state, input.accountId),
   });
   t.transaction(() => {
     input.commit();
@@ -235,7 +247,14 @@ export async function attestDevice(
     recordMemberAccount(t, input.publicKey, input.accountId);
     retainAttestation(t, signed, state);
   });
-  await maybeSignGroupAttestation(t, { accountId: input.accountId, publicKey: input.publicKey, wrapKey: input.wrapKey }).catch(() => null);
+  // A paranoid page holds another device of a member account for one administrator approval: tell
+  // the owner's subscribed devices (Web Push, when the page has subscriptions) with the fingerprint.
+  if (state && isParanoid(state) && memberAccountIds(state).includes(input.accountId) && vapidConfig(t.env)) {
+    const fingerprint = (input.publicKey.slice(0, 16).match(/.{4}/g) ?? []).join(' ');
+    t.ctx.waitUntil(sendPushNotification(t, { title: 'A new device wants to join', tag: 'admission',
+      body: `A member's account is adding a new device (fingerprint ${fingerprint}). Approve or deny it in Devices and access.` },
+      fetch, { roles: ['owner'] }).then(() => undefined, () => undefined));
+  }
   return signed;
 }
 
@@ -273,4 +292,106 @@ export async function attestGrantedAgent(t: Tendril, agentId: string): Promise<v
     if (error instanceof HttpError && ['attestation_unconfigured', 'agent_grant_changed', 'agent_grant_required'].includes(error.code)) return;
     throw error;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Attested org groups
+
+/** Groups one attestation names at most (the `chronolog/admission` bound). */
+export const MAX_ATTESTED_GROUPS = 256;
+
+/** Org groups this page's signed policies name: `$admission` group rules and `$publications` `read.groups`. */
+export function pageReferencedGroups(state: ControlState | null): Set<string> {
+  const out = new Set<string>();
+  if (!state) return out;
+  for (const rule of admissionPolicy(state)?.groupPolicy?.rules ?? []) if (typeof rule?.group === 'string') out.add(rule.group.toLowerCase());
+  for (const entry of Object.values(publicationsBranches(state).branches)) {
+    const groups = (entry.policy as { read?: { groups?: unknown } } | undefined)?.read?.groups;
+    if (Array.isArray(groups)) for (const g of groups) if (typeof g === 'string') out.add(g.toLowerCase());
+  }
+  return out;
+}
+
+/**
+ * The groups a fresh attestation for `accountId` carries: its verified org groups (the
+ * `identity_groups` rows the sign-in sync and org webhooks keep, the one source of group
+ * membership) that this page's policies name. Only those: `$admission` is public control data,
+ * so an account's other memberships never reach the log. A group stays until the host observes
+ * the departure (the sync or webhook deletes the row), not merely until its sync TTL lapses.
+ */
+export async function attestedGroups(t: Tendril, state: ControlState | null, accountId: string): Promise<string[]> {
+  return (await attestedGroupsByAccount(t, state, [accountId])).get(accountId) ?? [];
+}
+
+async function attestedGroupsByAccount(t: Tendril, state: ControlState | null, accountIds: readonly string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>(accountIds.map(id => [id, []]));
+  const named = pageReferencedGroups(state);
+  if (named.size === 0 || accountIds.length === 0 || !t.env.ACCOUNTS) return out;
+  const held = new Map<string, Set<string>>();
+  for (let i = 0; i < accountIds.length; i += 90) {
+    const chunk = accountIds.slice(i, i + 90);
+    const rows = await t.env.ACCOUNTS.prepare(`SELECT DISTINCT account_id, group_id FROM identity_groups WHERE account_id IN (${chunk.map(() => '?').join(',')})`)
+      .bind(...chunk).all<{ account_id: string; group_id: string }>();
+    for (const row of rows.results) {
+      const group = row.group_id.toLowerCase();
+      if (!named.has(group)) continue;
+      const set = held.get(row.account_id) ?? new Set<string>();
+      set.add(group);
+      held.set(row.account_id, set);
+    }
+  }
+  for (const [account, set] of held) out.set(account, [...set].sort().slice(0, MAX_ATTESTED_GROUPS));
+  return out;
+}
+
+const sameGroups = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((g, i) => g === b[i]);
+
+interface AttestedMemberLike {
+  readonly publicKey: string;
+  readonly wrapKey?: string;
+  readonly pqWrapKey?: string;
+  readonly attested?: { readonly accountId?: string; readonly subject?: string; readonly attestation?: { readonly payload?: Partial<HostAttestationV2Payload> } };
+}
+
+/**
+ * Newer attestations for members whose verified groups no longer match their recorded ones
+ * (joined or left a group, or a policy started or stopped naming one). An online administrator
+ * submits each as `$admission` `refreshAttestation`; the reducer verifies it like an admission and
+ * changes only the member's `attested` record. Reused while unexpired, so polling signs nothing new.
+ */
+export async function groupAttestationRefreshes(t: Tendril, state: ControlState | null): Promise<SignedHostAttestationV2[]> {
+  if (!state) return [];
+  // The full `$admission` member records (`rosterMembers` keeps only roles).
+  const members = (state.control.roster.members as unknown as AttestedMemberLike[]).filter(m => {
+    const att = m.attested;
+    return typeof m.wrapKey === 'string' && att?.subject === 'device' && typeof att.accountId === 'string' && att.attestation?.payload?.publicKey === m.publicKey;
+  });
+  if (!members.length) return [];
+  const desired = await attestedGroupsByAccount(t, state, [...new Set(members.map(m => m.attested!.accountId!))]);
+  const cached = t.db.get<Record<string, SignedHostAttestationV2>>('attestation_refreshes', {});
+  const next: Record<string, SignedHostAttestationV2> = {};
+  const out: SignedHostAttestationV2[] = [];
+  const fresh = (rec: SignedHostAttestationV2) => rec.payload.expiresAtMs - t.now() > ATTESTATION_TTL_MS / 2;
+  for (const m of members) {
+    const recorded = m.attested!.attestation!.payload!;
+    const want = desired.get(m.attested!.accountId!) ?? [];
+    if (sameGroups(Array.isArray(recorded.groups) ? recorded.groups : [], want)) continue;
+    const prior = cached[m.publicKey];
+    const reuse = prior && fresh(prior) && sameGroups(prior.payload.groups ?? [], want) && prior.payload.wrapKey === m.wrapKey;
+    const signed = reuse ? prior : await signAttestation(t, {
+      subject: 'device',
+      accountId: m.attested!.accountId!,
+      email: typeof recorded.email === 'string' ? recorded.email : null,
+      publicKey: m.publicKey,
+      wrapKey: m.wrapKey!,
+      ...(m.pqWrapKey ? { pqWrapKey: m.pqWrapKey } : {}),
+      label: typeof recorded.label === 'string' ? recorded.label : 'Browser device',
+      inviteId: null,
+      groups: want,
+    });
+    next[m.publicKey] = signed;
+    out.push(signed);
+  }
+  if (JSON.stringify(next) !== JSON.stringify(cached)) t.db.set('attestation_refreshes', next);
+  return out;
 }

@@ -58,6 +58,9 @@ export async function readBody(req: Request, max: number, timeoutMs = 120_000): 
   if (Number.isFinite(len) && len > max) throw new HttpError(413, "too_large", `Body exceeds ${max} bytes`);
   if (!req.body) return new ArrayBuffer(0);
   const reader = req.body.getReader();
+  // A declared length lets the body land in one exact buffer as it arrives: a large upload is then
+  // held once, not as a chunk list plus a concatenated copy.
+  const into = Number.isSafeInteger(len) && len > 0 ? new Uint8Array(len) : null;
   const chunks: Uint8Array[] = [];
   let size = 0;
   let fragments = 0;
@@ -84,17 +87,22 @@ export async function readBody(req: Request, max: number, timeoutMs = 120_000): 
         void reader.cancel().catch(() => {});
         throw new HttpError(413, "too_fragmented", "Request body exceeds its fragment limit");
       }
-      size += value.byteLength;
-      if (size > max) {
+      if (size + value.byteLength > max || (into && size + value.byteLength > into.byteLength)) {
         void reader.cancel().catch(() => {});
-        throw new HttpError(413, "too_large", `Body exceeds ${max} bytes`);
+        throw new HttpError(413, "too_large", `Body exceeds ${into ? into.byteLength : max} bytes`);
       }
-      if (value.byteLength) chunks.push(value);
+      if (into) into.set(value, size);
+      else if (value.byteLength) chunks.push(value);
+      size += value.byteLength;
     }
   } finally {
     clearTimeout(timer!);
     req.signal.removeEventListener("abort", abort);
     reader.releaseLock();
+  }
+  if (into) {
+    if (size !== into.byteLength) throw new HttpError(400, "bad_request", "Request body is shorter than its Content-Length");
+    return into.buffer;
   }
   const bytes = new Uint8Array(size);
   let offset = 0;

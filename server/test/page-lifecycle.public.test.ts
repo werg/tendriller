@@ -11,7 +11,7 @@ import { agentReq, api, apiJson, create, createPage, dashboard, inDO, joinAccoun
 import { peerApiJson } from "./peer-exchange";
 import { syncRequest } from "./sync-v3";
 import { ARCHIVE_IDLE, HEADROOM_IDLE, runQuotaCheck, runScheduledQuotaChecks } from "../src/page-lifecycle";
-import { listControlOpRows } from "../src/control-state";
+import { loadControlOpRows } from "../src/history-archive";
 
 const DAY = 86_400_000;
 const row = (id: string) => env.ACCOUNTS.prepare("SELECT state, archived_at, archive_reason, host_data_deleted_at, pinned, reserved, name, slug, last_active_at FROM tendrils WHERE id = ?")
@@ -180,14 +180,14 @@ describe("page lifecycle", () => {
     const hash = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", html)));
     const signed = await signOperationCore({ version: 1, logId: genesisLogId(genesisBytes), author: hexToBytes(author.publicKey), operationId: "pub-1",
       authorTimestampMs: BigInt(Date.now()), nonce: crypto.getRandomValues(new Uint8Array(16)), visibility: "public",
-      updates: [{ topic: "$publications", input: { action: "publish", entry: "index.html", files: [{ path: "index.html", type: "text/html", hash, size: html.length }] } }] }, author.privateKey);
+      updates: [{ topic: "$publications", input: { action: "publish", entry: "index.html", files: [{ path: "index.html", type: "text/html", hash, size: html.length }], treeRoot: `cas:sha256-${"7".repeat(64)}` } }] }, author.privateKey);
     const publication = { op: authorityRecord(encodeSignedOperation(signed)), assets: [{ hash, bytes: btoa(String.fromCharCode(...html)) }] };
     expect((await peerApiJson(owner, "publication/publish", publication)).version).toBe(1);
     const served = await req(owner.page_url);
     expect(await served.text()).toContain("Shopping list");
 
     // The peer's local copy of the public control partition.
-    const localOps = await inDO(owner.id, t => listControlOpRows(t).map(r => new Uint8Array(r.raw)));
+    const localOps = await inDO(owner.id, async t => (await loadControlOpRows(t)).map(r => new Uint8Array(r.raw)));
     expect(localOps.length).toBeGreaterThan(0);
 
     await (await bulk(owner, "archive", [owner.id])).body?.cancel();
@@ -196,7 +196,7 @@ describe("page lifecycle", () => {
     const purged = await (await bulk(owner, "delete_host_data", [owner.id])).json() as any;
     expect(purged.results[0]).toMatchObject({ ok: true, lifecycle: "host_data_deleted" });
     const residue = await inDO(owner.id, async t => ({
-      ops: listControlOpRows(t).length, current: t.db.get("current", 0), genesis: t.db.get("genesis", null) !== null,
+      ops: (await loadControlOpRows(t)).length, current: t.db.get("current", 0), genesis: t.db.get("genesis", null) !== null,
       withdrawn: t.db.get("withdrawn_versions", null),
       tombstone: t.db.get<any>("tombstone", null), files: (await t.env.FILES.list({ prefix: `t/${t.tid}/` })).objects.length,
     }));

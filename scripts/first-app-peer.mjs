@@ -15,7 +15,7 @@ export const QUALIFICATION_SOCKET_ENV = 'FIRST_APP_QUALIFICATION_SOCKET';
 // even when the required scratchpad/TMPDIR has a long pathname. No file escapes it.
 export function qualificationSocketPath(directory,slug){return directory.startsWith('@')?'\0'+directory.slice(1)+'-'+slug:directory+'/'+slug+'.sock';}
 
-export async function authenticatedTransportSnapshot(participation, peerId, session) {
+export async function authenticatedTransportSnapshot(participation, peerId, session, { allowOverlap = false } = {}) {
   // Reliable counters come from authenticated application links, never from the
   // rendezvous controller. Transport kind is the selected live adapter's fact.
   const pending = (session??participation).diagnostics();
@@ -24,7 +24,8 @@ export async function authenticatedTransportSnapshot(participation, peerId, sess
   if(session){const routes=await participation.diagnostics();for(const link of links){const route=routes.find(value=>value.peerId===link.peerId);if(route?.kind)link.kind=route.kind;}}
   const browserLinks = links.filter(link => link.peerId === peerId).length;
   const otherLinks = links.length - browserLinks;
-  if (otherLinks !== 0 || browserLinks > 1) throw Error('NETWORK_QUALIFICATION_UNEXPECTED_LINK_SET');
+  if (otherLinks !== 0 || (!allowOverlap && browserLinks > 1)) throw Error('NETWORK_QUALIFICATION_UNEXPECTED_LINK_SET');
+  if (browserLinks > 1) return { connectionRevision, browserLinks, otherLinks, kind: 'overlapping' };
   const link = links.find(link => link.peerId === peerId);
   return { connectionRevision, browserLinks, otherLinks,
     ...(link ? Object.fromEntries(['kind', 'sentReliableBytes', 'receivedReliableBytes', 'sentLiveBytes', 'receivedLiveBytes'].map(key => [key, link[key]])) : { kind: 'unknown' }) };
@@ -127,9 +128,9 @@ import assert from 'node:assert/strict';
 import { rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
-import {openNativePage} from '../../shared/native-page.mjs';
-import { servePeerInference } from '../../shared/media/inference-service.mjs';
-import { serveSignalRequests } from '../../shared/helpers/signal-request.mjs';
+import {openNativePage} from '@tendriller/kit/native-page';
+import { servePeerInference } from '@tendriller/kit/media/inference-service';
+import { serveSignalRequests } from '@tendriller/kit/helpers/signal-request';
 import { definition } from './domain.mjs';
 
 export { definition };
@@ -185,7 +186,7 @@ export async function openPage(context) {
       return { rows: Array.from({ length: input.count }, (_value, index) => ({ index, label: 'row "' + index + '"', text: 'x'.repeat(input.width) })) };
     } }).catch(error => { requestFailure = Object.assign(Error('Signal reply service failed'), { code: error?.code || 'SIGNAL_REQUEST_FAILED' }); });
     let browserDeviceId = null;
-    const snapshot = () => (${authenticatedTransportSnapshot.toString()})(owner.participation, browserDeviceId, session);
+    const snapshot = opts => (${authenticatedTransportSnapshot.toString()})(owner.participation, browserDeviceId, session, opts);
     async function handle(request) {
       if (Object.hasOwn(actions, request.action)) return actions[request.action](request);
       switch (request.action) {
@@ -210,12 +211,12 @@ export async function openPage(context) {
           return operation.materialized({ signal: AbortSignal.timeout(30000) });
         }
         case 'transport-snapshot': return snapshot();
-        case 'pending-work': return owner.participation.pendingWork;
         case 'transport-wait': {
           assert.ok(['direct', 'relay', 'unknown'].includes(request.kind));
           assert.ok(request.afterRevision === undefined || Number.isSafeInteger(request.afterRevision) && request.afterRevision >= 0);
           const matches = ${authenticatedRouteMatches.toString()};
-          return (${awaitAuthenticatedRoute.toString()})({ session, participation: owner.participation, snapshot,
+          return (${awaitAuthenticatedRoute.toString()})({ session, participation: owner.participation,
+            snapshot: () => snapshot({ allowOverlap: true }),
             matches: value => matches(value, request.kind, request.afterRevision), timeoutMs: 55000 });
         }
         case 'setup-ready': {

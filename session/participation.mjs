@@ -8,18 +8,61 @@ import { markOnce, measure, now as timelineNow, span } from './timeline.mjs';
 import { createCheckpointWriter, detectWriterKind } from './checkpoint-writer.mjs';
 import { snapshotTrustOf } from './admission.mjs';
 import { readinessOf, reads } from './readiness.mjs';
-import { backoffDelay, schedulerOf } from './sync-scheduler.mjs';
+import { backoffDelay, jitteredBackoff, schedulerOf } from './sync-scheduler.mjs';
+import { connectionKey, neighboursOf, OVERLAY_LIMITS, onlinePeersOf, setOnlinePeers } from './overlay.mjs';
 export { PEER_TRANSPORT_POLICY };
+
 const failureCode = (cause, fallback) => { const code = cause?.code ?? cause?.message; return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/.test(code) ? code : fallback; };
 // `peers/invite` answers 404 `peer_unavailable` when the peer has no live invitation
 // listener (it left): the directory hint is stale, not the route temporarily down.
 const staleHint = cause => [cause, cause?.cause].some(value => value?.code === 'peer_unavailable');
+// The host refused a dial: a busy page's 429 (HTTP `peers/invite`), or a signaling or relay
+// socket refused at its upgrade (browsers hide that status: `*_refused`, contract/peers.mjs).
+const hostRefused = cause => [cause, cause?.cause].some(value => value?.status === 429 ||
+  value?.code === 'rendezvous_refused' || value?.code === 'relay_refused');
+const retryAfterOf = cause => {
+  for (const value of [cause, cause?.cause]) { const ms = Number(value?.retryAfterMs); if (Number.isFinite(ms) && ms > 0) return ms; }
+  return 0;
+};
 const pause = (ms, signal) => new Promise(resolve => {
   const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
   const timer = setTimeout(done, ms); timer.unref?.(); signal.addEventListener('abort', done, { once: true });
   if (signal.aborted) done();
 });
 
+/**
+ * One read of a page by a viewer that keeps nothing between runs (a Git clone of a public page, a
+ * one-shot CLI read): adopt the host's state snapshot when the session can (the same import a
+ * viewer's participation does), then one host round through the session's host link, which fetches
+ * only what that state does not cover: newer ops by sync-v3, archived ones from the history
+ * segments the host manifest lists. A trusted snapshot's covered history is never downloaded.
+ * Resolves `{ snapshot, round }`; a failed round rejects.
+ */
+export async function readPublicPage(session, peers, { signal } = {}) {
+  let adopted = false, covered = [];
+  if (typeof peers?.fetchSnapshot === 'function' && session.wantsSnapshotBootstrap?.()) {
+    const fetched = await peers.fetchSnapshot({ signal }).catch(() => null);
+    if (fetched?.bytes?.byteLength && await session.importMaterializedSnapshot(fetched.bytes).catch(() => false)) {
+      adopted = true;
+      covered = (await readSnapshotBundleHeader(fetched.bytes, session.logId).catch(() => null))?.ops?.ids ?? [];
+    }
+  }
+  const handle = acquireHostSync(session, peers);
+  let round;
+  try {
+    if (covered.length) handle.coverControl(covered);
+    round = await handle.synchronize();
+  } finally { handle.release(); }
+  // Ops the host lists but serves only from history segments must have arrived from them (or be
+  // covered by the adopted state): a partial read must not pass for the page.
+  const owed = (round?.control?.unavailable ?? []).filter(id => !covered.includes(id));
+  if (owed.length) {
+    const held = session.factIds('public');
+    const missing = owed.filter(id => !held.has(id));
+    if (missing.length) throw Object.assign(new Error(`${missing.length} archived operation(s) could not be read from the host's history segments.`), { code: 'HISTORY_INCOMPLETE', missing });
+  }
+  return { snapshot: adopted, round };
+}
 
 /** Optional background introductions. Local authoring and opening never wait for this controller. */
 export function participateApplication(session, {
@@ -32,7 +75,6 @@ export function participateApplication(session, {
   // supersede each other's channels and both fail (500 ms degraded e2e convergence).
   passiveDialDelayMs = 1500,
   stableLinkMs = 30_000,
-  active: initialActive = true,
   onTransport,
   onNotification,
   // Control ops the host's control bundle covers, from this boot's bootstrap (0: it had none);
@@ -56,9 +98,19 @@ export function participateApplication(session, {
   const stop = new AbortController(), signal = AbortSignal.any([stop.signal, session.signal]);
   // Access and settledness of this device, from Chronolog's status and revision only.
   const readiness = readinessOf(session);
+  // This tab's connection: every tab of a device networks for itself under the shared device key,
+  // as its own instance (docs/MULTI_TAB.md). Peer state below is keyed by connection
+  // (`connectionKey`), so two tabs of one remote device are two peers.
+  const instance = crypto.randomUUID();
+  const selfKey = connectionKey(session.identity.publicKey, instance);
+  const keyOf = peer => connectionKey(peer.identity, peer.instance);
+  const identityOfKey = key => key.slice(0, key.indexOf('/'));
+  // A linked connection as a dial target (a promotion re-dials it directly).
+  const peerOfKey = key => ({ identity: identityOfKey(key), instance: key.slice(key.indexOf('/') + 1), route: null });
   const adapter = createPeerIntroductions({
     peers,
     identity: session.identity.publicKey,
+    instance,
     directTimeoutMs,
     openDirectConnection: options => openDirectConnection({ ...options, configuration, timeoutMs: directTimeoutMs }),
     openRelayConnection: ({ relay, signal: relaySignal }) => openWebSocketConnection(relay, { ready: relay.ready, signal: relaySignal }),
@@ -72,65 +124,148 @@ export function participateApplication(session, {
   // When this controller contacts the host is the session's sync scheduler's (`sync-scheduler.mjs`):
   // it owns the `control`, `mailbox` and `directory` scopes and the checkpoint writer's delays.
   const scheduler = schedulerOf(session);
-  let networkActive = Boolean(initialActive);
-  let activeRun = null;
+  // `activeRun`: this controller owns the network (host rounds). `peerRun`: within it, this device
+  // is a `peer` (`readiness.role`) and runs discovery, invitations and links; a viewer has none.
+  let activeRun = null, peerRun = null;
+  const peering = () => peerRun !== null && !peerRun.signal.aborted;
 
+  // Peer retries and passive dial waits are scheduler tasks (`directory` scope): a dial is a host
+  // round (rendezvous, invite, relay), so the scheduler owns when it runs.
   function cancelPassiveFallback(peerId) {
-    const timer = passiveFallbacks.get(peerId);
-    if (timer !== undefined) { clearTimeout(timer); passiveFallbacks.delete(peerId); }
+    const handle = passiveFallbacks.get(peerId);
+    if (handle !== undefined) { handle.cancel(); passiveFallbacks.delete(peerId); }
   }
   function clearPeerRetry(peerId) {
-    const timer = peerRetryTimers.get(peerId);
-    if (timer !== undefined) { clearTimeout(timer); peerRetryTimers.delete(peerId); }
+    const handle = peerRetryTimers.get(peerId);
+    if (handle !== undefined) { handle.cancel(); peerRetryTimers.delete(peerId); }
   }
   function resetAllRetryBackoffs() {
     peerRetryCounts.clear();
     advertiseFailures = 0;
+    dialHold.failures = 0; dialHold.until = 0;
     scheduler.resetBackoff();
-    for (const timer of peerRetryTimers.values()) clearTimeout(timer);
+    for (const handle of peerRetryTimers.values()) handle.cancel();
     peerRetryTimers.clear();
+    pumpDials();
   }
-  function schedulePeerRetry(peer) {
-    if (signal.aborted || !networkActive || peerRetryTimers.has(peer.identity) || links.has(peer.identity) || opening.has(peer.identity)) return;
-    const count = peerRetryCounts.get(peer.identity) ?? 0;
-    peerRetryCounts.set(peer.identity, count + 1);
-    const delay = Math.min(30_000, 1000 * 2 ** Math.min(count, 5));
-    const timer = setTimeout(() => {
-      peerRetryTimers.delete(peer.identity);
-      if (signal.aborted || !networkActive || links.has(peer.identity) || opening.has(peer.identity)) return;
-      if (session.isReader(peer.identity)) void connect(peer);
-    }, delay);
-    timer.unref?.();
-    peerRetryTimers.set(peer.identity, timer);
+  // One retry per peer: 1 s doubling to 2 min with a random 0-25% stretch, never sooner than the
+  // host's Retry-After (a neighbour that keeps failing, e.g. its relay refused by the plan, costs
+  // a few requests an hour; host sync still carries its facts). Only a neighbour this device
+  // still wants is dialed again; a network change or discovery reconnect resets the backoff.
+  function schedulePeerRetry(peer, cause) {
+    if (!peering() || peerRetryTimers.has(keyOf(peer)) || links.has(keyOf(peer)) || opening.has(keyOf(peer))) return;
+    const count = peerRetryCounts.get(keyOf(peer)) ?? 0;
+    peerRetryCounts.set(keyOf(peer), count + 1);
+    const delay = jitteredBackoff(count + 1, { retryAfterMs: retryAfterOf(cause), maxMs: 120_000 });
+    const handle = scheduler.dirty('directory', { at: scheduler.now() + delay, reason: 'peer-retry', task: () => {
+      if (peerRetryTimers.get(keyOf(peer)) === handle) peerRetryTimers.delete(keyOf(peer));
+      if (!peering() || links.has(keyOf(peer)) || opening.has(keyOf(peer))) return;
+      if (wantedSet().has(keyOf(peer))) dial(peer);
+    } });
+    peerRetryTimers.set(keyOf(peer), handle);
   }
   function schedulePassiveFallback(peer) {
-    if (signal.aborted || !networkActive || passiveDialDelayMs === 0 || passiveFallbacks.has(peer.identity) || links.has(peer.identity) || opening.has(peer.identity)) return;
+    if (!peering() || passiveDialDelayMs === 0 || passiveFallbacks.has(keyOf(peer)) || links.has(keyOf(peer)) || opening.has(keyOf(peer))) return;
     markOnce('participation:passive-wait', { delayMs: passiveDialDelayMs });
-    const timer = setTimeout(() => {
-      passiveFallbacks.delete(peer.identity);
-      if (signal.aborted || !networkActive || links.has(peer.identity) || opening.has(peer.identity) || !session.isReader(peer.identity)) return;
-      void connect(peer, undefined, false, true);
-    }, passiveDialDelayMs);
-    timer.unref?.();
-    passiveFallbacks.set(peer.identity, timer);
+    const handle = scheduler.dirty('directory', { at: scheduler.now() + passiveDialDelayMs, reason: 'passive-dial', task: () => {
+      if (passiveFallbacks.get(keyOf(peer)) === handle) passiveFallbacks.delete(keyOf(peer));
+      if (!peering() || links.has(keyOf(peer)) || opening.has(keyOf(peer))) return;
+      if (wantedSet().has(keyOf(peer))) dial(peer, { fallbackDial: true });
+    } });
+    passiveFallbacks.set(keyOf(peer), handle);
+  }
+
+  // --- Overlay (session/overlay.mjs) ---
+  // This device links its overlay neighbours among the online peers, not every reader: writes
+  // still reach everyone because Chronolog forwards each fact to its other links. Memoized per
+  // directory read, preference and control revision (roles change with membership).
+  // `preferPeers(ids)` adds peers this device links beside its neighbours (a call's members, for
+  // full-mesh media): the other side accepts while it has room.
+  let overlayKey = null, overlayWanted = new Set(), preferred = new Set();
+  function wantedSet() {
+    const key = [lastDirectory, [...preferred].join(), session.revision?.()?.digest ?? null];
+    if (!overlayKey || key.some((part, i) => part !== overlayKey[i])) {
+      overlayKey = key;
+      overlayWanted = neighboursOf(session, lastDirectory, { instance, preferred });
+    }
+    return overlayWanted;
+  }
+  /** Close one link that is not an overlay neighbour, so a neighbour gets its slot. */
+  function makeRoom(peerId) {
+    const wanted = wantedSet();
+    if (!wanted.has(peerId)) return false;
+    const spare = [...links.keys()].find(id => !wanted.has(id) && !opening.has(id));
+    if (spare === undefined) return false;
+    retire(spare); changed();
+    return true;
+  }
+  let reconcileQueued = false;
+  /** Dial the overlay neighbours not linked yet (coalesced: one pass per microtask). */
+  function reconcileLinks() {
+    if (reconcileQueued) return;
+    reconcileQueued = true;
+    queueMicrotask(() => {
+      reconcileQueued = false;
+      if (!peering()) return;
+      const wanted = wantedSet();
+      for (const peer of lastDirectory)
+        if (wanted.has(keyOf(peer)) && !links.has(keyOf(peer)) && !opening.has(keyOf(peer))) dial(peer);
+    });
+  }
+
+  // --- Bounded dialing ---
+  // At most OVERLAY_LIMITS.dials outgoing dials at once, in order, one entry per peer. A dial the
+  // host refused (429, or a socket refused at its upgrade) holds every queued dial: 1 s doubling
+  // to 60 s, jittered, never sooner than Retry-After; a new link resets it. Invitations (the other
+  // side already dialed) are answered at once.
+  // `epoch` counts holds: dials refused together (one wave, started under the same hold) count once.
+  const dialQueue = new Map(), dialHold = { failures: 0, until: 0, epoch: 0 };
+  let dialsInFlight = 0, dialHoldTask = null;
+  /** Queue one dial of `peer`; resolves when that dial ended (or was dropped). */
+  function dial(peer, { promote = false, fallbackDial = false } = {}) {
+    if (!peering()) return Promise.resolve();
+    const queued = dialQueue.get(keyOf(peer)), done = queued?.done ?? Promise.withResolvers();
+    dialQueue.set(keyOf(peer), { peer, promote: promote || Boolean(queued?.promote), fallbackDial: fallbackDial || Boolean(queued?.fallbackDial), done });
+    pumpDials();
+    return done.promise;
+  }
+  function holdDials(cause, epoch) {
+    if (epoch === dialHold.epoch) { dialHold.failures++; dialHold.epoch++; }
+    dialHold.until = Math.max(dialHold.until, scheduler.now() + jitteredBackoff(Math.max(1, dialHold.failures), { retryAfterMs: retryAfterOf(cause) }));
+  }
+  function pumpDials() {
+    if (!peering()) { for (const item of dialQueue.values()) item.done.resolve(); dialQueue.clear(); return; }
+    if (!dialQueue.size) return;
+    if (dialHold.until > scheduler.now()) {
+      if (!dialHoldTask) dialHoldTask = scheduler.dirty('directory', { at: dialHold.until, reason: 'dial-hold', task: () => { dialHoldTask = null; pumpDials(); } });
+      return;
+    }
+    for (const [peerId, item] of dialQueue) {
+      if (dialsInFlight >= OVERLAY_LIMITS.dials) break;
+      dialQueue.delete(peerId);
+      if (links.has(peerId) && !item.promote || opening.has(peerId) || !item.promote && !wantedSet().has(peerId)) { item.done.resolve(); continue; }
+      dialsInFlight++;
+      void connect(item.peer, undefined, item.promote, item.fallbackDial).finally(() => { dialsInFlight--; item.done.resolve(); pumpDials(); });
+    }
   }
 
   const status = () => Object.freeze({
     phase: signal.aborted ? 'closed' : links.size ? 'connected' : opening.size ? 'connecting' : 'disconnected',
-    connectedPeers: Object.freeze([...links.keys()].sort()),
+    // Device identities (a remote device with two tabs linked counts once).
+    connectedPeers: Object.freeze([...new Set([...links.keys()].map(identityOfKey))].sort()),
     connectionRevision,
     pendingConnections: opening.size,
     error,
   });
-  const changed = () => { for (const listener of listeners) { try { listener(status()); } catch {} } };
+  const changed = () => { armIsolated(); for (const listener of listeners) { try { listener(status()); } catch {} } };
 
-  // `advertising` belongs to one network run: a pause drops it (`stopNetworkLoops`), so a run
+  // `advertising` belongs to one peer run: a pause or demotion drops it (`stopPeerLoops`), so a run
   // that resumes while a paused run's request is still unwinding starts its own instead of
   // joining one whose signal is already aborted. A failed advertisement is retried by a
   // scheduler task after the one backoff policy (1 s doubling to 60 s, Retry-After first).
   function advertise() {
-    if (signal.aborted || !networkActive || advertising) return advertising;
-    const runSignal = activeRun?.signal ?? signal;
+    if (!peering() || advertising) return advertising;
+    const runSignal = peerRun.signal;
     const pass = advertising = adapter.discovery.advertise({ identity: session.identity.publicKey, storageId: session.device.storageId }, { signal: runSignal }).then(() => {
       advertiseFailures = 0; advertiseRetry?.cancel(); advertiseRetry = null;
       if (error?.startsWith('advertise:')) { error = null; changed(); }
@@ -138,7 +273,7 @@ export function participateApplication(session, {
       if (runSignal.aborted) return;
       error = `advertise:${failureCode(cause, 'advertisement_unavailable')}`; changed();
       if (advertiseRetry) return;
-      const at = Date.now() + backoffDelay(++advertiseFailures, cause?.retryAfterMs);
+      const at = scheduler.now() + backoffDelay(++advertiseFailures, cause?.retryAfterMs);
       advertiseRetry = scheduler.dirty('directory', { at, reason: 'advertise-retry', task: () => { advertiseRetry = null; return advertise(); } });
     }).finally(() => { if (advertising === pass) advertising = undefined; });
     return pass;
@@ -152,67 +287,74 @@ export function participateApplication(session, {
   }
 
   async function connect(peer, invitation, promote = false, fallbackDial = false) {
-    if (signal.aborted || !networkActive || peer.identity === session.identity.publicKey) return;
-    const runSignal = activeRun?.signal ?? signal;
+    if (!peering() || peer.identity === session.identity.publicKey) return;
+    const runSignal = peerRun.signal;
     const upgrade = promote || typeof invitation?.channel === 'string' && invitation.channel.startsWith('direct:');
     if (invitation !== undefined) {
-      cancelPassiveFallback(peer.identity);
-      clearPeerRetry(peer.identity);
-      if ((links.has(peer.identity) || opening.has(peer.identity)) && introduced.get(peer.identity) === invitation?.channel) return;
-      opening.get(peer.identity)?.abort(new Error('PEER_CONNECTION_SUPERSEDED'));
-      if (!upgrade) retire(peer.identity);
+      cancelPassiveFallback(keyOf(peer));
+      clearPeerRetry(keyOf(peer));
+      if ((links.has(keyOf(peer)) || opening.has(keyOf(peer))) && introduced.get(keyOf(peer)) === invitation?.channel) return;
+      opening.get(keyOf(peer))?.abort(new Error('PEER_CONNECTION_SUPERSEDED'));
+      if (!upgrade) retire(keyOf(peer));
     }
-    if (opening.has(peer.identity) && invitation === undefined || links.size + opening.size >= 16) return;
-    if (upgrade ? !links.has(peer.identity) || promote && descriptions.get(peer.identity)?.kind !== 'relay' : links.has(peer.identity)) return;
-    if (invitation === undefined && !promote && !fallbackDial && session.identity.publicKey > peer.identity) {
+    if (opening.has(keyOf(peer)) && invitation === undefined) return;
+    // A full device takes a new link only for an overlay neighbour, closing a link that is not one.
+    if (!links.has(keyOf(peer)) && links.size + opening.size >= OVERLAY_LIMITS.links && !makeRoom(keyOf(peer))) return;
+    if (upgrade ? !links.has(keyOf(peer)) || promote && descriptions.get(keyOf(peer))?.kind !== 'relay' : links.has(keyOf(peer))) return;
+    if (invitation === undefined && !promote && !fallbackDial && selfKey > keyOf(peer)) {
       schedulePassiveFallback(peer);
       return;
     }
-    cancelPassiveFallback(peer.identity);
-    clearPeerRetry(peer.identity);
+    cancelPassiveFallback(keyOf(peer));
+    clearPeerRetry(keyOf(peer));
     const controller = new AbortController(), connectionSignal = AbortSignal.any([runSignal, controller.signal]);
-    opening.set(peer.identity, controller); introduced.set(peer.identity, invitation?.channel); changed();
-    let connection, route, shouldRetryPeer = false;
-    const dialStartedAt = timelineNow();
+    opening.set(keyOf(peer), controller); introduced.set(keyOf(peer), invitation?.channel); changed();
+    let connection, route, shouldRetryPeer = false, failure;
+    const dialStartedAt = timelineNow(), holdEpoch = dialHold.epoch;
     const dialKind = promote ? 'upgrade' : invitation !== undefined ? 'invited' : fallbackDial ? 'fallback' : 'dial';
     try {
       const target = { peer, ...(invitation === undefined ? {} : { invitation }) };
       connection = await (promote ? adapter.transport.upgrade(target, { signal: connectionSignal }) : adapter.transport.open(target, { signal: connectionSignal }));
-      if (upgrade) { connectionSignal.throwIfAborted(); retire(peer.identity); }
-      route = adapter.transport.describe(connection); descriptions.set(peer.identity, route);
+      if (upgrade) { connectionSignal.throwIfAborted(); retire(keyOf(peer)); }
+      route = adapter.transport.describe(connection); descriptions.set(keyOf(peer), route);
       const link = await session.connectPeer({ connection, peerIdentity: peer.identity, signal: connectionSignal });
       if (runSignal.aborted || link.signal.aborted) {
-        if (descriptions.get(peer.identity) === route) descriptions.delete(peer.identity);
+        if (descriptions.get(keyOf(peer)) === route) descriptions.delete(keyOf(peer));
         await link.close();
         if (!runSignal.aborted) shouldRetryPeer = true;
         return;
       }
-      links.set(peer.identity, link); connectionRevision++; error = null;
+      links.set(keyOf(peer), link); connectionRevision++; error = null;
+      dialHold.failures = 0; staleCounts.delete(keyOf(peer)); cancelStaleRead(keyOf(peer));
+      if (route?.kind === 'relay') schedulePromotion(keyOf(peer));
       const linked = measure('participation:link', dialStartedAt, { kind: dialKind, route: route?.kind ?? null });
       markOnce('participation:first-link', linked.detail);
-      const previousStable = stableTimers.get(peer.identity);
-      if (previousStable !== undefined) { clearTimeout(previousStable); stableTimers.delete(peer.identity); }
+      const previousStable = stableTimers.get(keyOf(peer));
+      if (previousStable !== undefined) { clearTimeout(previousStable); stableTimers.delete(keyOf(peer)); }
       if (stableLinkMs === 0) {
-        peerRetryCounts.delete(peer.identity);
+        peerRetryCounts.delete(keyOf(peer));
       } else {
         const stableTimer = setTimeout(() => {
-          if (stableTimers.get(peer.identity) === stableTimer) stableTimers.delete(peer.identity);
-          if (links.get(peer.identity) === link) peerRetryCounts.delete(peer.identity);
+          if (stableTimers.get(keyOf(peer)) === stableTimer) stableTimers.delete(keyOf(peer));
+          if (links.get(keyOf(peer)) === link) peerRetryCounts.delete(keyOf(peer));
         }, stableLinkMs);
         stableTimer.unref?.();
-        stableTimers.set(peer.identity, stableTimer);
+        stableTimers.set(keyOf(peer), stableTimer);
       }
       link.signal.addEventListener('abort', () => {
-        const timer = stableTimers.get(peer.identity);
-        if (timer !== undefined) { clearTimeout(timer); stableTimers.delete(peer.identity); }
-        if (links.get(peer.identity) === link) { links.delete(peer.identity); descriptions.delete(peer.identity); connectionRevision++; }
+        const timer = stableTimers.get(keyOf(peer));
+        if (timer !== undefined) { clearTimeout(timer); stableTimers.delete(keyOf(peer)); }
+        if (links.get(keyOf(peer)) === link) {
+          links.delete(keyOf(peer)); descriptions.delete(keyOf(peer)); connectionRevision++;
+          promotionTasks.get(keyOf(peer))?.cancel(); promotionTasks.delete(keyOf(peer)); promotionCounts.delete(keyOf(peer));
+        }
         changed();
         if (!runSignal.aborted) schedulePeerRetry(peer);
       }, { once: true });
     } catch (cause) {
-      if (route && descriptions.get(peer.identity) === route && !links.has(peer.identity)) descriptions.delete(peer.identity);
+      if (route && descriptions.get(keyOf(peer)) === route && !links.has(keyOf(peer))) descriptions.delete(keyOf(peer));
       try { await connection?.close(); } catch {}
-      if (!connectionSignal.aborted && !links.has(peer.identity)) {
+      if (!connectionSignal.aborted && !links.has(keyOf(peer))) {
         const code = failureCode(cause, 'peer_connection_unavailable');
         error = `connect:${code}`;
         if (code === 'PEER_MESSAGE_FRAME_TOO_LARGE') {
@@ -220,26 +362,66 @@ export function participateApplication(session, {
         }
         if (staleHint(cause)) {
           // Forget the hint and its backoff; the next directory read decides whether to dial again.
-          clearPeerRetry(peer.identity); peerRetryCounts.delete(peer.identity);
-          lastDirectory = lastDirectory.filter(entry => entry.identity !== peer.identity);
-        } else shouldRetryPeer = true;
+          // A peer whose invitation listener was only reconnecting keeps its advertisement, so the
+          // directory may never change: read it again after a backoff (15 s doubling to 2 min).
+          clearPeerRetry(keyOf(peer)); peerRetryCounts.delete(keyOf(peer));
+          lastDirectory = lastDirectory.filter(entry => keyOf(entry) !== keyOf(peer));
+          const stale = (staleCounts.get(keyOf(peer)) ?? 0) + 1;
+          staleCounts.set(keyOf(peer), stale);
+          // A task, not a mark: a mark would merge into any earlier pending directory mark. Any
+          // directory read or a link to the peer before it fires decides instead (cancelStaleRead),
+          // so a hint that went stale while a peer reconnected costs no request once settled.
+          cancelStaleRead(keyOf(peer));
+          const handle = scheduler.dirty('directory', { at: scheduler.now() + jitteredBackoff(stale, { minMs: 15_000, maxMs: 120_000 }), reason: 'stale-hint',
+            task: () => { if (staleReads.get(keyOf(peer)) === handle) staleReads.delete(keyOf(peer)); return refresh(['directory'], 'stale-hint'); } });
+          staleReads.set(keyOf(peer), handle);
+        } else {
+          // A failed answer to another's invitation is retried here too: the other side may be
+          // backing off, or unable to reach this device's listener, and an unchanged directory
+          // dials nothing new. The higher identity's retry waits out its passive delay first.
+          shouldRetryPeer = true; failure = cause;
+          if (hostRefused(cause)) holdDials(cause, holdEpoch);
+        }
       }
     } finally {
-      if (opening.get(peer.identity) === controller) opening.delete(peer.identity);
+      if (opening.get(keyOf(peer)) === controller) opening.delete(keyOf(peer));
       changed();
-      if (shouldRetryPeer) schedulePeerRetry(peer);
+      if (shouldRetryPeer) schedulePeerRetry(peer, failure);
     }
   }
 
-  const promoted = new Map();
+  const promoted = new Map(), staleCounts = new Map(), staleReads = new Map();
+  function cancelStaleRead(peerId) {
+    const handle = staleReads.get(peerId);
+    if (handle !== undefined) { handle.cancel(); staleReads.delete(peerId); }
+  }
+  // A relay link upgrades to direct by itself too: the lower identity retries the promotion
+  // after 30 s, doubling to 10 min (jittered), while the link stays relayed. A network change,
+  // focus or wake (`reconsiderConnections`) still tries at once.
+  const promotionCounts = new Map(), promotionTasks = new Map();
+  function schedulePromotion(peerId) {
+    if (!peering() || promotionTasks.has(peerId) || selfKey > peerId) return;
+    if (!links.has(peerId) || descriptions.get(peerId)?.kind !== 'relay') return;
+    const count = (promotionCounts.get(peerId) ?? 0) + 1;
+    promotionCounts.set(peerId, count);
+    const delay = jitteredBackoff(count, { minMs: Math.max(30_000, upgradeCooldownMs), maxMs: 600_000 });
+    const handle = scheduler.dirty('directory', { at: scheduler.now() + delay, reason: 'relay-upgrade', task: async () => {
+      if (promotionTasks.get(peerId) === handle) promotionTasks.delete(peerId);
+      if (!links.has(peerId) || descriptions.get(peerId)?.kind !== 'relay' || opening.has(peerId)) return;
+      promoted.set(peerId, scheduler.now());
+      await dial(peerOfKey(peerId), { promote: true });
+      schedulePromotion(peerId);
+    } });
+    promotionTasks.set(peerId, handle);
+  }
   function promoteRelays() {
-    if (signal.aborted || !networkActive) return Promise.resolve();
-    const now = Date.now();
+    if (!peering()) return Promise.resolve();
+    const now = scheduler.now();
     for (const peerId of promoted.keys()) if (!links.has(peerId)) promoted.delete(peerId);
     const work = [...links.keys()].filter(peerId => descriptions.get(peerId)?.kind === 'relay' && !opening.has(peerId) &&
       now - (promoted.get(peerId) ?? -Infinity) >= upgradeCooldownMs);
     for (const peerId of work) promoted.set(peerId, now);
-    return Promise.allSettled(work.map(peerId => connect({ identity: peerId, route: null }, undefined, true))).then(() => undefined);
+    return Promise.allSettled(work.map(peerId => dial(peerOfKey(peerId), { promote: true }))).then(() => undefined);
   }
 
   let snapshotChecked = false;
@@ -272,7 +454,7 @@ export function participateApplication(session, {
     return hydrating;
   }
   async function hydrateFromSnapshot() {
-    if (snapshotChecked || signal.aborted || !networkActive) return;
+    if (snapshotChecked || signal.aborted) return;
     if (typeof peers.fetchSnapshot !== 'function' || typeof session.importMaterializedSnapshot !== 'function' ||
       typeof session.wantsSnapshotBootstrap !== 'function') {
       settleSnapshot();
@@ -299,11 +481,12 @@ export function participateApplication(session, {
         } else {
           // The hold lasts until the coverage is known, so no mailbox request asks for covered history.
           const adopted = await span('participation:snapshot-import', () => session.importMaterializedSnapshot(fetched.bytes).catch(() => false), { bytes: fetched.bytes.byteLength });
-          if (adopted && isPrivate) {
+          if (adopted) {
             const header = await readSnapshotBundleHeader(fetched.bytes, session.logId).catch(() => null);
-            if (header?.envelopes?.ids?.length) hostSync?.coverMailbox(header.envelopes.ids);
+            if (isPrivate && header?.envelopes?.ids?.length) hostSync?.coverMailbox(header.envelopes.ids);
+            else if (!isPrivate && header?.ops?.ids?.length) hostSync?.coverControl(header.ops.ids);
+            markOnce('participation:snapshot-adopted', { provisional: session.snapshotProvisional === true });
           }
-          if (adopted) markOnce('participation:snapshot-adopted', { provisional: session.snapshotProvisional === true });
           // The envelopes prefetched while waiting: what the snapshot does not cover. A view that
           // must not wait for their fold reads the adopted state unsettled
           // (`readView({ settled: false })`, the starter's `adoptedStateReads`).
@@ -324,7 +507,7 @@ export function participateApplication(session, {
     void maybeHydrateFromSnapshot().then(() => {
       if (!mailboxReleased) return;
       mailboxReleased = false;
-      if (networkActive && !signal.aborted) scheduler.dirty('mailbox', { urgency: 'urgent', reason });
+      if (!signal.aborted) scheduler.dirty('mailbox', { urgency: 'urgent', reason });
     });
   }
 
@@ -334,17 +517,18 @@ export function participateApplication(session, {
   const checkpoints = typeof peers.uploadSnapshot === 'function' && typeof session.exportMaterializedSnapshot === 'function'
     ? createCheckpointWriter({
       // The writer's delays are scheduler tasks (`checkpoint` scope), not timers of its own.
-      setTimer: (fn, delay) => scheduler.dirty('checkpoint', { at: Date.now() + delay, reason: 'checkpoint-writer', task: fn }),
+      setTimer: (fn, delay) => scheduler.dirty('checkpoint', { at: scheduler.now() + delay, reason: 'checkpoint-writer', task: fn }),
       clearTimer: handle => handle?.cancel?.(),
       ...checkpointOptions, session, signal, kind: writerKind, onEvent: onCheckpoint,
       upload: bytes => span('participation:checkpoint-upload', () => peers.uploadSnapshot(bytes, { signal }), { bytes: bytes.byteLength }),
-      onlineAdmins: () => new Set(lastDirectory.map(peer => peer.identity)
-        .filter(id => id !== session.identity.publicKey && session.isAdministrator?.(id))).size,
+      onlineAdmins: () => (onlinePeersOf(session) ?? []).filter(id => id !== session.identity.publicKey && session.isAdministrator?.(id)).length,
+      // The covered facts first: rounds leave a trusted snapshot's history on the host.
+      audit: () => liveHostSync()?.audit() ?? session.auditSnapshot(),
     })
     : null;
   signal.addEventListener('abort', () => checkpoints?.close(), { once: true });
   function maybeWriteCheckpoint() {
-    if (!checkpoints || signal.aborted || !networkActive || !snapshotChecked) return;
+    if (!checkpoints || signal.aborted || !snapshotChecked) return;
     void checkpoints.evaluate().catch(() => {});
   }
 
@@ -369,7 +553,7 @@ export function participateApplication(session, {
     });
   }
   function maybeUploadControlSnapshot() {
-    if (controlUploading || signal.aborted || !networkActive || session.genesis?.privateLog === false) return;
+    if (controlUploading || signal.aborted || session.genesis?.privateLog === false) return;
     // Paranoid mode or snapshot trust none: no device adopts another's bundle, so none is offered.
     if (snapshotTrustOf(session.topic?.('$admission')) === 'none') return;
     if (typeof peers.uploadControlSnapshot !== 'function' || typeof session.exportControlSnapshot !== 'function' || typeof session.factIds !== 'function') return;
@@ -393,7 +577,7 @@ export function participateApplication(session, {
   let gcInFlight = null, lastGcAt = 0, opsSinceGc = 0;
   function maybeCollectGarbage({ force = false } = {}) {
     if (signal.aborted || typeof session.collectGarbage !== 'function') return Promise.resolve();
-    const now = Date.now();
+    const now = scheduler.now();
     const minInterval = force ? 30_000 : 600_000;
     if (gcInFlight || now - lastGcAt < minInterval) return gcInFlight ?? Promise.resolve();
     lastGcAt = now;
@@ -450,11 +634,20 @@ export function participateApplication(session, {
     return result;
   }
 
-  async function readDirectory(runSignal) {
-    const directory = await span('participation:directory', () => adapter.discovery.readDirectory({ signal: runSignal }));
+  async function readDirectory() {
+    if (!peering()) return;
+    const directory = await span('participation:directory', () => adapter.discovery.readDirectory({ signal: peerRun.signal }));
     revisions.observe('directory', directory.revision);
     lastDirectory = directory.peers;
-    for (const peer of directory.peers) if (session.isReader(peer.identity)) void connect(peer);
+    setOnlinePeers(session, directory.peers);
+    reconcileLinks();
+    armIsolated();
+    // A stale hint's re-read is moot once this read dropped the peer or it is linked or being
+    // dialed again; a listed peer that nothing dials keeps it (it is the only redial).
+    const listed = new Set(directory.peers.map(keyOf));
+    for (const peerId of [...staleReads.keys()]) {
+      if (!listed.has(peerId) || links.has(peerId) || opening.has(peerId) || dialQueue.has(peerId)) cancelStaleRead(peerId);
+    }
     if (error?.startsWith('discovery:')) error = null;
   }
 
@@ -473,7 +666,7 @@ export function participateApplication(session, {
 
   /** Re-read the given host scopes (default all): marks them for the scheduler's next round. */
   function refresh(scopes = ALL_SCOPES, reason = 'refresh') {
-    if (!networkActive || signal.aborted) return Promise.resolve();
+    if (signal.aborted) return Promise.resolve();
     return Promise.all([...scopes].map(scope => scheduler.dirty(scope, { reason, urgency: 'urgent' }).done)).then(() => undefined);
   }
 
@@ -481,7 +674,7 @@ export function participateApplication(session, {
   // behind host sync or the snapshot; the snapshot check precedes the mailbox round so held
   // mailbox facts follow it. A pause ends a pass without counting as a failure.
   const stopOwning = scheduler.own(['control', 'mailbox', 'directory'], async (scopes, reasons, ctx) => {
-    if (!networkActive || signal.aborted || !activeRun) return;
+    if (signal.aborted || !activeRun) return;
     const runSignal = activeRun.signal;
     passes++;
     let directoryFailed = false;
@@ -516,7 +709,7 @@ export function participateApplication(session, {
           maybeWriteCheckpoint();
           maybeUploadControlSnapshot();
         })(),
-        scopes.has('directory') ? readDirectory(runSignal).catch(cause => { directoryFailed = true; throw cause; }) : undefined,
+        scopes.has('directory') ? readDirectory().catch(cause => { directoryFailed = true; throw cause; }) : undefined,
       ]);
       work.catch(() => {});
       await Promise.race([paused, work]);
@@ -543,17 +736,39 @@ export function participateApplication(session, {
       } catch (cause) {
         if (!runSignal.aborted) { error = `discovery:${failureCode(cause, 'discovery_unavailable')}`; changed(); }
       }
-      if (!runSignal.aborted) await pause(Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5)), runSignal);
+      // A refused socket (a busy page) returns after a jittered backoff, not with every other refused device.
+      if (!runSignal.aborted) await pause(jitteredBackoff(++failures, { maxMs: 30_000 }), runSignal);
     }
   }
 
+  // A peer with no link or dial in flight while the directory lists a neighbour it wants is
+  // isolated: its dials, retries and invitations may all have failed quietly (a half-open
+  // invitation socket the host already dropped answers nothing). While isolated it re-reads the
+  // directory, which redials every wanted neighbour, and pings its discovery and invitation
+  // sockets (a missing pong reopens them): 5 s doubling to 60 s, jittered. A link, a pause or an
+  // empty directory ends it.
+  const isolatedActive = () => !signal.aborted && peering() && links.size === 0 && opening.size === 0 &&
+    lastDirectory.some(peer => wantedSet().has(keyOf(peer)));
+  const isolated = scheduler.fallback('isolated', {
+    scopes: ['directory'], active: isolatedActive,
+    delay: count => jitteredBackoff(count + 1, { minMs: 5_000, maxMs: 60_000 }),
+    onFire: () => { markOnce('participation:isolated'); adapter.discovery.probe?.(); },
+  });
+  function armIsolated() { try { if (!isolated.armed && isolatedActive()) isolated.arm(); } catch { /* before init */ } }
+
   let observersDone = Promise.resolve();
-  function startNetworkLoops() {
-    if (signal.aborted || activeRun) return;
+  // A viewer has no discovery socket to hear the host on, so its host rounds (feed reads,
+  // `host-sync.mjs`) run on this bounded poll while it stays a viewer.
+  const viewerPoll = scheduler.fallback('viewer', {
+    scopes: ['control'], active: () => !signal.aborted && readiness.value.role === 'viewer',
+    delay: () => 5_000 + Math.random() * 5_000,
+  });
+  /** Discovery, invitations and links: this device's part as a `peer`, within the network run. */
+  function startPeerLoops() {
+    if (!activeRun || peering()) return;
     const ctrl = new AbortController();
-    const runSignal = AbortSignal.any([signal, ctrl.signal]);
-    activeRun = { ctrl, signal: runSignal };
-    hostSync = acquireHostSync(session, peers, { holdMailbox });
+    const runSignal = AbortSignal.any([activeRun.signal, ctrl.signal]);
+    peerRun = { ctrl, signal: runSignal };
     const notifications = observe('notifications', runSignal, async notification => {
       if (notification.type === 'ready') {
         markOnce('participation:notifications-ready');
@@ -568,29 +783,31 @@ export function participateApplication(session, {
       if (session.isReader(invitation.peer.identity)) void connect(invitation.peer, invitation.token);
       else void refresh().then(() => { if (session.isReader(invitation.peer.identity)) return connect(invitation.peer, invitation.token); });
     });
-    observersDone = Promise.allSettled([notifications, invitations]).then(() => undefined);
-    void refresh();
-    armAwaiting(); // admission wake
+    observersDone = Promise.allSettled([observersDone, notifications, invitations]).then(() => undefined);
   }
-
-  function stopNetworkLoops() {
-    awaiting.disarm(); // admission wake
+  /** End the peer part: its sockets (the host drops the advertisement with them), dials and links. */
+  function stopPeerLoops(reason) {
     advertiseRetry?.cancel(); advertiseRetry = null;
-    hostSync?.release(); hostSync = null;
-    // The paused run's requests unwind on its aborted signal; the next run starts its own.
+    // The stopped run's requests unwind on its aborted signal; the next run starts its own.
     advertising = undefined;
-    for (const timer of passiveFallbacks.values()) clearTimeout(timer);
+    for (const handle of passiveFallbacks.values()) handle.cancel();
     passiveFallbacks.clear();
-    for (const timer of peerRetryTimers.values()) clearTimeout(timer);
+    for (const handle of staleReads.values()) handle.cancel();
+    staleReads.clear();
+    for (const handle of peerRetryTimers.values()) handle.cancel();
     peerRetryTimers.clear();
+    for (const item of dialQueue.values()) item.done.resolve();
+    dialQueue.clear(); dialHoldTask?.cancel(); dialHoldTask = null;
+    for (const handle of promotionTasks.values()) handle.cancel();
+    promotionTasks.clear(); promotionCounts.clear();
     for (const timer of stableTimers.values()) clearTimeout(timer);
     stableTimers.clear();
-    for (const controller of opening.values()) controller.abort(new Error('PARTICIPATION_PAUSED'));
+    for (const controller of opening.values()) controller.abort(new Error(reason));
     opening.clear();
-    if (activeRun) {
-      const current = activeRun;
-      activeRun = null;
-      current.ctrl.abort(new Error('PARTICIPATION_PAUSED'));
+    if (peerRun) {
+      const current = peerRun;
+      peerRun = null;
+      current.ctrl.abort(new Error(reason));
     }
     const closingLinks = [...links.values()];
     links.clear(); descriptions.clear();
@@ -600,24 +817,56 @@ export function participateApplication(session, {
       for (const link of closingLinks) void link.close().catch(() => {});
     }
   }
+  /**
+   * The one role-change handler (`readiness.role`, which follows membership): a peer runs
+   * discovery, invitations and links; a viewer runs none of them and polls its host reads. A
+   * promotion re-reads the directory at once; a demotion closes the peer part.
+   */
+  function applyRole() {
+    if (!activeRun) return;
+    if (readiness.value.role === 'viewer') {
+      stopPeerLoops('PARTICIPATION_VIEWER');
+      viewerPoll.arm();
+      return;
+    }
+    viewerPoll.disarm();
+    if (peering()) return;
+    startPeerLoops();
+    void refresh(['directory'], 'peer');
+  }
+  const stopRole = readiness.subscribe(applyRole, { fields: ['role'] });
 
-  function setActive(next) {
-    const desired = Boolean(next);
-    if (signal.aborted || networkActive === desired) return;
-    networkActive = desired;
-    if (desired) {
-      resetAllRetryBackoffs();
-      startNetworkLoops();
-    } else {
-      stopNetworkLoops();
+  function startNetworkLoops() {
+    if (signal.aborted || activeRun) return;
+    const ctrl = new AbortController();
+    activeRun = { ctrl, signal: AbortSignal.any([signal, ctrl.signal]) };
+    hostSync = acquireHostSync(session, peers, { holdMailbox });
+    applyRole();
+    void refresh();
+    armAwaiting(); // admission wake
+  }
+
+  // Only on close: a tab networks for as long as it is open (docs/MULTI_TAB.md), so there is no
+  // paused state for anything to resume.
+  function stopNetworkLoops() {
+    awaiting.disarm(); // admission wake
+    isolated.disarm();
+    viewerPoll.disarm();
+    stopPeerLoops('PARTICIPATION_CLOSED');
+    hostSync?.release(); hostSync = null;
+    if (activeRun) {
+      const current = activeRun;
+      activeRun = null;
+      current.ctrl.abort(new Error('PARTICIPATION_CLOSED'));
     }
   }
 
   const sessionDiagnostics = typeof session.diagnostics === 'function' ? session.diagnostics.bind(session) : null;
   async function diagnostics() {
-    const rows = sessionDiagnostics ? await sessionDiagnostics() : [...links.keys()].map(peerId => ({ peerId, kind: 'unknown' }));
+    const rows = sessionDiagnostics ? await sessionDiagnostics() : [...links.keys()].map(key => ({ peerId: identityOfKey(key), kind: 'unknown' }));
     return (Array.isArray(rows) ? rows : []).map(row => {
-      const route = row && descriptions.get(row.peerId);
+      const key = row && [...descriptions.keys()].find(candidate => identityOfKey(candidate) === row.peerId);
+      const route = key && descriptions.get(key);
       if (!route) return row;
       const { reason: _, ...rest } = row;
       return { ...rest, kind: route.kind, ...(route.kind === 'relay' && route.reason ? { reason: route.reason } : {}) };
@@ -642,7 +891,7 @@ export function participateApplication(session, {
   const controlReplaying = () => readiness.value.control === 'provisional';
   const awaiting = scheduler.fallback('awaiting', {
     scopes: ['control', 'admissions'],
-    active: () => networkActive && !signal.aborted && awaitingAdmission(),
+    active: () => !signal.aborted && awaitingAdmission(),
     // A provisional control bundle still replaying decides nothing yet; its settling
     // (`control-settled`) resumes the rounds.
     skip: controlReplaying,
@@ -651,17 +900,17 @@ export function participateApplication(session, {
     // admitted page keeps zero traffic and timers.
     onFire: () => adapter.discovery.probe?.(),
   });
-  function armAwaiting() { if (networkActive && !signal.aborted && awaitingAdmission()) awaiting.arm(); }
+  function armAwaiting() { if (!signal.aborted && awaitingAdmission()) awaiting.arm(); }
   // This device just became a reader: its first reader round.
   const stopBecameReader = readiness.on('became-reader', () => {
     awaiting.disarm();
     markOnce('participation:reader');
-    if (!networkActive || signal.aborted) return;
+    if (signal.aborted) return;
     // The admission controller's pass already read control: the mailbox round adopts the
     // waiting snapshot (which releases the held mailbox) before it reconciles.
     scheduler.dirty('mailbox', { urgency: 'urgent', reason: 'became-reader' });
     void advertise();
-    for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
+    reconcileLinks();
   });
   // The control replay settled without making this device a reader: resume the waiting rounds.
   const stopControlSettled = readiness.on('control-settled', () => { if (awaitingAdmission()) armAwaiting(); });
@@ -670,20 +919,19 @@ export function participateApplication(session, {
   const stopAuthority = session.onChange(() => {
     opsSinceGc += 1;
     if (opsSinceGc >= 200) void maybeCollectGarbage();
-    if (!networkActive) return;
     // A newly admitted device receives its epoch key through a control change, not
     // a host scope this controller re-reads; adopt the waiting snapshot then.
     if (!snapshotChecked) hydrateOutsideRound('snapshot-released');
     void advertise();
-    for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
+    reconcileLinks();
   });
 
-  if (networkActive) startNetworkLoops();
+  startNetworkLoops();
 
   const closed = new Promise(resolve => {
     let stopping = false;
     const shutdown = () => {
-      if (stopping) return; stopping = true; stopAuthority(); stopBecameReader(); stopControlSettled(); stopOwning(); awaiting.release();
+      if (stopping) return; stopping = true; stopAuthority(); stopBecameReader(); stopControlSettled(); stopOwning(); stopRole(); awaiting.release(); viewerPoll.release(); isolated.release();
       if (annotated && session.diagnostics === diagnostics) { try { delete session.diagnostics; } catch {} }
       const closingLinks = [...links.values()];
       stopNetworkLoops();
@@ -696,11 +944,21 @@ export function participateApplication(session, {
     if (signal.aborted) shutdown();
   });
 
-  // Owner extensions expose local delivery and pending-work diagnostics. Reading them
-  // never starts synchronization, exports a snapshot or changes a writer's schedule.
+  // Owner extension forwarding host delivery to the tab: `delivery.pending` and
+  // `{ topic: 'delivery', state: { pending } }` (the page runtime's durable-storage signal).
+  function preferPeers(ids = []) {
+    preferred = new Set([...ids].filter(id => typeof id === 'string' && id !== session.identity.publicKey).slice(0, OVERLAY_LIMITS.links));
+    reconcileLinks();
+  }
+
   const deliveryExtension = Object.freeze({
-    async call(name) {
-      if (name === 'participation.pendingWork') return pendingWork();
+    async call(name, args = []) {
+      // A tab's call room links the other joined call members directly (`preferPeers`); `[]` clears.
+      if (name === 'participation.preferPeers') {
+        const ids = Array.isArray(args?.[0]) ? args[0].filter(id => typeof id === 'string' && /^[0-9a-f]{64}$/u.test(id)) : [];
+        preferPeers(ids);
+        return { preferred: [...preferred] };
+      }
       if (name !== 'delivery.pending') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
       return { pending: hostPendingDelivery(session) };
     },
@@ -711,23 +969,21 @@ export function participateApplication(session, {
 
   return Object.freeze({
     get status() { return status(); },
-    get active() { return networkActive; },
-    get pendingWork() { return pendingWork(); },
     extensions: deliveryExtension,
     signal,
     closed,
     onStatus(listener) { listeners.add(listener); try { listener(status()); } catch {} return () => listeners.delete(listener); },
     diagnostics,
-    setActive,
+    /** Also link these online readers (at most OVERLAY_LIMITS.links in all), e.g. a call's members. */
+    preferPeers,
     reconsiderConnections() {
       resetAllRetryBackoffs();
-      if (!networkActive) return Promise.resolve();
       adapter.discovery.probe?.();
       return Promise.all([refresh(), promoteRelays()]).then(() => undefined);
     },
     resume() {
       resetAllRetryBackoffs();
-      if (networkActive) adapter.discovery.probe?.();
+      adapter.discovery.probe?.();
       return refresh();
     },
     async close() { stop.abort(new Error('PARTICIPATION_CLOSED')); await closed; },

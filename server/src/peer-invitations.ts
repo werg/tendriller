@@ -1,8 +1,9 @@
 import { PEER_INVITATION_LIMITS as LIMITS, PEER_INVITATION_PROTOCOL, validatePeerInvitation,
   type PeerInvitation } from '../../contract/invitations.mjs';
-import { validatePeerId } from '../../contract/discovery.mjs';
+import { validatePeerId, validatePeerInstance } from '../../contract/discovery.mjs';
 import { accountActive, currentPrincipal, freshPrincipal, pageAccessAllowed, participantIdentity, type Principal } from './access';
 import { HttpError } from './http';
+import { PARTICIPANT_RETRY_AFTER_SECONDS, requireLease } from './capacity';
 import {
   closeHubSubscriber, deleteHubSubscriber, deliverHubData, getHubSubscriber, listHubSubscribers, putHubSubscriber,
   type HubStreamDataResult, type HubStreamOpenResult, type HubStreamRef, type HubSubscriber,
@@ -10,8 +11,10 @@ import {
 import type { Tendril } from './tendril';
 
 interface PendingInvitation extends PeerInvitation { fingerprint: string }
+// One listener per connection (`peerId` + `instance`): another tab of the same device is another
+// listener, and an invitation reaches only the connection it names (docs/MULTI_TAB.md).
 export interface InvitationState {
-  peerId: string; owner: string; principal: Principal;
+  peerId: string; instance: string; owner: string; principal: Principal;
   window: number; seen: PendingInvitation[]; pending: PendingInvitation[];
 }
 interface Attachment extends InvitationState { kind: 'peer-invitations' }
@@ -51,10 +54,13 @@ function active(t: Tendril): InvitationListener[] {
   for (const ws of t.ctx.getWebSockets('peer-invitations')) {
     const value = attachment(ws);
     if (ws.readyState !== WebSocket.READY_STATE_OPEN || !value) continue;
+    // A listener from before per-connection instances: its client reconnects with one.
+    if (typeof value.instance !== 'string') { retireWs(ws, 1012, 'Invitation listener upgraded'); continue; }
     if (!currentPrincipal(t, value.principal)) { retireWs(ws, 4003, 'Peer host access revoked'); continue; }
     result.push({ kind: 'ws', ws, value });
   }
   for (const sub of listHubSubscribers<InvitationState>(t, 'peer-invitations')) {
+    if (typeof sub.state.instance !== 'string') { closeHubSubscriber(t, sub, 1012, 'Invitation listener upgraded'); continue; }
     if (!currentPrincipal(t, sub.state.principal)) {
       closeHubSubscriber(t, sub, 4003, 'Peer host access revoked');
       continue;
@@ -71,20 +77,18 @@ export async function handleInvitations(t: Tendril, req: Request, url: URL, prin
     if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required');
     if (!(req.headers.get('Sec-WebSocket-Protocol') ?? '').split(',').map(value => value.trim()).includes(PEER_INVITATION_PROTOCOL))
       throw new HttpError(400, 'bad_request', `Invitations require ${PEER_INVITATION_PROTOCOL}`);
-    let peerId: string;
-    try { peerId = validatePeerId(url.searchParams.get('peerId')); }
-    catch { throw new HttpError(400, 'bad_request', 'A bounded peer identity is required'); }
+    let peerId: string, instance: string;
+    try { peerId = validatePeerId(url.searchParams.get('peerId')); instance = validatePeerInstance(url.searchParams.get('instance')); }
+    catch { throw new HttpError(400, 'bad_request', 'A bounded peer identity and connection instance are required'); }
     await fresh(t, principal);
-    const listeners = active(t), previous = listeners.filter(l => l.value.peerId === peerId);
+    const listeners = active(t), previous = listeners.filter(l => l.value.peerId === peerId && l.value.instance === instance);
     if (previous.some(l => l.value.owner !== owner)) throw new HttpError(409, 'peer_identity_conflict');
-    const budget = participantIdentity(t, principal).budget;
-    if (!previous.length && (listeners.length >= LIMITS.listeners || listeners.filter(l => participantIdentity(t, l.value.principal).budget === budget).length >= LIMITS.listenersPerPrincipal))
-      throw new HttpError(429, 'peer_listener_full', 'The bounded invitation directory is full');
+    if (!previous.length) await requireLease(t, principal, 'listener', listeners.map(l => l.value), 'peer_listener_full', 'The bounded invitation directory is full');
     for (const stale of previous) retireListener(t, stale, 1000, 'Invitation listener replaced');
     const [client, server] = Object.values(new WebSocketPair());
     t.ctx.acceptWebSocket(server, ['peer-invitations']);
-    server.serializeAttachment({ kind: 'peer-invitations', peerId, owner, principal, window: t.now(), seen: [], pending: [] } satisfies Attachment);
-    server.send(JSON.stringify({ t: 'ready', version: 1, peerId }));
+    server.serializeAttachment({ kind: 'peer-invitations', peerId, instance, owner, principal, window: t.now(), seen: [], pending: [] } satisfies Attachment);
+    server.send(JSON.stringify({ t: 'ready', version: 1, peerId, instance }));
     return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': PEER_INVITATION_PROTOCOL } });
   }
   throw new HttpError(405, 'method_not_allowed');
@@ -101,35 +105,33 @@ export async function openInvitationHubStream(
   const owner = identity(t, principal);
   if (!protocols.includes(PEER_INVITATION_PROTOCOL))
     throw new HttpError(400, 'bad_request', `Invitations require ${PEER_INVITATION_PROTOCOL}`);
-  let peerId: string;
-  try { peerId = validatePeerId(url.searchParams.get('peerId')); }
-  catch { throw new HttpError(400, 'bad_request', 'A bounded peer identity is required'); }
+  let peerId: string, instance: string;
+  try { peerId = validatePeerId(url.searchParams.get('peerId')); instance = validatePeerInstance(url.searchParams.get('instance')); }
+  catch { throw new HttpError(400, 'bad_request', 'A bounded peer identity and connection instance are required'); }
   await fresh(t, principal);
-  const listeners = active(t), previous = listeners.filter(l => l.value.peerId === peerId);
+  const listeners = active(t), previous = listeners.filter(l => l.value.peerId === peerId && l.value.instance === instance);
   if (previous.some(l => l.value.owner !== owner)) throw new HttpError(409, 'peer_identity_conflict');
-  const budget = participantIdentity(t, principal).budget;
-  if (!previous.length && (listeners.length >= LIMITS.listeners || listeners.filter(l => participantIdentity(t, l.value.principal).budget === budget).length >= LIMITS.listenersPerPrincipal))
-    throw new HttpError(429, 'peer_listener_full', 'The bounded invitation directory is full');
+  if (!previous.length) await requireLease(t, principal, 'listener', listeners.map(l => l.value), 'peer_listener_full', 'The bounded invitation directory is full');
   for (const stale of previous) retireListener(t, stale, 1000, 'Invitation listener replaced');
   putHubSubscriber<InvitationState>(t, {
     ...ref,
     kind: 'peer-invitations',
-    state: { peerId, owner, principal, window: t.now(), seen: [], pending: [] },
+    state: { peerId, instance, owner, principal, window: t.now(), seen: [], pending: [] },
     createdAt: t.now(),
   });
-  return { protocol: PEER_INVITATION_PROTOCOL, initial: [JSON.stringify({ t: 'ready', version: 1, peerId })] };
+  return { protocol: PEER_INVITATION_PROTOCOL, initial: [JSON.stringify({ t: 'ready', version: 1, peerId, instance })] };
 }
 
 export async function sendPeerInvitation(t: Tendril, principal: Principal, input: any): Promise<{ invited: string; channel: string }> {
   const owner = identity(t, principal);
-  let peerId: string, invitation: PeerInvitation;
+  let peerId: string, instance: string, invitation: PeerInvitation;
   try {
-    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 3) throw new Error('fields');
-    peerId = validatePeerId(input.peerId);
-    invitation = validatePeerInvitation({ channel: input.channel, requesterPeerId: input.requesterPeerId });
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 5) throw new Error('fields');
+    peerId = validatePeerId(input.peerId); instance = validatePeerInstance(input.instance);
+    invitation = validatePeerInvitation({ channel: input.channel, requesterPeerId: input.requesterPeerId, requesterInstance: input.requesterInstance });
     if (peerId === invitation.requesterPeerId) throw new Error('self invitation');
-  } catch { throw new HttpError(400, 'bad_request', 'Expected only a target peer and bounded invitation'); }
-  const recipient = active(t).filter(l => l.value.peerId === peerId).at(-1);
+  } catch { throw new HttpError(400, 'bad_request', 'Expected only a target connection and bounded invitation'); }
+  const recipient = active(t).filter(l => l.value.peerId === peerId && l.value.instance === instance).at(-1);
   if (!recipient) throw new HttpError(404, 'peer_unavailable', 'The peer is not listening for invitations');
   const original = recipient.value;
   identity(t, original.principal);
@@ -159,15 +161,15 @@ export async function sendPeerInvitation(t: Tendril, principal: Principal, input
     current = latestHubSub?.state ?? null;
   }
   identity(t, principal); if (current) identity(t, current.principal);
-  if (!current || current.peerId !== peerId || current.owner !== original.owner)
+  if (!current || current.peerId !== peerId || current.instance !== instance || current.owner !== original.owner)
     throw new HttpError(409, 'peer_unavailable', 'The invitation listener changed');
-  const fingerprint = JSON.stringify([owner, invitation.channel, invitation.requesterPeerId]);
+  const fingerprint = JSON.stringify([owner, invitation.channel, invitation.requesterPeerId, invitation.requesterInstance]);
   const seen = t.now() - current.window < 60_000 ? current.seen : [];
   if (seen.some(item => item.fingerprint === fingerprint)) return { invited: peerId, channel: invitation.channel };
   if (seen.some(item => item.channel === invitation.channel) || current.pending.some(item => item.channel === invitation.channel))
     throw new HttpError(409, 'peer_invitation_channel_reused', 'Use a fresh channel for a different invitation');
   if (seen.length >= LIMITS.invitationsPerMinute || current.pending.length >= LIMITS.pending)
-    throw new HttpError(429, 'peer_invitation_busy', 'The peer has bounded pending invitation work');
+    throw new HttpError(429, 'peer_invitation_busy', 'The peer has bounded pending invitation work', undefined, { 'Retry-After': String(PARTICIPANT_RETRY_AFTER_SECONDS) });
   const pending = { ...invitation, fingerprint };
   const nextState: InvitationState = {
     ...current,
@@ -202,8 +204,8 @@ export function handleInvitationMessage(t: Tendril, ws: WebSocket, message: stri
   if (typeof message !== 'string' || new TextEncoder().encode(message).byteLength > LIMITS.messageBytes) { retireWs(ws, 1009, 'Invitations accept bounded acknowledgements'); return; }
   try {
     const input = JSON.parse(message);
-    if (!input || typeof input !== 'object' || Object.keys(input).length !== 3 || input.t !== 'received') throw new Error('frame');
-    const invitation = validatePeerInvitation({ channel: input.channel, requesterPeerId: input.requesterPeerId });
+    if (!input || typeof input !== 'object' || Object.keys(input).length !== 4 || input.t !== 'received') throw new Error('frame');
+    const invitation = validatePeerInvitation({ channel: input.channel, requesterPeerId: input.requesterPeerId, requesterInstance: input.requesterInstance });
     const pending = value.pending.filter(item => item.channel !== invitation.channel || item.requesterPeerId !== invitation.requesterPeerId);
     if (pending.length === value.pending.length) throw new Error('unknown acknowledgement');
     ws.serializeAttachment({ ...value, pending });
@@ -227,8 +229,8 @@ export function handleInvitationHubData(
   }
   try {
     const input = JSON.parse(message);
-    if (!input || typeof input !== 'object' || Object.keys(input).length !== 3 || input.t !== 'received') throw new Error('frame');
-    const invitation = validatePeerInvitation({ channel: input.channel, requesterPeerId: input.requesterPeerId });
+    if (!input || typeof input !== 'object' || Object.keys(input).length !== 4 || input.t !== 'received') throw new Error('frame');
+    const invitation = validatePeerInvitation({ channel: input.channel, requesterPeerId: input.requesterPeerId, requesterInstance: input.requesterInstance });
     const pending = value.pending.filter(item => item.channel !== invitation.channel || item.requesterPeerId !== invitation.requesterPeerId);
     if (pending.length === value.pending.length) throw new Error('unknown acknowledgement');
     putHubSubscriber<InvitationState>(t, { ...sub, state: { ...value, pending } });

@@ -18,7 +18,8 @@ class Socket extends EventTarget {
 }
 function fixture(options = {}, factory) {
   const sockets = [];
-  const watch = createPeerDiscoveryWatcher(() => { const socket = factory?.() ?? new Socket(); sockets.push(socket); return socket; }, options);
+  // Jitter off (`random: () => 0`): these tests pin exact reconnect times.
+  const watch = createPeerDiscoveryWatcher(() => { const socket = factory?.() ?? new Socket(); sockets.push(socket); return socket; }, { random: () => 0, ...options });
   return {watch,sockets};
 }
 
@@ -28,21 +29,23 @@ test('watch uses the agent hub or the page proxy cookie path; construction of th
   try {
     const native = createAgentClient({service:'https://service.test',token:TOKEN}, {WebSocket:hub.WebSocket}).page(PAGE);
     assert.equal(hub.connections.length, 0);
-    const watch = native.peers.watchDiscovery(peerId);
+    const watch = native.peers.watchDiscovery(peerId,{instance:'tab-aaaaaaaa'});
     hub.last.accept();
-    assert.deepEqual(hub.last.frames('open'), [{t:'open',s:1,page:PAGE,path:`peers/discovery/watch?peerId=${peerId}`,protocols:[PEER_DISCOVERY_PROTOCOL]}]);
+    assert.deepEqual(hub.last.frames('open'), [{t:'open',s:1,page:PAGE,path:`peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`,protocols:[PEER_DISCOVERY_PROTOCOL]}]);
     hub.last.push({t:'opened',s:1,protocol:PEER_DISCOVERY_PROTOCOL});
     hub.last.push({t:'data',s:1,text:JSON.stringify({type:'ready'})}); await watch.ready; watch.close();
     const page = createPeersClient({base:'https://page.test/s/code/_tendril',request:()=>{throw Error('No polling');}});
-    const pageWatch = page.watchDiscovery(peerId);
-    assert.equal(opened[0].url, `wss://page.test/s/code/_tendril/peers/discovery/watch?peerId=${peerId}`);
+    const pageWatch = page.watchDiscovery(peerId,{instance:'tab-aaaaaaaa'});
+    assert.equal(opened[0].url, `wss://page.test/s/code/_tendril/peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`);
     assert.deepEqual(opened[0].protocols,[PEER_DISCOVERY_PROTOCOL]); pageWatch.close();
     for (const base of ['http://remote.test/api','https://u:p@service.test/api','https://service.test/api?q=secret','https://service.test/api#fragment']) {
       const peers = createPeersClient({base,request:()=>{}});
-      assert.throws(()=>peers.watchDiscovery(peerId),{code:'invalid_discovery_watch'});
+      assert.throws(()=>peers.watchDiscovery(peerId,{instance:'tab-aaaaaaaa'}),{code:'invalid_discovery_watch'});
     }
-    assert.throws(()=>page.watchDiscovery('alias'),{code:'invalid_discovery_watch'});
-    assert.throws(()=>page.watchDiscovery(peerId,{retryMs:0}),{code:'invalid_discovery_watch'});
+    assert.throws(()=>page.watchDiscovery(peerId),{code:'invalid_discovery_watch'});
+    assert.throws(()=>page.watchDiscovery(peerId,{instance:'x'}),{code:'invalid_discovery_watch'});
+    assert.throws(()=>page.watchDiscovery('alias',{instance:'tab-aaaaaaaa'}),{code:'invalid_discovery_watch'});
+    assert.throws(()=>page.watchDiscovery(peerId,{instance:'tab-aaaaaaaa',retryMs:0}),{code:'invalid_discovery_watch'});
     assert.equal(opened.length,1);
   } finally {globalThis.WebSocket = original;}
 });
@@ -173,7 +176,7 @@ for(const status of [401,403,409]) test(`hidden upgrade refusal is terminal afte
   t.mock.timers.enable({apis:['setTimeout']});let opens=0, probes=0;
   const peers=createPeersClient({base:'https://service.test/api/agent/pages/aaaaaaaaaaaa', socket:()=>{opens++;throw Error('hidden HTTP upgrade error');},
     request:async(path,options)=>{probes++;assert.equal(path,'');assert(options.signal instanceof AbortSignal);throw Object.assign(Error('refused'),{status});}});
-  const watch=peers.watchDiscovery(peerId);
+  const watch=peers.watchDiscovery(peerId,{instance:'tab-aaaaaaaa'});
   await assert.rejects(watch.ready,{code:'discovery_access_revoked'});assert.equal((await watch.closed).code,4003);
   t.mock.timers.tick(86400000);await flush();assert.equal(opens,1);assert.equal(probes,1);
 });
@@ -186,7 +189,7 @@ test('failure-only access diagnosis uses the agent credential and fetcher',async
     return new Response('not JSON',{status:403});
   }});
   try{
-    const watch=client.page(PAGE).peers.watchDiscovery(peerId);
+    const watch=client.page(PAGE).peers.watchDiscovery(peerId,{instance:'tab-aaaaaaaa'});
     hub.last.accept(); hub.last.push({t:'closed',s:1,code:1006,reason:'upgrade refused'});
     await assert.rejects(watch.ready,{code:'discovery_access_revoked'});
     assert.equal(probes,1);
@@ -218,8 +221,8 @@ test('terminal watcher errors expose a provider-neutral retryable false contract
   assert.equal(new PeerDiscoveryWatchError('participant_replaced','fenced').retryable,false);
   for(const action of [()=>validatePeerDiscoveryWatchOptions({retryMs:0}),()=>validatePeerDiscoveryNotification({type:'wrong'}),
     ()=>validatePeerAdvertisementPresence({}),
-    ()=>createPeersClient({base:'not a URL',request:async()=>{}}).watchDiscovery(peerId),
-    ()=>createPeersClient({base:'https://host.test',request:async()=>{}}).watchDiscovery('wrong')])
+    ()=>createPeersClient({base:'not a URL',request:async()=>{}}).watchDiscovery(peerId,{instance:'tab-aaaaaaaa'}),
+    ()=>createPeersClient({base:'https://host.test',request:async()=>{}}).watchDiscovery('wrong',{instance:'tab-aaaaaaaa'})])
     assert.throws(action,error=>error.retryable===false&&typeof error.code==='string');
   for(const code of [1008,4000,4003]){
     const f=fixture();f.sockets[0].end(code);await assert.rejects(f.watch.ready,error=>error.retryable===false);

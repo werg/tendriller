@@ -6,7 +6,7 @@
 import type { Env } from "../env";
 import { HttpError, readBody } from "../http";
 import { safeEqual } from "../ids";
-import { applyPlanToAccount, PAST_DUE_GRACE_MS, type SubscriptionSummary } from "./entitlements";
+import { invalidateAccountEntitlements, planUpdateStatement, PAST_DUE_GRACE_MS, type SubscriptionSummary } from "./entitlements";
 import { isPlanId, type BillingInterval, type PlanId } from "./plans";
 
 export interface PolarProductCatalog {
@@ -350,11 +350,11 @@ export async function processPolarWebhook(
   if (req.method !== "POST") throw new HttpError(405, "method_not_allowed");
   if (!env.POLAR_WEBHOOK_SECRET) throw new HttpError(503, "webhook_unconfigured", "Polar webhook secret is not configured.");
   const rawBody = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readBody(req, MAX_WEBHOOK_BYTES, 15_000));
-  const { webhookId } = await verifyStandardWebhook(req.headers, rawBody, env.POLAR_WEBHOOK_SECRET, now);
+  const { webhookId, timestampSec } = await verifyStandardWebhook(req.headers, rawBody, env.POLAR_WEBHOOK_SECRET, now);
 
-  let event: { type?: unknown; data?: unknown };
+  let event: { type?: unknown; data?: unknown; timestamp?: unknown };
   try {
-    event = JSON.parse(rawBody) as { type?: unknown; data?: unknown };
+    event = JSON.parse(rawBody) as typeof event;
   } catch {
     throw new HttpError(400, "bad_json", "Webhook body must be valid JSON.");
   }
@@ -366,42 +366,90 @@ export async function processPolarWebhook(
 
   const parsed = extractSubscriptionFromEvent(env, eventType, data);
 
-  // Deduplicate on Standard Webhooks `webhook-id` before mutating account state.
-  const inserted = await env.ACCOUNTS.prepare(
+  const eventAt = parseIsoMs(event.timestamp) ?? timestampSec * 1000;
+  const receipt = env.ACCOUNTS.prepare(
     "INSERT OR IGNORE INTO billing_events (event_id, provider, kind, account_id, received_at) VALUES (?, 'polar', ?, ?, ?)",
-  ).bind(webhookId, eventType, parsed?.accountId ?? null, now).run();
-  if ((inserted.meta?.changes ?? 0) === 0) {
-    return { ok: true, duplicate: true, handled: false, eventType };
+  ).bind(webhookId, eventType, parsed?.accountId ?? null, now);
+  const ignored = async () => {
+    const inserted = await receipt.run();
+    return {
+      ok: true as const, handled: false, eventType,
+      ...(inserted.meta.changes ? {} : { duplicate: true }),
+      ...(parsed ? { accountId: parsed.accountId } : {}),
+    };
+  };
+  if (!parsed) return ignored();
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const snapshot = await env.ACCOUNTS.prepare(`SELECT a.plan, s.plan_id, s.status, s.grace_until, s.updated_at,
+      s.provider_event_at, s.provider_event_id FROM accounts a LEFT JOIN subscriptions s ON s.account_id = a.id
+      WHERE a.id = ?`).bind(parsed.accountId).first<{
+        plan: string; plan_id: string | null; status: string | null; grace_until: number | null;
+        updated_at: number | null; provider_event_at: number | null; provider_event_id: string | null;
+      }>();
+    if (!snapshot || (snapshot.provider_event_at !== null && eventAt < snapshot.provider_event_at)) return ignored();
+
+    // Every write after the receipt depends on the preceding write in the same D1 batch.
+    // The optimistic guard rechecks the state used to compute entitlements and the grace window.
+    const guardedReceipt = env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO billing_events
+      (event_id, provider, kind, account_id, received_at)
+      SELECT ?, 'polar', ?, a.id, ? FROM accounts a LEFT JOIN subscriptions s ON s.account_id = a.id
+      WHERE a.id = ? AND a.plan = ? AND s.provider_event_id IS ? AND s.updated_at IS ? AND s.status IS ? AND s.grace_until IS ?`)
+      .bind(webhookId, eventType, now, parsed.accountId, snapshot.plan, snapshot.provider_event_id, snapshot.updated_at, snapshot.status, snapshot.grace_until);
+    const keepGrace = eventType === "customer.state_changed" && parsed.subscriptionId === null
+      && snapshot.status === "past_due" && snapshot.grace_until !== null && snapshot.grace_until > now;
+    const { graceUntil, effectivePlan } = polarEntitlement(parsed, snapshot, now, keepGrace);
+
+    const subscriptionUpdate = keepGrace
+      ? env.ACCOUNTS.prepare(`UPDATE subscriptions SET provider_event_at = ?, provider_event_id = ?
+          WHERE account_id = ? AND changes() > 0`).bind(eventAt, webhookId, parsed.accountId)
+      : env.ACCOUNTS.prepare(`INSERT INTO subscriptions
+          (account_id, provider, customer_id, subscription_id, plan_id, billing_interval, status, period_start, period_end,
+            cancel_at_period_end, grace_until, updated_at, provider_event_at, provider_event_id)
+          SELECT ?, 'polar', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0
+          ON CONFLICT(account_id) DO UPDATE SET
+            customer_id = COALESCE(excluded.customer_id, subscriptions.customer_id),
+            subscription_id = COALESCE(excluded.subscription_id, subscriptions.subscription_id),
+            plan_id = excluded.plan_id,
+            billing_interval = excluded.billing_interval,
+            status = excluded.status,
+            period_start = COALESCE(excluded.period_start, subscriptions.period_start),
+            period_end = COALESCE(excluded.period_end, subscriptions.period_end),
+            cancel_at_period_end = excluded.cancel_at_period_end,
+            grace_until = excluded.grace_until,
+            updated_at = excluded.updated_at,
+            provider_event_at = excluded.provider_event_at,
+            provider_event_id = excluded.provider_event_id`)
+        .bind(parsed.accountId, parsed.customerId, parsed.subscriptionId, parsed.planId, parsed.interval, parsed.status,
+          parsed.periodStart, parsed.periodEnd, Number(parsed.cancelAtPeriodEnd), graceUntil, now, eventAt, webhookId);
+    const planUpdates = keepGrace ? [] : [planUpdateStatement(env, parsed.accountId, effectivePlan, true)];
+    const [inserted] = await env.ACCOUNTS.batch([
+      guardedReceipt, subscriptionUpdate, ...planUpdates,
+      env.ACCOUNTS.prepare(`INSERT INTO audit_log (id, actor, action, subject, reason, created_at)
+        SELECT ?, 'polar', ?, ?, ?, ? WHERE changes() > 0`)
+        .bind(crypto.randomUUID(), `billing:${eventType}`, parsed.accountId,
+          `status=${keepGrace ? snapshot.status : parsed.status} plan=${effectivePlan}`, now),
+    ]);
+    if (inserted?.meta.changes) {
+      invalidateAccountEntitlements(parsed.accountId);
+      return { ok: true, handled: true, eventType, accountId: parsed.accountId, effectivePlan };
+    }
+    const duplicate = await env.ACCOUNTS.prepare("SELECT 1 FROM billing_events WHERE event_id = ?").bind(webhookId).first();
+    if (duplicate) return { ok: true, duplicate: true, handled: false, eventType };
   }
+  throw new HttpError(503, "billing_update_busy", "Account billing changed while processing this delivery. Retry the webhook.");
+}
 
-  if (!parsed) {
-    return { ok: true, handled: false, eventType };
-  }
-
-  const accountExists = await env.ACCOUNTS.prepare("SELECT plan FROM accounts WHERE id = ?")
-    .bind(parsed.accountId).first<{ plan: string }>();
-  if (!accountExists) {
-    return { ok: true, handled: false, eventType, accountId: parsed.accountId };
-  }
-
-  const existingSub = await env.ACCOUNTS.prepare("SELECT plan_id, grace_until, status FROM subscriptions WHERE account_id = ?")
-    .bind(parsed.accountId).first<{ plan_id: string; grace_until: number | null; status: string }>();
-
-  // Polar emits `customer.state_changed` with empty `active_subscriptions` when a subscription
-  // enters `past_due`; preserve an active 7-day grace window instead of downgrading prematurely.
-  if (
-    eventType === "customer.state_changed" &&
-    parsed.subscriptionId === null &&
-    existingSub?.status === "past_due" &&
-    existingSub.grace_until !== null &&
-    existingSub.grace_until > now
-  ) {
-    const keptPlan: PlanId = accountExists.plan === "unlimited"
-      ? "unlimited"
-      : isPlanId(existingSub.plan_id) ? existingSub.plan_id : "pro";
-    return { ok: true, handled: true, eventType, accountId: parsed.accountId, effectivePlan: keptPlan };
-  }
-
+function polarEntitlement(
+  parsed: NonNullable<ReturnType<typeof extractSubscriptionFromEvent>>,
+  snapshot: { plan: string; plan_id: string | null; status: string | null; grace_until: number | null },
+  now: number,
+  keepGrace: boolean,
+): { graceUntil: number | null; effectivePlan: PlanId } {
+  if (keepGrace) return {
+    graceUntil: snapshot.grace_until,
+    effectivePlan: snapshot.plan === "unlimited" ? "unlimited" : isPlanId(snapshot.plan_id) ? snapshot.plan_id : "pro",
+  };
   // Determine grace window & effective account tier (non-destructive downgrade: never deletes pages/files).
   let graceUntil: number | null = null;
   let effectivePlan: PlanId = "free";
@@ -409,8 +457,8 @@ export async function processPolarWebhook(
     effectivePlan = parsed.planId;
     graceUntil = null;
   } else if (parsed.status === "past_due") {
-    graceUntil = existingSub?.status === "past_due" && existingSub.grace_until
-      ? existingSub.grace_until
+    graceUntil = snapshot.status === "past_due" && snapshot.grace_until
+      ? snapshot.grace_until
       : now + PAST_DUE_GRACE_MS;
     effectivePlan = graceUntil > now ? parsed.planId : "free";
   } else if (parsed.status === "canceled") {
@@ -426,47 +474,6 @@ export async function processPolarWebhook(
   }
 
   // Never downgrade an operator-granted `unlimited` account via webhook.
-  if (accountExists.plan === "unlimited") effectivePlan = "unlimited";
-
-  await env.ACCOUNTS.prepare(`INSERT INTO subscriptions
-    (account_id, provider, customer_id, subscription_id, plan_id, billing_interval, status, period_start, period_end, cancel_at_period_end, grace_until, updated_at)
-    VALUES (?, 'polar', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(account_id) DO UPDATE SET
-      customer_id = COALESCE(excluded.customer_id, subscriptions.customer_id),
-      subscription_id = COALESCE(excluded.subscription_id, subscriptions.subscription_id),
-      plan_id = excluded.plan_id,
-      billing_interval = excluded.billing_interval,
-      status = excluded.status,
-      period_start = COALESCE(excluded.period_start, subscriptions.period_start),
-      period_end = COALESCE(excluded.period_end, subscriptions.period_end),
-      cancel_at_period_end = excluded.cancel_at_period_end,
-      grace_until = excluded.grace_until,
-      updated_at = excluded.updated_at`)
-    .bind(
-      parsed.accountId,
-      parsed.customerId,
-      parsed.subscriptionId,
-      parsed.planId,
-      parsed.interval,
-      parsed.status,
-      parsed.periodStart,
-      parsed.periodEnd,
-      parsed.cancelAtPeriodEnd ? 1 : 0,
-      graceUntil,
-      now,
-    ).run();
-
-  await applyPlanToAccount(env, parsed.accountId, effectivePlan);
-
-  await env.ACCOUNTS.prepare(
-    "INSERT INTO audit_log (id, actor, action, subject, reason, created_at) VALUES (?, 'polar', ?, ?, ?, ?)",
-  ).bind(
-    crypto.randomUUID(),
-    `billing:${eventType}`,
-    parsed.accountId,
-    `status=${parsed.status} plan=${effectivePlan}`,
-    now,
-  ).run();
-
-  return { ok: true, handled: true, eventType, accountId: parsed.accountId, effectivePlan };
+  if (snapshot.plan === "unlimited") effectivePlan = "unlimited";
+  return { graceUntil, effectivePlan };
 }

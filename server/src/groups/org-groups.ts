@@ -3,11 +3,14 @@
  * host group attestations, and seamless zero-trust org offboarding.
  *
  * Group rules live only on-log, in `$admission` (`setGroupPolicy`), signed by an
- * administrator like any other admission change; the host mirrors them in
- * `reconcileHostEffects` for webhook lookups.
+ * administrator like any other admission change, and so do branch `read.groups`
+ * (`$publications`); the host mirrors the groups they name in `reconcileHostEffects` for
+ * webhook lookups. An account's groups reach the log only inside its host attestation
+ * (`groups`, see admissions.ts): at admission, and as `refreshAttestation` when they change.
  */
 import { signRecord, type Signed } from '../host-attestation';
 import { requireHostAttestationIdentity } from '../host-attestation';
+import { groupAttestationRefreshes } from '../admissions';
 import type { Env } from '../env';
 import type { Tendril } from '../tendril';
 import type { PagePrincipal } from '../access';
@@ -22,7 +25,6 @@ import { serviceSession } from '../accounts/auth';
 import { requireTeamOrgEntitlement } from '../oauth-outbound/entitlements';
 import { verifyHmacSha256 } from '../oauth-outbound/crypto';
 
-export const GROUP_ATTESTATION_DOMAIN = 'tendriller-group-attestation-v1';
 export const ORG_DEPARTURE_DOMAIN = 'tendriller-org-departure-v1';
 
 export const GROUP_ID_RE = /^(?:google-domain:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|github-org:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?|github-team:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9][a-z0-9_-]{0,99})$/;
@@ -30,7 +32,6 @@ export const RULE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CONSUMER_GOOGLE_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
 const GITHUB_GROUP_TTL_MS = 30 * 60_000;
 const GOOGLE_DOMAIN_TTL_MS = 30 * 24 * 60 * 60_000;
-const GROUP_ATTESTATION_TTL_MS = 60 * 60_000;
 
 export type GroupRole = 'reader' | 'writer' | 'admin';
 
@@ -39,19 +40,6 @@ export interface PageGroupRule {
   readonly group: string;
   readonly role: GroupRole;
   readonly label?: string;
-}
-
-export interface GroupAttestationPayload {
-  readonly pageId: string;
-  readonly applicationId: string;
-  readonly accountId: string;
-  readonly publicKey: string;
-  readonly wrapKey: string;
-  readonly group: string;
-  readonly ruleId: string;
-  readonly role: GroupRole;
-  readonly issuedAt: number;
-  readonly expiresAt: number;
 }
 
 export interface OrgDeparturePayload {
@@ -95,6 +83,7 @@ export async function recordGoogleWorkspaceDomain(
   const previous = await env.ACCOUNTS.prepare("SELECT group_id FROM identity_groups WHERE provider = 'google' AND subject = ?")
     .bind(subject).all<{ group_id: string }>().catch(() => ({ results: [] }));
   const prevSet = new Set(previous.results.map(r => r.group_id));
+  const hadBefore = new Set(prevSet);
 
   const clean = typeof hostedDomain === 'string' ? hostedDomain.trim().toLowerCase() : '';
   const nextGroup = clean && !CONSUMER_GOOGLE_DOMAINS.has(clean) && GROUP_ID_RE.test(`google-domain:${clean}`)
@@ -106,8 +95,9 @@ export async function recordGoogleWorkspaceDomain(
       VALUES ('google', ?, ?, ?, ?, ?, ?)`).bind(subject, accountId, nextGroup, clean, now, now + GOOGLE_DOMAIN_TTL_MS).run().catch(() => {});
     prevSet.delete(nextGroup);
   }
-  if (prevSet.size > 0) {
-    await propagateOrgDepartures(env, accountId, [...prevSet], now);
+  const joined = nextGroup && !hadBefore.has(nextGroup) ? [nextGroup] : [];
+  if (prevSet.size > 0 || joined.length > 0) {
+    await propagateOrgDepartures(env, accountId, [...prevSet], now, joined);
   }
 }
 
@@ -169,6 +159,8 @@ export async function syncGitHubOrgGroups(
   const prevRows = await env.ACCOUNTS.prepare("SELECT group_id FROM identity_groups WHERE provider = 'github' AND subject = ?")
     .bind(subject).all<{ group_id: string }>();
   const departed = prevRows.results.map(r => r.group_id).filter(g => !nextGroups.has(g));
+  const prevSet = new Set(prevRows.results.map(r => r.group_id));
+  const joined = [...nextGroups.keys()].filter(g => !prevSet.has(g));
 
   const expiresAt = now + GITHUB_GROUP_TTL_MS;
   await env.ACCOUNTS.batch([
@@ -179,8 +171,8 @@ export async function syncGitHubOrgGroups(
     ),
   ]);
 
-  if (departed.length > 0) {
-    await propagateOrgDepartures(env, accountId, departed, now);
+  if (departed.length > 0 || joined.length > 0) {
+    await propagateOrgDepartures(env, accountId, departed, now, joined);
   }
   return { groups: [...nextGroups.keys()], departed };
 }
@@ -218,73 +210,48 @@ export async function matchingPageGroupRule(t: Tendril, accountId: string): Prom
   return best;
 }
 
-/** Issue and store a companion host-signed group attestation alongside standard device attestation. */
-export async function maybeSignGroupAttestation(
-  t: Tendril,
-  input: { accountId: string; publicKey: string; wrapKey: string },
-): Promise<Signed<GroupAttestationPayload> | null> {
-  const rule = await matchingPageGroupRule(t, input.accountId);
-  if (!rule) return null;
-  const host = await requireHostAttestationIdentity(t.env);
-  const now = t.now();
-  const signed = await signRecord(GROUP_ATTESTATION_DOMAIN, {
-    pageId: t.tid,
-    applicationId: activeLogId(t),
-    accountId: input.accountId,
-    publicKey: input.publicKey,
-    wrapKey: input.wrapKey,
-    group: rule.group.toLowerCase(),
-    ruleId: rule.ruleId,
-    role: rule.role,
-    issuedAt: now,
-    expiresAt: now + GROUP_ATTESTATION_TTL_MS,
-  } satisfies GroupAttestationPayload, host);
-
-  const map = t.db.get<Record<string, Signed<GroupAttestationPayload>>>('group_attestations', {});
-  const updated = { ...map, [input.publicKey]: signed };
-  // Prune expired
-  for (const [k, v] of Object.entries(updated)) {
-    if (v.payload.expiresAt <= now) delete updated[k];
-  }
-  t.db.set('group_attestations', updated);
-  t.db.set(`org_member:${input.accountId}`, {
-    accountId: input.accountId,
-    group: rule.group.toLowerCase(),
-    ruleId: rule.ruleId,
-    role: rule.role,
-    joinedAt: now,
-  } satisfies StoredOrgMember);
-  return signed;
-}
-
-/** Seamless zero-trust offboarding on a single Tendril DO when `accountId` leaves `departedGroups`. */
+/**
+ * An account's verified groups changed (`departedGroups` left, `joinedGroups` joined) on page `t`.
+ *
+ * 1. Freshness: every member key whose recorded attested `groups` no longer match gets a newer
+ *    host attestation (`groupAttestationRefreshes`), and online administrators are woken to
+ *    submit it as `refreshAttestation`: a group branch read follows on its next control op.
+ * 2. Seamless zero-trust offboarding, only when a departed group is one this page admits by
+ *    (`$admission` group rules) and nothing else keeps the account here: host access is gated and
+ *    signed departures ask administrators to remove its member keys.
+ */
 export async function enforceOrgDepartureOnPage(
   t: Tendril,
-  input: { accountId: string; departedGroups: string[]; observedAbsentAt?: number },
-): Promise<{ gated: boolean; departures: Signed<OrgDeparturePayload>[] }> {
+  input: { accountId: string; departedGroups: string[]; joinedGroups?: string[]; observedAbsentAt?: number },
+): Promise<{ gated: boolean; departures: Signed<OrgDeparturePayload>[]; refreshes: number }> {
   const owner = t.db.get<string | null>('owner_account', null);
+  if (!input.accountId) return { gated: false, departures: [], refreshes: 0 };
+  const refreshes = (await groupAttestationRefreshes(t, await readControlState(t)).catch(() => [])).length;
+  if (refreshes > 0) notifyDiscoveryWatchers(t, 'a');
+  const kept = { gated: false, departures: [], refreshes };
   // Guardrail: org departure NEVER revokes the page owner.
-  if (!input.accountId || input.accountId === owner) return { gated: false, departures: [] };
+  if (input.accountId === owner) return kept;
 
   const orgMember = t.db.get<StoredOrgMember | null>(`org_member:${input.accountId}`, null);
   const rules = readPageGroupRules(t);
   const departedSet = new Set(input.departedGroups.map(g => g.toLowerCase()));
+  // A group only a branch read policy names never gates host access: the refresh above revokes it.
+  const affectedGroup = orgMember && departedSet.has(orgMember.group)
+    ? orgMember.group
+    : rules.find(r => departedSet.has(r.group.toLowerCase()))?.group.toLowerCase();
+  if (!affectedGroup) return kept;
 
   // Check if the user still matches ANY remaining active group rule on this page.
   const stillMatched = await matchingPageGroupRule(t, input.accountId);
-  if (stillMatched) return { gated: false, departures: [] };
+  if (stillMatched) return kept;
 
   // Also check if the user has a separate explicit individual guest invite (non-org link).
   const individualGuest = t.db.one<{ x: number }>(
     "SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND approved = 1 AND link_id != '__org__'",
     input.accountId,
   );
-  if (individualGuest) return { gated: false, departures: [] };
+  if (individualGuest) return kept;
 
-  const affectedGroup = orgMember && departedSet.has(orgMember.group)
-    ? orgMember.group
-    : rules.find(r => departedSet.has(r.group.toLowerCase()))?.group.toLowerCase() ?? departedSet.values().next().value;
-  if (!affectedGroup) return { gated: false, departures: [] };
   const affectedRuleId = orgMember?.ruleId
     ?? rules.find(r => r.group.toLowerCase() === affectedGroup)?.ruleId
     ?? 'org';
@@ -312,15 +279,8 @@ export async function enforceOrgDepartureOnPage(
         .filter(m => m.administrator)
         .map(m => m.publicKey),
     );
-    const attestations = t.db.get<Record<string, Signed<GroupAttestationPayload>>>('group_attestations', {});
-    const persistedKeys = t.db.all<{ public_key: string }>('SELECT public_key FROM member_accounts WHERE account_id = ?', input.accountId)
-      .map(r => r.public_key);
-    const accountKeys = new Set([
-      ...persistedKeys,
-      ...Object.values(attestations)
-        .filter(a => a.payload.accountId === input.accountId)
-        .map(a => a.payload.publicKey),
-    ]);
+    const accountKeys = new Set(t.db.all<{ public_key: string }>('SELECT public_key FROM member_accounts WHERE account_id = ?', input.accountId)
+      .map(r => r.public_key));
     const targetKeys = rosterMembers(state)
       .map(m => m.publicKey)
       .filter(pk => !genesisAdmins.has(pk) && accountKeys.has(pk));
@@ -354,15 +314,20 @@ export async function enforceOrgDepartureOnPage(
     by: 'host:org-sync',
   });
   notifyDiscoveryWatchers(t, 'a');
-  return { gated: true, departures: signedDepartures };
+  return { gated: true, departures: signedDepartures, refreshes };
 }
 
-/** Fan out org departure notifications from D1 `page_group_rules` to every affected page DO. */
-export async function propagateOrgDepartures(env: Env, accountId: string, departedGroups: string[], now = Date.now()): Promise<number> {
-  if (!env.ACCOUNTS || !departedGroups.length) return 0;
-  const placeholders = departedGroups.map(() => '?').join(',');
+/**
+ * Fan out an account's group changes to every page DO whose signed policies name a changed group
+ * (D1 `page_group_rules`: `$admission` rules and `$publications` `read.groups`, mirrored by
+ * `reconcileHostEffects`).
+ */
+export async function propagateOrgDepartures(env: Env, accountId: string, departedGroups: string[], now = Date.now(), joinedGroups: string[] = []): Promise<number> {
+  const changed = [...new Set([...departedGroups, ...joinedGroups].map(g => g.toLowerCase()))];
+  if (!env.ACCOUNTS || !changed.length) return 0;
+  const placeholders = changed.map(() => '?').join(',');
   const rows = await env.ACCOUNTS.prepare(`SELECT DISTINCT page_id FROM page_group_rules WHERE group_id IN (${placeholders})`)
-    .bind(...departedGroups.map(g => g.toLowerCase())).all<{ page_id: string }>().catch(() => ({ results: [] }));
+    .bind(...changed).all<{ page_id: string }>().catch(() => ({ results: [] }));
   let notified = 0;
   for (const row of rows.results) {
     if (!TENDRIL_ID_RE.test(row.page_id)) continue;
@@ -370,7 +335,7 @@ export async function propagateOrgDepartures(env: Env, accountId: string, depart
       const res = await env.TENDRIL.get(env.TENDRIL.idFromName(row.page_id)).fetch(new Request('https://tendril.internal/org-departure', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-tendril-id': row.page_id },
-        body: JSON.stringify({ account_id: accountId, departed_groups: departedGroups, observed_absent_at: now }),
+        body: JSON.stringify({ account_id: accountId, departed_groups: departedGroups, joined_groups: joinedGroups, observed_absent_at: now }),
       }));
       await res.body?.cancel();
       if (res.ok) notified++;
@@ -446,19 +411,20 @@ export async function routeGroupsApi(req: Request, env: Env, url: URL): Promise<
   return null;
 }
 
-/** On-log group rules, companion group attestations, and pending org departures (`_tendril/groups*`). */
+/** On-log group rules, refreshed group attestations for members, and pending org departures (`_tendril/groups*`). */
 export async function handlePageGroups(t: Tendril, req: Request, sub: string, principal: PagePrincipal): Promise<Response> {
   const m = req.method;
-  const now = t.now();
 
   if (sub === 'groups' && (m === 'GET' || m === 'HEAD')) {
     if (!principal.accountId && principal.role !== 'owner') throw new HttpError(403, 'forbidden');
-    const attestations = t.db.get<Record<string, Signed<GroupAttestationPayload>>>('group_attestations', {});
-    const activeAttestations = Object.values(attestations).filter(a => a.payload.expiresAt > now);
-    const departures = Object.values(t.db.get<Record<string, Signed<OrgDeparturePayload>>>('org_departures', {}));
+    const state = await readControlState(t);
+    // Only administrators act on refreshes and departures; others see the rules.
+    const admin = (principal.role === 'owner' && principal.accountId === t.db.get<string | null>('owner_account', null))
+      || (state !== null && principalKeys(t, principal).some(k => isAdministrator(state, k)));
+    const departures = admin ? Object.values(t.db.get<Record<string, Signed<OrgDeparturePayload>>>('org_departures', {})) : [];
     return json({
       rules: readPageGroupRules(t),
-      group_attestations: activeAttestations,
+      refreshes: admin ? await groupAttestationRefreshes(t, state) : [],
       departures,
     }, 200, { 'Cache-Control': 'no-store' });
   }

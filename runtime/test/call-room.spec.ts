@@ -3,6 +3,65 @@ import { build } from "esbuild";
 import { test, expect } from "@playwright/test";
 
 let origin: string;
+
+// Two real RTCPeerConnections joined by Chronolog's in-band Perfect Negotiation, where the
+// impolite side's first renegotiation offer is lost (as when the other side drops it while it
+// still verifies this device). Then the polite side adds its own track: both sides wait in
+// have-local-offer until Chronolog's stall watchdog (RENEGOTIATION_STALL_MS without progress)
+// rolls the stuck offers back, reports media.onNegotiationFailed, and the browser renegotiates.
+const GLARE_PAGE = `<!doctype html><meta charset="utf-8"><title>Glare</title><body><script type="module">
+  import { openWebRtcConnection } from '/call-bundle.js';
+  const params = new URLSearchParams(location.search);
+  const pcs = [];
+  const tracked = config => { const pc = new RTCPeerConnection(config); pcs.push(pc); return pc; };
+  function queue() {
+    const items = []; let wake = null;
+    return { push(v) { items.push(v); wake?.(); wake = null; },
+      async *messages() { while (true) { if (items.length) { yield items.shift(); continue; } await new Promise(r => { wake = r; }); } } };
+  }
+  const qA = queue(), qB = queue();
+  const sigA = { messages: qA.messages(), async send(v) { qB.push(structuredClone(v)); }, close() {} };
+  const sigB = { messages: qB.messages(), async send(v) { qA.push(structuredClone(v)); }, close() {} };
+  const [rtcA, rtcB] = await Promise.all([
+    openWebRtcConnection({ role: 'offerer', signaling: sigA, createPeerConnection: tracked }),
+    openWebRtcConnection({ role: 'answerer', signaling: sigB, createPeerConnection: tracked }),
+  ]);
+  const inBand = {};
+  let dropNextOfferFromB = params.get('mode') !== 'glare';
+  inBand.a = rtcA.session.attachInBandSignaling({ polite: true,
+    async send(msg) { const c = structuredClone(msg); queueMicrotask(() => { void inBand.b.receive(c); }); } });
+  inBand.b = rtcB.session.attachInBandSignaling({ polite: false,
+    async send(msg) {
+      if (dropNextOfferFromB && msg.kind === 'description' && msg.description.type === 'offer') { dropNextOfferFromB = false; return; }
+      const c = structuredClone(msg); queueMicrotask(() => { void inBand.a.receive(c); });
+    } });
+  window.received = { a: 0, b: 0 };
+  window.failures = [];
+  rtcA.session.media.onNegotiationFailed(event => { window.failures.push({ side: 'a', ...event }); });
+  rtcB.session.media.onNegotiationFailed(event => { window.failures.push({ side: 'b', ...event }); });
+  rtcA.session.media.onTrack(() => { window.received.a++; });
+  rtcB.session.media.onTrack(() => { window.received.b++; });
+  const media = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+  if (params.get('mode') === 'glare') {
+    // Both sides add camera and microphone at the same moment: offers cross.
+    window.bSenders = [];
+    for (const t of media.getTracks()) { rtcA.session.media.addTrack(t.clone(), media); window.bSenders.push(rtcB.session.media.addTrack(t.clone(), media)); }
+    // The call room's recovery (call/media.resend): the sender sends again on fresh transceivers.
+    window.resendFromB = () => {
+      for (const sender of window.bSenders.splice(0)) rtcB.session.media.removeTrack(sender);
+      for (const t of media.getTracks()) window.bSenders.push(rtcB.session.media.addTrack(t.clone(), media));
+    };
+  } else {
+    const [track] = media.getAudioTracks();
+    rtcB.session.media.addTrack(track.clone(), media);
+    await new Promise(r => setTimeout(r, 300));
+    rtcA.session.media.addTrack(track.clone(), media);
+  }
+  window.states = () => pcs.map(pc => pc.signalingState);
+  window.receivers = () => pcs.map(pc => pc.getReceivers().filter(r => r.track).map(r => r.track.kind + ':' + (r.track.muted ? 'muted' : 'live')).sort().join(','));
+  window.liveReceived = () => pcs.map(pc => pc.getReceivers().filter(r => r.track && !r.track.muted).length);
+  window.glareReady = true;
+</script></body>`;
 let server: Server;
 
 test.beforeAll(async () => {
@@ -26,6 +85,11 @@ test.beforeAll(async () => {
   });
 
   server = createServer((req, res) => {
+    if (req.url?.startsWith("/glare")) {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(GLARE_PAGE);
+      return;
+    }
     if (req.url === "/call-bundle.js") {
       res.writeHead(200, { "Content-Type": "text/javascript" });
       res.end(bundle.outputFiles[0].text);
@@ -158,7 +222,6 @@ test.beforeAll(async () => {
       async command(name, input) { window.commands.push({ name, input }); return {}; },
     };
 
-    window.admitted = [];
     const ui = await mountCallRoom({
       runtime,
       session,
@@ -167,7 +230,6 @@ test.beforeAll(async () => {
       title: 'Weekly Standup',
       transcription: 'off',
       agentAudio: 'ask',
-      onAdmit: async knock => { window.admitted.push(knock.displayName); },
     });
     window.ui = ui;
 
@@ -176,15 +238,14 @@ test.beforeAll(async () => {
     await scribeSignals.send('call/presence', { callId: 'main', kind: 'agent', handle: 'scribe', mode: 'transcript', joined: true });
     await coachSignals.send('call/presence', { callId: 'main', kind: 'agent', handle: 'coach', mode: 'audio', joined: true });
 
-    window.triggerTranscriptAndKnock = async () => {
+    window.triggerTranscript = async () => {
       await bobSignals.send('call/transcript.final', {
         callId: 'main', utteranceId: 'u-bob-1', seq: 1,
         text: 'Hey @scribe, note that we shipped trickle ICE.', startedAtMs: Date.now(), endedAtMs: Date.now() + 1500,
       });
-      await makeSignals('5'.repeat(64)).send('call/waiting.knock', {
-        callId: 'main', displayName: 'Carol',
-      });
     };
+    window.bobLeaves = () => bobSignals.send('call/presence', { callId: 'main', kind: 'human', displayName: 'Bob', joined: false, mode: 'left' });
+    window.tileLabels = () => [...document.querySelectorAll('.tr-tile-label')].map(node => node.textContent);
 
     window.sendWhiteboardBytes = () => {
       const ds = ui.room.dataStream('whiteboard', { ordered: false, maxRetransmits: 0 });
@@ -206,7 +267,7 @@ test.afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
 });
 
-test("mountCallRoom negotiates real WebRTC media tracks, custom binary data stream, per-person captions, waiting-room admit, and cleans up sensors", async ({ page }) => {
+test("mountCallRoom negotiates real WebRTC media tracks, custom binary data stream, per-person captions, and cleans up sensors", async ({ page }) => {
   await page.goto(origin);
   await page.waitForFunction(() => (window as any).e2eReady === true, { timeout: 15_000 });
 
@@ -235,20 +296,59 @@ test("mountCallRoom negotiates real WebRTC media tracks, custom binary data stre
   await page.waitForFunction(() => (window as any).bobReceivedData.length >= 1, { timeout: 10_000 });
   expect(await page.evaluate(() => (window as any).bobReceivedData[0])).toEqual([42, 43, 44]);
 
-  // Verify per-person transcript & 1-click Waiting Room Admit toast!
-  await page.evaluate(() => (window as any).triggerTranscriptAndKnock());
+  // Our own presence came back over the signal bus: the grid shows Alice once, as herself.
+  expect(await page.evaluate(() => (window as any).tileLabels())).toEqual(["Alice (You)", "Bob"]);
+
+  // Verify per-person transcript.
+  await page.evaluate(() => (window as any).triggerTranscript());
   await expect(page.getByText("Hey @scribe, note that we shipped trickle ICE.")).toBeVisible();
-  await expect(page.getByText("Carol is in the waiting room")).toBeVisible();
-  await page.getByRole("button", { name: "Admit" }).click();
-  expect(await page.evaluate(() => (window as any).admitted)).toEqual(["Carol"]);
 
   // Verify explicit agent audio consent button updates disclosure pill.
   await page.getByRole("button", { name: "Allow audio" }).click();
   await expect(page.getByText("@coach · Listening to audio")).toBeVisible();
+
+  // Bob leaves the call: his tile goes at once.
+  await page.evaluate(() => (window as any).bobLeaves());
+  await expect.poll(() => page.evaluate(() => (window as any).tileLabels())).toEqual(["Alice (You)"]);
 
   // Verify Stop sensors cleanly leaves the call and releases all sensor registrations.
   expect(await page.evaluate(() => (window as any).activeSensorsCount())).toBeGreaterThan(0);
   await page.evaluate(() => (window as any).emitStopSensors());
   await expect(page.getByRole("button", { name: "Join call" })).toBeVisible();
   expect(await page.evaluate(() => (window as any).activeSensorsCount())).toBe(0);
+});
+
+test("a lost renegotiation offer is rolled back by Chronolog's stall watchdog, reported, and renegotiated", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto(`${origin}/glare`);
+  await page.waitForFunction(() => (window as any).glareReady === true, { timeout: 15_000 });
+  // The failure the call template hit: both ends stuck, nothing received (until the stall window).
+  await page.waitForTimeout(4_000);
+  expect(await page.evaluate(() => (window as any).states())).toEqual(["have-local-offer", "have-local-offer"]);
+  expect(await page.evaluate(() => (window as any).received)).toEqual({ a: 0, b: 0 });
+  // RENEGOTIATION_STALL_MS (10 s) without progress: rolled back, reported, renegotiated.
+  await page.waitForFunction(() => (window as any).received.a >= 1 && (window as any).received.b >= 1, { timeout: 30_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).states()), { timeout: 10_000 }).toEqual(["stable", "stable"]);
+  const failures = await page.evaluate(() => (window as any).failures);
+  expect(failures.length).toBeGreaterThanOrEqual(1);
+  expect(failures.every((f: any) => f.reason === "stalled" && f.signalingState === "have-local-offer")).toBe(true);
+});
+
+// Chromium: after the polite side rolls back its own offer to take the other side's (ordinary
+// Perfect Negotiation glare), its receivers for the other side's tracks stay muted although RTP
+// arrives, so the call showed no picture or sound. The call room recovers by asking the sender to
+// send its tracks again on fresh transceivers (call/media.resend), as this test does by hand.
+test("crossing renegotiation offers may leave the polite side's receivers muted; the sender's resend makes both sides live", async ({ page }) => {
+  await page.goto(`${origin}/glare?mode=glare`);
+  await page.waitForFunction(() => (window as any).glareReady === true, { timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).states()), { timeout: 10_000 }).toEqual(["stable", "stable"]);
+  await page.waitForTimeout(3_000);
+  // The quirk is a race: some runs leave one or both of the polite side's receivers muted, some
+  // recover by themselves. The impolite side's receivers are always live; the resend must end
+  // with both sides live either way.
+  const [polite, impolite] = await page.evaluate(() => (window as any).receivers());
+  expect(polite).toMatch(/^audio:(muted|live),video:(muted|live)$/);
+  expect(impolite).toBe("audio:live,video:live");
+  await page.evaluate(() => (window as any).resendFromB());
+  await expect.poll(() => page.evaluate(() => (window as any).liveReceived()), { timeout: 10_000 }).toEqual([2, 2]);
 });

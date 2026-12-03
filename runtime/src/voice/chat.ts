@@ -4,12 +4,13 @@ import { utilityBottom, utilityRight } from "../utility-layout";
 
 export interface AgentChatMessage {
   id: string;
-  role: "user" | "agent" | "system";
+  role: "user" | "agent" | "member" | "system";
   text: string;
   at?: number;
   status?: "sending" | "delivered" | "seen" | "thinking" | "answered" | "error";
   contextLabel?: string;
   senderHandle?: string;
+  senderLabel?: string;
   senderId?: string;
   isPrimary?: boolean;
   toHandles?: string[];
@@ -76,6 +77,7 @@ export interface AgentChatOptions {
   onAttach?(file: File): void | Promise<void>;
   onSelectTarget?(target: string | null | "*"): void;
   onSetPrimary?(agentId: string | null): void | Promise<void>;
+  onNavigate?(href: string): void;
   /** Defaults to "auto" so 1-tap mic & speaker work immediately (browser permission is consent). */
   consentMode?: VoiceConsentMode;
   /** Send voice transcripts immediately (default true; user can toggle "Review voice"). */
@@ -200,12 +202,23 @@ export function mountAgentChat(runtime: RuntimeApi, options: AgentChatOptions): 
     .empty{margin:auto;text-align:center;max-width:280px;opacity:.75;font-size:13px;padding:18px 8px}
     .msg{display:flex;flex-direction:column;max-width:88%;gap:3px}
     .msg.user{align-self:flex-end;align-items:flex-end}
-    .msg.agent{align-self:flex-start;align-items:flex-start}
+    .msg.agent,.msg.member{align-self:flex-start;align-items:flex-start}
     .msg.system{align-self:center;align-items:center;max-width:96%}
     .sender-tag{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--agent-color,#1e644a) 14%,Canvas);color:var(--agent-color,#1e644a)}
+    .sender-tag.human{background:color-mix(in srgb,#2563eb 13%,Canvas);color:#2563eb}
     .sender-tag .p-chip{font-size:10px;font-weight:600;opacity:.85}
-    .bubble{padding:9px 12px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+    .bubble{padding:9px 12px;border-radius:14px;overflow-wrap:anywhere;word-break:break-word;line-height:1.45}
+    .bubble p{margin:0 0 6px}.bubble p:last-child{margin-bottom:0}
+    .bubble code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.86em;padding:1px 5px;border-radius:5px;background:color-mix(in srgb,currentColor 11%,transparent)}
+    .bubble pre{margin:6px 0;padding:8px 10px;border-radius:8px;overflow-x:auto;background:color-mix(in srgb,CanvasText 8%,Canvas);font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre}
+    .bubble pre code{padding:0;background:transparent;font-size:inherit}
+    .bubble ul,.bubble ol{margin:4px 0 6px;padding-left:18px}.bubble ul:last-child,.bubble ol:last-child{margin-bottom:0}
+    .bubble a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+    .bubble a.deep-link{display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:6px;background:color-mix(in srgb,currentColor 11%,transparent);text-decoration:none;font-weight:650}
+    .bubble a.deep-link:hover{background:color-mix(in srgb,currentColor 18%,transparent)}
+    .bubble .mention-chip{font-weight:700;padding:0 5px;border-radius:5px;background:color-mix(in srgb,currentColor 12%,transparent)}
     .msg.user .bubble{background:#1e644a;color:#fff;border-bottom-right-radius:4px}
+    .msg.member .bubble{background:color-mix(in srgb,#2563eb 10%,Canvas);border:1px solid color-mix(in srgb,#2563eb 22%,transparent);border-bottom-left-radius:4px}
     .msg.agent .bubble{background:color-mix(in srgb,Canvas 91%,CanvasText);border:1px solid color-mix(in srgb,CanvasText 10%,transparent);border-bottom-left-radius:4px}
     .msg.system .bubble{background:transparent;font-size:12px;opacity:.75;padding:3px 8px}
     .msg.streaming .bubble{border-style:dashed}
@@ -669,6 +682,109 @@ export function mountAgentChat(runtime: RuntimeApi, options: AgentChatOptions): 
     updateStatusStrip();
   };
 
+  const renderInline = (text: string): DocumentFragment => {
+    const frag = document.createDocumentFragment();
+    const tokenRe = /`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+)|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|(?<=^|[\s([{"'])@([a-z][a-z0-9_-]{1,31})\b/gu;
+    let last = 0;
+    for (const m of text.matchAll(tokenRe)) {
+      const idx = m.index ?? 0;
+      if (idx > last) frag.append(document.createTextNode(text.slice(last, idx)));
+      if (m[1] !== undefined) {
+        frag.append(el("code", undefined, m[1]));
+      } else if (m[2] !== undefined && m[3] !== undefined) {
+        const rawHref = m[3].trim();
+        const isDeep = rawHref.startsWith("#/") || /^#~[a-z0-9][a-z0-9_-]{0,47}(?:\/.*)?$/u.test(rawHref) || /^~[a-z0-9][a-z0-9_-]{0,47}(?:\/.*)?$/u.test(rawHref);
+        let safeHref: string | null = isDeep ? rawHref : null;
+        if (!safeHref) {
+          try {
+            const parsed = new URL(rawHref, typeof location !== "undefined" ? location.href : "https://tendriller.invalid/");
+            if (parsed.protocol === "http:" || parsed.protocol === "https:") safeHref = parsed.href;
+          } catch { safeHref = null; }
+        }
+        if (safeHref) {
+          const a = document.createElement("a");
+          a.href = safeHref;
+          a.textContent = m[2];
+          if (isDeep) {
+            a.className = "deep-link";
+            if (options.onNavigate) {
+              a.addEventListener("click", ev => {
+                if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                ev.preventDefault();
+                options.onNavigate?.(safeHref!);
+              });
+            }
+          } else {
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+          }
+          frag.append(a);
+        } else {
+          frag.append(document.createTextNode(m[2]));
+        }
+      } else if (m[4] !== undefined) {
+        const a = document.createElement("a");
+        a.href = m[4];
+        a.textContent = m[4];
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        frag.append(a);
+      } else if (m[5] !== undefined) {
+        const strong = document.createElement("strong");
+        strong.append(renderInline(m[5]));
+        frag.append(strong);
+      } else if (m[6] !== undefined) {
+        frag.append(el("em", undefined, m[6]));
+      } else if (m[7] !== undefined) {
+        frag.append(el("span", "mention-chip", `@${m[7].toLowerCase()}`));
+      }
+      last = idx + m[0].length;
+    }
+    if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
+    return frag;
+  };
+
+  const renderBubbleContent = (container: HTMLElement, text: string) => {
+    const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i]!;
+      if (!line.trim()) { i++; continue; }
+      if (/^```/.test(line.trim())) {
+        const buf: string[] = [];
+        i++;
+        while (i < lines.length && !/^```\s*$/.test(lines[i]!.trim())) { buf.push(lines[i]!); i++; }
+        if (i < lines.length) i++;
+        const pre = document.createElement("pre");
+        pre.append(el("code", undefined, buf.join("\n")));
+        container.append(pre);
+        continue;
+      }
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const ul = document.createElement("ul");
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i]!)) {
+          const li = document.createElement("li");
+          li.append(renderInline(lines[i]!.replace(/^\s*[-*+]\s+/, "")));
+          ul.append(li);
+          i++;
+        }
+        container.append(ul);
+        continue;
+      }
+      const para: string[] = [];
+      while (i < lines.length && lines[i]!.trim() && !/^```/.test(lines[i]!.trim()) && !/^\s*[-*+]\s+/.test(lines[i]!)) {
+        para.push(lines[i]!);
+        i++;
+      }
+      const p = document.createElement("p");
+      para.forEach((seg, idx) => {
+        if (idx > 0) p.append(document.createElement("br"));
+        p.append(renderInline(seg));
+      });
+      container.append(p);
+    }
+  };
+
   const renderMessages = () => {
     if (disposed) return;
     const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 64;
@@ -686,9 +802,12 @@ export function mountAgentChat(runtime: RuntimeApi, options: AgentChatOptions): 
         tag.append(document.createTextNode(msg.senderHandle ? `@${msg.senderHandle}` : "Agent"));
         if (msg.isPrimary) tag.append(el("span", "p-chip", "Primary"));
         row.append(tag);
+      } else if (msg.role === "member") {
+        row.append(el("span", "sender-tag human", msg.senderLabel || "Teammate"));
       }
       if (msg.contextLabel) row.append(el("span", "ctx-badge", `About: ${msg.contextLabel}`));
-      const bubble = el("div", "bubble", msg.text);
+      const bubble = el("div", "bubble");
+      renderBubbleContent(bubble, msg.text);
       row.append(bubble);
       if (msg.actions?.length) {
         const actionsRow = el("div", "msg-actions");

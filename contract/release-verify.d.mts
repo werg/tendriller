@@ -2,10 +2,15 @@ export interface ReleaseDownloadLimits {
   readonly metadataBytes: number;
   readonly artifactBytes: number;
   readonly totalBytes: number;
+  /** Bounds for the single-file executable assets only (tendriller-sea-<platform>-<version>.tgz): per file, and in aggregate (kept out of `totalBytes`). */
+  readonly executableBytes?: number;
+  readonly executablesTotalBytes?: number;
   readonly artifacts: number;
   readonly redirects: number;
   readonly timeoutMs: number;
 }
+/** The single-file executable release assets. */
+export declare function isExecutableAsset(file: string): boolean;
 export declare const RELEASE_DOWNLOAD_LIMITS: Readonly<ReleaseDownloadLimits>;
 export declare function validateRedirectTarget(location: string, previous: URL, initial: URL, allowedHosts?: ReadonlySet<string>): URL;
 export declare function createReleaseDownloader(baseUrl: string, options?: {

@@ -81,26 +81,7 @@ export interface TransportDiagnostics {
   /** Detaches observation; never closes the participant or its links. */
   close(): void;
 }
-/** Local participant maintenance; reading never starts network or checkpoint work. */
-export interface TransportPendingWork {
-  /** Scheduled or running checkpoint work that can still issue host requests. */
-  readonly network: boolean;
-  readonly checkpoint: {
-    readonly evaluating: boolean;
-    readonly scheduled: boolean;
-    /** Due work that waits for another ordinary sync and starts no network on its own. */
-    readonly deferred: boolean;
-    readonly writing: boolean;
-    /** Audits replay held local facts, independently of pending network work. */
-    readonly auditScheduled: boolean;
-    readonly auditing: boolean;
-  };
-  readonly controlSnapshot: boolean;
-}
 export interface RuntimeTransport extends Pick<TransportDiagnostics, 'status' | 'refresh' | 'onChange'> {
   /** Register this page's owned participant once. No session or network is opened. */
   install(participation: TransportDiagnosticSource): void;
-  /** Bounded read of the installed owner's maintenance state. Rejects when unavailable;
-   * never invokes host requests, sampling, synchronization or checkpoint work. */
-  pendingWork(): Promise<TransportPendingWork>;
 }

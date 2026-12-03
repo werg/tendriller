@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { chromium } from '@playwright/test';
+import { setGlobalDispatcher } from 'undici';
+import {
+  createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
+} from '../../first-app-fixture.mjs';
+
+// End-to-end browser verification of Two-Layer Encrypted Private Publications & Encrypted App Reducers:
+// 1. Initializes a private `notes` page (app reducers live in encrypted `chronolog.reducers.default`,
+//    NOT in public `$reducers`).
+// 2. Publishes `main` as a two-layer encrypted release (`tendril page publish notes --publication encrypted`):
+//    public `$publications` contains only the generic boot shell, generic Worker (zero domain.mjs/SQL),
+//    and preloaded shared runtime chunks; the bespoke HTML/JS/CSS are the default group's private
+//    content named by `chronolog.publications.default`, their ciphertext retained by the host's CAS
+//    mirror through public `$publications` retain (opaque roots only).
+// 3. Verifies raw HTTP responses from the host (`index.html`, `worker.mjs`, `configuration.json`) contain
+//    ZERO app headings, ZERO SQL table definitions, ZERO reducer source, and ZERO confidential branch names.
+// 4. Opens the page in real Chromium as the owner: the generic shell unlocks, decrypts inside the Worker,
+//    hydrates the encrypted `Shared notes` UI with zero rewrite of `notes/page.mjs`, saves a live note
+//    through client-side `definition` + encrypted `chronolog.reducers.default`, switches to an encrypted
+//    confidential branch (`#~secret-ops`) over the SAME live note, and verifies reload persistence.
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const require = createRequire(import.meta.url);
+const execute = promisify(execFile);
+const PORT = Number(process.env.PRIVATE_PUB_TEST_PORT ?? 8798);
+const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
+setGlobalDispatcher(createLocalDispatcher());
+
+async function chronologArchives() {
+  const out = {};
+  for (const [role, name] of [['session', 'peer-session'], ['authority', 'authority'], ['pack', 'pack']]) {
+    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
+    const base = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}`);
+    out[role] = existsSync(`${base}.tgz`) ? `${base}.tgz` : `${base}-dirty.tgz`;
+  }
+  return out;
+}
+
+async function world(directory) {
+  const version = (await jsonFile(join(root, 'package.json'))).version;
+  const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
+  const app = join(directory, 'application'), engine = join(directory, 'engine');
+  await mkdir(app, { recursive: true }); await mkdir(engine, { recursive: true });
+  const run = async (command, args, opts = {}) => (await execute(command, args, { cwd: app, timeout: 300_000, maxBuffer: 64 * 1024 * 1024, ...opts })).stdout;
+  await run('tar', ['-xzf', archive('engine'), '-C', engine]);
+  const host = await startPackedHost({ root, engine, directory, port: PORT });
+  try {
+    const source = await fetch(`${host.service}/downloads/tendriller-first-app.tgz`);
+    assert.equal(source.status, 200);
+    await writeFile(join(directory, 'first-app.tgz'), new Uint8Array(await source.arrayBuffer()));
+    await run('tar', ['-xzf', join(directory, 'first-app.tgz'), '-C', app]);
+    const pack = async name => {
+      const result = JSON.parse(await run('npm', ['pack', '--ignore-scripts', '--offline', '--json', '--pack-destination', directory, dirname(require.resolve(`${name}/package.json`))]));
+      return join(directory, result[0].filename);
+    };
+    const chronolog = await chronologArchives();
+    await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline',
+      archive('sdk'), archive('kit'), archive('tools'), chronolog.authority, chronolog.pack, chronolog.session,
+      await pack('esbuild'), await pack(`@esbuild/${process.platform}-${process.arch}`)]);
+    const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
+    const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
+    const node = async args => JSON.parse(await run(process.execPath, ['--import', preload, ...args]));
+    await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'privpub']);
+    const page = await node([join(app, 'setup.mjs'), 'new', 'notes', '--template', 'notes', '--name', 'Secret Notes', '--icon', '🔐']);
+    await node([join(app, 'setup.mjs'), 'init', 'notes']);
+    const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
+    return { host, app, preload, cli, node, run, pageUrl: record.page_url, pageId: page.id };
+  } catch (error) { await host.dispose().catch(() => {}); throw error; }
+}
+
+let directory, w, browser, agent;
+test.before(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'tprivpub-'));
+  w = await world(directory);
+  browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
+}, { timeout: 600_000 });
+
+test.after(async () => {
+  await agent?.stop().catch(() => {});
+  await browser?.close().catch(() => {});
+  await w?.host.dispose().catch(() => {});
+  if (directory?.startsWith(join(tmpdir(), 'tprivpub-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
+});
+
+test('A private page keeps its app HTML/JS/reducers blind to the host and runs in Chromium', { timeout: 600_000 }, async () => {
+  const events = [];
+  agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
+  await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent ready', 180_000);
+
+  // Publish `main` as a two-layer encrypted release via `tendril page publish --publication encrypted`.
+  const mainPub = await w.node([w.cli, 'page', 'publish', 'notes', '--publication', 'encrypted']);
+  assert.equal(mainPub.encrypted, true);
+  assert.equal(mainPub.branch, 'main');
+  assert.equal(mainPub.group, 'default');
+  assert.match(mainPub.treeRoot, /^cas:sha256-[0-9a-f]{64}$/u);
+  assert.match(mainPub.retainOpId, /^[0-9a-f]{64}$/u);
+
+  // Push source and publish a confidential encrypted branch `secret-ops` (never exposed in public `$publications`).
+  const pushRes = await w.node([w.cli, 'source', 'push', 'notes', '--message', 'Initial notes']);
+  assert.equal(pushRes.outcome, 'updated');
+  const workDir = join(directory, 'work-notes');
+  await w.node([w.cli, 'source', 'checkout', 'notes', workDir]);
+  const gitEnv = {
+    ...process.env,
+    NODE_OPTIONS: `--import ${w.preload}`,
+    GIT_AUTHOR_NAME: 'Agent',
+    GIT_AUTHOR_EMAIL: 'agent@example.test',
+    GIT_COMMITTER_NAME: 'Agent',
+    GIT_COMMITTER_EMAIL: 'agent@example.test',
+    GIT_CONFIG_NOSYSTEM: '1',
+    HOME: tmpdir(),
+    PATH: `${join(w.app, 'node_modules/.bin')}:${process.env.PATH}`,
+  };
+  await w.run('git', ['checkout', '-q', '-b', 'secret-ops'], { cwd: workDir, env: gitEnv });
+  const origHtml = await readFile(join(workDir, 'index.html'), 'utf8');
+  await writeFile(join(workDir, 'index.html'), origHtml.replace(/<h1>Shared notes<\/h1>/u, '<h1 id="secret-branch-heading">Confidential Ops Deck</h1>'));
+  await w.run('git', ['add', '-A'], { cwd: workDir, env: gitEnv });
+  await w.run('git', ['commit', '-q', '-m', 'Add secret-ops confidential branch'], { cwd: workDir, env: gitEnv });
+  await w.run('git', ['push', '-q', 'origin', 'secret-ops'], { cwd: workDir, env: gitEnv });
+  const branchPub = await w.node([w.cli, 'source', 'publish', 'notes', workDir, '--branch', 'secret-ops', '--publication', 'encrypted']);
+  assert.equal(branchPub.encrypted, true);
+  assert.equal(branchPub.branch, 'secret-ops');
+
+  // Open in real Chromium as the owner: capture raw host HTTP responses AND watch the generic shell
+  // decrypt inside the Worker and mount the full `Shared notes` UI!
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
+  const tab = await context.newPage();
+  const pageErrors = [];
+  const consoleLogs = [];
+  tab.on('pageerror', err => pageErrors.push(err.message));
+  tab.on('console', msg => { if (msg.type() === 'error' || msg.type() === 'warning') consoleLogs.push(`[${msg.type()}] ${msg.text()}`); });
+
+  const docResponse = await tab.goto(w.pageUrl);
+  assert.equal(docResponse.status(), 200);
+  const rawHtml = await docResponse.text();
+  assert.ok(rawHtml.includes('shell.mjs'), 'public HTML should load generic shell.mjs');
+  assert.equal(rawHtml.includes('Shared notes'), false, 'public HTML must not contain bespoke app heading');
+  assert.equal(rawHtml.includes('Confidential Ops Deck'), false, 'public HTML must not contain confidential branch heading');
+  assert.equal(rawHtml.includes('secret-ops'), false, 'public HTML must not reveal confidential branch name');
+
+  const baseMatch = /<base href="([^"]+)">/u.exec(rawHtml);
+  assert.ok(baseMatch, 'expected injected <base href>');
+  const pubBase = new URL(baseMatch[1], tab.url()).href;
+  const hostInspect = await tab.evaluate(async base => {
+    const [wResp, cResp] = await Promise.all([
+      fetch(new URL('worker.mjs', base), { credentials: 'same-origin' }),
+      fetch(new URL('configuration.json', base), { credentials: 'same-origin' }),
+    ]);
+    return {
+      workerStatus: wResp.status,
+      workerText: await wResp.text(),
+      cfgStatus: cResp.status,
+      cfg: await cResp.json(),
+    };
+  }, pubBase);
+  assert.equal(hostInspect.workerStatus, 200);
+  assert.equal(hostInspect.workerText.includes('CREATE TABLE IF NOT EXISTS notes'), false, 'public worker.mjs must not contain app SQL schema');
+  assert.equal(hostInspect.workerText.includes('putNote'), false, 'public worker.mjs must not contain app command names');
+  assert.equal(hostInspect.cfgStatus, 200);
+  assert.equal(hostInspect.cfg.privateApp, true);
+  assert.equal(hostInspect.cfg.params, undefined);
+  // The public control state names no private path, branch or heading (only opaque retained roots).
+  const controlText = await tab.evaluate(async base => {
+    const resp = await fetch(new URL('_tendril/application?bootstrap=1', base), { credentials: 'same-origin' });
+    return new TextDecoder().decode(new Uint8Array(await resp.arrayBuffer()));
+  }, pubBase);
+  for (const leak of ['secret-ops', 'app.html', 'tendril-release.json', 'Confidential Ops Deck', 'Shared notes']) {
+    assert.equal(controlText.includes(leak), false, `public control state leaks ${leak}`);
+  }
+  assert.ok(controlText.includes('retained'), 'public $publications retains the private release ciphertext');
+
+  try {
+    await tab.locator('h1', { hasText: 'Shared notes' }).waitFor({ timeout: 90_000 });
+  } catch (err) {
+    const bodyText = await tab.evaluate(() => document.body.innerText).catch(() => '');
+    throw new Error(`Timed out waiting for decrypted Shared notes UI. body=${JSON.stringify(bodyText)} pageErrors=${JSON.stringify(pageErrors)} console=${JSON.stringify(consoleLogs)}`, { cause: err });
+  }
+  await tab.waitForFunction(() => !document.getElementById('submit')?.disabled, null, { timeout: 120_000 });
+
+  // Author a note through client-side `definition` + encrypted `chronolog.reducers.default`!
+  await tab.locator('#note').fill('Zero-leak encrypted note #1');
+  await tab.locator('#submit').click();
+  await tab.locator('#notes li', { hasText: 'Zero-leak encrypted note #1' }).waitFor({ timeout: 60_000 });
+
+  // Switch to the confidential encrypted branch `#~secret-ops` (fragment never hits the server!).
+  await tab.goto(`${w.pageUrl}#~secret-ops`);
+  await tab.locator('#secret-branch-heading', { hasText: 'Confidential Ops Deck' }).waitFor({ timeout: 60_000 });
+  await tab.locator('#notes li', { hasText: 'Zero-leak encrypted note #1' }).waitFor({ timeout: 60_000 });
+
+  const privMeta = await tab.evaluate(() => ({
+    branch: window.__TENDRIL_PRIVATE__?.branch,
+    group: window.__TENDRIL_PRIVATE__?.group,
+    available: window.__TENDRIL_PRIVATE__?.available?.map(b => b.branch).sort(),
+  }));
+  assert.equal(privMeta.branch, 'secret-ops');
+  assert.equal(privMeta.group, 'default');
+  assert.deepEqual(privMeta.available, ['main', 'secret-ops']);
+
+  // Save the public shell offline: an offline reload decrypts the private release from the content cache.
+  await tab.evaluate(() => window.tendril.publication.saveOffline());
+  await context.setOffline(true);
+  await tab.reload({ waitUntil: 'domcontentloaded' });
+  await tab.locator('#secret-branch-heading', { hasText: 'Confidential Ops Deck' }).waitFor({ timeout: 60_000 });
+  await tab.locator('#notes li', { hasText: 'Zero-leak encrypted note #1' }).waitFor({ timeout: 60_000 });
+  await context.setOffline(false);
+
+  assert.deepEqual(pageErrors, [], `unexpected browser page errors: ${pageErrors.join('; ')}`);
+
+  await context.close();
+});

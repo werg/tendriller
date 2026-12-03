@@ -1,12 +1,13 @@
-// The starter page build preloads only what the document's main module graph needs first.
+// The pinned page build preloads only what the document's main module graph needs first.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
-import { bundlePage } from '../../docs/tutorial/shared/page-build.mjs';
+import { buildPageDirectory } from '../../tools/cli/lib/page-derivation.mjs';
+
+/** Build `src` (the page folder) of workspace `dir` into `out` with the one pinned page build. */
+const buildPage = (dir, src, out) => buildPageDirectory({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {} } });
 
 test('index.html preloads configuration.json, page.mjs and its first-level imports, never the Worker graph or WASM; the boot hints add worker.mjs and its WASM', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'page-build-'));
@@ -27,8 +28,8 @@ test('index.html preloads configuration.json, page.mjs and its first-level impor
       'engine.wasm': new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]),
     };
     for (const [name, body] of Object.entries(files)) await writeFile(join(src, name), body);
-    await writeFile(join(out, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>t</title></head><body></body></html>');
-    await bundlePage(build, { root: pathToFileURL(src + '/'), output: pathToFileURL(out + '/'), extra: { logLevel: 'silent' } });
+    await writeFile(join(src, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>t</title></head><body></body></html>');
+    await buildPage(dir, src, out);
     const html = await readFile(join(out, 'index.html'), 'utf8');
     const hints = [...html.matchAll(/<link rel="([^"]+)" href="\.\/([^"]+)"[^>]*>/g)].map(([, rel, href]) => ({ rel, href }));
     assert.deepEqual(hints[0], { rel: 'preload', href: 'configuration.json' });
@@ -63,19 +64,20 @@ test('index.html preloads configuration.json, page.mjs and its first-level impor
 test('the Worker loads the session packages\' lazy chunks with its first wave; its own lazy code stays lazy', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'page-build-'));
   try {
-    const src = join(dir, 'src'), out = join(dir, 'dist'), pkg = join(src, 'node_modules/@chronolog/fake');
-    await mkdir(pkg, { recursive: true }); await mkdir(out);
+    const src = join(dir, 'src'), out = join(dir, 'dist'), pkg = join(dir, 'node_modules/@chronolog/fake');
+    await mkdir(pkg, { recursive: true }); await mkdir(src);
     const files = {
       'page.mjs': "document.title = 'page';",
       'worker.mjs': "import { open } from '@chronolog/fake'; self.open = open; self.later = () => import('./own-lazy.mjs');",
       'own-lazy.mjs': "export default 'own';",
-      'node_modules/@chronolog/fake/package.json': JSON.stringify({ name: '@chronolog/fake', type: 'module', exports: { '.': './index.mjs' } }),
-      'node_modules/@chronolog/fake/index.mjs': "export const open = async () => (await import('./runtime.mjs')).run();",
-      'node_modules/@chronolog/fake/runtime.mjs': "import { helper } from './helper.mjs'; export const run = () => helper('session runtime');",
-      'node_modules/@chronolog/fake/helper.mjs': "export const helper = value => value;",
+      '../node_modules/@chronolog/fake/package.json': JSON.stringify({ name: '@chronolog/fake', type: 'module', exports: { '.': './index.mjs' } }),
+      '../node_modules/@chronolog/fake/index.mjs': "export const open = async () => (await import('./runtime.mjs')).run();",
+      '../node_modules/@chronolog/fake/runtime.mjs': "import { helper } from './helper.mjs'; export const run = () => helper('session runtime');",
+      '../node_modules/@chronolog/fake/helper.mjs': "export const helper = value => value;",
     };
     for (const [name, body] of Object.entries(files)) await writeFile(join(src, name), body);
-    await bundlePage(build, { root: pathToFileURL(src + '/'), output: pathToFileURL(out + '/'), extra: { logLevel: 'silent' } });
+    await writeFile(join(src, 'index.html'), '<!doctype html><html><head></head><body></body></html>');
+    await buildPage(dir, src, out);
     const worker = await readFile(join(out, 'worker.mjs'), 'utf8');
     const statics = [...worker.matchAll(/import\s*"\.\/([^"]+)"/g)].map(match => match[1]);
     assert.equal(statics.length, 1, `one eager session chunk: ${statics.join(', ')}`);

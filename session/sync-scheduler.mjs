@@ -48,6 +48,20 @@ export function backoffDelay(failures, retryAfterMs = 0) {
 }
 
 /**
+ * A retry delay for many devices refused at once (a 429 from a busy page): `minMs` doubling to
+ * `maxMs` per failure (1-based), never sooner than the host's Retry-After, then stretched by a
+ * random `0 .. jitter` share so the refused devices spread out instead of returning together.
+ * The jitter only lengthens a delay, never shortens it below the backoff or the Retry-After.
+ */
+export function jitteredBackoff(failures, { retryAfterMs = 0, minMs = SYNC_BACKOFF.minMs, maxMs = SYNC_BACKOFF.maxMs, jitter = 0.25, random = Math.random } = {}) {
+  const backoff = Math.min(maxMs, minMs * 2 ** Math.max(0, Math.min(failures - 1, 16)));
+  const after = Number(retryAfterMs);
+  const base = Number.isFinite(after) && after > 0 ? Math.max(backoff, Math.min(after, SYNC_BACKOFF.maxRetryAfterMs)) : backoff;
+  const spread = Math.min(Math.max(Number(random()) || 0, 0), 1) * Math.max(0, jitter);
+  return Math.round(base * (1 + spread));
+}
+
+/**
  * Delay before the next round of a device awaiting admission: 1 s doubling to 5 s during the
  * first two minutes of waiting (an agent or online member admits within seconds), then 60 s (a
  * device waiting for a human's approval, or a forgotten tab; the discovery push still carries
@@ -328,6 +342,8 @@ export function createSyncScheduler({
   signal?.addEventListener?.('abort', close, { once: true });
 
   return Object.freeze({
+    /** The scheduler's clock (injected in tests): modules compute task and mark times with it. */
+    now: () => now(),
     dirty,
     /**
      * Register `handler(scopes, reasons, ctx)` for `scopes`; a throw backs those scopes off.

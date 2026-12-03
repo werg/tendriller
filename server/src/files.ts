@@ -6,7 +6,8 @@ import { addActivity } from "./activity";
 import { HttpError, json } from "./http";
 import { sha256Hex } from "./ids";
 import runtimeRelease from "./runtime-release.json";
-import { holdingPage, injectRuntime, type PublicationManifest } from "./inject";
+import type { Principal } from "./access";
+import { holdingPage, injectRuntime, type BranchRuntimeInfo, type PublicationManifest } from "./inject";
 import { appleTouchIcon, iconRasterRequest, rasterFavicon } from "./icon-raster";
 import { allPageBases, extractAuthoredBranding } from "./page-icon";
 import { MAX_FILES_PER_VERSION } from "./limits";
@@ -21,6 +22,8 @@ import { broadcastSummary, publicBroadcastKeys, recordPageVersion } from "./broa
 import { cachedAccountEntitlements } from "./billing/entitlements";
 import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
+import { readControlState } from "./control-replay";
+import { canReadBranch, publicationsBranches, resolveBranchDelivery, versionFinalized, type ControlState } from "./control-state";
 
 function scanContent(body: ArrayBuffer): number {
   const text = new TextDecoder().decode(body.slice(0, 1024 * 1024));
@@ -111,17 +114,32 @@ function cleanupPrunedVersionMeta(t: Tendril, prunedVersion: number): void {
 
 const bootHintsKey = (version: number) => `boot_hints:${version}`;
 
+/** The page's default publication branch (defaults to `main`). */
+export function defaultBranch(t: Tendril): string {
+  return t.db.get<string>('default_branch', 'main') || 'main';
+}
+
+/** All host version numbers currently live on the default branch or any named branch. */
+export function activeBranchVersions(t: Tendril): Set<number> {
+  const active = new Set<number>();
+  const cur = t.db.get<number>('current', 0);
+  if (cur > 0) active.add(cur);
+  for (const row of t.db.all<{ version: number }>('SELECT version FROM branch_versions')) {
+    if (row.version > 0) active.add(row.version);
+  }
+  return active;
+}
+
 /**
  * Evict the oldest non-current host publication version and immediately garbage-collect
- * any content-addressed blobs that are no longer referenced. Never touches `servedVersion(t)`.
+ * any content-addressed blobs that are no longer referenced. Never touches any active branch head.
  */
 export async function pruneOldestNonCurrentVersion(t: Tendril): Promise<{ prunedVersion: number | null; freedBytes: number }> {
-  const current = servedVersion(t);
+  const active = activeBranchVersions(t);
   const pruned = t.transaction(() => {
-    const oldest = t.db.one<{ version: number }>(
-      "SELECT version FROM versions WHERE version != ? ORDER BY version ASC LIMIT 1",
-      current,
-    );
+    const oldest = t.db.all<{ version: number }>(
+      "SELECT version FROM versions ORDER BY version ASC",
+    ).find(row => !active.has(row.version)) ?? null;
     if (!oldest) return null;
     const hashes = t.db.all<{ hash: string }>(
       "SELECT DISTINCT hash FROM version_files WHERE version = ?",
@@ -149,6 +167,36 @@ export async function storeContent(
   options?: { pageLimit?: number | null },
 ): Promise<{ hash: string; size: number }> {
   const hash = await sha256Hex(body);
+  return storeObject(t, { hash, size: body.byteLength, type, riskScore: () => scanContent(body),
+    put: key => t.env.FILES.put(key, body, { httpMetadata: { contentType: type } }).then(() => undefined) }, options);
+}
+
+/**
+ * Store a file another page already holds under its content hash (a fork's publication
+ * copy): R2 streams the object to this page's key, so the bytes never pass through a
+ * base64 or JSON round trip and are never buffered whole. The source's screening score is
+ * carried over; the content hash and size were verified when the source stored it.
+ */
+export async function copyContent(
+  t: Tendril,
+  from: { key: string; hash: string; size: number; type: string; riskScore: number },
+  options?: { pageLimit?: number | null },
+): Promise<{ hash: string; size: number }> {
+  return storeObject(t, { hash: from.hash, size: from.size, type: from.type, riskScore: () => from.riskScore,
+    put: async key => {
+      const object = await t.env.FILES.get(from.key);
+      if (!object) throw new HttpError(409, 'fork_asset_missing', 'A source publication file is no longer retained; publish the source again or fork from a connected peer.');
+      if (object.size !== from.size) { await object.body.cancel(); throw new HttpError(500, 'fork_asset_corrupt', 'A source publication file has the wrong size'); }
+      await t.env.FILES.put(key, object.body, { httpMetadata: { contentType: from.type } });
+    } }, options);
+}
+
+async function storeObject(
+  t: Tendril,
+  file: { hash: string; size: number; type: string; riskScore: () => number; put: (key: string) => Promise<void> },
+  options?: { pageLimit?: number | null },
+): Promise<{ hash: string; size: number }> {
+  const { hash, size } = file;
   const pageLimit = options && 'pageLimit' in options
     ? options.pageLimit
     : await (() => {
@@ -162,19 +210,18 @@ export async function storeContent(
   for (;;) {
     try {
       await contentOperation(t, hash, async () => {
-        const riskScore = scanContent(body);
-        const reserved = t.reserveStoredFile(hash, body.byteLength, riskScore, resolvedPageLimit);
+        const reserved = t.reserveStoredFile(hash, size, file.riskScore(), resolvedPageLimit);
         let globalReserved = false;
         let uploaded = false;
         const key = fileKey(t, hash);
         try {
           if (reserved) {
-            await t.reserveGlobalBytes(body.byteLength);
+            await t.reserveGlobalBytes(size);
             globalReserved = true;
           }
           const head = await retryPublicationStorage(() => t.env.FILES.head(key));
           if (!head) {
-            await retryPublicationStorage(() => t.env.FILES.put(key, body, { httpMetadata: { contentType: type } }));
+            await retryPublicationStorage(() => file.put(key));
             uploaded = true;
           }
           t.db.run("UPDATE stored_files SET status='ready' WHERE hash=?", hash);
@@ -182,12 +229,12 @@ export async function storeContent(
           if (reserved) {
             t.db.run("DELETE FROM stored_files WHERE hash = ?", hash);
             if (uploaded) { try { await t.env.FILES.delete(key); } catch { /* orphan sweep can retry */ } }
-            if (globalReserved) await t.releaseGlobalBytes(body.byteLength);
+            if (globalReserved) await t.releaseGlobalBytes(size);
           }
           throw err;
         }
       });
-      return { hash, size: body.byteLength };
+      return { hash, size };
     } catch (err) {
       if (err instanceof HttpError && err.status === 413 && (err.code === "quota" || err.code === "quota_exceeded")) {
         const { prunedVersion } = await pruneOldestNonCurrentVersion(t);
@@ -218,6 +265,7 @@ export function versionFile(t: Tendril, version: number, path: string): VersionF
 }
 
 interface PublicationIndex {
+  branch: string;
   riskScore: number;
   entry: string;
   runtime: { id: string; version: string; features: PublicationManifest["runtime"]["features"] };
@@ -235,11 +283,12 @@ interface PublicationIndex {
 function publicationIndex(t: Tendril, version: number): PublicationIndex | null {
   if (!(version > 0)) return null;
   return t.db.cached(`files:publication:${version}`, () => {
-    const row = t.db.one<{ risk_score: number; entry: string; runtime_id: string; runtime_version: string; runtime_features: string }>(
-      "SELECT risk_score, entry, runtime_id, runtime_version, runtime_features FROM versions WHERE version = ?", version);
+    const row = t.db.one<{ branch: string | null; risk_score: number; entry: string; runtime_id: string; runtime_version: string; runtime_features: string }>(
+      "SELECT branch, risk_score, entry, runtime_id, runtime_version, runtime_features FROM versions WHERE version = ?", version);
     if (!row) return null;
     const list = versionFiles(t, version);
     return Object.freeze({
+      branch: row.branch || "main",
       riskScore: row.risk_score ?? 0,
       entry: row.entry ?? "index.html",
       runtime: Object.freeze({ id: row.runtime_id, version: row.runtime_version, features: JSON.parse(row.runtime_features) }),
@@ -252,8 +301,9 @@ function publicationIndex(t: Tendril, version: number): PublicationIndex | null 
 
 /** Creates version latest+1 from a complete signed file map and selects it atomically. */
 export async function createVersion(t: Tendril, files: Map<string, VersionFile>, message: string | null, by: string | null,
-  options: { entry: string; beforeCommit: () => Promise<void>; commit: (version: number) => void }): Promise<number> {
+  options: { entry: string; branch?: string; beforeCommit: () => Promise<void>; commit: (version: number) => void }): Promise<number> {
   const entry = options.entry;
+  const branch = options.branch ?? defaultBranch(t);
   if (!files.has(entry) || !isHtmlType(files.get(entry)!.type)) throw new HttpError(400, "bad_publication", "The publication requires its declared HTML entry");
   if (files.size > MAX_FILES_PER_VERSION) throw new HttpError(413, "too_many_files", `At most ${MAX_FILES_PER_VERSION} files per version`);
   let riskScore = 0;
@@ -306,8 +356,8 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
   const n = t.transaction(() => {
     assertStoredContent(t, files.values());
     const next = t.db.get<number>("latest", 0) + 1;
-    t.db.run("INSERT INTO versions (version, created_at, runtime_id, runtime_version, runtime_features, message, by, risk_score, risk_flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      next, publishedAt, runtimeRelease.id, runtimeRelease.version, JSON.stringify(runtimeRelease.features), message, by, riskScore, JSON.stringify(riskFlags));
+    t.db.run("INSERT INTO versions (version, created_at, runtime_id, runtime_version, runtime_features, message, by, risk_score, risk_flags, branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      next, publishedAt, runtimeRelease.id, runtimeRelease.version, JSON.stringify(runtimeRelease.features), message, by, riskScore, JSON.stringify(riskFlags), branch);
     for (const f of files.values()) {
       t.db.run("INSERT INTO version_files (version, path, hash, type, size) VALUES (?, ?, ?, ?, ?)", next, f.path, f.hash, servedFileType(f.path, f.type), f.size);
 
@@ -315,26 +365,29 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
     t.db.run("UPDATE versions SET entry=? WHERE version=?", entry, next);
     if (bootHints) t.db.set(bootHintsKey(next), bootHints);
     t.db.set("latest", next);
-    t.db.set("current", next);
-    if (authoredBranding) {
-      if (authoredBranding.icon) t.db.set("authored_icon", authoredBranding.icon);
-      else t.db.del("authored_icon");
-      if (authoredBranding.themeColor) t.db.set("authored_theme_color", authoredBranding.themeColor);
-      else t.db.del("authored_theme_color");
+    const isDefaultBranch = branch === defaultBranch(t);
+    if (isDefaultBranch) {
+      t.db.set("current", next);
+      if (authoredBranding) {
+        if (authoredBranding.icon) t.db.set("authored_icon", authoredBranding.icon);
+        else t.db.del("authored_icon");
+        if (authoredBranding.themeColor) t.db.set("authored_theme_color", authoredBranding.themeColor);
+        else t.db.del("authored_theme_color");
+      }
     }
     options.commit(next);
     addActivity(t, {
       kind: "version",
-      summary: `Version ${next} pushed (${files.size} file${files.size === 1 ? "" : "s"})${message ? `: ${message}` : ""}`,
+      summary: `Version ${next}${isDefaultBranch ? "" : ` (${branch})`} pushed (${files.size} file${files.size === 1 ? "" : "s"})${message ? `: ${message}` : ""}`,
       by,
       source: "server",
     });
     if (retentionCap !== null && retentionCap >= 1) {
-      const stale = t.db.all<{ version: number }>(
-        "SELECT version FROM versions WHERE version != ? ORDER BY version DESC LIMIT -1 OFFSET ?",
-        next,
-        Math.max(0, retentionCap - 1),
-      );
+      const protectedVersions = activeBranchVersions(t);
+      protectedVersions.add(next);
+      const stale = t.db.all<{ version: number }>("SELECT version FROM versions ORDER BY version DESC")
+        .filter(row => !protectedVersions.has(row.version))
+        .slice(Math.max(0, retentionCap - protectedVersions.size));
       for (const old of stale) {
         for (const row of t.db.all<{ hash: string }>("SELECT DISTINCT hash FROM version_files WHERE version = ?", old.version)) {
           prunedHashes.add(row.hash);
@@ -356,8 +409,15 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
   return n;
 }
 
-/** Only a verified signed publication transaction selects the current code version. */
-export function servedVersion(t: Tendril): number { return t.db.get<number>('current', 0); }
+/** Only a verified signed publication transaction selects the current code version (optionally for a named branch). */
+export function servedVersion(t: Tendril, branch?: string): number {
+  if (branch !== undefined) {
+    const row = t.db.one<{ version: number }>('SELECT version FROM branch_versions WHERE branch = ?', branch);
+    if (row && row.version > 0) return row.version;
+    return branch === defaultBranch(t) ? t.db.get<number>('current', 0) : 0;
+  }
+  return t.db.get<number>('current', 0);
+}
 
 /**
  * Retained versions whose signed release the control log no longer accepts (a late revocation
@@ -370,14 +430,20 @@ export function withdrawnVersions(t: Tendril): readonly number[] { return t.db.g
  * A pinned `_publications/<n>/<path>` request resolved to its immutable file, or `document` when
  * the full page path must answer it (HTML injection, directory index, owner review, archived page).
  */
-export function pinnedPublicationFile(t: Tendril, version: number, path: string, role: string):
-  { file: VersionFile } | { document: true } | { missing: true } | { restricted: true } {
+export function pinnedPublicationFile(t: Tendril, version: number, path: string, role: string, finalized = false,
+  control?: ControlState | null, principal?: Principal):
+  { file: VersionFile; finalized: boolean; branchPublic: boolean } | { document: true } | { missing: true } | { restricted: true } | { branchForbidden: true } {
   const index = Number.isSafeInteger(version) && !withdrawnVersions(t).includes(version) ? publicationIndex(t, version) : null;
   if (!index) return { missing: true };
+  if (control && principal) {
+    const access = canReadBranch(t, control, principal, index.branch);
+    if (!access.allowed) return access.hidden ? { missing: true } : { branchForbidden: true };
+  }
   if (index.riskScore >= 5) return role === "owner" ? { document: true } : { restricted: true };
   const file = path === "" || path.endsWith("/") ? null : index.files.get(path) ?? null;
   if (!file || isHtmlType(file.type)) return path === "" || path.endsWith("/") || file ? { document: true } : { missing: true };
-  return { file };
+  const branchPublic = !control || (publicationsBranches(control).branches[index.branch]?.policy?.read?.mode ?? 'all') === 'all';
+  return { file, finalized, branchPublic };
 }
 
 /**
@@ -386,28 +452,34 @@ export function pinnedPublicationFile(t: Tendril, version: number, path: string,
  * `pinnedPublicationFile`) instead of one page-object check per file. `null` when the version
  * has too many files for one grant (each file is then checked on its own).
  */
-export type PinnedGrant = { missing: true } | { restricted: true } | { document: true } | { files: Record<string, VersionFile> };
+export type PinnedGrant = { missing: true } | { restricted: true } | { branchForbidden: true } | { document: true } | { files: Record<string, VersionFile>; finalized: boolean; branchPublic?: boolean };
 export const MAX_PINNED_GRANT_FILES = 4_000;
 
-export function pinnedPublicationGrant(t: Tendril, version: number, role: string): PinnedGrant | null {
+export function pinnedPublicationGrant(t: Tendril, version: number, role: string, finalized = false,
+  control?: ControlState | null, principal?: Principal): PinnedGrant | null {
   const index = Number.isSafeInteger(version) && !withdrawnVersions(t).includes(version) ? publicationIndex(t, version) : null;
   if (!index) return { missing: true };
+  if (control && principal) {
+    const access = canReadBranch(t, control, principal, index.branch);
+    if (!access.allowed) return access.hidden ? { missing: true } : { branchForbidden: true };
+  }
   if (index.riskScore >= 5) return role === "owner" ? { document: true } : { restricted: true };
   if (index.files.size > MAX_PINNED_GRANT_FILES) return null;
   const files: Record<string, VersionFile> = {};
   for (const [path, file] of index.files) files[path] = file;
-  return { files };
+  const branchPublic = !control || (publicationsBranches(control).branches[index.branch]?.policy?.read?.mode ?? 'all') === 'all';
+  return { files, finalized, branchPublic };
 }
 
 /** One path under a `PinnedGrant`: `pinnedPublicationFile`'s answer for it. */
 export function resolvePinnedFile(grant: PinnedGrant, path: string):
-  { file: VersionFile } | { document: true } | { missing: true } | { restricted: true } {
+  { file: VersionFile; finalized: boolean; branchPublic: boolean } | { document: true } | { missing: true } | { restricted: true } | { branchForbidden: true } {
   if (!("files" in grant)) return grant;
   if (path === "" || path.endsWith("/")) return { document: true };
   const file = Object.hasOwn(grant.files, path) ? grant.files[path]! : null;
   if (!file) return { missing: true };
   // An HTML file, like a directory, is answered by the full page path.
-  return isHtmlType(file.type) ? { document: true } : { file };
+  return isHtmlType(file.type) ? { document: true } : { file, finalized: grant.finalized, branchPublic: grant.branchPublic !== false };
 }
 
 export function listVersions(t: Tendril) {
@@ -446,19 +518,94 @@ function rememberInjected(t: Tendril, tag: string, html: string): void {
   map.set(tag, html);
 }
 
+/** Build runtime branch metadata for `window.__TENDRIL__.branch`. */
+function buildBranchInfo(
+  t: Tendril,
+  control: ControlState | null,
+  principal: Principal | undefined,
+  base: string,
+  activeBranch: string,
+): BranchRuntimeInfo {
+  const defBranch = control ? publicationsBranches(control).defaultBranch : defaultBranch(t);
+  let readable: string[];
+  let isPersonal = false;
+  if (control) {
+    const { branches } = publicationsBranches(control);
+    isPersonal = branches[activeBranch]?.policy?.kind === "personal";
+    readable = Object.keys(branches).filter(name =>
+      (!principal || canReadBranch(t, control, principal, name).allowed)
+      && (servedVersion(t, name) > 0 || name === activeBranch),
+    );
+    if (!readable.includes(activeBranch)) readable.unshift(activeBranch);
+  } else {
+    readable = [activeBranch];
+  }
+  return { id: activeBranch, base: `${base}~${activeBranch}/`, defaultBranch: defBranch, isPersonal, readable };
+}
+
 /** Serve exact published bytes and their pinned runtime. */
 export async function servePageFile(t: Tendril, req: Request, base: string, rest: string,
-  role: "owner" | "guest" | "display", accountId: string | null, linkId: string | null = null, timing?: ServerTiming): Promise<Response> {
+  role: "owner" | "guest" | "display", accountId: string | null, linkId: string | null = null, timing?: ServerTiming,
+  principal?: Principal): Promise<Response> {
   const application = selectedApplication(t);
   // A display link has no peer-introduction permission. Application capabilities
   // remain independently authenticated by Chronolog after connection setup.
   const introductions = () => role !== "display" ? peerBootstrap(t) : undefined;
-  const pinned = /^_publications\/([1-9][0-9]*)\/(.*)$/.exec(rest);
-  let version = pinned ? Number(pinned[1]) : servedVersion(t);
+  const control = await readControlState(t);
+
+  // Explicit branch bare path `P~<branch>` (missing trailing slash) -> 302 redirect to `P~<branch>/`.
+  const bareBranch = /^~([a-z0-9][a-z0-9_-]{0,47})$/.exec(rest);
+  if (bareBranch) {
+    const branch = bareBranch[1]!;
+    if (principal) {
+      const access = canReadBranch(t, control, principal, branch);
+      if (!access.allowed) {
+        throw new HttpError(access.hidden ? 404 : 403, access.hidden ? "not_found" : "branch_forbidden",
+          access.hidden ? "Not found" : "You do not have access to this branch");
+      }
+    }
+    const reqUrl = new URL(req.url);
+    return new Response(null, { status: 302, headers: { Location: `${base}~${branch}/${reqUrl.search}`, "Cache-Control": "private, no-store" } });
+  }
+
+  const explicitBranch = /^~([a-z0-9][a-z0-9_-]{0,47})\/(.*)$/.exec(rest);
+  const pinned = !explicitBranch ? /^_publications\/([1-9][0-9]*)\/(.*)$/.exec(rest) : null;
+  let activeBranch = defaultBranch(t);
+  let personalized = false;
+  let version = 0;
+
+  if (explicitBranch) {
+    activeBranch = explicitBranch[1]!;
+    rest = explicitBranch[2]!;
+    const decision = resolveBranchDelivery(t, control, principal ?? null, activeBranch);
+    if (!decision.allowed) {
+      throw new HttpError(decision.status, decision.code, decision.message);
+    }
+    version = servedVersion(t, activeBranch);
+    if (version === 0 && control && !publicationsBranches(control).branches[activeBranch] && activeBranch !== defaultBranch(t)) {
+      return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" } });
+    }
+  } else if (pinned) {
+    version = Number(pinned[1]);
+  } else {
+    const decision = resolveBranchDelivery(t, control, principal ?? null, null);
+    if (!decision.allowed) {
+      throw new HttpError(decision.status, decision.code, decision.message);
+    }
+    activeBranch = decision.branch;
+    personalized = decision.personalized;
+    version = servedVersion(t, activeBranch);
+  }
+
   const index = Number.isSafeInteger(version) && !(pinned && withdrawnVersions(t).includes(version)) ? publicationIndex(t, version) : null;
   if (pinned) {
     if (!index) throw new HttpError(404, "publication_not_found", "The publication is no longer retained");
-    rest = pinned[2];
+    activeBranch = index.branch;
+    const decision = resolveBranchDelivery(t, control, principal ?? null, activeBranch);
+    if (!decision.allowed) {
+      throw new HttpError(decision.status, decision.code, decision.message);
+    }
+    rest = pinned[2]!;
   }
   const risk = index?.riskScore ?? 0;
   if (risk >= 5 && role !== "owner") {
@@ -485,18 +632,22 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     path = (rest === "" ? "" : rest) + "index.html";
     file = index.files.get(path) ?? null;
   }
-  const headers = new Headers({ "Cache-Control": pinned ? "private, max-age=31536000, immutable" : "private, no-cache", "X-Tendril-Version": String(version), "X-Tendril-Publication": String(version), "X-Content-Type-Options": "nosniff" });
+  // Only a finalized release is `immutable` (`pinnedAssetResponse`); an open-scope one can be rolled back.
+  const finalized = pinned !== null && control !== null && versionFinalized(t, control, version);
+  const pinnedCache = finalized ? "private, max-age=31536000, immutable" : `private, max-age=${PROVISIONAL_ASSET_MAX_AGE_S}`;
+  const headers = new Headers({ "Cache-Control": pinned ? pinnedCache : "private, no-cache", "X-Tendril-Version": String(version), "X-Tendril-Publication": String(version), "X-Tendril-Branch": activeBranch, "X-Content-Type-Options": "nosniff" });
   const branding = () => ({ name: t.db.get("name", "Tendril"), shortName: t.db.get<string | null>("short_name", null),
     themeColor: t.db.get<string | null>("theme_color", null), icon: t.db.get<string | null>("icon", null) });
 
   const linkView = linkId ? t.db.get<string | null>(`link_view:${linkId}`, null) : null;
+  const branchInfo = buildBranchInfo(t, control, principal, base, activeBranch);
 
   if (!file) {
     if (rest === "") {
       headers.set("Content-Type", "text/html; charset=utf-8");
       headers.delete("X-Tendril-Publication");
       headers.set("Cache-Control", "no-store");
-      const html = injectRuntime(holdingPage(t.db.get("name", "Tendril")), { id: t.tid, base, version, application, peerBootstrap: introductions(), documentPath: null, features: t.features(), publication: null, viewerRole: role, ...(linkView ? { defaultView: linkView } : {}), branding: branding() });
+      const html = injectRuntime(holdingPage(t.db.get("name", "Tendril")), { id: t.tid, base, version, application, branch: branchInfo, peerBootstrap: introductions(), documentPath: null, features: t.features(), publication: null, viewerRole: role, ...(linkView ? { defaultView: linkView } : {}), branding: branding() });
       return new Response(html, { headers });
     }
     return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" } });
@@ -520,6 +671,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // Every injected input is metadata, so a revalidation is answered before any
   // byte read, and an unchanged document is rendered once per live object.
   headers.set("Cache-Control", "private, no-cache");
+  if (personalized) headers.append("Vary", "Cookie");
   const metaStart = Date.now();
   // Only a navigation of the signed-in viewer's own document carries their paranoid notice; the
   // offline copy the service worker saves (a non-navigation fetch) never does.
@@ -541,7 +693,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   const peers = introductions();
   const features = t.features();
   const config = {
-    id: t.tid, base, version, application, peerBootstrap: peers, documentPath: path, features, publication: pubManifest,
+    id: t.tid, base, version, application, branch: branchInfo, peerBootstrap: peers, documentPath: path, features, publication: pubManifest,
     broadcastKeys,
     ...(bcSummary.activeCount > 0 ? { broadcastLatestSeq: bcSummary.latestSeq } : {}),
     viewerRole: role,
@@ -596,9 +748,14 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
  * file from a retained, non-withdrawn version) can name it.
  */
 export async function pinnedAssetResponse(env: Env, req: Request, pageId: string, version: number, file: VersionFile,
-  context?: CacheContext): Promise<Response> {
-  const headers = new Headers({ "Cache-Control": "private, max-age=31536000, immutable", "X-Tendril-Version": String(version),
-    "X-Tendril-Publication": String(version), "X-Content-Type-Options": "nosniff", "Content-Type": file.type, ETag: `"${file.hash}"` });
+  context?: CacheContext, options?: { readonly isPublic?: boolean; readonly finalized?: boolean }): Promise<Response> {
+  // Only a finalized release is `immutable`: an open-scope release can still be rolled back (a
+  // late revocation withdraws it), and its pinned URLs must stop serving within minutes.
+  const headers = new Headers({
+    "Cache-Control": `${options?.isPublic ? "public" : "private"}, ${options?.finalized ? "max-age=31536000, immutable" : `max-age=${PROVISIONAL_ASSET_MAX_AGE_S}`}`,
+    "X-Tendril-Version": String(version),
+    "X-Tendril-Publication": String(version), "X-Content-Type-Options": "nosniff", "Content-Type": file.type, ETag: `"${file.hash}"`,
+  });
   if (etagMatches(req.headers.get("If-None-Match"), headers.get("ETag")!)) return new Response(null, { status: 304, headers });
   const obj = await immutableObject(env, `t/${pageId}/files/${file.hash}`, {
     head: req.method === "HEAD", sha256: file.hash, expectedBytes: file.size, context });
@@ -607,6 +764,8 @@ export async function pinnedAssetResponse(env: Env, req: Request, pageId: string
   return assetResponse(req, new Response(obj.body, { headers }));
 }
 
+/** Browser and edge lifetime of a pinned file of a release that is not finalized. */
+const PROVISIONAL_ASSET_MAX_AGE_S = 300;
 const WARM_MAX_FILES = 256;
 const WARM_MAX_FILE_BYTES = 8 * 1024 * 1024;
 const WARM_MAX_BYTES = 64 * 1024 * 1024;

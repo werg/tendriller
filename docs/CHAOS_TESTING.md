@@ -51,7 +51,7 @@ fixture's page identities and would deliver their work into the next run's host.
 | `--replay REPORT.json` | Re-run exactly the action log of an earlier report |
 | `--shrink [--shrink-budget 40] [--shrink-attempts 1]` | After a failure, delta-debug the action log to a minimal sequence that still fails. For a timing-dependent failure, `--shrink-attempts N` counts a candidate as failing if any of N runs fails |
 | `--network` | Add packet-fault actions from the [Docker network lab](../test/e2e/network-qualification/faults.mjs). They are only available inside that lab's container; elsewhere the run prints that they are disabled and records the limit |
-| `--preset chaos\|membership\|network\|stress\|media\|features` | Action weights. `chaos` (default) is the registry as defined; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts; `media` and `features` add a call page (see [Media and feature presets](#media-and-feature-presets)) |
+| `--preset chaos\|navigation\|membership\|network\|stress\|tabs\|slow\|media\|features\|history\|keys\|open\|hosted\|forks` | Action weights. `chaos` (default) is the registry as defined; `navigation` adds same-document card navigation among drafts, reloads and publications; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts; `tabs` opens and closes many tabs per profile (`tabChurn`); `slow` adds operations whose reducer call runs for seconds (see [Slow reducer preset](#slow-reducer-preset)); `media` and `features` add a call page (see [Media and feature presets](#media-and-feature-presets)); `history`, `keys`, `open`, `hosted` and `forks` exercise checkpoints, key rotation, open-write pages, hosted MCP and forks (see [History, open-write, hosted MCP and fork presets](#history-open-write-hosted-mcp-and-fork-presets)) |
 | `--no-accounts`, `--no-shaping`, `--no-skew` | Leave out the other-account actions, the front-Worker traffic shaping actions, or agent clock skew (all on by default) |
 | `--rate-limit N` | Raise the host's rate limits to at least N (stress runs with many participants) |
 | `--artifact-root DIR` | Take `dist/` and `package.json` from a clean artifact build (`npm run artifacts:snapshot`) |
@@ -73,7 +73,7 @@ against a model of the world. Its random choices are recorded as explicit parame
 
 | Area | Actions |
 | --- | --- |
-| Browsers | `browser.enroll` (a new persistent profile, enrolled by the running agent program), `addNote` (plain, unicode, emoji/ZWJ, markup, multiline, surrounding whitespace, exactly 2,000 UTF-16 units, over-length), `draftReload`, `reload`, `reopenTab`, `secondTab`, `closeTab`, `navigate` (to the workspace's other page, enrolling there first if needed), `offline`/`online` (`context.setOffline`), `closeProfile`/`reopenProfile` |
+| Browsers | `browser.enroll` (a new persistent profile, enrolled by the running agent program), `addNote` (plain, unicode, emoji/ZWJ, markup, multiline, surrounding whitespace, exactly 2,000 UTF-16 units, over-length), `draftReload`, `detailNavigation` (card open/Escape preserve the document, URL and draft), `reload`, `reopenTab`, `secondTab`, `closeTab`, `tabChurn` (1-4 new tabs of one profile at once, some closed while booting, some existing tabs closed, some left hidden; `tabs` preset only), `navigate` (to the workspace's other page, enrolling there first if needed), `offline`/`online` (`context.setOffline`), `closeProfile`/`reopenProfile` |
 | Agent program | `agent.command` (native `addNote` through a separate attach CLI), `agent.kill` (SIGKILL), `agent.stop` (SIGTERM), `agent.start`, `agent.pause`/`agent.resume` (SIGSTOP/SIGCONT) |
 | Races | `race.saveKill`: Save in a browser, and 0–400 ms later SIGKILL the agent program while the apply is in flight |
 | Publication | `publish`: a new signed UI version, marked `<!-- chaos-ui-vN -->`, while tabs are open |
@@ -148,10 +148,10 @@ and no packet fault is active. Within `--heal-deadline`:
   `convergence[].parkedNotes` lists any that still had no tab (normally empty).
 - `not-stuck-connecting` (the violation's `recoversOnReload` reloads each stuck tab once and
   records whether it then recovers, telling "no automatic recovery" apart from "broken
-  across reloads"): every tab shows `Local signing and storage ready` and a current
-  `local snapshot … · revisable` with no view error, and for each profile and page at least
-  one tab reports a connected peer (one tab per profile leads the network; the others show
-  0 connected peers).
+  across reloads"): every tab reports authoring ready (`#connection-status[data-ready=author]`)
+  and a current snapshot (`#count[data-snapshot]` with `data-current=true`), with no view error, and
+  a connected peer (`#connection-status[data-peers]` ≥ 1). Every tab
+  networks for itself ([multi-tab](MULTI_TAB.md)), so every tab must be connected.
 - `live-update`: every tab with no typed draft shows the latest confirmed publication.
 - `persists-across-reload`: after every tab reloads, all saved notes are still shown.
 - `invite-admits` (checked by `guest.join`): a friend device presenting a valid on-log email
@@ -209,6 +209,21 @@ sustained concurrent load, compared across commits. The bench (`npm run bench`) 
 place for comparable fault-free numbers on a quiet machine: shared setup, front Worker and
 comparison, separate run modes.
 
+## Slow reducer preset
+
+`--preset slow` exercises long reducer calls. On first use per page, `reducer.slow` installs a
+`slow` topic: the agent program places the module bytes (`reducers publish @chaos/slow`; it is only
+a writer, so its own `$reducers` op is refused), then an administrator tab binds the topic with its
+own metered budget of 40,000 fuel ticks. Then a tab saves an operation on it whose single call burns
+60-90% of that budget, 6-10 seconds of QuickJS on every device that replays it (each tab's
+reducer worker and the agent program's). While the devices replay it the action probes every open
+tab twice a second (a `readView`, a save of a spin-0 call on the slow page's tabs, the connection
+status) and the agent program every 1.5 s (its attach CLI `status`), and reports
+`responsive-during-long-reducer` when a tab takes over 5 s to answer or save, a tab that was
+connected stays disconnected for three probes, or the agent takes over 10 s. Convergence of the
+slow topic is covered by the heal invariants (`same-snapshot`). Weight 0 elsewhere, so other
+presets plan what they planned before.
+
 ## Media and feature presets
 
 `--preset media` and `--preset features` need a fixture with a media page: a fresh `--fixture`
@@ -229,9 +244,67 @@ are checked by `checkCallViews` in `test/chaos/invariants.mjs`. `features` mixes
 invitees (`viewer.join` creates a "Can read" invite in an owner tab; `viewer.write` tries Save, and
 when the page refuses, submits through the page's application backend like a modified client;
 `viewer-never-writes`, `viewer-reads`) with a lighter call workload and the usual faults.
-`media.invite`, `media.remove` and `media.revokedJoin` exist but no preset weights them: the call
-template has no admission UI and its agent is a writer, so nothing can invite or remove a device
-on the call page.
+`media.invite`, `media.remove` and `media.revokedJoin` exist but no preset weights them: they act
+through the CLI, and the agent program is only a writer on the page. In the page itself, an
+administrator tab invites, approves and removes devices in the call page's *Devices and access*
+panel (the shared devices view).
+
+## History, open-write, hosted MCP and fork presets
+
+These presets weigh actions that are 0 everywhere else, so the other presets plan what they planned
+before. Their pure parts (actions, invariant checks) are in `test/chaos/*-actions.mjs`, their
+executors and heal checks in `history.mjs`, `open.mjs`, `hosted.mjs` and `forks.mjs`, with unit tests
+in `features.test.mjs`. Nothing forces sealing or archiving: the actions write enough history for the
+product's own triggers and observe the host's history head (`_tendril/history/head`, decoded from
+sync-v3 CBOR by `readHistoryManifest`).
+
+- `--preset history` (pass `--browsers 6`): `history.fill` (the agent saves 16-40 notes in one
+  `command-batch`, enough for an administrator tab's checkpoint writer to seal a snapshot), `history.seal`
+  (waits until the head names a newer snapshot and records the archived segments; every 12 s the agent saves a
+  small note, because a writer whose random delay ran out in a quiet spell writes after the next completed sync),
+  `history.join` (a
+  brand-new owner browser joins, preferably after a snapshot exists, with every page request recorded),
+  `history.lateOp` (an agent note stamped 20 s-10 min in the past, never before the fixture admitted the
+  agent) and `history.bigState` (a `big` JSON topic whose operations append 256 KiB-3 MiB to its state,
+  toward and past the 16 MiB topic state cap, so snapshots grow too; an administrator tab binds the topic,
+  as for `reducer.slow`) and `release.recover` (`publication-recover` of an older UI release, pruned by the
+  host or not, beside the more frequent `publish`). Invariants:
+  `checkpoint-boot-converges`, `checkpoint-boot-no-covered-download` (a device that adopted a trusted
+  snapshot never fetches a covered history segment), `checkpoint-boot-survives-reload`,
+  `late-earlier-op-converges`, `large-state-converges` and `pruned-release-recovers`. A seal needs an
+  administrator device whose own replay holds state and control (a device that adopted the host's control
+  bundle never seals), so `history.seal` records the tab's checkpoint spans when nothing is sealed.
+- `--preset keys` (pass `--browsers 6`): the membership actions (each removal rotates the page key) mixed
+  with `history.fill`, `history.seal` and `history.join`, so devices join after rotations and boot from a
+  snapshot, and the host moves pruned lockbox sets into cold `cas` segments (recorded per seal). The
+  readers' side is `converges` and the joins' invariants; the removed side is `revoked-cannot-read`,
+  `revoked-writes-refused` and `removal-wipes-device`. Pages are created with the default `visible` key
+  history: Tendriller has no switch for `from-join`, so "a joiner cannot read pre-join content" is not tested.
+- `--preset open`: the fixture gets an agent-created open-write page (`square`: `--authority open`, a
+  public log, with a `signed-frontier` history schedule signed by the agent; setup checks that its deploy is
+  served and writable to an anonymous visitor). `open.visit` opens its bare origin in a
+  browser profile without an account cookie (an anonymous visitor), `open.anonWrite` saves there online or
+  offline, `open.memberWrite` saves as the agent, `open.close` closes the history (`admission close`
+  then `admission submit`, through a moment 0-20 s ago). An anonymous note stamped at or before the
+  frontier that the agent had not applied is *closed*; one it applied between its two reads around the
+  close is uncertain. Invariants: `closed-anon-excluded` (a closed note's original operation ID is never
+  applied; a restamped copy may be), and at heal `open-member-writes-kept`, `open-peers-agree` and
+  `open-readiness-settles` (each visitor tab's waiting-history and excluded dependency counts are
+  recorded).
+- `--preset hosted`: the open page plus hosted MCP. `mcp.connect` mints an OAuth grant and token in the
+  isolated host (the synthetic client is configured with `applications:read applications:write`; the
+  grant's X25519 wrap key travels sealed in the token's `wk` claim, as the token endpoint does), seals a
+  fresh hosted identity to it and calls `_tendril/mcp/connect` from an owner tab. `mcp.write` (sometimes at
+  the same moment as a visitor's Save), `mcp.read` (sometimes with event history) and `open.fill` (64 agent
+  notes, toward the host's 256-op archive segments). Invariants: `mcp-reads-consistent`,
+  `hosted-cpu-budget-clean` and, at heal, `mcp-converges`. The harness cannot force a mailbox eviction or
+  the CPU-budget marker in the packed host; host restarts and archive segments are what it can drive.
+- `--preset forks`: `fork.create` (`branches enable` once, `page fork --announce --no-publish` of the open
+  page, `branches include` of the child), `fork.edit` (agent notes on a fork, beside parent edits) and
+  `fork.merge` (`page merge --dry-run`, then the merge), plus `source.publish` (`source publish --from-dir`
+  of the open page's folder with a signed derivation; the served release is re-derived with `derive`).
+  Invariants: `fork-bootstrap`, `merge-matches-model`, `served-release-is-derived` and, at heal,
+  `fork-converges`.
 
 ## Read a report
 

@@ -5,14 +5,15 @@ import { AGENT_SCOPES, currentPrincipal, localAgentGrant } from './access';
 import { addActivity } from './activity';
 import { brandMark } from './brand';
 import { renderQrSvg } from './qr';
-import { listVersions, pointers } from './files';
+import { defaultBranch, listVersions, pointers, servedVersion } from './files';
+import { readControlState } from './control-replay';
+import { publicationsBranches } from './control-state';
 import { emojiIconSvg, escapeHtml, iconSvg } from './inject';
 import { dashboardIconUrl } from './page-icon';
 import { DEFAULT_THEME_COLOR, isEmojiIcon } from './pwa';
 import { HttpError, readBody } from './http';
 import { avatar, icon, renderShell } from './accounts/ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from './site-copy';
-import { cleanupPageCustomDomain } from './custom-domains';
 import { getPageSubdomain, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
 import { getAccountEntitlements } from './billing/entitlements';
 import { hostApprovalBinding, requireHostApprovalBinding, requireHostApprovalPolicy } from './owner-review';
@@ -36,10 +37,12 @@ export interface PageManagementView {
   message?: string;
   createdLink?: { url: string; role: string; email: string | null } | null;
   pendingGuests: number;
+  pendingGuestList?: Array<{ account_id: string; link_id: string; email: string | null; link_label: string | null; created_at: number }>;
   primaryAgentId: string | null;
   rosterAgents: Array<{ id: string; handle: string; bio: string | null; kind: 'workspace' | 'hosted-mcp'; is_primary: boolean; origin: string }>;
   accountAgents: Array<{ id: string; handle: string; bio: string | null; grants: number; checked: boolean }>;
-  shareLinks: Array<{ id: string; role: string; label: string | null; email: string | null; url: string; expires_at: number | null }>;
+  shareLinks: Array<{ id: string; role: string; label: string | null; email: string | null; branch?: string | null; url: string; expires_at: number | null }>;
+  branches?: Array<{ name: string; version: number; isDefault: boolean; url: string; kind: string; readMode: string; writeMode: string; hidden: boolean }>;
   versions: Array<{ version: number; message: string | null }>;
   openReaders?: boolean;
   openWriters?: boolean;
@@ -102,11 +105,23 @@ export function renderPageManagementHtml(view: PageManagementView): string {
     const roleLabel = link.role === 'guest' ? 'Guest invite' : 'Page-only';
     const roleClass = link.role === 'guest' ? 'ok' : '';
     const emailBadge = link.email ? ` <span class="badge">${text(link.email)}</span>` : '';
+    const branchBadge = link.branch ? ` <span class="badge">~${text(link.branch)}</span>` : '';
     const expired = link.expires_at !== null && link.expires_at <= now;
     const expiry = expired ? 'Expired' : link.expires_at ? `Expires ${new Date(link.expires_at).toLocaleDateString()}` : 'No expiry';
     const qrHtml = expired ? '' : `<details class="disclosure" style="margin-top:.55rem"><summary>${icon('qr')} QR code for nearby devices</summary><div class="disclosure-body" style="display:flex;justify-content:center">${qr(link.url, `Scan to open this ${roleLabel.toLowerCase()} link`, 168)}</div></details>`;
-    return `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${icon(link.role === 'guest' ? 'user-plus' : 'link')} ${text(link.label || roleLabel)} <span class="badge ${roleClass}">${roleLabel}</span>${emailBadge}</div><p class="list-item-sub"><code>${text(link.url)}</code><br>${text(expiry)}</p>${qrHtml}</div><form class="inline-form" action="${actionURL}" method="post"><input type="hidden" name="action" value="revoke-link"><input type="hidden" name="link_id" value="${text(link.id)}"><button class="sm danger">Revoke</button></form></li>`;
+    return `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${icon(link.role === 'guest' ? 'user-plus' : 'link')} ${text(link.label || roleLabel)} <span class="badge ${roleClass}">${roleLabel}</span>${branchBadge}${emailBadge}</div><p class="list-item-sub"><code>${text(link.url)}</code><br>${text(expiry)}</p>${qrHtml}</div><form class="inline-form" action="${actionURL}" method="post"><input type="hidden" name="action" value="revoke-link"><input type="hidden" name="link_id" value="${text(link.id)}"><button class="sm danger">Revoke</button></form></li>`;
   }).join('');
+  const branchList = view.branches ?? [];
+  const branchesCard = branchList.length > 0
+    ? `<section class="card" id="branches" aria-labelledby="branches-title"><div class="card-head"><div><h2 id="branches-title">Branches &amp; Views</h2><p>Published UI views served over the same Chronolog state. Open any branch explicitly at <code>~&lt;branch&gt;/</code>. Who lands on which branch at the page address is a signed route: <code>tendril source route &lt;slug&gt; link:&lt;id&gt;|invite:&lt;id&gt;|account:&lt;id&gt; &lt;branch&gt;</code>.</p></div><span class="badge">${branchList.length} ${branchList.length === 1 ? 'branch' : 'branches'}</span></div><ul class="list">${branchList.map(b => {
+      const badges = [
+        b.isDefault ? '<span class="badge ok">Default</span>' : '',
+        b.kind === 'personal' ? '<span class="badge">Personal</span>' : '',
+        b.readMode === 'restricted' ? `<span class="badge warn">${b.hidden ? 'Hidden' : 'Restricted'}</span>` : b.readMode === 'members' ? '<span class="badge">Members</span>' : '',
+      ].filter(Boolean).join(' ');
+      return `<li class="list-item"><div class="list-item-main"><div class="list-item-title"><code>~${text(b.name)}/</code> ${badges}</div><p class="list-item-sub">${b.version > 0 ? `v${text(b.version)}` : 'Unpublished'} · read: ${text(b.readMode)} · write: ${text(b.writeMode)} · <a href="${text(b.url)}">Open view</a></p></div></li>`;
+    }).join('')}</ul></section>`
+    : '';
   const versionsHtml = view.versions.map(version =>
     `<li class="list-item"><div class="list-item-main"><div class="list-item-title">Version ${text(version.version)}${version.version === view.currentVersion ? ' <span class="badge ok">Current</span>' : ''}</div>${version.message ? `<p class="list-item-sub">${text(version.message)}</p>` : ''}</div></li>`,
   ).join('');
@@ -159,18 +174,18 @@ export function renderPageManagementHtml(view: PageManagementView): string {
   const addressCard = view.owner
     ? `<section class="card" id="address" aria-labelledby="address-title">
       <div class="card-head"><div><span class="eyebrow">${icon('link')} Page address</span><h2 id="address-title">Named subdomain</h2><p>${view.subdomainAllowed
-        ? `Replace the generated subdomain with a memorable unique name under <code>.${text(pageDomain)}</code>. The generated address keeps working as a fallback.`
-        : `Upgrade to Pro or Team to replace the generated subdomain with a unique name like <code>my-app.${text(pageDomain)}</code>.`}</p></div><span class="badge ${view.subdomain ? (view.subdomainAllowed ? 'ok' : 'warn') : ''}">${view.subdomain ? (view.subdomainAllowed ? `${text(view.subdomain)}.${text(pageDomain)}` : 'Paused') : text(subQuotaText)}</span></div>
+        ? `Give this page a name people can remember. Its generated address keeps working as a fallback.`
+        : `Upgrade to Pro or Team to give this page a memorable address like <code>my-app.${text(pageDomain)}</code>.`}</p></div><span class="badge ${view.subdomain ? (view.subdomainAllowed ? 'ok' : 'warn') : ''}">${view.subdomain ? (view.subdomainAllowed ? `${text(view.subdomain)}.${text(pageDomain)}` : 'Paused') : text(subQuotaText)}</span></div>
       <div class="stack-sm">
-        ${copyField(currentBareUrl, 'Direct page URL (signed-in owners & public pages)', 'bare-page-link')}
+        ${copyField(currentBareUrl, 'Current address', 'bare-page-link')}
         ${view.subdomain && view.fallbackBareUrl ? `<p class="fine">Fallback address: <code>${text(view.fallbackBareUrl)}</code></p>` : ''}
         ${view.subdomainAllowed
           ? `<form action="${actionURL}" method="post" class="stack-sm">
               <input type="hidden" name="action" value="set-subdomain">
               <div class="field">
-                <label class="field-label" for="page-subdomain">Unique subdomain name</label>
-                <input id="page-subdomain" name="subdomain" type="text" value="${text(view.subdomain ?? '')}" minlength="3" maxlength="45" pattern="[a-z0-9](?:[a-z0-9-]{1,43}[a-z0-9])" placeholder="e.g. my-app" autocomplete="off">
-                <span class="field-hint">3–45 lowercase letters, numbers, or single hyphens. Served at <code>https://&lt;name&gt;.${text(pageDomain)}/</code> (${text(subQuotaText)} slots).</span>
+                <label class="field-label" for="page-subdomain">Name</label>
+                <span class="input-affix"><input id="page-subdomain" name="subdomain" type="text" value="${text(view.subdomain ?? '')}" minlength="3" maxlength="45" pattern="[a-z0-9](?:[a-z0-9-]{1,43}[a-z0-9])" placeholder="my-app" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="affix">.${text(pageDomain)}</span></span>
+                <span class="field-hint">3–45 lowercase letters, numbers or single hyphens.</span>
               </div>
               <div class="actions tight">
                 <button class="sm" type="submit">${icon('link')} ${view.subdomain ? 'Update subdomain' : 'Set subdomain'}</button>
@@ -182,23 +197,31 @@ export function renderPageManagementHtml(view: PageManagementView): string {
     </section>`
     : '';
 
+  const pendingList = view.pendingGuestList ?? [];
+  const pendingGuestsSection = view.pendingGuests > 0
+    ? `<div id="pending-guests" style="margin-bottom:.85rem">
+        <p class="notice warn">${view.pendingGuests} guest ${view.pendingGuests === 1 ? 'request is' : 'requests are'} waiting for your approval.</p>
+        ${pendingList.length ? `<ul class="list" style="margin-top:.55rem">${pendingList.map(g => `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${icon('user-plus')} ${text(g.email || g.account_id)}</div><p class="list-item-sub">${g.link_label ? `Via ${text(g.link_label)} · ` : ''}Requested ${text(new Date(g.created_at).toISOString().slice(0, 16).replace('T', ' '))} UTC</p></div><div class="actions tight"><form class="inline-form" action="${actionURL}" method="post"><input type="hidden" name="action" value="approve-guest"><input type="hidden" name="account" value="${text(g.account_id)}"><input type="hidden" name="link" value="${text(g.link_id)}"><button class="sm" type="submit">Approve</button></form><form class="inline-form" action="${actionURL}" method="post"><input type="hidden" name="action" value="decline-guest"><input type="hidden" name="account" value="${text(g.account_id)}"><input type="hidden" name="link" value="${text(g.link_id)}"><button class="danger sm" type="submit">Decline</button></form></div></li>`).join('')}</ul>` : ''}
+      </div>`
+    : '';
   const ownerSections = `<div class="stack">
     ${publicAccessCard}
-    ${addressCard}
     ${addPanel}
-    <section class="card">
+    <section class="card" id="sharing">
       <div class="card-head"><div><h2${c('pageManage.share.title', pm.share.title)}>${txt(pm.share.title)}</h2><p${c('pageManage.share.lead', pm.share.lead)}>${txt(pm.share.lead)}</p></div>${view.shareLinks.length ? `<span class="badge">${view.shareLinks.length} retained</span>` : ''}</div>
-      ${view.pendingGuests ? `<p class="notice warn">${view.pendingGuests} guest ${view.pendingGuests === 1 ? 'request is' : 'requests are'} waiting for your approval.</p>` : ''}
+      ${pendingGuestsSection}
       ${shareRows ? `<ul class="list">${shareRows}</ul>` : `<p class="empty"${c('pageManage.share.empty', pm.share.empty)}>${txt(pm.share.empty)}</p>`}
     </section>
     <section class="card">
       <div class="card-head"><div><h2${c('pageManage.agents.title', pm.agents.title)}>${txt(pm.agents.title)}</h2><p${c('pageManage.agents.lead', pm.agents.lead)}>${txt(pm.agents.lead)}</p></div>${view.rosterAgents.length ? `<span class="badge ok">${view.rosterAgents.length} with access</span>` : ''}</div>
       ${agentRows ? `<ul class="list">${agentRows}</ul>${primaryRadios}` : `<p class="empty"${c('pageManage.agents.empty', pm.agents.empty)}>${txt(pm.agents.empty)}</p>`}
     </section>
+    ${addressCard}
+    ${branchesCard}
     <section class="card">
       <div class="card-head"><div><h2${c('pageManage.publications.title', pm.publications.title)}>${txt(pm.publications.title)}</h2><p${c('pageManage.publications.lead', pm.publications.lead)}>${txt(pm.publications.lead)}</p></div>${view.currentVersion ? `<span class="badge">v${text(view.currentVersion)}</span>` : ''}</div>
       ${versionsHtml ? `<ol class="list">${versionsHtml}</ol>` : `<p class="empty"${c('pageManage.publications.empty', pm.publications.empty)}>${txt(pm.publications.empty)}</p>`}
-      <p class="fine" style="margin-top:.6rem">The host retains a rolling 3-version R2 cache; older signed <code>$publications</code> releases remain verifiable and recoverable from connected Chronolog peers by SHA-256 hash.</p>
+      <p class="fine" style="margin-top:.6rem">The host keeps the latest three versions. Older signed releases stay verifiable and can be restored from any of your devices that still has them.</p>
     </section>
     <details class="disclosure danger"><summary><span${c('pageManage.delete.summary', pm.delete.summary)}>${txt(pm.delete.summary)}</span></summary><div class="disclosure-body">
       <p class="muted"><span${c('pageManage.delete.body', pm.delete.body)}>${txt(pm.delete.body)}</span>${view.lifetime === 'resident' ? ' This frees one of your resident page slots.' : ''}</p>
@@ -222,7 +245,7 @@ export function renderPageManagementHtml(view: PageManagementView): string {
     brandBase: brandPrefix,
     nav: `<nav>${view.owner ? `<a class="nav-link" href="#add">${icon('user-plus')} Add people</a>` : ''}<a class="nav-link" href="${text(view.base)}">Return to page</a></nav>`,
     themeToggle: editable,
-    body: `<div class="page-head"><div class="page-head-row"><div style="display:flex;gap:.9rem;align-items:center">${pageAvatar}<div><span class="eyebrow"${c('pageManage.eyebrow', pm.eyebrow)}>${txt(pm.eyebrow)}</span><h1 style="margin:0">${pageName}</h1>${facts}</div></div><span class="badge${view.owner ? ' ok' : ''}">${text(view.role)} access</span></div></div>${view.message ? `<p class="notice" role="status">${icon('check')}<span>${text(view.message)}</span></p>` : ''}${view.owner ? ownerSections : `<section class="card"><p${c('pageManage.nonOwnerNotice', pm.nonOwnerNotice)}>${txt(pm.nonOwnerNotice)}</p></section>`}`,
+    body: `<div class="page-head"><div class="page-head-row"><div style="display:flex;gap:.9rem;align-items:center">${pageAvatar}<div><span class="eyebrow"${c('pageManage.eyebrow', pm.eyebrow)}>${txt(pm.eyebrow)}</span><h1 style="margin:0">${pageName}</h1>${facts}</div></div><span class="badge${view.owner ? ' ok' : ''}">${text(view.role.charAt(0).toUpperCase() + view.role.slice(1))} access</span></div></div>${view.message ? `<p class="notice" role="status">${icon('check')}<span>${text(view.message)}</span></p>` : ''}${view.owner ? ownerSections : `<section class="card"><p${c('pageManage.nonOwnerNotice', pm.nonOwnerNotice)}>${txt(pm.nonOwnerNotice)}</p></section>`}`,
     footer: `<span>Tendriller</span><span class="foot-links"><a href="${text(view.publicBase + '/dashboard')}">Account dashboard</a><a href="${text(view.base + '_tendril/report')}">Report this page</a></span>`,
   });
 }
@@ -280,12 +303,11 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       const agentId = form.get('agent') ?? '';
       await commit(() => { if (!localAgentGrant(t, agentId)) throw new HttpError(404, 'not_found', 'This agent has no access to this page'); });
       await deleteAgentGrant(t, agentId, `owner:${principal.accountId}`);
-      message = 'Agent access removed. Its open connections to this page were closed.';
+      message = 'Agent host access removed and open connections closed. To also rotate the page encryption key, remove the agent in Devices & access inside the page.';
     } else if (action === 'delete-page') {
       if ((form.get('confirm') ?? '').trim() !== 'DELETE') throw new HttpError(400, 'confirmation_required', 'Type DELETE to confirm deleting this page.');
       await commit(() => {});
       const dashboardUrl = text(t.env.PUBLIC_BASE + '/dashboard?deleted=1');
-      await cleanupPageCustomDomain(t.env, t.tid);
       await t.destroy();
       const deletedHtml = renderPageDeletedHtml({ base, dashboardUrl });
       return new Response(deletedHtml,
@@ -310,7 +332,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       }, email);
       const createdUrl = t.renderLink(created).url;
       addActivity(t, { kind: 'link', summary: `Created ${role} link${label ? ` (${label})` : ''}${email ? ` for ${email}` : ''}`, by: `owner:${principal.accountId}` });
-      message = `${role === 'guest' ? 'Guest invite' : 'Page-only'} link created${email ? ` for ${email}` : ''}: ${createdUrl}`;
+      message = `${role === 'guest' ? 'Guest invite' : 'Page-only'} link created${email ? ` for ${email}` : ''}. Copy or share it below.`;
       createdLink = { url: createdUrl, role, email };
       tab = 'person';
     } else if (action === 'revoke-link') {
@@ -321,6 +343,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
         if (!existing) throw new HttpError(404, 'not_found', 'No such link');
         t.db.run('DELETE FROM links WHERE id=?', id);
         t.db.del(`link_email:${id}`);
+        t.db.del(`link_invite:${id}`);
         t.db.run('DELETE FROM guest_accounts WHERE link_id=?', id);
         t.closeLinkSockets(id);
         addActivity(t, { kind: 'link', summary: `Revoked ${existing.role} link${existing.label ? ` (${existing.label})` : ''}`, by: `owner:${principal.accountId}` });
@@ -369,9 +392,48 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       origin,
     };
   });
-  const shareLinks = owner ? t.listLinks().filter(link => link.role !== 'owner') : [];
+  const control = owner ? await readControlState(t) : null;
+  // A link's branch is its signed `$publications` route (`link:<id>`), shown here, set on-log.
+  const linkRoutes = control ? publicationsBranches(control).routes : {};
+  const shareLinks = owner ? t.listLinks().filter(link => link.role !== 'owner')
+    .map(link => ({ ...link, branch: linkRoutes[`link:${link.id}`] ?? null })) : [];
+  const defBranch = control ? publicationsBranches(control).defaultBranch : defaultBranch(t);
+  const branches = owner && control
+    ? Object.entries(publicationsBranches(control).branches).map(([name, entry]) => ({
+        name,
+        version: servedVersion(t, name),
+        isDefault: name === defBranch,
+        url: `${base}~${encodeURIComponent(name)}/`,
+        kind: entry.policy?.kind ?? 'shared',
+        readMode: entry.policy?.read?.mode ?? 'all',
+        writeMode: entry.policy?.write?.mode ?? 'publishers',
+        hidden: Boolean(entry.policy?.read?.hidden),
+      }))
+    : [];
   const versions = owner ? listVersions(t).map(v => ({ version: Number(v.version), message: v.message == null ? null : String(v.message) })) : [];
-  const pendingGuests = owner ? t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM guest_accounts WHERE approved = 0')?.n ?? 0 : 0;
+  const pendingRows = owner
+    ? t.db.all<{ account_id: string; link_id: string; created_at: number }>(
+        'SELECT account_id, link_id, created_at FROM guest_accounts WHERE approved = 0 ORDER BY created_at ASC LIMIT 50',
+      )
+    : [];
+  const linkLabelById = new Map(shareLinks.map(l => [l.id, l.label]));
+  const pendingGuestList = await Promise.all(pendingRows.map(async row => {
+    let email: string | null = null;
+    if (t.env.ACCOUNTS) {
+      try {
+        const acct = await t.env.ACCOUNTS.prepare('SELECT email FROM accounts WHERE id = ?').bind(row.account_id).first<{ email: string | null }>();
+        email = acct?.email ?? null;
+      } catch { email = null; }
+    }
+    return {
+      account_id: row.account_id,
+      link_id: row.link_id,
+      email,
+      link_label: linkLabelById.get(row.link_id) ?? null,
+      created_at: row.created_at,
+    };
+  }));
+  const pendingGuests = pendingRows.length;
   const ownerUrl = owner ? t.mainPageUrl() : '';
   const [ent, subRow, subCountRow] = owner && principal.accountId
     ? await Promise.all([
@@ -402,6 +464,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
     message,
     createdLink,
     pendingGuests,
+    pendingGuestList,
     primaryAgentId: roster.primary_agent_id,
     rosterAgents,
     accountAgents: accountAgents.map(a => ({
@@ -412,6 +475,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       checked: Boolean(localAgentGrant(t, a.id)),
     })),
     shareLinks,
+    branches,
     versions,
     openReaders: t.db.get<boolean>('open_readers', false),
     openWriters: t.db.get<boolean>('open_writers', false),

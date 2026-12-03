@@ -6,14 +6,30 @@ export interface HostSyncHandle {
   readonly signal: AbortSignal;
   /** CAS hashes the host refused on this link, with its reason (`quota`, `size`, `unreferenced`, ...). */
   readonly refusedCas: ReadonlyMap<string, string>;
-  /** Join a running synchronization or start one over both sync-v3 scopes. */
-  synchronize(): Promise<HttpSyncLinkResult>;
+  /**
+   * Join a running synchronization or start one over both sync-v3 scopes; a viewer's is a read
+   * of the history head instead (`{ critical: true }`: a control pass beside a running round).
+   */
+  synchronize(options?: { readonly critical?: boolean }): Promise<HttpSyncLinkResult>;
   /**
    * Envelope digests an adopted snapshot covers (its header's `envelopes.ids`). Until the session
    * holds them, rounds fetch only the envelopes the snapshot does not cover; one background
-   * reconcile then fetches the covered ones (for the snapshot's verifying replay).
+   * reconcile then fetches the covered ones when the snapshot's verifying replay needs them.
    */
   coverMailbox(ids: Iterable<string>): void;
+  /**
+   * Public operation IDs an adopted public snapshot covers (its header's `ops.ids`). Until the
+   * session holds them, control rounds fetch only the ops the snapshot does not cover.
+   */
+  coverControl(ids: Iterable<string>): void;
+  /** Coverage state per scope (`none`, `covered`, `backfilling`, `held`); diagnostics and tests. */
+  readonly coverage: 'none' | 'covered' | 'backfilling' | 'held';
+  readonly controlCoverage: 'none' | 'covered' | 'backfilling' | 'held';
+  /**
+   * Covered facts are fetched only for a provisional snapshot's verifying replay; a trusted one
+   * keeps them on the host. `audit()` fetches them, then runs `session.auditSnapshot()`.
+   */
+  audit(): Promise<'confirmed' | 'rejected' | 'incomplete' | 'none'>;
   /** Close the shared link when the last holder releases it. */
   release(): void;
 }
@@ -21,11 +37,12 @@ export interface HostSyncHandle {
 /** This session's one sync-v3 link to its host (`mode: 'always'`), shared by every holder. */
 export declare function acquireHostSync(
   session: ApplicationSession,
-  peers: Pick<PeersClient, 'syncEndpoint'>,
+  /** A viewer (`readiness.role`) reads through `fetchHistoryHead` / `fetchHistorySegment` when the client has them; every public-log session fetches archived history segments with them. */
+  peers: Pick<PeersClient, 'syncEndpoint' | 'fetchHistoryHead' | 'fetchHistorySegment'>,
   options?: { readonly holdMailbox?: () => boolean },
 ): HostSyncHandle;
 /** One synchronization through the session's shared link (opened just for it when nothing holds one). */
-export declare function synchronizeHost(session: ApplicationSession, peers: Pick<PeersClient, 'syncEndpoint'>): Promise<HttpSyncLinkResult>;
+export declare function synchronizeHost(session: ApplicationSession, peers: Pick<PeersClient, 'syncEndpoint' | 'fetchHistoryHead' | 'fetchHistorySegment'>, options?: { readonly critical?: boolean }): Promise<HttpSyncLinkResult>;
 /** Host revisions a synchronization result reports, by scope. */
 export declare function syncRevisions(result: HttpSyncLinkResult | null | undefined): { readonly control?: string; readonly mailbox?: string };
 /** Facts this session authored that its host has not yet received or refused; stays > 0 while the host is unreachable. */

@@ -135,6 +135,7 @@ describe("Per-page custom domains (Team & Self-Hosted)", () => {
     };
 
     const calls: Array<{ method: string; url: string }> = [];
+    let deleteStatus = 503;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       const method = init?.method ?? "GET";
@@ -157,7 +158,7 @@ describe("Per-page custom domains (Team & Self-Hosted)", () => {
         }), { status: 200 });
       }
       if (method === "DELETE" && url.endsWith("/zones/zone_test_123/custom_hostnames/ch_001")) {
-        return new Response(JSON.stringify({ success: true, result: { id: "ch_001" } }), { status: 200 });
+        return new Response(null, { status: deleteStatus });
       }
       return new Response("not found", { status: 404 });
     });
@@ -183,12 +184,16 @@ describe("Per-page custom domains (Team & Self-Hosted)", () => {
     expect(verify.status).toBe(200);
     expect(await verify.json()).toMatchObject({ hostname: "portal.acme.test", status: "active", ssl_status: "active" });
 
-    const del = await route(new Request(`${BASE}/dashboard/domains/delete`, {
+    const remove = () => route(new Request(`${BASE}/dashboard/domains/delete`, {
       method: "POST",
       headers: { Cookie: h.session!, Origin: BASE, "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ hostname: "portal.acme.test" }),
     }), saasEnv);
-    expect(del.status).toBe(200);
-    expect(calls.map((c) => c.method)).toEqual(["POST", "GET", "DELETE"]);
+    expect((await remove()).status).toBe(502);
+    expect(await env.ACCOUNTS.prepare("SELECT status FROM custom_domains WHERE hostname = ?").bind("portal.acme.test").first()).toEqual({ status: "active" });
+    deleteStatus = 404;
+    expect((await remove()).status).toBe(200);
+    expect(await env.ACCOUNTS.prepare("SELECT status FROM custom_domains WHERE hostname = ?").bind("portal.acme.test").first()).toBeNull();
+    expect(calls.map((c) => c.method)).toEqual(["POST", "GET", "DELETE", "DELETE"]);
   });
 });

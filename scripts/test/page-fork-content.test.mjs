@@ -6,7 +6,7 @@ import { createPageGenesis } from '../../session/admission.mjs';
 import { createPageFork } from '../../session/branches.mjs';
 import * as notes from '../../docs/tutorial/templates/notes/domain.mjs';
 import * as companion from '../../docs/tutorial/templates/session/domain.mjs';
-import * as calls from '../../docs/tutorial/templates/call/domain.mjs';
+import * as calls from '../../test/fixtures/templates/call/domain.mjs';
 
 const hostKey = 'cd'.repeat(32);
 const encode = text => new TextEncoder().encode(text);
@@ -42,6 +42,12 @@ test('notes forks copy current SQL photo references and exclude deleted-note res
       source: { candidateId: id, sha256: '12'.repeat(32), reference } });
   }
   await command(source, 'deleteNote', { noteId: 'delete' });
+  await command(source, 'putNote', { noteId: 'keep', text: 'Updated caption' });
+  const [edited] = (await source.query('notes')).value;
+  assert.equal(edited.source.reference.id, kept.id);
+  assert.equal(edited.capturedRevision, '{}');
+  await command(source, 'deleteNote', { noteId: edited.id });
+  await command(source, 'addEvidence', { noteId: edited.id, text: edited.text, source: edited.source, capturedRevision: edited.capturedRevision });
   const { child, prepared } = await fork();
   assert.deepEqual((await child.query('notes')).value, (await source.query('notes')).value);
   assert.deepEqual(await child.content.get(kept), encode('Retained photo'));

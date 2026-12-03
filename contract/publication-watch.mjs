@@ -20,11 +20,14 @@ export function reconnectDelayMs(failures, { retryAfter = null, random = Math.ra
 }
 
 /** Page-origin metadata only, shared by holding pages and published-page utilities. */
-export function watchPublicationUpdates({ base, onCurrent, onAgents = () => {}, onMcpSync = () => {}, onStatus = () => {}, signal }) {
+export function watchPublicationUpdates({ base, branch, onCurrent, onAgents = () => {}, onMcpSync = () => {}, onStatus = () => {}, signal }) {
   const protocol = 'tendriller.publication.v1';
   const endpoint = new URL('_tendril/publication-ready', base);
   if (endpoint.origin !== location.origin || !['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
     throw Error('INVALID_PUBLICATION_WATCH');
+  if (typeof branch === 'string' && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(branch)) {
+    endpoint.searchParams.set('branch', branch);
+  }
   let socket, timer, probe, stopped = false, paused = false, recovering = false, epoch = 0, failures = 0;
   // When the current socket delivered its first notice; no timer measures a healthy socket.
   let openedAt = null;

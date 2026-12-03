@@ -1,5 +1,6 @@
 import { readTransportDiagnostics } from './transport-diagnostics.mjs';
 import { transportCauseSummary } from './transport-causes.mjs';
+import { specificNextAction } from './diagnostic-actions.mjs';
 export { transportCauseSummary } from './transport-causes.mjs';
 /** Inert, redacted observations. Diagnostics never submit work or activate data. */
 export const DIAGNOSTIC_PROTOCOL = 'tendriller.diagnostics.v1';
@@ -30,6 +31,9 @@ const actions = {
   DELIVERY_EXHAUSTED: 'Inspect the retained delivery receipt and approve any new delivery attempt explicitly.',
   EFFECT_OUTCOME_UNKNOWN: 'Reconcile the original provider idempotency key and receipt before any further dispatch.',
   SNAPSHOT_REJECTED: 'A snapshot bundle another member sealed did not match the replay of the page history it claimed to cover; it was discarded and the state re-derived from signed operations. Ask who controls that member (status.snapshotRejections names the sealer) and consider removing it; with snapshotTrust administrators, run an audit (session.auditSnapshot()).',
+  VERIFICATION_AUDIT_MISMATCH: 'A local verification audit recomputed a topic’s active verification derivation and got a different output than claimed in $reducers. Inspect status.verificationAuditMismatches and challenge the claim in $builders.',
+  UNSUPPORTED_REDUCER_RUNTIME: 'This page requires a newer Chronolog deterministic reducer runtime or builtin version than this client provides. Upgrade Tendriller / @chronolog/peer-session before reopening this page; do not reset local data.',
+  CLIENT_UPGRADE_RECOMMENDED: 'This page declares a newer advisory $admission.minClientVersion than this client’s Chronolog SemVer. Reads and writes still work; upgrade Tendriller / @chronolog/peer-session at your earliest convenience.',
   HISTORY_UNKNOWN: 'Neither the host nor a peer is reachable, so this device cannot tell whether it holds the page history. Local saving continues; reconnect to catch up.',
   DIAGNOSTIC_UNAVAILABLE: 'Inspect the original error locally and reconnect the retained owner; no retry safety has been established.',
 };
@@ -46,7 +50,10 @@ const text = value => typeof value === 'string' && value.length <= 256 && !/[\u0
 const pick = (value, keys) => Object.fromEntries(keys.flatMap(key => text(value?.[key]) === undefined ? [] : [[key,value[key]]]));
 const capabilitiesOf = value => Array.isArray(value) ? [...new Set(value.filter(item => typeof item === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(item)))].slice(0,32) : null;
 const stateOf = value => ({ ...pick(value,['phase','database']), ...pick(value?.extensions,['history']),
-  ...(Array.isArray(value?.snapshotRejections) && value.snapshotRejections.length ? {snapshotRejections:value.snapshotRejections.length} : {}), ...(typeof value?.canAuthor === 'boolean' ? {canAuthor:value.canAuthor} : {}),
+  ...(Array.isArray(value?.snapshotRejections) && value.snapshotRejections.length ? {snapshotRejections:value.snapshotRejections.length} : {}),
+  ...(Array.isArray(value?.verificationAuditMismatches) && value.verificationAuditMismatches.length ? {verificationAuditMismatches:value.verificationAuditMismatches.length} : {}),
+  ...(Array.isArray(value?.verificationAuditSkipped) && value.verificationAuditSkipped.length ? {verificationAuditSkipped:value.verificationAuditSkipped.length} : {}),
+  ...(typeof value?.canAuthor === 'boolean' ? {canAuthor:value.canAuthor} : {}),
   ...(Number.isSafeInteger(value?.connectedPeers) && value.connectedPeers >= 0 ? {connectedPeers:value.connectedPeers} : {}) });
 const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpointId','endpointIncarnation','state','evidence','contextEvidence']),
   identity:pick(value.identity,['principalId','agentBindingId','deviceProfileId']),
@@ -54,16 +61,25 @@ const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpoint
 
 /** Preserve the exact underlying code while mapping it to a concrete safe action. */
 export function diagnosticFinding(error, { scope = {}, state = {}, severity = 'error' } = {}) {
-  const candidate = typeof error === 'string' ? error : error?.code ??
-    (Object.hasOwn(actions,error?.message)||Object.hasOwn(aliases,error?.message)?error.message:undefined);
+  const known = value => Object.hasOwn(actions, value) || Object.hasOwn(aliases, value) || specificNextAction(value) !== null;
+  const candidate = typeof error === 'string' ? error : error?.code ?? (typeof error?.message === 'string' && known(error.message) ? error.message : undefined);
   const code = typeof candidate === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(candidate) ? candidate : 'DIAGNOSTIC_UNAVAILABLE';
   const mapped = aliases[code] ?? code;
   const transportCauses = transportCauseSummary(error);
+  // An attachment that lacks authority names exactly what it lacks (`error.missingCapabilities`, set by the
+  // caller that knows the attachment's grant) and how to obtain it. Only validated capability names reach the output.
+  const missing = mapped === 'CAPABILITY_UNAVAILABLE' ? capabilitiesOf(error?.missingCapabilities) : null;
   return { code, severity, scope:pick(scope,scopeKeys), state:stateOf(state),
     ...(transportCauses ? { transportCauses } : {}),
+    ...(missing?.length ? { missingCapabilities:missing } : {}),
     retrySafe:['OWNER_BUSY','DATA_IDLE','DATA_OPENING'].includes(mapped),
-    nextAction:actions[mapped] ?? actions.DIAGNOSTIC_UNAVAILABLE };
+    nextAction:missing?.length ? missingCapabilityAction(missing) : actions[mapped] ?? specificNextAction(mapped) ?? actions.DIAGNOSTIC_UNAVAILABLE };
 }
+/** The action for an attachment missing named capabilities; attachments are never elevated silently. */
+const missingCapabilityAction = names => {
+  const list = names.map(name => `"${name}"`).join(', ');
+  return `This attachment was not granted ${names.length > 1 ? 'one of the capabilities' : 'the capability'} ${list} that this action needs. Ask whoever runs the owner for a binding whose policy lists it (supervisor.createBinding({ id, policy: { capabilities: [..., ${list}] } })) and attach with that binding; a retained binding is never elevated in place.`;
+};
 
 /** Reading status/description/endpoints is protocol-only and makes no host call. */
 export async function diagnoseApplicationSession(session, { mode = 'own', signal } = {}) {
@@ -81,6 +97,7 @@ export async function diagnoseApplicationSession(session, { mode = 'own', signal
   if(status.phase==='closed')add('OWNER_UNREACHABLE');
   else if(status.phase==='awaiting-keys')add('KEYS_UNAVAILABLE');
   if(status.snapshotRejections>0)add('SNAPSHOT_REJECTED','warning');
+  if(status.verificationAuditMismatches>0)add('VERIFICATION_AUDIT_MISMATCH','warning');
   if(status.history==='unknown')add('HISTORY_UNKNOWN','info');
   if(status.database==='failed')add('DATA_UNAVAILABLE');
   else if(status.database==='idle')add('DATA_IDLE','info');

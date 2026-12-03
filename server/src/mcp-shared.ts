@@ -3,7 +3,13 @@ import { oauthConfig } from './accounts/oauth-support';
 import { HttpError, isPlainObject } from './http';
 
 export const APP_ID = /^[a-f0-9]{64}$/u;
-export const REQUEST_LIMIT = 64 * 1024;
+/**
+ * One MCP JSON-RPC request body: large enough for `source_commit` of a sizeable change set and
+ * for large operations, small enough to parse comfortably inside a Worker isolate.
+ */
+export const REQUEST_LIMIT = 8 * 1024 * 1024;
+/** Read deadline for an MCP request body (a large body over a slow link). */
+export const REQUEST_READ_MS = 30_000;
 export const CONNECTED_PAGE_LIMIT = 100;
 
 export type Rpc = { id: string | number | null; method: string; params: Record<string, unknown> };

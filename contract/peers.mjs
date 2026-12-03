@@ -1,6 +1,6 @@
 import { clientCloseCode, createPeerDiscoveryWatcher, validatePeerDiscoveryWatchOptions, PeerDiscoveryWatchError, PEER_DISCOVERY_PROTOCOL } from './discovery-watch.mjs';
 export * from './discovery-watch.mjs';
-import { validatePeerAdvertisement, validatePeerAdvertisementPresence, validatePeerDirectory, validatePeerId } from './discovery.mjs';
+import { validatePeerAdvertisement, validatePeerAdvertisementPresence, validatePeerDirectory, validatePeerId, validatePeerInstance } from './discovery.mjs';
 export * from './discovery.mjs';
 import { createAuthorityClient } from './authority.mjs';
 export * from './authority.mjs';
@@ -41,7 +41,15 @@ export const PEER_RENDEZVOUS_LIMITS = Object.freeze({
   candidateBytes: 2048,
   maxCandidates: 32,
   messageBytes: 128 * 1024,
+  // Pending (unpaired or exchanging) rendezvous: an account holds `sessions` plus
+  // `sessionsPerDevice` per device admitted as a reader; a page `pageSessions` plus
+  // `pageSessionsPerParticipant` per participant online, at most `maxPageSessions`.
   sessions: 32,
+  // Doubled for a device's tabs dialing at once (docs/MULTI_TAB.md).
+  sessionsPerDevice: 8,
+  pageSessions: 64,
+  pageSessionsPerParticipant: 4,
+  maxPageSessions: 1024,
   lifetimeMs: 60_000,
 });
 const utf8Bytes = value => new TextEncoder().encode(value).byteLength;
@@ -135,10 +143,15 @@ export function createPeerRendezvous(socket, { signal, timeoutMs = PEER_RENDEZVO
       fail('invalid_rendezvous', 'Unexpected or repeated rendezvous message');
     } catch (error) { close(error instanceof PeerConnectionError ? error : new PeerConnectionError('invalid_rendezvous', 'Invalid rendezvous JSON'), 1008); }
   };
-  const disconnected = () => finish(complete || sent && received ? undefined : new PeerConnectionError('rendezvous_closed', 'Rendezvous closed before description exchange'));
-  const errored = () => close(new PeerConnectionError('rendezvous_failed', 'Rendezvous transport failed'));
+  // A socket that never opened was refused at the upgrade (the host was busy: 429, or access was
+  // refused). Browsers hide the status, so the caller learns only `rendezvous_refused` and backs off.
+  let opened = socket.readyState === 1;
+  const refused = () => new PeerConnectionError('rendezvous_refused', 'The host refused the rendezvous before it opened');
+  const disconnected = () => finish(complete || sent && received ? undefined : !opened && !pairing ? refused()
+    : new PeerConnectionError('rendezvous_closed', 'Rendezvous closed before description exchange'));
+  const errored = () => close(!opened && !pairing ? refused() : new PeerConnectionError('rendezvous_failed', 'Rendezvous transport failed'));
   const cancelled = () => close(signal.reason || new DOMException('Aborted', 'AbortError'));
-  const listeners = [['message', message], ['close', disconnected], ['error', errored]];
+  const listeners = [['open', () => { opened = true; }], ['message', message], ['close', disconnected], ['error', errored]];
   const timer = setTimeout(() => close(new PeerConnectionError('rendezvous_timeout', 'Rendezvous timed out')), timeoutMs);
   for (const [type, listener] of listeners) socket.addEventListener(type, listener);
   signal?.addEventListener('abort', cancelled, { once: true });
@@ -227,6 +240,53 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
         historyDigest: res.headers.get('X-Tendril-Snapshot-Digest'),
       };
     },
+    async fetchSnapshotByHash(hash, options = {}) {
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || !/^[0-9a-f]{64}$/.test(String(hash))) return null;
+      const res = await transport(`${prefix}/peers/snapshot/${hash}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'force-cache',
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (!res.ok) return null;
+      return {
+        bytes: new Uint8Array(await res.arrayBuffer()),
+        etag: res.headers.get('ETag'),
+        historyDigest: res.headers.get('X-Tendril-Snapshot-Digest'),
+      };
+    },
+    /**
+     * The page's history head (`GET _tendril/history/head`): the manifest and the tail as one
+     * sync-v3 CBOR message, edge-cached by path. `{ bytes, etag }`, `{ notModified, etag }` for
+     * a matching `ifNoneMatch`, or null when the host has none (private log, no access).
+     */
+    async fetchHistoryHead(options = {}) {
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
+      const res = await transport(`${prefix}/history/head`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: options.ifNoneMatch ? { 'If-None-Match': options.ifNoneMatch } : {},
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (res.status === 304) return { notModified: true, etag: res.headers.get('ETag') };
+      if (!res.ok) { await res.body?.cancel(); return null; }
+      return { bytes: new Uint8Array(await res.arrayBuffer()), etag: res.headers.get('ETag') };
+    },
+    /** One history segment the current manifest lists, by SHA-256 (verify the hash before use). */
+    async fetchHistorySegment(hash, options = {}) {
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || !/^[0-9a-f]{64}$/.test(String(hash))) return null;
+      const res = await transport(`${prefix}/history/segment/${hash}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (!res.ok) { await res.body?.cancel(); return null; }
+      return new Uint8Array(await res.arrayBuffer());
+    },
+    /** A host pass (`grant: 'pass'`, writer only) for `publicKey`: pass it as an op's `attestation` on a public page with `passes`. */
+    async requestPass(publicKey, options = {}) {
+      return request('peers/enrollment', { method: 'POST', body: { action: 'pass', publicKey }, signal: options.signal });
+    },
     async uploadSnapshot(bytes, options = {}) {
       if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
       const res = await transport(`${prefix}/peers/snapshot`, {
@@ -261,8 +321,8 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       return validatePeerAdvertisementPresence(await discovery('advertise', { advertisement: validatePeerAdvertisement(value) }, options));
     },
     async withdraw(peerId, options = {}) {
-      peerId = validatePeerId(peerId);
-      const result = await discovery('withdraw', { peerId }, options);
+      peerId = validatePeerId(peerId); const instance = validatePeerInstance(options.instance);
+      const result = await discovery('withdraw', { peerId, instance }, options);
       if (!result || result.withdrawn !== peerId) fail('invalid_response', 'Invalid withdrawal response');
     },
     watchDiscovery(peerId, options = {}) {
@@ -273,6 +333,8 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       try { url = socketUrl('peers/discovery/watch', 'invalid_discovery_watch'); }
       catch { fail('invalid_discovery_watch', 'Discovery requires a secure service URL without credentials'); }
       url.searchParams.set('peerId', peerId);
+      try { url.searchParams.set('instance', validatePeerInstance(options.instance)); }
+      catch { fail('invalid_discovery_watch', 'Discovery requires this connection instance'); }
       const watchProtocols = [PEER_DISCOVERY_PROTOCOL, ...protocols.filter(value =>
         ![PEER_DISCOVERY_PROTOCOL, PEER_RENDEZVOUS_PROTOCOL, PEER_INVITATION_PROTOCOL, PEER_RELAY_PROTOCOL].includes(value))];
       return createPeerDiscoveryWatcher(() => (options.socket || socket)(url.href, watchProtocols), { ...options,
@@ -284,13 +346,14 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       if (options.timeoutMs !== undefined && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 60_000))
         fail('invalid_invitation', 'Invalid invitation listener open timeout');
       if (options.signal?.aborted) throw options.signal.reason || new DOMException('Aborted', 'AbortError');
-      const url = socketUrl('peers/invitations', 'invalid_invitation'); url.searchParams.set('peerId', peerId);
+      const instance = validatePeerInstance(options.instance);
+      const url = socketUrl('peers/invitations', 'invalid_invitation'); url.searchParams.set('peerId', peerId); url.searchParams.set('instance', instance);
       const invitationProtocols = [PEER_INVITATION_PROTOCOL, ...protocols.filter(value => value !== PEER_RENDEZVOUS_PROTOCOL && value !== PEER_INVITATION_PROTOCOL)];
-      return createPeerInvitationListener((options.socket || socket)(url.href, invitationProtocols), peerId, options);
+      return createPeerInvitationListener((options.socket || socket)(url.href, invitationProtocols), peerId, instance, options);
     },
     async invite(peerId, input, options = {}) {
-      peerId = validatePeerId(peerId); const invitation = validatePeerInvitation(input);
-      const result = await request('peers/invite', { method: 'POST', body: { peerId, ...invitation }, signal: options.signal });
+      peerId = validatePeerId(peerId); const instance = validatePeerInstance(options.instance), invitation = validatePeerInvitation(input);
+      const result = await request('peers/invite', { method: 'POST', body: { peerId, instance, ...invitation }, signal: options.signal });
       if (!result || result.invited !== peerId || result.channel !== invitation.channel) fail('invalid_response', 'Invalid invitation response');
     },
     rendezvous(channel, peerId, options = {}) {

@@ -25,11 +25,52 @@ The standard session package installs its native RTC dependency automatically.
 There is no separate native-RTC archive or manual capability-install step.
 Browser applications use the supplied `serveBrowserOwner` and
 `openBrowserOwner` composition. Each tab owns its RTC/media handles and its
-dedicated session Worker. Workers on the same profile share IndexedDB facts and
-elect one network leader. Both event and SQL starters use this route. Direct peer links also support in-band W3C Perfect
+dedicated session Worker. Workers on the same profile share IndexedDB facts, and
+each tab networks for itself as its own connection ([multi-tab](MULTI_TAB.md)). Both event and SQL starters use this route. Direct peer links also support in-band W3C Perfect
 Negotiation (`kind: 'rtc'`), mid-session RTP audio/video tracks, custom `app:*`
 binary DataChannels, and debounced ICE restart—see
 [WebRTC media, custom streams & calls](WEBRTC_MEDIA.md).
+
+### Many participants online
+
+Participation does not link every pair. Chronolog forwards each fact a link delivers to the
+session's other links, so a write reaches everyone online as long as the links form one connected
+graph. Each device links its overlay neighbours (`session/overlay.mjs`): the online readers'
+signing identities sorted into a ring, and from each device the ones at ring distances 1 and three
+longer, geometrically spaced chords (both directions), at most 8 neighbours whatever the number
+online. Up to 9 online every pair links. Every device computes the same neighbours from the same
+directory, so for each pair the lower identity dials and the higher one dials only after a passive
+wait. Measured: diameter 3 hops at 30 online, 4 at 100, 6 at 256.
+
+Only peers take part. A device's role is one readiness fact (`readiness.role`, `session/readiness.mjs`):
+a `viewer` reads a public log without writing it (not a writer, not an administrator); everyone
+else is a `peer`. A viewer opens no discovery or invitation socket, advertises nothing, links
+nobody and is linked by nobody: it reads from the host alone, through the edge-cached history head
+and segments ([history archive](PROTOCOL.md#history-archive), `host-sync.mjs`), on a 5-10 s poll. Every peer judges the others by the same verified control
+state, so a viewer never enters anyone's ring. The role follows membership: a viewer made a writer
+becomes a peer at once (it opens its sockets, re-reads the directory and dials its neighbours),
+and a writer demoted to reader closes them and goes back to reading the history head.
+
+A device keeps at most 12 links (Chronolog's own limit is 16). A full device takes a new link only
+for a neighbour, closing a link that is not one. `participation.preferPeers(ids)` adds peers to link
+beside the neighbours (a call's members, for full-mesh media).
+
+Dialing is bounded: at most 3 outgoing dials at once, queued one per peer; peer retries and
+passive waits are sync-scheduler tasks. A dial the host refuses (a 429 on `peers/invite`, or a
+rendezvous or relay socket refused at its upgrade, reported as `rendezvous_refused` /
+`relay_refused` because browsers hide the status) holds every queued dial: 1 s doubling to 60 s,
+never sooner than `Retry-After`, stretched by a random 0-25% so refused devices return spread out.
+A refused rendezvous never falls back to the relay. Per-peer retries back off the same way (to
+2 min), and only a neighbour still wanted is dialed again. A relay link upgrades to direct by
+itself: the lower identity retries the promotion after 30 s, doubling to 10 min, while the link
+stays relayed. An invite answered `peer_unavailable` drops that hint and re-reads the directory
+after 15 s (doubling to 2 min), since a peer whose listener only reconnected keeps its advertisement. The discovery and invitation sockets
+reconnect with the same jitter.
+
+With several online members able to admit an arriving device, exactly one acts at once: each
+ranks the online members by SHA-256 of the arriving key followed by the member key; the first
+admits, the one ranked `r` waits `r × 400 ms` (`ADMISSION_STANDBY_MS`) and stands down when the
+host no longer lists the request. A member alone online (the agent-only first visit) admits at once.
 
 ### What uses server bandwidth
 
@@ -129,7 +170,7 @@ enter the small WebSocket attachment.
 
 `listenInvitations(peerId)` opens a hibernatable host socket without a heartbeat. `invite(peerId,{channel,requesterPeerId})` sends one small `ephemeral/invite` action. Pending requests are bounded, coalesced and acknowledged when consumed. Revoked credentials and cancellation close the listener.
 
-`rendezvous(channel,peerId)` pairs authorized participants over `tendriller.rendezvous.v2`. Its `ready` result assigns offerer or answerer; callers must use that result. Each sends one bounded SDP `description` plus trickled ICE `candidate` frames, and the exchange closes when both sides report `connected` (up to 16 concurrent peers per page). Binary frames, repeated descriptions, role confusion, foreign session IDs and expired pairs are rejected. `createPeerIntroductions` handles these details for the owned controller; once the authenticated link is open, later media tracks, `app:*` DataChannels, and ICE restarts negotiate in-band via Perfect Negotiation (see [WebRTC media](WEBRTC_MEDIA.md)).
+`rendezvous(channel,peerId)` pairs authorized participants over `tendriller.rendezvous.v2`. Its `ready` result assigns offerer or answerer; callers must use that result. Each sends one bounded SDP `description` plus trickled ICE `candidate` frames, and the exchange closes when both sides report `connected`. Pending rendezvous are bounded per page and per account, scaled by the participants online and the account's admitted devices (`PEER_RENDEZVOUS_LIMITS`, [Traffic budgets](OPERATIONS.md#traffic-budgets-and-free-tier-operation)). Binary frames, repeated descriptions, role confusion, foreign session IDs and expired pairs are rejected. `createPeerIntroductions` handles these details for the owned controller; once the authenticated link is open, later media tracks, `app:*` DataChannels, and ICE restarts negotiate in-band via Perfect Negotiation (see [WebRTC media](WEBRTC_MEDIA.md)).
 
 `relay(channel,peerId,{remotePeerId,signal})` opens separate reliable and disposable WebSocket lanes. It returns `{reliable,live,ready,signal,close}`. Attach `frameWebSocketPeerConnection` synchronously, then await its readiness: the facade strips relay admission and receipt controls and forwards binary packets without an application payload queue. The four sockets must match one reciprocal peer pair and session. Disconnect, malformed traffic or cancellation closes the entire pair.
 

@@ -18,14 +18,16 @@
 //   the log id, so a page only ever receives its own secret;
 // - `page`: a passkey whose RP ID is the page origin; the secret is its PRF output.
 import {
-  bytesToHex, encodeSignedOperation, hexToBytes, hpkeOpenEpochKey, hpkeSealEpochKey, importSigningIdentity,
-  createPqWrapKeyPair, KEY_BOX_SUITE_X25519, KEY_BOX_SUITE_XWING, keyedMapGet, normalizeJsonValue, signOperationCore,
+  bytesToHex, deriveEpochMailboxKeyPair, encodeSignedOperation, hexToBytes, hpkeOpenEpochKey, hpkeSealEpochKey, importSigningIdentity,
+  createPqWrapKeyPair, KEY_BOX_SUITE_X25519, KEY_BOX_SUITE_XWING, keyedMapGet, normalizeJsonValue, readLockboxFromSet,
+  resolveGrantedBox, signOperationCore,
 } from '@chronolog/peer-session';
 
 export const KEYRING_SUBJECT = 'keyring';
-/** How a keyring's secret is obtained: the account-wide service broker, or a passkey of this page's origin. */
-export const KEYRING_SCOPES = Object.freeze(['account', 'page']);
+/** How a keyring's secret is obtained: the account-wide service broker, a page-origin passkey, or a Home Tendril pre-cleared unlock. */
+export const KEYRING_SCOPES = Object.freeze(['account', 'page', 'home']);
 export const KEYRING_LABEL = 'Passkey unlock';
+export const HOME_KEYRING_LABEL = 'Home unlock';
 const SCOPE_PREFIX = 'keyring:';
 const DEFAULT_GROUP = 'default';
 const HEX32 = /^[0-9a-f]{64}$/u;
@@ -112,13 +114,14 @@ export function keyringScope(value) {
 
 /** The reader-only member record an administrator admits for a keyring. */
 export function keyringMemberRecord(keys, scope = 'account') {
+  const checked = keyringScope(scope);
   return {
     publicKey: keys.publicKey,
     wrapKey: keys.wrapKey.publicKey,
     pqWrapKey: keys.pqWrapKey.publicKey,
     subject: KEYRING_SUBJECT,
-    label: KEYRING_LABEL,
-    scopes: [`${SCOPE_PREFIX}${keyringScope(scope)}`],
+    label: checked === 'home' ? HOME_KEYRING_LABEL : KEYRING_LABEL,
+    scopes: [`${SCOPE_PREFIX}${checked}`],
     reader: true, writer: false, administrator: false, publisher: false,
   };
 }
@@ -128,22 +131,50 @@ const commitment = async key => bytesToHex(new Uint8Array(await crypto.subtle.di
   new Uint8Array([...utf8('chronolog/epoch-key-commitment/v2:'), ...key]))));
 
 /**
+ * A `$keys` epoch's lockbox for `publicKey`, in any form Chronolog writes it: inline, a CAS grant
+ * (`{ ref }`, `chronolog-lockbox-grant/v1`) or the epoch's CAS lockbox set (`boxesRef` +
+ * `activeMembers`, `chronolog-lockbox-set/v1`). `getCas(hash)` returns a public CAS node's bytes
+ * or null; a box whose node is not held yet is null (the next control round brings it).
+ */
+export async function epochLockbox(entry, epoch, publicKey, getCas) {
+  const get = async hash => (await getCas?.(hash).catch(() => null)) ?? null;
+  const value = keyedMapGet(entry?.boxes, publicKey);
+  const found = value !== undefined
+    ? await resolveGrantedBox(value, Number(epoch), get)
+    : typeof entry?.boxesRef === 'string' && (entry.activeMembers ?? []).includes(publicKey)
+      ? await readLockboxFromSet(entry.boxesRef, publicKey, get) : { box: null };
+  return 'box' in found ? found.box : null;
+}
+
+/** `epochLockbox`'s CAS reader over a session: the content of a public CAS node it holds, or null. */
+export function sessionCasReader(session) {
+  return async hash => (await session.cas?.get(hash, 'public'))?.bytes ?? null;
+}
+
+/**
  * Open every lockbox `$keys` holds for the keyring, in every flat envelope group, and check each
  * key against its epoch's `keyCommitment`. A box that does not open or does not match is skipped
- * (a later rotation or an administrator's backfill heals it). Returns `[{ group, epoch, key }]`.
+ * (a later rotation or an administrator's backfill heals it). `getCas` reads the public CAS that
+ * lockbox sets and grant nodes live in (`epochLockbox`). Returns `[{ group, epoch, key }]`.
  */
-export async function openKeyringBoxes(keysState, keys, logId) {
+export async function openKeyringBoxes(keysState, keys, logId, getCas) {
   const out = [];
   for (const [group, state] of Object.entries(keysState?.groups ?? {})) {
     if (!state || state.distribution === 'tree') continue;
     for (const [epoch, entry] of Object.entries(state.epochs ?? {})) {
-      const box = keyedMapGet(entry?.boxes, keys.publicKey);
+      const box = await epochLockbox(entry, epoch, keys.publicKey, getCas);
       if (!box) continue;
       let key;
       try {
         key = await hpkeOpenEpochKey(keys.wrapKey.privateKey, keys.wrapKey.publicKey, box, groupScope(logId, group), Number(epoch), keys.pqWrapKey.secretKey);
       } catch { continue; }
       if (typeof entry.keyCommitment === 'string' && entry.keyCommitment !== await commitment(key)) { key.fill(0); continue; }
+      if (entry.mailboxVerifyKey) {
+        const mailbox = deriveEpochMailboxKeyPair(key);
+        const matches = bytesToHex(mailbox.publicKey) === entry.mailboxVerifyKey;
+        mailbox.seed.fill(0);
+        if (!matches) { key.fill(0); continue; }
+      }
       out.push({ group, epoch: Number(epoch), key });
     }
   }
@@ -163,9 +194,14 @@ async function sealFor(device, key, scope, epoch, minSuite) {
  * `device` (its attested keys, exactly `grant`) and grants it a lockbox of every epoch key the
  * keyring opened. Returns `{ opBytes, keys: [{ group, epoch, key }] }`; the caller merges the
  * operation into its session, installs the keys, uploads the operation and zeroes the keys.
+ * With `observed`, the device signs only its own key receipt after separately admitting itself.
+ * The custody key only opens authenticated epoch keys and never authorizes membership.
+ * opBytes is null when that device already has every immutable epoch box.
  */
-export async function signKeyringAdmission({ logId, keys, keysState, attestation, device, grant, now = Date.now() }) {
-  const opened = await openKeyringBoxes(keysState, keys, logId);
+export async function signKeyringAdmission({ logId, keys, keysState, getCas, attestation, device, grant, observed, deviceSigner, now = Date.now() }) {
+  if (observed && deviceSigner?.publicKey !== device.publicKey) throw failure('KEYRING_OWNER_ONLY', 'Verified membership must be signed by its own device.');
+  const signer=observed ? deviceSigner : keys.identity;
+  const opened = await openKeyringBoxes(keysState, keys, logId, getCas);
   if (!opened.some(item => item.group === DEFAULT_GROUP)) {
     for (const item of opened) item.key.fill(0);
     throw failure('KEYRING_KEYS_MISSING', 'This passkey holds no page key yet; an administrator device will add it on its next visit.');
@@ -179,9 +215,14 @@ export async function signKeyringAdmission({ logId, keys, keysState, attestation
     reader: grant.reader, writer: grant.writer, administrator: grant.administrator, publisher: grant.publisher,
     ...(grant.scopes?.length ? { scopes: grant.scopes } : {}),
   };
-  const updates = [{ topic: '$admission', input: { action: 'setMember', member, attestation } }];
+  // The device's source-verified membership and own receipt do not depend on
+  // a custodian's continuing authority. Ordinary passkeys retain their attested path.
+  const updates = observed ? [] : [{ topic: '$admission', input: { action: 'setMember', member, attestation } }];
   const byGroup = new Map();
   for (const item of opened) {
+    // Existing devices changing admission policy already have immutable epoch boxes.
+    const entry=keysState.groups[item.group]?.epochs?.[String(item.epoch)];
+    if (entry && await epochLockbox(entry,String(item.epoch),device.publicKey,getCas)) continue;
     const minSuite = keysState.groups[item.group]?.policy?.minSuite;
     const box = await sealFor(device, item.key, groupScope(logId, item.group), item.epoch, minSuite);
     if (!box) continue;
@@ -194,13 +235,14 @@ export async function signKeyringAdmission({ logId, keys, keysState, attestation
   const core = {
     version: 1,
     logId: hexToBytes(logId),
-    author: hexToBytes(keys.publicKey),
+    author: hexToBytes(signer.publicKey),
     operationId: `keyring-admit-${device.publicKey.slice(0, 16)}-${now}`,
     authorTimestampMs: BigInt(now),
     nonce: crypto.getRandomValues(new Uint8Array(16)),
     visibility: 'public',
     updates: updates.map(update => ({ topic: update.topic, input: normalizeJsonValue(update.input) })),
   };
-  const signed = await signOperationCore(core, keys.identity.privateKey);
-  return { opBytes: encodeSignedOperation(signed), keys: opened };
+  const signed = updates.length ? await signOperationCore(core, signer.privateKey) : null;
+  const exposures = observed ? await import('@chronolog/peer-session/kernel').then(({signKeyExposure}) => opened.map(item => signKeyExposure(logId,item.group,item.key,{publicKey:device.publicKey,...(device.wrapKey ? {wrapKey:device.wrapKey} : {}),...(device.pqWrapKey ? {pqWrapKey:device.pqWrapKey} : {})}))) : [];
+  return { opBytes: signed ? encodeSignedOperation(signed) : null, keys: opened, exposures };
 }

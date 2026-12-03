@@ -2,7 +2,7 @@
 
 `main.mjs` imports the maintained archive and release-verification modules. Run
 `node scripts/build-bootstrap.mjs` to regenerate `scripts/tendriller-bootstrap.mjs`;
-the ordinary artifact build does this too. The generated executable can be copied
+the ordinary artifact build does this too, so commit the regenerated file with any change to its inputs (`npm run check:bootstrap` fails when it is stale). The generated executable can be copied
 and run with Node alone, without repository files or installed packages.
 
 Bootstrap checks creation readiness when an origin is supplied and extracts a

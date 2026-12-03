@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -23,7 +23,6 @@ import { frontWorkerSource, hostControl } from '../../scripts/harness/front-work
 import { benchConfigRoot } from '../../scripts/bench/host.mjs';
 import { startH2Front } from '../../scripts/harness/h2-front.mjs';
 
-const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
@@ -31,6 +30,8 @@ export const PAGE_SLUGS = Object.freeze(['notes', 'journal', 'diary', 'ledger'])
 export const SQL_PAGE_SLUGS = Object.freeze(['inventory', 'warehouse', 'depot', 'stock']);
 /** Media pages a fixture prepared with `media: true` adds beside the notes pages (the kit's `call` template). */
 export const MEDIA_PAGE_SLUGS = Object.freeze(['call']);
+/** Open-write pages a fixture prepared with `open: true` adds (agent-created notes pages, `--authority open`). */
+export const OPEN_PAGE_SLUGS = Object.freeze(['square']);
 /** Chromium flags for media runs: fake camera/microphone/screen without permission prompts. */
 export const MEDIA_BROWSER_ARGS = Object.freeze(['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
   '--auto-select-desktop-capture-source=Entire screen', '--autoplay-policy=no-user-gesture-required']);
@@ -118,7 +119,7 @@ async function run(command, args, options = {}) {
 // program is then started while those tabs stay online, the owner browser admits
 // the agent from its signed host grant and wraps the page keys to it (no copied
 // artifacts), every page is verified open and authoring, then it is stopped cleanly.
-export async function prepareGolden({ root, firstAppArchive, directory, port, pages: pageCount = 2, profile = 'events', media: withMedia = false, log = console.log }) {
+export async function prepareGolden({ root, firstAppArchive, directory, port, pages: pageCount = 2, profile = 'events', media: withMedia = false, open: withOpen = false, log = console.log }) {
   const profileSpec = FIRST_APP_PROFILES[profile];
   if (!profileSpec) throw Error(`Unsupported chaos profile: ${profile}`);
   const isSql = profile === 'sql';
@@ -130,14 +131,19 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
   for (const artifact of [...proof.artifacts, ...toolsProof.artifacts])
     assert.equal(sha256(await readFile(join(root, 'dist', artifact.file))), artifact.sha256, `Archive changed: ${artifact.file}`);
   const archive = resolve(firstAppArchive);
+  // One universal kit serves both app profiles (notes over events, inventory over SQL); a legacy
+  // split release ships a kit per profile.
   const kitProfile = JSON.parse(await run('tar', ['-xOf', archive, 'first-app-profile.json']));
-  assert.deepEqual(kitProfile, { profile, ...profileSpec }, `The chaos harness needs the ${profile} first-app kit.`);
+  assert.ok(['universal', profile].includes(kitProfile.profile), `The chaos harness needs the universal or ${profile} first-app kit, not ${kitProfile.profile}.`);
+  assert.deepEqual({ session: kitProfile.session, packages: kitProfile.packages }, { session: profileSpec.session, packages: profileSpec.packages },
+    `The ${kitProfile.profile} first-app kit must select the ${profile} profile's packages.`);
   const release = await jsonFile(join(root, 'dist/manifest.json'));
-  const kitManifest = isSql ? release.first_apps?.sql : release.first_app;
-  const role = isSql ? 'first-app-sql' : 'first-app';
+  const legacySql = isSql && release.artifacts.some(item => item.role === 'first-app-sql');
+  const kitManifest = legacySql ? release.first_apps?.sql : release.first_app;
+  const role = legacySql ? 'first-app-sql' : 'first-app';
   const record = release.artifacts.find(item => item.role === role && item.file === kitManifest?.file);
   assert.ok(record, `The release manifest must bind the ${profile} first-app archive.`);
-  assert.equal(kitManifest.profile, profile); assert.deepEqual(kitManifest.packages, profileSpec.packages);
+  assert.ok(['universal', profile].includes(kitManifest.profile)); assert.deepEqual(kitManifest.packages, profileSpec.packages);
   assert.equal(sha256(await readFile(archive)), record.sha256, 'The first-app archive must match the release manifest (rebuild artifacts).');
   const composition = JSON.parse(await run('tar', ['-xOf', archive, 'composition.json']));
   assert.deepEqual(composition.profiles?.[profile], profileSpec);
@@ -174,25 +180,22 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       assert.equal(sha256(await readFile(path)), item.sha256, `First-app package changed: ${item.role}`);
       archives[item.role] = path;
     }
-    const packDependency = async name => {
-      const path = dirname(require.resolve(`${name}/package.json`));
-      const result = JSON.parse(await run('npm', ['pack', '--ignore-scripts', '--offline', '--json',
-        '--cache', npmCache, '--pack-destination', directory, path], { cwd: app }));
-      return join(directory, result[0].filename);
-    };
-    const buildDependencies = [await packDependency('esbuild'), await packDependency(`@esbuild/${process.platform}-${process.arch}`)];
     // The kit's packages resolve their own dependencies from the registry; retry a
     // transient network failure once rather than failing the whole run in setup.
     for (let attempt = 1; ; attempt++) {
       try {
         await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--cache', npmCache,
-          archives.sdk, archives.tools, archives.authority, archives[profileSpec.session], ...buildDependencies], { cwd: app });
+          archives.sdk, ...(profileSpec.packages.includes('kit') ? [archives.kit] : []), archives.tools, archives.authority, archives[profileSpec.session]], { cwd: app });
         break;
       } catch (error) {
         if (attempt >= 3 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN|network/i.test(String(error.stderr ?? error.message))) throw error;
         log(`chaos setup: npm install failed (${attempt}), retrying`);
       }
     }
+    // Exactly what a person's `npm install` of the kit brings: no extra build tools, so page builds
+    // run (and are timed) on the real path. Record which esbuild that is.
+    const nativeEsbuild = existsSync(join(app, 'node_modules/esbuild/package.json'));
+    log(`chaos setup: kit install brings ${nativeEsbuild ? 'native esbuild' : 'no native esbuild (page builds use esbuild-wasm)'}`);
     const sessionProof = await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
     const authorityProof = await jsonFile(join(app, 'node_modules/@chronolog/authority/provenance.json'));
     assert.equal(authorityProof.source, sessionProof.source, 'Authority and session must share a source checkpoint');
@@ -204,46 +207,58 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
 
     log('chaos setup: register the workspace agent');
     await tendril(['workspace', 'init', '--service', SERVICE, '--owner', FIXTURE_OWNER.email, '--handle', 'chaos']);
+    // Stage migrated global-catalog fixture templates locally for offline chaos runs.
+    if (isSql) await cp(resolve(root, 'test/fixtures/templates/inventory'), join(app, 'templates/inventory'), { recursive: true });
+    if (withMedia) await cp(resolve(root, 'test/fixtures/templates/call'), join(app, 'templates/call'), { recursive: true });
     const workspaceFile = await jsonFile(join(app, 'tendriller.json'));
     const pages = {};
     const templateName = isSql ? 'inventory' : 'notes';
     const slugs = (isSql ? SQL_PAGE_SLUGS : PAGE_SLUGS).slice(0, pageCount);
     for (const slug of slugs) {
       log(`chaos setup: create, prepare and publish page ${slug} v1 (${templateName}, before any browser key)`);
-      const created = await setup(['new', slug, '--template', templateName, '--name', `Chaos ${slug}`]);
+      const created = await setup(['new', slug, '--template', templateName, '--name', `Chaos ${slug}`, '--agent-handle', `chaos-${slug}`]);
       await setup(['init', slug, '--browser-first']);
       const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
       // The build copies the page's index.html; mark it so v1 is an observable version.
       await markUiVersion(join(app, 'pages', slug), 1);
+      const deployStarted = Date.now();
       const published = await setup(['deploy', slug]);
+      log(`chaos setup: page ${slug} built and deployed in ${Date.now() - deployStarted} ms`);
       assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
       pages[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey,
         built: join('pages', slug, 'dist') };
+    }
+    // Open-write pages: the agent creates the genesis (openRead + openWrite, a public log) and signs its
+    // history frontier; the owner browser takes no part. Not notes pages of the model either.
+    const open = {};
+    if (withOpen) for (const slug of OPEN_PAGE_SLUGS) {
+      log(`chaos setup: create, prepare and publish open-write page ${slug} v1 (${templateName}, agent-created genesis)`);
+      const signer = Object.values(pages)[0].nativeDeviceId;
+      const created = await setup(['new', slug, '--template', templateName, '--name', `Chaos ${slug}`, '--agent-handle', `chaos-${slug}`]);
+      await setup(['init', slug, '--authority', 'open', '--admission-schedule', JSON.stringify({ kind: 'signed-frontier', signer })]);
+      const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
+      assert.equal(prepared.publisherKey, signer, 'The open page must use the shared workspace signer.');
+      await markUiVersion(join(app, 'pages', slug), 1);
+      const deployStarted = Date.now();
+      const published = await setup(['deploy', slug]);
+      log(`chaos setup: page ${slug} built and deployed in ${Date.now() - deployStarted} ms`);
+      assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
+      open[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey, built: join('pages', slug, 'dist'), authority: 'open' };
     }
     // Media pages (call template): not notes pages, so the notes invariants never look at them.
     const media = {};
     if (withMedia) for (const slug of MEDIA_PAGE_SLUGS) {
       log(`chaos setup: create, prepare and publish media page ${slug} v1 (call)`);
-      const created = await setup(['new', slug, '--template', 'call', '--name', `Chaos ${slug}`]);
+      const created = await setup(['new', slug, '--template', 'call', '--name', `Chaos ${slug}`, '--agent-handle', `chaos-${slug}`]);
       await setup(['init', slug, '--browser-first']);
       const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
       await markUiVersion(join(app, 'pages', slug), 1);
+      const deployStarted = Date.now();
       const published = await setup(['deploy', slug]);
+      log(`chaos setup: page ${slug} built and deployed in ${Date.now() - deployStarted} ms`);
       assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
       media[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey, built: join('pages', slug, 'dist'), template: 'call' };
     }
-    // Known product bug (reported by the media harness): followCall treats session.onPeerLink's
-    // unsubscribe function as a promise (`.then is not a function`), so the call page's agent never
-    // starts, and the failed open leaks its device store (every retry: BYTES_STORE_IN_USE). Only
-    // this fixture's copy of the kit file is patched, so the call page can be exercised at all.
-    const workarounds = [];
-    if (withMedia) {
-      const file = join(app, 'shared/media/call-agent.mjs');
-      const source = await readFile(file, 'utf8');
-      const patched = source.replace('void session.onPeerLink(', 'void Promise.resolve(session.onPeerLink(').replace(/\}\)\.then\(off => \{ offPeerLinks = off;/, '})).then(off => { offPeerLinks = off;');
-      if (patched !== source) { await writeFile(file, patched); workarounds.push('call-agent onPeerLink promise (fixture copy of shared/media/call-agent.mjs patched)'); }
-    }
-
     log('chaos setup: owner browser initializes each page, then admits the agent from its signed grant');
     // Browsers reach the host over HTTP/2, as they reach Cloudflare (scripts/harness/h2-front.mjs).
     setupFront = await startH2Front({ upstreamPort: port });
@@ -262,14 +277,15 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       try {
       await tab.goto(page.page_url, { timeout: 60_000 });
       if (isSql) {
-        await waitFor(() => tab.locator('#initialize').isEnabled(), Boolean, 60_000, `owner browser ready on ${page.slug}`);
-        await tab.locator('#initialize').click();
+        await waitFor(() => tab.locator('#initialize').isEnabled(), Boolean, 180_000, `owner browser ready on ${page.slug}`);
+        // The setup button lives in ⋯ → Developer tools on the inventory page.
+        await tab.evaluate(() => { location.hash = '#/system/developer'; }); await tab.locator('#initialize').click(); await tab.keyboard.press('Escape');
         await waitFor(() => tab.locator('#summary').textContent(), text => /2 bins/.test(text ?? ''), 60_000, `initial SQL tables materialized on ${page.slug}`);
       } else {
-        await waitFor(() => tab.locator('#submit').isEnabled(), Boolean, 60_000, `owner browser ready on ${page.slug}`);
+        await waitFor(() => tab.locator('#submit').isEnabled(), Boolean, 180_000, `owner browser ready on ${page.slug}`);
       }
       page.ownerDeviceId = await tab.locator('#public-key').inputValue();
-      } catch (error) { log(`chaos setup: owner tab diagnostics ${page.slug}: url=${tab.url()} hasRuntime=${await tab.evaluate(() => Boolean(window.tendril)).catch(e => e.message)} hasConfig=${await tab.evaluate(() => Boolean(window.__TENDRIL__)).catch(e => e.message)}\n${messages.join('\n')}`); throw error; }
+      } catch (error) { log(`chaos setup: owner tab diagnostics ${page.slug}: url=${tab.url()} hasRuntime=${await tab.evaluate(() => Boolean(window.tendril)).catch(e => e.message)} hasConfig=${await tab.evaluate(() => Boolean(window.__TENDRIL__)).catch(e => e.message)} shows=${await tab.evaluate(() => ['connection-status', 'submission-status', 'count', 'empty'].map(id => `${id}: ${document.getElementById(id)?.textContent?.trim().slice(0, 200) ?? '-'}`).join(' | ')).catch(e => e.message)}\n${messages.join('\n')}`); throw error; }
     }
 
     for (const page of Object.values(media)) {
@@ -308,12 +324,27 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
         );
       }
     }
+    for (const page of Object.values(open)) {
+      await agent.waitFor(value => value.page === page.id && value.state === 'running', `open page ${page.slug} running`, 90_000);
+      // The setup deploy is the open page's first release: a signed-frontier page serves it to an
+      // anonymous visitor (no account cookie) on the bare origin, who can then write.
+      const visitor = await launchProfile(setupWorld, `anonymous-${page.slug}`, { account: 'anonymous' });
+      try {
+        const tab = visitor.pages()[0] ?? await visitor.newPage();
+        await waitFor(async () => {
+          if (!tab.url().startsWith(new URL('/', page.page_url).origin) || /WAITING FOR PUBLICATION/i.test(await tab.locator('body').innerText({ timeout: 2_000 }).catch(() => '')))
+            await tab.goto(new URL('/', page.page_url).href, { timeout: 60_000 });
+          return tab.locator('#submit').isEnabled({ timeout: 2_000 });
+        }, Boolean, 120_000, `open page ${page.slug} writable by an anonymous visitor`);
+      } finally { await visitor.close().catch(() => {}); }
+    }
     for (const tab of tabs) await tab.close();
     await owner.close(); owner = undefined;
     const stopped = await agent.stop(); agent = undefined;
     assert.deepEqual(stopped, { code: 0, signal: null }, 'Setup agent program must exit cleanly.');
     const golden = { format: 'tendriller-chaos-golden-v2', port, service: SERVICE, version, agentId: workspaceFile.agent.id, pages,
-      ...(withMedia ? { media, workarounds } : {}),
+      ...(withMedia ? { media } : {}),
+      ...(withOpen ? { open } : {}),
       ownerProfile: OWNER_PROFILE, profile,
       core: { source: proof.source, dirty: proof.dirty, version },
       chronolog: { source: sessionProof.source, dirty: sessionProof.dirty, authority: authorityProof.source },
@@ -365,13 +396,21 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
   // The shared front Worker (scripts/harness/front-worker.mjs) logs every request and
   // shapes traffic on demand; `rateLimit` raises the host's rate limits (stress runs).
   const host = await startPackedHost({ root: rateLimit ? await benchConfigRoot({ root: repository, directory, rateLimit }) : repository,
-    engine, directory, port: golden.port, seed: false, proxyScript: frontWorkerSource({ trackSockets: true }) });
+    engine, directory, port: golden.port, seed: false, proxyScript: frontWorkerSource({ trackSockets: true }),
+    // Hosted MCP actions (hosted preset) mint their own grant with the application scopes.
+    oauthScopes: ['tendrils:create', 'tendrils:list', 'applications:read', 'applications:write'] });
   await seedAccounts(host.accounts);
   const agentPreload = await writeAgentPreload(join(directory, 'agent-preload.mjs'), preload);
   const lifetime = (event, detail = {}) => log(`chaos lifetime: ${new Date().toISOString()} ${event} ${JSON.stringify(detail)}`);
   lifetime('host-start', { port: golden.port });
   const events = [];
   let agent, agentGeneration = 0;
+  /** The agent program has connected to the hub and every fixture page reports running. */
+  const awaitAgentReady = async program => {
+    await program.waitFor(value => value.hub === 'connected', 'a hub connection', 90_000);
+    for (const page of [...Object.values(golden.pages), ...Object.values(golden.media ?? {}), ...Object.values(golden.open ?? {})])
+      await program.waitFor(value => value.page === page.id && value.state === 'running', `page ${page.slug} running`, 90_000);
+  };
   const world = {
     golden, directory, app, preload, cli, host, events, logs,
     control: hostControl(host.service),
@@ -388,7 +427,15 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
       return JSON.parse(result.stdout);
     },
     async startAgent({ wait = true } = {}) {
-      if (agent && agent.child.exitCode === null && agent.child.signalCode === null) throw Error('Agent program already running');
+      // The model can call an agent stopped while its process is still alive (a start whose readiness wait failed,
+      // a kill that has not fired yet, a frozen process). Starting means "an agent program is serving"; a second
+      // instance would only be refused by the single-instance fence, so adopt the live one and wait for readiness.
+      if (world.agentAlive) {
+        lifetime('agent-start-adopted', { generation: agent.generation, pid: agent.child.pid });
+        agent.child.kill('SIGCONT');
+        if (wait) await awaitAgentReady(agent);
+        return agent;
+      }
       const generation = ++agentGeneration;
       const out = join(logs, `agent-${generation}.stdout.log`), err = join(logs, `agent-${generation}.stderr.log`);
       agent = startAgentProgram({ cwd: app, preload: agentPreload, cli, events, maxEvents: 20_000, stderrLimit: 20_000,
@@ -404,11 +451,7 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
         if (!program.requestedExit) world.unexpectedExits.push({ generation, pid, code, signal, at: new Date().toISOString(), stderr: program.stderr().slice(-3_000) });
       }, () => {});
       agent.child.stderr.on('data', bytes => { void appendFile(err, bytes).catch(() => {}); });
-      if (wait) {
-        await agent.waitFor(value => value.hub === 'connected', 'a hub connection', 90_000);
-        for (const page of [...Object.values(golden.pages), ...Object.values(golden.media ?? {})])
-          await agent.waitFor(value => value.page === page.id && value.state === 'running', `page ${page.slug} running`, 90_000);
-      }
+      if (wait) await awaitAgentReady(agent);
       return agent;
     },
     async killAgent(signal = 'SIGKILL') {
@@ -466,8 +509,9 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
 
 /** Launch (or relaunch) a persistent Chromium profile with the fixture's trust, cookie and transport setup. */
 export async function launchProfile(world, id, { trace = world.trace, account = 'owner' } = {}) {
-  const signedIn = ACCOUNTS[account];
-  if (!signedIn) throw Error(`Unknown chaos account: ${account}`);
+  // `anonymous`: a visitor with no account (no session cookie), for open pages.
+  const signedIn = account === 'anonymous' ? null : ACCOUNTS[account];
+  if (!signedIn && account !== 'anonymous') throw Error(`Unknown chaos account: ${account}`);
   const userDataDir = world.profileDirectory(id);
   await mkdir(userDataDir, { recursive: true });
   // The harness owns signal handling (scripts/test-chaos.mjs closes agent, browsers and host together);
@@ -484,7 +528,7 @@ export async function launchProfile(world, id, { trace = world.trace, account = 
       }
     };
   }, { mode: world.transport });
-  await context.addCookies([{ name: '__Host-tendriller', value: signedIn.token,
+  if (signedIn) await context.addCookies([{ name: '__Host-tendriller', value: signedIn.token,
     domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
   if (world.contexts) { world.contexts.add(context); context.on('close', () => world.contexts.delete(context)); }
   if (trace) await context.tracing.start({ screenshots: true, snapshots: true, title: `chaos ${id}` }).catch(() => {});

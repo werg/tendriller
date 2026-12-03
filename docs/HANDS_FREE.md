@@ -46,7 +46,7 @@ Choose the `consentMode` that fits the application:
 ## Mount the packaged voice + text chat
 
 ```js
-import { mountConnectedAgentChat } from '../../shared/ui/chat-session.mjs';
+import { mountConnectedAgentChat } from '@tendriller/kit/ui/chat-session';
 
 const chat = await mountConnectedAgentChat({
   runtime: window.tendril,

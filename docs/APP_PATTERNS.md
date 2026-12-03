@@ -6,7 +6,7 @@ Start with [setup](BUILD_AN_APP.md), [ownership/bootstrap](SESSION_BOOTSTRAP.md)
 
 `worker.mjs` opens retained identity/authority/keys locally, then `createApplicationSession`. `page.mjs` uses `openBrowserOwner` and installs `createApplicationBackend(session)` into the runtime. `shared/helpers/browser-profile.mjs` supplies the same stable profile for every document. Never gate Save on network, discovery, native-provider or history-admission signer reachability.
 
-`worker.mjs` also starts the one admission controller (`admitBrowserSession`) and returns its `extensions` with the session. A signed-in browser waits until an online member admits it and wraps its keys; mount `shared/helpers/devices-view.mjs` (`mountDevices({root, session, pageUrl})`) for the waiting banner, devices and agents list, New device notices, Remove device (which always rotates every key group the device held), pending Approve, the paranoid-mode switch, invites and invite-link redemption. Device linking is one gesture: a waiting computer shows an "admit me" code and a member device shows a single-use invite, each rendered locally with `tendril.qrSvg(text, { sizePx, label })` and shown as a plain link when the URL is too long for a QR code. A same-account device is usually admitted automatically within seconds, so the code appears only after a short grace period. It re-renders each coherent `{topic:'admission', state}` notice; actions run in the owner. No ordering pause exists. SQL permission grants remain ordinary transactions, separate from crypto membership.
+`worker.mjs` also starts the one admission controller (`admitBrowserSession`) and returns its `extensions` with the session. A signed-in browser waits until an online member admits it and wraps its keys; mount `shared/helpers/devices-view.mjs` (`mountDevices({root, session, pageUrl, onAttention})`; `onAttention()` fires when a new device waits for this administrator or an admit/invite link is opened, so a page can bring its Devices sheet forward) for the waiting banner, devices and agents list, New device notices, Remove device (which always rotates every key group the device held), pending Approve, the paranoid-mode switch, invites and invite-link redemption. Device linking is one gesture: a waiting computer shows an "admit me" code and a member device shows a single-use invite, each rendered locally with `tendril.qrSvg(text, { sizePx, label })` and shown as a plain link when the URL is too long for a QR code. A same-account device is usually admitted automatically within seconds, so the code appears only after a short grace period. It re-renders each coherent `{topic:'admission', state}` notice; actions run in the owner. No ordering pause exists. SQL permission grants remain ordinary transactions, separate from crypto membership.
 
 ### Match an application-owned palette
 
@@ -60,7 +60,7 @@ One Tendriller page can expose multiple URL-addressable views (**facets**) over 
 }
 ```
 
-Optional `defaultFor` rules (`device:<id>`, `participant:<id>`, `role:<r>+form:<f>`, `role:<r>`, `form:<f>`) and per-facet `roles` let one page route different participants, roles, or form factors to dedicated views automatically; see [Dedicated UIs per participant, role, or device](#dedicated-uis-per-participant-role-or-device-facets) for invite-link target views and live Chronolog view bindings (`shared/helpers/view-bindings.mjs`).
+Optional `defaultFor` rules (`device:<id>`, `participant:<id>`, `role:<r>+form:<f>`, `role:<r>`, `form:<f>`) and per-facet `roles` let one page route different participants, roles, or form factors to dedicated views automatically; see [Dedicated UIs per participant, role, or device](#dedicated-uis-per-participant-role-or-device-facets) for invite-link target views and live Chronolog view bindings (`shared/helpers/view-bindings.mjs`). When participants need genuinely separate UI codebases or independent personal UI evolution over the same Chronolog state (for example, preparing a `supervisor` overview branch before inviting a supervisor, or giving each collaborator a personal agent-editable branch with read/write ACLs), use **Published Branch Views** (`P~<branch>/`, `window.tendril.identity.branch`, `sessionBranch()`, `mountBranchSwitcher` from `@tendriller/kit`; see [Self-hosted source & Published Branch Views](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)).
 
 ### 2. Write a facet or slot module (`facets/stage.mjs`)
 
@@ -149,16 +149,17 @@ See `templates/call/` (`facets.json`, `facets/stage.mjs`, `facets/notes.mjs`, `b
 - **Reviewed comparison/edit:** use `shared/ui/` list/detail, inspector and reviewed-edit examples for long domain content. Put previous/current/reviewed values beside one another. Submission captures the reviewed guard values; a new snapshot never silently edits the person's pending guard/draft.
 - **View-state persistence:** `createViewStore({storage,applicationId,profileId,viewId})` stores independent drafts and original operation references. Wrap unavailable/quota-failing browser storage with an honest visible fallback; do not claim a volatile draft survives reload.
 
-The first-app archive includes `shared/ui/patterns.mjs` and a complete, dependency-free
-`shared/ui/showcase.html` / `shared/ui/showcase.mjs` example. Serve the extracted starter over
-local HTTP and open `/shared/ui/showcase.html`; it uses synthetic training episodes to
-show useful actions before long system context, named related links and reviewed
-inline changes. It is a UI specimen, not a connected or persistent application.
+Build new views on the design foundation, `@tendriller/kit/ui/design` (`shared/ui/design.mjs`; guide:
+`shared/ui/DESIGN.md`). It provides the app shell with a plain-language sync pill and a ⋯ menu for system
+tools, deep-linkable detail sheets, searchable collections, smart inputs with local and agent suggestions,
+schema-driven field editors, and `renderValue` for humane values. Serve the extracted starter over local
+HTTP and open `/shared/ui/showcase.html` for a living gallery with sample data. The lower-level reviewed-edit
+helpers below (`shared/ui/patterns.mjs`) remain available for long-text review and undo.
 
 ```js
 import {
   mountListDetail, mountInspector, mountComparison, mountInlineReview, mountViewState,
-} from '../../shared/ui/patterns.mjs';
+} from '@tendriller/kit/ui/patterns';
 ```
 
 | Pattern | Interface | Behavior and application responsibility |
@@ -262,6 +263,38 @@ At 320px use a 16px side gutter with no page horizontal scroll. Stable-ID fragme
 
 Keep draft fields editable during opening. Enable durable Save when `status.canAuthor` confirms local signing/storage prerequisites, even with zero peers or SQL still materializing. A query error is a view error, not loss of the local intent or a reason to block unrelated offline submissions. Display loading, never-initialized schema, empty domain and stale-last-snapshot states distinctly.
 
+## Agent suggestions (`tendriller.suggest/v1`)
+
+Pages ask the page's connected agent for semantic suggestions: field values, completions, tags, categories and
+summaries. The request travels over the [agent request pipe](#durable-agent-requests-and-worker-presence)
+(`agentPipe()`), and `createAgentSuggestions(session)` in `@tendriller/kit/ui/design` implements the browser side.
+Every agent should answer these requests.
+
+**Request.** One `agentMessage`, sent only when the person taps "✨ Suggest" (never per keystroke):
+
+```js
+{ channel: 'chat', room: 'suggest', to: ['<agent public key>'], toHandles: ['<agent handle>'], expectReply: true,
+  text: '✨ Suggest 3 tags for “Tags” (name “Oat milk”). Reply with JSON {"suggestions":[{"value":"…","why":"…"}]} — see the suggest convention in APP_PATTERNS.md.',
+  data: '{"suggest":{"protocol":"tendriller.suggest/v1","field":"tags","label":"Tags","kind":"tags","want":3,"partial":"","context":{"editing":"tags","values":{"name":"Oat milk"}}}}' }
+```
+
+`kind` is `text`, `choice` (with `options`; answer only with listed values) or `tags`. `partial` is what the person
+has typed so far. `context` holds the other field values and anything the page adds. The `suggest` room keeps
+these requests out of the person's main chat room, while `tendril session inbox`, `tendril hub wait` and
+`shouldAgentRespond` still deliver them to the addressed agent.
+
+**Reply.** `{"suggestions":[{"value":"…","label"?:"…","why"?:"one short reason"}]}`, with at most `want` items,
+best first. Each value must be ready to drop into the field as-is. Answer in any one of these ways:
+
+- **`tendril agent run` / native code (preferred, nothing durable):** `streamAgentReply(session, { messageAuthor, messageOperationId, text: JSON.stringify({ suggestions }), done: true })`.
+- **Durable:** `agentMessage` with `inReplyTo: { author, operationId }` and `data: JSON.stringify({ suggestions })` (or the JSON in `text`).
+- **LLM coding agents:** reply to the message with a fenced block, for example `tendril session reply --to <id> '```json {"suggestions":[{"value":"breakfast"}]} ```'` or `tendril hub reply …`.
+
+The browser parses `data`, then a fenced or bare JSON object in `text`, then a bulleted list as a last resort.
+Suggestions are shown as chips and applied only when the person picks one. The "✨ Suggest" button appears only
+while an agent's `agent/presence` card is live (an agent advertising the `suggest` capability is preferred,
+then the primary agent). Requests time out silently after 20 s. Offline, local suggestions keep working.
+
 ## Durable agent requests and worker presence
 
 For work an agent must consume, use the executable
@@ -324,7 +357,7 @@ do not add a second coordinator alongside it:
 
 ```js
 // submission-controls-example
-import { createSubmissionState } from '../../shared/helpers/submission-state.mjs';
+import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
 
 export function createWriteControls(root) {
   const eligibility = { submit: 'canSubmit', retry: 'canRetry' };
@@ -407,16 +440,16 @@ opens the page on a phone, tablet or laptop, compose `shared/ui/dashboard.mjs`,
 
 ```js
 // Agent program (secrets & local API access stay strictly native; optional for ordinary browser Save):
-import { serveDataFeeds } from '../../shared/helpers/data-feed.mjs';
+import { serveDataFeeds } from '@tendriller/kit/helpers/data-feed';
 const feeds = serveDataFeeds(session, {
   cpu: { pollMs: 5_000, fetch: async () => readHostMetrics() },
   orders: { maxAgeMs: 10_000, fetch: async (query) => fetchPrivateApi(query) },
 });
 
 // Browser page:
-import { useDataFeed } from '../../shared/helpers/data-feed.mjs';
-import { mountDashboardShell, mountMetricCard, mountFeedbackCard } from '../../shared/ui/dashboard.mjs';
-import { mountDevTelemetry } from '../../shared/helpers/dev-telemetry.mjs';
+import { useDataFeed } from '@tendriller/kit/helpers/data-feed';
+import { mountDashboardShell, mountMetricCard, mountFeedbackCard } from '@tendriller/kit/ui/dashboard';
+import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 
 const shell = mountDashboardShell(document.querySelector('#app'), {
   title: 'Home Server', session,
@@ -448,7 +481,7 @@ For video/audio calls, screen sharing, or low-latency binary streams (`app:*` Da
 ```js
 // Browser: drop-in call UI with hair-check lobby, video grid, screen share,
 // continuous on-device per-person captions, and explicit agent audio consent.
-import { mountCallRoom } from '../../shared/ui/call-room.mjs';
+import { mountCallRoom } from '@tendriller/kit/ui/call-room';
 const ui = await mountCallRoom({
   runtime: window.tendril, session, attachment, peers: window.tendril.host.peers,
   container: document.querySelector('#call-root'),
@@ -462,7 +495,7 @@ attachment.onPeer(peer => {
 });
 
 // Native agent: follow per-person transcripts (default) or opt into raw audio.
-import { createCallAgent } from '../../shared/media/call-agent.mjs';
+import { createCallAgent } from '@tendriller/kit/media/call-agent';
 const agent = createCallAgent({
   session, callId: 'main', handle: 'notetaker', mode: 'transcript',
   onUtterance: u => console.log(`[${u.displayName}] ${u.text}`),
@@ -511,7 +544,7 @@ Publish multiple view modules over one Chronolog session with `facets.json` and 
 ```
 
 ```js
-import { createViewBindingSource } from '../../shared/helpers/view-bindings.mjs';
+import { createViewBindingSource } from '@tendriller/kit/helpers/view-bindings';
 
 const bindings = createViewBindingSource(session, {
   deviceId: session.status.deviceId,

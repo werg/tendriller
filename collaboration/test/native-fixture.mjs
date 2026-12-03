@@ -40,6 +40,11 @@ export const definition = p.defineApplication({
       input: { type: 'null' },
       read: view => view.readEvents({ topics: ['note'] }).events.map(event => event.payload),
     }),
+    allNotes: p.defineQuery({
+      description: 'Read every accepted observation (a large reply)',
+      input: { type: 'null' },
+      read: view => view.readEvents({ topics: ['note'], limit: 128 }).events.map(event => event.payload),
+    }),
     types: p.defineQuery({
       description: 'Preserve exact native wire types',
       input: { type: 'null' },

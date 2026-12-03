@@ -8,16 +8,16 @@ Start with [Build an app](BUILD_AN_APP.md), [Peer connections](PEER_CONNECTIONS.
 
 | Layer | Owned by | What travels here | Offline / relay behavior |
 | --- | --- | --- | --- |
-| **Identity & admission** | Chronolog membership + epoch keys (`@tendriller/core/admission`) | Peer authentication (`peer.peerId` is the verified Chronolog signing public key); no separate call token or signaling auth | Revoking a device rotates the epoch key and closes its peer link |
+| **Identity & admission** | Chronolog membership + epoch keys (`@tendriller/core/admission`) | Peer authentication (`peer.peerId` is the verified Chronolog signing public key); no separate call token or signaling auth. Everyone admitted to the page can join its call: the call template mounts the shared devices view (`helpers/devices-view.mjs`) for invites, approvals and removals | Revoking a device rotates the epoch key and closes its peer link |
 | **Durable state** | `session.command` / `session.query` (authored-time CRDT) | Saved meeting notes, opt-in saved transcript utterances, room settings | Full local read/write offline; syncs over direct WebRTC or relay |
-| **Ephemeral signals** | `session.signals` (signed, TTL-bounded) | Live captions (`call/utterance`), participant presence, waiting-room knocks, consent prompts | Works over both direct WebRTC (stream 1) and encrypted host relay |
+| **Ephemeral signals** | `session.signals` (signed, TTL-bounded) | Live captions (`call/utterance`), participant presence (`call/presence`: a heartbeat every 5 s; *Leave call* is announced at once and a silent participant drops out after three missed heartbeats, or 5 s after its direct link closes), consent prompts | Works over both direct WebRTC (stream 1) and encrypted host relay |
 | **Live media & binary streams** | `attachment.onPeer` (browser) / `session.onPeerLink` (native) | Mid-session RTP tracks (`addTrack`/`onTrack`) and custom `app:*` DataChannels (`openDataChannel`/`onDataChannel`), negotiated in-band (`kind: 'rtc'`) | Direct WebRTC only; honestly reports `mediaAvailable: false` on relay (never silently routed through host) |
 
 ## Lifecycle & transport boundaries
 
 1. **Trickle ICE rendezvous (`tendriller.rendezvous.v2`)**: The host pairs two authorized participants with bounded SDP descriptions and trickled ICE candidates, then closes the signaling socket as soon as both sides report `connected`.
 2. **In-band renegotiation (`kind: 'rtc'`)**: Adding/removing tracks, opening custom `app:*` DataChannels, or ICE restarts run peer-to-peer inside the encrypted Chronolog channel—zero extra host round-trips, with glare rollback and debounced ICE restart handled by Chronolog.
-3. **Per-tab browser owner**. Each tab holds its RTC and media handles and has a dedicated session Worker. Same-profile Workers converge through IndexedDB, with one elected network leader for discovery and relay. Opening a second tab preserves the first tab’s local attachment.
+3. **Per-tab browser owner**. Each tab holds its RTC and media handles and has a dedicated session Worker. Same-profile Workers converge through IndexedDB, and every tab runs its own discovery, relay and peer links ([multi-tab](MULTI_TAB.md)). Opening a second tab preserves the first tab’s local attachment.
 4. **Honest relay degradation & hybrid Cloudflare Realtime SFU/TURN**: When UDP/NAT blocks direct WebRTC, Chronolog falls back to the encrypted WebSocket relay automatically. Durable CRDT sync, chat, and on-device per-person transcripts keep working. On Pro, Team, or self-hosted deployments with Cloudflare Realtime credentials configured, `createHybridMediaTransport` (`shared/media/sfu-transport.mjs`) queries `_tendril/peers/ice` for short-lived TURN credentials and automatically promotes rooms from P2P mesh to Cloudflare Realtime SFU (`_tendril/peers/sfu/*`) when strict NAT blocks direct media or video participants exceed 4, degrading cleanly back to audio-only/P2P if a monthly media budget is exhausted.
 
 ## Quickstart: Video conferencing page with an AI agent
@@ -38,8 +38,8 @@ Mount `mountCallRoom` from `shared/ui/call-room.mjs` (which wraps `createMediaRo
 ```js
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend } from '@chronolog/peer-session';
-import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
-import { mountCallRoom, renderTabTakeoverBanner } from '../../shared/ui/call-room.mjs';
+import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { mountCallRoom, renderTabTakeoverBanner } from '@tendriller/kit/ui/call-room';
 
 let attachment, callUi;
 
@@ -102,7 +102,7 @@ What `mountCallRoom` + `createMediaRoom` provide out of the box:
 Use `createCallAgent` from `shared/media/call-agent.mjs` in your native agent participant:
 
 ```js
-import { createCallAgent } from '../../shared/media/call-agent.mjs';
+import { createCallAgent } from '@tendriller/kit/media/call-agent';
 
 // Default: follow per-person transcripts (zero audio bandwidth, works on relay too)
 const agent = createCallAgent({
@@ -185,6 +185,16 @@ attachment.onPeer(peer => {
 });
 ```
 
+A peer can reconnect over a new link before the old one reports `disconnected`: keep per-peer media state with the peer handle it belongs to, and only let that handle's `disconnected` retire it (`shared/media/call-room.mjs` does).
+
+An offer the other side never answers (for example one sent while that side was still verifying this device) leaves the connection in `have-local-offer`. Chronolog's renegotiation watchdog handles it: after `RENEGOTIATION_STALL_MS` (10 s) without any progress (no signaling, ICE or connection state change, candidate, incoming signal or completed step) it rolls the stuck offer back to `stable`, reports `WEBRTC_RENEGOTIATION_STALLED` and calls `peer.media.onNegotiationFailed(listener)` with `{ reason: 'stalled', signalingState, failures }`; the browser then renegotiates the pending tracks. A slow negotiation that is still moving is never abandoned. Early in-band signals (sent before this side verified the peer as a member) are held and delivered once it is verified, so such lost offers are rare. The call room counts the failures per participant (`negotiationFailures`) and, from the second one on a link, also sends its own tracks again on fresh transceivers.
+
+Crossing offers (both sides add tracks at once) are ordinary glare: the polite side rolls its own offer back and takes the other one. In Chromium its receivers for the other side's tracks can then stay `muted` while RTP arrives (no picture, no sound). The call room watches every received track: one that has not started 6 s after it arrived makes the receiver send `call/media.resend` to that sender, which sends its tracks again on fresh transceivers.
+
+Above 9 online devices each device links only its overlay neighbours (at most 8), so call members are not guaranteed a direct link. While joined, the call room asks the session to also link the other joined members (`session.extensions.call('participation.preferPeers', [ids])`, the owner extension over `participation.preferPeers(ids)`; the other side accepts while it has room) and clears it on Leave.
+
+A link that fell back to the relay is promoted back to direct WebRTC only when the session reconsiders its connections (network change, focus, resume, `attachment.wake()`). While joined, the call room asks for that every 30 s when a relayed participant could use direct WebRTC.
+
 ### Native Node (`werift`): binary DataChannels & RTP tracks
 
 In a native agent using `participateNativeApplication`, inspect active peer links via `session.peerLinks()` and `session.onPeerLink(listener)`:
@@ -221,7 +231,7 @@ session.onPeerLink(link => {
 
 ## Guardrails & limits
 
-- **Peer cap**: Up to **16** concurrent peers per page (`SESSION_PEER_LIMIT = 16`, rendezvous capacity `32`). Full-mesh A/V video works comfortably for small-group calls; larger rooms can disable video or keep text/transcript sync active over Chronolog.
+- **Peer cap**: A session links at most **16** peers (`SESSION_PEER_LIMIT = 16`); participation keeps at most 12 and, past 9 online, links only its overlay neighbours plus `participation.preferPeers(ids)` (a call's members) — see [Many participants online](PEER_CONNECTIONS.md#many-participants-online). Full-mesh A/V video works comfortably for small-group calls; larger rooms can disable video or keep text/transcript sync active over Chronolog.
 - **Channel namespace**: Custom DataChannel labels must start with `app:` (e.g. `app:audio-meta`, `app:canvas`, `app:file-transfer`). Stream 0 (reliable Chronolog sync) and stream 1 (disposable signals) remain reserved.
 - **No durable writes for media**: Never write raw video frames, PCM audio, or cursor ticks into Chronolog commands. Carry live streams over RTP tracks or `app:*` DataChannels, and commit only reviewed artifacts, notes, or explicitly saved transcript utterances to Chronolog.
 - **Lifecycle cleanup**: Stop local `MediaStreamTrack`s on `pagehide`, leave, or `onOwnerReplaced`, and always verify camera/mic/screen capture in a real browser at desktop and 320px phone widths (see [Sensors](SENSORS.md) and [Delivery](AGENT_DELIVERY.md)).

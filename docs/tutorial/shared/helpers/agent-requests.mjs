@@ -36,15 +36,20 @@ export function normalizePublicKeyHex(value) {
 }
 
 const validRecipient = value => value === '*' || (typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value));
+const validHandle = value => value === '*' || (typeof value === 'string' && /^[a-z][a-z0-9_-]{1,31}$/u.test(value));
+const validRoom = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_:/-]{0,63}$/u.test(value);
 
 export const agentRequestCommands = Object.freeze({
   agentMessage: defineCommand({
-    description: 'Post a durable message to the page chat or agent backchannel.',
+    description: 'Post a durable message to a named chat channel or the agent backchannel.',
     input: {
       type: 'object',
       properties: {
         channel: { type: 'string', enum: ['chat', 'agents'] },
+        room: str(1, 64),
+        fromHandle: str(1, 32),
         to: { type: 'array', items: targetItem, maxItems: 32 },
+        toHandles: { type: 'array', items: str(1, 32), maxItems: 32 },
         text: str(1, 8000),
         data: { type: 'string', maxLength: 16384 },
         attachments: {
@@ -78,6 +83,15 @@ export const agentRequestCommands = Object.freeze({
     prepare(input) {
       if (!Array.isArray(input.to) || input.to.some(item => !validRecipient(item))) {
         throw Error('AGENT_MESSAGE_RECIPIENT_INVALID');
+      }
+      if (input.room !== undefined && !validRoom(input.room)) {
+        throw Error('AGENT_MESSAGE_ROOM_INVALID');
+      }
+      if (input.fromHandle !== undefined && !/^[a-z][a-z0-9_-]{1,31}$/u.test(input.fromHandle)) {
+        throw Error('AGENT_MESSAGE_FROM_HANDLE_INVALID');
+      }
+      if (input.toHandles !== undefined && (!Array.isArray(input.toHandles) || input.toHandles.some(item => !validHandle(item)))) {
+        throw Error('AGENT_MESSAGE_TO_HANDLES_INVALID');
       }
       if (input.inReplyTo && !/^[a-f0-9]{64}$/u.test(input.inReplyTo.author)) {
         throw Error('AGENT_MESSAGE_REPLY_AUTHOR_INVALID');
@@ -117,10 +131,11 @@ function parseTimestamp(value) {
   return Number.isSafeInteger(result) ? result : null;
 }
 
-/** One coherent materialized snapshot of chat messages, agent backchannel activity, and receipts. */
+/** One coherent materialized snapshot of chat messages, rooms, agent backchannel activity, and receipts. */
 export async function readAgentFeed(view) {
   const messages = [];
   const activity = [];
+  const rooms = new Map();
   const receipts = {};
   let cursor;
   for (;;) {
@@ -133,13 +148,18 @@ export async function readAgentFeed(view) {
       const payload = event.payload ?? {};
       const atMs = parseTimestamp(event.authorTimestampMs);
       if (event.topic === 'agent/message') {
+        const channel = payload.channel === 'agents' ? 'agents' : 'chat';
+        const room = typeof payload.room === 'string' && payload.room ? payload.room : (channel === 'agents' ? 'agents' : 'main');
         const entry = {
           author: event.author,
           operationId: event.operationId,
           eventId: event.id,
           atMs,
-          channel: payload.channel === 'agents' ? 'agents' : 'chat',
+          channel,
+          room,
+          ...(typeof payload.fromHandle === 'string' && payload.fromHandle ? { fromHandle: payload.fromHandle.toLowerCase() } : {}),
           to: Array.isArray(payload.to) ? payload.to : [],
+          ...(Array.isArray(payload.toHandles) && payload.toHandles.length ? { toHandles: payload.toHandles.map(h => String(h).toLowerCase()) } : {}),
           text: String(payload.text ?? ''),
           ...(payload.data !== undefined ? { data: payload.data } : {}),
           ...(Array.isArray(payload.attachments) ? { attachments: payload.attachments } : {}),
@@ -148,6 +168,8 @@ export async function readAgentFeed(view) {
           expectReply: payload.expectReply !== false,
           replyToUser: payload.replyToUser === true,
         };
+        if (!rooms.has(room)) rooms.set(room, []);
+        rooms.get(room).push(entry);
         if (entry.channel === 'agents') activity.push(entry);
         else messages.push(entry);
       } else if (event.topic === 'agent/receipt') {
@@ -166,7 +188,7 @@ export async function readAgentFeed(view) {
         else list.push(item);
       }
     }
-    if (!batch.hasMore) return { messages, activity, receipts };
+    if (!batch.hasMore) return { messages, activity, rooms: Object.fromEntries(rooms), receipts };
     if (batch.cursor === cursor) throw Error('AGENT_FEED_CURSOR_STALLED');
     cursor = batch.cursor;
   }
@@ -174,7 +196,7 @@ export async function readAgentFeed(view) {
 
 export const agentRequestQueries = Object.freeze({
   agentFeed: defineQuery({
-    description: 'Read materialized chat messages, agent backchannel activity, and receipts.',
+    description: 'Read materialized chat messages, named rooms, agent backchannel activity, and receipts.',
     input: { type: 'null' },
     read: readAgentFeed,
   }),
@@ -182,12 +204,18 @@ export const agentRequestQueries = Object.freeze({
 
 export const agentBusQueries = agentRequestQueries;
 
-/** Parse @handle, @all, and spoken prefixes ("Hey <handle>, ...") against the page roster. */
-export function parseAddressing(text, roster) {
+/** Parse @handle, @all, and spoken prefixes ("Hey <handle>, ...") against the page roster and active session handles. */
+export function parseAddressing(text, roster, { extraAgents = [], allowUnknownHandles = false } = {}) {
   const source = String(text ?? '');
-  const agents = Array.isArray(roster) ? roster : (roster?.agents ?? []);
-  const byHandle = new Map(agents.map(a => [String(a.handle ?? '').toLowerCase(), a]));
+  const baseAgents = Array.isArray(roster) ? roster : (roster?.agents ?? []);
+  const agents = [...baseAgents, ...(Array.isArray(extraAgents) ? extraAgents : [])];
+  const byHandle = new Map();
+  for (const a of agents) {
+    const h = String(a?.handle ?? '').toLowerCase();
+    if (h && !byHandle.has(h)) byHandle.set(h, a);
+  }
   const to = [];
+  const toHandles = [];
   const handles = [];
   let broadcast = false;
 
@@ -199,11 +227,20 @@ export function parseAddressing(text, roster) {
       return;
     }
     const agent = byHandle.get(h);
-    if (!agent) return;
+    if (!agent) {
+      if (allowUnknownHandles && /^[a-z][a-z0-9_-]{1,31}$/u.test(h) && !toHandles.includes(h)) {
+        toHandles.push(h);
+        handles.push(h);
+      }
+      return;
+    }
+    if (!toHandles.includes(h)) {
+      toHandles.push(h);
+      handles.push(agent.handle);
+    }
     const key = normalizePublicKeyHex(agent.public_key ?? agent.publicKey);
     if (key && !to.includes(key)) {
       to.push(key);
-      handles.push(agent.handle);
     }
   };
 
@@ -214,41 +251,66 @@ export function parseAddressing(text, roster) {
   if (voiceLead) addHandle(voiceLead[1]);
 
   if (broadcast) {
-    return { to: ['*'], handles: ['*'], explicit: true, broadcast: true };
+    return { to: ['*'], toHandles: ['*'], handles: ['*'], explicit: true, broadcast: true };
   }
-  return { to, handles, explicit: to.length > 0, broadcast: false };
+  return { to, toHandles, handles, explicit: to.length > 0 || toHandles.length > 0, broadcast: false };
+}
+
+/** Resolve an asserted handle against bindings owned by the signed message author. */
+export function verifiedAgentHandle(message, agents = [], aliases = []) {
+  const claimed = typeof message?.fromHandle === 'string' ? message.fromHandle.toLowerCase() : null;
+  const author = normalizePublicKeyHex(message?.author);
+  if (!claimed || !author) return null;
+  const matches = agent => String(agent.handle ?? '').toLowerCase() === claimed;
+  const roster = agents.filter(matches);
+  const candidates = roster.length ? roster : aliases.filter(matches);
+  if (!candidates.length || !candidates.every(agent => normalizePublicKeyHex(agent.public_key ?? agent.publicKey) === author)) return null;
+  return claimed;
 }
 
 /**
- * Deterministic multi-agent response policy:
- * - Never reply to own messages.
- * - Stop when expectReply === false or hopCount >= maxHops.
+ * Deterministic multi-agent response policy (cross-machine & multi-session on one machine):
+ * - Never reply to own messages (compares `fromHandle` when sharing a workspace key, else `author` key).
+ * - Stop when `expectReply === false` or `hopCount >= maxHops`.
  * - Broadcast (`*`) triggers every agent.
- * - Explicit `to` list triggers ONLY listed agents (primary steps back when a secondary is addressed).
- * - General `chat` message (`to.length === 0`) triggers ONLY the primary agent (non-primary stays silent).
- * - General `agents` backchannel message (`to.length === 0`) does not trigger automatic replies.
+ * - Explicit `toHandles` triggers ONLY matching `@handle` agents (never wakes siblings sharing the same workspace key!).
+ * - Explicit `to` key list (when `toHandles` is absent) triggers ONLY listed keys (primary steps back).
+ * - General `chat` message (`to.length === 0 && toHandles.length === 0`) triggers ONLY the primary agent in subscribed rooms.
+ * - Unaddressed `agents` backchannel message does not trigger automatic replies.
  */
-export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster, maxHops = 5 } = {}) {
+export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster, rooms = null, maxHops = 5 } = {}) {
   const selfHex = normalizePublicKeyHex(selfPublicKey);
   if (!message || !selfHex) return false;
   const authorHex = normalizePublicKeyHex(message.author) ?? message.author;
-  if (authorHex === selfHex) return false;
+  const cleanSelfHandle = selfHandle ? String(selfHandle).toLowerCase() : null;
+  const agents = Array.isArray(roster) ? roster : (roster?.agents ?? []);
+  const msgFromHandle = verifiedAgentHandle(message, agents);
+  if (authorHex === selfHex && (!msgFromHandle || !cleanSelfHandle || msgFromHandle === cleanSelfHandle)) return false;
   if (message.expectReply === false) return false;
   const hopCount = typeof message.hopCount === 'number' ? message.hopCount : 0;
   if (hopCount >= maxHops) return false;
 
+  const toHandles = Array.isArray(message.toHandles) ? message.toHandles.map(h => String(h).toLowerCase()) : [];
   const to = Array.isArray(message.to) ? message.to : [];
-  if (to.includes('*')) return true;
+  if (toHandles.includes('*') || to.includes('*')) return true;
+  if (toHandles.length > 0) {
+    if (cleanSelfHandle) return toHandles.includes(cleanSelfHandle) && (!to.length || to.some(entry => normalizePublicKeyHex(entry) === selfHex));
+    // If the caller did not supply selfHandle, fall back to key match if keys were also attached.
+    return to.some(entry => normalizePublicKeyHex(entry) === selfHex);
+  }
   if (to.length > 0) return to.some(entry => normalizePublicKeyHex(entry) === selfHex);
 
-  // Unaddressed message: only primary responds, and only on the user-facing chat channel.
+  // Unaddressed message: never auto-wake on agents backchannel, and respect optional room subscriptions.
   if (message.channel === 'agents') return false;
-  const agents = Array.isArray(roster) ? roster : (roster?.agents ?? []);
+  if (Array.isArray(rooms) && rooms.length > 0) {
+    const msgRoom = message.room ?? 'main';
+    if (!rooms.includes(msgRoom)) return false;
+  }
   const primaryId = Array.isArray(roster) ? null : (roster?.primary_agent_id ?? roster?.primaryId ?? null);
   const selfEntry = agents.find(a => {
     const entryHex = normalizePublicKeyHex(a.public_key ?? a.publicKey);
     return (entryHex !== null && entryHex === selfHex)
-      || (selfHandle && String(a.handle ?? '').toLowerCase() === String(selfHandle).toLowerCase());
+      || (cleanSelfHandle && String(a.handle ?? '').toLowerCase() === cleanSelfHandle);
   });
   if (!selfEntry) return false;
   if (primaryId) return selfEntry.id === primaryId;

@@ -22,7 +22,7 @@ const peers = {
 };
 // The same introductions and direct-first policy participateNativeApplication wires
 // into an owned session, driven here at the transport boundary it uses.
-const introductions = (identity, peerClient, onTransport) => createPeerIntroductions({ peers: peerClient, identity,
+const introductions = (identity, peerClient, onTransport) => createPeerIntroductions({ peers: peerClient, identity, instance: identity.slice(0, 16),
   directTimeoutMs: PEER_TRANSPORT_POLICY.directTimeoutMs, onTransport,
   openDirectConnection: options => nativeDirectConnectionOpener(policy.native)({ ...options,
     configuration: PEER_TRANSPORT_POLICY.configuration, timeoutMs: PEER_TRANSPORT_POLICY.directTimeoutMs }),

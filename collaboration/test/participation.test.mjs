@@ -7,6 +7,8 @@ import { createApplicationOwner } from '@chronolog/peer-session/worker';
 import { connectApplicationOwner } from '@chronolog/peer-session/browser';
 import { p, memoryStore, genesisForDevices, createPhysicalSession } from './physical-fixture.mjs';
 import { memorySyncEndpoint } from '../../scripts/test/helpers/sync-endpoint.mjs';
+import { skewClock } from '../../scripts/test/helpers/manual-clock.mjs';
+import { schedulerOf } from '../../session/sync-scheduler.mjs';
 const flush = () => new Promise(setImmediate);
 async function until(predicate) { const end = Date.now() + 4000; while (!predicate()) { if (Date.now() > end) throw Error('PARTICIPATION_TEST_DEADLINE'); await flush(); } }
 function stream(signal, first = []) {
@@ -271,6 +273,33 @@ test('a relay link is promoted to direct after a network change, and a failed pr
     await controllers[observer].close();
     assert.equal(Object.hasOwn(sessions[observer], 'diagnostics'), false);
   } finally { stops.forEach(stop => stop()); await Promise.allSettled(controllers.map(controller => controller.close())); await Promise.allSettled(sessions.map(session => session.close())); }
+});
+
+test('a relay link upgrades to direct by itself, without a network change, once its 30 s retry comes due', async () => {
+  const devices = [await p.openApplicationDevice({ store: memoryStore(), create: true }), await p.openApplicationDevice({ store: memoryStore(), create: true })];
+  const { logId, genesisBytes, casNodes, key } = await genesisForDevices(devices);
+  const sessions = await Promise.all(devices.map(device => p.createApplicationSession({ device, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, key]]),
+    definition: p.defineApplication({ id: 'relay-self-upgrade', version: '1', commands: {}, queries: {} }) })));
+  const host = sharedHost(logId, { relays: true });
+  host.state.udpBlocked = true;
+  // Both sessions' schedulers share a clock the test jumps past the upgrade's backoff.
+  const clock = skewClock();
+  for (const session of sessions) schedulerOf(session, { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, visible: true });
+  const controllers = sessions.map(session => participateApplication(session, { peers: host.peersFor(session.identity.publicKey), directTimeoutMs: 300,
+    openDirectConnection: host.openDirectConnection }));
+  const kinds = async () => (await Promise.all(controllers.map(controller => controller.diagnostics()))).map(links => links.map(link => link.kind).join());
+  try {
+    await eventually(() => controllers.every(controller => controller.status.connectedPeers.length === 1));
+    assert.deepEqual(await kinds(), ['relay', 'relay']);
+    host.state.udpBlocked = false;
+    // Nothing calls reconsiderConnections: before the retry is due the link stays relayed.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.deepEqual(await kinds(), ['relay', 'relay']);
+    // 30 s doubling, stretched by at most 25%: due within 37.5 s.
+    await clock.jump(38_000);
+    let current; await eventually(() => { void kinds().then(value => { current = value; }); return current?.join() === 'direct,direct'; });
+    assert.ok(controllers.every(controller => controller.status.connectedPeers.length === 1));
+  } finally { await Promise.allSettled(controllers.map(controller => controller.close())); await Promise.allSettled(sessions.map(session => session.close())); }
 });
 
 test('a reloaded passive peer breaks the dialer zombie-link deadlock via its bounded one-shot fallback', async () => {

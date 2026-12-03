@@ -15,18 +15,24 @@ try {
   writeFileSync(join(directory, 'package.json'), JSON.stringify({private: true, type: 'module'}));
   // Include the engine's declared type dependency as an exact local archive so
   // this check needs no registry access, even with an empty npm cache.
+  // The same holds for the tools' one registry dependency, the pinned esbuild-wasm the page build runs.
+  const localArchive = name => JSON.parse(run('npm', ['pack', '--ignore-scripts', '--offline', '--json',
+    '--cache', join(directory, 'npm-cache'), '--pack-destination', directory, join(root, 'node_modules', name)]))[0].filename;
   const workersTypes = JSON.parse(readFileSync(join(root, 'node_modules/@cloudflare/workers-types/package.json')));
-  const [typesArchive] = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--offline', '--json',
-    '--cache', join(directory, 'npm-cache'), '--pack-destination', directory, join(root, 'node_modules/@cloudflare/workers-types')]));
+  const esbuildWasm = JSON.parse(readFileSync(join(root, 'node_modules/esbuild-wasm/package.json')));
+  const typesArchive = localArchive('@cloudflare/workers-types');
+  const esbuildWasmArchive = localArchive('esbuild-wasm');
   run('npm', ['install', '--ignore-scripts', '--offline', '--omit=dev', '--no-audit', '--no-fund',
-    '--cache', join(directory, 'npm-cache'), join(directory, typesArchive.filename),
-    ...['sdk', 'runtime', 'engine', 'tools'].map(name => join(root, 'dist', `tendriller-${name}-${CORE_RELEASE}.tgz`))]);
+    '--cache', join(directory, 'npm-cache'), join(directory, typesArchive), join(directory, esbuildWasmArchive),
+    ...['sdk', 'runtime', 'engine', 'tools', 'kit'].map(name => join(root, 'dist', `tendriller-${name}-${CORE_RELEASE}.tgz`))]);
   const core = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/core/package.json')));
   const runtime = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/runtime/package.json')));
   const engine = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/package.json')));
   assert.equal(core.dependencies, undefined); assert.equal(runtime.dependencies, undefined);
   assert.deepEqual(engine.dependencies, { '@cloudflare/workers-types': workersTypes.version });
   assert.deepEqual(engine.peerDependencies, { '@tendriller/core': CORE_RELEASE });
+  const tools = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/tools/package.json')));
+  assert.equal(tools.dependencies?.['esbuild-wasm'], esbuildWasm.version, 'The tools pin the esbuild-wasm the page build runs');
   const hostProof = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/provenance.json')));
   const packagesProof = JSON.parse(readFileSync(join(root, 'dist/provenance.json')));
   assert.equal(hostProof.repository, 'werg/tendriller');
@@ -38,7 +44,12 @@ try {
   const testBindings = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/testing-ratelimits.json'))).ratelimits;
   assert.deepEqual(testBindings.filter(binding => ['PAGE_RATE', 'ACCOUNT_RATE'].includes(binding.name)).map(binding => binding.name),
     ['PAGE_RATE', 'ACCOUNT_RATE']);
-  assert.deepEqual(packagesProof.artifacts.map(item => item.name), ['@tendriller/core', '@tendriller/runtime', '@tendriller/engine']);
+  assert.deepEqual(packagesProof.artifacts.map(item => item.name), ['@tendriller/core', '@tendriller/runtime', '@tendriller/engine', '@tendriller/kit']);
+  // The kit the docs tell agents to import is a release artifact paired with this exact core.
+  const kit = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/kit/package.json')));
+  assert.equal(kit.version, CORE_RELEASE);
+  assert.deepEqual(kit.peerDependencies?.['@tendriller/core'], CORE_RELEASE);
+  assert.equal(kit.dependencies, undefined);
   for (const artifact of packagesProof.artifacts)
     assert.equal(createHash('sha256').update(readFileSync(join(root, 'dist', artifact.file))).digest('hex'), artifact.sha256);
   const peerProof = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/authority-provenance.json')));
@@ -122,7 +133,7 @@ for (const method of ['fetch', 'info', 'request', 'setSubdomain', 'socket'])
 assert.equal(client.id, 'aaaaaaaaaaaa');
 assert.equal(client.base, 'https://host.test/api/agent/pages/aaaaaaaaaaaa');
 assert.equal(requests, 0);
-const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(32),
+const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(32), instance: '56'.repeat(16),
   openDirectConnection: async () => ({ close() {} }), openRelayConnection: async () => ({ close() {} }) });
 assert.equal(typeof introductions.discovery.invitations, 'function');
 assert.equal(typeof introductions.transport.open, 'function');
@@ -187,10 +198,10 @@ const ready: ServiceReadiness = requireCreationReady(readiness, {service:origin}
 void ready;
 void client.peers.application(); void client.peers.publication();
 void client.peers.application({ signal: new AbortController().signal });
-const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(32),
+const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(32), instance: '56'.repeat(16),
   openDirectConnection: async options => { const role:'offerer'|'answerer'=options.role; void role; return { kind:'raw' as const, close() {} }; },
   openRelayConnection: async options => { await options.relay.ready; return { kind:'raw' as const, close() {} }; } });
-const raw = await introductions.transport.open({ peer: { identity:'56'.repeat(32), route:{kind:'invitation',peerId:'56'.repeat(32)} } }, { signal: new AbortController().signal });
+const raw = await introductions.transport.open({ peer: { identity:'56'.repeat(32), instance: '78'.repeat(16), route:{kind:'invitation',peerId:'56'.repeat(32),instance:'78'.repeat(16)} } }, { signal: new AbortController().signal });
 const kind:'raw'=raw.kind; void kind;
 
 void registerAgent('https://host.test', {owner:'owner@example.test',handle:'laptop',publicKey:'A'.repeat(43),wrapKey:'c'.repeat(64)});

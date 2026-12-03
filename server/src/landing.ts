@@ -1,7 +1,62 @@
-import { AGENT_PLATFORMS, hostFromBase, platformLogoSvg } from "./agent-platforms";
+import { hostFromBase } from "./agent-platforms";
 import { darkCss, icon, renderShell } from "./accounts/ui";
 import { brandLogo } from "./brand";
 import { copyAttrs, escapeCopyHtml as escapeHtml, renderCopyPlain, renderCopyText, SITE_COPY } from "./site-copy";
+
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SAFE_SHELL_ARG_RE = /^[A-Za-z0-9._%+@:-]+$/;
+
+function shellOwnerArg(email: string): string {
+  return SAFE_SHELL_ARG_RE.test(email) ? email : `'${email.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Builds the comprehensive yet succinct pasteable prompt for any coding or personal agent.
+ * Never includes a dummy email address — when no valid email is supplied, instructs the
+ * agent to ask the user (unless connected via account-linked MCP) and uses "$OWNER_EMAIL".
+ */
+export function buildAgentPrompt(
+  publicBase: string,
+  options?: { email?: string; idea?: string },
+): string {
+  const base = publicBase.replace(/\/+$/, "");
+  const rawEmail = (options?.email ?? "").trim();
+  const validEmail = SIMPLE_EMAIL_RE.test(rawEmail) && rawEmail.length <= 254 ? rawEmail : "";
+  const ownerArg = validEmail ? shellOwnerArg(validEmail) : '"$OWNER_EMAIL"';
+  const idea = (options?.idea ?? "").trim();
+
+  return [
+    `Build me a live Tendriller app using service origin ${base}.`,
+    `Do not open the HTML homepage in a browser; fetch JSON/Markdown endpoints directly over HTTP.`,
+    ``,
+    `What to build:`,
+    idea || `(Ask me what I want to build before creating the page, unless I add it below.)`,
+    ``,
+    `Owner sign-in email: ${validEmail || `(not provided — ask me for my GitHub or Google email before running workspace init, unless using account-linked MCP)`}`,
+    ``,
+    `Steps (standalone SEA binary \`tendril-<os>-<arch>\` with zero Node/npm, or Node 22.15+ in a fresh folder — or reuse an existing workspace after \`tendril status\`):`,
+    `1. Preflight: GET ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json. Require mode === "open" and creation.available === true; stop and report if not.`,
+    `2. Install verified universal kit (or run the release's standalone SEA \`tendril-<os>-<arch>\` binary with zero Node/node_modules): download firstApp.release.archive (events + SQL/FTS5/vec + WebRTC + @tendriller/kit) + manifest.json + SHA256SUMS from tendriller.json, verify sha256sum, extract, check packages/SHA256SUMS, and run:`,
+    `   npm install --ignore-scripts --save-exact ./packages/*.tgz`,
+    `3. Register agent once (keep .tendriller/ private; never publish it):`,
+    `   - Direct: npx tendril workspace init --service ${base} --owner ${ownerArg} --handle <handle>`,
+    `   - Account-linked MCP (${base}/mcp): run \`npx tendril workspace key --service ${base} --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`npx tendril workspace adopt --service ${base} --credential .tendriller/register-agent-result.json\``,
+    `4. Create & build page (always set a domain-fitting emoji --icon, never the default letter):`,
+    `   npm run page:new -- <slug> --template inventory|notes|knowledge|call --name "<Title>" --icon <emoji>`,
+    `   Customize pages/<slug>/: keep structured/growing data in chronolog/sql or chronolog:sqlite (with chronolog/rls write rules) and use createLiveView + separate local drafts in the UI.`,
+    `5. Initialize, publish & run BEFORE asking me to sign in:`,
+    `   npm run init -- <slug> && npm run deploy -- <slug>`,
+    `   Start \`npm run agent\` so my browser is admitted automatically on sign-in, then reply with the ready open_url (or page_url) and a brief note on the security choice. I will sign in with GitHub or Google on any device.`,
+    ``,
+    `Markdown docs (fetch over HTTP only if needed):`,
+    `- Build walkthrough & install script: ${base}/docs/BUILD_AN_APP.md`,
+    `- Capabilities (UI, SQL, camera, voice, sensors): ${base}/docs/CAPABILITIES.md`,
+    `- Central Project Command Center for multi-agent coding repos (shared DB, channels, worktrees, plans, machines): ${base}/docs/PROJECT_HUB.md`,
+    `- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): ${base}/docs/SESSION_PAGES.md`,
+    `- State models & delivery checklist: ${base}/docs/STATE_MODELS.md | ${base}/docs/AGENT_DELIVERY.md`,
+    `- Doc index: ${base}/llms.txt`,
+  ].join("\n");
+}
 
 const LANDING_CSS = `
 .brand-mark{width:1.18rem;height:1.18rem;flex:none;display:block}
@@ -97,58 +152,10 @@ section[id]{scroll-margin-top:4.5rem}
 .hero-ribbon-list li{display:inline-flex;align-items:center;gap:.38rem}
 .hero-ribbon-list li::before{content:"";width:.34rem;height:.34rem;border-radius:50%;background:var(--green);opacity:.85}
 
-/* Bring any agent + live prompt card */
-.agent-split{
-  display:grid;grid-template-columns:minmax(0,.94fr) minmax(0,1.06fr);
-  gap:clamp(1.5rem,3.5vw,3rem);align-items:start;
-}
-.agent-copy p{font-size:1.05rem;color:var(--muted);max-width:34rem}
-.agent-copy strong{color:var(--ink);font-weight:690}
-
-/* Unobtrusive skeleton-logo platform grid */
-.platforms-wrap{margin-top:2rem;padding-top:1.65rem;border-top:1px dashed var(--line-strong)}
-.platforms-head{
-  display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;
-  margin-bottom:.95rem;
-}
-.platforms-head p{margin:0;font-size:.88rem;color:var(--muted)}
-.platforms-head-links{display:flex;align-items:center;gap:.75rem;font-size:.84rem;font-weight:640}
-.platforms-head-links a{text-decoration:none}
-.platforms-head-links a:hover{text-decoration:underline}
-.plat-grid{
-  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem;
-  list-style:none;margin:0;padding:0;
-}
-.plat-card{
-  display:flex;align-items:stretch;
-  background:color-mix(in srgb,var(--surface) 78%,var(--paper));
-  border:1px solid var(--line);border-radius:12px;
-  overflow:hidden;
-  transition:border-color .15s,background .15s,box-shadow .15s;
-}
-.plat-card:hover{background:var(--surface);border-color:var(--line-strong);box-shadow:var(--shadow-sm)}
-.plat-main{
-  flex:1 1 auto;min-width:0;
-  display:flex;align-items:center;gap:.65rem;
-  padding:.62rem .75rem;text-decoration:none;color:var(--ink);
-}
-.plat-logo{
-  display:grid;place-items:center;flex:none;
-  width:2rem;height:2rem;border-radius:8px;
-  color:var(--muted);background:var(--surface-2);border:1px solid color-mix(in srgb,var(--line) 80%,transparent);
-  opacity:.82;transition:opacity .15s,color .15s,border-color .15s;
-}
-.plat-card:hover .plat-logo{opacity:1;color:var(--green);border-color:color-mix(in srgb,var(--green) 35%,var(--line))}
-.plat-meta{min-width:0;display:flex;flex-direction:column}
-.plat-name{font-size:.9rem;font-weight:680;line-height:1.2;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.plat-kind{font-size:.73rem;color:var(--faint);line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.plat-ai{
-  display:inline-flex;align-items:center;justify-content:center;flex:none;
-  padding:0 .65rem;border-left:1px solid var(--line);
-  font:600 .75rem/1 var(--mono);color:var(--faint);text-decoration:none;
-  transition:background .15s,color .15s;
-}
-.plat-ai:hover{background:var(--green-soft);color:var(--green);text-decoration:none}
+/* Bring any agent + live prompt builder */
+.start-head{max-width:48rem;margin-bottom:1.45rem}
+.start-head p{font-size:1.03rem;color:var(--muted);text-wrap:pretty}
+.start-head strong{color:var(--ink);font-weight:690}
 
 .prompt-card{
   background:var(--surface);border:1px solid var(--line-strong);
@@ -156,35 +163,88 @@ section[id]{scroll-margin-top:4.5rem}
   overflow:hidden;
 }
 .prompt-bar{
-  display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;
-  padding:.75rem 1rem;background:var(--surface-2);border-bottom:1px solid var(--line);
+  display:flex;align-items:center;justify-content:space-between;gap:.65rem 1rem;flex-wrap:wrap;
+  padding:.75rem 1.25rem;background:var(--surface-2);border-bottom:1px solid var(--line);
 }
-.prompt-tabs{display:flex;gap:.3rem;flex-wrap:wrap}
-.prompt-tab{
-  appearance:none;border:1px solid transparent;border-radius:999px;
-  padding:.3rem .72rem;background:transparent;color:var(--muted);
-  font:600 .8rem/1.2 inherit;cursor:pointer;transition:background .15s,color .15s,border-color .15s;
-}
-.prompt-tab:hover{color:var(--ink);background:color-mix(in srgb,var(--surface) 60%,transparent)}
-.prompt-tab[aria-pressed="true"]{background:var(--surface);color:var(--ink);border-color:var(--line-strong);box-shadow:var(--shadow-sm)}
 .prompt-label{font-size:.74rem;font-weight:750;letter-spacing:.07em;text-transform:uppercase;color:var(--faint)}
-.prompt-body{padding:1.25rem 1.3rem 1.15rem}
-.prompt-quote{
-  margin:0;padding:1rem 1.1rem;border-radius:var(--radius-sm);
-  background:var(--paper);border:1px solid var(--line);
-  font:500 .91rem/1.6 var(--mono);color:var(--ink);
-  overflow-wrap:anywhere;
+.idea-chips{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap}
+.idea-chips-label{font-size:.78rem;color:var(--faint);margin-right:.15rem}
+.idea-chip{
+  appearance:none;border:1px solid var(--line);border-radius:999px;
+  padding:.26rem .7rem;background:var(--surface);color:var(--muted);
+  font-family:inherit;font-size:.78rem;font-weight:600;line-height:1.2;
+  cursor:pointer;transition:background .15s,color .15s,border-color .15s;
 }
-.prompt-foot{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;margin-top:.95rem}
+.idea-chip:hover{color:var(--ink);border-color:var(--line-strong);background:var(--paper)}
+.idea-chip[aria-pressed="true"]{background:var(--green-soft);color:var(--green);border-color:color-mix(in srgb,var(--green) 42%,var(--line))}
+
+.prompt-inputs{
+  display:grid;grid-template-columns:minmax(0,.78fr) minmax(0,1.22fr);gap:1rem 1.25rem;
+  padding:1.15rem 1.3rem 1.05rem;
+  border-bottom:1px solid var(--line);
+  background:color-mix(in srgb,var(--paper) 45%,var(--surface));
+}
+.prompt-field{display:flex;flex-direction:column;gap:.38rem;min-width:0}
+.prompt-field-label{
+  display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;
+  font-size:.84rem;font-weight:700;color:var(--ink);
+}
+.prompt-field-opt{font-size:.75rem;font-weight:560;color:var(--faint)}
+.idea-clear{
+  appearance:none;border:0;background:transparent;padding:0;cursor:pointer;
+  font-family:inherit;font-size:.76rem;font-weight:620;line-height:1;
+  color:var(--muted);text-decoration:underline;
+}
+.idea-clear:hover{color:var(--ink)}
+.prompt-input,.prompt-textarea{
+  width:100%;box-sizing:border-box;
+  padding:.58rem .78rem;border-radius:var(--radius-xs);
+  border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);
+  font-family:inherit;font-size:.9rem;font-weight:500;line-height:1.45;
+  transition:border-color .15s,box-shadow .15s;
+}
+.prompt-input::placeholder,.prompt-textarea::placeholder{color:var(--faint)}
+.prompt-input:focus,.prompt-textarea:focus{outline:none;border-color:var(--green);box-shadow:0 0 0 3px var(--ring)}
+.prompt-input[aria-invalid="true"]{border-color:var(--warn)}
+.prompt-textarea{resize:vertical;min-height:4.7rem}
+.prompt-field-hint{margin:0;font-size:.78rem;line-height:1.42;color:var(--muted)}
+
+.prompt-body{padding:1.1rem 1.3rem 1.15rem}
+.prompt-preview-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;
+  margin-bottom:.6rem;
+}
+.prompt-preview-label{font-size:.74rem;font-weight:740;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.email-pill{
+  display:inline-flex;align-items:center;gap:.35rem;max-width:100%;
+  padding:.18rem .6rem;border-radius:999px;
+  background:var(--surface-2);border:1px solid var(--line);
+  font-size:.75rem;font-weight:640;color:var(--muted);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.email-pill[data-state="valid"]{background:var(--green-soft);border-color:color-mix(in srgb,var(--green) 38%,var(--line));color:var(--green)}
+.email-pill[data-state="invalid"]{background:var(--warn-soft);border-color:var(--warn-border);color:var(--warn)}
+.prompt-quote{
+  margin:0;padding:.95rem 1.1rem;border-radius:var(--radius-sm);
+  background:var(--paper);border:1px solid var(--line);
+  font:500 .8rem/1.52 var(--mono);color:var(--ink);
+  white-space:pre-wrap;overflow-wrap:anywhere;
+}
+.prompt-quote:focus{outline:none;border-color:var(--green);box-shadow:0 0 0 3px var(--ring)}
+.prompt-foot{display:flex;align-items:center;justify-content:space-between;gap:.75rem 1rem;flex-wrap:wrap;margin-top:.95rem}
+.prompt-foot-left{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;min-width:0}
 .copy-btn{
-  appearance:none;display:inline-flex;align-items:center;gap:.45rem;
-  min-height:2.4rem;padding:.45rem .95rem;border-radius:10px;
+  appearance:none;display:inline-flex;align-items:center;gap:.45rem;flex:none;
+  min-height:2.45rem;padding:.48rem 1.05rem;border-radius:10px;
   border:1px solid var(--green);background:var(--green);color:#fff;
-  font:660 .86rem/1 inherit;cursor:pointer;transition:background .15s,transform .08s;
+  font-family:inherit;font-size:.88rem;font-weight:680;line-height:1;
+  cursor:pointer;transition:background .15s,transform .08s;
 }
 .copy-btn:hover{background:var(--green-2)}
 .copy-btn:active{transform:translateY(1px)}
 .prompt-hint{font-size:.82rem;color:var(--muted)}
+.prompt-doc-link{font-size:.82rem;font-weight:640;color:var(--green);text-decoration:none;white-space:nowrap}
+.prompt-doc-link:hover{text-decoration:underline}
 .reply-strip{
   display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;
   padding:.85rem 1.3rem 1.05rem;
@@ -278,7 +338,61 @@ section[id]{scroll-margin-top:4.5rem}
 .piece-link svg{width:1.2rem;height:1.2rem;display:block}
 
 /* Things you can build */
+.idea-featured{
+  display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:1.35rem 1.65rem;align-items:stretch;
+  margin-bottom:1.15rem;padding:1.45rem 1.5rem;border-radius:var(--radius);
+  background:linear-gradient(135deg,color-mix(in srgb,var(--green-soft) 52%,var(--surface)) 0%,var(--surface) 62%);
+  border:1px solid color-mix(in srgb,var(--green) 36%,var(--line));
+  box-shadow:var(--shadow);
+  scroll-margin-top:4.5rem;
+}
+.idea-featured-copy{display:flex;flex-direction:column;gap:.65rem;min-width:0}
+.idea-featured-eyebrow{
+  display:inline-flex;align-items:center;gap:.45rem;align-self:flex-start;
+  padding:.22rem .66rem;border-radius:999px;
+  background:var(--green-soft);border:1px solid color-mix(in srgb,var(--green) 32%,var(--line));
+  color:var(--green);font-size:.73rem;font-weight:760;letter-spacing:.05em;text-transform:uppercase;
+}
+.idea-featured-eyebrow .icon{width:.92rem;height:.92rem}
+.idea-featured h3{font-size:clamp(1.2rem,2vw,1.42rem);line-height:1.18;margin:0}
+.idea-featured-body{font-size:.96rem;color:var(--muted);line-height:1.54;margin:0;text-wrap:pretty}
+.idea-featured-body strong{color:var(--ink);font-weight:690}
+.idea-featured-body code{font-size:.86em}
+.idea-featured-note{font-size:.84rem;color:var(--faint);line-height:1.46;margin:0}
+.harness-pills{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:auto;padding-top:.25rem}
+.harness-pill{
+  display:inline-flex;align-items:center;gap:.38rem;
+  padding:.28rem .64rem;border-radius:999px;
+  background:var(--surface);border:1px solid var(--line);
+  font-size:.77rem;font-weight:650;color:var(--ink);
+}
+.harness-pill code{font:500 .74rem/1.1 var(--mono);color:var(--muted);background:none;border:0;padding:0}
+.idea-featured-setup{
+  display:flex;flex-direction:column;gap:.75rem;min-width:0;
+  padding:1.05rem 1.15rem;border-radius:var(--radius-sm);
+  background:var(--surface);border:1px solid var(--line-strong);box-shadow:var(--shadow-sm);
+}
+.idea-featured-setup-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap}
+.idea-featured-setup-title{font-size:.74rem;font-weight:760;letter-spacing:.07em;text-transform:uppercase;color:var(--faint)}
+.idea-featured-code{
+  margin:0;padding:.85rem .95rem;border-radius:var(--radius-xs);
+  background:var(--paper);border:1px solid var(--line);
+  font:500 .79rem/1.54 var(--mono);color:var(--ink);
+  white-space:pre-wrap;overflow-wrap:anywhere;
+}
+.idea-featured-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.55rem .7rem;margin-top:auto}
+.idea-featured-actions .copy-btn{min-height:2.2rem;padding:.4rem .88rem;font-size:.83rem}
+.idea-secondary-btn{
+  appearance:none;display:inline-flex;align-items:center;gap:.38rem;
+  min-height:2.2rem;padding:.4rem .85rem;border-radius:10px;
+  border:1px solid var(--line-strong);background:var(--surface-2);color:var(--ink);
+  font-family:inherit;font-size:.83rem;font-weight:660;line-height:1;
+  cursor:pointer;transition:background .15s,border-color .15s,color .15s;
+}
+.idea-secondary-btn:hover{border-color:var(--green);background:var(--green-soft);color:var(--green)}
+.idea-featured-status{font-size:.78rem;color:var(--muted)}
 .ideas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;list-style:none;margin:0;padding:0}
+@media(min-width:961px){.ideas>:last-child:nth-child(3n+1){grid-column:1/-1}}
 .idea{
   display:flex;flex-direction:column;gap:.55rem;
   padding:1.3rem 1.3rem 1.4rem;border-radius:var(--radius-sm);
@@ -301,7 +415,12 @@ section[id]{scroll-margin-top:4.5rem}
 .cookbook-cta:hover{border-color:var(--green);background:var(--surface-2)}
 
 /* Access & trust */
-.trust-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1rem}
+.trust-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
+.trust-card:first-child{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,20rem);gap:.4rem 1.25rem;align-items:start;padding:1.4rem 1.5rem;background:linear-gradient(135deg,var(--surface) 0%,color-mix(in srgb,var(--green-soft) 45%,var(--surface)) 100%)}
+.trust-card:first-child .icon{grid-row:1/3;width:2.6rem;height:2.6rem;padding:.6rem;border-radius:12px;background:var(--green-soft);margin:0}
+.trust-card:first-child h3{font-size:1.1rem;grid-column:2}
+.trust-card:first-child>p:not(.trust-note){grid-column:2;font-size:.94rem}
+.trust-card:first-child .trust-note{grid-column:3;grid-row:1/3;margin:0}
 .trust-card{padding:1.25rem 1.2rem;border-radius:var(--radius-sm);background:var(--surface);border:1px solid var(--line)}
 .trust-card .icon{width:1.35rem;height:1.35rem;color:var(--green);margin-bottom:.65rem;display:block}
 .trust-card h3{font-size:.98rem;margin-bottom:.32rem}
@@ -325,7 +444,7 @@ section[id]{scroll-margin-top:4.5rem}
 }
 .oss-mark svg{width:1.18rem;height:1.18rem;display:block}
 .oss-copy{min-width:0}
-.oss-copy strong{display:block;font-size:.94rem;color:var(--ink);line-height:1.3}
+.oss-copy>strong{display:block;font-size:.94rem;color:var(--ink);line-height:1.3}
 .oss-copy p{margin:.12rem 0 0;font-size:.86rem;color:var(--muted);line-height:1.42}
 .oss-copy code{white-space:nowrap}
 .oss-link{
@@ -428,13 +547,14 @@ section[id]{scroll-margin-top:4.5rem}
 @media(max-width:960px){
   .hero-grid{grid-template-columns:1fr;text-align:left}
   .hero .brand-art{max-width:26rem}
-  .agent-split{grid-template-columns:1fr}
-  .plat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .pillars{grid-template-columns:1fr}
+  .pillars,.idea-featured{grid-template-columns:1fr}
   .ideas,.trust-grid,.agent-links{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .trust-card:first-child{grid-template-columns:auto minmax(0,1fr)}
+  .trust-card:first-child .trust-note{grid-column:1/-1;grid-row:auto;margin-top:.4rem}
   .pricing-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:760px){
+  .prompt-inputs{grid-template-columns:1fr}
   .timeline{display:block;margin:1.75rem 0 0}
   .timeline::before{top:1.35rem;bottom:1.6rem;left:1.35rem;right:auto;width:2px;height:auto;background:linear-gradient(180deg,var(--green) 0%,var(--green-2) 66%,var(--orange) 100%)}
   .timeline li{flex-direction:row;align-items:flex-start;text-align:left;gap:1.15rem;padding:0 0 1.65rem}
@@ -449,8 +569,14 @@ section[id]{scroll-margin-top:4.5rem}
   .hero-grid{padding:1.25rem 1.2rem 1.5rem}
   .hero-copy h1{font-size:clamp(1.85rem,7.8vw,2.5rem);white-space:normal}
   .hero-ribbon{padding:.8rem 1.2rem}
+  .prompt-bar,.prompt-inputs,.prompt-body,.reply-strip{padding-left:1rem;padding-right:1rem}
+  .prompt-quote{max-height:20rem;overflow:auto}
   .reply-strip{grid-template-columns:1fr;gap:.65rem}
-  .plat-grid,.ideas,.trust-grid,.agent-links,.pricing-grid{grid-template-columns:1fr}
+  .ideas,.trust-grid,.agent-links,.pricing-grid{grid-template-columns:1fr}
+  .trust-card:first-child{grid-template-columns:1fr;padding:1.2rem}
+  .trust-card:first-child .icon,.trust-card:first-child h3,.trust-card:first-child>p:not(.trust-note){grid-column:1;grid-row:auto}
+  .idea-featured{padding:1.15rem 1.05rem}
+  .idea-featured-setup{padding:.9rem}
   .namesake{padding:1.1rem 1.15rem}
 }
 ${darkCss(`
@@ -462,9 +588,11 @@ ${darkCss(`
 `)}
 `;
 
-export function landingPage(publicBase: string, options?: { editable?: boolean; signedIn?: boolean }): string {
+export function landingPage(publicBase: string, options?: { editable?: boolean; signedIn?: boolean; homeUrl?: string | null }): string {
   const editable = Boolean(options?.editable);
   const signedIn = Boolean(options?.signedIn);
+  const homeHref = options?.homeUrl ? escapeHtml(options.homeUrl) : "/dashboard";
+  const homeLabel = options?.homeUrl ? "My Home" : "Dashboard";
   const base = escapeHtml(publicBase);
   const rawHost = hostFromBase(publicBase);
   const vars = { host: rawHost, base: publicBase };
@@ -476,16 +604,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     raw: p.text,
     plain: renderCopyPlain(p.text, vars),
   }));
-
-  const platformCards = AGENT_PLATFORMS.map((p) =>
-    `<li class="plat-card">` +
-    `<a class="plat-main" href="${base}/agents/${p.slug}" title="Human getting-started guide for ${escapeHtml(p.name)}">` +
-    `<span class="plat-logo" aria-hidden="true">${platformLogoSvg(p.slug)}</span>` +
-    `<span class="plat-meta"><span class="plat-name">${escapeHtml(p.name)}</span><span class="plat-kind"${c(`platforms.items.${p.slug}.kind`, p.kind)}>${escapeHtml(p.kind)}</span></span>` +
-    `</a>` +
-    `<a class="plat-ai" href="${base}/agents/${p.slug}.md" title="AI-friendly Markdown guide for ${escapeHtml(p.name)}" aria-label="AI Markdown guide for ${escapeHtml(p.name)}">.md</a>` +
-    `</li>`
-  ).join("");
+  const initialPrompt = buildAgentPrompt(publicBase);
 
   const head = `<meta name="description" content="A face for your agent: a live dashboard page you can talk to and reshape with your requests, backed by shared database state, device sensors, and private guest invites.">` +
     `<meta property="og:type" content="website">` +
@@ -500,8 +619,8 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     `<a class="hide-sm" href="#how">How it works</a>` +
     `<a class="hide-sm" href="#ideas">Examples</a>` +
     `<a href="/pricing">Pricing</a>` +
-    `<a class="hide-xxs" href="${base}/docs/BUILD_AN_APP.md">${escapeHtml(h.hero.ctaAgent)}</a>` +
-    `<a class="nav-pill" href="/dashboard">${signedIn ? '<span class="live-dot" aria-hidden="true" style="width:.46rem;height:.46rem"></span>' : ""}Dashboard</a>` +
+    `<a class="hide-xs" href="${base}/docs/BUILD_AN_APP.md">${escapeHtml(h.hero.ctaAgent)}</a>` +
+    `<a class="nav-pill" href="${homeHref}">${signedIn ? '<span class="live-dot" aria-hidden="true" style="width:.46rem;height:.46rem"></span>' : ""}${homeLabel}</a>` +
     `<a class="hide-xs" href="https://github.com/werg/tendriller">GitHub</a>` +
     `</nav>`;
 
@@ -543,45 +662,59 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
   </section>
 
   <section id="start" class="section flush-top" aria-labelledby="start-title">
-    <div class="agent-split">
-      <div class="agent-copy">
-        <span class="eyebrow"${c("home.start.eyebrow", h.start.eyebrow)}>${txt(h.start.eyebrow)}</span>
-        <h2 id="start-title"${c("home.start.title", h.start.title)}>${txt(h.start.title)}</h2>
-        ${(editable || h.start.p1.trim()) ? `<p${c("home.start.p1", h.start.p1)}>${txt(h.start.p1)}</p>` : ""}
-        ${(editable || h.start.p2.trim()) ? `<p${c("home.start.p2", h.start.p2)}>${txt(h.start.p2)}</p>` : ""}
+    <div class="start-head">
+      <span class="eyebrow"${c("home.start.eyebrow", h.start.eyebrow)}>${txt(h.start.eyebrow)}</span>
+      <h2 id="start-title"${c("home.start.title", h.start.title)}>${txt(h.start.title)}</h2>
+      ${(editable || h.start.p1.trim()) ? `<p${c("home.start.p1", h.start.p1)}>${txt(h.start.p1)}</p>` : ""}
+      ${(editable || h.start.p2.trim()) ? `<p${c("home.start.p2", h.start.p2)}>${txt(h.start.p2)}</p>` : ""}
+    </div>
+
+    <div class="prompt-card" aria-label="Agent prompt builder">
+      <div class="prompt-bar">
+        <span class="prompt-label"${c("home.start.promptLabel", h.start.promptLabel)}>${txt(h.start.promptLabel)}</span>
+        <div class="idea-chips" role="group" aria-label="Example ideas">
+          <span class="idea-chips-label">Try an idea:</span>
+          ${prompts.map((p, i) => `<button type="button" class="idea-chip" data-idea="${escapeHtml(p.plain)}" data-idea-index="${i}" aria-pressed="false">${escapeHtml(p.label)}</button>`).join("")}
+        </div>
       </div>
 
-      <div class="prompt-card" aria-label="Example prompt for your agent">
-        <div class="prompt-bar">
-          <span class="prompt-label"${c("home.start.promptLabel", h.start.promptLabel)}>${txt(h.start.promptLabel)}</span>
-          <div class="prompt-tabs" role="group" aria-label="Prompt examples">
-            ${prompts.map((p, i) => `<button type="button" class="prompt-tab" data-prompt="${escapeHtml(p.plain)}"${editable ? ` data-prompt-raw="${escapeHtml(p.raw)}"` : ""} data-prompt-index="${i}" aria-pressed="${i === 0 ? "true" : "false"}">${escapeHtml(p.label)}</button>`).join("")}
-          </div>
+      <div class="prompt-inputs">
+        <div class="prompt-field">
+          <label class="prompt-field-label" for="prompt-email">
+            <span${c("home.start.emailLabel", h.start.emailLabel)}>${txt(h.start.emailLabel)}</span>
+            <span class="prompt-field-opt">GitHub or Google</span>
+          </label>
+          <input id="prompt-email" class="prompt-input" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="Your GitHub or Google email">
+          <p class="prompt-field-hint" id="email-hint"${c("home.start.emailHint", h.start.emailHint)}>${txt(h.start.emailHint)}</p>
         </div>
-        <div class="prompt-body">
-          <p id="prompt-text" class="prompt-quote"${c("home.start.prompts.0.text", prompts[0]!.raw)}>${escapeHtml(prompts[0]!.plain)}</p>
-          <div class="prompt-foot">
+        <div class="prompt-field">
+          <label class="prompt-field-label" for="prompt-idea">
+            <span${c("home.start.ideaLabel", h.start.ideaLabel)}>${txt(h.start.ideaLabel)}</span>
+            <button type="button" id="clear-idea" class="idea-clear" hidden>Clear</button>
+          </label>
+          <textarea id="prompt-idea" class="prompt-textarea" rows="3" maxlength="2000" placeholder="Describe your app, shared database, sensors, or voice controls — or pick an example above"></textarea>
+          <p class="prompt-field-hint"${c("home.start.ideaHint", h.start.ideaHint)}>${txt(h.start.ideaHint)}</p>
+        </div>
+      </div>
+
+      <div class="prompt-body">
+        <div class="prompt-preview-bar">
+          <span class="prompt-preview-label">Ready-to-paste instructions</span>
+          <span class="email-pill" id="email-pill" data-state="empty">No email set</span>
+        </div>
+        <pre id="prompt-text" class="prompt-quote" tabindex="0">${escapeHtml(initialPrompt)}</pre>
+        <div class="prompt-foot">
+          <div class="prompt-foot-left">
             <button type="button" id="copy-prompt" class="copy-btn">${icon("copy")}<span>Copy prompt</span></button>
             <span class="prompt-hint" id="copy-status" role="status" aria-live="polite"${c("home.start.promptHint", h.start.promptHint)}>${txt(h.start.promptHint)}</span>
           </div>
-        </div>
-        <div class="reply-strip">
-          ${h.start.replyStrip.map((r, i) => `<div><strong${c(`home.start.replyStrip.${i}.title`, r.title)}>${txt(r.title)}</strong><span${c(`home.start.replyStrip.${i}.body`, r.body)}>${txt(r.body)}</span></div>`).join("")}
+          <a class="prompt-doc-link" href="${base}/docs/BUILD_AN_APP.md">Full guide (.md)</a>
         </div>
       </div>
-    </div>
 
-    <div class="platforms-wrap" aria-labelledby="platforms-label">
-      <div class="platforms-head">
-        <p id="platforms-label"${c("home.start.platformsLead", h.start.platformsLead)}>${txt(h.start.platformsLead)}</p>
-        <div class="platforms-head-links">
-          <a href="${base}/agents">All platforms ${icon("arrow")}</a>
-          <a href="${base}/agents.md">Index (.md)</a>
-        </div>
+      <div class="reply-strip">
+        ${h.start.replyStrip.map((r, i) => `<div><strong${c(`home.start.replyStrip.${i}.title`, r.title)}>${txt(r.title)}</strong><span${c(`home.start.replyStrip.${i}.body`, r.body)}>${txt(r.body)}</span></div>`).join("")}
       </div>
-      <ul class="plat-grid" aria-label="Supported agent harnesses">
-        ${platformCards}
-      </ul>
     </div>
   </section>
 
@@ -647,6 +780,29 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       </div>
       <a class="cookbook-cta" href="https://cookbooks.tendriller.dev/"><span${c("home.ideas.cta", h.ideas.cta)}>${txt(h.ideas.cta)}</span> ${icon("arrow")}</a>
     </div>
+    <article id="session-remote" class="idea-featured" aria-labelledby="session-remote-title">
+      <div class="idea-featured-copy">
+        <span class="idea-featured-eyebrow">${icon("terminal")}<span${c("home.ideas.featured.eyebrow", h.ideas.featured.eyebrow)}>${txt(h.ideas.featured.eyebrow)}</span></span>
+        <h3 id="session-remote-title"${c("home.ideas.featured.title", h.ideas.featured.title)}>${txt(h.ideas.featured.title)}</h3>
+        <p class="idea-featured-body"${c("home.ideas.featured.body", h.ideas.featured.body)}>${txt(h.ideas.featured.body)}</p>
+        <p class="idea-featured-note"${c("home.ideas.featured.note", h.ideas.featured.note)}>${txt(h.ideas.featured.note)}</p>
+        <div class="harness-pills" aria-label="Supported coding harnesses">
+          ${h.ideas.featured.harnesses.map((item, i) => `<span class="harness-pill"><span${c(`home.ideas.featured.harnesses.${i}.name`, item.name)}>${txt(item.name)}</span><code${c(`home.ideas.featured.harnesses.${i}.file`, item.file)}>${escapeHtml(item.file)}</code></span>`).join("")}
+        </div>
+      </div>
+      <div class="idea-featured-setup">
+        <div class="idea-featured-setup-head">
+          <span class="idea-featured-setup-title"${c("home.ideas.featured.stepsTitle", h.ideas.featured.stepsTitle)}>${txt(h.ideas.featured.stepsTitle)}</span>
+          <a class="prompt-doc-link" href="${base}/docs/SESSION_PAGES.md"><span${c("home.ideas.featured.guideLabel", h.ideas.featured.guideLabel)}>${txt(h.ideas.featured.guideLabel)}</span></a>
+        </div>
+        <pre id="session-remote-cmds" class="idea-featured-code" tabindex="0"${c("home.ideas.featured.commands", h.ideas.featured.commands)}>${escapeHtml(h.ideas.featured.commands)}</pre>
+        <div class="idea-featured-actions">
+          <button type="button" id="copy-session-cmds" class="copy-btn">${icon("copy")}<span${c("home.ideas.featured.copyLabel", h.ideas.featured.copyLabel)}>${txt(h.ideas.featured.copyLabel)}</span></button>
+          <button type="button" id="load-session-prompt" class="idea-secondary-btn" data-idea="${escapeHtml(renderCopyPlain(h.ideas.featured.promptText, vars))}"><span${c("home.ideas.featured.promptCta", h.ideas.featured.promptCta)}>${txt(h.ideas.featured.promptCta)}</span> ${icon("arrow")}</button>
+          <span id="session-cmds-status" class="idea-featured-status" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+    </article>
     <ul class="ideas">
       ${h.ideas.items.map((item, i) => `<li class="idea">
         <div class="idea-top"><span class="idea-ico">${icon(item.icon)}</span><span class="idea-cat"${c(`home.ideas.items.${i}.cat`, item.cat)}>${txt(item.cat)}</span></div>
@@ -732,38 +888,151 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     </div>
   </aside>`;
 
+  const scriptConfig = JSON.stringify({
+    base: publicBase.replace(/\/+$/, ""),
+    hint: h.start.promptHint,
+  }).replace(/</g, "\\u003c");
+
   const script = `<script>
 (()=>{
+  const cfg=${scriptConfig};
+  const emailEl=document.getElementById('prompt-email');
+  const ideaEl=document.getElementById('prompt-idea');
+  const clearBtn=document.getElementById('clear-idea');
+  const pill=document.getElementById('email-pill');
   const text=document.getElementById('prompt-text');
   const copy=document.getElementById('copy-prompt');
   const status=document.getElementById('copy-status');
-  const tabs=[...document.querySelectorAll('.prompt-tab')];
+  const chips=[...document.querySelectorAll('.idea-chip')];
   if(!text||!copy)return;
-  for(const tab of tabs){
-    tab.addEventListener('click',()=>{
-      for(const t of tabs)t.setAttribute('aria-pressed',String(t===tab));
-      text.textContent=tab.dataset.prompt||'';
-      if(text.hasAttribute('data-copy')&&tab.dataset.promptIndex){
-        text.setAttribute('data-copy','home.start.prompts.'+tab.dataset.promptIndex+'.text');
-        if(tab.dataset.promptRaw)text.setAttribute('data-copy-raw',tab.dataset.promptRaw);
+  const emailRe=/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
+  const safeArgRe=/^[A-Za-z0-9._%+@:-]+$/;
+  const shellArg=(s)=>safeArgRe.test(s)?s:"'"+s.replace(/'/g,"'\\\\''")+"'";
+  const emailState=()=>{
+    const raw=(emailEl?.value||'').trim();
+    if(!raw)return{raw:'',valid:'',state:'empty'};
+    if(emailRe.test(raw)&&raw.length<=254)return{raw,valid:raw,state:'valid'};
+    return{raw,valid:'',state:'invalid'};
+  };
+  const render=()=>{
+    const em=emailState();
+    const idea=(ideaEl?.value||'').trim();
+    const ownerArg=em.valid?shellArg(em.valid):'"$OWNER_EMAIL"';
+    const b=cfg.base;
+    text.textContent=[
+      'Build me a live Tendriller app using service origin '+b+'.',
+      'Do not open the HTML homepage in a browser; fetch JSON/Markdown endpoints directly over HTTP.',
+      '',
+      'What to build:',
+      idea||'(Ask me what I want to build before creating the page, unless I add it below.)',
+      '',
+      'Owner sign-in email: '+(em.valid||'(not provided — ask me for my GitHub or Google email before running workspace init, unless using account-linked MCP)'),
+      '',
+      'Steps (standalone SEA binary \`tendril-<os>-<arch>\` with zero Node/npm, or Node 22.15+ in a fresh folder — or reuse an existing workspace after \`tendril status\`):',
+      '1. Preflight: GET '+b+'/api/readiness, '+b+'/api/service, and '+b+'/.well-known/tendriller.json. Require mode === "open" and creation.available === true; stop and report if not.',
+      '2. Install verified universal kit (or run the release\\\'s standalone SEA \`tendril-<os>-<arch>\` binary with zero Node/node_modules): download firstApp.release.archive (events + SQL/FTS5/vec + WebRTC + @tendriller/kit) + manifest.json + SHA256SUMS from tendriller.json, verify sha256sum, extract, check packages/SHA256SUMS, and run:',
+      '   npm install --ignore-scripts --save-exact ./packages/*.tgz',
+      '3. Register agent once (keep .tendriller/ private; never publish it):',
+      '   - Direct: npx tendril workspace init --service '+b+' --owner '+ownerArg+' --handle <handle>',
+      '   - Account-linked MCP ('+b+'/mcp): run \`npx tendril workspace key --service '+b+' --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`npx tendril workspace adopt --service '+b+' --credential .tendriller/register-agent-result.json\`',
+      '4. Create & build page (always set a domain-fitting emoji --icon, never the default letter):',
+      '   npm run page:new -- <slug> --template inventory|notes|knowledge|call --name "<Title>" --icon <emoji>',
+      '   Customize pages/<slug>/: keep structured/growing data in chronolog/sql or chronolog:sqlite (with chronolog/rls write rules) and use createLiveView + separate local drafts in the UI.',
+      '5. Initialize, publish & run BEFORE asking me to sign in:',
+      '   npm run init -- <slug> && npm run deploy -- <slug>',
+      '   Start \`npm run agent\` so my browser is admitted automatically on sign-in, then reply with the ready open_url (or page_url) and a brief note on the security choice. I will sign in with GitHub or Google on any device.',
+      '',
+      'Markdown docs (fetch over HTTP only if needed):',
+      '- Build walkthrough & install script: '+b+'/docs/BUILD_AN_APP.md',
+      '- Capabilities (UI, SQL, camera, voice, sensors): '+b+'/docs/CAPABILITIES.md',
+      '- Central Project Command Center for multi-agent coding repos: '+b+'/docs/PROJECT_HUB.md',
+      '- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): '+b+'/docs/SESSION_PAGES.md',
+      '- State models & delivery checklist: '+b+'/docs/STATE_MODELS.md | '+b+'/docs/AGENT_DELIVERY.md',
+      '- Doc index: '+b+'/llms.txt',
+    ].join('\\n');
+    if(emailEl)emailEl.setAttribute('aria-invalid',em.state==='invalid'?'true':'false');
+    if(pill){
+      pill.dataset.state=em.state;
+      pill.textContent=em.state==='valid'?'Tied to '+em.valid:em.state==='invalid'?'Finish typing a valid email':'No email set';
+    }
+    if(clearBtn)clearBtn.hidden=!idea;
+    for(const ch of chips){
+      ch.setAttribute('aria-pressed',String((ch.dataset.idea||'').trim()===idea&&idea.length>0));
+    }
+  };
+  emailEl?.addEventListener('input',()=>{render();if(status)status.textContent=cfg.hint;});
+  ideaEl?.addEventListener('input',()=>{render();if(status)status.textContent=cfg.hint;});
+  clearBtn?.addEventListener('click',()=>{
+    if(ideaEl){ideaEl.value='';ideaEl.focus();}
+    render();
+    if(status)status.textContent=cfg.hint;
+  });
+  for(const ch of chips){
+    ch.addEventListener('click',()=>{
+      const next=ch.dataset.idea||'';
+      if(ideaEl){
+        ideaEl.value=ch.getAttribute('aria-pressed')==='true'?'':next;
       }
-      if(status)status.textContent=${JSON.stringify(h.start.promptHint)};
+      render();
+      if(status)status.textContent=cfg.hint;
     });
   }
   let timer;
   copy.addEventListener('click',async()=>{
+    render();
     const val=text.textContent||'';
+    const em=emailState();
+    const idea=(ideaEl?.value||'').trim();
+    const okMsg=em.state==='valid'
+      ?(idea?'Copied! Paste straight into your agent to start building.':'Copied! Paste into your agent and add what you want to build.')
+      :(em.state==='invalid'
+        ?'Copied! Finish your email above to pre-fill it, or give it to your agent in chat.'
+        :'Copied! No dummy email included — your agent will ask for your sign-in email before registering.');
     try{
       await navigator.clipboard.writeText(val);
       const label=copy.querySelector('span');
       if(label)label.textContent='Copied!';
-      if(status)status.textContent='Paste this into your agent and replace the email.';
+      if(status)status.textContent=okMsg;
       clearTimeout(timer);
-      timer=setTimeout(()=>{if(label)label.textContent='Copy prompt';},2200);
+      timer=setTimeout(()=>{if(label)label.textContent='Copy prompt';},2400);
     }catch{
       const r=document.createRange();r.selectNodeContents(text);
       const s=window.getSelection();s?.removeAllRanges();s?.addRange(r);
       if(status)status.textContent='Prompt selected — press Ctrl/Cmd+C to copy.';
+    }
+  });
+  const cmdsEl=document.getElementById('session-remote-cmds');
+  const copyCmdsBtn=document.getElementById('copy-session-cmds');
+  const cmdsStatus=document.getElementById('session-cmds-status');
+  const loadSessionBtn=document.getElementById('load-session-prompt');
+  let cmdsTimer;
+  copyCmdsBtn?.addEventListener('click',async()=>{
+    const val=(cmdsEl?.textContent||'').trim();
+    if(!val)return;
+    const label=copyCmdsBtn.querySelector('span');
+    const orig=label?.textContent||'Copy commands';
+    try{
+      await navigator.clipboard.writeText(val);
+      if(label)label.textContent='Copied!';
+      if(cmdsStatus)cmdsStatus.textContent='Copied setup commands.';
+      clearTimeout(cmdsTimer);
+      cmdsTimer=setTimeout(()=>{if(label)label.textContent=orig;},2200);
+    }catch{
+      if(cmdsEl){
+        const r=document.createRange();r.selectNodeContents(cmdsEl);
+        const s=window.getSelection();s?.removeAllRanges();s?.addRange(r);
+      }
+      if(cmdsStatus)cmdsStatus.textContent='Commands selected — press Ctrl/Cmd+C.';
+    }
+  });
+  loadSessionBtn?.addEventListener('click',()=>{
+    const next=loadSessionBtn.dataset.idea||'';
+    if(ideaEl&&next){
+      ideaEl.value=next;
+      render();
+      if(status)status.textContent='Loaded session remote-control prompt — copy and paste into your coding agent.';
+      document.getElementById('start')?.scrollIntoView({behavior:'smooth',block:'start'});
+      ideaEl.focus({preventScroll:true});
     }
   });
 })();

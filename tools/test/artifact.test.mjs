@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -21,11 +21,16 @@ test('the core tools archive serves public libraries and commands without a chec
   const pkg = JSON.parse(readFileSync(join(installed, 'package.json')));
   assert.equal(pkg.name, '@tendriller/tools');
   assert.equal(pkg.tendriller.runtime, manifest.runtime);
-  assert.deepEqual(Object.keys(pkg.exports).sort(), ['./pack', './preview', './session', './templates', './workspace']);
+  assert.deepEqual(Object.keys(pkg.exports).sort(), ['./pack', './preview', './session', './source-git', './templates', './workspace']);
   assert.deepEqual(Object.keys(pkg.peerDependencies).sort(), ['@chronolog/peer-session', '@tendriller/core']);
-  assert.equal(pkg.dependencies, undefined, 'operational runtime dependencies are bundled');
+  // Operational dependencies are bundled; only the pinned esbuild-wasm (a WASM binary the page
+  // build hash-checks) installs beside the package.
+  assert.deepEqual(Object.keys(pkg.dependencies), ['esbuild-wasm']);
+  // The same version natively is optional: `npm install` adds it where a binary exists, so a real install builds pages in
+  // seconds; without it the pinned wasm builds the same bytes.
+  assert.deepEqual(pkg.optionalDependencies, { esbuild: pkg.dependencies['esbuild-wasm'] });
   assert.doesNotMatch(readFileSync(join(installed, 'THIRD_PARTY_NOTICES.txt'), 'utf8'), /ws@|@modelcontextprotocol/);
-  assert.deepEqual(Object.keys(pkg.bin).sort(), ['tendril', 'tendril-preview']);
+  assert.deepEqual(Object.keys(pkg.bin).sort(), ['git-remote-tendril', 'tendril', 'tendril-preview']);
   const help = execFileSync(process.execPath, [join(installed, pkg.bin.tendril), '--help'], { cwd: root, encoding: 'utf8' });
   assert.match(help, /publish <directory>/); assert.match(help, /agent run/);
   // Commands that never touch a session run without Chronolog or the core package installed.
@@ -48,4 +53,45 @@ test('the core tools archive serves public libraries and commands without a chec
     assert.equal(info.publication.runtime.id, manifest.runtime);
     assert.equal((await fetch(origin + '/_tendril/runtime/' + manifest.runtime + '/tendril.js')).status, 200);
   } finally { await server.stopPreview(); }
+});
+
+test('a workspace with only the shipped packages installed builds a page with the pinned page build', async t => {
+  const repo = resolve(import.meta.dirname, '../..'), dist = join(repo, 'dist');
+  const artifact = JSON.parse(readFileSync(join(dist, 'tools-manifest.json'))).artifacts[0];
+  const root = mkdtempSync(join(tmpdir(), 'tendril-tools-build-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // As `npm install` of the release packages lays them out: the tools archive, its declared
+  // dependencies, the core SDK and the session package. No native esbuild and no
+  // @chronolog/pack: the page build must not need anything else.
+  const modules = join(root, 'node_modules');
+  const tools = join(modules, '@tendriller/tools'); mkdirSync(tools, { recursive: true });
+  execFileSync('tar', ['-xzf', join(dist, artifact.file), '-C', tools]);
+  const pkg = JSON.parse(readFileSync(join(tools, 'package.json')));
+  for (const [name, version] of Object.entries(pkg.dependencies)) {
+    const source = join(repo, 'node_modules', name);
+    assert.equal(JSON.parse(readFileSync(join(source, 'package.json'))).version, version, `${name} is the declared version`);
+    mkdirSync(join(modules, name, '..'), { recursive: true });
+    symlinkSync(source, join(modules, name));
+  }
+  mkdirSync(join(modules, '@chronolog'), { recursive: true });
+  symlinkSync(join(dist, 'sdk'), join(modules, '@tendriller/core'));
+  symlinkSync(join(repo, 'node_modules/@chronolog/peer-session'), join(modules, '@chronolog/peer-session'));
+  writeFileSync(join(root, 'package.json'), '{"name":"workspace","private":true,"type":"module"}\n');
+  const page = join(root, 'pages', 'demo'); mkdirSync(page, { recursive: true });
+  writeFileSync(join(page, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'demo', title: 'Demo' }) + '\n');
+  writeFileSync(join(page, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>{{title}}</title></head><body></body></html>\n');
+  writeFileSync(join(page, 'page.mjs'), "import { label } from './label.mjs';\ndocument.title = label;\n");
+  writeFileSync(join(page, 'label.mjs'), "export const label = 'shipped build';\n");
+  writeFileSync(join(page, 'worker.mjs'), 'self.ready = true;\n');
+  const applicationId = 'a'.repeat(64), publicKey = 'b'.repeat(64);
+  const context = { service: 'https://service.example', signer: { publicKey },
+    page: { id: 'demo-page', applicationId, pageUrl: 'https://demo.example/', name: 'Demo', slug: 'demo' },
+    readPrivate: async name => name === 'prepared.json' ? { applicationId, publisherKey: publicKey } : null };
+  const { buildWorkspacePage } = await import(pathToFileURL(join(tools, 'lib/templates.mjs')).href);
+  const built = await buildWorkspacePage({ root, pageContext: async () => context }, 'demo', { context });
+  assert.deepEqual(built.build, { mode: 'bundle', verifiable: true, engine: 'esbuild-wasm' }, 'without the optional native esbuild the pinned wasm builds');
+  for (const file of ['index.html', 'page.mjs', 'worker.mjs', 'configuration.json', 'tendriller-boot.json']) {
+    assert.ok(readFileSync(join(page, 'dist', file)).length > 0, file);
+  }
+  assert.match(readFileSync(join(page, 'dist', 'page.mjs'), 'utf8'), /shipped build/);
 });

@@ -23,6 +23,7 @@ import { readControlState } from './control-replay';
 import { activeLogId, readStoredGenesisBytes, rosterMembers, servedRelease } from './control-state';
 import { sha256Hex } from './ids';
 import { reserveActiveSlot } from './page-lifecycle';
+import { keepLocal } from './lifetime';
 
 const ARCHIVED = 'archived_at';
 const DELETED = 'host_data_deleted_at';
@@ -146,10 +147,10 @@ async function tombstoneOf(t: Tendril, archivedAt: number, bytes: number): Promi
 /** Meta keys that belong to the freed log, envelope and publication state. */
 const FREED_META_PREFIXES = ['pub_receipt:', 'pub_version:', 'cas_drv:', 'cas_audit:'];
 const FREED_META = ['control_cache', 'latest_snapshot', 'bootstrap_pub_receipt', 'publications_managed', 'latest', 'current',
-  'mailbox_seq', 'join_requests', 'enrollment_nonces', 'known_readers', 'authored_icon', 'authored_theme_color',
+  'mailbox_seq', 'join_requests', 'enrollment_nonces', 'known_readers', 'member_account_ids', 'authored_icon', 'authored_theme_color',
   // Version numbers restart at 1 after a purge; a stale withdrawal must not hide the new version 1.
   'withdrawn_versions'];
-const FREED_TABLES = ['control_ops', 'control_cas', 'checkpoints', 'mailbox_envelopes', 'mailbox_ops', 'mailbox_cas', 'mcp_store',
+const FREED_TABLES = ['control_ops', 'control_cas', 'checkpoints', 'mailbox_envelopes', 'mailbox_ops', 'history_segments', 'history_control', 'history_cas', 'mailbox_cas', 'mcp_store',
   'version_files', 'versions', 'stored_files', 'trusted_versions', 'release_events', 'visitor_signals'];
 
 async function purge(t: Tendril, body: Record<string, unknown>): Promise<Response> {
@@ -257,7 +258,7 @@ export function archivedError(t: Tendril): HttpError {
   { lifecycle: hostDataDeleted(t) ? 'host_data_deleted' : 'archived', restore: { cli: 'tendril page restore <slug>', api: `POST /api/agent/pages/${t.tid}/restore` } });
 }
 
-/** Internal `/lifecycle/*` routes, called by the account-level orchestration in page-lifecycle.ts. */
+/** Internal `/lifecycle/*` routes (status, archive, purge, restore, keep), called by the account-level orchestration in page-lifecycle.ts. */
 export async function handleLifecycle(t: Tendril, req: Request, url: URL): Promise<Response> {
   if (url.pathname === '/lifecycle/status' && req.method === 'GET') return json(lifecycleSummary(t));
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
@@ -265,5 +266,6 @@ export async function handleLifecycle(t: Tendril, req: Request, url: URL): Promi
   if (url.pathname === '/lifecycle/archive') return archive(t, body);
   if (url.pathname === '/lifecycle/purge') return purge(t, body);
   if (url.pathname === '/lifecycle/restore') return json({ id: t.tid, ...restoreLocal(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner') });
+  if (url.pathname === '/lifecycle/keep') return json(await keepLocal(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner'));
   throw new HttpError(404, 'not_found');
 }

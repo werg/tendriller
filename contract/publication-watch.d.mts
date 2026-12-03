@@ -25,7 +25,7 @@ export function retryAfterMs(value: string | null | undefined, now?: number): nu
 /** Equal-jitter exponential reconnect delay (1 s doubling to 60 s), never below `retryAfter`. */
 export function reconnectDelayMs(failures: number, options?: { retryAfter?: number | null; random?: () => number }): number;
 /** Persistent receive-only page-origin subscription, independent of application enrollment. */
-export function watchPublicationUpdates(options: { base: string; signal?: AbortSignal;
+export function watchPublicationUpdates(options: { base: string; branch?: string; signal?: AbortSignal;
   onCurrent(notice: PublicationSelectionNotice): void;
   onAgents?(notice: AgentsRosterNotice): void;
   onMcpSync?(notice: McpSyncNotice): void;

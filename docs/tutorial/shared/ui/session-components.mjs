@@ -5,7 +5,7 @@
 // components never create sessions or sign operations themselves.
 import { formatValue, renderBurndown, renderChart, renderSparkline, CHART_STYLE } from './charts.mjs';
 
-export const COMPONENTS = Object.freeze(['now', 'controls', 'decisions', 'todos', 'burndown', 'points', 'timeline', 'metrics', 'charts', 'artifacts', 'chat']);
+export const COMPONENTS = Object.freeze(['now', 'data', 'controls', 'decisions', 'todos', 'burndown', 'points', 'timeline', 'metrics', 'charts', 'artifacts', 'chat']);
 
 const el = (tag, text, className) => {
   const node = document.createElement(tag);
@@ -32,6 +32,57 @@ export function ago(at, now = Date.now()) {
 const timeEl = at => { const node = el('time', ago(at)); node.dateTime = new Date(at).toISOString(); node.title = new Date(at).toLocaleString(); node.dataset.at = String(at); return node; };
 /** Only http(s) and in-page links become anchors; anything else renders as text. */
 const safeHref = value => { try { const url = new URL(value, location.href); return ['http:', 'https:'].includes(url.protocol) ? url.href : null; } catch { return null; } };
+
+const humanizeKey = key => { const t = String(key).replace(/[-_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim(); return t ? t[0].toUpperCase() + t.slice(1) : t; };
+const humanizeOption = value => { const t = String(value).replace(/[-_]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : t; };
+/** A readable rendering of any JSON value: never raw JSON in front of a person. */
+function friendly(value, depth = 0) {
+  if (value === null || value === undefined || value === '') return el('span', '—', 'sc-muted');
+  if (typeof value === 'boolean') return el('span', value ? 'Yes' : 'No');
+  if (typeof value === 'number') return el('span', formatValue(value));
+  if (typeof value !== 'object') { const href = /^https?:\/\//.test(String(value)) ? safeHref(value) : null; if (href) { const a = el('a', String(value).replace(/^https?:\/\//, '')); a.href = href; a.target = '_blank'; a.rel = 'noopener'; return a; } return el('span', String(value)); }
+  if (depth > 2) return el('span', Array.isArray(value) ? `${value.length} items` : `${Object.keys(value).length} fields`, 'sc-muted');
+  if (Array.isArray(value)) {
+    if (value.every(item => item === null || typeof item !== 'object')) return el('span', value.map(item => (item === true ? 'Yes' : item === false ? 'No' : String(item ?? '—'))).join(' · '));
+    const ul = el('ul', undefined, 'sc-data-list');
+    for (const item of value.slice(0, 50)) { const li = el('li'); li.append(friendly(item, depth + 1)); ul.append(li); }
+    return ul;
+  }
+  const dl = el('dl', undefined, depth ? 'sc-kv sc-kv-nested' : 'sc-kv');
+  for (const [k, v] of Object.entries(value)) { const dd = el('dd'); dd.append(friendly(v, depth + 1)); dl.append(el('dt', humanizeKey(k)), dd); }
+  return dl;
+}
+
+function severityTone(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (/^(p0|blocker|critical|fail|failed|error)$/.test(s)) return 'crit';
+  if (/^(p1|high|warn|warning|changes_requested)$/.test(s)) return 'warn';
+  if (/^(p2|medium|ok|pass|passed|approved|low|info)$/.test(s)) return 'ok';
+  return 'neutral';
+}
+
+function appendMetaChips(container, meta) {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return;
+  const chips = [];
+  if (meta.severity !== undefined && meta.severity !== '') {
+    const chip = el('span', String(meta.severity).toUpperCase(), 'sc-chip sc-chip-sev');
+    chip.dataset.tone = severityTone(meta.severity);
+    chips.push(chip);
+  }
+  if (meta.file !== undefined && meta.file !== '') {
+    chips.push(el('code', String(meta.file), 'sc-chip sc-chip-file'));
+  }
+  for (const [k, v] of Object.entries(meta)) {
+    if (k === 'severity' || k === 'file' || v === null || v === undefined || v === '') continue;
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      chips.push(el('span', `${humanizeKey(k)}: ${typeof v === 'boolean' ? (v ? 'yes' : 'no') : v}`, 'sc-chip'));
+    }
+  }
+  if (!chips.length) return;
+  const row = el('div', undefined, 'sc-meta-row');
+  row.append(...chips);
+  container.append(row);
+}
 
 function section(container, { id, title, hint }) {
   const node = el('section', undefined, `sc-card sc-card-${id}`);
@@ -62,7 +113,7 @@ const PHASE_LABELS = { starting: 'Starting', working: 'Working', waiting: 'Waiti
 /** What is happening now: status text, phase, progress and freshness. */
 export function mountNow(container) {
   const card = section(container, { id: 'now', title: 'Now' });
-    const phase = el('span', '', 'sc-phase'), text = el('p', '', 'sc-now-text'), detail = el('p', '', 'sc-now-detail');
+  const phase = el('span', '', 'sc-phase'), text = el('p', '', 'sc-now-text'), detail = el('p', '', 'sc-now-detail');
   const bar = el('div', undefined, 'sc-progress'), fill = el('span');
   bar.append(fill); bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', 'Session progress');
   bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
@@ -80,14 +131,84 @@ export function mountNow(container) {
     bar.hidden = fraction === null; fill.style.width = `${Math.round((fraction ?? 0) * 100)}%`;
     bar.setAttribute('aria-valuenow', String(Math.round((fraction ?? 0) * 100)));
     progressText.textContent = view.progress.total ? `${view.progress.done} of ${view.progress.total} tasks done` : '';
+    progressText.hidden = !progressText.textContent;
     card.meta.replaceChildren(...(status?.at ? [document.createTextNode('Updated '), timeEl(status.at)] : []));
   });
   return { update: view => render(JSON.stringify([view.status, view.session?.state, view.progress]), view) };
 }
 
+/** Structured domain JSON written via `tendril session data set <key> <json>`. Hidden when empty. */
+export function mountData(container, { title = 'Summary & checks' } = {}) {
+  const card = section(container, { id: 'data', title });
+  const grid = el('div', undefined, 'sc-data-stack');
+  card.body.append(grid);
+  const renderCheckItem = item => {
+    const row = el('div', undefined, 'sc-check-pill');
+    const raw = item?.status ?? (item?.pass === true ? 'pass' : item?.pass === false ? 'fail' : 'info');
+    const norm = String(raw).toLowerCase();
+    const tone = /^(pass|passed|ok|green|done|true)$/.test(norm) ? 'ok'
+      : /^(fail|failed|error|red|blocked|false)$/.test(norm) ? 'crit'
+      : /^(warn|warning|pending|running|skip|skipped)$/.test(norm) ? 'warn' : 'neutral';
+    row.dataset.tone = tone;
+    row.append(el('span', tone === 'ok' ? '✓' : tone === 'crit' ? '✕' : '•', 'sc-check-mark'));
+    row.append(el('span', String(item?.name ?? item?.label ?? 'Check'), 'sc-check-name'));
+    if (item?.detail || item?.duration) row.append(el('span', String(item.detail ?? item.duration), 'sc-check-detail'));
+    return row;
+  };
+  const render = keyed(view => {
+    const data = view.data ?? {};
+    const keys = Object.keys(data);
+    card.setHidden(keys.length === 0);
+    if (!keys.length) return;
+    const nodes = [];
+    if (data.verdict && typeof data.verdict === 'object') {
+      const v = data.verdict;
+      const statusText = String(v.label ?? v.status ?? 'Status').replace(/_/g, ' ');
+      const tone = severityTone(v.tone ?? v.status);
+      const box = el('div', undefined, 'sc-verdict');
+      box.dataset.tone = tone;
+      const head = el('div', undefined, 'sc-verdict-head');
+      head.append(el('span', statusText, 'sc-verdict-badge'));
+      if (v.scope || v.branch || v.sha) head.append(el('code', String(v.scope ?? v.branch ?? v.sha), 'sc-chip sc-chip-file'));
+      box.append(head);
+      if (v.summary) box.append(el('p', String(v.summary), 'sc-verdict-summary'));
+      const stats = Object.entries(v).filter(([k, val]) => !['status', 'label', 'tone', 'summary', 'scope', 'branch', 'sha'].includes(k) && (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean'));
+      if (stats.length) {
+        const metaRow = el('div', undefined, 'sc-meta-row');
+        for (const [k, val] of stats) metaRow.append(el('span', `${humanizeKey(k)}: ${typeof val === 'boolean' ? (val ? 'yes' : 'no') : val}`, 'sc-chip'));
+        box.append(metaRow);
+      }
+      nodes.push(box);
+    }
+    if (Array.isArray(data.checks) && data.checks.length) {
+      const wrap = el('div', undefined, 'sc-checks-grid');
+      for (const item of data.checks) wrap.append(renderCheckItem(item));
+      nodes.push(wrap);
+    }
+    const others = keys.filter(k => k !== 'verdict' && k !== 'checks');
+    for (const key of others) {
+      const value = data[key];
+      const block = el('div', undefined, 'sc-data-block');
+      block.append(el('h3', humanizeKey(key), 'sc-data-key'));
+      if (Array.isArray(value) && value.length && value.every(item => item && typeof item === 'object' && ('pass' in item || 'status' in item))) {
+        const wrap = el('div', undefined, 'sc-checks-grid');
+        for (const item of value) wrap.append(renderCheckItem(item));
+        block.append(wrap);
+      } else {
+        const wrap = el('div', undefined, 'sc-detail');
+        wrap.append(friendly(value));
+        block.append(wrap);
+      }
+      nodes.push(block);
+    }
+    grid.replaceChildren(...nodes);
+  });
+  return { update: view => render(JSON.stringify(view.data ?? {}), view) };
+}
+
 /** Remote-control quick actions. `onControl(action)` signs a `sessionControl` message. */
-export function mountControls(container, { onControl, onConfirm = message => window.confirm(message) }) {
-  const card = section(container, { id: 'controls', title: 'Steer the agent', hint: 'Each button sends a chat message the agent reads at its next step.' });
+export function mountControls(container, { onControl, onConfirm }) {
+  const card = section(container, { id: 'controls', title: 'Steer the agent', hint: 'Reaches the agent at its next step.' });
   const row = el('div', undefined, 'sc-actions');
   const status = el('p', '', 'sc-action-status'); status.setAttribute('role', 'status');
   const send = async (action, label) => {
@@ -96,8 +217,17 @@ export function mountControls(container, { onControl, onConfirm = message => win
   };
   const ask = button('What are you doing?', () => void send('status', 'What are you doing?'));
   const pause = button('Pause', () => void send(paused ? 'resume' : 'pause', paused ? 'Resume' : 'Pause'));
-  const stop = button('Stop', () => { if (onConfirm('Ask the agent to stop after its current step?')) void send('stop', 'Stop'); }, 'sc-button sc-danger');
-  row.append(ask, pause, stop);
+  // Stop asks in place (no browser dialog): “Stop after this step?” with Yes / Keep going.
+  const confirmRow = el('div', undefined, 'sc-confirm'); confirmRow.hidden = true; confirmRow.setAttribute('role', 'group'); confirmRow.setAttribute('aria-label', 'Confirm stop');
+  const closeConfirm = () => { confirmRow.hidden = true; stop.hidden = false; stop.focus(); };
+  const yes = button('Yes, stop', () => { confirmRow.hidden = true; stop.hidden = false; void send('stop', 'Stop'); }, 'sc-button sc-danger-solid');
+  confirmRow.append(el('span', 'Stop after this step?', 'sc-confirm-q'), yes, button('Keep going', closeConfirm));
+  const stop = button('Stop', () => {
+    if (onConfirm) { if (onConfirm('Ask the agent to stop after its current step?')) void send('stop', 'Stop'); return; }
+    stop.hidden = true; confirmRow.hidden = false; yes.focus();
+  }, 'sc-button sc-danger');
+  confirmRow.addEventListener('keydown', event => { if (event.key === 'Escape') closeConfirm(); });
+  row.append(ask, pause, stop, confirmRow);
   card.body.append(row, status);
   let paused = false;
   return { update(view) {
@@ -109,7 +239,7 @@ export function mountControls(container, { onControl, onConfirm = message => win
 }
 
 /** Approvals and questions the agent asked. People decide; agents cannot (the reducer refuses). */
-export function mountDecisions(container, { onDecide }) {
+export function mountDecisions(container, { onDecide, hideWhenEmpty = true } = {}) {
   const card = section(container, { id: 'decisions', title: 'Needs you' });
   const drafts = new Map(), sending = new Set();
   const list = el('ul', undefined, 'sc-decisions'); card.body.append(list);
@@ -123,6 +253,7 @@ export function mountDecisions(container, { onDecide }) {
   const render = keyed(view => {
     const open = view.decisions.filter(item => item.decision === null);
     const decided = view.decisions.filter(item => item.decision !== null).slice(-3).reverse();
+    card.setHidden(hideWhenEmpty && open.length === 0 && decided.length === 0);
     card.meta.textContent = open.length ? `${open.length} waiting` : '';
     empty.hidden = open.length > 0 || decided.length > 0;
     list.replaceChildren(...[...open, ...decided].map(item => {
@@ -131,26 +262,43 @@ export function mountDecisions(container, { onDecide }) {
       if (item.detail) li.append(el('p', item.detail, 'sc-detail'));
       const status = el('p', '', 'sc-action-status'); status.setAttribute('role', 'status');
       if (item.decision !== null) {
-        li.append(el('p', `${/^approve$/i.test(item.decision) ? 'Approved' : /^deny$/i.test(item.decision) ? 'Denied' : `Answered: ${item.decision}`}${item.note ? ` — ${item.note}` : ''}`, 'sc-outcome'));
+        li.append(el('p', `${/^approve$/i.test(item.decision) ? 'Approved' : /^deny$/i.test(item.decision) ? 'Denied' : `Answered: ${humanizeOption(item.decision)}`}${item.note ? ` — ${item.note}` : ''}`, 'sc-outcome'));
         return li;
       }
-      const label = el('label', item.kind === 'approval' ? 'Note (optional)' : 'Your answer');
       const input = el('textarea'); input.id = `decision-input-${item.id}`; input.rows = 2; input.maxLength = 2000;
       input.value = drafts.get(item.id) ?? ''; input.addEventListener('input', () => drafts.set(item.id, input.value));
-      label.htmlFor = input.id;
-      const actions = el('div', undefined, 'sc-actions');
       const options = item.options.length ? item.options : [];
-      for (const option of options) {
-        const primary = /^approve$/i.test(option);
-        actions.append(button(option === 'approve' ? 'Approve' : option === 'deny' ? 'Deny' : option, () => void decide(item, option, input.value.trim(), status),
-          `sc-button${primary ? ' sc-primary' : /^deny$/i.test(option) ? ' sc-danger' : ''}`));
+      const actions = el('div', undefined, 'sc-actions');
+      if (item.kind === 'approval') {
+        // Approve / Deny first; a note is one click away (and stays open once it has text).
+        for (const option of options) {
+          const primary = /^approve$/i.test(option);
+          actions.append(button(humanizeOption(option), () => void decide(item, option, input.value.trim(), status),
+            `sc-button${primary ? ' sc-primary' : /^deny$/i.test(option) ? ' sc-danger' : ''}`));
+        }
+        const note = el('details', undefined, 'sc-note'); note.open = Boolean(input.value);
+        const summary = el('summary', 'Add a note for the agent');
+        input.placeholder = 'For example: “staging first”'; input.setAttribute('aria-label', 'Note for the agent (optional)');
+        note.append(summary, input);
+        li.append(actions, note, status);
+        return li;
       }
-      if (item.kind === 'question') actions.append(button('Send answer', () => { const value = input.value.trim(); if (value) void decide(item, value, '', status); else input.focus(); }, 'sc-button sc-primary'));
+      // A question: the agent's suggested answers send in one tap; or write your own.
+      if (options.length) {
+        const picks = el('div', undefined, 'sc-actions sc-picks'); picks.setAttribute('aria-label', 'Suggested answers');
+        for (const option of options) picks.append(button(humanizeOption(option), () => void decide(item, option, '', status), 'sc-button sc-pick'));
+        li.append(picks);
+      }
+      const label = el('label', options.length ? 'Or write your own answer' : 'Your answer'); label.htmlFor = input.id;
+      input.placeholder = 'Type an answer…';
+      input.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); sendAnswer.click(); } });
+      const sendAnswer = button('Send answer', () => { const value = input.value.trim(); if (value) void decide(item, value, '', status); else input.focus(); }, 'sc-button sc-primary');
+      actions.append(sendAnswer);
       li.append(label, input, actions, status);
       return li;
     }));
   });
-  return { update: view => { card.setHidden(false); render(JSON.stringify(view.decisions), view); } };
+  return { update: view => { render(JSON.stringify(view.decisions), view); } };
 }
 
 const TODO_LABELS = { pending: 'To do', active: 'In progress', done: 'Done', blocked: 'Blocked', skipped: 'Skipped' };
@@ -172,6 +320,7 @@ export function mountTodos(container, { onToggle }) {
       const state = el('span', `${TODO_LABELS[todo.state] ?? todo.state}${todo.estimate !== 1 ? ` · ${formatValue(todo.estimate)} pt` : ''}`, 'sc-todo-state');
       li.append(box, label, state);
       if (todo.note) li.append(el('p', todo.note, 'sc-detail'));
+      if (todo.meta) appendMetaChips(li, todo.meta);
       return li;
     }));
   });
@@ -188,15 +337,29 @@ export function mountBurndown(container) {
 }
 
 const POINT_LABELS = { decision: 'Decision', finding: 'Finding', risk: 'Risk', question: 'Open question', note: 'Note' };
-export function mountPoints(container) {
+export function mountPoints(container, { hideWhenEmpty = true } = {}) {
   const card = section(container, { id: 'points', title: 'Key points' });
   const list = el('ul', undefined, 'sc-points'); card.body.append(list);
   const empty = emptyNote('No key points yet.'); card.body.append(empty);
   const render = keyed(view => {
+    card.setHidden(hideWhenEmpty && view.points.length === 0);
+    card.meta.textContent = view.points.length ? `${view.points.length}` : '';
     empty.hidden = view.points.length > 0;
     list.replaceChildren(...view.points.map(point => {
       const li = el('li', undefined, 'sc-point'); li.dataset.kind = point.kind;
-      li.append(el('span', POINT_LABELS[point.kind] ?? point.kind, 'sc-badge'), el('p', point.text));
+      const head = el('div', undefined, 'sc-point-head');
+      head.append(el('span', POINT_LABELS[point.kind] ?? point.kind, 'sc-badge'));
+      if (point.meta?.severity) {
+        const sev = el('span', String(point.meta.severity).toUpperCase(), 'sc-chip sc-chip-sev');
+        sev.dataset.tone = severityTone(point.meta.severity);
+        head.append(sev);
+      }
+      if (point.meta?.file) head.append(el('code', String(point.meta.file), 'sc-chip sc-chip-file'));
+      li.append(head, el('p', point.text));
+      if (point.meta) {
+        const rest = Object.fromEntries(Object.entries(point.meta).filter(([k]) => k !== 'severity' && k !== 'file'));
+        if (Object.keys(rest).length) appendMetaChips(li, rest);
+      }
       return li;
     }));
   });
@@ -212,6 +375,7 @@ export function mountTimeline(container, { limit = 60 } = {}) {
   card.body.append(more);
   let shown = limit, lastView;
   const render = keyed(view => {
+    card.meta.textContent = view.events.length ? `${view.events.length} events` : '';
     empty.hidden = view.events.length > 0;
     more.hidden = view.events.length <= shown;
     list.replaceChildren(...view.events.slice(0, shown).map(event => {
@@ -221,6 +385,7 @@ export function mountTimeline(container, { limit = 60 } = {}) {
       const href = event.url && safeHref(event.url);
       const body = href ? Object.assign(el('a', event.text), { href, rel: 'noopener noreferrer', target: '_blank' }) : el('p', event.text);
       li.append(head, body);
+      if (event.meta) appendMetaChips(li, event.meta);
       if (event.detail) { const d = el('details'); d.append(el('summary', 'Details'), el('pre', event.detail)); li.append(d); }
       return li;
     }));
@@ -271,18 +436,23 @@ export function mountCharts(container, { excludePrefix = 'machine.' } = {}) {
 }
 
 const ARTIFACT_LABELS = { link: 'Link', pr: 'Pull request', commit: 'Commit', file: 'File', doc: 'Document', preview: 'Preview', screenshot: 'Screenshot', build: 'Build' };
-export function mountArtifacts(container) {
+export function mountArtifacts(container, { hideWhenEmpty = true } = {}) {
   const card = section(container, { id: 'artifacts', title: 'Artifacts' });
   const list = el('ul', undefined, 'sc-artifacts'); card.body.append(list);
   const empty = emptyNote('No artifacts yet.'); card.body.append(empty);
   const render = keyed(view => {
+    card.setHidden(hideWhenEmpty && view.artifacts.length === 0);
+    card.meta.textContent = view.artifacts.length ? `${view.artifacts.length}` : '';
     empty.hidden = view.artifacts.length > 0;
     list.replaceChildren(...view.artifacts.map(item => {
       const li = el('li', undefined, 'sc-artifact');
+      const row = el('div', undefined, 'sc-artifact-head');
       const href = item.url && safeHref(item.url);
-      li.append(el('span', ARTIFACT_LABELS[item.kind] ?? item.kind, 'sc-badge'));
-      li.append(href ? Object.assign(el('a', item.title), { href, rel: 'noopener noreferrer', target: '_blank' }) : el('strong', item.title));
+      row.append(el('span', ARTIFACT_LABELS[item.kind] ?? item.kind, 'sc-badge'));
+      row.append(href ? Object.assign(el('a', item.title), { href, rel: 'noopener noreferrer', target: '_blank' }) : el('strong', item.title));
+      li.append(row);
       if (item.note) li.append(el('p', item.note, 'sc-detail'));
+      if (item.meta) appendMetaChips(li, item.meta);
       return li;
     }));
   });
@@ -310,44 +480,96 @@ export function tickRelativeTimes(root = document) {
 }
 
 export const SESSION_STYLE = String.raw`
-.sc-card{background:var(--surface-1);border:1px solid var(--border);border-radius:16px;padding:16px 18px;min-width:0}
+.sc-card{background:var(--surface-1);border:1px solid var(--border);border-radius:16px;padding:18px 20px;min-width:0;box-shadow:var(--card-shadow,0 1px 2px rgba(15,23,42,.04),0 10px 26px -18px rgba(15,23,42,.12))}
 .sc-card[hidden]{display:none!important}
-.sc-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:10px}
-.sc-card-head h2{font-size:1rem;margin:0;letter-spacing:.01em}.sc-card-meta{margin:0;color:var(--text-secondary);font-size:.85rem;text-align:right}
-.sc-card-now{background:linear-gradient(135deg,var(--hero-a),var(--hero-b));border-color:transparent}
-.sc-phase{display:inline-block;font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;padding:3px 10px;border-radius:999px;background:var(--chip);color:var(--chip-text)}
+.sc-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px}
+.sc-card-head h2{font-size:.82rem;font-weight:750;text-transform:uppercase;letter-spacing:.07em;color:var(--text-secondary);margin:0}
+.sc-card-meta{margin:0;color:var(--text-secondary);font-size:.82rem;text-align:right;font-variant-numeric:tabular-nums}
+.sc-card-now{background:linear-gradient(155deg,var(--hero-a),var(--hero-b));border-color:color-mix(in srgb,var(--accent) 22%,var(--border));position:relative}
+.sc-card-now .sc-card-head{margin-bottom:10px}
+.sc-phase{display:inline-flex;align-items:center;gap:6px;font-size:.74rem;font-weight:750;text-transform:uppercase;letter-spacing:.07em;padding:4px 11px;border-radius:999px;background:var(--chip);color:var(--chip-text)}
 .sc-phase[data-phase=waiting],.sc-phase[data-phase=blocked]{background:var(--warn-bg);color:var(--warn-text)}
 .sc-phase[data-phase=done],.sc-phase[data-phase=ended]{background:var(--ok-bg);color:var(--ok-text)}
-.sc-now-text{font-size:1.45rem;line-height:1.25;font-weight:650;margin:10px 0 4px;overflow-wrap:anywhere}.sc-now-detail{margin:0 0 8px;color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere}
-.sc-progress{height:8px;border-radius:999px;background:var(--track);overflow:hidden;margin-top:10px}.sc-progress span{display:block;height:100%;background:var(--accent);border-radius:999px;transition:width .4s}
-.sc-progress-text{margin:6px 0 0;color:var(--text-secondary);font-size:.85rem}
-.sc-actions{display:flex;flex-wrap:wrap;gap:8px}.sc-button{font:inherit;font-size:.95rem;min-height:44px;padding:8px 14px;border-radius:12px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--text-primary);cursor:pointer}
-.sc-button:hover{border-color:var(--accent)}.sc-button:disabled{opacity:.5;cursor:default}.sc-primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}.sc-danger{color:var(--danger);border-color:var(--danger)}
-.sc-action-status{margin:8px 0 0;color:var(--text-secondary);font-size:.85rem;min-height:1.2em}
-.sc-empty{color:var(--text-secondary);margin:4px 0}.sc-empty[hidden]{display:none}
-.sc-badge{display:inline-block;font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--text-secondary);margin-right:8px}
+.sc-now-text{font-size:1.45rem;line-height:1.25;font-weight:700;letter-spacing:-.02em;margin:12px 0 6px;overflow-wrap:anywhere}
+.sc-now-detail{margin:0 0 10px;color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere;font-size:.95rem;line-height:1.5}
+.sc-progress{height:7px;border-radius:999px;background:var(--track);overflow:hidden;margin-top:12px}.sc-progress span{display:block;height:100%;background:var(--accent);border-radius:999px;transition:width .4s ease}
+.sc-progress-text{margin:7px 0 0;color:var(--text-secondary);font-size:.82rem;font-variant-numeric:tabular-nums}
+.sc-actions{display:flex;flex-wrap:wrap;gap:8px}
+.sc-muted{color:var(--text-secondary)}
+.sc-kv-nested{grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:4px 10px;padding:6px 0 0}
+.sc-confirm{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 4px 4px 12px;border-radius:12px;background:color-mix(in srgb,var(--danger) 9%,var(--surface-1));border:1px solid color-mix(in srgb,var(--danger) 35%,var(--border))}
+.sc-confirm-q{font-weight:650;font-size:.9rem}
+.sc-danger-solid{background:var(--danger)!important;border-color:var(--danger)!important;color:#fff!important}
+.sc-note{margin-top:10px}.sc-note summary{cursor:pointer;font-size:.86rem;font-weight:600;color:var(--text-secondary)}.sc-note summary:hover{color:var(--text-primary)}.sc-note textarea{margin-top:6px}
+.sc-decision>.sc-actions{margin-top:10px}.sc-picks{margin:10px 0 2px}.sc-button.sc-pick{border-radius:999px;background:var(--chip);color:var(--chip-text);border-color:transparent}
+.sc-button{font:inherit;font-size:.9rem;font-weight:600;min-height:40px;padding:8px 15px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface-1);color:var(--text-primary);cursor:pointer;transition:border-color .15s,background .15s,transform .1s}
+.sc-button:hover:not(:disabled){border-color:var(--accent);background:var(--surface-2)}
+.sc-button:active:not(:disabled){transform:translateY(1px)}
+.sc-button:disabled{opacity:.48;cursor:default}
+.sc-primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}.sc-primary:hover:not(:disabled){filter:brightness(1.06);background:var(--accent);border-color:var(--accent)}
+.sc-danger{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 45%,var(--border))}.sc-danger:hover:not(:disabled){border-color:var(--danger);background:color-mix(in srgb,var(--danger) 8%,var(--surface-1))}
+.sc-action-status{margin:8px 0 0;color:var(--text-secondary);font-size:.84rem;min-height:1.1em}
+.sc-empty{color:var(--text-secondary);margin:4px 0;font-size:.92rem}.sc-empty[hidden]{display:none}
+.sc-badge{display:inline-flex;align-items:center;font-size:.7rem;font-weight:750;text-transform:uppercase;letter-spacing:.06em;color:var(--text-secondary);background:var(--surface-2);border:1px solid var(--border);padding:2px 8px;border-radius:999px;margin-right:6px}
+.sc-meta-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center}
+.sc-chip{display:inline-flex;align-items:center;font-size:.74rem;font-weight:600;padding:2px 8px;border-radius:6px;background:var(--surface-2);border:1px solid var(--border);color:var(--text-secondary)}
+.sc-chip-file{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.74rem;color:var(--text-primary);max-width:100%;overflow-wrap:anywhere}
+.sc-chip-sev[data-tone=crit]{background:color-mix(in srgb,var(--danger) 14%,var(--surface-1));border-color:color-mix(in srgb,var(--danger) 35%,var(--border));color:var(--danger)}
+.sc-chip-sev[data-tone=warn]{background:var(--warn-bg);border-color:var(--warn-border);color:var(--warn-text)}
+.sc-chip-sev[data-tone=ok]{background:var(--ok-bg);border-color:color-mix(in srgb,var(--ok-text) 28%,var(--border));color:var(--ok-text)}
+.sc-data-stack{display:grid;gap:12px}
+.sc-verdict{border-radius:12px;padding:14px 16px;border:1px solid var(--border);background:var(--surface-2)}
+.sc-verdict[data-tone=ok]{background:var(--ok-bg);border-color:color-mix(in srgb,var(--ok-text) 28%,var(--border))}
+.sc-verdict[data-tone=warn]{background:var(--warn-soft);border-color:var(--warn-border)}
+.sc-verdict[data-tone=crit]{background:color-mix(in srgb,var(--danger) 10%,var(--surface-1));border-color:color-mix(in srgb,var(--danger) 40%,var(--border))}
+.sc-verdict-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.sc-verdict-badge{font-size:.82rem;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:var(--text-primary)}
+.sc-verdict[data-tone=ok] .sc-verdict-badge{color:var(--ok-text)}
+.sc-verdict[data-tone=warn] .sc-verdict-badge{color:var(--warn-text)}
+.sc-verdict[data-tone=crit] .sc-verdict-badge{color:var(--danger)}
+.sc-verdict-summary{margin:6px 0 0;font-size:.95rem;line-height:1.45;color:var(--text-primary)}
+.sc-checks-grid{display:flex;flex-wrap:wrap;gap:8px}
+.sc-check-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);font-size:.84rem;font-weight:600}
+.sc-check-pill[data-tone=ok]{background:var(--ok-bg);border-color:color-mix(in srgb,var(--ok-text) 25%,var(--border));color:var(--ok-text)}
+.sc-check-pill[data-tone=crit]{background:color-mix(in srgb,var(--danger) 11%,var(--surface-1));border-color:color-mix(in srgb,var(--danger) 35%,var(--border));color:var(--danger)}
+.sc-check-pill[data-tone=warn]{background:var(--warn-soft);border-color:var(--warn-border);color:var(--warn-text)}
+.sc-check-detail{font-weight:450;opacity:.82;font-size:.78rem}
+.sc-data-block{border-top:1px solid var(--grid);padding-top:10px}.sc-data-block:first-child{border-top:0;padding-top:0}
+.sc-data-key{margin:0 0 6px;font-size:.78rem;text-transform:uppercase;letter-spacing:.06em;color:var(--text-secondary)}
+.sc-kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px 14px;margin:0}
+.sc-kv dt{font-size:.74rem;text-transform:uppercase;letter-spacing:.05em;color:var(--text-secondary)}
+.sc-kv dd{margin:2px 0 0;font-weight:600;font-size:.9rem;overflow-wrap:anywhere}
+.sc-data-list{margin:0;padding-left:18px;display:grid;gap:4px;font-size:.92rem}
 .sc-decisions,.sc-points,.sc-timeline,.sc-artifacts,.sc-todos{list-style:none;margin:0;padding:0;display:grid;gap:10px}
-.sc-decision{border:1px solid var(--warn-border);background:var(--warn-soft);border-radius:12px;padding:12px}.sc-decision h3{margin:4px 0;font-size:1.05rem;overflow-wrap:anywhere}
-.sc-decision.sc-decided{border-color:var(--border);background:transparent;opacity:.85}.sc-outcome{margin:6px 0 0;font-weight:600}
-.sc-decision label{display:block;font-size:.85rem;color:var(--text-secondary);margin:8px 0 4px}
-.sc-decision textarea{box-sizing:border-box;width:100%;font:inherit;padding:8px 10px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface-1);color:var(--text-primary);margin-bottom:8px}
-.sc-detail{margin:4px 0 0;color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere}
-.sc-todo{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px 10px;padding:6px 0;border-bottom:1px solid var(--grid)}
-.sc-todo:last-child{border-bottom:0}.sc-todo input{width:20px;height:20px;margin:0;accent-color:var(--accent)}
-.sc-todo label{display:flex;gap:8px;align-items:baseline;min-width:0;cursor:pointer}.sc-todo-title{overflow-wrap:anywhere}
+.sc-decision{border:1px solid var(--warn-border);background:var(--warn-soft);border-radius:12px;padding:14px}.sc-decision h3{margin:6px 0 4px;font-size:1.02rem;line-height:1.3;overflow-wrap:anywhere}
+.sc-decision.sc-decided{border-color:var(--border);background:var(--surface-2);opacity:.86}.sc-outcome{margin:6px 0 0;font-weight:600;font-size:.9rem}
+.sc-decision label{display:block;font-size:.82rem;font-weight:600;color:var(--text-secondary);margin:10px 0 4px}
+.sc-decision textarea{box-sizing:border-box;width:100%;font:inherit;padding:9px 11px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface-1);color:var(--text-primary);margin-bottom:10px}
+.sc-detail{margin:4px 0 0;color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere;font-size:.9rem}
+.sc-todo{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px 10px;padding:8px 0;border-bottom:1px solid var(--grid)}
+.sc-todo:last-child{border-bottom:0}.sc-todo input{width:19px;height:19px;margin:0;accent-color:var(--accent);cursor:pointer}
+.sc-todo label{display:flex;gap:8px;align-items:baseline;min-width:0;cursor:pointer}.sc-todo-title{overflow-wrap:anywhere;font-size:.95rem}
 .sc-todo[data-state=done] .sc-todo-title,.sc-todo[data-state=skipped] .sc-todo-title{color:var(--text-secondary);text-decoration:line-through}
 .sc-todo[data-state=active] .sc-todo-state{color:var(--accent);font-weight:700}
 .sc-todo[data-state=blocked] .sc-todo-state{color:var(--warn-text)}
-.sc-todo-state,.sc-todo-estimate{font-size:.8rem;color:var(--text-secondary);white-space:nowrap}.sc-todo .sc-detail{grid-column:2/-1}
-.sc-point{border-left:3px solid var(--accent);padding:2px 0 2px 12px}.sc-point p{margin:2px 0 0;overflow-wrap:anywhere}
+.sc-todo-state,.sc-todo-estimate{font-size:.78rem;color:var(--text-secondary);white-space:nowrap}.sc-todo .sc-detail,.sc-todo .sc-meta-row{grid-column:2/-1}
+.sc-point{border-left:3px solid var(--accent);background:var(--surface-2);border-radius:0 10px 10px 0;padding:10px 12px}
+.sc-point-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:4px}
+.sc-point p{margin:0;overflow-wrap:anywhere;font-size:.94rem;line-height:1.45}
 .sc-point[data-kind=risk]{border-color:var(--danger)}.sc-point[data-kind=question]{border-color:var(--warn-border)}.sc-point[data-kind=decision]{border-color:var(--series-7)}
-.sc-event{position:relative;padding:0 0 0 18px}.sc-event::before{content:"";position:absolute;left:3px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--text-secondary)}
-.sc-event[data-kind=milestone]::before{background:var(--accent)}.sc-event[data-kind=error]::before{background:var(--danger)}.sc-event[data-kind=warning]::before{background:var(--warn-border)}
-.sc-event-head{display:flex;gap:8px;align-items:baseline;font-size:.8rem;color:var(--text-secondary)}.sc-event p,.sc-event a{margin:2px 0 0;display:block;overflow-wrap:anywhere}
-.sc-event pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.82rem;background:var(--surface-2);padding:8px;border-radius:8px}
-.sc-metrics{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
-.sc-metric{border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:var(--surface-2)}.sc-metric p{margin:0}
-.sc-metric-name{font-size:.8rem;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.05em}.sc-metric-value{font-size:1.5rem;font-weight:700;font-variant-numeric:tabular-nums}
-.sc-metric-range{font-size:.75rem;color:var(--text-secondary)}.sc-chart+.sc-chart{margin-top:18px}.sc-chart h3{font-size:.95rem;margin:0 0 6px}
-.sc-artifact a,.sc-artifact strong{overflow-wrap:anywhere}
+.sc-event{position:relative;padding:2px 0 6px 20px;border-left:1px solid var(--grid);margin-left:5px}
+.sc-event:last-child{border-left-color:transparent}
+.sc-event::before{content:"";position:absolute;left:-5px;top:7px;width:9px;height:9px;border-radius:50%;background:var(--border-strong);border:2px solid var(--surface-1)}
+.sc-event[data-kind=milestone]::before{background:var(--accent)}.sc-event[data-kind=error]::before{background:var(--danger)}.sc-event[data-kind=warning]::before{background:var(--warn-border)}.sc-event[data-kind=commit]::before,.sc-event[data-kind=test]::before{background:var(--series-3)}
+.sc-event-head{display:flex;gap:8px;align-items:center;font-size:.78rem;color:var(--text-secondary)}.sc-event p,.sc-event a{margin:4px 0 0;display:block;overflow-wrap:anywhere;font-size:.93rem}
+.sc-event details{margin-top:6px}.sc-event summary{cursor:pointer;font-size:.82rem;color:var(--text-secondary);font-weight:600}
+.sc-event pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;background:var(--surface-2);border:1px solid var(--border);padding:10px;border-radius:8px;margin:6px 0 0}
+.sc-metrics{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:10px}
+.sc-metric{border:1px solid var(--border);border-radius:12px;padding:12px 14px;background:var(--surface-2)}.sc-metric p{margin:0}
+.sc-metric-name{font-size:.74rem;font-weight:700;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.06em}.sc-metric-value{font-size:1.55rem;font-weight:750;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin:2px 0}
+.sc-metric-range{font-size:.74rem;color:var(--text-secondary);margin-top:2px}.sc-chart+.sc-chart{margin-top:18px}.sc-chart h3{font-size:.92rem;margin:0 0 6px}
+.sc-artifact{padding:8px 0;border-bottom:1px solid var(--grid)}.sc-artifact:last-child{border-bottom:0;padding-bottom:0}
+.sc-artifact-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}
+.sc-artifact a,.sc-artifact strong{overflow-wrap:anywhere;font-size:.95rem;font-weight:600;text-decoration:none}
+.sc-artifact a:hover{text-decoration:underline}
 ${CHART_STYLE}`;

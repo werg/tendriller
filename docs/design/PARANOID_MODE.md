@@ -44,9 +44,10 @@ The change takes effect from the op onward. Earlier admissions, keyrings already
 | 13 | Unmetered page reducers (`fuel: 'trusted'`, `$reducers.unmetered`) | `admission.mjs` genesis; Chronolog `fuel-policy.ts` | list cleared (op update 3). Std bindings stay unmetered: they are fixed, differential-tested jets with identical outcomes, and metering them would only turn a hypothetical std hang into a deterministic rejection (a liveness change, not an integrity one). Not recommended |
 | 14 | Persisted live-view paint before the Worker opens | `persisted-view.mjs` | kept: it is this device's own verified data |
 | 15 | Removed-device self-wipe after two syncs | `admission.mjs` | kept (not a speed trade) |
+| 16 | Public branding & third-party public deps in two-layer private builds | `page-derivation.mjs` (`buildTwoLayerPrivatePage`) | forced off (`publicBranding: false`, `publicDependencies: false`): only the generic Tendriller shell, Worker/WASM, and `@tendriller/kit` stay in the public layer |
 
 **Not coverable by a page flag (flagged):**
-- (a) Host-served code on first visit (sign-in exchange document, service worker, module hints). Every page trusts the host for its first code load.
+- (a) Host-served shared boot shell on first visit (sign-in exchange document, generic shell, service worker, module hints). Every web page trusts the host for its first code load, though two-layer encrypted publications reduce that to one generic, auditable open-source shell rather than per-page server-rewritten HTML.
 - (b) One agent key across all its pages (`tendriller.json`): it is per agent, not per page.
 - (c) Discovery presence and relay metadata are host-visible on every page.
 - (d) History admission `open` (default schedule): it orders nothing, so there is no speed trade to undo. Choosing a quorum schedule stays a separate decision.
@@ -104,7 +105,7 @@ For a page that must never downgrade, `--seals '{"paths":{"$admission":{"admissi
 
 ## 8. Tests
 
-Std reducer refusal under paranoid (attested, agent, invite). The paranoid-on op updates all three fields atomically. `snapshotTrust` guard. Keyring removal and refusal. Org automation skipped. Host: snapshot 403/204, control snapshot refused, compaction off, hosted MCP refused, pinned grant null, downgrade refused for agent and non-owner keys and accepted for an owner device, on the host and, reducer-level, on every replica (`scripts/test/admission.test.mjs`: agent and other-account administrator refused, owner device and browser-first creator accepted, email-only owner adds its account id; a sealed downgrade rolls back self-attestation, mode and trust atomically), D1 mirror of `paranoid`. Default: `paranoid_required` at genesis install and at claim, and the agent tooling applies it. Document notice: only in the preferring viewer's own navigated document, `no-store`, absent otherwise (`server/test/paranoia-notice.public.test.ts`). CLI `page paranoid`. Devices-view checkbox.
+Std reducer refusal under paranoid (attested, agent, invite). The paranoid-on op updates all three fields atomically. `snapshotTrust` guard. Keyring removal and refusal. Org automation skipped. Host: snapshot 403/204, control snapshot refused, compaction off, hosted MCP refused, pinned grant null, downgrade refused for agent and non-owner keys and accepted for an owner device, on the host and, reducer-level, on every replica (`scripts/test/admission-policy.test.mjs`: agent and other-account administrator refused, owner device and browser-first creator accepted, email-only owner adds its account id; a sealed downgrade rolls back self-attestation, mode and trust atomically), D1 mirror of `paranoid`. Default: `paranoid_required` at genesis install and at claim, and the agent tooling applies it. Document notice: only in the preferring viewer's own navigated document, `no-store`, absent otherwise (`server/test/paranoia-notice.public.test.ts`). CLI `page paranoid`. Devices-view checkbox.
 
 ## Open questions
 

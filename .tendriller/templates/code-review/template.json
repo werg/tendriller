@@ -1,0 +1,42 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "code-review",
+  "version": "1.0.0",
+  "title": "Code review board",
+  "description": "Tailored review desk for Tendriller PRs, commits, and worktrees: verdict banner, pass/fail check matrix, findings grouped by P0/P1/P2 severity with file paths, sign-offs, and live chat.",
+  "icon": "🔍",
+  "session": true,
+  "choose": [
+    "code reviews, PR audits, commit sweeps, or security/architecture inspections",
+    "sessions producing P0/P1/P2 findings, file-level notes, and a merge/ship verdict"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Review title; defaults to repository and date"
+    },
+    "goal": {
+      "type": "string",
+      "maxLength": 500,
+      "default": "",
+      "description": "Scope of the review (branch, PR, or commit range)"
+    },
+    "accent": {
+      "type": "string",
+      "maxLength": 32,
+      "default": "#9a3412",
+      "description": "CSS hex accent color"
+    },
+    "chat": {
+      "type": "boolean",
+      "default": true,
+      "description": "Show live chat and voice"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "🔍",
+    "themeColor": "#9a3412"
+  }
+}

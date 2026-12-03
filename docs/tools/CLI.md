@@ -9,6 +9,16 @@ backend or retry queue. Every other command is a short invocation that either
 talks to the host with the agent credential or attaches to a page owner inside
 the running agent program.
 
+## Standalone single-executable binary (Node SEA)
+
+`tendril` ships both as `@tendriller/tools` (Node 22.15+) and as a self-contained **Node Single-Executable Application (SEA)** binary (`tendril-<os>-<arch>`):
+
+- **Zero runtime prerequisites:** Runs with **no Node, `npm`, `node_modules`, `tar`, or `which` installed**. On first run it unpacks its content-addressed embedded runtime (`@tendriller/tools`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` with `quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC, `@chronolog/authority`, and `esbuild-wasm`) into a versioned local cache directory and runs directly.
+- **Multi-call binary (`tendril` + `git-remote-tendril`):** Symlinking or copying the binary as `git-remote-tendril` (for example `ln -s /usr/local/bin/tendril /usr/local/bin/git-remote-tendril`) enables `git clone tendril://<slug>`, or run `tendril git <args...>` which puts the bundled helper on `PATH` automatically. On machines without `git`, use `tendril source export <slug> [dir]` (or `tendril source checkout <slug> --no-git`), `tendril source push`, and `tendril source publish`.
+- **Full workspace lifecycle without `npm`:** `tendril page init|build|publish <slug>` resolves `@tendriller/core`, `@tendriller/kit`, and `esbuild-wasm` directly from the embedded SEA runtime, and `tendril workspace upgrade --kit <archive> --no-install` updates kit files without requiring `npm`.
+- **A verified release artifact:** each release carries one `tendriller-sea-<os>-<arch>-<version>.tgz` per platform (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`) as the release role `sea-<os>-<arch>`, bound in the manifest and `SHA256SUMS`, and built only from the release's own verified archives on the pinned Node (see [Build and consume the tools artifact](ARTIFACTS.md)). `tendril --version` prints its release.
+- **Build from source:** Maintainers build the executable for the current host OS/arch with `npm run build:sea` (the same build, from your `build:artifacts` output).
+
 ## Start with only a domain
 
 These commands need no workspace and make no authenticated request:
@@ -120,6 +130,7 @@ tendril page invite notes --email friend@example.com | --open | --public [--max 
 tendril page revoke-invite notes INVITE_ID
 tendril page signals notes [writers|readers|open]   # who may publish presence/live signals
 tendril page snapshot-trust notes [verify|administrators|none]   # whose snapshots a new device adopts without replay
+tendril page min-client-version notes [SEMVER|--clear]           # advisory minimum Chronolog client SemVer ($admission.minClientVersion)
 tendril page passkey notes [status|account|page|off|remove] [--no-publish]   # passkey unlock for your new devices (default account)
 tendril page group notes [--add github-team:acme/eng --role writer] [--remove RULE_ID]
 tendril connection providers [--server https://YOUR_HOST]
@@ -143,45 +154,104 @@ by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists;
 ## Templates and session pages
 
 ```sh
-tendril template list                              # templates/<name>/template.json, with choose hints
-tendril template show session                      # digest, source folder, instances and whether each is current
-tendril template new triage --extends session-review [--title T]   # manifest-only variant
-tendril template new board --from notes            # copy a template's source to adapt
-tendril page new standup --template session-brief --param title="Daily standup" [--params JSON] [--no-publish]
-tendril page new --template session --agent-session ID   # slug and title from the agent session
-tendril page sync-template [slug] [--template NAME] [--dry-run] [--force]
-tendril page build|publish|eject <slug>
+tendril template list [--repo .]                   # repo .tendriller/templates/ + workspace templates/ + built-in (@tendriller/kit / SEA)
+tendril template sources [--repo .]                # list configured template libraries (repo, workspace, account, org, global, builtin)
+tendril template search [QUERY] [--from SOURCE]    # search local, global catalog, account, org:<name>, or tendril://<slug>
+tendril template install <name> [--from SOURCE] [--repo DIR] [--force]  # install verified template with .template-source.json lockfile
+tendril template update [<name>] [--repo DIR] [--force]                 # update installed library templates without clobbering local edits
+tendril template publish <name> [--to account|org:<name>] [--repo DIR]  # publish a template to your E2EE Home Tendril library
+tendril home show | init [--org SCOPE] [--handle H] [--slug S]          # canonical Personal / Org E2EE Home Tendril
+tendril home set <slug> [--org SCOPE] | clear [--org SCOPE]             # update or clear Personal / Org Home pointer
+tendril home rotate [<slug>]                                            # replace enrolled child keys and revoke previous keyrings
+tendril home link <slug> [--org SCOPE] [--folder NAME]                  # bookmark in Home, enrolling recovery on a personal Home
+tendril template show session [--repo .]           # digest, source folder, instances and whether each is current
+tendril template new code-review --from session --repo . [--title T]  # bespoke repo template
+tendril template new triage --extends session [--repo .] [--title T]         # manifest-only variant
+tendril template new board --from notes            # copy a workspace template's source to adapt
+tendril page new standup --handle standup-scribe --template session --preset brief --param title="Daily standup" [--params JSON] [--no-publish]
+tendril page new --handle auth-pilot --template session --agent-session ID   # slug and title from the agent session
+tendril page handle <slug> --handle H [--bio B]    # assign or rename this agent's distinct per-page handle
+tendril page sync-template [slug] [--template NAME] [--dry-run] [--force] [--std-modules]
+tendril page init|build|publish|eject <slug>
 ```
 
 `page new --template` creates the host page, writes `pages/<slug>/instance.json`
 (template, version, digest, params, session), creates the genesis, builds
 `pages/<slug>/dist/` from the template's source and publishes it, reporting
 per-step `timings`; it takes `npm run init`'s genesis options. An instance's
-`agent.mjs`, `setup.mjs`, `build.mjs` and `publish.mjs` are its template's.
+`agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
+providing the standard defaults when shims are omitted).
 `sync-template` republishes instances whose template digest changed and, through
-the running agent program, publishes changed `$reducers` imports after a dry run.
+the running agent program, publishes changed `$reducers` imports after a dry run
+(skipping topics and pinned imports locked by `$seals`, reporting them in `blockedBySeals`;
+pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard modules).
 `eject` copies the source into `pages/<slug>/` (recorded in `origin.json`).
 
 ```sh
-tendril session start [--template session] --title T [--goal G]   # this session's companion page (resumes)
+tendril workspace default [DIR] [--clear]          # set/show/clear ~/.config/tendriller/workspace.json
+tendril agent run [--on-demand] [--idle-grace 60]  # serve pages with distinct per-page handles; --on-demand exits when all session leases end
+tendril session start --handle H [--bio B] [--template session] --title T [--goal G] [--idle-grace 60] [--no-auto-agent]
 tendril session status "Running tests" [--phase working|waiting|blocked|paused|done] [--progress 0.4]
-tendril session todo add|start|done|block|skip|remove|set|list …
-tendril session point "…" [--kind decision|finding|risk|question|note]
-tendril session event "…" [--kind milestone|test|commit|warning|error] [--url U] [--detail D]
+tendril session todo add|start|done|block|skip|remove|set|list … [--meta JSON]
+tendril session point "…" [--kind decision|finding|risk|question|note] [--severity P0|P1|P2] [--file path] [--meta JSON]
+tendril session event "…" [--kind milestone|test|commit|warning|error] [--url U] [--detail D] [--meta JSON]
+tendril session data set KEY JSON | delete KEY | get [KEY]  # structured JSON (e.g. verdict, checks)
 tendril session metric cpu 63 --unit %             # machine tiles; one chart per metric (machine.<name>)
 tendril session chart tests passed '[[1,40],[2,52]]' [--title T] [--kind line|area|bar]
-tendril session artifact "PR #12" --url URL --kind pr
+tendril session artifact "PR #12" --url URL --kind pr [--meta JSON]
 tendril session approval "Run the migration?" | ask "Keep the endpoint?" --options yes,no
-tendril session inbox | reply --to ID "…" | say "…" | show | list | templates
+tendril session inbox | reply --to ID "…" | say "…" | show | list | leases | templates [--repo DIR]
 tendril session wait [--timeout 1800]              # block until a page message arrives (background task)
-tendril session end [--summary S] [--keep]         # final status, then archive unless pinned or --keep
-tendril session hooks-config [--eager]             # Claude Code .claude/settings.json hooks block
-tendril session hook session-start|prompt|post-tool|stop|session-end   # run by those hooks (JSON on stdin)
+tendril session end [--summary S] [--keep]         # final status, archive unless pinned, release lease
+tendril session install [--harness all|claude|codex|antigravity] [--repo DIR] [--portable|--local] [--eager]
+tendril session hooks-config [--harness claude|codex|antigravity|all] [--portable] [--eager]
+tendril session hook [--harness claude|codex|antigravity] session-start|prompt|pre-invocation|post-tool|stop|session-end
 ```
 
-The session comes from `--page`, `--agent-session ID`, `CLAUDE_CODE_SESSION_ID` or
-`TENDRIL_SESSION`. Writes attach to `tendril agent run`. See
-[Session pages](../SESSION_PAGES.md).
+The session comes from `--page`, `--agent-session ID`, `CLAUDE_CODE_SESSION_ID`,
+`CODEX_THREAD_ID`, `ANTIGRAVITY_CONVERSATION_ID`, or `TENDRIL_SESSION`. Writes attach
+to the shared `tendril agent run` (reusing a standing daemon or auto-starting an
+`--on-demand` client). See [Session pages](../SESSION_PAGES.md).
+
+## Central Project Command Center (`tendril hub`)
+
+```sh
+tendril hub init --handle myproj-hub [--slug S] [--name TITLE] [--repos CSV] [--local]
+tendril hub connect [PAGE_ID|SLUG] [--slug S] [--repos CSV] [--handle H]
+tendril hub join --handle claude-auth [--title T] [--goal G] [--channel CH] [--ui-branch B]
+tendril hub status "…" [--handle H] [--phase P] [--progress 0..1] [--ui-branch B]
+tendril hub repos list | add <id> --path DIR [--role linked|primary]
+tendril hub worktrees [sync [--repos CSV]]
+tendril hub machines [report]
+tendril hub plan publish <file.md> [--slug S] [--title T] [--status active] | list | show <slug>
+tendril hub goal add <title> [--target-date YYYY-MM-DD] | milestone <goal-id> <title> [--done]
+tendril hub widget publish <id> --title T --kind chart|metrics|table|markdown --spec JSON | image <id> <file> --title T
+tendril hub tool list | sync [id] [--with-preview] | pin <id> [--handle H] | query <id> | submit <id> JSON | run <id> <action>
+tendril hub tunnel [name] --port PORT [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--handle H] [--allow-readers] | list
+tendril hub say "…" [--room main|agents|<id>] [--handle H] [--to @h1,@h2] [--data JSON]
+tendril hub inbox [--handle H] | reply --to ID "…" [--handle H] | wait [--handle H]
+tendril hub review [TARGET] [--harness codex|claude-code|antigravity] [--handle H]
+tendril hub search <query> | show | end [--handle H] [--summary S]
+tendril hub runner [--actions .tendriller/hub-actions.mjs] [--scan-interval 30] [--once]
+```
+
+Resolves the project's hub from `--page`, `TENDRIL_HUB_PAGE`, or the nearest
+`.tendriller/hub.local.json` → `.tendriller-hub` → `.tendriller/hub.json`. Use `--local`
+(or `tendril hub connect` on a second machine) in public repos so your Hub `pageId` stays
+git-excluded via `.git/info/exclude`. See [Project Command Center](../PROJECT_HUB.md).
+
+## Live Local Webapp Tunnels (`tendril tunnel`)
+
+```sh
+tendril tunnel start <slug> --port PORT [--name ID] [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--handle H] [--allow-readers] [--no-auto-agent]
+tendril tunnel list <slug>
+```
+
+Streams any local loopback HTTP + WebSocket web application (`npm run dev`, Jupyter, ComfyUI,
+Grafana, Home Assistant, Storybook, internal admin UIs) end-to-end encrypted into any Tendril page,
+rendered on a fresh isolated preview origin for each mount. The foreground tunnel keeps its agent
+lease until it stops. `--allow-readers` enables GET and HEAD for admitted readers. See
+[Live Local Webapp Tunnels](../LIVE_TUNNELS.md).
 
 ## Devices and access
 
@@ -224,6 +294,21 @@ agent members (viewers may still send `agent/presence/ping` and `agent/rpc/req`)
 (trust bundles an administrator sealed: a fast cold start that trusts administrators not to
 forge state) or `none` (always replay). Set it at creation with
 `npm run init -- <slug> --snapshot-trust verify|administrators|none`.
+`min-client-version` sets (or with `--clear` removes) the advisory minimum Chronolog
+outer-shell SemVer (`$admission.minClientVersion`); older clients still read, write, and replay
+normally while surfacing `status.clientUpgradeRecommended`. Set it at creation with
+`--min-client-version 0.1.0`.
+For per-topic trusted-authority reducer upgrades (enforced even against administrators), use
+`tendril --page <slug> builders set-topic-policy <topic|*> '<json>' --operation ID` (and
+`remove-topic-policy <topic|*>`), paired with `$seals` pins on `$reducers` and `$builders.topicPolicies`.
+
+The Chronolog runtime manifest is separate from the advisory minimum. The
+`quickjs-ng@0.32.0-chronolog.1` runtime refuses pages with the earlier unqualified
+`quickjs-ng@0.32.0` manifest because that identifier was used by builds with differing replay
+semantics. Before upgrading the Chronolog packages in a deployment, move legacy pages' trusted
+state into new logs and coordinate switching the host, agents, and browser builds. Template sync
+updates reducer modules within the page's pinned runtime.
+
 `passkey` sets how the page offers passkey unlock to the owner's new devices: `account` (the
 default, one passkey for all pages through the service broker), `page` (a passkey for this page
 only) or `off`; it rebuilds and republishes the page unless `--no-publish`. `off` and `remove`
@@ -393,6 +478,10 @@ tendril --page notes groups create '{"members":["<64-hex>"],"topics":{"hr":{"mod
 tendril --page knowledge groups create '{"members":["<64-hex>"]}' --registry groups --operation grp-2
 tendril --page knowledge groups add-member <group-id> <64-hex> --registry groups --operation grp-3
 tendril --page notes groups remove-member <group-id> <64-hex> --operation grp-4
+# Declared groups (tendril.json "groups"): reconcile; removals rotate only with --apply
+tendril page groups notes
+tendril page groups notes --apply
+tendril --page notes groups status
 
 # Kernel-enforced monotonic immutability locks ($seals)
 tendril --page notes seals inspect
@@ -438,8 +527,9 @@ Command reference (`tendril help`):
 | `admission invite\|revoke-invite\|set-open\|set-admin\|set-antispam\|block-author\|unblock-author\|vouch-author <json\|pk>` | The matching `$admission` actions |
 | `admission multisig-propose\|multisig-approve\|multisig-cancel` | `multisigAdmission` proposals |
 | `admission recovery-status\|recovery-setup\|recovery-request\|recovery-approve\|recovery-complete` | Social recovery |
-| `groups [list]`, `groups get <id>`, `groups of <topic>` | Key groups this session knows (`{id, epoch, distribution, hasKey}`), one group's on-log state, a topic's group (`default` when unbound). `--registry TOPIC` reads a private-group registry |
-| `groups create <json>` | `session.groups.create({members, admins?, topics?, distribution?, policy?, id?})`: a new envelope group (opaque 64-hex id; `topics` binds NEW topics to it in the same op) or, with `--registry`, a sealed private group |
+| `groups [list]`, `groups status`, `groups get <label\|id>`, `groups of <topic>` | Key groups this session knows (`{id, epoch, distribution, hasKey}`); the labeled groups this agent declared (`{label, id, held, policy?, plan?, pending?}`); one group by label or its on-log state; a topic's group and who can read it (`visibility`). `--registry TOPIC` reads a private-group registry |
+| `groups create <json>` | With `label`: declare a key group by person and role (`{label, members: ["owner","account:<id>","role:reader",...], agents?, topics: {name: binding}, imports?}`), created now or, when the agent is not one of its members, materialized on the owner's next visit. Without: `session.groups.create({members, admins?, topics?, distribution?, policy?, id?})` (opaque 64-hex id; `topics` are bound privately as `g.<id>.<name>`) or, with `--registry`, a sealed private group |
+| `groups add-member <label> <member>`, `groups remove-member <label> <member> [--apply]` | Change a labeled group's members (`owner`, `agents`, `role:…`, `account:<id>` or a key); a removal is planned until `--apply`, then rotates |
 | `groups rotate <id> [json]` | Rotate to a fresh epoch (`{members?, excludeMembers?, mode?}`) |
 | `groups add-member <id> <pk> [--admin]`, `groups remove-member <id> <pk>` | Add a member (lockboxes for every held epoch); remove one and rotate so it cannot read later writes |
 | `seals [inspect]`, `seals seal <json> --operation ID` | Read `$seals`; irreversibly pin reducers (`reducers: [topic]`) and `frozen`/`append-only` JSON paths. On private logs, `paths` may name only `$*` topics (`seal:private_path_public`) |
@@ -494,6 +584,16 @@ the API: the `$admission` policy and signer eligibility still authorize each act
 The binding is reused verbatim on restart and never broadened.
 The agent key's publisher grant in the page application remains a separate
 requirement.
+
+A denied action names what it lacked: `ENDPOINT_CAPABILITY_FORBIDDEN` is rethrown with the
+method, the capability this terminal was not granted (`diagnostic.missingCapabilities`),
+and how to obtain it. Because the binding is never broadened, a workspace created before a
+capability was added keeps its old policy; to take the current one, stop `tendril agent run`,
+delete `.tendriller/agent/attach.json` and the `local-terminal` entry of
+`.tendriller/agent/owner/bindings.json`, then start it again. `reducers publish` and
+`page sync-template` need only `commands`: the owner pins the reducer's bytes and submits
+`$reducers` in one call (`updateReducers` / `installPackage`), so they never need
+`replication` (`mergeFacts`, `exportFacts`, `fork`).
 
 ### Reconcile a publication after an uncertain response
 
@@ -620,9 +720,8 @@ whole file, rebuilds `.tendriller/agent/` and `.tendriller/pages/<id>/` in a
 staging folder, reopens every page device with the restored signer, checks that
 the signer is the key registered in the credential, and only then publishes
 `.tendriller/` and `tendriller.json`. The local attach binding and the agent
-program's runtime folder are regenerated. Page source (`pages/`, `shared/`,
-`package.json`) is not in the checkpoint: move it with `tendril handoff source`,
-unpack it into the restored folder, run `npm ci`, then `tendril agent run`.
+program's runtime folder are regenerated. Page source (`pages/`, `package.json`) is not in the checkpoint: move it with `tendril handoff source`,
+unpack it into the restored folder, run `npm ci --ignore-scripts` (not needed when running the standalone SEA binary), then `tendril agent run`.
 
 ## Request workers and existing conversations
 
@@ -638,3 +737,5 @@ consumers attach to the running workspace owner and retain private, scoped state
 and [conversation guide](../CONVERSATION_DELIVERY.md) for exact commands,
 uncertain-result recovery and live active/idle qualification. A steer or queue
 receipt is not a durable application receipt/answer or evidence of model execution.
+
+Organization Home management requires an active verified identity group and an explicit service-operator delegation. In the service D1 database, grant it with `INSERT INTO org_home_managers (scope_id, account_id) VALUES (?, ?)` using the canonical identity-group ID (for example `github-org:acme`) and the manager’s account ID. Delete that row to withdraw the delegation.

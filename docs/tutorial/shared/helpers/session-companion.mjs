@@ -25,7 +25,7 @@ export const ARTIFACT_KINDS = Object.freeze(['link', 'pr', 'commit', 'file', 'do
 export const CHART_KINDS = Object.freeze(['line', 'area', 'bar']);
 export const CONTROL_ACTIONS = Object.freeze(['pause', 'resume', 'stop', 'status']);
 /** Bounds the reducer enforces; the agent-side API respects them before signing. */
-export const LIMITS = Object.freeze({ todos: 500, points: 200, events: 1000, charts: 32, seriesPerChart: 8, pointsPerSeries: 1000, artifacts: 200, decisions: 200 });
+export const LIMITS = Object.freeze({ todos: 500, points: 200, events: 1000, charts: 32, seriesPerChart: 8, pointsPerSeries: 1000, artifacts: 200, decisions: 200, data: 64 });
 
 /**
  * The deterministic reducer, pinned in `$reducers` and run in QuickJS-NG on every replica.
@@ -46,8 +46,10 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS series (chart TEXT NOT NULL, name TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, op TEXT NOT NULL, PRIMARY KEY (chart, name, x, op))',
   'CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT, note TEXT, ts INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, options TEXT NOT NULL, requested_by TEXT NOT NULL, requested_ts INTEGER NOT NULL, decision TEXT, note TEXT, decided_by TEXT, decided_ts INTEGER)',
+  'CREATE TABLE IF NOT EXISTS data (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, author TEXT NOT NULL, ts INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS item_meta (kind TEXT NOT NULL, id TEXT NOT NULL, meta TEXT NOT NULL, PRIMARY KEY (kind, id))',
 ];
-const LIMITS = { todos: 500, points: 200, events: 1000, charts: 32, seriesPerChart: 8, pointsPerSeries: 1000, artifacts: 200, decisions: 200 };
+const LIMITS = { todos: 500, points: 200, events: 1000, charts: 32, seriesPerChart: 8, pointsPerSeries: 1000, artifacts: 200, decisions: 200, data: 64 };
 const PHASES = ['starting', 'working', 'waiting', 'blocked', 'paused', 'done', 'ended'];
 const TODO_STATES = ['pending', 'active', 'done', 'blocked', 'skipped'];
 const POINT_KINDS = ['decision', 'finding', 'risk', 'question', 'note'];
@@ -79,6 +81,23 @@ function setMeta(db, key, value, tx) {
   db.exec('INSERT OR REPLACE INTO meta (key, value, author, ts) VALUES (?, ?, ?, ?)', [key, JSON.stringify(value), tx.author, Number(tx.authorTimestampMs)], { mode: 'admin' });
 }
 
+function setItemMeta(db, kind, itemId, metaValue) {
+  if (metaValue === undefined) return;
+  db.exec('CREATE TABLE IF NOT EXISTS item_meta (kind TEXT NOT NULL, id TEXT NOT NULL, meta TEXT NOT NULL, PRIMARY KEY (kind, id))', [], { mode: 'admin' });
+  if (metaValue === null || metaValue === '') {
+    db.exec('DELETE FROM item_meta WHERE kind = ? AND id = ?', [kind, itemId], { mode: 'admin' });
+    return;
+  }
+  let parsed = metaValue;
+  if (typeof parsed === 'string') {
+    try { parsed = JSON.parse(parsed); } catch { reject('invalid_meta'); }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) reject('invalid_meta');
+  const encoded = JSON.stringify(parsed);
+  if (encoded.length > 4096) reject('invalid_meta');
+  db.exec('INSERT OR REPLACE INTO item_meta (kind, id, meta) VALUES (?, ?, ?)', [kind, itemId, encoded], { mode: 'admin' });
+}
+
 function upsertTodo(db, item, tx, position) {
   const todoId = id(item.id);
   const now = Number(tx.authorTimestampMs);
@@ -95,6 +114,7 @@ function upsertTodo(db, item, tx, position) {
   db.exec('INSERT INTO todos (id, title, state, estimate, note, position, created_ts, done_ts, removed_ts, updated_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) ' +
     'ON CONFLICT(id) DO UPDATE SET title = excluded.title, state = excluded.state, estimate = excluded.estimate, note = excluded.note, position = excluded.position, done_ts = excluded.done_ts, removed_ts = NULL, updated_ts = excluded.updated_ts',
     [todoId, title, state, estimate, note, pos, now, doneTs, now], { mode: 'admin' });
+  setItemMeta(db, 'todo', todoId, item.meta);
 }
 
 function trimEvents(db) {
@@ -144,12 +164,18 @@ const actions = {
     if (!count(db, 'SELECT COUNT(*) FROM points WHERE id = ?', [pointId]) && count(db, 'SELECT COUNT(*) FROM points', []) >= LIMITS.points) reject('too_many_points');
     db.exec('INSERT OR REPLACE INTO points (id, text, kind, ts, author) VALUES (?, ?, ?, ?, ?)',
       [pointId, text(input.text, 600, 'invalid_point'), oneOf(input.kind, POINT_KINDS, 'note', 'invalid_kind'), Number(tx.authorTimestampMs), tx.author], { mode: 'admin' });
+    setItemMeta(db, 'point', pointId, input.meta);
   },
-  removePoint(db, input) { db.exec('DELETE FROM points WHERE id = ?', [id(input.id)], { mode: 'admin' }); },
+  removePoint(db, input) {
+    const pointId = id(input.id);
+    db.exec('DELETE FROM points WHERE id = ?', [pointId], { mode: 'admin' });
+    setItemMeta(db, 'point', pointId, null);
+  },
   logEvent(db, input, tx) {
     db.exec('INSERT OR REPLACE INTO events (op, ts, kind, text, detail, url, author) VALUES (?, ?, ?, ?, ?, ?, ?)',
       [tx.opId, Number(tx.authorTimestampMs), oneOf(input.kind, EVENT_KINDS, 'info', 'invalid_kind'), text(input.text, 500, 'invalid_event'),
         optional(input.detail, 4000, 'invalid_detail'), url(input.url), tx.author], { mode: 'admin' });
+    setItemMeta(db, 'event', tx.opId, input.meta);
     trimEvents(db);
   },
   pushSeries(db, input, tx) {
@@ -188,8 +214,34 @@ const actions = {
     if (!count(db, 'SELECT COUNT(*) FROM artifacts WHERE id = ?', [artifactId]) && count(db, 'SELECT COUNT(*) FROM artifacts', []) >= LIMITS.artifacts) reject('too_many_artifacts');
     db.exec('INSERT OR REPLACE INTO artifacts (id, title, kind, url, note, ts) VALUES (?, ?, ?, ?, ?, ?)',
       [artifactId, text(input.title, 200, 'invalid_artifact'), oneOf(input.kind, ARTIFACT_KINDS, 'link', 'invalid_kind'), url(input.url), optional(input.note, 1000, 'invalid_note'), Number(tx.authorTimestampMs)], { mode: 'admin' });
+    setItemMeta(db, 'artifact', artifactId, input.meta);
   },
-  removeArtifact(db, input) { db.exec('DELETE FROM artifacts WHERE id = ?', [id(input.id)], { mode: 'admin' }); },
+  removeArtifact(db, input) {
+    const artifactId = id(input.id);
+    db.exec('DELETE FROM artifacts WHERE id = ?', [artifactId], { mode: 'admin' });
+    setItemMeta(db, 'artifact', artifactId, null);
+  },
+  setData(db, input, tx) {
+    db.exec('CREATE TABLE IF NOT EXISTS data (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, author TEXT NOT NULL, ts INTEGER NOT NULL)', [], { mode: 'admin' });
+    const key = id(input.key, 'invalid_key');
+    if (key.length > 64) reject('invalid_key');
+    let parsed;
+    if (typeof input.json === 'string') {
+      try { parsed = JSON.parse(input.json); } catch { reject('invalid_data'); }
+    } else if (input.value !== undefined) {
+      parsed = input.value;
+    } else {
+      reject('invalid_data');
+    }
+    const encoded = JSON.stringify(parsed);
+    if (encoded === undefined || encoded.length > 16384) reject('invalid_data');
+    if (!count(db, 'SELECT COUNT(*) FROM data WHERE key = ?', [key]) && count(db, 'SELECT COUNT(*) FROM data', []) >= LIMITS.data) reject('too_many_data');
+    db.exec('INSERT OR REPLACE INTO data (key, value, author, ts) VALUES (?, ?, ?, ?)', [key, encoded, tx.author, Number(tx.authorTimestampMs)], { mode: 'admin' });
+  },
+  deleteData(db, input) {
+    db.exec('CREATE TABLE IF NOT EXISTS data (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, author TEXT NOT NULL, ts INTEGER NOT NULL)', [], { mode: 'admin' });
+    db.exec('DELETE FROM data WHERE key = ?', [id(input.key, 'invalid_key')], { mode: 'admin' });
+  },
   requestDecision(db, input, tx) {
     const decisionId = id(input.id);
     if (count(db, 'SELECT COUNT(*) FROM decisions WHERE id = ?', [decisionId])) reject('decision_exists');
@@ -225,6 +277,8 @@ const ROWS = {
   artifacts: 'SELECT id, title, kind, url, note, ts FROM artifacts ORDER BY ts DESC, id',
   decisions: 'SELECT id, kind, title, detail, options, requested_by, requested_ts, decision, note, decided_by, decided_ts FROM decisions ORDER BY requested_ts, id',
   meta: 'SELECT key, value, author, ts FROM meta',
+  data: 'SELECT key, value, author, ts FROM data ORDER BY key',
+  itemMeta: 'SELECT kind, id, meta FROM item_meta',
 };
 
 export default {
@@ -250,10 +304,16 @@ export default {
 
   query(state) {
     const dbRoot = state && typeof state === 'object' ? state.dbRoot : null;
-    if (!dbRoot) return { todos: [], points: [], events: [], charts: [], series: [], artifacts: [], decisions: [], meta: [] };
+    if (!dbRoot) return { todos: [], points: [], events: [], charts: [], series: [], artifacts: [], decisions: [], meta: [], data: [], itemMeta: [] };
     return withDb(dbRoot, db => {
       const out = {};
-      for (const name of Object.keys(ROWS)) out[name] = db.query(ROWS[name], []).rows.map(row => row.map(value => value === undefined ? null : value));
+      for (const name of Object.keys(ROWS)) {
+        try {
+          out[name] = db.query(ROWS[name], []).rows.map(row => row.map(value => value === undefined ? null : value));
+        } catch {
+          out[name] = [];
+        }
+      }
       return out;
     });
   },
@@ -290,9 +350,10 @@ export const sessionTopics = Object.freeze({
 
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
 const idSchema = { type: 'string', minLength: 1, maxLength: 128 };
+const metaSchema = str(0, 4096);
 const todoItem = {
   type: 'object',
-  properties: { id: idSchema, title: str(1, 300), state: { type: 'string', enum: [...TODO_STATES] }, estimate: { type: 'number', minimum: 0, maximum: 1000 }, note: str(0, 1000) },
+  properties: { id: idSchema, title: str(1, 300), state: { type: 'string', enum: [...TODO_STATES] }, estimate: { type: 'number', minimum: 0, maximum: 1000 }, note: str(0, 1000), meta: metaSchema },
   required: ['id'],
   additionalProperties: false,
 };
@@ -308,16 +369,18 @@ export const sessionCommands = Object.freeze({
   setTodos: sessionCommand('setTodos', 'Replace the task list; tasks it no longer names leave the plan but stay in the burn-down.', { items: { type: 'array', maxItems: LIMITS.todos, items: todoItem } }, ['items']),
   upsertTodo: sessionCommand('upsertTodo', 'Add or change one task.', todoItem.properties, ['id']),
   removeTodo: sessionCommand('removeTodo', 'Take a task out of the plan.', { id: idSchema }, ['id']),
-  addPoint: sessionCommand('addPoint', 'Record a key point.', { id: idSchema, text: str(1, 600), kind: { type: 'string', enum: [...POINT_KINDS] } }, ['id', 'text']),
+  addPoint: sessionCommand('addPoint', 'Record a key point.', { id: idSchema, text: str(1, 600), kind: { type: 'string', enum: [...POINT_KINDS] }, meta: metaSchema }, ['id', 'text']),
   removePoint: sessionCommand('removePoint', 'Remove a key point.', { id: idSchema }, ['id']),
-  logEvent: sessionCommand('logEvent', 'Add a timeline event.', { text: str(1, 500), kind: { type: 'string', enum: [...EVENT_KINDS] }, detail: str(0, 4000), url: str(0, 2000) }, ['text']),
+  logEvent: sessionCommand('logEvent', 'Add a timeline event.', { text: str(1, 500), kind: { type: 'string', enum: [...EVENT_KINDS] }, detail: str(0, 4000), url: str(0, 2000), meta: metaSchema }, ['text']),
   pushSeries: sessionCommand('pushSeries', 'Append points to a chart or machine metric series.', {
     chart: idSchema, title: str(1, 120), kind: { type: 'string', enum: [...CHART_KINDS] }, unit: str(0, 24),
     series: { type: 'array', minItems: 1, maxItems: LIMITS.seriesPerChart, items: { type: 'object', properties: { name: idSchema, points: { type: 'array', minItems: 1, maxItems: 500, items: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'number' } } } }, required: ['name', 'points'], additionalProperties: false } },
   }, ['chart', 'series']),
   removeChart: sessionCommand('removeChart', 'Remove a chart and its points.', { chart: idSchema }, ['chart']),
-  addArtifact: sessionCommand('addArtifact', 'Link an artifact (PR, commit, file, preview).', { id: idSchema, title: str(1, 200), kind: { type: 'string', enum: [...ARTIFACT_KINDS] }, url: str(0, 2000), note: str(0, 1000) }, ['id', 'title']),
+  addArtifact: sessionCommand('addArtifact', 'Link an artifact (PR, commit, file, preview).', { id: idSchema, title: str(1, 200), kind: { type: 'string', enum: [...ARTIFACT_KINDS] }, url: str(0, 2000), note: str(0, 1000), meta: metaSchema }, ['id', 'title']),
   removeArtifact: sessionCommand('removeArtifact', 'Remove an artifact link.', { id: idSchema }, ['id']),
+  setData: sessionCommand('setData', 'Store a structured JSON value for custom template views (e.g. verdict, checks, coverage).', { key: { type: 'string', minLength: 1, maxLength: 64 }, json: str(1, 16384) }, ['key', 'json']),
+  deleteData: sessionCommand('deleteData', 'Remove a structured data entry.', { key: { type: 'string', minLength: 1, maxLength: 64 } }, ['key']),
   requestDecision: sessionCommand('requestDecision', 'Ask the person for an approval or an answer.', { id: idSchema, kind: { type: 'string', enum: ['approval', 'question'] }, title: str(1, 300), detail: str(0, 4000), options: { type: 'array', maxItems: 8, items: str(1, 80) } }, ['id', 'title']),
   // One operation records the decision and tells the agent through the request pipe, so a
   // bridge or hook that watches chat messages wakes for decisions too.
@@ -376,9 +439,22 @@ const round = value => Math.round(value * 1000) / 1000;
 /** Shape the reducer's rows into the companion page model. Pure; usable in tests and on the agent side. */
 export function shapeSessionView(raw) {
   const meta = parseMeta(raw.meta ?? []);
+  const itemMeta = new Map();
+  for (const [kind, itemId, encoded] of raw.itemMeta ?? []) {
+    try { itemMeta.set(`${kind}:${itemId}`, JSON.parse(String(encoded))); } catch { /* ignore */ }
+  }
+  const data = {};
+  const dataMeta = {};
+  for (const [key, encoded, author, ts] of raw.data ?? []) {
+    try {
+      data[String(key)] = JSON.parse(String(encoded));
+      dataMeta[String(key)] = { author: String(author), at: Number(ts) };
+    } catch { /* ignore */ }
+  }
   const todos = (raw.todos ?? []).map(([id, title, state, estimate, note, position, created, done, removed, updated]) => ({
     id: String(id), title: String(title), state: String(state), estimate: Number(estimate), note: note === null ? null : String(note), position: Number(position),
     createdAt: Number(created), doneAt: done === null ? null : Number(done), removedAt: removed === null ? null : Number(removed), updatedAt: Number(updated),
+    ...(itemMeta.has(`todo:${id}`) ? { meta: itemMeta.get(`todo:${id}`) } : {}),
   }));
   const charts = (raw.charts ?? []).map(([id, title, kind, unit, ts]) => ({ id: String(id), title: String(title), kind: String(kind), unit: String(unit), updatedAt: Number(ts), series: {} }));
   const byChart = new Map(charts.map(chart => [chart.id, chart]));
@@ -394,15 +470,17 @@ export function shapeSessionView(raw) {
     todos: plan,
     progress: { done: done.length, total: plan.length, points: round(done.reduce((sum, t) => sum + t.estimate, 0)), totalPoints: round(plan.reduce((sum, t) => sum + t.estimate, 0)) },
     burndown: burndown(todos),
-    points: (raw.points ?? []).map(([id, text, kind, ts, author]) => ({ id: String(id), text: String(text), kind: String(kind), at: Number(ts), author: String(author) })),
-    events: (raw.events ?? []).map(([op, ts, kind, text, detail, url, author]) => ({ id: String(op), at: Number(ts), kind: String(kind), text: String(text), detail: detail === null ? null : String(detail), url: url === null ? null : String(url), author: String(author) })),
+    points: (raw.points ?? []).map(([id, text, kind, ts, author]) => ({ id: String(id), text: String(text), kind: String(kind), at: Number(ts), author: String(author), ...(itemMeta.has(`point:${id}`) ? { meta: itemMeta.get(`point:${id}`) } : {}) })),
+    events: (raw.events ?? []).map(([op, ts, kind, text, detail, url, author]) => ({ id: String(op), at: Number(ts), kind: String(kind), text: String(text), detail: detail === null ? null : String(detail), url: url === null ? null : String(url), author: String(author), ...(itemMeta.has(`event:${op}`) ? { meta: itemMeta.get(`event:${op}`) } : {}) })),
     charts,
-    artifacts: (raw.artifacts ?? []).map(([id, title, kind, url, note, ts]) => ({ id: String(id), title: String(title), kind: String(kind), url: url === null ? null : String(url), note: note === null ? null : String(note), at: Number(ts) })),
+    artifacts: (raw.artifacts ?? []).map(([id, title, kind, url, note, ts]) => ({ id: String(id), title: String(title), kind: String(kind), url: url === null ? null : String(url), note: note === null ? null : String(note), at: Number(ts), ...(itemMeta.has(`artifact:${id}`) ? { meta: itemMeta.get(`artifact:${id}`) } : {}) })),
     decisions: (raw.decisions ?? []).map(([id, kind, title, detail, options, by, ts, decision, note, decidedBy, decidedTs]) => ({
       id: String(id), kind: String(kind), title: String(title), detail: detail === null ? null : String(detail), options: JSON.parse(String(options)),
       requestedBy: String(by), requestedAt: Number(ts), decision: decision === null ? null : String(decision), note: note === null ? null : String(note),
       decidedBy: decidedBy === null ? null : String(decidedBy), decidedAt: decidedTs === null ? null : Number(decidedTs),
     })),
+    data,
+    dataMeta,
   };
 }
 
@@ -478,23 +556,28 @@ export function createCompanion(session, { flushMs = 5_000, now = () => Date.now
     if (flushMs <= 0) return flush();
     return Promise.resolve();
   };
+  const encodeMeta = meta => meta === undefined ? undefined : (meta === null ? '' : typeof meta === 'string' ? meta : JSON.stringify(meta));
   return Object.freeze({
     status: (text, { phase, detail, progress } = {}) => submit('setStatus', { text, ...(phase ? { phase } : {}), ...(detail ? { detail } : {}), ...(progress === undefined ? {} : { progress }) }),
     session: input => submit('setSession', input),
     todos: Object.freeze({
-      set: items => submit('setTodos', { items: items.map((item, index) => typeof item === 'string' ? { id: `t${index + 1}`, title: item } : item) }),
-      add: (title, { id = slugId('t'), estimate, note, state } = {}) => submit('upsertTodo', { id, title, ...(estimate === undefined ? {} : { estimate }), ...(note ? { note } : {}), ...(state ? { state } : {}) }).then(op => ({ id, op })),
-      update: (id, patch) => submit('upsertTodo', { id, ...patch }),
+      set: items => submit('setTodos', { items: items.map((item, index) => typeof item === 'string' ? { id: `t${index + 1}`, title: item } : { ...item, ...(item.meta !== undefined ? { meta: encodeMeta(item.meta) } : {}) }) }),
+      add: (title, { id = slugId('t'), estimate, note, state, meta } = {}) => submit('upsertTodo', { id, title, ...(estimate === undefined ? {} : { estimate }), ...(note ? { note } : {}), ...(state ? { state } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }).then(op => ({ id, op })),
+      update: (id, patch) => submit('upsertTodo', { id, ...patch, ...(patch?.meta !== undefined ? { meta: encodeMeta(patch.meta) } : {}) }),
       start: id => submit('upsertTodo', { id, state: 'active' }),
       done: id => submit('upsertTodo', { id, state: 'done' }),
       remove: id => submit('removeTodo', { id }),
     }),
     notes: Object.freeze({
-      keyPoint: (text, { kind = 'note', id = slugId('p') } = {}) => submit('addPoint', { id, text, kind }),
+      keyPoint: (text, { kind = 'note', id = slugId('p'), meta } = {}) => submit('addPoint', { id, text, kind, ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
       remove: id => submit('removePoint', { id }),
     }),
     log: Object.freeze({
-      event: (text, { kind = 'info', detail, url } = {}) => submit('logEvent', { text, kind, ...(detail ? { detail } : {}), ...(url ? { url } : {}) }),
+      event: (text, { kind = 'info', detail, url, meta } = {}) => submit('logEvent', { text, kind, ...(detail ? { detail } : {}), ...(url ? { url } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
+    }),
+    data: Object.freeze({
+      set: (key, value) => submit('setData', { key, json: JSON.stringify(value) }),
+      delete: key => submit('deleteData', { key }),
     }),
     metrics: Object.freeze({
       // One chart per metric (`machine.<name>`), so each keeps its own unit.
@@ -505,7 +588,7 @@ export function createCompanion(session, { flushMs = 5_000, now = () => Date.now
       series: (chart, name, points, { title, kind, unit } = {}) => submit('pushSeries', { chart, ...(title ? { title } : {}), ...(kind ? { kind } : {}), ...(unit === undefined ? {} : { unit }), series: [{ name, points }] }),
       remove: chart => submit('removeChart', { chart }),
     }),
-    artifact: (title, { url, kind = 'link', note, id = slugId('a') } = {}) => submit('addArtifact', { id, title, kind, ...(url ? { url } : {}), ...(note ? { note } : {}) }),
+    artifact: (title, { url, kind = 'link', note, id = slugId('a'), meta } = {}) => submit('addArtifact', { id, title, kind, ...(url ? { url } : {}), ...(note ? { note } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
     ask: (title, { options, detail, id = slugId('q') } = {}) => submit('requestDecision', { id, kind: 'question', title, ...(options ? { options } : {}), ...(detail ? { detail } : {}) }).then(op => ({ id, op })),
     approval: (title, { detail, options, id = slugId('d') } = {}) => submit('requestDecision', { id, kind: 'approval', title, ...(options ? { options } : {}), ...(detail ? { detail } : {}) }).then(op => ({ id, op })),
     async view() { return (await session.query('sessionView', null)).value; },

@@ -5,7 +5,8 @@
 //
 // Two kinds of budget per load scenario (cold, warm, fresh-large):
 // - Counters: Chronolog's boot work counters (`worker:perf-counters`: QuickJS calls and bridges,
-//   SQLite, CBOR, hashing). Call counts are deterministic for a workload, so their ceilings hold
+//   SQLite, CBOR, hashing; reducer counters keyed by mode and export, not module hash: `counterKey`).
+//   Call counts are deterministic for a workload, so their ceilings hold
 //   on any machine and are always enforced. A counter the baseline never saw has a small fixed
 //   allowance: a new hot path (70,835 view-bridge calls once slipped to production) fails at once.
 // - Times: medians of the user-facing metrics (tendrilReady, dataRendered). They depend on the
@@ -38,6 +39,25 @@ const largeTimeBudget = median => Math.round(Math.max(median * LARGE_TIME.factor
 const isCount = name => !name.endsWith('.ms') && !name.endsWith('.bytes');
 
 /**
+ * Reducer counters are named `reducer.<mode>.<module hash prefix>:<export>.<metric>`. The hash
+ * changes with every edit of a standard module, so budgets key them by mode and export alone
+ * (`reducer.metered.attestedAdmission.fuel`). Exports of different modules that share a name
+ * (`default`) add up under one key.
+ */
+export const counterKey = name => name.replace(/^(reducer\.[a-z]+\.)[0-9a-f]{8}:/u, '$1');
+
+/** `counters` ({ name: { max, median, ... } }) keyed by `counterKey`; colliding entries add up. */
+export function byCounterKey(counters = {}) {
+  const out = {};
+  for (const [name, value] of Object.entries(counters)) {
+    const key = counterKey(name), known = out[key];
+    out[key] = known === undefined ? { ...value }
+      : Object.fromEntries(Object.entries(value).map(([field, number]) => [field, field === 'n' ? Math.max(known.n ?? 0, number) : (known[field] ?? 0) + number]));
+  }
+  return out;
+}
+
+/**
  * Budgets from a baseline result: counters at 3x the worst run (+ slack), times at 2.5x p90
  * (large-page scenarios: max(median x 1.2, median + 1,000 ms)). `scenarios` limits which are
  * written (default: the three standard ones, plus every large-page one the baseline has).
@@ -53,7 +73,7 @@ export function budgetsFrom(result, { scenarios: names } = {}) {
       ...(large ? { optional: true, fixture: result.options.large, timeRule: { ...LARGE_TIME } } : {}),
       times: Object.fromEntries(timeMetricsOf(name).filter(key => Number.isFinite(scenario.summary[key]?.median))
         .map(key => [key, large ? largeTimeBudget(scenario.summary[key].median) : Math.round(scenario.summary[key].p90 * TIME_FACTOR)])),
-      counters: Object.fromEntries(Object.entries(scenario.counters ?? {}).filter(([key]) => isCount(key))
+      counters: Object.fromEntries(Object.entries(byCounterKey(scenario.counters)).filter(([key]) => isCount(key))
         .map(([key, value]) => [key, Math.ceil(value.max * COUNTER_FACTOR + COUNTER_SLACK)])),
     };
   }
@@ -62,7 +82,9 @@ export function budgetsFrom(result, { scenarios: names } = {}) {
 
 /** Every budget check for `result`: { scenario, kind, metric, value, budget, ok, enforced }. */
 export function check(result, budgets, { enforceTimes = false } = {}) {
-  const rows = [];
+  const failures = new Set([...(result.failures ?? []), ...Object.entries(result.scenarios ?? {})
+    .filter(([, scenario]) => scenario.error || scenario.runs?.some(run => run.timedOut)).map(([name]) => name)]);
+  const rows = [...failures].map(name => ({ scenario: name, kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true }));
   for (const [name, budget] of Object.entries(budgets.scenarios)) {
     const scenario = result.scenarios?.[name];
     if (!scenario?.summary && budget.optional) { rows.push({ scenario: name, kind: 'scenario', metric: 'skipped', value: null, budget: null, ok: true, enforced: false }); continue; }
@@ -77,7 +99,7 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
       const value = scenario.summary[metric]?.median ?? null;
       rows.push({ scenario: name, kind: 'time', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: enforceTimes });
     }
-    const seen = scenario.counters ?? {};
+    const seen = byCounterKey(scenario.counters);
     if (!Object.keys(seen).length) rows.push({ scenario: name, kind: 'counter', metric: 'worker:perf-counters', value: null, budget: null, ok: false, enforced: true });
     for (const [metric, value] of Object.entries(seen)) {
       if (!isCount(metric)) continue;

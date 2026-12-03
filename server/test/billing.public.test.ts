@@ -157,6 +157,41 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(await dup.json()).toMatchObject({ ok: true, duplicate: true, handled: false });
   });
 
+  it("rolls back a failed webhook and ignores signed events older than the applied subscription", async () => {
+    const h = await create();
+    await applyPlanToAccount(env, h.account!, "pro");
+    const billingEnv = { ...env, POLAR_WEBHOOK_SECRET: WEBHOOK_SECRET, POLAR_PRODUCTS_JSON: PRODUCTS };
+    const now = Date.now();
+    const revocation = {
+      type: "subscription.revoked", timestamp: new Date(now).toISOString(),
+      data: { id: crypto.randomUUID(), product_id: "prod_pro_m", customer: { external_id: h.account } },
+    };
+    const id = `msg_${crypto.randomUUID()}`;
+    const trigger = `fail_billing_${crypto.randomUUID().replaceAll("-", "")}`;
+    // Fail the last write in the transaction, after updating the subscription and the caps.
+    await env.ACCOUNTS.prepare(`CREATE TRIGGER ${trigger} BEFORE INSERT ON audit_log
+      WHEN NEW.subject = '${h.account}' AND NEW.actor = 'polar'
+      BEGIN SELECT RAISE(ABORT, 'test_billing_rollback'); END`).run();
+    try {
+      expect((await sendSignedWebhook(billingEnv, revocation, { id })).status).toBe(500);
+      expect(await env.ACCOUNTS.prepare("SELECT 1 FROM billing_events WHERE event_id = ?").bind(id).first()).toBeNull();
+      expect(await env.ACCOUNTS.prepare("SELECT 1 FROM subscriptions WHERE account_id = ?").bind(h.account).first()).toBeNull();
+      expect((await getAccountEntitlements(billingEnv, h.account!)).plan).toBe("pro");
+    } finally {
+      await env.ACCOUNTS.prepare(`DROP TRIGGER ${trigger}`).run();
+    }
+
+    const retry = await sendSignedWebhook(billingEnv, revocation, { id });
+    expect(await retry.json()).toMatchObject({ handled: true, effectivePlan: "free" });
+    const lateActivation = await sendSignedWebhook(billingEnv, {
+      type: "subscription.active", timestamp: new Date(now - 1000).toISOString(),
+      data: { ...revocation.data, status: "active" },
+    });
+    expect(await lateActivation.json()).toMatchObject({ handled: false });
+    expect((await getAccountEntitlements(billingEnv, h.account!)).plan).toBe("free");
+    expect(await env.ACCOUNTS.prepare("SELECT status FROM subscriptions WHERE account_id = ?").bind(h.account).first()).toEqual({ status: "revoked" });
+  });
+
   it("applies 7-day past_due grace period and downgrades non-destructively without deleting existing pages", async () => {
     const h = await create();
     const billingEnv = {
@@ -268,10 +303,10 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     }), billingEnv);
     expect(page.status).toBe(200);
     const html = await page.text();
-    expect(html).toContain("Billing &amp; quotas");
+    expect(html).toContain("Plan &amp; usage");
     expect(html).toContain("uncapped");
-    expect(html).toContain("SFU up to 12 peers (720p)");
-    expect(html).toContain("Host-brokered personal OAuth");
+    expect(html).toContain("Group video · up to 12 people, 720p");
+    expect(html).toContain("Personal app connections");
 
     // Mock Polar API for checkout, portal, and /v1/events/ingest
     const fetched: Array<{ url: string; body: any }> = [];
@@ -399,9 +434,9 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     const paygForm = html.match(/<form\b[^>]*action="\/dashboard\/billing\/payg"[\s\S]*?<\/form>/)?.[0];
     expect(paygForm).toContain('name="payg_enabled" value="0"');
     expect(paygForm).not.toMatch(/<button\b[^>]*\bdisabled\b/);
-    expect(html).toContain('disabled>Current (Pro Annual)</button>');
-    expect(html).toContain('class="secondary sm">Team Annual ($320)</button>');
-    expect(html).not.toContain("Current (Team");
+    expect(html).toContain('value="pro"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary block" disabled>Current plan · yearly</button>');
+    expect(html).toContain('value="team"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary block">$320 / year');
+    expect(html.match(/Current plan ·/g)).toHaveLength(1);
     expect((await setPreference({ payg_enabled: true })).status).toBe(402);
 
     // Submit the opt-out form without a cap field, preserving the saved cap.

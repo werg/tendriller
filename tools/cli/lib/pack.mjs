@@ -21,7 +21,7 @@ export function guessType(path) {
 
 export function shouldSkip(relPath) {
   const parts = relPath.split(/[\\/]/);
-  return parts.some((p) => p.startsWith(".") || p === "node_modules") || ["_tendril", "_publications"].includes(parts[0]);
+  return parts.some((p) => p.startsWith(".") || p === "node_modules") || ["_tendril", "_publications"].includes(parts[0]) || parts[0].startsWith("~");
 }
 
 export function listFiles(dir) {
@@ -44,7 +44,7 @@ export function listFiles(dir) {
 function canonicalPath(path) {
   if (!path || path.normalize("NFC") !== path || path.length > 512 || path.startsWith("/") ||
       /[\\\x00-\x1f\x7f]/.test(path) || path.split("/").some(part => !part || part === "." || part === "..") ||
-      /^(?:_tendril|_publications)(?:\/|$)/.test(path)) throw new Error(`Unsafe publication path: ${path}`);
+      /^(?:_tendril|_publications)(?:\/|$)/.test(path) || path.startsWith("~")) throw new Error(`Unsafe publication path: ${path}`);
   return path;
 }
 

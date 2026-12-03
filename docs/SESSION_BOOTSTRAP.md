@@ -31,7 +31,7 @@ The host page selection identifies the delivery scope. `bytesToHex(genesisLogId(
 
 An account login is not a device grant. The agent token is not a device signer. A publisher grant is independent of data access and control administration. A page release does not initialize or replace an application session. The agent's grant lets it create the page keys and publish within the common publication capacity and the unclaimed page's 24-hour expiry; the owner later signs in to open the ready page, with its devices admitted into the existing membership without reset.
 
-See `setup.mjs`, `publish.mjs`, `helpers/prepare-host.mjs`, `helpers/page-data.mjs`, `helpers/browser-bootstrap.mjs` and `helpers/devices-view.mjs` in the tutorial. Private intents/signing identities/epoch keys remain outside `page/`.
+See `tendril page init|publish` (`@tendriller/kit/publish`), `@tendriller/kit/helpers/prepare-host`, `@tendriller/kit/helpers/page-data`, `@tendriller/kit/helpers/browser-bootstrap` and `@tendriller/kit/helpers/devices-view`. Private intents/signing identities/epoch keys remain outside `page/`.
 
 ## Local opening before network discovery
 
@@ -172,10 +172,15 @@ client's `syncEndpoint`. `POST sync/control` exchanges public facts and the
 public CAS they name. `POST sync/mailbox` exchanges opaque envelopes and
 requires reader membership; each envelope must name this log and an epoch the
 key group has reached, and anonymous authors need a `mailboxTag`. Replies report
-`accepted`, `rejected` (`{id, code, retryable?}`) and `casRejected`
-(`{hash, code, retryable?}`; a full quota is retryable); reply meta carries
+`accepted`, `rejected` (`{id, code, retryable?}`), `casRejected`
+(`{hash, code, retryable?}`; a full quota is retryable) and `unavailable` (ids the
+host lists but cannot serve: mailbox tombstones); reply meta carries
 `controlRevision`, `mailboxRevision`, `casWant` and `refused`. The link re-sends
-retryable refusals and surfaces permanent ones. A busy host answers 429 `sync_busy`. Agents sync with the
+retryable refusals (`rejected` once its retries are spent); a permanent refusal is
+`refused` and, like an `unavailable` id, leaves later comparisons without failing
+`converged` until the device's access changes. The session publishes them as
+`status.extensions.hostRefused` / `hostStorage`. Catch-up merges and materializes
+once per reconcile (`stageHttpSyncFacts`), not once per reply page. A busy host answers 429 `sync_busy`. Agents sync with the
 `participants:connect` scope. Both routes are relative to `/_tendril/` for a
 browser and `/api/agent/pages/<page>/` for an agent. See the
 [host participant protocol](PROTOCOL.md) for routing and access details.
@@ -193,7 +198,7 @@ Record shapes (hex keys, bigint milliseconds):
 - `$admission` member grants contain signing and wrap keys, reader/writer/administrator/publisher rights and optional scope or expiry.
 - `PageInvite {inviteId, role:'reader'|'writer'|'admin', binding:{kind:'email',email}|{kind:'open'}|{kind:'public',max}, expiresAtMs (kernel-enforced: non-administrator admissions at or after it are `invite_expired`), maxUses?, secretDigest (sha256 of the 32 secret bytes), revoked}`.
 - `$admission` members also record `admittedBy`. Host attestations are `chronolog/host-attestation/v2` payloads bound to `logId` and `expiresAtMs`; a member's admitted wrap key must match the attested one (`attestation_wrap_key_mismatch`).
-- `$keys.groups[id]` holds each key group's lockboxes (every box names its suite) or TreeKEM CAS references per epoch. `session.admitMember(...)` appends the grant and the `default` group's active and retained historical keys atomically. See [membership](MEMBERSHIP.md#key-groups-chronologgroups).
+- `$keys.groups[id]` holds each key group's lockboxes (every box names its suite) or TreeKEM CAS references per epoch. In a large group an epoch names a public-CAS lockbox set (`boxesRef` + `activeMembers`) instead of inline boxes, and a grant's box may be `{ ref }` to a CAS grant node; read a box with `resolveGrantedBox` / `readLockboxFromSet` (`@chronolog/peer-session`). `session.admitMember(...)` appends the grant and the `default` group's active and retained historical keys atomically. See [membership](MEMBERSHIP.md#key-groups-chronologgroups).
 
 `enroll` with an invite checks, in the page transaction, that the head holds that invite unrevoked and unexpired, the secret digest, the email binding against the account's verified email, and an early cap check (`maxUses`: one member for `open`/`email`, idempotent for the redeeming account; `public`: up to `max`). The cap itself is enforced by the `$admission` kernel, which counts `uses` and refuses a non-administrator admission past it (`invite_exhausted`); expiry is enforced only by the host. Errors are `invite_invalid` (malformed), `invite_unknown`, `invite_revoked`, `invite_expired`, `invite_secret_invalid`, `invite_email_mismatch`, `invite_redeemed` and `invite_exhausted`. Without a configured attestation key the enrollment actions fail 503 `attestation_unconfigured`.
 

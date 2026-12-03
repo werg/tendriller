@@ -54,21 +54,42 @@ export interface PeersClient extends AuthorityClient {
   setBootstrap(hints: PeerBootstrap): Promise<PeerBootstrap>;
   /** Explicit lookup on join/reconnect. No background polling is installed. */
   discover(options?: { readonly signal?: AbortSignal }): Promise<PeerDirectory>;
+  /** Fetch a content-addressed public snapshot by its SHA-256 hash. */
+  fetchSnapshotByHash?(hash: string, options?: { readonly signal?: AbortSignal }): Promise<{ readonly bytes: Uint8Array; readonly etag: string | null; readonly historyDigest: string | null } | null>;
+  /**
+   * The page's history head (`GET _tendril/history/head`, public logs): the history manifest and
+   * the tail as one sync-v3 CBOR message (`decodeHttpSyncPayload`; `meta.manifest` is the CBOR
+   * `tendril-history-manifest/v1`, `meta.controlTail` counts the leading control ops of `push`).
+   */
+  fetchHistoryHead?(options?: { readonly signal?: AbortSignal; readonly ifNoneMatch?: string }): Promise<
+    | { readonly notModified: true; readonly etag: string | null }
+    | { readonly bytes: Uint8Array; readonly etag: string | null }
+    | null
+  >;
+  /** Fetch one `tendril-history-segment/v1` the current manifest lists, by its SHA-256 hash. */
+  fetchHistorySegment?(hash: string, options?: { readonly signal?: AbortSignal }): Promise<Uint8Array | null>;
+  /** A host pass (`chronolog/host-attestation/v2`, `grant: 'pass'`, writer only) for an op's `attestation` on a public page with `passes`. */
+  requestPass?(publicKey: string, options?: { readonly signal?: AbortSignal }): Promise<{
+    readonly attestation: { readonly payload: Record<string, unknown>; readonly signature: string };
+    readonly capabilities: readonly string[];
+    readonly expiresAtMs: number;
+  }>;
   /** Socket-bound availability hints. Peer authentication and authority are verified independently. */
   advertise(advertisement: PeerAdvertisement, options?: { readonly signal?: AbortSignal }): Promise<PeerAdvertisementPresence>;
-  withdraw(peerId: string, options?: { readonly signal?: AbortSignal }): Promise<void>;
+  withdraw(peerId: string, options: { readonly instance: string; readonly signal?: AbortSignal }): Promise<void>;
   /** Receive ready on each watch connection, then directory-change invalidations. No idle polling. */
-  watchDiscovery(peerId: string, options?: PeerDiscoveryWatchOptions): PeerDiscoveryWatcher;
+  watchDiscovery(peerId: string, options: PeerDiscoveryWatchOptions & { readonly instance: string }): PeerDiscoveryWatcher;
   /** Hibernatable connection invitations; no heartbeat or application traffic. */
-  listenInvitations(peerId: string, options?: PeerInvitationOptions): PeerInvitationListener;
+  listenInvitations(peerId: string, options: PeerInvitationOptions & { readonly instance: string }): PeerInvitationListener;
   /** On-demand late-join/reconnect hint. Peer authentication remains independent. */
-  invite(peerId: string, invitation: PeerInvitation, options?: { readonly signal?: AbortSignal }): Promise<void>;
+  /** Delivers `invitation` to the connection `options.instance` of `peerId` only. */
+  invite(peerId: string, invitation: PeerInvitation, options: { readonly instance: string; readonly signal?: AbortSignal }): Promise<void>;
   rendezvous(channel: string, peerId: string, options?: PeerRendezvousOptions): PeerRendezvous;
   /** Two isolated binary lanes through the authenticated opaque relay. */
   relay(channel: string, peerId: string, options: PeerRelayOptions): PeerRelay;
 }
 export declare const PEER_RENDEZVOUS_PROTOCOL: 'tendriller.rendezvous.v2';
-export declare const PEER_RENDEZVOUS_LIMITS: Readonly<{ descriptionBytes: number; candidateBytes: number; maxCandidates: number; messageBytes: number; sessions: number; lifetimeMs: number }>;
+export declare const PEER_RENDEZVOUS_LIMITS: Readonly<{ descriptionBytes: number; candidateBytes: number; maxCandidates: number; messageBytes: number; sessions: number; sessionsPerDevice: number; pageSessions: number; pageSessionsPerParticipant: number; maxPageSessions: number; lifetimeMs: number }>;
 export declare function validatePeerDescription(value: unknown): PeerDescription;
 export declare function validatePeerIceCandidate(value: unknown): PeerIceCandidate | null;
 export declare function createPeerRendezvous(socket: PeerSocket, options?: PeerRendezvousOptions): PeerRendezvous;

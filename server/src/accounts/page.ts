@@ -149,7 +149,23 @@ function missingPageTransition(req: Request, id: string): Response | null {
   return html(renderMissingPageBody(id), 404);
 }
 
+/**
+ * Page sign-in. `silent=1` is the open-read page's first-visit check (router): it never prompts.
+ * A browser signed in to an account with access gets its page session as usual; any other outcome
+ * (no service session, no access, a missing page) returns to the page marked as checked.
+ */
 export async function routePageAuth(req: Request, env: Env, url: URL): Promise<Response> {
+  if (url.searchParams.get("silent") !== "1" || req.method !== "GET") return routePageAuthStep(req, env, url);
+  const id = url.searchParams.get("tendril") ?? "", key = url.searchParams.get("key") ?? "", bare = url.searchParams.get("bare") === "1";
+  if (!TENDRIL_ID_RE.test(id) || (!bare && !PAGE_KEY_RE.test(key))) return errorResponse(400, "bad_request", "Invalid page link");
+  const answered = env.ACCOUNTS && await serviceSession(req, env) ? await routePageAuthStep(req, env, url) : null;
+  if (answered && (answered.status === 302 || answered.status === 303) && /\/_tendril\/auth\/session\?code=/.test(answered.headers.get("Location") ?? "")) return answered;
+  await answered?.body?.cancel();
+  const verifiedHost = await resolveVerifiedPageHost(env, url.searchParams.get("host"), id);
+  return redirect(`${resolvedPageBase(env, id, key, verifiedHost, bare)}_tendril/auth/anonymous`);
+}
+
+async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Response> {
   if (!env.ACCOUNTS) return errorResponse(503, "unavailable", "Accounts database is not configured");
   const id = url.searchParams.get("tendril") ?? "";
   const bare = url.searchParams.get("bare") === "1";
@@ -202,7 +218,9 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
     if (owner.owner_account === session.accountId) {
       return issuePageCode(env, id, "", session.accountId, "owner", verifiedHost, true);
     }
-    return html("<section class=\"card\"><h1>This page belongs to another account</h1></section>", 403);
+    if (info.open_readers) return issuePageCode(env, id, "", session.accountId, "guest", verifiedHost, true);
+    const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
+    return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your dashboard.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(returnTo)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to dashboard</a></div></section>`, 403);
   }
 
   if (!infoRes.ok) {
@@ -254,9 +272,10 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
       return issuePageCode(env, id, key, session.accountId, "guest", customHost);
     }
     await orgClaim.body?.cancel();
-    return html("<section class=\"card\"><h1>This page belongs to another account</h1></section>", 403);
+    const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
+    return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your dashboard.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(`${returnTo}&choose=1`)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to dashboard</a></div></section>`, 403);
   }
-  if (info.role === "guest" && !owner.owner_account) return html("<section class=\"card\"><h1>Waiting for the owner to claim this page</h1></section>", 403);
+  if (info.role === "guest" && !owner.owner_account) return html(`<section class="card"><span class="eyebrow">Invitation</span><h1>Waiting for the owner to claim this page</h1><p class="lead">The page owner needs to open and claim this page before guests can join.</p><div class="actions"><a class="button secondary" href="/dashboard">Go to dashboard</a></div></section>`, 403);
   if (req.method !== "GET") return errorResponse(405, "method_not_allowed", "Use GET");
   if (info.role === "owner") {
     const identities = await verifiedIdentities(env, session.accountId);
@@ -353,16 +372,25 @@ export async function routeInvite(req: Request, env: Env, url: URL): Promise<Res
   const [, id, inviteId] = path;
   const session = await serviceSession(req, env);
   const controls = session ? "" : renderAuthControls(env, url.pathname, { compact: true });
+  const signedInNote = session?.email ? `<p class="fine">Signed in as <code>${escape(session.email)}</code>.</p>` : "";
+  const switchActions = session ? `<div class="actions" id="invite-switch" hidden><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(url.pathname)}"><button class="secondary sm" type="submit">Sign out &amp; switch account</button></form><a class="button ghost sm" href="/dashboard">Go to dashboard</a></div>` : "";
   const body = `<section class="card"><span class="eyebrow">Invitation</span><h1>Join a shared page</h1>
-<p class="lead" id="invite-status" role="status">${session ? "Checking your invitation…" : "Sign in to accept this invitation. Use the account the invitation was sent to."}</p>${controls}
+<p class="lead" id="invite-status" role="status">${session ? "Checking your invitation…" : "Sign in to accept this invitation. Use the account the invitation was sent to."}</p>${signedInNote}${controls}${switchActions}
 <span hidden id="invite-context" data-tendril="${id}" data-invite="${inviteId}" data-signed-in="${session ? "1" : "0"}"></span></section>`;
-  const script = `<script>(()=>{const c=document.getElementById('invite-context').dataset,s=document.getElementById('invite-status'),k='tendril-invite:'+c.invite;
+  const script = `<script>(()=>{const c=document.getElementById('invite-context').dataset,s=document.getElementById('invite-status'),sw=document.getElementById('invite-switch'),k='tendril-invite:'+c.invite;
 let f=location.hash.slice(1);const ok=v=>/^invite=[0-9a-f]{32}\\.[0-9a-f]{64}$/.test(v||'')&&v.slice(7,39)===c.invite;
 if(ok(f)){try{sessionStorage.setItem(k,f)}catch{}history.replaceState(null,'',location.pathname)}else{try{f=sessionStorage.getItem(k)||''}catch{f=''}}
-if(!ok(f)){s.textContent='This invitation link is incomplete. Ask the person who invited you for a new link.';return}
+if(!ok(f)){s.textContent='This invitation link is incomplete. Ask the person who invited you for a new link.';if(sw)sw.hidden=false;return}
 if(c.signedIn!=='1')return;
-fetch('/api/invites/redeem',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({tendril:c.tendril,fragment:f})})
-.then(r=>r.json().catch(()=>null).then(d=>{if(!r.ok||!d||!d.url){s.textContent=(d&&d.error&&d.error.message)||'This invitation cannot be used.';return}
-try{sessionStorage.removeItem(k)}catch{}location.replace(d.url+'#'+f)})).catch(()=>{s.textContent='Could not reach the service. Reload to try again.'})})();</script>`;
+const fail=m=>{s.textContent=m;if(sw)sw.hidden=false};
+let n=0;const go=()=>{fetch('/api/invites/redeem',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({tendril:c.tendril,fragment:f})})
+.then(r=>r.json().catch(()=>null).then(d=>{
+if(r.ok&&d&&d.url){try{sessionStorage.removeItem(k)}catch{}location.replace(d.url+'#'+f);return}
+const code=d&&d.error&&d.error.code;
+const retryable=!d||r.status>=500||r.status===429||code==='invite_busy'||code==='invite_unknown';
+if(retryable&&++n<=6){s.textContent=code==='invite_unknown'?'Waiting for this invitation to sync…':'Connection hiccup — retrying your invitation…';setTimeout(go,Math.min(5000,400*Math.pow(1.8,n-1)));return}
+fail((d&&d.error&&d.error.message)||(r.status>=500||!d?'Could not reach the service. Reload to try again.':'This invitation cannot be used.'));
+})).catch(()=>{if(++n<=6){s.textContent='Connection hiccup — retrying your invitation…';setTimeout(go,Math.min(5000,400*Math.pow(1.8,n-1)));return}fail('Could not reach the service. Reload to try again.')})};
+go()})();</script>`;
   return html(body, 200, script, env);
 }

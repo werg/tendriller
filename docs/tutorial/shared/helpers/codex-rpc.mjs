@@ -12,7 +12,13 @@ const MAX_FRAME = 1024 * 1024;
 export async function openCodexRpc({ remote, cwd, remoteAuthTokenEnv, timeoutMs = 30_000,
   signal, execute = executeFile, WebSocketImpl }) {
   signal?.throwIfAborted();
-  const WebSocket = WebSocketImpl ?? (await import('ws')).WebSocket;
+  let WebSocket = WebSocketImpl;
+  if (!WebSocket) {
+    try { WebSocket = (await import('ws')).WebSocket; }
+    catch {
+      throw failure('CODEX_RPC_WS_REQUIRED', 'Codex App Server RPC requires the optional ws package (npm install --save-exact ws@8.21.0).');
+    }
+  }
   const settings = { maxPayload: MAX_FRAME, handshakeTimeout: timeoutMs, perMessageDeflate: false };
   let address = remote;
   if (remote.startsWith('unix://')) {

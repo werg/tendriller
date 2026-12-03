@@ -4,6 +4,10 @@
 // model. Executors with real side effects live in driver.mjs under the same names.
 import { allocate, bump, callTabs, isOwnerProfile, liveTabs, openProfiles, profileById, revokedTabs, tabById } from './model.mjs';
 import { generateNoteText, noteToken } from './text.mjs';
+import { HISTORY_ACTIONS } from './history-actions.mjs';
+import { OPEN_ACTIONS } from './open-actions.mjs';
+import { HOSTED_ACTIONS } from './hosted-actions.mjs';
+import { FORK_ACTIONS } from './forks-actions.mjs';
 
 // Loading a document needs the network (page code is not saved for offline use by
 // default), so navigation-type actions only pick online profiles. Saving does not.
@@ -122,6 +126,48 @@ export const ACTIONS = ({
       const profile = profileById(model, params.profile);
       if (profile) profile.tabs = profile.tabs.filter(tab => tab.id !== params.tab);
     },
+  },
+  'browser.tabChurn': {
+    // Only in the `tabs` preset: other presets' pinned seeds keep their sequences.
+    weight: 0,
+    description: 'Open and close several tabs of one profile at once (docs/MULTI_TAB.md): new tabs, some closed while still booting, some existing tabs closed, some left hidden. Every tab networks for itself, so each tab left open must stay connected and converge.',
+    pre: model => openProfiles(model).some(profile => profile.online && profile.enrolled.length),
+    plan(rng, model) {
+      const profile = rng.pick(openProfiles(model).filter(item => item.online && item.enrolled.length));
+      const slug = rng.pick(profile.enrolled);
+      const open = [];
+      for (let i = 0, n = rng.int(1, 4); i < n; i++) open.push(`t${model.counters.tab + i}`);
+      // Closed during boot, after 0-3 s: closing a tab at any time must not hurt its siblings.
+      const closeEarly = open.filter(() => rng.chance(0.4)).map(id => ({ id, afterMs: rng.int(0, 3_000) }));
+      const early = new Set(closeEarly.map(item => item.id));
+      const kept = open.filter(id => !early.has(id));
+      // Then close existing tabs until the profile is back within its tab limit (at least one stays).
+      const existing = profile.tabs.map(tab => tab.id);
+      const close = [];
+      const total = () => existing.length - close.length + kept.length;
+      for (const id of existing) if (total() > 1 && (total() > model.config.maxTabsPerProfile || rng.chance(0.25))) close.push(id);
+      const remaining = [...existing.filter(id => !close.includes(id)), ...kept];
+      const hide = remaining.filter(() => rng.chance(0.4));
+      return { profile: profile.id, slug, open, closeEarly, close, hide };
+    },
+    effect(model, params) {
+      const profile = profileById(model, params.profile);
+      if (!profile) return;
+      for (const id of params.open) bump(model, 'tab', id);
+      const early = new Set(params.closeEarly.map(item => item.id));
+      profile.tabs = profile.tabs.filter(tab => !params.close.includes(tab.id));
+      for (const id of params.open) if (!early.has(id)) profile.tabs.push({ id, slug: params.slug, draft: '' });
+    },
+  },
+  'browser.detailNavigation': {
+    weight: 0,
+    description: 'Open and close a note detail without reloading the document or losing the draft.',
+    pre: model => onlineTabs(model).some(({ profile, tab }) => model.notes[tab.slug].some(note => note.status === 'saved' && note.profile === profile.id)),
+    plan(rng, model) {
+      const { profile, tab } = rng.pick(onlineTabs(model).filter(({ profile, tab }) => model.notes[tab.slug].some(note => note.status === 'saved' && note.profile === profile.id)));
+      return { profile: profile.id, tab: tab.id, slug: tab.slug };
+    },
+    effect() {},
   },
   'browser.navigate': {
     weight: 2,
@@ -379,6 +425,17 @@ export const ACTIONS = ({
       if (params.native) ACTIONS['agent.command'].effect(model, params.native, result?.native ?? null);
     },
   },
+  'reducer.slow': {
+    // Only in presets that ask for it: every device replays the call for seconds.
+    weight: 0,
+    description: 'Save an operation on a page\'s slow reducer topic (installed by the agent program on first use) whose single reducer call burns most of its fuel, seconds on every device; meanwhile every open tab and the agent program must keep answering reads, saving and staying connected.',
+    pre: model => agentRunning(model) && model.host === 'running' && model.shaping === null && !model.network && onlineTabs(model).length > 0,
+    plan(rng, model) {
+      // `burn`: the share of the topic's fuel budget the call uses.
+      return { ...pickLive(rng, model, { online: true }), burn: rng.pick([0.6, 0.75, 0.9]), seq: model.counters.slow ?? 0 };
+    },
+    effect(model, params) { model.counters.slow = Math.max(model.counters.slow ?? 0, params.seq + 1); },
+  },
   'net.shape': {
     weight: 1.5,
     description: 'Shape host traffic at the front Worker: latency and jitter, failed requests, truncated bodies.',
@@ -422,6 +479,7 @@ export const ACTIONS = ({
     effect(model, params = {}) {
       model.agent = 'running'; model.host = 'running'; model.network = null; model.shaping = null;
       for (const profile of model.profiles) Object.assign(profile, { open: true, online: true });
+      for (const visitor of model.open?.visitors ?? []) visitor.online = true;
       for (const item of params.reopen ?? []) {
         bump(model, 'tab', item.tab);
         const profile = profileById(model, item.profile);
@@ -567,7 +625,7 @@ export const MEDIA_ACTIONS = Object.freeze({
 });
 
 // Registered after every existing action (order of zero-weight entries never changes a draw).
-Object.freeze(Object.assign(ACTIONS, MEDIA_ACTIONS));
+Object.freeze(Object.assign(ACTIONS, MEDIA_ACTIONS, HISTORY_ACTIONS, OPEN_ACTIONS, HOSTED_ACTIONS, FORK_ACTIONS));
 
 export const actionNames = () => Object.keys(ACTIONS);
 
@@ -580,6 +638,7 @@ export const actionNames = () => Object.keys(ACTIONS);
  */
 export const PRESETS = Object.freeze({
   chaos: Object.freeze({}),
+  navigation: Object.freeze({ 'browser.detailNavigation': 12, 'browser.addNote': 8, 'browser.draftReload': 5, 'browser.reload': 3, 'publish': 2 }),
   membership: Object.freeze({ 'guest.join': 4, 'guest.approve': 5, 'guest.remove': 2.5, 'revoked.write': 3, 'browser.burst': 2,
     'agent.kill': 0.5, 'race.saveKill': 0.5, 'host.restart': 0.25 }),
   network: Object.freeze({ 'net.shape': 5, 'net.clear': 1.5, 'net.dropSockets': 3, 'agent.skew': 2, 'browser.enroll': 3, 'browser.burst': 3,
@@ -589,6 +648,16 @@ export const PRESETS = Object.freeze({
     'browser.offline': 0.5, 'browser.online': 2, 'browser.closeTab': 0.3, 'browser.closeProfile': 0, 'browser.reopenProfile': 2,
     'race.saveKill': 0, 'agent.kill': 0, 'agent.stop': 0, 'agent.pause': 0, 'agent.skew': 0, 'host.restart': 0,
     'publish': 0.3, 'net.shape': 0.5, 'net.clear': 1, 'net.dropSockets': 0.3, 'wait': 0.5 }),
+  // Long reducer calls (seconds on every device) among ordinary saves, enrollments, reloads and
+  // dropped sockets: devices must stay responsive, connected and convergent while they replay.
+  // Many tabs per profile, opened and closed at any time, some hidden (docs/MULTI_TAB.md): every
+  // tab networks for itself, so each must stay connected and converge.
+  tabs: Object.freeze({ 'browser.tabChurn': 6, 'browser.addNote': 5, 'browser.enroll': 2, 'browser.burst': 1.5, 'agent.command': 1,
+    'browser.reload': 1, 'browser.closeTab': 1, 'browser.offline': 0.5, 'browser.online': 1.5, 'net.dropSockets': 1, 'agent.kill': 0.3,
+    'host.restart': 0.2 }),
+  slow: Object.freeze({ 'reducer.slow': 6, 'browser.addNote': 6, 'browser.enroll': 3, 'agent.command': 3, 'browser.burst': 1.5,
+    'browser.secondTab': 1, 'browser.reload': 1, 'browser.navigate': 0.5, 'browser.offline': 0.5, 'browser.online': 1.5,
+    'net.dropSockets': 1, 'agent.kill': 0.3, 'host.restart': 0.2, 'wait': 0.5 }),
   // A call page beside the notes pages: participants join and leave, toggle camera, mic and screen,
   // reload and close the call; under dropped sockets, offline
   // spells, traffic shaping, agent kills and host restarts. Needs a fixture with a media page.
@@ -602,6 +671,43 @@ export const PRESETS = Object.freeze({
     'agent.kill': 0.8, 'agent.stop': 0.3, 'agent.pause': 0.3, 'race.saveKill': 0.3, 'host.restart': 0.5, 'agent.skew': 0.2 }),
   // Niche features mixed with the usual faults: read-only invitees trying to write, a lighter call
   // workload, and ordinary membership churn. Needs a fixture with a media page.
+  // Checkpoints and archived history: batches of notes for an administrator tab's checkpoint writer
+  // to seal, brand-new devices booting from the snapshot (and reloading), late operations stamped
+  // before it, under kills, offline spells, dropped sockets and host restarts. Wants --browsers 6.
+  history: Object.freeze({ 'history.fill': 3, 'history.seal': 4, 'history.join': 2, 'history.lateOp': 2, 'history.bigState': 1, 'release.recover': 1,
+    'browser.addNote': 4, 'browser.enroll': 1, 'browser.burst': 1, 'browser.reload': 1, 'browser.secondTab': 0.5, 'browser.navigate': 0.5,
+    'browser.offline': 1, 'browser.online': 2, 'browser.closeProfile': 0.3, 'agent.command': 1, 'agent.kill': 0.5, 'agent.stop': 0.3,
+    'race.saveKill': 0.3, 'host.restart': 0.3, 'net.dropSockets': 1, 'net.shape': 0.5, 'net.clear': 1, 'publish': 1.2, 'wait': 0.5,
+    'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0, 'revoked.write': 0, 'agent.pause': 0.2, 'agent.skew': 0 }),
+  // Key rotation under history: friends join, are approved and removed (each removal rotates the page
+  // key), removed devices try to write and read; meanwhile history fills, checkpoints seal (the host then
+  // moves pruned lockbox sets into cold `cas` segments, recorded by history.seal) and brand-new devices
+  // join after the rotations and boot from the snapshot. Wants --browsers 6.
+  keys: Object.freeze({ 'guest.join': 3, 'guest.approve': 4, 'guest.remove': 2.5, 'revoked.write': 2, 'history.fill': 2, 'history.seal': 2.5,
+    'history.join': 1.5, 'history.lateOp': 0.5, 'browser.addNote': 3, 'browser.burst': 1, 'browser.enroll': 1, 'agent.command': 1, 'browser.reload': 0.5,
+    'browser.offline': 0.5, 'browser.online': 1.5, 'agent.kill': 0.4, 'host.restart': 0.25, 'net.dropSockets': 0.5, 'agent.pause': 0, 'agent.skew': 0,
+    'net.shape': 0, 'publish': 0.2 }),
+  // An open-write page beside the notes pages: anonymous visitors save (online and offline), the
+  // agent program saves as a member and closes the page's history, under the usual faults. Needs a
+  // fixture with an open page.
+  open: Object.freeze({ 'open.visit': 3, 'open.anonWrite': 8, 'open.memberWrite': 3, 'open.anonOffline': 2, 'open.anonOnline': 3, 'open.close': 2,
+    'browser.addNote': 2, 'browser.enroll': 1, 'agent.command': 1, 'browser.offline': 0.5, 'browser.online': 1, 'agent.kill': 0.5, 'agent.stop': 0.2,
+    'host.restart': 0.3, 'net.dropSockets': 1.5, 'net.shape': 0.5, 'net.clear': 1, 'wait': 1, 'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0,
+    'revoked.write': 0, 'agent.pause': 0, 'agent.skew': 0, 'browser.draftReload': 0.5, 'browser.reload': 0.5 }),
+  // Hosted MCP on the open page: writes (some at the same moment as a visitor's Save) and reads through
+  // the host's MCP endpoint beside anonymous visitors and the agent, batches that push the page's
+  // public history toward archive segments, history closes, agent kills and host restarts (the hosted
+  // participant restores from its saved snapshot or the page checkpoint). Needs a fixture with an open page.
+  hosted: Object.freeze({ 'mcp.connect': 20, 'mcp.write': 6, 'mcp.read': 5, 'open.fill': 1.5, 'open.visit': 2, 'open.anonWrite': 4, 'open.memberWrite': 2,
+    'open.anonOffline': 1, 'open.anonOnline': 2, 'open.close': 1, 'browser.addNote': 1, 'browser.enroll': 0.5, 'agent.command': 0.5, 'agent.kill': 0.5,
+    'host.restart': 0.6, 'net.dropSockets': 1, 'wait': 1, 'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0, 'revoked.write': 0, 'agent.pause': 0,
+    'agent.skew': 0, 'net.shape': 0.3, 'net.clear': 1, 'browser.offline': 0.3, 'browser.online': 1 }),
+  // Forks of the open page (whose history open.fill pushes toward the archive) edited beside their
+  // parent, previewed and merged back, under kills and host restarts. Needs a fixture with an open page.
+  forks: Object.freeze({ 'fork.create': 3, 'fork.edit': 6, 'fork.merge': 2.5, 'source.publish': 1.5, 'open.fill': 1, 'open.memberWrite': 4, 'open.visit': 1.5, 'open.anonWrite': 3,
+    'open.anonOffline': 0.5, 'open.anonOnline': 1.5, 'open.close': 0.5, 'browser.addNote': 1, 'browser.enroll': 0.5, 'agent.command': 0.5, 'agent.kill': 0.5,
+    'agent.stop': 0.2, 'host.restart': 0.4, 'net.dropSockets': 1, 'wait': 0.5, 'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0, 'revoked.write': 0,
+    'agent.pause': 0, 'agent.skew': 0, 'net.shape': 0, 'browser.offline': 0.3, 'browser.online': 1 }),
   features: Object.freeze({ 'viewer.join': 2.5, 'viewer.write': 4, 'guest.join': 1, 'guest.approve': 2.5, 'guest.remove': 1, 'revoked.write': 1.5,
     'media.open': 2, 'media.join': 3, 'media.leave': 1, 'media.camera': 1.5, 'media.mic': 1.5, 'media.screen': 0.5, 'media.reload': 0.7,
     'media.close': 0.5,
@@ -651,8 +757,8 @@ export function applyEntry(model, entry, result, registry = ACTIONS) {
 }
 
 /** The entries of a log that would apply in a dry model run (results unknown). */
-export function applicableEntries(entries, { pages, browsers, network = false, hostRestart = true, accounts = false, shaping = false, skew = false }, createModel) {
-  const model = createModel({ pages, browsers, network, hostRestart, accounts, shaping, skew });
+export function applicableEntries(entries, { pages, browsers, network = false, hostRestart = true, accounts = false, shaping = false, skew = false, media = [], open = [] }, createModel) {
+  const model = createModel({ pages, browsers, network, hostRestart, accounts, shaping, skew, media, open });
   return entries.filter(entry => entry.name === 'heal'
     ? (ACTIONS.heal.effect(model, entry.params ?? {}), true)
     : applyEntry(model, entry, entry.name === 'browser.addNote' || entry.name === 'race.saveKill'
@@ -681,11 +787,20 @@ export function paramsStillValid(model, { name, params }) {
     const profile = profileById(model, params.profile);
     return Boolean(profile?.open && profile.online && profile.enrolled.includes(params.slug) && profile.tabs.length < model.config.maxTabsPerProfile);
   }
+  if (name === 'browser.tabChurn') {
+    const profile = profileById(model, params.profile);
+    if (!profile?.open || !profile.online || !profile.enrolled.includes(params.slug)) return false;
+    const early = new Set(params.closeEarly.map(item => item.id));
+    const existing = new Set(profile.tabs.map(tab => tab.id));
+    // New ids must still be unused; closed tabs must exist; at least one tab stays open.
+    return params.open.every(id => !existing.has(id)) && params.close.every(id => existing.has(id))
+      && profile.tabs.length - params.close.length + params.open.filter(id => !early.has(id)).length > 0;
+  }
   if (name === 'browser.navigate') {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
     return Boolean(profile?.open && profile.online && tab?.slug && tab.slug !== params.slug && (model.agent === 'running' || profile.enrolled.includes(params.slug)));
   }
-  if (['browser.addNote', 'race.saveKill', 'browser.draftReload', 'browser.reload', 'browser.reopenTab'].includes(name)) {
+  if (['browser.addNote', 'race.saveKill', 'browser.draftReload', 'browser.detailNavigation', 'browser.reload', 'browser.reopenTab', 'reducer.slow'].includes(name)) {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
     return Boolean(profile?.open && (name === 'browser.addNote' || name === 'race.saveKill' || profile.online) && tab?.slug
       && profile.enrolled.includes(tab.slug) && tab.slug === (params.slug ?? tab.slug));
@@ -700,7 +815,27 @@ export function paramsStillValid(model, { name, params }) {
   if (name === 'browser.reopenProfile') return Boolean(profileById(model, params.profile) && !profileById(model, params.profile).open);
   if (name === 'publish') return params.version > model.published[params.slug];
   if (name === 'media.open') { const profile = profileById(model, params.profile); return Boolean(profile?.open && profile.online && !profile.call && !profile.callRevoked); }
-  if (name === 'media.invite' || name === 'viewer.join') return !profileById(model, params.profile);
+  if (name === 'media.invite' || name === 'viewer.join' || name === 'history.join') return !profileById(model, params.profile);
+  if (name === 'fork.create') return !(model.forks ?? []).some(fork => fork.slug === params.slug);
+  if (name === 'fork.edit' || name === 'fork.merge') return (model.forks ?? []).some(fork => fork.slug === params.slug);
+  if (name === 'mcp.connect') return !model.mcp?.connected;
+  if (name === 'mcp.write') return !params.visitorNote || (model.open?.visitors ?? []).some(item => item.id === params.visitorNote.profile && item.tab === params.visitorNote.tab);
+  if (name.startsWith('open.')) {
+    const visitor = (model.open?.visitors ?? []).find(item => item.id === params.profile);
+    if (name === 'open.visit') return !visitor && !profileById(model, params.profile);
+    if (name === 'open.anonWrite') return Boolean(visitor && visitor.tab === params.tab && visitor.slug === params.slug);
+    if (name === 'open.anonOffline') return Boolean(visitor?.online);
+    if (name === 'open.anonOnline') return Boolean(visitor && !visitor.online);
+    return true;
+  }
+  if (name === 'history.bigState') {
+    const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
+    return Boolean(profile?.open && profile.online && tab?.slug === params.slug && profile.enrolled.includes(params.slug));
+  }
+  if (name === 'history.seal') {
+    const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
+    return Boolean(profile?.open && profile.online && isOwnerProfile(profile) && tab?.slug === params.slug && profile.enrolled.includes(params.slug));
+  }
   if (name === 'viewer.write') {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
     return Boolean(profile?.open && profile.role === 'reader' && tab?.slug === params.slug && profile.enrolled.includes(params.slug));
@@ -722,3 +857,5 @@ export function paramsStillValid(model, { name, params }) {
 
 /** Presets that need the fixture's media page (call template) and fake media devices. */
 export const MEDIA_PRESETS = Object.freeze(['media', 'features']);
+/** Presets that need the fixture's open-write page (agent-created, `--authority open`, signed-frontier history). */
+export const OPEN_PRESETS = Object.freeze(['open', 'hosted', 'forks']);

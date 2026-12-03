@@ -93,18 +93,23 @@ timers except the jittered checkpoint delay, which becomes a `dirty('checkpoint'
 
 ## 4. Host-sync coverage as a state machine
 
+One coverage per sync scope (`mailbox`: a private snapshot's envelopes; `control`: a public
+snapshot's operations), both the same pure reducer (`coverageTransition`) and object
+(`createCoverage` in `session/host-sync.mjs`).
+
 ```
-none ──cover(ids)──▶ covered ──round ok & reader──▶ backfilling ──reconciled──▶ held
-  ▲                    │  ▲                             │
-  └──────(rejected)────┘  └────(failed / not reader)────┘
+none ──cover(ids)──▶ covered ──round ok & reader & verifying──▶ backfilling ──reconciled──▶ held
+  ▲                    │  ▲   ──audit & reader──────────────────▲      │
+  └──────(rejected)────┘  └────────────(failed / not reader)───────────┘
 ```
 
-- `covered`: rounds reconcile the mailbox as if holding `ids` (today's `coveredMailbox`).
-- `backfilling`: one background reconcile without the cover. Entered only when readiness says
-  `reader`; on failure or a non-reader readiness it returns to `covered` (never drops the cover).
-- `held`: cover cleared. A rejected snapshot returns to `none` and schedules a mailbox round.
-- One `coverage` object replaces `cover`, `roundCovered`, `backfill`, `coveredClient`,
-  `backfillClient`; transitions are unit-tested without a session (pure reducer + effects).
+- `covered`: rounds reconcile the scope as if holding `ids`; the link skips the scope meanwhile.
+- `backfilling`: one background reconcile without the cover. Entered only when something replays
+  the covered facts: readiness `state === 'provisional'` (a `verify` bundle's verifying replay), or
+  an explicit audit (`hostSync.audit()`, then `session.auditSnapshot()`). A trusted bundle stays
+  `covered`, so its history is never downloaded or merged twice. On failure or a non-reader
+  readiness it returns to `covered` (never drops the cover).
+- `held`: cover cleared. A rejected snapshot returns to `none` and schedules a round.
 
 ## 5. Harness reflects production
 

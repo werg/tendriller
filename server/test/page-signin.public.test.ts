@@ -36,9 +36,82 @@ describe('page sign-in prompt', () => {
     expect(other.indexOf('Continue with GitHub')).toBeLessThan(other.indexOf('Continue with Google'));
   });
 
-  it('signing out forgets the remembered provider', async () => {
-    const res = await route(new Request(`${BASE}/auth/logout`, { method: 'POST', headers: { Origin: new URL(BASE).origin } }), withProviders);
+  it('signing out forgets the remembered provider and preserves a safe return_to path', async () => {
+    const origin = new URL(BASE).origin;
+    const res = await route(new Request(`${BASE}/auth/logout`, { method: 'POST', headers: { Origin: origin } }), withProviders);
+    expect(res.status).toBe(302);
+    expect(res.headers.get('Location')).toBe('/');
     expect(res.headers.getSetCookie().some(c => c.startsWith('__Host-tendriller-provider=;') && c.includes('Max-Age=0'))).toBe(true);
+
+    // Safe relative return_to is preserved on form submit.
+    const back = '/auth/page?tendril=abcdef234567&key=deadbeef&choose=1';
+    const withReturn = await route(new Request(`${BASE}/auth/logout`, {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ return_to: back }).toString(),
+    }), withProviders);
+    expect(withReturn.status).toBe(302);
+    expect(withReturn.headers.get('Location')).toBe(back);
+
+    // Open-redirect attempts are rejected and fall back to '/'.
+    for (const bad of ['https://evil.example/phish', '//evil.example/phish', '/\\evil.example']) {
+      const blocked = await route(new Request(`${BASE}/auth/logout`, {
+        method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ return_to: bad }).toString(),
+      }), withProviders);
+      expect(blocked.status).toBe(302);
+      expect(blocked.headers.get('Location')).toBe('/');
+    }
+  });
+
+  it('wrong-account recovery screens and on-log invite screens preserve the page URL through Sign out & switch account', async () => {
+    const h = await create();
+    const other = await create();
+    const wrongCookie = other.session!;
+    const key = new URL(h.page_url).pathname.split('/')[2];
+    const origin = new URL(BASE).origin;
+
+    // 1. Keyed private page opened while signed into the wrong account.
+    const keyedRes = await route(new Request(`${BASE}/auth/page?tendril=${h.id}&key=${key}`, {
+      headers: { Cookie: wrongCookie, Accept: 'text/html' },
+    }), withProviders);
+    expect(keyedRes.status).toBe(403);
+    const keyedHtml = await keyedRes.text();
+    const expectedKeyed = `/auth/page?tendril=${h.id}&key=${key}&choose=1`;
+    const matchKeyed = /name="return_to" value="([^"]+)"/.exec(keyedHtml);
+    expect(matchKeyed?.[1]?.replaceAll('&amp;', '&')).toBe(expectedKeyed);
+
+    // 2. Bare page URL opened while signed into the wrong account.
+    const bareRes = await route(new Request(`${BASE}/auth/page?tendril=${h.id}&bare=1`, {
+      headers: { Cookie: wrongCookie, Accept: 'text/html' },
+    }), withProviders);
+    expect(bareRes.status).toBe(403);
+    const bareHtml = await bareRes.text();
+    const matchBare = /name="return_to" value="([^"]+)"/.exec(bareHtml);
+    expect(matchBare?.[1]?.replaceAll('&amp;', '&')).toBe(`/auth/page?tendril=${h.id}&bare=1`);
+
+    // 3. On-log invitation screen preserves /invite/<page>/<inviteId> on Sign out & switch account.
+    const inviteId = 'a'.repeat(32);
+    const inviteRes = await route(new Request(`${BASE}/invite/${h.id}/${inviteId}`, {
+      headers: { Cookie: wrongCookie, Accept: 'text/html' },
+    }), withProviders);
+    expect(inviteRes.status).toBe(200);
+    const inviteHtml = await inviteRes.text();
+    const matchInvite = /name="return_to" value="([^"]+)"/.exec(inviteHtml);
+    expect(matchInvite?.[1]).toBe(`/invite/${h.id}/${inviteId}`);
+
+    // 4. Submitting the logout form signs out and redirects right back to the page sign-in prompt!
+    const switched = await route(new Request(`${BASE}/auth/logout`, {
+      method: 'POST',
+      headers: { Origin: origin, Cookie: wrongCookie, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ return_to: expectedKeyed }).toString(),
+    }), withProviders);
+    expect(switched.status).toBe(302);
+    expect(switched.headers.get('Location')).toBe(expectedKeyed);
+    const promptAfter = await route(new Request(`${BASE}${expectedKeyed}`), withProviders);
+    expect(promptAfter.status).toBe(200);
+    expect(await promptAfter.text()).toContain('Continue with GitHub');
   });
 
   it('page sign-out ends this browser\'s page session, clears its cookie, and the next navigation asks to sign in again', async () => {

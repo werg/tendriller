@@ -78,3 +78,11 @@ test('a rejected snapshot and an unknown catch-up state are reported with plain 
   assert.equal(report.assessment,'ready','a discarded snapshot is a notice, not a failure');
   assert.doesNotMatch(JSON.stringify(report),new RegExp('d'.repeat(64)),'diagnostics carry the count, not the bundle frontier');
 });
+test('a capability denial names the missing capability and how to obtain it, without echoing arbitrary text',()=>{
+  const finding=diagnosticFinding(Object.assign(Error('token=secret'),{code:'ENDPOINT_CAPABILITY_FORBIDDEN',method:'mergeFacts',
+    missingCapabilities:['replication','bad capability!','x'.repeat(80)]}));
+  assert.equal(finding.code,'ENDPOINT_CAPABILITY_FORBIDDEN');assert.deepEqual(finding.missingCapabilities,['replication']);
+  assert.match(finding.nextAction,/"replication"/);assert.match(finding.nextAction,/createBinding/);assert.match(finding.nextAction,/never elevated/);
+  assert.doesNotMatch(JSON.stringify(finding),/secret|mergeFacts/);
+  assert.match(diagnosticFinding({code:'ENDPOINT_CAPABILITY_FORBIDDEN'}).nextAction,/approved attachment capabilities/,'no claim without a known grant');
+});

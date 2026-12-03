@@ -1,7 +1,7 @@
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { build } from "esbuild";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
-import { cpSync, mkdirSync, existsSync, readdirSync, copyFileSync, rmSync, watch, writeFileSync, readFileSync } from "node:fs";
+import { cpSync, mkdirSync, existsSync, lstatSync, readdirSync, copyFileSync, rmSync, symlinkSync, watch, writeFileSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { CORE_RELEASE, CONTRACT_VERSION } from "../contract/index.mjs";
 import { RUNTIME_FEATURES, RUNTIME_RESOURCES } from "../runtime/resources.mjs";
 import { runtimeManifest } from "./runtime-manifest.mjs";
-import { buildOnboardingAssets } from "./onboarding.mjs";
+import { buildOnboardingAssets, TUTORIAL_FILES, tutorialSource } from "./onboarding.mjs";
 import { buildBootstrap } from "./build-bootstrap.mjs";
 import { buildReleaseChangelog } from "./release-changelog.mjs";
 
@@ -40,13 +40,14 @@ export async function buildPublicArtifacts() {
   if (packageVersion !== CORE_RELEASE) throw new Error("Package and public core release identities must agree");
   mkdirSync(dist, { recursive: true });
   for (const name of readdirSync(dist)) {
-    const artifact = /^tendriller-(sdk|runtime|engine|tools)-(.+)\.tgz$/.exec(name);
+    const artifact = /^tendriller-(sdk|runtime|engine|tools|kit)-(.+)\.tgz$/.exec(name);
     if (artifact && artifact[2] !== CORE_RELEASE) rmSync(join(dist, name));
   }
-  const runtime = join(dist, "runtime"), assets = join(runtime, "assets"), sdk = join(dist, "sdk");
+  const runtime = join(dist, "runtime"), assets = join(runtime, "assets"), sdk = join(dist, "sdk"), kit = join(dist, "kit");
   rmSync(runtime, { recursive: true, force: true });
   rmSync(sdk, { recursive: true, force: true });
-  mkdirSync(assets, { recursive: true }); mkdirSync(sdk, { recursive: true });
+  rmSync(kit, { recursive: true, force: true });
+  mkdirSync(assets, { recursive: true }); mkdirSync(sdk, { recursive: true }); mkdirSync(kit, { recursive: true });
   const common = { bundle: true, format: "iife", target: "es2022", minify: !watching && !process.env.NO_MINIFY, sourcemap: watching ? "inline" : false, logLevel: "warning" };
   const graphs = {};
   for (const [source, target, format] of [["runtime/src/index.ts", "tendril.js", "iife"], ["runtime/src/kernel.ts", "kernel.mjs", "esm"], ["runtime/src/sw.ts", "sw.js", "iife"], ["runtime/src/voice/index.ts", "voice.mjs", "esm"], ["runtime/src/voice/worker.ts", "voice-worker.js", "iife"], ["runtime/src/voice/pcm-worklet.ts", "voice-pcm-worklet.js", "iife"]]) {
@@ -118,13 +119,62 @@ export async function buildPublicArtifacts() {
       writeFileSync(join(sdk, folder, file), source);
     }
   }
-  writeJson(join(sdk, "package.json"), { name: "@tendriller/core", version: CORE_RELEASE, type: "module", description: "Tendriller page-host client and owned application session contract", exports: { ".": { types: "./client.d.mts", import: "./client.mjs" }, "./setup": { types: "./setup.d.mts", import: "./setup.mjs" }, "./authority": { types: "./authority.d.mts", import: "./authority.mjs" }, "./admission": { types: "./session/admission.d.mts", import: "./session/admission.mjs" }, "./blueprint": { types: "./session/blueprint.d.mts", import: "./session/blueprint.mjs" }, "./branches": { types: "./session/branches.d.mts", import: "./session/branches.mjs" }, "./browser-branches": { types: "./session/browser-branches.d.mts", import: "./session/browser-branches.mjs" }, "./broadcasts": { types: "./broadcasts.d.mts", import: "./broadcasts.mjs" }, "./connections": { types: "./connections.d.mts", import: "./connections.mjs" }, "./contract": { types: "./index.d.mts", import: "./index.mjs" }, "./onboarding": { types: "./onboarding.d.mts", import: "./onboarding.mjs" }, "./browser": { types: "./browser.d.mts" }, "./voice": { types: "./voice.d.mts" }, "./limits": { types: "./limits.d.mts", import: "./limits.mjs" }, "./application": { types: "./application.d.mts", import: "./application.mjs" }, "./signals": { types: "./signals.d.mts", import: "./signals.mjs" }, "./peers": { types: "./peers.d.mts", import: "./peers.mjs" }, "./archive": { types: "./archive.d.mts", import: "./archive.mjs" }, "./release-verify": { types: "./release-verify.d.mts", import: "./release-verify.mjs" }, "./probe": { types: "./transport-probe.d.mts", import: "./transport-probe.mjs" }, "./serverless": { types: "./serverless.d.mts", import: "./serverless.mjs" }, "./browser-owner": { types: "./session/browser.d.mts", import: "./session/browser.mjs" }, "./worker-owner": { types: "./session/worker.d.mts", import: "./session/worker.mjs" }, "./native-owner": { types: "./session/native.d.mts", import: "./session/native.mjs" }, "./ipc": { types: "./session/ipc.d.mts", import: "./session/ipc.mjs" }, "./participation": { types: "./session/participation.d.mts", import: "./session/participation.mjs" }, "./native-rtc": { types: "./session/native-rtc.d.mts", import: "./session/native-rtc.mjs" }, "./transport-diagnostics": { types: "./session/transport-diagnostics.d.mts", import: "./session/transport-diagnostics.mjs" }, "./diagnostics": { types: "./session/diagnostics.d.mts", import: "./session/diagnostics.mjs" }, "./timeline": { types: "./session/timeline.d.mts", import: "./session/timeline.mjs" }, "./publication-blobs": { types: "./session/publication-blobs.d.mts", import: "./session/publication-blobs.mjs" }, "./collaboration": { types: "./collaboration/index.d.mts", import: "./collaboration/index.mjs" }, "./schema": "./v3.json" }, peerDependencies: { "@chronolog/peer-session": "*" }, peerDependenciesMeta: { "@chronolog/peer-session": { optional: true } }, tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource } });
-  for (const [name, directory] of [["sdk", sdk], ["runtime", runtime]]) {
+  writeJson(join(sdk, "package.json"), { name: "@tendriller/core", version: CORE_RELEASE, type: "module", description: "Tendriller page-host client and owned application session contract", exports: { ".": { types: "./client.d.mts", import: "./client.mjs" }, "./setup": { types: "./setup.d.mts", import: "./setup.mjs" }, "./authority": { types: "./authority.d.mts", import: "./authority.mjs" }, "./admission": { types: "./session/admission.d.mts", import: "./session/admission.mjs" }, "./groups": { types: "./session/groups.d.mts", import: "./session/groups.mjs" }, "./blueprint": { types: "./session/blueprint.d.mts", import: "./session/blueprint.mjs" }, "./branches": { types: "./session/branches.d.mts", import: "./session/branches.mjs" }, "./browser-branches": { types: "./session/browser-branches.d.mts", import: "./session/browser-branches.mjs" }, "./source": { types: "./session/source.d.mts", import: "./session/source.mjs" }, "./source-tools": { types: "./source-tools.d.mts", import: "./source-tools.mjs" }, "./publication": { types: "./session/publication.d.mts", import: "./session/publication.mjs" }, "./private-publication": { types: "./session/private-publication.d.mts", import: "./session/private-publication.mjs" }, "./broadcasts": { types: "./broadcasts.d.mts", import: "./broadcasts.mjs" }, "./connections": { types: "./connections.d.mts", import: "./connections.mjs" }, "./contract": { types: "./index.d.mts", import: "./index.mjs" }, "./onboarding": { types: "./onboarding.d.mts", import: "./onboarding.mjs" }, "./browser": { types: "./browser.d.mts" }, "./voice": { types: "./voice.d.mts" }, "./limits": { types: "./limits.d.mts", import: "./limits.mjs" }, "./application": { types: "./application.d.mts", import: "./application.mjs" }, "./signals": { types: "./signals.d.mts", import: "./signals.mjs" }, "./peers": { types: "./peers.d.mts", import: "./peers.mjs" }, "./archive": { types: "./archive.d.mts", import: "./archive.mjs" }, "./release-verify": { types: "./release-verify.d.mts", import: "./release-verify.mjs" }, "./probe": { types: "./transport-probe.d.mts", import: "./transport-probe.mjs" }, "./serverless": { types: "./serverless.d.mts", import: "./serverless.mjs" }, "./home-unlock": "./session/home-unlock.mjs", "./home-sharing": "./session/home-sharing.mjs", "./browser-owner": { types: "./session/browser.d.mts", import: "./session/browser.mjs" }, "./worker-owner": { types: "./session/worker.d.mts", import: "./session/worker.mjs" }, "./native-owner": { types: "./session/native.d.mts", import: "./session/native.mjs" }, "./ipc": { types: "./session/ipc.d.mts", import: "./session/ipc.mjs" }, "./participation": { types: "./session/participation.d.mts", import: "./session/participation.mjs" }, "./native-rtc": { types: "./session/native-rtc.d.mts", import: "./session/native-rtc.mjs" }, "./transport-diagnostics": { types: "./session/transport-diagnostics.d.mts", import: "./session/transport-diagnostics.mjs" }, "./diagnostics": { types: "./session/diagnostics.d.mts", import: "./session/diagnostics.mjs" }, "./timeline": { types: "./session/timeline.d.mts", import: "./session/timeline.mjs" }, "./tunnel": { types: "./session/tunnel.d.mts", import: "./session/tunnel.mjs" }, "./publication-blobs": { types: "./session/publication-blobs.d.mts", import: "./session/publication-blobs.mjs" }, "./collaboration": { types: "./collaboration/index.d.mts", import: "./collaboration/index.mjs" }, "./schema": "./v3.json" }, peerDependencies: { "@chronolog/peer-session": "*" }, peerDependenciesMeta: { "@chronolog/peer-session": { optional: true } }, tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource } });
+  // Build standalone @tendriller/kit package from docs/tutorial/shared/ + built-in starter templates
+  // (never imported by server/ or runtime/). Including templates/ makes the standalone SEA binary
+  // and npm workspaces without copied templates/ fully self-contained.
+  cpSync(join(root, "docs/tutorial/shared"), kit, { recursive: true });
+  for (const file of TUTORIAL_FILES) {
+    if (!file.startsWith("templates/")) continue;
+    const destination = join(kit, file);
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(tutorialSource(root, file), destination);
+  }
+  writeJson(join(kit, "package.json"), {
+    name: "@tendriller/kit",
+    version: CORE_RELEASE,
+    type: "module",
+    description: "Versioned UI, worker, media, build helpers and starter templates for self-hosted Tendriller pages",
+    exports: {
+      ".": "./index.mjs",
+      "./package.json": "./package.json",
+      "./starter-bar": "./ui/public-starter-bar.mjs",
+      "./page-build": "./page-build.mjs",
+      "./publish": "./publish.mjs",
+      "./native-page": "./native-page.mjs",
+      "./connection": "./connection.mjs",
+      "./connect-view": "./connect-view.mjs",
+      "./local": "./local.mjs",
+      "./participant-lifecycle": "./participant-lifecycle.mjs",
+      "./cli-lifetime": "./cli-lifetime.mjs",
+      "./helpers/*": "./helpers/*.mjs",
+      "./ui/*": "./ui/*.mjs",
+      "./media/*": "./media/*.mjs",
+      "./observation/*": "./observation/*.mjs",
+    },
+    peerDependencies: { "@tendriller/core": CORE_RELEASE, "@chronolog/peer-session": "*" },
+    peerDependenciesMeta: { "@chronolog/peer-session": { optional: true } },
+    tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource },
+  });
+  for (const [name, directory] of [["sdk", sdk], ["runtime", runtime], ["kit", kit]]) {
     const result = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", dist], { cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }))[0];
     const target = join(dist, `tendriller-${name}-${CORE_RELEASE}.tgz`);
     copyFileSync(join(dist, result.filename), target);
     if (join(dist, result.filename) !== target) rmSync(join(dist, result.filename));
   }
+  // Link the built @tendriller/kit into repo node_modules so direct tests of docs/tutorial/
+  // templates and consumers resolve `@tendriller/kit/*` identically to installed workspaces.
+  if (existsSync(join(root, "node_modules"))) {
+    const scopeDir = join(root, "node_modules/@tendriller");
+    const kitLink = join(scopeDir, "kit");
+    mkdirSync(scopeDir, { recursive: true });
+    try { if (lstatSync(kitLink)) rmSync(kitLink, { recursive: true, force: true }); } catch {}
+    symlinkSync(kit, kitLink, "dir");
+  }
+  // Build the compiled Home Tendril static bundle into server/public/_tendril/home-bundle/
+  // sharing immutable runtime WASM chunks (`/_tendril/runtime/<id>/wasm/*`) so provisioned Homes
+  // carry zero duplicated WASM bytes and zero docs/tutorial/ imports enter server/src/.
+  await buildHomeBundle(sdk, kit, id);
   rmSync(join(out, '_tendril/starters'), { recursive: true, force: true });
   for (const name of ["agent.md", "AGENTS.md", "llms.txt"]) copyFileSync(join(root, name), join(out, name));
   rmSync(join(out, 'application-inbox.html'), { force: true });
@@ -142,7 +192,92 @@ export async function buildPublicArtifacts() {
   return manifest;
 }
 
-export async function buildEngine() {
+export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
+  const homeSrc = join(root, "docs/tutorial/templates/home");
+  const homeOut = join(out, "_tendril/home-bundle");
+  rmSync(homeOut, { recursive: true, force: true });
+  mkdirSync(homeOut, { recursive: true });
+  const sdkPkg = JSON.parse(readFileSync(join(sdkDir, "package.json"), "utf8"));
+  const kitPkg = JSON.parse(readFileSync(join(kitDir, "package.json"), "utf8"));
+  const resolvePkgExport = (dir, pkg, subpath) => {
+    const key = subpath ? `./${subpath}` : ".";
+    const direct = pkg.exports?.[key];
+    const target = typeof direct === "string" ? direct : direct?.import;
+    if (target) return join(dir, target);
+    for (const [pattern, val] of Object.entries(pkg.exports ?? {})) {
+      if (!pattern.includes("*")) continue;
+      const [prefix, suffix] = pattern.split("*");
+      if (key.startsWith(prefix) && key.endsWith(suffix)) {
+        const match = key.slice(prefix.length, suffix ? -suffix.length : undefined);
+        const mapped = (typeof val === "string" ? val : val?.import)?.replace("*", match);
+        if (mapped) return join(dir, mapped);
+      }
+    }
+    return null;
+  };
+  const tendrillerPackages = {
+    name: "tendriller-packages",
+    setup(builder) {
+      builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: "shared-sqlite-wasm", namespace: "runtime-wasm" }));
+      builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: "shared-qjs-wasm", namespace: "runtime-wasm" }));
+      builder.onLoad({ filter: /^shared-sqlite-wasm$/, namespace: "runtime-wasm" }, () => ({
+        contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/sqlite-cas.wasm`)};`,
+        loader: "js",
+      }));
+      builder.onLoad({ filter: /^shared-qjs-wasm$/, namespace: "runtime-wasm" }, () => ({
+        contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/quickjs-ng.wasm`)};`,
+        loader: "js",
+      }));
+      builder.onResolve({ filter: /^@tendriller\/(core|kit)(\/.*)?$/ }, args => {
+        const isCore = args.path.startsWith("@tendriller/core");
+        const rest = args.path.slice(isCore ? "@tendriller/core".length : "@tendriller/kit".length).replace(/^\//, "");
+        const resolved = resolvePkgExport(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, rest);
+        return resolved ? { path: resolved } : undefined;
+      });
+    },
+  };
+  await build({
+    entryPoints: [join(homeSrc, "page.mjs"), join(homeSrc, "worker.mjs")],
+    outdir: homeOut,
+    bundle: true,
+    format: "esm",
+    splitting: false,
+    minify: true,
+    target: "es2022",
+    entryNames: "[name]",
+    outExtension: { ".js": ".mjs" },
+    assetNames: "[name]-[hash]",
+    loader: { ".wasm": "file" },
+    plugins: [tendrillerPackages],
+    logLevel: "silent",
+  });
+  copyFileSync(join(homeSrc, "index.html"), join(homeOut, "index.html"));
+  const domainMod = await import(`${join(homeSrc, "domain.mjs")}?t=${Date.now()}`);
+  const tendrilManifest = JSON.parse(readFileSync(join(homeSrc, "tendril.json"), "utf8"));
+  writeJson(join(homeOut, "definition.json"), {
+    imports: domainMod.imports ?? {},
+    topics: domainMod.topics ?? {},
+    groups: tendrilManifest.groups ?? {},
+    ...(domainMod.agentGrant ? { agentGrant: domainMod.agentGrant } : {}),
+  });
+  const staticFiles = filesUnder(homeOut)
+    .map(p => relative(homeOut, p).replaceAll("\\", "/"))
+    .filter(p => p !== "manifest.json" && p !== "definition.json")
+    .map(rel => {
+      const data = readFileSync(join(homeOut, rel));
+      const ext = rel.slice(rel.lastIndexOf("."));
+      const type = ext === ".html" ? "text/html; charset=utf-8" : contentType(rel);
+      return { path: rel, type, size: data.length, sha256: sha256(data) };
+    });
+  writeJson(join(homeOut, "manifest.json"), {
+    format: "tendriller-home-bundle/v1",
+    entry: "index.html",
+    files: staticFiles,
+    definition: "definition.json",
+  });
+}
+
+async function buildEngine() {
   mkdirSync(join(dist, "engine"), { recursive: true });
   const authorityRoot = join(root, 'node_modules/@chronolog/authority');
   const authoritySnapshot = () => {

@@ -9,7 +9,10 @@
 // (and re-announces it); only when it is not does the same command run again under the same ID.
 
 export const CHAT_COMMAND = 'agentMessage';
+export const CHAT_RECEIPT_COMMAND = 'agentReceipt';
 export const CHAT_FEED_QUERY = 'agentFeed';
+/** The topics the chat command writes and the feed reads; each needs a `$reducers` binding. */
+export const CHAT_TOPICS = Object.freeze(['agent/message', 'agent/receipt']);
 
 const codeOf = error => String(error?.code ?? error?.message ?? '');
 const randomId = () => (typeof crypto?.randomUUID === 'function'
@@ -64,8 +67,33 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
     return Object.freeze({
       send: typeof backend?.command === 'function' && (commands === null || commands.includes(CHAT_COMMAND)),
       feed: typeof backend?.query === 'function' && (queries === null || queries.includes(CHAT_FEED_QUERY)),
+      // The standard request pipe declares both commands and writes the two chat topics.
+      standardPipe: commands !== null && commands.includes(CHAT_COMMAND) && commands.includes(CHAT_RECEIPT_COMMAND),
     });
   })();
+
+  /**
+   * Whether this page can take a chat message at all, judged before anyone types: the definition
+   * declares the `agentMessage` command and the `agentFeed` query, and `$reducers` binds both chat
+   * topics (genesis pins only the app's own topics, so a page built without them needs a later
+   * `$reducers` publication; checked for pages using the standard pipe). Bindings are read fresh (a publication can add them live); a backend
+   * that cannot show `$reducers` is judged by its definition alone.
+   */
+  async function readiness() {
+    const { send, feed, standardPipe } = await declared();
+    if (!send) return Object.freeze({ ready: false, reason: 'command_undeclared', missing: Object.freeze([CHAT_COMMAND]) });
+    if (!feed) return Object.freeze({ ready: false, reason: 'feed_undeclared', missing: Object.freeze([CHAT_FEED_QUERY]) });
+    // A page that maps the chat onto its own topics (declaring only agentMessage) is judged by its definition alone.
+    let bound = null;
+    if (standardPipe) try {
+      const topics = typeof backend?.topic === 'function' ? (await backend.topic('$reducers'))?.topics : null;
+      if (topics && typeof topics === 'object') bound = new Set(Object.keys(topics));
+    } catch { /* bindings are not readable here: trust the definition */ }
+    const unbound = bound ? CHAT_TOPICS.filter(topic => !bound.has(topic)) : [];
+    return unbound.length
+      ? Object.freeze({ ready: false, reason: 'topic_unbound', missing: Object.freeze(unbound) })
+      : Object.freeze({ ready: true, reason: null, missing: Object.freeze([]) });
+  }
 
   /** The stored operation for `operationId`, re-announced to peers, or null when none is stored. */
   const stored = async operationId => {
@@ -175,6 +203,7 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
 
   return Object.freeze({
     declared,
+    readiness,
     read,
     watch,
     send,

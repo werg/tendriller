@@ -1,3 +1,4 @@
+import { observationProofModules } from './observation-proof';
 /**
  * Chronolog blind-host control engine inside the Tendril Durable Object.
  *
@@ -8,30 +9,32 @@
  * `$keys`, `$seals` and `$publications` bit-for-bit like every replica, without
  * ever seeing encrypted application data or epoch keys.
  */
+import { versionTreeRoot } from './release-tree';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest,
-  recordDigest, signAdmissionCheckpoint, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
+  bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest, hasCheckpointCoverage,
+  recordDigest, signAdmissionCheckpoint, signHostPass, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
   type AdmissionCheckpointPayload, type AdmissionEvidence, type Signed,
 } from '@chronolog/authority';
 import {
-  ContentAddressedStore, MemoryBytesStore, createReplayCheckpoint, decodeSignedOperation, parseCasRef,
-  decodeLogGenesis, genesisLogId, type ControlAdmissionSummary,
+  ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, createReplaySqliteDriver, decodeSignedOperation, parseCasRef, putCoverage, readReplayCheckpoint,
+  decodeLogGenesis, genesisLogId, keyedMapEntries, MAX_CONTROL_OP_BYTES, type ControlAdmissionSummary, type KeyedMap,
 } from '@chronolog/peer-session/kernel';
 import {
   authorityRecord, authorityRecordBytes, type AuthorityRecord, type HostAppConfig, type HostApplication,
 } from '../../contract/authority.mjs';
-import { currentPrincipal, freshPrincipal, pageAccessAllowed, localAgentGrant, requireAgentScope, type Principal } from './access';
+import { currentPrincipal, freshPrincipal, pageAccessAllowed, accountActive, localAgentGrant, requireAgentScope, type Principal } from './access';
 import {
-  admissionAccounts, agentKeyHex, attestDevice, issueAgentAttestation, pendingAdmissions,
+  admissionAccounts, agentKeyHex, attestDevice, issueAgentAttestation, pageReferencedGroups, pendingAdmissions,
   prunePendingAdmissions, type InviteRedemption,
 } from './admissions';
 import { selectedApplication } from './application';
 import { asBytes, blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
 import {
   GENESIS_KEY, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
-  isBlocked, isReader, listCheckpointRows, listControlCasRows, listControlOpRows, principalKeys, readStoredGenesisBytes, recordMemberAccount,
-  publications, requirePrincipalRole, rosterKeys, servedRelease, storedKernelOp, verifyPublicControlOp,
+  isBlocked, isReader, listCheckpointRows, listControlCasRows, listHotControlOpRows, principalKeys, readStoredGenesisBytes, recordMemberAccount,
+  memberAccountIds, publicationsBranches, requirePrincipalRole, rosterKeys, servedRelease, servedReleasesByBranch, storedKernelOp, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
 import { commitControlState, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
@@ -42,26 +45,87 @@ import { closePeerHubStream, type PeerState } from './peers';
 import { hostAttestationKey, loadHostAttestationIdentity } from './host-attestation';
 import { isAllowedPageHost } from './hostnames';
 import { HttpError, json, readJson } from './http';
-import { listMailboxCasRows, listMailboxOpRows, MailboxInputError } from './mailbox';
+import { listMailboxCasRows, MailboxInputError } from './mailbox';
+import { historyRowsRemoved, loadControlCasRows, loadControlOpRows, publicHistory, scheduleHistoryArchive } from './history-archive';
 import { accountRequiresParanoid, forbiddenDowngrades, requireParanoidFor } from './paranoid';
 import { recordColdVisit } from './app-snapshot';
+import { notifyPublicationWatchers } from './publication-watch';
 import { pageUrl, publicBase } from './urls';
+import { dispatchDeviceAttestedToParticipants } from './cloud-participants';
+import './steward';
 import type { Tendril } from './tendril';
 
 const CONFIG = 'application_configuration';
 const ENROLLMENT_NONCES = 'enrollment_nonces';
-const MAX_PUBLIC_OPS = 2048;
-/** Control ops a non-administrator author may hold; administrators keep a reserve for revocations. */
-const MAX_CONTROL_OPS_PER_AUTHOR = 256;
-const ADMINISTRATOR_RESERVE = 256;
 /**
- * Public control CAS the host retains: referenced nodes only, each at most
- * `nodeBytes`, together at most `nodes` / `totalBytes`. Not frozen so tests can
- * exercise per-hash quota refusals without uploading megabytes.
+ * Stored public control ops: `total` for the page, `perAuthor` for a non-administrator author, and
+ * the last `administratorReserve` slots kept for administrators' revocations. Stored ops are the
+ * page's complete control history (cold boot, snapshot coverage, notarization and sync's id sets
+ * all read it); nothing deletes them. Not frozen so tests can exercise the refusals.
  */
-export const CONTROL_CAS_LIMITS = { nodes: 1024, nodeBytes: 512 * 1024, totalBytes: 8 * 1024 * 1024 };
+export const CONTROL_OP_LIMITS = { total: 65_536, perAuthor: 4096, administratorReserve: 1024 };
+/**
+ * Public control CAS the host retains: referenced nodes only, each at most `nodeBytes`. Together
+ * at most `nodes` / `totalBytes` (reducer code, packages, publication trees, TreeKEM nodes), plus
+ * an allowance the accepted `$keys` state earns (`controlCasQuota`): CAS lockbox sets and grant
+ * nodes of large key groups (Chronolog `chronolog-lockbox-set/v1`, `chronolog-lockbox-grant/v1`)
+ * grow with members x rotations, ~2.5 KB per X-Wing box, so a fixed 8 MB held only ~3 rotations
+ * of a 1,000-member group. The allowance is `lockboxBytes` per recipient of each lockbox-set
+ * epoch (plus `lockboxSetNodes` nodes) and per granted `{ ref }` box, capped at `maxNodes` /
+ * `maxTotalBytes` whatever the state says. Not frozen so tests can exercise per-hash quota
+ * refusals without uploading megabytes.
+ */
+export const CONTROL_CAS_LIMITS = {
+  nodes: 4096, nodeBytes: 2 * 1024 * 1024, totalBytes: 32 * 1024 * 1024,
+  lockboxBytes: 4 * 1024, lockboxSetNodes: 258,
+  // The host replays control with every retained node in memory (`control-replay.ts`), within
+  // the Durable Object's 128 MB isolate: the ceiling leaves room for the kernel.
+  maxNodes: 16_384, maxTotalBytes: 48 * 1024 * 1024,
+};
+
+/**
+ * The control CAS quota of a judged control state: the base limits plus the allowance its
+ * `$keys` lockbox sets (`boxesRef` + `activeMembers`) and CAS grant boxes (`{ ref }`) earn. Only
+ * state the `chronolog/groups` reducer accepted counts (every box it names is validated against
+ * a member's keys), and the result never exceeds `maxNodes` / `maxTotalBytes`.
+ */
+export function controlCasQuota(state: ControlState): { nodes: number; totalBytes: number } {
+  const limits = CONTROL_CAS_LIMITS;
+  let nodes = limits.nodes, totalBytes = limits.totalBytes;
+  const keys = state.control.topics.$keys as { groups?: Record<string, { epochs?: Record<string, unknown> } | undefined> } | null | undefined;
+  const grantRefs = new Set<string>();
+  for (const group of Object.values(keys?.groups ?? {})) {
+    for (const entry of Object.values(group?.epochs ?? {})) {
+      if (!entry || typeof entry !== 'object') continue;
+      const epoch = entry as { boxesRef?: unknown; activeMembers?: unknown; boxes?: unknown };
+      if (typeof epoch.boxesRef === 'string') {
+        const recipients = Array.isArray(epoch.activeMembers) ? epoch.activeMembers.length : 0;
+        nodes += limits.lockboxSetNodes;
+        totalBytes += (recipients + 1) * limits.lockboxBytes;
+      }
+      // Every keyed-map form Chronolog writes: flat, one bucket level, or two levels beyond 128 buckets.
+      for (const [, box] of keyedMapEntries(epoch.boxes as KeyedMap<unknown> | undefined)) {
+        const ref = box && typeof box === 'object' ? (box as { ref?: unknown }).ref : undefined;
+        if (typeof ref !== 'string') continue;
+        grantRefs.add(ref);
+        totalBytes += limits.lockboxBytes;
+      }
+    }
+  }
+  nodes += grantRefs.size;
+  // A verified checkpoint keeps its replay derivation, output and coverage graph in control CAS.
+  if (state.control.admission.verifiedEvidence.some(ev => hasCheckpointCoverage(ev.payload))) {
+    nodes += REPLAY_CHECKPOINT_CAS_NODES;
+    totalBytes += REPLAY_CHECKPOINT_CAS_BYTES;
+  }
+  return { nodes: Math.min(nodes, limits.maxNodes), totalBytes: Math.min(totalBytes, limits.maxTotalBytes) };
+}
 const MAX_PUBLIC_CAS_BYTES = CONTROL_CAS_LIMITS.nodeBytes;
 const MAX_CHECKPOINTS = 256;
+const MAX_CHECKPOINT_BYTES = 256 * 1024;
+const REPLAY_CHECKPOINT_CAS_NODES = 4096;
+const NOTARY_REPLAY_BYTES = 24 * 1024 * 1024;
+const REPLAY_CHECKPOINT_CAS_BYTES = 24 * 1024 * 1024;
 const ENROLLMENT_PROOF_WINDOW_MS = 300_000;
 
 export const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
@@ -146,7 +210,7 @@ export function withUnconfiguredApplication<T>(t: Tendril, work: () => Promise<T
 /** An anonymous visitor through an open public link. */
 export function isAnonymousPrincipal(t: Tendril, principal: Principal): boolean {
   const current = currentPrincipal(t, principal);
-  return current?.kind === 'page' && current.openPublic === true;
+  return current?.kind === 'page' && current.openPublic === true && current.accountId === null;
 }
 
 /**
@@ -156,9 +220,17 @@ export function isAnonymousPrincipal(t: Tendril, principal: Principal): boolean 
  * history window are not judged.
  */
 function reconcileWithdrawnVersions(t: Tendril, state: ControlState): void {
-  const { current, history } = publications(state);
-  const live = new Set([current, ...history].flatMap(release => release ? [release.opId] : []));
-  const judgedFrom = history.length >= PUBLICATION_HISTORY_WINDOW ? history[0]!.timestampMs : -Infinity;
+  const { defaultBranch, branches } = publicationsBranches(state);
+  const live = new Set<string>();
+  let judgedFrom = -Infinity;
+  for (const [name, entry] of Object.entries(branches)) {
+    if (entry.current) live.add(entry.current.opId);
+    for (const release of entry.history) live.add(release.opId);
+    const windowSize = name === defaultBranch ? PUBLICATION_HISTORY_WINDOW : 32;
+    if (entry.history.length >= windowSize) {
+      judgedFrom = Math.max(judgedFrom, entry.history[0]!.timestampMs);
+    }
+  }
   const withdrawn = t.db.all<{ k: string; v: string; author_ts: number }>(
     "SELECT m.k, m.v, o.author_ts FROM meta m JOIN control_ops o ON o.op_id = substr(m.k, 13) WHERE m.k >= 'pub_version:' AND m.k < 'pub_version;'")
     .filter(row => !live.has(row.k.slice('pub_version:'.length)) && row.author_ts >= judgedFrom)
@@ -191,12 +263,21 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
   }
   const mergedKnown = [...new Set([...previousReaders, ...named])].sort();
   if (mergedKnown.length !== previousReaders.size || mergedKnown.some(k => !previousReaders.has(k))) t.db.set('known_readers', mergedKnown);
+  // Host access for an account's new devices follows its on-log membership (access.ts): derived
+  // from the replayed log here, never a separate host-side list.
+  const memberAccounts = memberAccountIds(state);
+  if (JSON.stringify(t.db.get<string[]>('member_account_ids', [])) !== JSON.stringify(memberAccounts)) t.db.set('member_account_ids', memberAccounts);
 
   // A source operation's author role is judged in canonical replay, including
   // the parent's pre-origin history. A child block must not erase that history.
+  // Archived rows are purged too: the history segments that held them are rewritten without them.
+  let purged = false;
   for (const pk of roster.blockedAuthors) {
+    if (!t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE author = ? AND log_id = ? LIMIT 1', pk, state.logId)) continue;
     t.db.run('DELETE FROM mailbox_ops WHERE author = ? AND log_id = ?', pk, state.logId);
+    purged = true;
   }
+  if (purged) historyRowsRemoved(t, state);
   if (revokedKeys.size > 0) {
     for (const ws of t.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as { peerId?: string; remotePeerId?: string } | null;
@@ -214,7 +295,31 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
     }
   }
 
-  const effectiveRelease = servedRelease(state);
+  const { defaultBranch } = publicationsBranches(state);
+  if (t.db.get<string>('default_branch', 'main') !== defaultBranch) t.db.set('default_branch', defaultBranch);
+  const byBranch = servedReleasesByBranch(state);
+  const priorBranchRows = new Map(
+    t.db.all<{ branch: string; version: number; op_id: string }>('SELECT branch, version, op_id FROM branch_versions').map(r => [r.branch, r]),
+  );
+  let branchVersionsChanged = false;
+  for (const [branch, { release, finalized }] of byBranch) {
+    const mapped = t.db.get<number | null>(`pub_version:${release.opId}`, null);
+    if (mapped !== null) {
+      const prev = priorBranchRows.get(branch);
+      if (!prev || prev.version !== mapped || prev.op_id !== release.opId) branchVersionsChanged = true;
+      t.db.run(
+        `INSERT INTO branch_versions(branch, version, op_id, finalized) VALUES(?, ?, ?, ?)
+         ON CONFLICT(branch) DO UPDATE SET version = excluded.version, op_id = excluded.op_id, finalized = excluded.finalized`,
+        branch, mapped, release.opId, finalized ? 1 : 0,
+      );
+      priorBranchRows.delete(branch);
+    }
+  }
+  for (const stale of priorBranchRows.keys()) {
+    branchVersionsChanged = true;
+    t.db.run('DELETE FROM branch_versions WHERE branch = ?', stale);
+  }
+  const effectiveRelease = servedRelease(state, defaultBranch);
   const currentVersion = t.db.get<number>('current', 0);
   if (effectiveRelease === null) {
     if (currentVersion > 0 && t.db.get<boolean>('publications_managed', false)) t.db.set('current', 0);
@@ -222,6 +327,7 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
     const mapped = t.db.get<number | null>(`pub_version:${effectiveRelease.opId}`, null);
     if (mapped !== null && mapped !== currentVersion) t.db.set('current', mapped);
   }
+  if (branchVersionsChanged || t.ctx.getWebSockets('publication-watch').length > 0) notifyPublicationWatchers(t);
   reconcileWithdrawnVersions(t, state);
 
   const groupPolicy = admissionPolicy(state)?.groupPolicy;
@@ -232,11 +338,24 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
     : null;
   if (JSON.stringify(t.db.get('onlog_group_rules', null)) !== JSON.stringify(rules)) {
     if (rules) t.db.set('onlog_group_rules', rules); else t.db.del('onlog_group_rules');
+  }
+  // The webhook index of every group this page's signed policies name: admission rules, and
+  // branch `read.groups` (as `read:<group>` reader rows), so a group change reaches this page.
+  const ruleGroups = new Set((rules ?? []).map(rule => rule.group));
+  const index = [
+    ...(rules ?? []).map(rule => ({ ruleId: rule.ruleId, group: rule.group, role: rule.role })),
+    ...[...pageReferencedGroups(state)].filter(g => !ruleGroups.has(g)).sort().map(group => ({ ruleId: `read:${group}`, group, role: 'reader' as const })),
+  ];
+  if (JSON.stringify(t.db.get('onlog_group_index', [])) !== JSON.stringify(index)) {
+    t.db.set('onlog_group_index', index);
+    // A policy that starts or stops naming a group changes members' attested groups: wake the
+    // administrators' admission duties to fetch and submit the refreshed attestations.
+    notifyDiscoveryWatchers(t, 'a');
     if (t.env.ACCOUNTS) {
       const nowMs = t.now();
       t.afterCommit(() => t.env.ACCOUNTS.batch([
         t.env.ACCOUNTS.prepare('DELETE FROM page_group_rules WHERE page_id = ?').bind(t.tid),
-        ...(rules ?? []).map(rule => t.env.ACCOUNTS.prepare('INSERT INTO page_group_rules (page_id, rule_id, group_id, role, created_at) VALUES (?, ?, ?, ?, ?)')
+        ...index.map(rule => t.env.ACCOUNTS.prepare('INSERT INTO page_group_rules (page_id, rule_id, group_id, role, created_at) VALUES (?, ?, ?, ?, ?)')
           .bind(t.tid, rule.ruleId, rule.group, rule.role, nowMs)),
       ]).then(() => undefined, () => undefined));
     }
@@ -252,12 +371,15 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
     const vRow = t.db.one<{ entry: string }>('SELECT entry FROM versions WHERE version = ?', currentVersion);
     if (vRow) {
       const files = t.db.all<{ path: string; hash: string; size: number; type: string }>('SELECT path, hash, size, type FROM version_files WHERE version = ? ORDER BY path', currentVersion);
-      if (files.length > 0) seededVersion = { version: currentVersion, entry: vRow.entry, files };
+      const treeRoot = versionTreeRoot(t, currentVersion);
+      if (files.length > 0) seededVersion = { version: currentVersion, entry: vRow.entry, files, ...(treeRoot ? { treeRoot } : {}) };
     }
   }
   const genesisRec = t.db.get<AuthorityRecord | null>(GENESIS_KEY, null);
   const controlSnapshot = options.includeControl && genesisRec !== null && state ? await bootstrapControlSnapshot(t, state) : null;
-  const controlOps = options.includeControl && genesisRec !== null ? listControlOpRows(t) : [];
+  // With a served control bundle, only the ops it does not cover (a device that trusts it needs no
+  // history); without one, the complete control log, archived ops loaded back from their segments.
+  const controlOps = options.includeControl && genesisRec !== null ? (controlSnapshot ? listHotControlOpRows(t) : await loadControlOpRows(t)) : [];
   const controlCas = options.includeControl && state ? await bootstrapControlCas(t, state, controlOps, controlSnapshot?.executionState) : [];
   // Only a never-opened device reads the control bootstrap: count it (app-snapshot.ts).
   if (options.includeControl && genesisRec !== null) recordColdVisit(t);
@@ -348,8 +470,8 @@ const memberKey = (state: ControlState, key: string): boolean =>
  *   devices must observe their own admission); anonymous public visitors may only
  *   read unless the log is open-write.
  * - Ops the kernel rejects whose author is not a member are not stored.
- * - A non-administrator author may hold at most `MAX_CONTROL_OPS_PER_AUTHOR` ops,
- *   and the last `ADMINISTRATOR_RESERVE` slots are kept for administrators.
+ * - A non-administrator author may hold at most `CONTROL_OP_LIMITS.perAuthor` ops,
+ *   and the last `CONTROL_OP_LIMITS.administratorReserve` slots are kept for administrators.
  */
 export interface ControlSyncInput {
   /** Signed public `$*` control operations. */
@@ -406,22 +528,24 @@ export async function syncControlState(
   const storedOpIds = new Set(t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops').map(row => row.op_id));
   const newOps: VerifiedControlOp[] = [];
   for (const raw of incomingOpsRaw) {
-    if (raw.byteLength > 256 * 1024) throw new HttpError(413, 'operation_too_large');
+    if (raw.byteLength > MAX_CONTROL_OP_BYTES) throw new HttpError(413, 'operation_too_large');
     const verified = await verifyPublicControlOp(raw, undefined, true);
     if (!storedOpIds.has(verified.opId) && !newOps.some(n => n.opId === verified.opId)) newOps.push(verified);
   }
   const storedClosed = new Map(listCheckpointRows(t).map(row => [row.scope_id, row.closed_through]));
   const decodedCheckpoints: Array<{ cp: AdmissionEvidence; raw: Uint8Array; scopeId: string; closedThroughMs: number }> = [];
   for (const raw of incomingCheckpointsRaw) {
-    if (raw.byteLength > 256 * 1024) throw new HttpError(413, 'checkpoint_too_large');
+    if (raw.byteLength > MAX_CHECKPOINT_BYTES) throw new HttpError(413, 'checkpoint_too_large');
     let cp: AdmissionEvidence;
     try { cp = decodeRecord<AdmissionEvidence>(raw); } catch { throw new HttpError(400, 'checkpoint_invalid'); }
     const payload = cp && typeof cp === 'object' && cp.payload && typeof cp.payload === 'object' && !Array.isArray(cp.payload)
       ? cp.payload as Record<string, unknown> : null;
     if (!cp || typeof cp !== 'object' || typeof cp.kind !== 'string' || !payload || payload.logId !== logId) throw new HttpError(400, 'checkpoint_invalid');
-    const scopeId = typeof payload.scopeId === 'string' && payload.scopeId.length > 0 ? payload.scopeId : 'default';
+    const independent = cp.kind === 'observation' || cp.kind === 'key-exposure';
+    const scopeId = independent ? `fact:${await evidenceDigest(cp)}` : typeof payload.scopeId === 'string' && payload.scopeId.length > 0 ? payload.scopeId : 'default';
+    if (!independent && scopeId.startsWith('fact:')) throw new HttpError(400, 'checkpoint_scope_invalid');
     const closed = payload.closedThroughMs;
-    const closedThroughMs = typeof closed === 'bigint' ? Number(closed) : typeof closed === 'number' ? closed : 0;
+    const closedThroughMs = independent ? 0 : typeof closed === 'bigint' ? Number(closed) : typeof closed === 'number' ? closed : 0;
     // A scope keeps its newest evidence: an older checkpoint a replica still holds never replaces it.
     const stored = storedClosed.get(scopeId);
     if (stored !== undefined && stored >= closedThroughMs) continue;
@@ -447,9 +571,9 @@ export async function syncControlState(
   for (const [author, count] of perAuthor) {
     if (isAdministrator(current, author)) continue;
     const stored = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops WHERE author = ?', author)?.n ?? 0;
-    if (stored + count > MAX_CONTROL_OPS_PER_AUTHOR) throw new HttpError(413, 'control_author_quota');
+    if (stored + count > CONTROL_OP_LIMITS.perAuthor) throw new HttpError(413, 'control_author_quota');
   }
-  const limit = nonAdministrator ? MAX_PUBLIC_OPS - ADMINISTRATOR_RESERVE : MAX_PUBLIC_OPS;
+  const limit = CONTROL_OP_LIMITS.total - (nonAdministrator ? CONTROL_OP_LIMITS.administratorReserve : 0);
   if (storedOpIds.size + newOps.length > limit) throw new HttpError(413, 'public_ops_limit');
 
   const candidate = {
@@ -464,7 +588,7 @@ export async function syncControlState(
     const newCps: typeof decodedCheckpoints = [];
     if (decodedCheckpoints.length > 0) {
       if (state.control.admission.equivocations.length > 0) throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence triggered equivocation');
-      const verifiedDigests = new Set(await Promise.all(state.control.admission.verifiedEvidence.map(ev => evidenceDigest(ev))));
+      const verifiedDigests = new Set(await Promise.all([...state.control.admission.verifiedEvidence, ...state.control.verifiedFactEvidence].map(ev => evidenceDigest(ev))));
       for (const item of decodedCheckpoints) {
         if (!verifiedDigests.has(await evidenceDigest(item.cp))) {
           throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence failed policy or handoff verification');
@@ -472,8 +596,9 @@ export async function syncControlState(
         newCps.push(item);
       }
     }
-    const existingCheckpoints = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM checkpoints')?.n ?? 0;
-    if (existingCheckpoints + newCps.length > MAX_CHECKPOINTS) throw new HttpError(413, 'checkpoints_limit');
+    const existingScopes = new Set(t.db.all<{ scope_id: string }>('SELECT DISTINCT scope_id FROM checkpoints').map(r => r.scope_id));
+    for (const item of newCps) existingScopes.add(item.scopeId);
+    if ([...existingScopes].filter(id => !id.startsWith('fact:')).length > MAX_CHECKPOINTS || [...existingScopes].filter(id => id.startsWith('fact:')).length > 4096) throw new HttpError(413, 'checkpoints_limit');
 
     const snapshotCas = await controlSnapshotReferencedCas(t, state,
       new Map([...listControlCasRows(t), ...newCas].map(node => [node.hash, node.bytes])));
@@ -481,27 +606,43 @@ export async function syncControlState(
     const staleCas = [...storedCasHashes].filter(hash => !referenced.has(hash));
     const kept = t.db.all<{ hash: string; n: number }>('SELECT hash, LENGTH(bytes) AS n FROM control_cas').filter(row => referenced.has(row.hash));
     let keptNodes = kept.length, keptBytes = kept.reduce((sum, row) => sum + row.n, 0);
+    const quota = controlCasQuota(state);
     // Each offered node is judged on its own: unreferenced nodes are not retained, and
     // nodes beyond the quota are refused by hash instead of failing the whole batch.
     const acceptedNewCas: CasNodeInput[] = [];
     const refusedCas: CasRefusal[] = [...oversize];
     for (const node of newCas) {
       if (!referenced.has(node.hash)) { refusedCas.push({ hash: node.hash, reason: 'unreferenced' }); continue; }
-      if (keptNodes + 1 > CONTROL_CAS_LIMITS.nodes || keptBytes + node.bytes.byteLength > CONTROL_CAS_LIMITS.totalBytes) {
+      if (keptNodes + 1 > quota.nodes || keptBytes + node.bytes.byteLength > quota.totalBytes) {
         refusedCas.push({ hash: node.hash, reason: 'quota' }); continue;
       }
       acceptedNewCas.push(node); keptNodes++; keptBytes += node.bytes.byteLength;
     }
 
+    // Every checkpoint's coverage graph must be held: replicas and this host resolve it to verify it.
+    const coverage = newCps.flatMap(({ cp }) => cp.kind === 'observation' ? [(cp.payload as {certificate:string}).certificate] : hasCheckpointCoverage(cp.payload) ? [cp.payload.coverageRef] : []);
+    if (coverage.length > 0) {
+      const stored = new Map([...listControlCasRows(t), ...acceptedNewCas].map(node => [node.hash, node.bytes]));
+      const required = await collectControlReferencedCasHashes({
+        executionState: {}, verifiedEvidence: [], roots: coverage, casNodes: stored,
+      });
+      if ([...required].some(hash => !stored.has(hash))) {
+        throw new HttpError(409, 'checkpoint_dependencies_missing', 'Store the complete checkpoint coverage graph within the control CAS budget.');
+      }
+    }
+
     await fresh();
     t.transaction(() => {
       if (principal) authorityAccount(t, principal);
-      for (const hash of staleCas) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
+      // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`
+      // segments (a replay from genesis may need it again; `archiveControlCas`).
       for (const node of acceptedNewCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
       for (const op of acceptedOps) {
         t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)', op.opId, op.author, Number(op.authorTimestampMs), blob(op.raw));
       }
       for (const item of newCps) {
+        // Prune superseded checkpoints for the same scope so repeated checkpoints never hit `checkpoints_limit`.
+        t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', item.scopeId, item.closedThroughMs);
         t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', item.scopeId, item.closedThroughMs, blob(item.raw));
       }
       // Devices waiting with an attestation that this commit made readers receive its control
@@ -509,6 +650,9 @@ export async function syncControlState(
       const admitted = t.db.all<{ public_key: string }>('SELECT public_key FROM admission_attestations').map(row => row.public_key)
         .filter(key => !isReader(current, key) && isReader(state, key));
       if (admitted.length && acceptedOps.length) queueAdmissionPush(t, admitted, { publicOps: acceptedOps.map(op => op.raw), casNodes: acceptedNewCas });
+      for (const member of state.control.roster.members as readonly {publicKey:string;reader?:boolean;accountId?:string;observation?:unknown}[]) {
+        if (member.reader && member.observation && member.accountId) recordMemberAccount(t,member.publicKey,member.accountId);
+      }
       prunePendingAdmissions(t, state);
       reconcileHostEffects(t, state);
       notifyDiscoveryWatchers(t, 'c');
@@ -519,11 +663,12 @@ export async function syncControlState(
   });
 }
 
-const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', 'publicOps', 'request'];
+const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', 'publicOps', 'request', 'publicKey'];
 const JOIN_REQUEST_DOMAIN = 'tendriller-join-request-v1';
 const JOIN_REQUESTS_KEY = 'join_requests';
 const JOIN_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_JOIN_REQUESTS = 32;
+/** Pending multisig join requests kept per page (an event or class asking at once). */
+const MAX_JOIN_REQUESTS = 512;
 
 interface JoinRequestPayload {
   readonly applicationId: string;
@@ -571,7 +716,8 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
     const served = req.headers.get('x-tendril-origin');
     if (!served || !await isPageOrigin(t, served) || req.headers.get('Origin') !== served) throw new HttpError(403, 'enrollment_origin_forbidden');
   }
-  const input = object(await readJson(req, 4 * 1024 * 1024), ENROLLMENT_FIELDS);
+  // Genesis initialization carries reducer packages as hex CAS nodes: room for large bundles.
+  const input = object(await readJson(req, 32 * 1024 * 1024), ENROLLMENT_FIELDS);
   try {
     return await withAuthorityMutation(t, async () => {
       await freshAuthorityAccess(t, principal);
@@ -619,7 +765,15 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
             consumeEnrollmentNonce(t, request.publicKey, request.nonce);
           },
         });
+        // Dispatch to any active opt-in cloud participants (e.g. Cloud Steward auto-admit)
+        // in this exact HTTP turn (zero WebSockets required). Non-fatal on any mismatch.
+        await dispatchDeviceAttestedToParticipants(t, attestation).catch(() => null);
         return json({ ...await applicationMetadata(t), attestation: authorityRecord(encodeRecord(attestation)) });
+      }
+
+      if (input.action === 'pass') {
+        browserOnly(); fields('publicKey');
+        return json(await issueHostPass(t, principal as Principal & { kind: 'page'; accountId: string }, input.publicKey), 200, { 'Cache-Control': 'private, no-store' });
       }
 
       if (input.action === 'enroll-agent') {
@@ -723,7 +877,7 @@ async function initializeGenesis(
   const initialOpsRaw = Array.isArray(initialOpsInput) ? initialOpsInput : [];
   if (initialOpsRaw.length > 32) throw new HttpError(400, 'too_many_operations');
   const verifiedOps: VerifiedControlOp[] = [];
-  for (const item of initialOpsRaw) verifiedOps.push(await verifyPublicControlOp(authorityRecordBytes(item, 256 * 1024), logId));
+  for (const item of initialOpsRaw) verifiedOps.push(await verifyPublicControlOp(authorityRecordBytes(item, MAX_CONTROL_OP_BYTES), logId));
 
   // Full deterministic replay; `$admission` is read through its normalized roster
   // query, so any admission module (attested, open, multisig, custom) works.
@@ -803,42 +957,62 @@ export async function notarizeBlindFrontier(
   const priorClosed = decision.closedThroughMs ?? -1n, closedThrough = BigInt(now);
   if (closedThrough <= priorClosed) throw new HttpError(409, 'notary_frontier_not_advanced');
   const publicPage = !state.genesis.privateLog;
-  const rows = [...listControlOpRows(t), ...(publicPage ? listMailboxOpRows(t) : [])]
-    .filter(row => {
-      const timestamp = storedKernelOp(row).core.authorTimestampMs;
-      return timestamp <= closedThrough && (timestamp > priorClosed || decision.includedOpIds.has(row.op_id));
-    });
+  const previous = decision.latestCheckpoint?.payload as AdmissionCheckpointPayload | undefined;
+  const afterMs = previous?.derivation === undefined ? undefined : Number(previous.closedThroughMs);
+  const inWindow = (row: { op_id: string; author_ts: number }) =>
+    row.author_ts <= now && (afterMs === undefined || row.author_ts > afterMs) &&
+    (BigInt(row.author_ts) > priorClosed || decision.includedOpIds.has(row.op_id));
+  const rows: Array<{ op_id: string; raw: Uint8Array }> = (await loadControlOpRows(t, afterMs)).filter(inWindow);
+  let bytes = rows.reduce((sum, row) => sum + row.raw.byteLength, 0);
+  if (publicPage) for await (const row of publicHistory(t, state.logId, { ...(afterMs === undefined ? {} : { afterMs }), throughMs: now })) {
+    if (!inWindow(row)) continue;
+    bytes += row.raw.byteLength;
+    if (bytes > NOTARY_REPLAY_BYTES) throw new HttpError(413, 'public_history_too_large',
+      'The unfinalized public history exceeds the hosted notarization budget.');
+    rows.push(row);
+  }
   const signed = new Map(rows.map(row => [row.op_id, decodeSignedOperation(row.raw)]));
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const existingCas = listControlCasRows(t);
-  const readableCas = [...existingCas, ...(publicPage ? listMailboxCasRows(t) : [])];
+  const readableCas = [...await loadControlCasRows(t), ...(publicPage ? listMailboxCasRows(t) : [])];
   await cas.putManyVerified(readableCas.map(node => ({ ...node, partition: 'public' as const })));
-  const previous = decision.latestCheckpoint?.payload as AdmissionCheckpointPayload | undefined;
+  // Each step starts from the state the active admission policy already verified (the latest
+  // checkpoint's output) plus the unfinalized suffix: replay is bounded per step, never by the
+  // page's whole history. An arbitrary incoming descriptor is never promoted to this trust.
+  let stateBase: { cache: Awaited<ReturnType<typeof readReplayCheckpoint>>; verification: 'admitted' } | undefined;
+  if (previous?.derivation !== undefined) {
+    const cache = await readReplayCheckpoint(cas, previous.derivation.outputRef, 'public').catch(() => null);
+    if (!cache || cache.stateRoot !== previous.stateRoot || cache.historyDigest !== previous.historyDigest ||
+        computeIncludedSetDigest(cache.frontierOpIds) !== previous.includedSetDigest) {
+      throw new HttpError(409, 'notary_history_incomplete', 'The admitted checkpoint state must remain available before the frontier advances');
+    }
+    stateBase = { cache, verification: 'admitted' };
+  }
   const derived = await createReplayCheckpoint({ genesis: state.genesisBytes, cas,
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
-    // The preceding computation comes from the checkpoint already verified by the active
-    // admission policy; an arbitrary incoming descriptor is never promoted to this trust.
-    ...(previous?.derivation === undefined ? {} : { base: { computation: previous.derivation, verification: 'admitted' as const } }),
-    evidence: decision.verifiedEvidence, scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
-    sandboxOptions: { wasmModule: quickJsWasm } });
-  const covered = new Set(derived.inclusions.map(entry => entry.opId));
+    ...(stateBase === undefined ? {} : { stateBase }),
+    evidence: [...decision.verifiedEvidence, ...state.control.verifiedFactEvidence], scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
+    sandboxOptions: { wasmModule: quickJsWasm, observationProofModules, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
+  const covered = new Set(derived.opIds);
   if ([...decision.includedOpIds].some(opId => !covered.has(opId))) {
     throw new HttpError(409, 'notary_history_incomplete', 'Previously finalized signed history must remain available before the frontier advances');
   }
   const payload: AdmissionCheckpointPayload = {
     logId: state.logId, scopeId, closedThroughMs: closedThrough,
-    includedSetDigest: computeIncludedSetDigest(derived.inclusions.map(entry => entry.opId)),
+    includedSetDigest: computeIncludedSetDigest(derived.opIds),
     historyDigest: derived.snapshot.historyDigest, stateRoot: derived.snapshot.stateRoot,
     derivation: derived.derivation,
-    inclusions: derived.inclusions,
+    coverageRef: await putCoverage(cas, derived.opIds, 'public'),
   };
   const checkpoint: AdmissionEvidence = { kind: 'checkpoint', payload, data: { signatures: [await signAdmissionCheckpoint(payload, hostIdentity)] } };
   const rawCp = encodeRecord(checkpoint), publicCas: CasNodeInput[] = [];
-  if (rawCp.byteLength > 256 * 1024) throw new HttpError(413, 'notary_checkpoint_too_large');
-  for (const hash of await cas.reachable([parseCasRef(derived.derivation.drvRef), parseCasRef(derived.derivation.outputRef)])) {
+  if (rawCp.byteLength > MAX_CHECKPOINT_BYTES) throw new HttpError(413, 'checkpoint_too_large');
+  for (const hash of await cas.reachable([parseCasRef(derived.derivation.drvRef), parseCasRef(derived.derivation.outputRef),
+    parseCasRef(payload.coverageRef),
+  ])) {
     const bytes = await cas.getRaw(hash, 'public');
     if (!bytes) throw new HttpError(409, 'notary_dependency_missing');
-    if (bytes.byteLength > CONTROL_CAS_LIMITS.nodeBytes) throw new HttpError(413, 'notary_checkpoint_too_large');
+    if (bytes.byteLength > CONTROL_CAS_LIMITS.nodeBytes) throw new HttpError(413, 'notary_checkpoint_cas_limit', 'A replay checkpoint dependency exceeds the control CAS node limit.');
     publicCas.push({ hash, bytes });
   }
   const candidate = { publicOps: [], publicCas, checkpoints: [{ scopeId, closedThroughMs: Number(closedThrough), raw: rawCp, evidence: checkpoint }] };
@@ -850,20 +1024,54 @@ export async function notarizeBlindFrontier(
     const referenced = new Set([...verified.control.referencedCasHashes, ...snapshotCas]);
     if (publicCas.some(node => !referenced.has(node.hash))) throw new HttpError(409, 'notary_dependency_unreferenced');
     const retained = new Map([...existingCas, ...publicCas].filter(node => referenced.has(node.hash)).map(node => [node.hash, node.bytes]));
-    if (retained.size > CONTROL_CAS_LIMITS.nodes || [...retained.values()].reduce((total, bytes) => total + bytes.byteLength, 0) > CONTROL_CAS_LIMITS.totalBytes) {
-      throw new HttpError(413, 'notary_checkpoint_too_large');
+    const quota = controlCasQuota(verified);
+    if (retained.size > quota.nodes || [...retained.values()].reduce((total, bytes) => total + bytes.byteLength, 0) > quota.totalBytes) {
+      throw new HttpError(413, 'notary_checkpoint_cas_limit', 'The retained replay checkpoint graph exceeds the hosted control CAS budget.');
     }
     const stale = existingCas.filter(node => !referenced.has(node.hash)).map(node => node.hash);
     await freshAuthorityAccess(t, principal);
     t.transaction(() => {
       authorityAccount(t, principal);
-      for (const hash of stale) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
+      // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`
+      // segments (a replay from genesis may need it again; `archiveControlCas`).
       for (const node of publicCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
+      t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', scopeId, Number(closedThrough));
       t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', scopeId, Number(closedThrough), blob(rawCp));
       reconcileHostEffects(t, verified);
+      // The frontier closed: history archive segments wholly behind it may drop their bytes.
+      t.afterCommit(() => scheduleHistoryArchive(t, verified, { force: true }));
       notifyDiscoveryWatchers(t, 'c');
       commit({ droppedCas: stale });
     });
   });
-  return { checkpoint: authorityRecord(rawCp), closedThroughMs: closedThrough.toString(), includedCount: derived.inclusions.length };
+  return { checkpoint: authorityRecord(rawCp), closedThroughMs: closedThrough.toString(), includedCount: derived.opIds.length };
+}
+
+/** Longest pass the host issues, whatever the page's `passes.maxAgeMs`. */
+const HOST_PASS_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * A host pass (`chronolog/host-attestation/v2` with `grant: 'pass'`, Chronolog `signHostPass`) for a
+ * signed-in account's device key on a public page whose `$admission.admission.passes` allows it and
+ * whose `hostKey` is this host's key. It grants `writer` only; the kernel refuses passes on private
+ * logs and never lets one grant administrator. The issuing account is kept host-side
+ * (`host_passes`), never in the public pass, so suspension stops the pass on arrival.
+ */
+async function issueHostPass(t: Tendril, principal: Principal & { kind: 'page'; accountId: string }, publicKey: unknown) {
+  if (!await pageAccessAllowed(t) || !await accountActive(t, principal.accountId)) throw new HttpError(403, 'forbidden', 'Account or page access is unavailable');
+  if (!isHex32(publicKey)) throw new HttpError(400, 'invalid_public_key', 'A 64-hex Ed25519 publicKey is required');
+  const state = await readControlState(t);
+  if (!state) throw new HttpError(409, 'application_uninitialized');
+  const admission = (state.control.topics.$admission as { admission?: { hostKey?: unknown; passes?: { maxAgeMs?: unknown; capabilities?: unknown } | null } } | null)?.admission;
+  const hostIdentity = await loadHostAttestationIdentity(t.env);
+  if (state.genesis.privateLog || !hostIdentity || !admission?.passes || admission.hostKey !== hostIdentity.publicKey) {
+    throw new HttpError(403, 'passes_disabled', 'This page does not accept host passes');
+  }
+  if (isBlocked(state, publicKey)) throw new HttpError(403, 'author_blocked', 'This author is blocked on this page');
+  const now = t.now();
+  const maxAge = typeof admission.passes.maxAgeMs === 'number' && admission.passes.maxAgeMs > 0 ? Math.min(admission.passes.maxAgeMs, HOST_PASS_TTL_MS) : HOST_PASS_TTL_MS;
+  const attestation = await signHostPass({ logId: state.logId, publicKey, issuedAt: now, expiresAtMs: now + maxAge, capabilities: ['writer'] }, hostIdentity);
+  t.db.run('INSERT INTO host_passes(public_key, account_id, expires_at) VALUES(?, ?, ?) ON CONFLICT(public_key) DO UPDATE SET account_id = excluded.account_id, expires_at = excluded.expires_at',
+    publicKey, principal.accountId, now + maxAge);
+  return { attestation, capabilities: ['writer'], expiresAtMs: now + maxAge };
 }

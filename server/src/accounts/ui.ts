@@ -55,6 +55,7 @@ const DARK_ROOT_VARS = `
   --shadow:0 2px 6px rgba(0,0,0,.35),0 16px 36px -14px rgba(0,0,0,.55);
   --shadow-lg:0 4px 12px rgba(0,0,0,.45),0 30px 64px -18px rgba(0,0,0,.7);
   --accent-2:#3ccf8e;
+  --on-accent:#081b12;
 `;
 
 /** Helper to scope dark-mode rules to both explicit `data-theme="dark"` and OS preference when not overridden to light. */
@@ -159,6 +160,7 @@ export const baseThemeCss = `
   --accent:var(--green);
   --accent-hover:var(--green-2);
   --accent-2:#1f8c5e;
+  --on-accent:#ffffff;
   --accent-soft:var(--green-soft);
   --accent-text:var(--green);
   --highlight:var(--orange);
@@ -294,6 +296,7 @@ small{font-size:.84rem}
 .page-head{margin-bottom:1.6rem}
 .page-head-row{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;flex-wrap:wrap}
 .page-head-row>div,.card-head>div{flex:1 1 16rem;min-width:0}
+.page-head-row>div.actions,.card-head>div.actions{flex:0 1 auto}
 .stack{display:flex;flex-direction:column;gap:1.25rem}
 .stack-sm{display:flex;flex-direction:column;gap:.65rem}
 .row{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
@@ -349,7 +352,7 @@ small{font-size:.84rem}
 .list-item-main{min-width:0;flex:1 1 14rem}
 .list-item-title{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;font-weight:660;font-size:.94rem}
 .list-item-sub{font-size:.86rem;color:var(--muted);margin:.18rem 0 0;overflow-wrap:anywhere}
-.empty{margin:0;padding:1.15rem;border:1.5px dashed var(--line-strong);border-radius:var(--radius-sm);color:var(--muted);font-size:.9rem;text-align:center;background:color-mix(in srgb,var(--surface) 50%,transparent)}
+.empty{max-width:none;margin:0;padding:1.15rem;border:1.5px dashed var(--line-strong);border-radius:var(--radius-sm);color:var(--muted);font-size:.9rem;text-align:center;background:color-mix(in srgb,var(--surface) 50%,transparent)}
 .group-label{font-size:.74rem;font-weight:760;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin:1.15rem 0 .5rem}
 .group-label:first-child{margin-top:0}
 .check-list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--radius-sm);overflow:hidden;background:var(--surface)}
@@ -362,7 +365,7 @@ small{font-size:.84rem}
 .check-desc{display:block;font-size:.85rem;color:var(--muted);margin-top:.12rem;line-height:1.42}
 .field{display:flex;flex-direction:column;gap:.35rem;margin:0 0 .95rem}
 .field:last-child{margin-bottom:0}
-.field-label{font-size:.86rem;font-weight:660;color:var(--ink)}
+.field-label{display:block;margin:0;font-size:.86rem;font-weight:660;color:var(--ink)}
 .field-hint{font-size:.8rem;color:var(--muted)}
 .field-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.75rem}
 input[type=text],input[type=email],input[type=url],input[type=password],input:not([type]),textarea,select{font:inherit;width:100%;max-width:36rem;border:1px solid var(--line-strong);border-radius:var(--radius-sm);padding:.6rem .8rem;background:var(--surface);color:var(--ink);transition:border-color .15s,box-shadow .15s}
@@ -383,7 +386,7 @@ details.disclosure.danger summary{color:var(--danger)}
 .meta-grid{display:grid;grid-template-columns:minmax(8.5rem,11rem) minmax(0,1fr);gap:.5rem 1rem;margin:0;font-size:.88rem}
 .meta-grid dt{color:var(--muted);font-weight:600}
 .meta-grid dd{margin:0;overflow-wrap:anywhere}
-.notice{display:flex;gap:.65rem;align-items:flex-start;padding:.85rem 1rem;border-radius:var(--radius-sm);border:1px solid color-mix(in srgb,var(--green) 22%,transparent);background:var(--green-soft);color:var(--ink);font-size:.92rem;margin:0 0 1.1rem;overflow-wrap:anywhere}
+.notice{max-width:none;display:flex;gap:.65rem;align-items:flex-start;padding:.85rem 1rem;border-radius:var(--radius-sm);border:1px solid color-mix(in srgb,var(--green) 22%,transparent);background:var(--green-soft);color:var(--ink);font-size:.92rem;margin:0 0 1.1rem;overflow-wrap:anywhere}
 .notice.warn{background:var(--warn-soft);border-color:var(--warn-border)}
 .notice.danger{background:var(--danger-soft);border-color:var(--danger-border)}
 .inline-form{display:inline-flex;margin:0}
@@ -453,6 +456,75 @@ dialog.sheet[open]{animation:pop .2s ease-out}
 .prose-subnav a{padding:.34rem .75rem;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--muted);font-size:.84rem;font-weight:620;text-decoration:none}
 .prose-subnav a:hover{border-color:var(--green);color:var(--ink)}
 .prose-subnav a[aria-current="page"]{background:var(--green-soft);border-color:transparent;color:var(--green)}
+/* Form controls: one consistent, touch-sized look for every input, select and checkbox */
+input[type=text],input[type=email],input[type=url],input[type=password],input[type=search],input[type=number],input:not([type]),select{min-height:2.75rem}
+input[type=search]{font:inherit;width:100%;border:1px solid var(--line-strong);border-radius:var(--radius-sm);padding:.6rem .8rem;background:var(--surface);color:var(--ink);-webkit-appearance:none;appearance:none}
+input[type=search]:focus,input[type=number]:focus{outline:none;border-color:var(--green);box-shadow:0 0 0 3px var(--ring)}
+input::placeholder,textarea::placeholder{color:var(--faint);opacity:1}
+input[type=text]:hover,input[type=email]:hover,input[type=url]:hover,input[type=password]:hover,input[type=search]:hover,input:not([type]):hover,textarea:hover,select:hover{border-color:color-mix(in srgb,var(--green) 45%,var(--line-strong))}
+input[readonly]{background:var(--surface-2);color:var(--muted)}
+select{-webkit-appearance:none;appearance:none;cursor:pointer;padding-right:2.4rem;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 1.2rem) 52%,calc(100% - .85rem) 52%;background-size:.36rem .36rem,.36rem .36rem;background-repeat:no-repeat}
+input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;display:inline-grid;place-content:center;width:1.2rem;height:1.2rem;margin:0;border:1.5px solid var(--line-strong);border-radius:6px;background:var(--surface);cursor:pointer;vertical-align:-.2em;transition:background .14s,border-color .14s,box-shadow .14s}
+input[type=checkbox]::before{content:"";width:.66rem;height:.66rem;background:var(--on-accent);clip-path:polygon(14% 44%,0 65%,50% 100%,100% 16%,80% 0%,43% 62%);transform:scale(0);transition:transform .14s cubic-bezier(.3,1.6,.6,1)}
+input[type=checkbox]:hover{border-color:var(--green)}
+input[type=checkbox]:checked,input[type=checkbox]:indeterminate{background:var(--green);border-color:var(--green)}
+input[type=checkbox]:checked::before{transform:scale(1)}
+input[type=checkbox]:indeterminate::before{clip-path:none;height:.16rem;border-radius:2px;transform:scale(1)}
+input[type=checkbox]:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring)}
+input[type=checkbox]:disabled{opacity:.5;cursor:default}
+.input-affix{display:flex;align-items:stretch;max-width:36rem;border:1px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--surface);overflow:hidden;transition:border-color .15s,box-shadow .15s}
+.input-affix:focus-within{border-color:var(--green);box-shadow:0 0 0 3px var(--ring)}
+.input-affix input{border:0!important;box-shadow:none!important;border-radius:0;min-width:0;flex:1}
+.input-affix .affix{display:flex;align-items:center;padding:0 .8rem;background:var(--surface-2);border-left:1px solid var(--line);color:var(--muted);font:500 .84rem var(--mono);white-space:nowrap}
+.search-field{position:relative;display:block;min-width:0}
+.search-field>.icon{position:absolute;left:.85rem;top:50%;transform:translateY(-50%);color:var(--faint);pointer-events:none}
+.search-field input{padding-left:2.5rem;max-width:none;border-radius:999px}
+.search-field .search-go{position:absolute;right:.3rem;top:50%;transform:translateY(-50%);min-height:2.15rem;padding:.3rem .8rem;border-radius:999px}
+.search-field:has(.search-go) input{padding-right:5.2rem}
+/* Segmented filter chips (links, so filters work without JavaScript) */
+.chips{display:flex;flex-wrap:wrap;gap:.4rem;padding:2px;margin:-2px}
+.chips::-webkit-scrollbar{display:none}
+.chip{display:inline-flex;align-items:center;gap:.35rem;flex:none;min-height:2.25rem;padding:.3rem .85rem;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--muted);font-size:.85rem;font-weight:640;text-decoration:none;white-space:nowrap;transition:background .14s,border-color .14s,color .14s}
+.chip:hover{border-color:var(--green);color:var(--ink)}
+.chip[aria-current="true"],.chip[aria-current="page"]{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.chip .count{font-size:.75rem;font-weight:700;opacity:.7;font-variant-numeric:tabular-nums}
+/* Overflow menu (details/summary popover) */
+details.menu{position:relative;display:inline-block}
+details.menu>summary{list-style:none;cursor:pointer}
+details.menu>summary::-webkit-details-marker{display:none}
+details.menu[open]>summary{background:var(--surface-2);color:var(--ink)}
+.menu-pop{position:absolute;right:0;top:calc(100% + .35rem);z-index:40;display:grid;gap:1px;min-width:13.5rem;padding:.35rem;background:var(--surface);border:1px solid var(--line-strong);border-radius:14px;box-shadow:var(--shadow-lg);animation:pop .14s ease-out;transform-origin:top right}
+.menu-pop.up{top:auto;bottom:calc(100% + .35rem);transform-origin:bottom right}
+.menu-pop.left{right:auto;left:0;transform-origin:top left}
+.menu-pop form{display:block;margin:0}
+.menu-pop a,.menu-pop button{display:flex;align-items:center;justify-content:flex-start;gap:.6rem;width:100%;min-height:2.5rem;padding:.45rem .7rem;border:0;border-radius:9px;background:transparent;box-shadow:none;color:var(--ink);font:inherit;font-size:.9rem;font-weight:560;text-align:left;text-decoration:none;cursor:pointer;white-space:nowrap}
+.menu-pop a:hover,.menu-pop button:hover,.menu-pop a:focus-visible,.menu-pop button:focus-visible{background:var(--surface-2);color:var(--ink);outline:none}
+.menu-pop .icon{color:var(--muted)}
+.menu-pop .danger,.menu-pop .danger .icon{color:var(--danger)}
+.menu-pop .danger:hover{background:var(--danger-soft);color:var(--danger)}
+.menu-pop hr{border:0;border-top:1px solid var(--line);margin:.3rem .2rem}
+.menu-pop .menu-label{padding:.4rem .7rem .2rem;font-size:.72rem;font-weight:760;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+/* Account sub-navigation shared by dashboard, plan, domains and connections */
+.subnav{display:flex;align-items:center;gap:.3rem;margin:0 0 1.4rem;padding:.3rem;border:1px solid var(--line);border-radius:999px;background:color-mix(in srgb,var(--surface) 70%,transparent);overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.subnav::-webkit-scrollbar{display:none}
+.subnav a,.subnav button{display:inline-flex;align-items:center;gap:.45rem;flex:none;min-height:2.35rem;padding:.35rem .9rem;border:0;border-radius:999px;background:transparent;box-shadow:none;color:var(--muted);font:inherit;font-size:.88rem;font-weight:640;text-decoration:none;white-space:nowrap;cursor:pointer}
+.subnav a:hover,.subnav button:hover{background:var(--surface-2);color:var(--ink)}
+.subnav a[aria-current="page"]{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm),0 0 0 1px var(--line)}
+.subnav a[aria-current="page"] .icon{color:var(--green)}
+.subnav .subnav-end{margin-left:auto}
+@media(max-width:640px){.subnav{flex-wrap:wrap;overflow-x:visible;border-radius:16px;-webkit-mask-image:none;mask-image:none}.subnav a,.subnav button{padding:.35rem .7rem;font-size:.84rem}}
+.subnav form{display:flex;margin:0;flex:none}
+/* Friendly error pages for browser navigations */
+.error-page{display:grid;justify-items:center;text-align:center;gap:.35rem;padding:clamp(2rem,8vw,4.5rem) 1rem 1rem}
+.error-page .error-code{font-size:clamp(3.4rem,13vw,5.5rem);line-height:1;font-weight:820;letter-spacing:-.06em;background:linear-gradient(135deg,var(--green) 10%,var(--orange) 90%);-webkit-background-clip:text;background-clip:text;color:transparent;margin-bottom:.4rem}
+.error-page img{width:84px;height:84px;border-radius:20px;margin-bottom:.6rem;animation:wobble 3.2s ease-in-out infinite}
+.error-page h1{margin:.2rem 0 .3rem}
+.error-page .lead{margin:0 auto}
+.error-page .actions{justify-content:center}
+.error-page .error-detail{margin-top:1.4rem;font-size:.78rem;color:var(--faint)}
+@keyframes wobble{0%,100%{transform:rotate(0)}50%{transform:rotate(-6deg) translateY(-3px)}}
+.toast{position:fixed;left:50%;bottom:calc(1.25rem + env(safe-area-inset-bottom));z-index:80;transform:translate(-50%,1rem);opacity:0;pointer-events:none;display:inline-flex;align-items:center;gap:.5rem;padding:.65rem 1.05rem;border-radius:999px;background:var(--ink);color:var(--paper);font-size:.9rem;font-weight:620;box-shadow:var(--shadow-lg);transition:opacity .18s,transform .18s}
+.toast.show{opacity:1;transform:translate(-50%,0)}
 @media(max-width:640px){
   .meta-grid{grid-template-columns:1fr;gap:.2rem}
   .meta-grid dd{margin-bottom:.6rem}
@@ -461,6 +533,9 @@ dialog.sheet[open]{animation:pop .2s ease-out}
   .tab-list label .icon{display:none}
   .sheet-head,.sheet-body{padding-left:1rem;padding-right:1rem}
   .qr-frame{margin:0 auto}
+  .card{border-radius:16px}
+  .hero{border-radius:20px}
+  dialog.sheet{width:100vw;max-width:100vw;margin:auto 0 0;border-radius:22px 22px 0 0;max-height:92dvh}
 }
 ${darkCss(`
   .button,button{color:#081b12}
@@ -468,6 +543,10 @@ ${darkCss(`
   .button.secondary,button.secondary{color:var(--ink)}
   .button.ghost,button.ghost{color:var(--muted)}
   .button.danger,button.danger{color:#fca5a5}
+  .subnav button{color:var(--muted)}
+  .subnav button:hover{color:var(--ink)}
+  .menu-pop button{color:var(--ink)}
+  .menu-pop button.danger{color:var(--danger)}
   .button.danger:hover,button.danger:hover{color:#fff}
   .topbar .theme-toggle{background:var(--surface);color:var(--muted);border-color:var(--line-strong)}
   .topbar .theme-toggle:hover{background:var(--surface-2);color:var(--ink);border-color:var(--green)}
@@ -479,6 +558,16 @@ export const serviceStyle = `<style>${baseThemeCss}${serviceComponentsCss}</styl
 
 const ICONS: Record<string, string> = {
   plus: '<path d="M12 5v14M5 12h14"/>',
+  more: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
+  pin: '<path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/>',
+  restore: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  home: '<path d="M3 11 12 3l9 8M5 9.5V20h5v-6h4v6h5V9.5"/>',
+  alert: '<path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17h.01"/>',
+  fork: '<circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M12 12v5"/>',
+  card: '<rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M2 10h20M6 15h4"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   'user-plus': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -593,4 +682,35 @@ export function servicePage(title: string, body: string, script = "", status = 2
   });
   const formAction = options?.formAction ?? "'self'";
   return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin", "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'${options?.remoteImages ? " https:" : ""}; connect-src 'self'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'` } });
+}
+
+export type AccountSection = "pages" | "billing" | "domains" | "connections";
+/** Account sub-navigation shared by the dashboard, plan & usage, domains and connections pages. */
+export function accountNav(active: AccountSection): string {
+  const item = (key: AccountSection, href: string, ico: string, label: string) =>
+    `<a href="${href}"${key === active ? ' aria-current="page"' : ""}>${icon(ico)}${label}</a>`;
+  return `<nav class="subnav" aria-label="Account">${item("pages", "/dashboard", "layers", "Pages")}${item("billing", "/dashboard/billing", "sliders", "Plan &amp; usage")}${item("domains", "/dashboard/domains", "globe", "Domains")}${item("connections", "/connections", "key", "Connections")}<form class="subnav-end" method="post" action="/auth/logout"><button type="submit">${icon("logout")}Sign out</button></form></nav>`;
+}
+
+const ERROR_COPY: Record<number, { title: string; lead: string }> = {
+  400: { title: "That link doesn’t look right", lead: "Something in the address is missing or malformed. Double-check the link you followed, or start again from your dashboard." },
+  401: { title: "Please sign in first", lead: "This page needs you to be signed in." },
+  403: { title: "You don’t have access here", lead: "Your account isn’t allowed to open this. If someone shared it with you, ask them to send a fresh invite." },
+  404: { title: "Nothing growing here", lead: "We couldn’t find that page. It may have been moved, archived or deleted — or the link has a typo." },
+  405: { title: "That doesn’t work here", lead: "This address can’t be opened directly in a browser." },
+  409: { title: "Something changed underneath you", lead: "This changed while you were looking at it. Go back, reload and try again." },
+  410: { title: "This is gone", lead: "It was removed and isn’t coming back." },
+  429: { title: "Whoa, slow down a little", lead: "Too many requests in a short time. Wait a moment, then try again." },
+  503: { title: "Not available right now", lead: "This feature isn’t switched on for this host, or it’s briefly unavailable." },
+};
+
+/** A friendly HTML error page shown to browser navigations instead of a raw JSON error body. */
+export function renderErrorPage(status: number, detail?: { code?: string; message?: string }): string {
+  const copy = ERROR_COPY[status] ?? (status >= 500
+    ? { title: "Something went wrong on our side", lead: "The error has been logged. Try again in a moment — your data on your devices is safe." }
+    : ERROR_COPY[400]!);
+  const esc = (t: string) => t.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+  const message = detail?.message && !/^(internal server error|not found)$/i.test(detail.message) ? detail.message : "";
+  const body = `<section class="error-page"><img src="${defaultBrandBase}icon-180.png" alt="" width="84" height="84"><div class="error-code" aria-hidden="true">${status}</div><h1>${esc(copy.title)}</h1><p class="lead">${message ? esc(message.endsWith(".") ? message : `${message}.`) : esc(copy.lead)}</p><div class="actions"><a class="button" href="/dashboard">${icon("layers")} Your dashboard</a><a class="button secondary" href="/?home=1">${icon("home")} Home</a></div>${detail?.code ? `<p class="error-detail">Error code: <code>${esc(detail.code)}</code></p>` : ""}</section>`;
+  return renderShell({ title: copy.title, body });
 }

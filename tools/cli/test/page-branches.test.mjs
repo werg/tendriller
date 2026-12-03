@@ -11,6 +11,7 @@ test('fork flags are boolean and exact merge selections are validated and dedupl
   const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--follow-parent', '--announce', '--no-publish']);
   assert.deepEqual(parsed.args, ['fork', 'notes', 'experiment']);
   assert.deepEqual(parsed.flags, { 'follow-parent': true, announce: true, 'no-publish': true });
+  assert.deepEqual(parseArgs(['page', 'fork', 'notes', 'fresh', '--clean']).flags, { clean: true });
   const hash = 'ab'.repeat(32);
   assert.deepEqual(selectedOperationIds(`${hash},${hash}`), [hash]);
   assert.throws(() => selectedOperationIds(''), { code: 'invalid_branch_selection' });
@@ -82,7 +83,13 @@ test('merge previews the real atomic outcome and retries its retained selection 
     const workspace = { paths: { secret: join(root, 'private') }, async page(ref) { return pages[ref]; } };
     const attaches = [];
     const attach = async slug => { attaches.push(slug); return { session: slug === 'source' ? source : target, async detach() {} }; };
+    const factsBefore = await target.exportFacts();
     const denied = await mergeWorkspacePages(workspace, 'source', 'target', { dryRun: true, attach });
+    // A dry run writes no operation, envelope or retained intent.
+    const factsAfter = await target.exportFacts();
+    assert.equal(factsAfter.publicOps.length, factsBefore.publicOps.length);
+    assert.equal(factsAfter.encryptedEnvelopes.length, factsBefore.encryptedEnvelopes.length);
+    await assert.rejects(readFile(join(root, 'private', 'merge-intents')), { code: 'ENOENT' });
     assert.equal(denied.preview.simulation.ok, false);
     assert.equal(target.topic('counter'), 0);
     assert.equal((await (await target.setBranchStatus({ action: 'include', logId: source.logId })).materialized()).outcome, 'accepted');

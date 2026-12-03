@@ -33,16 +33,45 @@ to D1, closes revoked peer sockets and reconciles the served release. See the
 ## Signed code releases (`$publications`) & late-revocation reconciliation
 
 Publishing UI code is just an ordinary signed public-control operation targeting `$publications` (`chronolog/publications` standard reducer):
-1. A member with `publisher: true` or `administrator: true` (checked with `ctx.can('publisher')`) signs a public `$publications` op naming `entry` and the exact `{ path, hash, size, type }` file graph (with optional `expectedRevision` and `chronolog-tree/v1` `treeRoot`).
+1. A member with `publisher: true` or `administrator: true` (checked with `ctx.can('publisher')`) signs a public `$publications` op naming `entry` and the exact `{ path, hash, size, type }` file graph and the files' `chronolog-tree/v1` `treeRoot` (required: the publications reducer refuses a release without one, `publication_tree_root_required`, because peers address, retain and recover the files through it), with optional `expectedRevision`. Publishers compute it with `@tendriller/core/publication` `preparePublication`; a host-seeded version (a browser-first deploy, a fork's copied app) carries the tree the host kept for it (`seededVersion.treeRoot`), which the page's first browser signs on-log (`publishSeededRelease`).
 2. `publish(op, assets)` verifies the signature, checks every file path and SHA-256 hash, replays the candidate op through `TopicKernel({ blindHostMode: true })` to enforce `$admission`, `$seals`, and revision guards, uploads new immutable bytes to R2, and commits the DO version atomically.
 3. **Provisional vs. admitted host serving rule:**
-   - **When `$admission.schedule` has an active history admission policy (`signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`):** the host only advances the served release (`current`) to releases present in the *admitted* `$publications` state (including immediately after `notarizeBlindFrontier`). Releases authored in an earlier open scope can remain online while a newer release waits for evidence.
+   - **When `$admission.schedule` has an active history admission policy (`signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`):** the host only advances the served release (`current`) to releases present in the *admitted* `$publications` state (including immediately after `notarizeBlindFrontier`). Releases authored in an earlier open scope can remain online while a newer release waits for evidence. The publish receipt says which (`served: false` while a release waits; `peers/publication` `read` by id reports it again), and `tendril page publish` prints the next step instead of reporting a served page. When the agent program's key is the `signed-frontier` signer (an agent-created page initialized with `--admission-schedule signed-frontier`), `tendril agent run` closes history over each new release itself, so the release is served without a manual `admission close` / `admission submit`.
    - **When `$admission.schedule` is `open` (default for offline-first apps):** the host serves `$publications.current` provisionally. If a late revocation arrives via `sync/control` with an authored time preceding a publisher's release and invalidates that release, `TopicKernel` re-materializes `$publications`. The host immediately restores the previous valid release or unpublishes the page, and closes the revoked peer's WebSockets. Bytes already downloaded remain on the receiving devices.
+
+## Hosted notarization
+
+A page may schedule `signed-frontier` with this host's attestation key. The
+owner can advance it with `POST _tendril/peers/enrollment` and
+`{"action":"notary"}`. A public checkpoint covers admitted application and
+control operations through the reported author time. On a private page it
+covers public control only. After the first checkpoint, the host loads the
+unfinalized suffix and replays it on the previously admitted state (the latest
+checkpoint's output as a `chronolog-replay-state/v1` input), so each step costs its
+suffix, not the page's history (at most 1,000,000 operations and 24 MiB per step).
+
+Every checkpoint signs a public CAS reference (`coverageRef`) to the exact
+covered operation IDs in the shared coverage format (`putCoverage` /
+`readCoverageIds`), whatever the history size; there is no inline inclusion
+list. Replicas and this host resolve it and check it against
+`includedSetDigest` before the policy verifies the evidence. The evidence
+record stays a few hundred bytes.
+
+The signed history and replay output still need storage. A verified checkpoint
+earns up to 4,096 additional control CAS nodes and 24 MiB above the ordinary
+quota, within the host-wide per-page control CAS ceiling. Restore missing
+unfinalized operations from a peer before advancing the frontier.
 
 ## Live hot-swapping & URL-addressable facets
 
 Every release is served immutably at `/_publications/<version>/` with per-file SHA-256 hashes in `_tendril/info` and entry `Link` preload hints for `tendril.js` and CSS. When a page mounts slots (`tendril.publication.mountSlot`) or facets (`tendril.publication.mountFacets`) and a new version arrives whose changed files all belong to owned slots/facets, the runtime hot-swaps only those modules without reloading WebRTC calls or losing local state.
 
-## Served trees and the CAS mirror
+## Served trees, opaque encrypted blobs, and the CAS mirror
 
 The page origin's `/_tendril/{cas,derivations,audits,trees}/*` mirror serves only the `public` partition. Only owners and publishers may write CAS. A `chronolog-tree/v1` tree is served as a page only when it belongs to the served release (`isServableTree`), with a sandboxing CSP, `nosniff` and private caching; any other tree or blob is delivered as an inert sandboxed attachment. When the service worker recovers a pruned asset from a peer, it serves the bytes only if they match the release manifest's SHA-256.
+
+For **two-layer private publications** (`docs/design/PRIVATE_PUBLICATIONS_AND_REDUCERS.md`), public `$publications` serves only the generic preloaded boot shell, Worker/WASM, `@tendriller/kit`, shared public dependencies, and any optional opt-in `publicBranding` / `publicAssets`. The bespoke app UI, CSS, private template params, custom `encryptedAssets`/`encryptedBlobs`, and confidential key-group branches are a private release of the target key group: each file is the group's private content (convergent ciphertext chunks and an `chronolog-enc-blob/v1` manifest, public-partition CAS nodes), named by a release on the encrypted `chronolog.publications.<group>` (the same `chronolog/publications` reducer as `$publications`, bound with `config.contentGroup`, which requires every file's `content` reference and checks its group). The host keeps that ciphertext only while a public `$publications` `{ action: 'retain', key, roots }` names its manifests (an opaque random key per branch; the reducer bounds it to 32 keys, 1024 roots per set and the newest 3 sets per key, publishers only). Retained nodes live in R2 outside the replayed control CAS, count against the page's storage quota, are served through `/_tendril/cas` to the page's readers only, and are dropped once no retained set reaches them; the agent program keeps them recoverable from peers. Application reducers and topic names live in encrypted `chronolog.reducers.<group>` (never public `$reducers` or `control_cas`).
+
+### Every retained release stays recoverable
+
+The host keeps the files of the three newest versions; older releases come back from peers by their `treeRoot` (`tendril --page <slug> publication-recover <rev>`). The agent program is the always-on peer that holds them: for every release `$publications` retains (each branch's current release and history), it keeps each file as a pinned public CAS blob and the release's tree node in its CAS, once those bytes rebuild the signed `treeRoot` exactly. A release published from a live session already put its blobs there. A release published without one (`tendril page publish` / `npm run deploy` before the agent program runs) leaves a content-addressed copy of its files in the page's private workspace directory (`release-blobs/`), which the agent program moves into its CAS and then deletes.

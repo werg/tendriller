@@ -1,6 +1,6 @@
 import { routeMcp, routeMcpHttpGateway } from './mcp-gateway';
 import { runtimeAsset, immutableAsset } from "./runtime-assets";
-import { renderShell, servicePage } from "./accounts/ui";
+import { renderErrorPage, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { schemaDocument } from "../../contract/index.mjs";
 // Worker router: authenticates nothing per-tendril itself; it routes to the Durable Object.
@@ -10,7 +10,10 @@ import { routeIntegrationOAuth } from "./accounts/integration-oauth";
 import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/routes";
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
+import { getAccountHomes } from "./home-tendrils";
 import { routeAccountPagesApi } from "./accounts/pages-api";
+import { allocateFork, forkLifetime, forkSourceName, type ForkLifetime } from "./owner-pages";
+import { requireWritesOpen } from "./service-state";
 import { accountData } from "./accounts/data";
 import { reportPage } from "./abuse/report";
 import { adminAccount, adminPage, appealPage } from "./abuse/admin";
@@ -20,11 +23,13 @@ import { budgetWebhook } from "./budget";
 import { polarWebhookRoute, pricingPage, routeBillingDashboard, selfHostPage } from "./billing/routes";
 import { resolveCustomDomainRequest, routeCustomDomains } from "./custom-domains";
 import { resolveSubdomainRequest } from "./subdomains";
+import { isTunnelPreviewHost, routeTunnelPreview } from "./tunnel-preview";
 import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from "./accounts/page";
+import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
 import { passkeyBroker } from "./passkey-broker";
-import { CORS_HEADERS, errorResponse, json, readJson, toErrorResponse, withCors } from "./http";
+import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
-import { etagMatches } from "./immutable-cache";
+import { etagMatches, immutableObject } from "./immutable-cache";
 import { BROADCAST_ID_RE, TENDRIL_ID_RE } from "./ids";
 import { agentPlatformHtml, agentPlatformIndexHtml, agentPlatformIndexMd, agentPlatformMd } from "./agent-platforms";
 import { internalHeaders, routeAgentApi } from "./agents";
@@ -41,6 +46,7 @@ import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
 import { ServerTiming, withServerTiming } from "./server-timing";
 import { TtlCache } from "./isolate-cache";
+import { headListing, historySegmentKey, HISTORY_OBJECT_MAX_AGE_S } from "./history-archive";
 
 function stub(env: Env, id: string): DurableObjectStub {
   return env.TENDRIL.get(env.TENDRIL.idFromName(id));
@@ -119,11 +125,95 @@ async function sessionDocument(env: Env, req: Request, page: PageRoute, redeemed
  * IDs are random, so no isolate can have cached their absence before creation.
  */
 const pageIds = new TtlCache<true | null>(60_000, 10_000, 4096);
+/** Short-TTL (5s) cache of unencrypted public-read eligibility so immutable public reads bypass the DO. */
+const publicReadPages = new TtlCache<boolean>(5_000, 5_000, 4096);
 
 async function pageIdExists(env: Env, id: string): Promise<boolean> {
   if (!env.ACCOUNTS) return false;
   return Boolean(await pageIds.get(id, async () =>
     await env.ACCOUNTS.prepare("SELECT 1 FROM tendrils WHERE id = ?").bind(id).first() ? true : null, env.ACCOUNTS).catch(() => null));
+}
+
+async function isPublicReadablePage(env: Env, id: string): Promise<boolean> {
+  if (!env.ACCOUNTS) return false;
+  return Boolean(await publicReadPages.get(id, async () => {
+    const row = await env.ACCOUNTS.prepare(
+      `SELECT 1 AS ok FROM tendrils t LEFT JOIN accounts a ON a.id = t.owner_account
+       WHERE t.id = ? AND t.state = 'active' AND t.open_readers = 1 AND t.private_log = 0
+         AND (t.owner_account IS NULL OR (a.id IS NOT NULL AND a.suspended_at IS NULL AND a.deleting_at IS NULL))`,
+    ).bind(id).first<{ ok: number }>();
+    return Boolean(row?.ok);
+  }, env.ACCOUNTS).catch(() => false));
+}
+
+/**
+ * A segment or snapshot the current manifest lists, from R2 through the immutable byte cache.
+ * Short-lived (`HISTORY_OBJECT_MAX_AGE_S`), never `immutable`: membership can change (a block
+ * rewrites a segment, a replaced snapshot, a page that stops being public).
+ */
+async function edgeHistoryObject(env: Env, req: Request, r2Key: string, hash: string, context: CacheContext | undefined): Promise<Response | null> {
+  if (!env.FILES) return null;
+  const etag = `"${hash}"`;
+  const headers = new Headers({
+    "Content-Type": "application/octet-stream",
+    "Cache-Control": `public, max-age=${HISTORY_OBJECT_MAX_AGE_S}`,
+    "ETag": etag,
+    "X-Content-Type-Options": "nosniff",
+  });
+  const obj = await immutableObject(env, r2Key, { head: req.method === "HEAD", sha256: hash, context });
+  if (!obj) return null;
+  if (etagMatches(req.headers.get("If-None-Match"), etag)) {
+    await obj.body?.cancel();
+    return new Response(null, { status: 304, headers });
+  }
+  const len = obj.headers.get("Content-Length");
+  if (len) headers.set("Content-Length", len);
+  return new Response(req.method === "HEAD" ? null : obj.body, { status: 200, headers });
+}
+
+/** The edge cache key of a page's history head: its path alone (no query, no cursor). */
+function historyHeadKey(url: URL, page: PageRoute): Request {
+  return new Request(`${url.origin}${page.base}_tendril/history/head`, { method: "GET" });
+}
+
+/**
+ * The page's history head for a public-read page: the edge-cached copy (2 s), or the page
+ * object's answer, cached when it says `public`. Null without a Cache API.
+ */
+async function edgeHistoryHead(env: Env, req: Request, url: URL, page: PageRoute, headers: Record<string, string>,
+  context: CacheContext | undefined, timing: ServerTiming): Promise<Response | null> {
+  const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
+  if (!cache) return null;
+  const key = historyHeadKey(url, page);
+  const cached = await cache.match(key).catch(() => undefined);
+  if (cached) {
+    const etag = cached.headers.get("ETag");
+    if (etag && etagMatches(req.headers.get("If-None-Match"), etag)) { await cached.body?.cancel(); return new Response(null, { status: 304, headers: cached.headers }); }
+    return cached;
+  }
+  const head = new Request(key.url, { method: "GET", headers: req.headers });
+  const fresh = await timing.time("do", () => forward(env, page.id, "page", head, new URL(key.url), { ...headers, "x-tendril-rest": encodeURIComponent("_tendril/history/head") }));
+  if (fresh.status === 200 && (fresh.headers.get("Cache-Control") ?? "").startsWith("public")) {
+    const put = cache.put(key, fresh.clone()).catch(() => undefined);
+    if (context?.waitUntil) context.waitUntil(put); else await put;
+  }
+  if (fresh.status === 200 && etagMatches(req.headers.get("If-None-Match"), fresh.headers.get("ETag") ?? "")) {
+    await fresh.body?.cancel();
+    return new Response(null, { status: 304, headers: fresh.headers });
+  }
+  return fresh;
+}
+
+/** Segment and snapshot hashes the current head lists, memoized per head ETag in this isolate. */
+const headListings = new TtlCache<{ readonly segments: ReadonlySet<string>; readonly snapshot: string | null } | null>(2_000, 2_000, 1024);
+async function edgeHistoryListing(env: Env, req: Request, url: URL, page: PageRoute, headers: Record<string, string>,
+  context: CacheContext | undefined, timing: ServerTiming) {
+  const conditionless = new Request(req.url, { method: "GET", headers: new Headers([...req.headers].filter(([name]) => name.toLowerCase() !== "if-none-match")) });
+  return headListings.get(historyHeadKey(url, page).url, async () => {
+    const head = await edgeHistoryHead(env, conditionless, url, page, headers, context, timing);
+    if (!head || head.status !== 200 || !(head.headers.get("Cache-Control") ?? "").startsWith("public")) { await head?.body?.cancel(); return null; }
+    return headListing(new Uint8Array(await head.arrayBuffer()));
+  }).catch(() => null);
 }
 
 /**
@@ -176,6 +266,9 @@ async function publicDocText(env: Env, url: URL, path: string): Promise<string |
 
 export async function route(req: Request, env: Env, context?: CacheContext): Promise<Response> {
   const reqUrl = new URL(req.url);
+  if (isTunnelPreviewHost(reqUrl, env)) {
+    return routeTunnelPreview(req, reqUrl);
+  }
   const host = reqUrl.hostname.toLowerCase();
   const pagesDomain = env.PAGE_BASE_DOMAIN?.toLowerCase();
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
@@ -204,7 +297,31 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
     if (res.status === 101) return new Response(null, { status: 101, headers, webSocket: res.webSocket });
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   }
+  if (res.status >= 400 && req.method === "GET" && req.headers.get("Sec-Fetch-Dest") === "document" &&
+      (res.headers.get("Content-Type") ?? "").includes("application/json")) {
+    res = await friendlyErrorPage(res);
+  }
   return withServerTiming(res, timing);
+}
+
+/** Browsers navigating to an error get a readable page; API clients keep the JSON body. */
+async function friendlyErrorPage(res: Response): Promise<Response> {
+  let detail: { code?: string; message?: string } = {};
+  try {
+    const parsed = await res.clone().json() as { error?: unknown };
+    const error = parsed?.error;
+    if (typeof error === "string") detail = { code: error };
+    else if (error && typeof error === "object") {
+      const e = error as { code?: unknown; message?: unknown };
+      detail = { code: typeof e.code === "string" ? e.code : undefined, message: typeof e.message === "string" ? e.message : undefined };
+    }
+  } catch { return res; }
+  const headers = new Headers(res.headers);
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Cache-Control", "no-store");
+  headers.set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  headers.delete("Content-Length");
+  return new Response(renderErrorPage(res.status, detail), { status: res.status, headers });
 }
 
 async function routeInner(
@@ -305,6 +422,11 @@ async function routeInner(
         : null;
       return inline ?? sessionRedirect(redeemed.target, redeemed.cookie);
     }
+    // The silent sign-in check found no signed-in account here (or one with no page access):
+    // remember the check, then show the page as to any visitor.
+    if (page.rest === "_tendril/auth/anonymous" && req.method === "GET") {
+      return sessionRedirect(new URL(page.base, url).toString(), pageSignInCheckedCookieHeader(env));
+    }
     const rest = page.rest;
     // These platform bytes are already public on the service origin. Fetching
     // them on a valid page origin must not wake that page or query its account.
@@ -313,6 +435,31 @@ async function routeInner(
     if ((req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       if (runtime && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
       if (brand) return asset(env, url, `/${rest}`, undefined, req);
+      // History archive at the edge (docs/PROTOCOL.md "History archive"): the head (manifest +
+      // tail) is cached by path alone for 2 s, so thousands of passive viewers coalesce onto one
+      // page-object read; a segment or the snapshot is served from R2 only while the current
+      // head's manifest lists it. Anything else falls through to the page object, which checks
+      // the same membership and the reader's access itself.
+      const pageHeaders = {
+        "x-tendril-key": page.key,
+        ...(page.bare ? { "x-tendril-bare": "1" } : {}),
+        "x-tendril-origin": url.origin,
+        "x-tendril-base": page.base,
+        "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
+      };
+      if (rest === "_tendril/history/head" && req.method === "GET" && await isPublicReadablePage(env, page.id)) {
+        const head = await edgeHistoryHead(env, req, url, page, pageHeaders, context, timing);
+        if (head) return head;
+      }
+      const historyObject = /^_tendril\/(?:history\/segment|peers\/snapshot)\/([0-9a-f]{64})$/.exec(rest);
+      if (historyObject && await isPublicReadablePage(env, page.id)) {
+        const hash = historyObject[1]!, snapshot = rest.startsWith("_tendril/peers/");
+        const listing = await edgeHistoryListing(env, req, url, page, pageHeaders, context, timing);
+        if (listing && (snapshot ? listing.snapshot === hash : listing.segments.has(hash))) {
+          const hit = await edgeHistoryObject(env, req, snapshot ? `t/${page.id}/snapshots/${hash}` : historySegmentKey(page.id, hash), hash, context);
+          if (hit) return hit;
+        }
+      }
     }
     const resource = /^_tendril\/assets\/([a-f0-9]{64})\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,199})$/.exec(rest);
     // Optional resources and the scoped service worker keep their existing
@@ -352,8 +499,9 @@ async function routeInner(
       }
       if (granted?.grant) {
         const resolved = resolvePinnedFile(granted.grant, pinned[2]);
-        if ("file" in resolved) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context);
+        if ("file" in resolved) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: (await isPublicReadablePage(env, page.id)) && resolved.branchPublic !== false, finalized: resolved.finalized });
         if ("missing" in resolved) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
+        if ("branchForbidden" in resolved) return errorResponse(403, "branch_forbidden", "You do not have access to this branch", undefined, { "Cache-Control": "no-store" });
         if ("restricted" in resolved) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
       }
       // No grant (too many files, or a shared check was refused): this file is checked on its own.
@@ -362,12 +510,24 @@ async function routeInner(
         const check = await timing.time("do", () => stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-file?${query}`, { headers: claimHeaders })));
         if (!check.ok && ![401, 403, 404].includes(check.status)) return check;
         if (!check.ok) { await check.body?.cancel(); return pageAdmissionFailure(req, env, page, check.status === 403, customHost); }
-        const resolved = await check.json<{ file?: { path: string; hash: string; type: string; size: number }; missing?: true; restricted?: true }>();
-        if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context);
+        const resolved = await check.json<{ file?: { path: string; hash: string; type: string; size: number }; finalized?: boolean; branchPublic?: boolean; missing?: true; restricted?: true; branchForbidden?: true }>();
+        if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: (await isPublicReadablePage(env, page.id)) && resolved.branchPublic !== false, finalized: resolved.finalized === true });
         if (resolved.missing) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
+        if (resolved.branchForbidden) return errorResponse(403, "branch_forbidden", "You do not have access to this branch", undefined, { "Cache-Control": "no-store" });
         if (resolved.restricted) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
       }
       // Otherwise (owner review, archived page, an HTML file) the full page path answers.
+    }
+    // An open-read page answers anyone, so a signed-in owner or member arriving without a page
+    // session would be served as an anonymous visitor. Its first document navigation asks the
+    // service once (silently: no prompt) whether this browser is signed in; the service issues
+    // the account's page session, or sends it back marked as checked.
+    if (rest === "" && req.method === "GET" && isDocumentNavigation(req) && !readPageSessionCookie(req, env)
+      && !pageSignInChecked(req, env) && env.ACCOUNTS && await isPublicReadablePage(env, page.id)) {
+      const hostParam = customHost ? `&host=${encodeURIComponent(customHost)}` : "";
+      const query = page.bare ? `tendril=${page.id}&bare=1${hostParam}` : `tendril=${page.id}&key=${page.key}${hostParam}`;
+      return new Response(null, { status: 302, headers: { Location: `${publicBase(env)}/auth/page?${query}&silent=1`,
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     }
     const response = await timing.time("do", () => forward(env, page.id, "page", req, url, {
       "x-tendril-key": page.key,
@@ -388,6 +548,57 @@ async function routeInner(
 
   if (path === "/api/webhooks/polar") return polarWebhookRoute(req, env);
   if (path === "/api/invites/redeem" || path.startsWith("/invite/")) return routeInvite(req, env, url);
+  if (path === "/fork" && (req.method === "GET" || req.method === "POST")) {
+    const fromId = url.searchParams.get("from") ?? "";
+    if (!TENDRIL_ID_RE.test(fromId)) return errorResponse(400, "invalid_fork_source", "Expected ?from=<12-char page id>.");
+    if (req.method === "POST" && req.headers.get("Origin") !== url.origin) {
+      return errorResponse(403, "bad_origin", "Request must originate from the Tendriller service");
+    }
+    const session = env.ACCOUNTS ? await serviceSession(req, env).catch(() => null) : null;
+    if (!session) {
+      const next = `${url.pathname}${url.search}`;
+      return new Response(null, { status: 302, headers: { Location: `/auth?next=${encodeURIComponent(next)}`, "Cache-Control": "no-store" } });
+    }
+    if (session.suspendedAt) return errorResponse(403, "suspended", "Account access is limited to notices and appeals");
+    const queryName = url.searchParams.get("name")?.trim() || undefined;
+    let lifetime: ForkLifetime;
+    try { lifetime = forkLifetime(url.searchParams.get("lifetime")); } catch (error) { return toErrorResponse(error); }
+    const ephemeral = lifetime === "ephemeral";
+    if (req.method === "GET") {
+      let sourceName: string;
+      try { sourceName = await forkSourceName(env, session.accountId, fromId); }
+      catch (error) { return toErrorResponse(error); }
+      const action = escapeHtml('/fork' + url.search);
+      const heading = ephemeral ? 'Start a 24-hour Tendril' : 'Create a Tendril copy';
+      const lead = ephemeral
+        ? `Try <strong>${escapeHtml(sourceName)}</strong> in your own private Tendril for 24 hours. Keep it any time if you want it to stay.`
+        : `Copy <strong>${escapeHtml(sourceName)}</strong> into a new private page in your account. Only the published app is copied — never anyone else’s private data.`;
+      const body = `<section class="card stack-sm"><span class="eyebrow">Fork</span><h1>${heading}</h1><p class="lead">${lead}</p>
+        <form method="post" action="${action}" class="stack-sm">
+          <div class="field"><label class="field-label" for="fork-name">Page name (optional)</label><input id="fork-name" name="name" maxlength="80" value="${escapeHtml(queryName ?? "")}" placeholder="${escapeHtml(`${sourceName} copy`)}"></div>
+          <label class="check-item"><input type="checkbox" name="lifetime" value="ephemeral"${ephemeral ? " checked" : ""}><span class="check-copy"><span class="check-title">Temporary 24-hour tryout</span><span class="check-desc">Automatically removed after 24 hours unless you click Keep.</span></span></label>
+          <div class="actions"><button type="submit">${heading}</button><a class="button secondary" href="/dashboard">Cancel</a></div>
+        </form></section>`;
+      return servicePage(heading, body, "", 200, { formAction: authFormAction(env) });
+    }
+    try {
+      await requireWritesOpen(env);
+      let name = queryName;
+      let effectiveLifetime = lifetime;
+      const ct = req.headers.get("Content-Type") ?? "";
+      if (ct.startsWith("application/x-www-form-urlencoded")) {
+        const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
+        const formName = form.get("name")?.trim();
+        if (formName) name = formName;
+        if (form.has("lifetime")) effectiveLifetime = forkLifetime(form.get("lifetime"));
+        else if (form.has("name")) effectiveLifetime = "ad_hoc";
+      }
+      const created = await allocateFork(env, fromId, { accountId: session.accountId, name, lifetime: effectiveLifetime });
+      return new Response(null, { status: 303, headers: { Location: created.open_url ?? created.page_url, "Cache-Control": "no-store" } });
+    } catch (error) {
+      return toErrorResponse(error);
+    }
+  }
   if (path === "/passkey/broker") return passkeyBroker(req, env);
   if (path.startsWith("/api/account/")) {
     const accountPages = await routeAccountPagesApi(req, env, url);
@@ -442,13 +653,26 @@ async function routeInner(
   if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
     const explicitHome = url.searchParams.has("home");
     const session = env.ACCOUNTS ? await serviceSession(req, env, true).catch(() => null) : null;
+    const homes = session ? await getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] })) : null;
     if (session && !explicitHome) {
+      let destination = "/dashboard";
+      if (homes?.account) {
+        const summaryRes = await stub(env, homes.account.id).fetch(new Request("https://tendril.internal/account/summary", {
+          headers: { "x-account-id": session.accountId },
+          signal: AbortSignal.timeout(2500),
+        })).catch(() => null);
+        const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string; held?: boolean; lifecycle?: string } : null;
+        if (!summary) destination = "/dashboard/recovery?reason=unavailable";
+        else if (summary.held) destination = "/dashboard/recovery?reason=held";
+        else if (summary.lifecycle === "archived" || summary.lifecycle === "host_data_deleted") destination = "/dashboard/recovery?reason=archived";
+        else destination = summary.open_url || homes.account.bare_url;
+      }
       return new Response(null, {
         status: 302,
-        headers: { Location: "/dashboard", "Cache-Control": "private, no-store", Vary: "Cookie" },
+        headers: { Location: destination, "Cache-Control": "private, no-store", Vary: "Cookie" },
       });
     }
-    return new Response(req.method === "HEAD" ? null : landingPage(publicBase(env), { signedIn: Boolean(session) }), {
+    return new Response(req.method === "HEAD" ? null : landingPage(publicBase(env), { signedIn: Boolean(session), homeUrl: homes?.account?.bare_url ?? null }), {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": session ? "private, no-store" : "public, max-age=60",
@@ -486,7 +710,8 @@ async function routeInner(
   }
   if (path === "/.well-known/tendriller.json" && publicRead) {
     const keys = await publicBroadcastKeys(env).then(r => r.keys).catch(() => []);
-    const response = json({ ...onboardingDescriptor(publicBase(env)), attestationKey: hostAttestationKey(env), ...(keys.length ? { broadcast_keys: keys } : {}) }, 200, { Link: onboardingLinks(publicBase(env)) });
+    const descriptor = onboardingDescriptor(publicBase(env), env.GLOBAL_TEMPLATE_CATALOG_URL ? { templateCatalogUrl: env.GLOBAL_TEMPLATE_CATALOG_URL } : undefined);
+    const response = json({ ...descriptor, attestationKey: hostAttestationKey(env), ...(keys.length ? { broadcast_keys: keys } : {}) }, 200, { Link: onboardingLinks(publicBase(env)) });
     return req.method === "HEAD" ? new Response(null, response) : response;
   }
   if (path === "/.well-known/tendriller-broadcast-keys.json" && publicRead) {

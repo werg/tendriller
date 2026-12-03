@@ -140,7 +140,7 @@ setInterval(() => {}, 1000);`);
     },
   };
   const expect = target => ({ async toContainText() {
-    assert.ok(['#operation-status', '#notes'].includes(target.selector), 'Unexpected assertion target ' + target.selector);
+    assert.ok(['#notes'].includes(target.selector), 'Unexpected assertion target ' + target.selector);
   } });
   expect.poll = callback => {
     const poll = check => until(async () => check(await callback()));

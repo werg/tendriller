@@ -50,7 +50,7 @@ test('successful mailbox rounds publish changed trim evidence locally, and relea
   try {
     await handle.synchronize();
     const first = session.status.extensions.hostStorage;
-    assert.deepEqual(first, { state: 'trimmed', trimmed: 2, bytes: 100, maxBytes: 1000, items: 1, maxItems: 10 });
+    assert.deepEqual(first, { state: 'trimmed', trimmed: 2, bytes: 100, maxBytes: 1000, items: 1, maxItems: 10, unavailable: 0 });
     bytes = 200;
     await handle.synchronize();
     assert.deepEqual(session.status.extensions.hostStorage, first, 'the same trim count produces no status change');

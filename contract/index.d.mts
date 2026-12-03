@@ -153,10 +153,20 @@ export interface RuntimeBootHints {
   readonly worker: string;
   readonly wasm: readonly string[];
 }
+/** Published branch metadata injected by the host on multi-branch pages. */
+export interface BranchRuntimeInfo {
+  readonly id: string;
+  readonly base: string;
+  readonly defaultBranch: string;
+  readonly isPersonal: boolean;
+  readonly readable: readonly string[];
+}
 export type RuntimeConfiguration = {
   id: string; base: string; version: number;
   features: RuntimeArtifactFeatures & { shared_by: string };
   application: import("./application.mjs").ApplicationSelection;
+  /** Published branch metadata for this document load. */
+  branch?: BranchRuntimeInfo;
   /** Public resident introduction addresses supplied with the initial page. */
   peerBootstrap?: import("./peers.mjs").PeerBootstrap;
   /** Owner pages only: draw the page's icon SVGs into 512px PNGs for Android home-screen installs. */
@@ -508,7 +518,7 @@ export interface RuntimeServices {
   /** No-prompt inspection. Unknown filter keys are ignored; an empty filter queries nothing. */
   capabilities(filter?: readonly string[]): Promise<CapabilityReport>;
   readonly version: number;
-  readonly identity: Readonly<{ page: string; version: number; publication: string | null; documentPath: string | null; base: string; managementUrl: string; role?: Role; defaultView?: string | null }>;
+  readonly identity: Readonly<{ page: string; version: number; publication: string | null; documentPath: string | null; base: string; managementUrl: string; role?: Role; defaultView?: string | null; branch?: BranchRuntimeInfo }>;
   /** Browser installation state and an explicit native prompt; never registers offline support. */
   readonly installation: RuntimeInstallation;
   /** Sign-in session state, local data removal and on-demand durable storage for this device's copy. */

@@ -1,9 +1,6 @@
 import type { ApplicationSession, FramedPeerConnection } from '@chronolog/peer-session';
 import type { PeersClient, PeerRendezvous } from '../contract/peers.mjs';
-import type { TransportPendingWork } from '../contract/transport-diagnostics.mjs';
 export { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
-/** Read-only local maintenance diagnostics; reading never starts network or checkpoint work. */
-export type ApplicationPendingWork = TransportPendingWork;
 export interface ApplicationParticipationStatus { readonly phase: 'connecting' | 'connected' | 'disconnected' | 'closed'; readonly connectedPeers: readonly string[]; readonly connectionRevision: number; readonly pendingConnections: number; readonly error: string | null }
 /** One authenticated physical link. Counters are the session's measured framing; absent fields are unmeasured. */
 export interface ApplicationLinkDiagnostics {
@@ -21,13 +18,18 @@ export interface ApplicationParticipation {
   readonly status: ApplicationParticipationStatus;
   readonly signal: AbortSignal;
   readonly closed: Promise<void>;
-  readonly pendingWork: ApplicationPendingWork;
   onStatus(listener: (status: ApplicationParticipationStatus) => void): () => void;
   /** The session's per-link diagnostics, annotated with the route this controller selected.
    * While the controller runs, the owned session's own `diagnostics()` returns the same rows. */
   diagnostics(): Promise<readonly ApplicationLinkDiagnostics[]>;
   reconsiderConnections(): Promise<void>;
-  /** Owner extensions: read-only `participation.pendingWork`, `delivery.pending`, and `{ topic: 'delivery', state: { pending } }` pushes. */
+  /**
+   * With many participants online each device links only its overlay neighbours (at most 8;
+   * Chronolog forwards facts across them). Also link these online readers, e.g. a call's members
+   * for full-mesh media; at most 12 links in all.
+   */
+  preferPeers(ids: Iterable<string>): void;
+  /** Owner extension: `delivery.pending` and `{ topic: 'delivery', state: { pending } }` pushes (facts the host has not received yet). */
   readonly extensions: { call(name: string, args?: unknown[]): Promise<unknown>; subscribe(listener: (message: unknown) => void): () => void };
   resume(): Promise<void>;
   close(): Promise<void>;
@@ -49,4 +51,6 @@ export interface ApplicationTransportOptions {
   /** A snapshot fetch (`peers.fetchSnapshot()`) a cold boot started beside its genesis bootstrap; used instead of fetching again. */
   readonly snapshotPrefetch?: Promise<{ readonly bytes: Uint8Array } | null> | null;
 }
+/** One viewer read of a page: adopt the host's state snapshot, then one host round (newer ops, archived segments). */
+export declare function readPublicPage(session: ApplicationSession, peers: unknown, options?: { readonly signal?: AbortSignal }): Promise<{ readonly snapshot: boolean; readonly round: unknown }>;
 export declare function participateApplication(session: ApplicationSession, options: ApplicationTransportOptions): ApplicationParticipation;

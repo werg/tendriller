@@ -4,7 +4,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { serialize } from 'node:v8';
 import { canonicalJson, decodeSignedOperation, verifySignedOperation } from '@chronolog/peer-session';
 import { authorityRecordBytes } from '../contract/authority.mjs';
-const MAX_PUBLICATION_FILES = 256;
+import { RESOURCE_LIMITS } from '../contract/limits.mjs';
+const MAX_PUBLICATION_FILES = RESOURCE_LIMITS.files_per_publication;
 const identifier = value => { if (typeof value !== 'string' || !value.length || value.length > 512 || /[\u0000-\u001f]/u.test(value)) throw Error('INVALID_IDENTIFIER'); return value; };
 const OWNER_PROTOCOL = 'chronolog/authored-session/owner/v1';
 import { createNativeFrames as frames } from './native-transport.mjs';
@@ -15,8 +16,9 @@ import { retainPublicationBlobs } from './publication-blobs.mjs';
 const PROTOCOL = 'tendriller.native-owner.v1';
 const KEY = /^td_n_[a-f0-9]{64}$/u;
 const PUBLICATION_SLICE = 512 * 1024;
-const PUBLICATION_STAGE_BYTES = 12_000_000;
-const CONTROL_TIMEOUT_MS = 30_000;
+// A whole release staged in the owner process (the contract's publish then pages it to the host).
+const PUBLICATION_STAGE_BYTES = RESOURCE_LIMITS.page_bytes;
+const CONTROL_TIMEOUT_MS = 30_000, DERIVATION_TIMEOUT_MS = 15 * 60_000;
 const publicationAsset = (hash, bytes) => typeof hash === 'string' && /^[a-f0-9]{64}$/u.test(hash) &&
   typeof bytes === 'string' && bytes.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/u.test(bytes);
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
@@ -99,10 +101,25 @@ function scopedOperationId(applicationId, bindingId, value, publication = false)
   if (value.startsWith('native_') || value.startsWith('nativepub_')) throw failure('OPERATION_BINDING_MISMATCH');
   return prefix + digest(value);
 }
-const branchOperationOptions = new Map([
-  ['enableBranches', 0], ['setLogTargets', 1], ['registerBranch', 1], ['setBranchStatus', 1],
-  ['initializeBranchKeys', 1], ['cherryPick', 1], ['mergeBranch', 1], ['includeHistory', 1],
-]);
+// Every forwarded owner method that authors an operation (Chronolog's `raw` OWNER_FORWARDED_METHODS),
+// by the index of its options argument (null: it takes no options, so the owner picks the ID). The
+// supervisor scopes their operation IDs exactly as it scopes command and submit: an attached client
+// chooses plain IDs, the owner stores the binding-scoped one, and `operation.*` (wait, inspect,
+// retry) through the same binding finds it. A method left unscoped authored an ID its own client
+// could never wait on (OPERATION_BINDING_MISMATCH). collaboration/test/native.test.mjs fails when
+// Chronolog adds an authoring method missing here; any other method's `operationId` option is
+// scoped too (by default, wherever it appears).
+export const OWNER_OPERATION_OPTIONS = Object.freeze({
+  enableBranches: 0, setLogTargets: 1, registerBranch: 1, setBranchStatus: 1,
+  initializeBranchKeys: 1, cherryPick: 1, mergeBranch: 1, includeHistory: 1,
+  updateReducers: 0, updatePrivateReducers: 0, publishRelease: 0, installPackage: 1, mountLog: 2,
+  seal: 0, setKeysPolicy: 1, quarantine: 1, rotateEpoch: 0, rotateTreeEpoch: 0, rotateWrapKey: 0,
+  setupSocialRecovery: 0, requestSocialRecovery: 0, approveSocialRecovery: 1,
+  admitMember: 0, removeMember: 1,
+  'groups.create': 0, 'groups.rotate': 1, 'groups.addMember': 2, 'groups.removeMember': 2, 'groups.setPolicy': 2, 'groups.reconcile': 0,
+  'admission.schedulePolicy': 0, 'admission.pinCheckpoint': 0,
+  backfillMissingEpochBoxes: 0, completeSocialRecovery: null,
+});
 async function scopedOperations(frame, applicationId, bindingId, ownerSession, policy) {
   if (!frame || frame.protocol !== OWNER_PROTOCOL || !Number.isSafeInteger(frame.id) || frame.id < 1) throw failure('SUPERVISOR_PROTOCOL_INVALID');
   if (frame.kind === 'cancel') return frame;
@@ -112,8 +129,8 @@ async function scopedOperations(frame, applicationId, bindingId, ownerSession, p
   const args = [...frame.args];
   if (frame.method === 'command') args[2] = { ...args[2], operationId: operation(args[2]?.operationId) };
   else if (frame.method === 'submit') args[0] = { ...args[0], operationId: operation(args[0]?.operationId) };
-  else if (branchOperationOptions.has(frame.method)) {
-    const index = branchOperationOptions.get(frame.method);
+  else if (Number.isSafeInteger(OWNER_OPERATION_OPTIONS[frame.method])) {
+    const index = OWNER_OPERATION_OPTIONS[frame.method];
     args[index] = { ...args[index], operationId: operation(args[index]?.operationId) };
   }
   else if (frame.method.startsWith('operation.')) {
@@ -123,6 +140,10 @@ async function scopedOperations(frame, applicationId, bindingId, ownerSession, p
       if (!retained || operation(retained.operationId) !== retained.operationId) throw failure('OPERATION_BINDING_MISMATCH');
     } else args[0] = operation(args[0]);
   }
+  // Default: an operationId any other method is given is scoped the same way.
+  else for (const [index, arg] of args.entries())
+    if (arg && typeof arg === 'object' && !Array.isArray(arg) && Object.hasOwn(arg, 'operationId') && typeof arg.operationId === 'string')
+      args[index] = { ...arg, operationId: operation(arg.operationId) };
   return { ...frame, args };
 }
 
@@ -260,8 +281,9 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
             'This native binding needs explicit publish capability. The owner can create a scoped publication binding; retained bindings are never silently elevated.');
           const { owner, profile } = client.entry;
           const control = owner.control;
-          if (!control) throw failure('CONTROL_PARTICIPANT_UNAVAILABLE', 'This running owner did not expose a control participant for attached publishing.');
           const { method, args = [] } = frame;
+          if (!control || (method !== 'evaluateDerivation' && typeof control.publish !== 'function'))
+            throw failure('CONTROL_PARTICIPANT_UNAVAILABLE', 'This running owner did not expose a control participant for attached publishing.');
           const operation = value => binding.policy.preserveOperationId === true ? value :
             scopedOperationId(profile.applicationId, binding.id, value, true);
           const checkedPublication = async publication => {
@@ -283,7 +305,12 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
           if (method === 'definition') value = await control.definition();
           else if (method === 'publication') value = await control.publication();
           else if (method === 'publicationOperation') value = typeof control.publicationOperation === 'function' ? await control.publicationOperation(operation(args[0])) : (() => { throw failure('publication_inspection_unsupported', 'The installed Chronolog package cannot inspect retained publication receipts.'); })();
-          else if (method === 'preparePublication') value = await control.preparePublication({ ...args[0], operationId: operation(args[0]?.operationId) });
+          else if (method === 'evaluateDerivation') {
+            const target = args[0];
+            if (!(typeof target === 'string' && target.length <= 256) && !(target && typeof target === 'object' && !Array.isArray(target) && serialize(target).length <= 65_536)) throw failure('SUPERVISOR_PROTOCOL_INVALID');
+            if (typeof control.evaluateDerivation !== 'function') throw failure('SUPERVISOR_CONTROL_METHOD_UNKNOWN', 'This owner has no derivation builders. Start the page with the current tendril agent run.');
+            value = await control.evaluateDerivation(target);
+          } else if (method === 'preparePublication') value = await control.preparePublication({ ...args[0], operationId: operation(args[0]?.operationId) });
           else if (method === 'publish') {
             const publication = await checkedPublication(args[0]), assets = args[1];
             if (!Array.isArray(assets) || assets.length > MAX_PUBLICATION_FILES ||
@@ -483,14 +510,14 @@ export async function attachNativeSession({ directory: path, token, connect, app
     if (frame?.type !== 'frame' || !endpoint) throw failure('SUPERVISOR_PROTOCOL_INVALID');
     endpoint.dispatchEvent(new MessageEvent('message', { data: frame.value }));
   }, end);
-  const callControl = (method, args = []) => new Promise((resolve, reject) => {
+  const callControl = (method, args = [], timeoutMs = CONTROL_TIMEOUT_MS) => new Promise((resolve, reject) => {
     if (closed) { reject(failure('OWNER_UNREACHABLE')); return; }
     if (controlWaiters.size >= 64) { reject(failure('APPLICATION_ATTACHMENT_REQUEST_LIMIT')); return; }
     const id = ++controlSeq;
     const timer = setTimeout(() => {
       controlWaiters.delete(id);
       reject(failure('CONTROL_REQUEST_TIMEOUT', 'The control reply deadline elapsed. Preserve the publication operation and inspect its receipt before retrying.'));
-    }, CONTROL_TIMEOUT_MS);
+    }, timeoutMs);
     controlWaiters.set(id, { resolve, reject, timer });
     try { transport.send({ type: 'control', id, method, args }); }
     catch (error) { clearTimeout(timer); controlWaiters.delete(id); reject(error); }
@@ -500,6 +527,8 @@ export async function attachNativeSession({ directory: path, token, connect, app
     publication: () => callControl('publication'),
     publicationOperation: operationId => callControl('publicationOperation', [operationId]),
     preparePublication: input => callControl('preparePublication', [input]),
+    // Re-derive a build with the agent program's pinned builders (the functions that run a derivation cannot cross this connection).
+    evaluateDerivation: target => callControl('evaluateDerivation', [target], DERIVATION_TIMEOUT_MS),
     async publish(publication, assets) {
       if (!Array.isArray(assets) || assets.length > MAX_PUBLICATION_FILES ||
           assets.some(asset => !publicationAsset(asset?.hash, asset?.bytes))) throw failure('SUPERVISOR_PROTOCOL_INVALID');

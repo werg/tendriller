@@ -6,7 +6,7 @@ import type { Env } from "../env";
 import { errorResponse, HttpError, json, readBody, toErrorResponse } from "../http";
 import { publicBase } from "../urls";
 import { serviceSession } from "../accounts/auth";
-import { darkCss, icon, renderShell, servicePage } from "../accounts/ui";
+import { accountNav, darkCss, icon, renderShell, servicePage } from "../accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
 import { requireWritesOpen } from "../service-state";
 import {
@@ -51,16 +51,31 @@ function fmtDollars(cents: number): string {
   return `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
 }
 
+const BILLING_CSS = `.usage-list{display:grid;border:1px solid var(--line);border-radius:var(--radius-sm);overflow:hidden}
+.usage-row{display:grid;gap:.45rem;padding:.9rem 1rem;border-top:1px solid var(--line)}
+.usage-row:first-child{border-top:0}
+.usage-head{display:flex;justify-content:space-between;align-items:baseline;gap:.4rem .75rem;flex-wrap:wrap;font-size:.9rem}
+.usage-head>span{color:var(--muted);font-variant-numeric:tabular-nums}
+.usage-head>span strong{color:var(--ink)}
+.usage-bar{height:.45rem;border-radius:999px;background:var(--surface-3);overflow:hidden}
+.usage-bar>span{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent-2),var(--green));transition:width .6s cubic-bezier(.2,.8,.2,1)}
+.usage-row.warn .usage-bar>span{background:var(--amber,#d97706)}
+.usage-row.danger .usage-bar>span{background:var(--danger)}
+.plan-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));gap:.9rem}
+.plan-card{display:flex;flex-direction:column;gap:.5rem;padding:1.1rem;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2)}
+.plan-card.current{border-color:var(--green);box-shadow:0 0 0 3px var(--ring)}
+.plan-card p{font-size:.86rem;margin:0}
+.plan-buttons{display:grid;gap:.45rem;margin-top:auto;padding-top:.4rem}
+.plan-buttons form{margin:0}
+.plan-buttons .save{font-size:.75rem;font-weight:700;padding:.1rem .45rem;border-radius:999px;background:var(--orange-soft);color:var(--orange)}
+`;
+
 function meterRow(label: string, usedLabel: string, capLabel: string, ratio: number | null, hint?: string): string {
   const pct = ratio === null ? 0 : Math.min(100, Math.round(ratio * 100));
   const tone = ratio !== null && ratio >= 1 ? "danger" : ratio !== null && ratio >= 0.8 ? "warn" : "ok";
-  const barColor = tone === "danger" ? "var(--danger)" : tone === "warn" ? "#d97706" : "var(--accent)";
-  return `<div class="list-item" style="flex-direction:column;align-items:stretch;gap:.45rem">
-    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:.75rem;flex-wrap:wrap">
-      <strong style="font-size:.94rem">${escape(label)}</strong>
-      <span style="font-size:.86rem;color:var(--muted)"><strong>${escape(usedLabel)}</strong> / ${escape(capLabel)}${ratio !== null && ratio >= 0.8 ? ` <span class="badge ${tone}">${pct}%</span>` : ""}</span>
-    </div>
-    ${ratio !== null ? `<div style="height:.45rem;border-radius:999px;background:var(--line);overflow:hidden" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${escape(label)}"><div style="height:100%;width:${pct}%;background:${barColor};border-radius:999px"></div></div>` : ""}
+  return `<div class="usage-row ${tone}">
+    <div class="usage-head"><strong>${escape(label)}</strong><span><strong>${escape(usedLabel)}</strong> / ${escape(capLabel)}${ratio !== null && ratio >= 0.8 ? ` <span class="badge ${tone}">${pct}%</span>` : ""}</span></div>
+    ${ratio !== null ? `<div class="usage-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${escape(label)}"><span style="width:${Math.max(pct, ratio > 0 ? 2 : 0)}%"></span></div>` : ""}
     ${hint ? `<span class="fine">${hint}</span>` : ""}
   </div>`;
 }
@@ -435,7 +450,7 @@ export function renderPricingPage(options: {
           <tr class="cat-row"><th colspan="4">Sync, video calls &amp; relay</th></tr>
           ${compareRow("Direct peer-to-peer sync", [cell("Unlimited"), cell("Unlimited"), cell("Unlimited")])}
           ${compareRow("Group video calls & firewall relay", [cell("2 GB / mo", "Trial for 1:1 & audio"), cell("100 GB / mo", "Up to 12 people · 720p"), cell("500 GB / mo", "Up to 50 people · 1080p + screen")])}
-          ${compareRow("Cloud relay fallback", [cell("5 hrs / mo", "2 concurrent · 1h sessions"), cell("50 hrs / mo", "16 concurrent · 2h sessions"), cell("250 hrs / mo", "64 concurrent · 4h sessions")])}
+          ${compareRow("Cloud relay fallback", [cell("5 hrs / mo", "8 concurrent · 1h sessions"), cell("50 hrs / mo", "16 concurrent · 2h sessions"), cell("250 hrs / mo", "64 concurrent · 4h sessions")])}
 
           <tr class="cat-row"><th colspan="4">Hosted MCP</th></tr>
           ${compareRow("Enabled pages", [cell("3 pages"), cell("25 pages"), cell("100 pages")])}
@@ -621,7 +636,7 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
 
   const alerts: string[] = [];
   if (view.checkoutSuccess) {
-    alerts.push(`<p class="notice" role="status">${icon("check")}<span>Checkout completed! Your updated plan entitlements apply automatically as soon as Polar confirms your subscription.</span></p>`);
+    alerts.push(`<p class="notice" role="status">${icon("sparkles")}<span>Thank you! Your new plan switches on automatically the moment Polar confirms the subscription — usually within a minute.</span></p>`);
   }
   if (view.saved) {
     alerts.push(`<p class="notice" role="status">${icon("check")}<span>Pay-as-you-go preferences saved.</span></p>`);
@@ -670,7 +685,7 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
           <form method="post" action="/dashboard/billing/payg" class="stack-sm">
             <label class="check-item"><input type="checkbox" name="payg_enabled" value="1"${ent.paygEnabled ? " checked" : ""}><span class="check-copy"><span class="check-title"${c("billing.payg.checkboxTitle", b.payg.checkboxTitle)}>${txt(b.payg.checkboxTitle)}</span><span class="check-desc"${c("billing.payg.checkboxDesc", b.payg.checkboxDesc)}>${txt(b.payg.checkboxDesc)}</span></span></label>
             <div class="field-row">
-              <div class="field"><label class="field-label" for="spend-cap-usd">Monthly safety spend cap (USD)</label><input id="spend-cap-usd" name="spend_cap_usd" type="number" min="1" max="10000" step="1" value="${escape(spendCapDollars || String(DEFAULT_PAYG_SPEND_CAP_CENTS / 100))}" placeholder="25"${ent.paygSpendCapCents === null ? " disabled" : ""}></div>
+              <div class="field"><label class="field-label" for="spend-cap-usd">Monthly safety spend cap (USD)</label><input id="spend-cap-usd" name="spend_cap_usd" type="number" min="1" max="10000" step="1" value="${escape(spendCapDollars || String(DEFAULT_PAYG_SPEND_CAP_CENTS / 100))}" placeholder="25"></div>
               <div class="field" style="justify-content:flex-end"><label class="check-item" style="margin-top:1.35rem"><input type="checkbox" id="uncapped-payg" name="uncapped" value="1"${ent.paygSpendCapCents === null ? " checked" : ""}><span class="check-copy"><span class="check-title"${c("billing.payg.uncappedTitle", b.payg.uncappedTitle)}>${txt(b.payg.uncappedTitle)}</span><span class="check-desc"${c("billing.payg.uncappedDesc", b.payg.uncappedDesc)}>${txt(b.payg.uncappedDesc)}</span></span></label></div>
             </div>
             <p class="fine">Estimated accrued overage this month: <strong>${fmtDollars(ent.overage.totalCents)}</strong>${ent.paygSpendCapCents !== null ? ` · current cap ${fmtDollars(ent.paygSpendCapCents)}/mo` : " · uncapped"}.</p>
@@ -688,47 +703,41 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
   const isTeamYear = ent.billingPlan === "team" && curInterval === "year";
   const upgradeSection = ent.unlimitedHost ? "" : `<section class="card stack-sm">
     <div class="card-head"><div><span class="eyebrow"${c("billing.plans.eyebrow", b.plans.eyebrow)}>${txt(b.plans.eyebrow)}</span><h2${c("billing.plans.title", b.plans.title)}>${txt(b.plans.title)}</h2><p${c("billing.plans.lead", b.plans.lead)}>${txt(b.plans.lead)}</p></div><a class="button ghost sm" href="/pricing">Compare all plans</a></div>
-    ${checkoutLive ? `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
-      <div class="card stack-sm"><h3${c("billing.plans.proTitle", b.plans.proTitle)}>${txt(b.plans.proTitle)}</h3><p class="muted" style="font-size:.86rem"${c("billing.plans.proSummary", b.plans.proSummary)}>${txt(b.plans.proSummary)}</p>
-        <div class="actions tight">
-          <form method="post" action="/dashboard/billing/checkout"><input type="hidden" name="plan" value="pro"><input type="hidden" name="interval" value="month"><button type="submit" class="sm"${isProMonth ? " disabled" : ""}>${isProMonth ? "Current (Pro Monthly)" : "Pro Monthly"}</button></form>
-          <form method="post" action="/dashboard/billing/checkout"><input type="hidden" name="plan" value="pro"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary sm"${isProYear ? " disabled" : ""}>${isProYear ? "Current (Pro Annual)" : "Pro Annual ($100)"}</button></form>
+    ${checkoutLive ? `<div class="plan-grid">
+      ${[["pro", b.plans.proTitle, "billing.plans.proTitle", b.plans.proSummary, "billing.plans.proSummary", "$12", "$100", isProMonth, isProYear], ["team", b.plans.teamTitle, "billing.plans.teamTitle", b.plans.teamSummary, "billing.plans.teamSummary", "$39", "$320", isTeamMonth, isTeamYear]].map(([plan, title, titleKey, summary, summaryKey, month, year, curMonth, curYear]) => `<div class="plan-card${curMonth || curYear ? " current" : ""}"><h3${c(titleKey as string, title as string)}>${txt(title as string)}</h3><p class="muted"${c(summaryKey as string, summary as string)}>${txt(summary as string)}</p>
+        <div class="plan-buttons">
+          <form method="post" action="/dashboard/billing/checkout"><input type="hidden" name="plan" value="${plan}"><input type="hidden" name="interval" value="month"><button type="submit" class="block"${curMonth ? " disabled" : ""}>${curMonth ? "Current plan · monthly" : `${month} / month`}</button></form>
+          <form method="post" action="/dashboard/billing/checkout"><input type="hidden" name="plan" value="${plan}"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary block"${curYear ? " disabled" : ""}>${curYear ? "Current plan · yearly" : `${year} / year <span class="save">save ~${plan === "pro" ? 30 : 32}%</span>`}</button></form>
         </div>
-      </div>
-      <div class="card stack-sm"><h3${c("billing.plans.teamTitle", b.plans.teamTitle)}>${txt(b.plans.teamTitle)}</h3><p class="muted" style="font-size:.86rem"${c("billing.plans.teamSummary", b.plans.teamSummary)}>${txt(b.plans.teamSummary)}</p>
-        <div class="actions tight">
-          <form method="post" action="/dashboard/billing/checkout"><input type="hidden" name="plan" value="team"><input type="hidden" name="interval" value="month"><button type="submit" class="sm"${isTeamMonth ? " disabled" : ""}>${isTeamMonth ? "Current (Team Monthly)" : "Team Monthly"}</button></form>
-          <form method="post" action="/dashboard/billing/checkout"><input type="hidden" name="plan" value="team"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary sm"${isTeamYear ? " disabled" : ""}>${isTeamYear ? "Current (Team Annual)" : "Team Annual ($320)"}</button></form>
-        </div>
-      </div>
+      </div>`).join("")}
     </div>` : `<p class="notice">${icon("sparkles")}<span${c("billing.plans.checkoutDisabled", b.plans.checkoutDisabled)}>${txt(b.plans.checkoutDisabled)}</span></p>`}
     <div class="actions">
-      ${portalLive ? `<form method="post" action="/dashboard/billing/portal"><button type="submit" class="secondary sm">${icon("external")} Manage subscription &amp; invoices (Polar Portal)</button></form>` : ""}
-      <a class="button ghost sm" href="/self-host">${icon("terminal")} Prefer unlimited? Self-host on Cloudflare</a>
+      ${portalLive ? `<form method="post" action="/dashboard/billing/portal"><button type="submit" class="secondary sm">${icon("external")} Manage subscription &amp; invoices</button></form>` : ""}
+      <a class="button ghost sm" href="/self-host">${icon("terminal")} Want no limits? Self-host it</a>
     </div>
   </section>`;
 
   const subAllowed = ent.unlimitedHost || ent.quotas.customSubdomains === null || ent.quotas.customSubdomains > 0;
   const capabilityBadges = [
-    `<span class="badge ${ent.quotas.sfuEnabled ? "ok" : ""}">${ent.quotas.sfuEnabled ? `SFU up to ${ent.quotas.sfuMaxPeers} peers (${ent.quotas.sfuMaxHeight}p)` : "TURN trial (no SFU)"}</span>`,
-    `<span class="badge ${ent.quotas.hostBrokeredOAuth ? "ok" : ""}">${ent.quotas.hostBrokeredOAuth ? "Host-brokered personal OAuth" : "Personal OAuth (Pro+)"}</span>`,
-    `<span class="badge ${ent.quotas.teamOrgOAuth ? "ok" : ""}">${ent.quotas.teamOrgOAuth ? "Team OAuth tie-ins" : "Team OAuth tie-ins (Team)"}</span>`,
-    `<a class="badge ${subAllowed ? "ok" : ""}" href="/dashboard/domains#subdomains" style="text-decoration:none">${subAllowed ? "Named subdomains · Manage" : "Named subdomains (Pro+)"}</a>`,
-    `<a class="badge ${ent.quotas.customDomain ? "ok" : ""}" href="/dashboard/domains" style="text-decoration:none">${ent.quotas.customDomain ? "Custom page domains · Manage" : "Custom domains (Team)"}</a>`,
+    `<span class="badge ${ent.quotas.sfuEnabled ? "ok" : ""}">${ent.quotas.sfuEnabled ? `Group video · up to ${ent.quotas.sfuMaxPeers} people, ${ent.quotas.sfuMaxHeight}p` : "1-to-1 call relay trial"}</span>`,
+    `<span class="badge ${ent.quotas.hostBrokeredOAuth ? "ok" : ""}">${ent.quotas.hostBrokeredOAuth ? "Personal app connections" : "Personal app connections (Pro+)"}</span>`,
+    `<span class="badge ${ent.quotas.teamOrgOAuth ? "ok" : ""}">${ent.quotas.teamOrgOAuth ? "Team sign-in rules" : "Team sign-in rules (Team)"}</span>`,
+    `<a class="badge ${subAllowed ? "ok" : ""}" href="/dashboard/domains#subdomains" style="text-decoration:none">${subAllowed ? "Named subdomains →" : "Named subdomains (Pro+)"}</a>`,
+    `<a class="badge ${ent.quotas.customDomain ? "ok" : ""}" href="/dashboard/domains" style="text-decoration:none">${ent.quotas.customDomain ? "Custom domains →" : "Custom domains (Team)"}</a>`,
   ].join("");
 
-  const body = `<a class="back-link" href="/dashboard">← Back to dashboard</a>
+  const body = `${accountNav("billing")}
     <section class="hero dark"><div class="page-head-row"><div><span class="eyebrow">${icon("sparkles")} <span${c("billing.hero.eyebrow", b.hero.eyebrow)}>${txt(b.hero.eyebrow)}</span></span><h1${c("billing.hero.title", b.hero.title)}>${txt(b.hero.title)}</h1><p class="lead">${escape(email ?? accountId)} · ${escape(spec.tagline)}</p></div><div class="actions tight">${statusBadge}</div></div>
       <div class="actions tight" style="margin-top:.85rem;flex-wrap:wrap">${capabilityBadges}</div>
     </section>
     ${alerts.join("")}
-    <section class="card stack-sm"><div class="card-head"><div><span class="eyebrow"${c("billing.usage.eyebrow", b.usage.eyebrow)}>${txt(b.usage.eyebrow)}</span><h2${c("billing.usage.title", b.usage.title)}>${txt(b.usage.title)}</h2></div><span class="badge">Period ${escape(ent.usage.period)}</span></div><div class="list">${metersHtml}</div></section>
+    <section class="card stack-sm"><div class="card-head"><div><span class="eyebrow"${c("billing.usage.eyebrow", b.usage.eyebrow)}>${txt(b.usage.eyebrow)}</span><h2${c("billing.usage.title", b.usage.title)}>${txt(b.usage.title)}</h2></div><span class="badge">Period ${escape(ent.usage.period)}</span></div><div class="usage-list">${metersHtml}</div></section>
     ${paygCard}
     ${upgradeSection}`;
 
   const script = `<script>(()=>{
     const uncapped=document.getElementById('uncapped-payg'), cap=document.getElementById('spend-cap-usd');
-    if(uncapped && cap){ uncapped.addEventListener('change',()=>{ cap.disabled=uncapped.checked; }); }
+    if(uncapped && cap){ const sync=()=>{ cap.disabled=uncapped.checked; }; sync(); uncapped.addEventListener('change',sync); }
   })()</script>`;
 
   return { body, script };
@@ -736,7 +745,7 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
 
 export function renderBillingDashboardHtml(view: BillingDashboardView): string {
   const { body, script } = renderBillingDashboardContent(view);
-  return renderShell({ title: "Billing & quotas", body, script, width: "wide" });
+  return renderShell({ title: "Plan & usage", body, script, width: "wide", extraCss: BILLING_CSS });
 }
 
 async function renderBillingDashboard(req: Request, env: Env, url: URL, accountId: string, email: string | null): Promise<Response> {
@@ -775,8 +784,9 @@ async function renderBillingDashboard(req: Request, env: Env, url: URL, accountI
     saved: url.searchParams.get("saved") === "1",
   });
 
-  return servicePage("Billing & quotas", body, script, 200, {
+  return servicePage("Plan & usage", body, script, 200, {
     wide: true,
+    extraCss: BILLING_CSS,
     formAction: "'self' https://polar.sh https://*.polar.sh",
   });
 }

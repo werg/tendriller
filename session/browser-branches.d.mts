@@ -8,11 +8,17 @@ export interface BrowserForkRequest {
   readonly mode: 'closed' | 'open';
   readonly announce: boolean;
   readonly keepParentWriters: boolean;
+  /** `ephemeral`: a 24h tryout (closed only); default `ad_hoc`. */
+  readonly lifetime?: 'ephemeral' | 'ad_hoc';
+  /** Default `follow` for `open`, `state` for `closed` (forkPage). */
+  readonly starter?: 'clean' | 'state' | 'follow';
 }
 export interface BrowserForkConfiguration {
   readonly applicationId: string;
   readonly page_url: string;
-  readonly forkHandoff?: { readonly requestId: string; readonly sourceOrigin: string; readonly parentLogId: string; readonly mode: 'closed' | 'open'; readonly label: string; readonly keepParentWriters: boolean };
+  /** An ephemeral page's deletion time (its current lifetime: GET `_tendril/lifecycle`). */
+  readonly expiresAt?: number | null;
+  readonly forkHandoff?: { readonly requestId: string; readonly sourceOrigin: string; readonly parentLogId: string; readonly mode: 'closed' | 'open'; readonly label: string; readonly keepParentWriters: boolean; readonly lifetime: 'ephemeral' | 'ad_hoc'; readonly starter: 'clean' | 'state' | 'follow' };
   readonly forkReceiverPresent?: boolean;
 }
 export declare function createBrowserPageForkProvider(options: {

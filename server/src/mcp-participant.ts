@@ -18,10 +18,10 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, decodeRecord, importSigningIdentity,
+  bytesToHex, computeIncludedSetDigest, decodeRecord, hasCheckpointCoverage, importSigningIdentity,
   type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
-import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
+import { dryRunReducerUpgrade, parseCasRef, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
@@ -30,9 +30,14 @@ import { selectedApplication } from './application';
 import { withAuthorityMutation } from './authority';
 import { storeSyncFacts, type SyncWriter } from './sync-store';
 import { asBytes } from './bytes';
-import { isParanoid, listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, rosterMembers } from './control-state';
+import { isParanoid, listCheckpointRows, readStoredGenesisBytes, rosterMembers } from './control-state';
 import { readControlState } from './control-replay';
-import { listMailboxCasRows, listMailboxEnvelopeRows, listMailboxOpRows } from './mailbox';
+import { hostRevision } from './discovery';
+import { listMailboxCasRows } from './mailbox';
+import { servedSnapshotBytes } from './app-snapshot';
+import { envelopeHistory, historyClosed, loadArchivedControlCas, loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
+import { createSourceRepo } from '../../session/source.mjs';
+import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import {
   hexToBytes as parseHex, normalizeEd25519Pkcs8Hex, sealHostedRequests, unbase64url, x25519Pkcs8,
@@ -160,6 +165,9 @@ function mcpStoreBytes(t: Tendril): number {
   return storeBytes + mailboxBytes;
 }
 
+/** Public history bytes one hosted participant run may replay in memory. */
+const HOSTED_HISTORY_BYTES = 64 * 1024 * 1024;
+
 /** Browser-facing opt-in enrollment and encrypted envelope sync routes under `_tendril/mcp/*`. */
 /** Hosted MCP is host-trusted: a paranoid page (docs/design/PARANOID_MODE.md) neither connects nor serves it. */
 async function refuseParanoid(t: Tendril): Promise<void> {
@@ -237,7 +245,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
             limit: ent.quotas.mcpPages,
             resetsAt: null,
             message: `Your ${ent.plan} plan supports hosted MCP on up to ${ent.quotas.mcpPages} ${ent.quotas.mcpPages === 1 ? 'page' : 'pages'}. Disconnect another page, upgrade, or run tendril agent run locally.`,
-            localAlternative: 'Run `npm run agent` locally to connect unlimited pages without hosted MCP page limits.',
+            localAlternative: 'Run `tendril agent run` locally to connect unlimited pages without hosted MCP page limits.',
           });
         }
       }
@@ -305,7 +313,7 @@ async function requireMcpStoreRoom(t: Tendril, addedBytes: number): Promise<void
     limit: storeCap,
     resetsAt: null,
     message: `Hosted MCP encrypted sync storage limit reached for this page (${Math.round(storeCap / (1024 * 1024))} MB on ${ent?.plan ?? 'free'}).`,
-    localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `npm run agent` locally or upgrade for larger hosted MCP retention.',
+    localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
   });
 }
 
@@ -315,12 +323,44 @@ async function requireMcpStoreRoom(t: Tendril, addedBytes: number): Promise<void
  * shared mailbox store, all serialized with every other host writer. Failures
  * propagate so a call never reports success for writes the host dropped.
  */
+/** Storage key of the in-flight hosted run marker (`enterHostedRun`). */
+const HOSTED_RUN_KEY = 'hosted_run';
+/** A run marker older than this, still present, means its isolate was ended (CPU limit) mid-run. */
+const HOSTED_RUN_STALE_MS = 60_000;
+/** An exhausted page is tried again after this (a run may also have ended for an eviction or a deploy). */
+const HOSTED_EXHAUSTED_RETRY_MS = 60 * 60_000;
+
+/**
+ * Mark a hosted run on `inputs` (the page's control and mailbox revisions) durably before it
+ * starts. A marker left by an earlier run on the same inputs means that run's isolate was ended by
+ * the Worker CPU limit: the page is then not materialized again until its history changes (or an
+ * hour passes, since an eviction or a deploy can also end a run), and
+ * the call fails with `hosted_cpu_budget` (replay it on a local peer, or lower `limits.maxFuel`).
+ */
+async function enterHostedRun(t: Tendril, inputs: string): Promise<void> {
+  const marker = t.db.get<{ inputs: string; startedAt: number; exhaustedAt?: number } | null>(HOSTED_RUN_KEY, null);
+  const now = t.now();
+  if (marker && marker.inputs === inputs && (marker.exhaustedAt !== undefined ? now - marker.exhaustedAt < HOSTED_EXHAUSTED_RETRY_MS : now - marker.startedAt > HOSTED_RUN_STALE_MS)) {
+    if (marker.exhaustedAt === undefined) t.db.set(HOSTED_RUN_KEY, { ...marker, exhaustedAt: now });
+    throw new HttpError(503, 'hosted_cpu_budget',
+      'Materializing this page exceeded the hosted CPU budget. Hosted MCP stops for this page until its history changes (or an hour passes); run it on a local peer (tendril mcp-stdio).');
+  }
+  t.db.set(HOSTED_RUN_KEY, { inputs, startedAt: t.now() });
+  // Durable before the run: an isolate ended mid-run must leave the marker behind.
+  await t.ctx.storage.sync();
+}
+
+function leaveHostedRun(t: Tendril): void {
+  t.db.del(HOSTED_RUN_KEY);
+}
+
 async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<ReturnType<typeof runEphemeralHostedSession>>['delta'],
-  sealed: { requests?: Uint8Array; requestsKey: string; snapshotKey: string }): Promise<void> {
+  sealed: { requests?: Uint8Array; requestsKey: string; snapshotKey: string }, ensureCurrent: () => void): Promise<void> {
   const publicCas = ((delta as { newPublicCasNodes?: readonly { hash: string; bytes: Uint8Array }[] }).newPublicCasNodes ?? [])
     .map(node => ({ hash: node.hash, bytes: node.bytes }));
   const writer: SyncWriter = { principal: null, writer: { uploader: `mcp:${grantId}`, owner: true } };
   await withAuthorityMutation(t, async () => {
+    ensureCurrent();
     await requireMcpStoreRoom(t, delta.newEnvelopes.reduce((sum, env) => sum + env.raw.byteLength, 0) +
       delta.newSealedPrivateCas.reduce((sum, item) => sum + item.sealed.byteLength, 0));
     // The same sync-v3 store every replica writes through.
@@ -391,30 +431,86 @@ async function withHostedSession<T>(
     publicKey: material.signingPublicKey,
     privateKey: normalizeEd25519Pkcs8Hex(material.signingSeedHex),
   });
+  const controlRevision = hostRevision(t, 'c');
+  const mailboxRevision = hostRevision(t, 'm');
+  const ensureCurrent = () => {
+    const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
+      'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', row.grant_id);
+    if (!current || current.public_key !== row.public_key || current.capabilities !== row.capabilities || current.updated_at !== row.updated_at) {
+      throw new HttpError(403, 'authorization_revoked');
+    }
+    if (hostRevision(t, 'c') !== controlRevision || hostRevision(t, 'm') !== mailboxRevision) {
+      throw new HttpError(409, 'mcp_replay_changed', 'The page changed during hosted replay. Retry the request.');
+    }
+  };
   await requireHostedMember(t, row.public_key);
 
-  const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
-  for (const r of listControlCasRows(t)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
-  for (const r of listMailboxCasRows(t)) {
-    if (!publicCasMap.has(r.hash)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
-  }
-  const publicCasNodes = [...publicCasMap.values()];
   const casContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:cas`;
   const sealedPrivateCas = listSealedPrivCasRows(t, row.grant_id);
 
-  const controlPublicOpRows = listControlOpRows(t);
-  const mailboxPublicOpRows = listMailboxOpRows(t);
-  const publicOps = [...controlPublicOpRows.map(r => r.raw), ...mailboxPublicOpRows.map(r => r.raw)];
-  const envelopeRows = listMailboxEnvelopeRows(t);
+  const control = await readControlState(t);
+  const publicLog = control !== null && !control.genesis.privateLog;
+  const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
+  if (!publicLog) {
+    for (const r of await loadControlCasRows(t)) publicCasMap.set(r.hash, r);
+    for (const r of listMailboxCasRows(t)) if (!publicCasMap.has(r.hash)) publicCasMap.set(r.hash, r);
+  }
+  const loadPublicCas = (hash: string) => {
+    const stored = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash)
+      ?? t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash);
+    return stored === null ? loadArchivedControlCas(t, hash) : Promise.resolve(asBytes(stored.bytes));
+  };
+  const admission = control?.control.admission;
   const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
+  const latest = publicLog && admission?.equivocations.length === 0 ? admission.latestCheckpoint : null;
+  const checkpoint = hasCheckpointCoverage(latest?.payload) ? latest.payload : undefined;
+  // A signed replay checkpoint can stand in for the prefix only when it covers the active frontier.
+  // Readers of the full signed history (events, time travel, chronolog_history) replay held history:
+  // checkpoint chains are state-based and keep only each step's suffix.
+  const checkpointTime = Number(checkpoint?.closedThroughMs);
+  const afterMs = !options.needsEventHistory && checkpoint?.derivation?.runtime === 'chronolog/replay/v1' && Number.isSafeInteger(checkpointTime) &&
+    admission?.closedThroughMs === BigInt(checkpointTime) &&
+    checkpoint.includedSetDigest === computeIncludedSetDigest([...admission.includedOpIds]) &&
+    await loadPublicCas(parseCasRef(checkpoint.derivation.outputRef)) !== null
+    ? checkpointTime
+    : undefined;
+  const publicOps: Uint8Array[] = [];
+  let publicBytes = 0;
+  const addPublic = (raw: Uint8Array) => {
+    publicBytes += raw.byteLength;
+    if (publicLog && publicBytes > HOSTED_HISTORY_BYTES) {
+      throw new HttpError(413, 'public_history_too_large', 'The requested public replay exceeds the hosted budget. Use a local peer.');
+    }
+    publicOps.push(raw);
+  };
+  for (const row of await loadControlOpRows(t, afterMs)) if (afterMs === undefined || row.author_ts > afterMs) addPublic(row.raw);
+  let checkpointSnapshot: Uint8Array | undefined;
+  if (publicLog) {
+    if (afterMs === undefined && historyClosed(t)) {
+      if (!options.needsEventHistory) checkpointSnapshot = await servedSnapshotBytes(t, control) ?? undefined;
+      if (!checkpointSnapshot) throw new HttpError(409, 'public_history_closed',
+        'The host no longer holds the signed history needed for this request. Use a peer with retained history.');
+    }
+    for await (const row of publicHistory(t, control.logId, afterMs === undefined ? {} : { afterMs })) addPublic(row.raw);
+  }
+  const envelopeRows: Uint8Array[] = [];
+  if (control?.genesis.privateLog) {
+    let bytes = 0;
+    for await (const envelope of envelopeHistory(t, control.logId)) {
+      bytes += envelope.raw.byteLength;
+      if (bytes > HOSTED_HISTORY_BYTES) throw new HttpError(413, 'private_history_too_large', 'This page’s history exceeds the hosted participant’s replay budget.');
+      envelopeRows.push(envelope.raw);
+    }
+  }
+  const admittedCheckpoint = afterMs !== undefined && latest !== null ? { evidence: latest } : undefined;
+  ensureCurrent();
 
-  // Load cached epoch-AEAD-encrypted materialized snapshot for O(1) / suffix-only cold start
-  // (skipped for event/operation-history readers that require full kernel outcomes).
   const snapshotKey = `${SNAPSHOT_PREFIX}${row.grant_id}`;
-  const savedSnapRow = options.needsEventHistory
+  const savedSnapRow = options.needsEventHistory || admittedCheckpoint !== undefined
     ? null
     : t.db.one<{ v: ArrayBuffer | Uint8Array }>('SELECT v FROM mcp_store WHERE k=?', snapshotKey);
-  const materializedSnapshot = savedSnapRow ? asBytes(savedSnapRow.v) : undefined;
+  // The runner's own earlier bundle wins; a closed-history page otherwise starts from its checkpoint.
+  const materializedSnapshot = savedSnapRow ? asBytes(savedSnapRow.v) : checkpointSnapshot;
 
   const requestsKey = `${HOSTED_REQUESTS_PREFIX}${row.grant_id}`;
   const requestsContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:requests`;
@@ -430,6 +526,11 @@ async function withHostedSession<T>(
 
   // The runner copies the wrap key, opens the lockboxes addressed to it, and zeroes both before returning.
   const wrapKey = { publicKey: wrapPublicKey, privateKey: x25519Pkcs8(wrapPrivateKey) };
+  // CPU budget: page reducers may run long (generous fuel, or unmetered trusted code), and the
+  // Worker's CPU limit ends the isolate mid-run. Such a run never produces a result, so it never
+  // diverges; the guard makes it fail clearly instead of retrying on every call.
+  const hostedInputs = `${controlRevision}:${mailboxRevision}`;
+  await enterHostedRun(t, hostedInputs);
   try {
     const { value, delta } = await runEphemeralHostedSession(
       {
@@ -437,11 +538,13 @@ async function withHostedSession<T>(
         signer,
         wrapKey,
         publicOps,
-        encryptedEnvelopes: envelopeRows.map(r => r.raw),
-        publicCasNodes,
+        encryptedEnvelopes: envelopeRows,
+        publicCasNodes: [...publicCasMap.values()],
+        ...(publicLog ? { loadPublicCas } : {}),
         sealedPrivateCas,
         evidence,
         ...(materializedSnapshot ? { materializedSnapshot } : {}),
+        ...(admittedCheckpoint === undefined ? {} : { admittedCheckpoint, maxSnapshotBytes: 0 }),
         wasmModule: quickJsWasm,
         sqliteWasmModule: sqliteCasWasm,
         unsealPrivateCas: (hash, sealed) => unsealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, sealed),
@@ -452,8 +555,17 @@ async function withHostedSession<T>(
     const sealedRequests = requestsDirty
       ? await sealHostedRequests(material.signingSeedHex, requestsContext, new TextEncoder().encode(JSON.stringify(requests)))
       : undefined;
-    await exportHostedDelta(t, row.grant_id, delta, { requests: sealedRequests, requestsKey, snapshotKey });
+    await exportHostedDelta(t, row.grant_id, delta, { requests: sealedRequests, requestsKey, snapshotKey }, ensureCurrent);
+    leaveHostedRun(t);
     return value;
+  } catch (error) {
+    leaveHostedRun(t);
+    if (error instanceof Error && (error.message.startsWith('CHECKPOINT_') || error.message.startsWith('HOSTED_CHECKPOINT_') ||
+        error.message === 'HOSTED_PUBLIC_REPLAY_INCOMPLETE' ||
+        error.message.startsWith('MISSING_DEPENDENCY:') || error.message.startsWith('CAS_BLOB_MISSING_NODE:'))) {
+      throw new HttpError(409, 'mcp_replay_incomplete', 'Hosted MCP could not reconstruct the required public state. Verify the checkpoint and its dependencies or use a local peer.');
+    }
+    throw error;
   } finally {
     wrapKey.privateKey.fill(0);
   }
@@ -513,7 +625,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       message: isPaygCapped
         ? `Monthly pay-as-you-go spend cap reached on ${ent.plan}. Raise or disable your spend cap in billing settings, or use a local agent.`
         : `Monthly hosted MCP call allowance reached (${ent.usage.mcpCalls}/${cap} on ${ent.plan}).`,
-      localAlternative: 'Run `npm run agent` locally for unlimited zero-host-quota access, or self-host on your own Cloudflare account.',
+      localAlternative: 'Run `tendril agent run` locally for unlimited zero-host-quota access, or self-host on your own Cloudflare account.',
     });
   }
 
@@ -605,7 +717,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         ...(admissionSummary ? { admissionSummary } : {}),
         queries,
         commands,
-        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'query_sql', 'query_as_of', 'list_conflicts', 'propose_sql_branch', 'query_multiple_applications', 'read_application_events', 'inspect_application_operation'],
+        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'query_sql', 'query_as_of', 'list_conflicts', 'propose_sql_branch', 'query_multiple_applications', 'read_application_events', 'inspect_application_operation', 'inspect_seals', 'audit_verifications'],
       },
     });
   }
@@ -643,6 +755,56 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }, { needsEventHistory: true });
     }
 
+    if (method === 'inspect_seals') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      meterCall();
+      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
+        const rawSeals = session.topic('$seals') as { specs?: Record<string, unknown> } | null;
+        const rawReducers = session.topic('$reducers') as { topics?: Record<string, Record<string, unknown>> } | null;
+        const bindings: Record<string, unknown> = {};
+        for (const [topic, b] of Object.entries(rawReducers?.topics ?? {})) {
+          if (!b || typeof b !== 'object') continue;
+          if (b.closedImports === true || (b.verifications && typeof b.verifications === 'object' && Object.keys(b.verifications).length > 0)) {
+            bindings[topic] = {
+              module: b.module,
+              ...(b.closedImports === true ? { closedImports: true } : {}),
+              ...(b.verifications ? { verifications: b.verifications } : {}),
+            };
+          }
+        }
+        return json({
+          value: {
+            applicationId,
+            ...session.seals(),
+            specs: rawSeals?.specs ?? {},
+            bindings,
+            audit: {
+              mismatches: session.verificationAuditMismatches,
+              skipped: session.verificationAuditSkipped,
+            },
+          },
+        });
+      });
+    }
+
+    if (method === 'audit_verifications') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      meterCall();
+      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
+        const mismatches = await session.auditTopicVerifications({ respectMode: false, onlyUnseen: false });
+        return json({
+          value: {
+            applicationId,
+            ok: mismatches.length === 0,
+            mismatches,
+            skipped: session.verificationAuditSkipped,
+          },
+        });
+      });
+    }
+
     if (method === 'query_sql') {
       await checkGrant('applications:read');
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
@@ -662,7 +824,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           else if (sqlTopics.includes('sql')) targetTopic = 'sql';
           else if (sqlTopics.length === 0) {
             // Fall back to a single non-control custom SQL topic (e.g. `@app/memory`)
-            const appTopics = Object.keys(redTopics).filter(name => !name.startsWith('$') && !name.startsWith('agent/'));
+            const appTopics = Object.keys(redTopics).filter(name => !name.startsWith('$') && !name.startsWith('agent/') && (redTopics[name] as any)?.module !== 'chronolog/source');
             if (appTopics.length === 1) targetTopic = appTopics[0];
           }
         }
@@ -679,7 +841,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           }
           throw new HttpError(400, 'sql_query_failed', msg);
         }
-      });
+      }, { needsEventHistory: /\bchronolog_history\b/iu.test(sql) });
     }
 
     if (method === 'query_as_of') {
@@ -703,7 +865,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         } catch (err) {
           throw new HttpError(400, 'time_travel_query_failed', err instanceof Error ? err.message : String(err));
         }
-      });
+      }, { needsEventHistory: true });
     }
 
     if (method === 'list_conflicts') {
@@ -821,6 +983,40 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       });
     }
 
+    const source = sourceTool(method);
+    if (source) {
+      const write = source.scope === 'write';
+      await checkGrant(write ? 'applications:write' : 'applications:read');
+      if (write) await requireWritesOpen(t.env);
+      if (!(write ? caps.write : caps.read)) throw new HttpError(403, write ? 'write_not_permitted' : 'read_not_permitted');
+      meterCall();
+      const { applicationId: _applicationId, ...args } = params;
+      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
+        // Private source bytes are encrypted content held by the page's devices; this RAM-only
+        // participant can neither fetch them nor keep what it writes, so it refuses rather than
+        // commit trees no peer could read.
+        if (session.genesis?.privateLog) {
+          throw new HttpError(409, 'source_private_unavailable', 'A private page\'s source is read and written by its devices and agent program (tendril source, git-remote-tendril, tendril mcp-stdio), not hosted MCP.');
+        }
+        const handle = conn.handle || 'mcp';
+        try {
+          return json({ value: await runSourceTool(method, createSourceRepo(session), args, {
+            author: { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
+            dryRunReducer: async (path: string, code: string) => {
+              const dry = await dryRunReducerUpgrade({ specifier: `@app/${path}`, source: code, wasmModule: quickJsWasm });
+              if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
+            },
+          }) });
+        } catch (error) {
+          const code = (error as { code?: unknown }).code;
+          if (typeof code !== 'string') throw error;
+          const status = code === 'source_ref_not_found' || code === 'source_file_not_found' ? 404
+            : code === 'source_object_unavailable' || code === 'non_fast_forward' ? 409 : 400;
+          throw new HttpError(status, code, error instanceof Error ? error.message : code);
+        }
+      });
+    }
+
     if (method === 'query_application' || method === 'agent_feed') {
       await checkGrant('applications:read');
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
@@ -874,7 +1070,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           limit: ent.quotas.mcpStoreBytes,
           resetsAt: null,
           message: `Hosted MCP encrypted sync storage limit reached for this page (${Math.round(ent.quotas.mcpStoreBytes / (1024 * 1024))} MB on ${ent.plan}).`,
-          localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `npm run agent` locally or upgrade for larger hosted MCP retention.',
+          localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
         });
       }
       meterCall();
@@ -959,8 +1155,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             throw new HttpError(403, 'operation_not_approved');
           }
           const described = await session.describe().catch(() => null);
-          const appTopics = Object.keys((session.topic('$reducers') as any)?.topics ?? {})
-            .filter(name => !name.startsWith('$') && !name.startsWith('agent/'));
+          const redTopicsMap = ((session.topic('$reducers') as any)?.topics ?? {}) as Record<string, any>;
+          const appTopics = Object.keys(redTopicsMap)
+            .filter(name => !name.startsWith('$') && !name.startsWith('agent/') && redTopicsMap[name]?.module !== 'chronolog/source');
           const colonIdx = commandName.indexOf(':');
           const cmdSpec = described?.commands.find(c => c.name === commandName)
             ?? (colonIdx > 0 && appTopics.length === 1 && commandName.slice(0, colonIdx) === appTopics[0]

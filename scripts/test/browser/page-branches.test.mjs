@@ -21,7 +21,7 @@ const html = await readFile(root + 'docs/tutorial/templates/notes/index.html', '
 const css = html.match(/<style>([\s\S]*?)<\/style>/u)[1];
 const wasm = await readFile(fileURLToPath(import.meta.resolve('@jitl/quickjs-ng-wasmfile-release-sync/wasm')));
 const plugin = { name: 'public-branch-sdk', setup(builder) {
-  builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
+  builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches|home-unlock|home-sharing)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
 } };
 const bundle = async (contents, sourcefile) => (await build({ stdin: { contents, sourcefile, resolveDir: root },
   bundle: true, format: 'esm', platform: 'browser', target: 'es2022', write: false, plugins: [plugin] })).outputFiles[0].text;
@@ -157,7 +157,7 @@ for (const viewport of [{ width: 1100, height: 900 }, { width: 320, height: 760 
         const input = await body(request); allocations.push(input);
         targetConfiguration = { applicationId: targetId, page_url: targetHost.origin + '/', sourceAuthor: source.identity.publicKey,
           forkHandoff: { requestId: input.requestId, sourceOrigin: sourceHost.origin, parentLogId: source.logId,
-            mode: input.mode, label: input.name, keepParentWriters: input.keepParentWriters } };
+            mode: input.mode, label: input.name, keepParentWriters: input.keepParentWriters, lifetime: 'ad_hoc', starter: input.mode === 'open' ? 'follow' : 'state' } };
         return sendJson(response, { id: 'abcdefghijkl', name: input.name, page_url: targetConfiguration.page_url,
           application: { id: targetId }, forkHandoff: targetConfiguration.forkHandoff });
       }
@@ -216,3 +216,35 @@ for (const viewport of [{ width: 1100, height: 900 }, { width: 320, height: 760 
     await target.screenshot({ path: `${output}/child-${viewport.width}.png`, fullPage: true });
   });
 }
+
+test('a participant routed to supervisor can explicitly open main and reload it', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const scripts = {
+    '/loader.mjs': await readFile(new URL('../../../docs/tutorial/shared/helpers/private-app-loader.mjs', import.meta.url), 'utf8'),
+    '/release.mjs': await readFile(new URL('../../../session/private-publication.mjs', import.meta.url), 'utf8'),
+  };
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+    <main id="app"></main><script type="module">
+    import { bootPrivateApp } from './loader.mjs';
+    const release = { entry: 'app.mjs', files: [], treeRoot: 'cas:sha256-' + '1'.repeat(64) };
+    const branch = { current: release };
+    const publicationsByGroup = { default: { branches: { supervisor: branch, main: branch }, routes: { 'pk:alice': 'supervisor' } } };
+    const code = 'export function mount(root, { privateApp }) { root.textContent = privateApp.branch; }';
+    const session = { identity: { publicKey: 'alice' }, extensions: { async call() {
+      return { ...release, files: [{ path: 'app.mjs', bytes: new TextEncoder().encode(code), type: 'text/javascript' }], params: {}, css: [], lazy: [] };
+    } } };
+    await bootPrivateApp({ session, publicationsByGroup });
+    </script>`;
+  await page.route('https://private.test/**', route => {
+    const script = scripts[new URL(route.request().url()).pathname];
+    return route.fulfill({ contentType: script ? 'text/javascript' : 'text/html', body: script ?? html });
+  });
+  await page.goto('https://private.test/');
+  await page.waitForFunction(() => document.querySelector('#app').textContent === 'supervisor');
+  await page.evaluate(() => window.__TENDRIL_PRIVATE__.switchBranch('main'));
+  await page.waitForFunction(() => document.querySelector('#app').textContent === 'main');
+  assert.equal(new URL(page.url()).hash, '#~main');
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#app').textContent === 'main');
+});

@@ -151,6 +151,8 @@ export const UTILITY_CSS = `
   .dock-talk:focus-visible,.dock-voice:focus-visible{
     outline:2px solid var(--t-accent-ink);outline-offset:-3px;
   }
+  .dock-talk[data-unavailable=true],.dock-voice:disabled{opacity:.45}
+  .dock-voice:disabled{cursor:not-allowed}
   .dock-voice[data-recording=true]{
     background:var(--t-danger-solid)!important;color:#fff!important;
     box-shadow:0 0 0 calc(4px + var(--level) * 10px) var(--t-danger-soft);

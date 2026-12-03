@@ -16,23 +16,23 @@ function fixture() {
     return { role, file, url: `${base}/${file}`, sha256: hash(value), size: value.length,
       type: file.endsWith('.tgz') ? 'application/gzip' : 'application/json' };
   };
-  const components = ['sdk', 'runtime', 'engine', 'tools'].map(role => artifact(role, `tendriller-${role}-${version}.tgz`));
+  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit'].map(role => artifact(role, `tendriller-${role}-${version}.tgz`));
   components.push(artifact('authority', `chronolog-authority-${'d'.repeat(40)}.tgz`));
   components.push(artifact('session', `chronolog-peer-session-${'d'.repeat(40)}.tgz`));
-  components.push(artifact('session-sql-browser', `chronolog-peer-session-${'d'.repeat(40)}-sql-browser.tgz`));
   components.push(artifact('starter', `tendriller-starter-${version}.tgz`));
   const body = { format: 'tendriller-release-composition-v1', version, contract: 3,
     core: { repository: 'werg/tendriller', source, sourceTree: tree, dirty: false }, runtime,
     profiles: FIRST_APP_PROFILES,
-    chronolog: Object.fromEntries(['authority', 'session', 'session-sql-browser'].map(role => [role, {repository:'werg/chronolog',source:'d'.repeat(40),sourceTree:'e'.repeat(40),dirty:false}])),
+    chronolog: Object.fromEntries(['authority', 'session'].map(role => [role, {repository:'werg/chronolog',source:'d'.repeat(40),sourceTree:'e'.repeat(40),dirty:false}])),
     components: components.map(({ role, file, sha256, size }) => ({ role, file, sha256, size })) };
   const composition = { ...body, id: hash(JSON.stringify(body)) };
+  const firstApp = { file: `tendriller-first-app-${version}.tgz`, profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild@0.28.2' };
   const manifest = { format: 'tendriller-core-release', version, contract: 3, source_commit: source,
     source_tree: tree, runtime, composition: { id: composition.id, file: 'composition.json' },
-    first_app: { file: `tendriller-first-app-${version}.tgz`, profile: 'events', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild@0.28.2' },
-    first_apps: {sql: {file:`tendriller-first-app-sql-${version}.tgz`,profile:'sql',packages:FIRST_APP_PROFILES.sql.packages,build_dependency:'esbuild@0.28.2'}},
+    first_app: firstApp,
+    first_apps: { sql: firstApp },
     artifacts: [...components, artifact('composition', 'composition.json', json(composition)),
-      artifact('first-app', `tendriller-first-app-${version}.tgz`), artifact('first-app-sql', `tendriller-first-app-sql-${version}.tgz`),
+      artifact('first-app', `tendriller-first-app-${version}.tgz`),
       artifact('core-provenance', 'provenance.json'), artifact('tools-provenance', 'tools-manifest.json'), artifact('plugin', 'tendriller-chatgpt-plugin.zip')] };
   const expected = { sourceCommit: source, coreRelease: version, runtimeId: runtime,
     compositionId: composition.id, manifestSha256: '' };
@@ -54,18 +54,18 @@ function fixture() {
 test('the same exact published composition verifies the kit and every public component anonymously', async () => {
   const f = fixture(), result = await f.check();
   assert.equal(result.compositionId, f.expected.compositionId);
-  assert.equal(result.artifacts, 14);
-  assert.equal(f.calls.length, 15, 'Manifest plus every asset, with no fallback lookup.');
+  assert.equal(result.artifacts, 13);
+  assert.equal(f.calls.length, 14, 'Manifest plus every asset, with no fallback lookup.');
   for (const item of f.manifest.artifacts) assert(f.calls.some(call => call.url === item.url));
   assert(f.calls.every(call => call.url.startsWith(f.base + '/')));
 });
 
-test('current baseline rejects missing SQL profiles, mismatched source trees and native kit package selection', async () => {
+test('current baseline rejects missing profiles, mismatched source trees and incomplete kit package selection', async () => {
   for (const mutate of [
     f => { delete f.composition.profiles; },
-    f => { f.composition.chronolog['session-sql-browser'].sourceTree = 'f'.repeat(40); },
-    f => { delete f.manifest.first_apps; },
-    f => { f.manifest.first_apps.sql.packages = ['sdk', 'tools', 'authority', 'session']; },
+    f => { f.composition.chronolog.session.sourceTree = 'f'.repeat(40); },
+    f => { f.manifest.first_app.packages = ['sdk', 'tools', 'authority', 'session']; },
+    f => { f.manifest.first_apps.sql = { ...f.manifest.first_app, packages: ['sdk', 'tools', 'authority', 'session'] }; },
   ]) {
     const f = fixture();
     f.composition.profiles = structuredClone(f.composition.profiles);
@@ -90,7 +90,7 @@ test('missing or old public manifests stop before any fallback or asset acquisit
 });
 
 test('a published manifest with a missing kit or companion cannot pass', async t => {
-  for (const role of ['first-app', 'first-app-sql', 'authority', 'session', 'session-sql-browser', 'sdk', 'tools']) await t.test(role, async () => {
+  for (const role of ['first-app', 'authority', 'session', 'sdk', 'tools']) await t.test(role, async () => {
     const f = fixture(); f.bytes.delete(f.manifest.artifacts.find(item => item.role === role).file);
     await assert.rejects(f.check(), { code: 'release_unavailable' });
   });
@@ -261,4 +261,28 @@ test('numeric browser/Node timeout codes retain a scoped release download error'
     await assert.rejects(readPublishedManifest('a'.repeat(40), { fetcher }),
       error => error.code === 'release_download_failed' && !error.message.includes('private transport diagnostic'));
   }
+});
+
+// The single-file executables are release roles of their own with their own size bounds (and not part of the ordinary aggregate bound).
+test('a published release can require its single-file executables, downloads them under their own bounds and refuses a gap', async () => {
+  const { SEA_PLATFORMS, readSeaNodePin } = await import('../sea-node-pin.mjs');
+  const { seaFile, seaRole } = await import('../sea.mjs');
+  const f = fixture(), version = f.expected.coreRelease;
+  const big = Buffer.alloc(40 * 1024 * 1024, 7);   // each ~40 MB: five together are past the ordinary 256 MiB aggregate once the rest is added
+  const addSea = () => {
+    for (const platform of Object.keys(SEA_PLATFORMS)) {
+      const file = seaFile(version, platform); f.bytes.set(file, big);
+      f.manifest.artifacts.push({ role: seaRole(platform), file, url: `${f.base}/${file}`, sha256: hash(big), size: big.length, type: 'application/gzip' });
+    }
+    f.manifest.sea = { node: readSeaNodePin().version, platforms: Object.keys(SEA_PLATFORMS) };
+    f.saveManifest();
+  };
+  await assert.rejects(f.check({ requireSea: true }), { code: 'release_metadata_invalid' }, 'required executables are missing');
+  assert.equal((await f.check()).artifacts, 13, 'an older release without them still verifies when they are not required');
+  addSea();
+  const limits = { ...RELEASE_DOWNLOAD_LIMITS, totalBytes: 10 * 1024 * 1024 };   // the ordinary aggregate bound is far below the executables' bytes
+  const result = await f.check({ requireSea: true, limits });
+  assert.equal(result.artifacts, 18);
+  f.manifest.artifacts = f.manifest.artifacts.filter(item => item.role !== seaRole('darwin-arm64')); f.saveManifest();
+  await assert.rejects(f.check({ requireSea: true }), { code: 'release_metadata_invalid' }, 'a platform is missing');
 });

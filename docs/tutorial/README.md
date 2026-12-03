@@ -6,31 +6,38 @@ One maintenance agent, one account credential, one shared signer and shared X255
 
 ```
 tendriller.json                 service + agent identity + pages/<slug> registrations
-setup.mjs                      workspace page lifecycle
-shared/                        maintained browser/native composition and helpers
-templates/<name>/              template.json + page source (notes, inventory, knowledge, call, session)
+setup.mjs                      workspace page scaffolding helper (delegates init/build/deploy to tendril CLI)
+templates/<name>/              template.json + page source (notes, inventory, knowledge, call, project-hub, session)
 templates/session-*/           manifest-only session variants (chat, monitor, review, brief)
 pages/<slug>/                  instance.json (thin template instance) or copied page source → dist/
 .tendriller/agent/             private shared signer, wrap keys, account credential and attach state
 .tendriller/pages/<page-id>/    private page record, signed publication/genesis intents, page data store and initialized.json
 ```
 
-Use Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the selected immutable `firstApp.release` kit's exact SDK/tools/authority/session archives once. Custom ES Module reducers over `chronolog:sqlite` (`notes`) and deterministic SQLite-CAS + RLS reducers (`inventory`, `knowledge`) run on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`) directly from `$reducers`.
+Run either the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node, `npm`, or `node_modules` required; includes `tendril`, `git-remote-tendril`, `@tendriller/kit`, `esbuild-wasm`, `quickjs-ng`, `sqlite-cas.wasm`, and pure-JS WebRTC) or Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the immutable universal `firstApp.release` kit's exact SDK/kit/tools/authority/session archives once. Custom ES Module reducers over `chronolog:sqlite` (`notes`) and deterministic SQLite-CAS + RLS reducers (`inventory`, `knowledge`) run on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`) directly from `$reducers`.
 
-## Create → initialize → publish → owner sign-in
+## Open your first page
+
+From the installed starter workspace, register an agent and publish a shared notes
+page.
 
 ```sh
-npx tendril workspace init --service https://YOUR_HOST --owner owner@example.com --handle notes-agent
-npm run page:new -- notes --template notes --name "Shared notes"
-npm run init -- notes
-npm run deploy -- notes
-npm run agent        # keep running: it admits the owner's browsers
-# Give the ready page_url now; do not wait for a claimed reply.
+npx tendril workspace init --service https://YOUR_HOST --owner owner@example.com --handle notes-builder
+npx tendril page new notes --template notes --name "Shared notes" --handle shared-notes
+npm run agent
 ```
+
+Open the `open_url` from `page new` and sign in as the owner. If you are building
+for someone else, give them the returned URL after publication. Keep the agent
+online for first-time device admission. Once admitted, a browser with a retained
+copy can read and save without the agent.
+
+To follow coding work, choose a [Project Hub](../PROJECT_HUB.md) for a shared repo
+or a [standalone session page](../SESSION_PAGES.md) for one task.
 
 Alternatively use the account-linked route: `tendril workspace key --service ORIGIN --handle HANDLE`, call `register_agent` with its public arguments, retain the result privately, then `tendril workspace adopt --service ORIGIN --credential FILE`. The account and explicit per-page grants are independent of data membership and keys. Join an existing owner-approved agent with `workspace join`; existing pages need the dashboard's explicit agent grant and `tendril page grant <slug> <id>`. Keep the same service origin, credential and shared key across uncertain replies; never create another agent merely to retry.
 
-`page:new` refuses nonempty source folders. `init` prepares host metadata and creates the Chronolog `LogGenesis` (`$reducers` ES Modules pinned in CAS, `$admission` pinning the owner account and host attestation key, `$seals`, `$keys` supporting hybrid PQ X-Wing, TreeKEM, and anonymous padded envelopes, `$publications`) plus epoch 0 key locally (`shared/helpers/page-data.mjs`), recorded by `initialized.json`. The genesis admission policy makes the owner account's devices administrators unless `--owner-grant writer|reader` says otherwise. `--browser-first` skips agent creation and leaves it to the owner's first browser. `deploy` signs a `$publications` public-control op and uploads the built UI assets from `pages/<slug>/dist/` to R2.
+`page:new` refuses nonempty source folders. `init` prepares host metadata and creates the Chronolog `LogGenesis` (public control `$reducers`, `$admission` pinning the owner account and host attestation key, `$seals`, `$keys` supporting hybrid PQ X-Wing, TreeKEM, and anonymous padded envelopes, `$publications`) plus epoch 0 key locally (`shared/helpers/page-data.mjs`), and installs application reducers into encrypted `chronolog.reducers.default` so app logic and SQL schemas stay blind to the host, recorded by `initialized.json`. The genesis admission policy makes the owner account's devices administrators unless `--owner-grant writer|reader` says otherwise. `--browser-first` skips agent creation and leaves it to the owner's first browser. `deploy` / `tendril page publish` signs a `$publications` release — or, with `publication: 'encrypted'` (or `--publication encrypted`), publishes a generic preloaded public shell in `$publications` while sealing bespoke HTML/JS/CSS, private params, and `encryptedAssets`/`encryptedBlobs` into a key group's private release on encrypted `chronolog.publications.<group>`, whose ciphertext the host keeps while public `$publications` retains it (and confidential branches via `--group <groupId>`, opened locally at `#~<branch>`).
 
 The owner signs in on the published page. The browser (`shared/helpers/browser-bootstrap.mjs`) loads genesis + control state in 1 RTT (`application?bootstrap=1`), creates its persistent Ed25519 + X25519 + hybrid PQ X-Wing (`pqWrapKey`) device keys, and obtains a host-signed Ed25519 attestation (`signHostAttestationV2`) in 1 RTT; the running agent (or any online administrator) calls `session.admitMember(...)` to atomically add the device to `$admission` AND seal historical + current epoch lockboxes into `$keys`. Cached browsers open local state before background discovery.
 
@@ -40,7 +47,7 @@ Call rooms use `--template call` and include URL-addressable, hot-swappable face
 
 ## Templates and session pages
 
-`npm run page:new` copies a template into `pages/<slug>/` for an app you will edit. For pages you produce repeatedly, `npx tendril page new [slug] --template NAME --param key=value` makes a thin instance and creates, initializes, builds and publishes it in one call; `npx tendril page sync-template` follows template changes. For agentic sessions, `npx tendril session start --title "…"` creates the session's companion page (status, tasks, burn-down, key points, timeline, charts, machine metrics, decisions, chat and voice); see `/docs/SESSION_PAGES.md`.
+`npm run page:new` copies a template into `pages/<slug>/` for an app you will edit. For pages you produce repeatedly, `npx tendril page new [slug] --handle <distinct-handle> --template NAME --param key=value` makes a thin instance and creates, initializes, builds and publishes it in one call; `npx tendril page sync-template` follows template changes. For agentic sessions, design bespoke repo templates in `.tendriller/templates/` (`npx tendril template new <name> --from session --repo .`) and run `npx tendril session start --handle <distinct-handle> --template <name> --title "…"` (status, structured verdicts/checks, tasks, burn-down, key points, timeline, charts, machine metrics, decisions, chat and voice); see `/docs/SESSION_PAGES.md`.
 
 ## Genesis choices
 
@@ -54,6 +61,19 @@ npm run init -- stock --seals '{"reducers":["inventory"]}'
 `--admission-schedule` takes one history policy (`open`, `signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`) or a full `[{effectiveAfterMs, policy}]` schedule. `--seals` writes the initial kernel-enforced `$seals`: `reducers` names topics whose resolved reducer hash is pinned (this also freezes that reducer's import map, so live evolution of a sealed topic ends), and `paths` lists `{topic, path, mode}` entries with `mode` `frozen` or `append-only`. Genesis is public, so on a private page a genesis path seal may name only `$*` topics; seal application paths after creation with `seals seal`, which records them in the topic group's encrypted `chronolog.seals.<group>` topic. Programmatic callers pass the same `admissionSchedule` and `seals` to each template's `initializePage`. Later seals use `npx tendril --page <slug> seals seal <json> --operation ID`; inspect them with `seals inspect`.
 
 The inventory template dry-runs its destructive delete with `session.simulate({ updates })` before signing; use the same pattern (or `npx tendril --page <slug> simulate <topic> <json>`) before any irreversible command.
+
+### Topics only some people read
+
+A page that holds something private to a subset declares a key group beside its domain, in `tendril.json` (or a template's `template.json`), by label and by person or role:
+
+```json
+"groups": {
+  "journal": { "members": ["owner"], "agents": false, "topics": ["journal"] },
+  "stats":   { "members": ["owner", "role:reader"], "topics": ["stats"] }
+}
+```
+
+`init` binds those topics inside their groups instead of the shared partition; the page code keeps calling them `journal` and `stats`. `mountVisibilityLabel(el, session, 'journal')` from `@tendriller/kit/helpers/visibility` shows who can read one ("Only you", "You and Bob"). With `"agents": false` the agent never holds that key, so the group is created on the owner's first visit. `tendril page groups <slug> [--apply]` reconciles later changes; see [Declared key groups](../MEMBERSHIP.md#declared-key-groups-by-person-and-role).
 
 ## Adapt the starter
 

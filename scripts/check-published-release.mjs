@@ -3,22 +3,25 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { RELEASE_DOWNLOAD_LIMITS, createReleaseDownloader, readPublishedManifest } from '../contract/release-verify.mjs';
-import { verifyFirstAppProfiles } from './release-composition.mjs';
+import { RELEASE_DOWNLOAD_LIMITS, createReleaseDownloader, isExecutableAsset, readPublishedManifest } from '../contract/release-verify.mjs';
+import { verifyFirstAppProfiles, verifySeaManifest } from './release-composition.mjs';
 
 export { RELEASE_DOWNLOAD_LIMITS, readPublishedManifest };
 const hash = value => createHash('sha256').update(value).digest('hex');
 const sha256 = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const commit = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const fail = (code, message) => { throw Object.assign(Error(message), { code }); };
-const componentRoles = ['sdk', 'runtime', 'engine', 'tools', 'authority', 'session', 'session-sql-browser', 'starter'];
-const requiredRoles = [...componentRoles, 'composition', 'first-app', 'first-app-sql', 'core-provenance', 'tools-provenance', 'plugin'];
+const baseComponentRoles = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter'];
+const legacyComponentRoles = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'session-sql-browser', 'starter'];
+const baseRequiredRoles = [...baseComponentRoles, 'composition', 'first-app', 'core-provenance', 'tools-provenance', 'plugin'];
+const legacyRequiredRoles = [...legacyComponentRoles, 'composition', 'first-app', 'first-app-sql', 'core-provenance', 'tools-provenance', 'plugin'];
 
 function releaseDownload(base, options = {}) {
   return createReleaseDownloader(base, options);
 }
 
-export async function verifyPublishedRelease(expected, { fetcher = globalThis.fetch, limits = RELEASE_DOWNLOAD_LIMITS, signal, onVerified } = {}) {
+/** `requireSea`: the release must carry the single-file executables (the published releases do; older fixtures may not). */
+export async function verifyPublishedRelease(expected, { fetcher = globalThis.fetch, limits = RELEASE_DOWNLOAD_LIMITS, signal, onVerified, requireSea = false } = {}) {
   if (!commit(expected.sourceCommit) || !sha256(expected.compositionId) || !sha256(expected.runtimeId) ||
       !sha256(expected.manifestSha256) || typeof expected.coreRelease !== 'string' || expected.coreRelease.length > 64 ||
       !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(expected.coreRelease))
@@ -38,23 +41,30 @@ export async function verifyPublishedRelease(expected, { fetcher = globalThis.fe
       manifest.runtime !== expected.runtimeId || manifest.composition?.id !== expected.compositionId ||
       manifest.composition?.file !== 'composition.json' ||
       manifest.first_app?.file !== `tendriller-first-app-${expected.coreRelease}.tgz` ||
-      manifest.first_app?.profile !== 'events')
+      !['universal', 'events'].includes(manifest.first_app?.profile))
     fail('release_identity_mismatch', 'The public release manifest does not identify the exact prepared source/release/runtime/composition.');
   const artifacts = manifest.artifacts;
+  const hasLegacySql = Array.isArray(artifacts) && artifacts.some(item => item?.role === 'first-app-sql');
+  const componentRoles = hasLegacySql ? legacyComponentRoles : baseComponentRoles;
+  let seaRoles = [];
+  try { seaRoles = verifySeaManifest(manifest, expected.coreRelease, { require: requireSea }); }
+  catch (error) { fail('release_metadata_invalid', error.message); }
+  const requiredRoles = [...(hasLegacySql ? legacyRequiredRoles : baseRequiredRoles), ...seaRoles];
   if (!Array.isArray(artifacts) || artifacts.length > limits.artifacts ||
       artifacts.some(item => !item || typeof item !== 'object' || Array.isArray(item)) ||
       requiredRoles.some(role => artifacts.filter(item => item.role === role).length !== 1))
     fail('release_metadata_invalid', 'The public release must include every core, starter, companion and first-app artifact exactly once.');
   const files = new Set(), roles = new Set();
-  let declaredBytes = 0;
+  let declaredBytes = 0, executableBytes = 0;
   for (const item of artifacts) {
     if (typeof item.file !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(item.file) || files.has(item.file) ||
         typeof item.role !== 'string' || roles.has(item.role) || !sha256(item.sha256) ||
-        !Number.isSafeInteger(item.size) || item.size < 1 || item.size > limits.artifactBytes || item.url !== `${base}/${item.file}`)
+        !Number.isSafeInteger(item.size) || item.size < 1 || item.size > (isExecutableAsset(item.file) ? limits.executableBytes ?? limits.artifactBytes : limits.artifactBytes) || item.url !== `${base}/${item.file}`)
       fail('release_metadata_invalid', 'Public release artifact names, URLs, hashes and sizes must be unique, canonical and bounded.');
-    declaredBytes += item.size; files.add(item.file); roles.add(item.role);
+    if (isExecutableAsset(item.file)) executableBytes += item.size; else declaredBytes += item.size;
+    files.add(item.file); roles.add(item.role);
   }
-  if (declaredBytes > limits.totalBytes) fail('release_size_limit', 'The public release exceeds the aggregate download bound.');
+  if (declaredBytes > limits.totalBytes || executableBytes > (limits.executablesTotalBytes ?? limits.totalBytes)) fail('release_size_limit', 'The public release exceeds the aggregate download bound.');
   const byRole = role => artifacts.find(item => item.role === role);
   if (byRole('composition').file !== 'composition.json' || byRole('first-app').file !== manifest.first_app.file)
     fail('release_metadata_invalid', 'The public release points to different composition or first-app files.');
@@ -89,6 +99,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const expected = Object.fromEntries(Object.entries({ sourceCommit: 'SOURCE_COMMIT', compositionId: 'COMPOSITION_ID',
     coreRelease: 'CORE_RELEASE', runtimeId: 'RUNTIME_ID', manifestSha256: 'MANIFEST_SHA256' })
     .map(([key, name]) => [key, process.env[`TENDRILLER_EXPECTED_${name}`]]));
-  const result = await verifyPublishedRelease(expected);
+  const result = await verifyPublishedRelease(expected, { requireSea: true });
   console.log(`Verified ${result.artifacts} public release assets for ${result.coreRelease}; source ${result.sourceCommit}; composition ${result.compositionId}`);
 }

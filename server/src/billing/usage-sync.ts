@@ -6,13 +6,15 @@
  *    strictly bounded by each account's `payg_spend_cap_cents` (when not disabled).
  */
 import type { Env } from "../env";
-import { applyPlanToAccount } from "./entitlements";
+import { invalidateAccountEntitlements, planUpdateStatement } from "./entitlements";
 import { ingestPolarUsageEvents, parsePolarMeters, type PolarUsageEvent } from "./polar";
 import { currentUsagePeriod, estimateOverageCents, GB, isPlanId, planSpec, type PlanId } from "./plans";
 
 const MB = 1024 * 1024;
 const MEDIA_REPORT_CHUNK_MB = 100; // 0.1 GB granularity so users aren't rounded up by whole GBs
 const MCP_REPORT_CHUNK_CALLS = 1000;
+const EXPIRED_SUBSCRIPTION = `((status = 'past_due' AND grace_until IS NOT NULL AND grace_until <= ?)
+  OR (status = 'canceled' AND (period_end IS NULL OR period_end <= ?)))`;
 
 export async function reconcileBillingAndUsage(env: Env, now = Date.now()): Promise<{
   expiredSubscriptions: number;
@@ -31,18 +33,24 @@ export async function reconcileBillingAndUsage(env: Env, now = Date.now()): Prom
       FROM subscriptions s
       JOIN accounts a ON a.id = s.account_id
       WHERE a.plan IN ('pro', 'team')
-        AND ((s.status = 'past_due' AND s.grace_until IS NOT NULL AND s.grace_until <= ?)
-          OR (s.status = 'canceled' AND (s.period_end IS NULL OR s.period_end <= ?)))`)
+        AND ${EXPIRED_SUBSCRIPTION}`)
       .bind(now, now).all<{ account_id: string; status: string }>();
 
     for (const row of expired.results) {
-      await applyPlanToAccount(env, row.account_id, "free");
-      await env.ACCOUNTS.prepare("UPDATE subscriptions SET status = 'revoked', updated_at = ? WHERE account_id = ?")
-        .bind(now, row.account_id).run();
-      await env.ACCOUNTS.prepare(
-        "INSERT INTO audit_log (id, actor, action, subject, reason, created_at) VALUES (?, 'system', 'billing:downgrade_expired', ?, ?, ?)",
-      ).bind(crypto.randomUUID(), row.account_id, `previous_status=${row.status}`, now).run();
-      expiredSubscriptions++;
+      const [updated] = await env.ACCOUNTS.batch([
+        env.ACCOUNTS.prepare(`UPDATE subscriptions SET status = 'revoked', updated_at = ?
+          WHERE account_id = ? AND status = ? AND ${EXPIRED_SUBSCRIPTION}
+          AND EXISTS (SELECT 1 FROM accounts WHERE id = subscriptions.account_id AND plan IN ('pro', 'team'))`)
+          .bind(now, row.account_id, row.status, now, now),
+        planUpdateStatement(env, row.account_id, "free", true),
+        env.ACCOUNTS.prepare(`INSERT INTO audit_log (id, actor, action, subject, reason, created_at)
+          SELECT ?, 'system', 'billing:downgrade_expired', ?, ?, ? WHERE changes() > 0`)
+          .bind(crypto.randomUUID(), row.account_id, `previous_status=${row.status}`, now),
+      ]);
+      if (updated?.meta.changes) {
+        invalidateAccountEntitlements(row.account_id);
+        expiredSubscriptions++;
+      }
     }
 
     // 3. Emit PAYG metered overage events to Polar (only when Polar token is configured).

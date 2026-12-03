@@ -1,15 +1,21 @@
 import type { RuntimeErrorEntry, RuntimeErrors } from "../../contract/index.mjs";
 
+export const PAGE_ERROR_SIGNAL_TOPIC = "tendril/page/error";
+
 const MAX_ERRORS = 30;
 const MAX_MESSAGE = 500;
 const MAX_STACK = 1500;
 const MAX_SOURCE = 300;
 const MAX_CONTEXT = 200;
+const MAX_PENDING_REPORTS = 10;
+const MAX_SESSION_REPORTS = 25;
+const FINGERPRINT_COOLDOWN_MS = 60_000;
 
 function redact(text: string, limit: number): string {
   const cleaned = text
     .replace(/([?&](?:token|code|secret|key|auth|session|sig|password)=)[^&#\s]+/gi, "$1[redacted]")
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]");
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]")
+    .replace(/(\/s\/)[a-z0-9]{12,}(\/)/gi, "$1[redacted]$2");
   return cleaned.length > limit ? cleaned.slice(0, limit - 1) + "…" : cleaned;
 }
 
@@ -141,6 +147,96 @@ export function createErrorTracker(pageId: string, onRecord?: (entry: RuntimeErr
         window.removeEventListener("unhandledrejection", onUnhandledRejection);
       }
       listeners.clear();
+    },
+  };
+}
+
+export interface PageErrorReportMeta {
+  pageId: string;
+  version: number;
+  publication?: string | null;
+  branch?: string | null;
+}
+
+/**
+ * Forward deduplicated, redacted browser runtime errors over the page's encrypted
+ * ephemeral signal channel (`tendril/page/error`) so the owning agent program
+ * (`tendril agent run`) captures them automatically for triage and fixes.
+ */
+export function attachErrorReporter(
+  errors: RuntimeErrors,
+  signals: { readonly available: boolean; ready(): Promise<unknown>; send(topic: string, payload: unknown): Promise<unknown> },
+  meta: PageErrorReportMeta,
+): { dispose(): void } {
+  const seen = new Map<string, number>();
+  const pending: Record<string, unknown>[] = [];
+  let sentCount = 0;
+  let disposed = false;
+
+  const currentRoute = (): string | undefined => {
+    if (typeof location === "undefined") return undefined;
+    const raw = (location.hash || location.pathname || "").trim();
+    return raw ? redact(raw, 200) : undefined;
+  };
+
+  const toPayload = (entry: RuntimeErrorEntry): Record<string, unknown> => ({
+    id: entry.id,
+    at: entry.at,
+    kind: entry.kind,
+    message: entry.message,
+    ...(entry.source ? { source: entry.source } : {}),
+    ...(entry.line !== undefined ? { line: entry.line } : {}),
+    ...(entry.column !== undefined ? { column: entry.column } : {}),
+    ...(entry.stack ? { stack: entry.stack } : {}),
+    ...(entry.context ? { context: entry.context } : {}),
+    ...(currentRoute() ? { route: currentRoute() } : {}),
+    pageId: meta.pageId,
+    version: meta.version,
+    ...(meta.publication ? { publication: meta.publication } : {}),
+    ...(meta.branch ? { branch: meta.branch } : {}),
+    ...(typeof navigator !== "undefined" && navigator.userAgent ? { userAgent: redact(navigator.userAgent, 180) } : {}),
+  });
+
+  const deliver = (payload: Record<string, unknown>): void => {
+    if (disposed || sentCount >= MAX_SESSION_REPORTS) return;
+    if (!signals.available) {
+      pending.push(payload);
+      if (pending.length > MAX_PENDING_REPORTS) pending.shift();
+      return;
+    }
+    sentCount++;
+    void signals.send(PAGE_ERROR_SIGNAL_TOPIC, payload).catch(() => {
+      /* Peer/signal delivery is best-effort; never recurse into error tracking. */
+    });
+  };
+
+  const onEntry = (entry: RuntimeErrorEntry): void => {
+    if (disposed) return;
+    const route = currentRoute() ?? "";
+    const fp = `${entry.kind}|${entry.message}|${entry.source ?? ""}|${entry.line ?? ""}|${entry.column ?? ""}|${route}`;
+    const now = Date.now();
+    const prev = seen.get(fp);
+    if (prev !== undefined && now - prev < FINGERPRINT_COOLDOWN_MS) return;
+    seen.set(fp, now);
+    if (seen.size > 64) {
+      const oldest = seen.keys().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    deliver(toPayload(entry));
+  };
+
+  const unsubscribe = errors.on(onEntry);
+  void signals.ready().then(() => {
+    if (disposed || pending.length === 0) return;
+    const queued = pending.splice(0);
+    for (const payload of queued) deliver(payload);
+  });
+
+  return {
+    dispose() {
+      disposed = true;
+      pending.length = 0;
+      unsubscribe();
     },
   };
 }

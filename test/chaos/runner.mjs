@@ -9,8 +9,12 @@ import { summarizeRequests } from '../../scripts/harness/front-worker.mjs';
 import { uiMarker } from './environment.mjs';
 import { callPage, readCallView, MEDIA_EXECUTORS } from './media.mjs';
 import { callTabs, joinedParticipants, participantName, profileById } from './model.mjs';
-import { checkCallViews, checkViewerWrites } from './invariants.mjs';
+import { checkCallViews, checkExercised, checkViewerWrites, EXERCISED } from './invariants.mjs';
 import { tokenOf } from './text.mjs';
+import { bigStateHeal } from './history.mjs';
+import { openHeal, openSweep } from './open.mjs';
+import { hostedHeal } from './hosted.mjs';
+import { forksHeal } from './forks.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const clip = (value, limit = 4_000) => { const text = JSON.stringify(value); return text && text.length > limit ? `${text.slice(0, limit)}…` : value; };
@@ -25,11 +29,11 @@ const clip = (value, limit = 4_000) => { const text = JSON.stringify(value); ret
 export async function runChaos({ world, config, planner, replay, injectFault, log = console.log }) {
   const model = createModel({ pages: Object.keys(world.golden.pages), browsers: config.browsers,
     network: config.network, hostRestart: config.hostRestart, accounts: Boolean(config.accounts), shaping: Boolean(config.shaping), skew: Boolean(config.skew),
-    media: Object.keys(world.golden.media ?? {}) });
+    media: Object.keys(world.golden.media ?? {}), open: Object.keys(world.golden.open ?? {}) });
   const runtime = createRuntime();
   // Media (call page) runtime state: device keys and entry links per profile/slug, removals, departures.
   Object.assign(runtime, { callDevices: new Map(), callEntry: new Map(), callRemovals: [], departures: [], viewers: new Set() });
-  for (const page of Object.values(world.golden.media ?? {})) {
+  for (const page of [...Object.values(world.golden.media ?? {}), ...Object.values(world.golden.open ?? {})]) {
     runtime.knownDevices.add(page.nativeDeviceId);
     if (page.ownerDeviceId) runtime.knownDevices.add(page.ownerDeviceId);
   }
@@ -88,6 +92,9 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       found.push(...revocation({ id: `${profile.id}/${tab.id}`, slug: tab.slug, rows }, notes));
     }
     for (const { profile, tab } of pendingTabs(model)) {
+      // Another device of the same account already admitted on this page auto-admits this device
+      // at the account's role without a separate approval, so it may legitimately settle to `current`.
+      if (profile.account && model.profiles.some(other => other.account === profile.account && other.enrolled.includes(tab.slug))) continue;
       const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
       if (!page || page.isClosed()) continue;
       const state = await readTabState(page).catch(() => null);
@@ -105,6 +112,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       found.push(...authorship(slug, rows, expected));
       found.push(...revocation({ id: `agent/${slug}`, slug, rows }, notes));
     }
+    if (model.config.open?.length) found.push(...await openSweep({ world, model, count }).catch(() => []));
     count('agent-stays-up');
     for (const exit of world.unexpectedExits.splice(0)) found.push({ invariant: 'agent-stays-up', ...exit });
     const errors = runtime.messages.filter(message => message.type === 'pageerror' && !message.reported);
@@ -191,9 +199,8 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const rows = await readAgentRows(world, slug).catch(error => ({ error: String(error.stderr || error.message) }));
         state.agentMissing[slug] = rows.error ? [`query failed: ${rows.error.slice(0, 600)}`] : missingFrom({ rows }, required[slug]);
       }
-      // One tab per profile leads the network (Web Locks), so connected peers are required per
-      // profile and page; every tab must still be locally ready with a current snapshot.
-      const peered = new Map();
+      // Every tab networks for itself (docs/MULTI_TAB.md): each must be locally ready with a
+      // current snapshot and connected to a peer.
       for (const { profile, tab } of liveTabs(model)) {
         const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
         const id = `${profile.id}/${tab.id}`;
@@ -202,13 +209,10 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const missing = missingFrom({ rows }, required[tab.slug]);
         if (missing.length) state.tabMissing[id] = missing;
         const view = await readTabState(page).catch(error => ({ error: error.message }));
-        if (!isLocallyReady(view)) state.notConnected[id] = { peer: view.peer, data: view.data, viewError: view.viewError, error: view.error };
-        const group = `${profile.id}/${tab.slug}`, entry = peered.get(group) ?? { connected: false, tabs: [] };
-        entry.connected ||= hasConnectedPeers(view); entry.tabs.push({ id, peer: view.peer ?? null }); peered.set(group, entry);
+        if (!isLocallyReady(view) || !hasConnectedPeers(view)) state.notConnected[id] = { peer: view.peer, data: view.data, viewError: view.viewError, error: view.error };
         const want = uiMarker(model.confirmedPublication[tab.slug]);
-        if (!view.error && !view.draft && !(view.html ?? []).includes(want)) state.staleUi[id] = { want, have: view.html };
+        if (!view.error && !view.draft && !(view.html ?? []).includes(want)) state.staleUi[id] = { want, have: view.html, publicationUpdate: view.publicationUpdate };
       }
-      for (const [group, entry] of peered) if (!entry.connected) state.notConnected[`${group} (no tab with a connected peer)`] = { tabs: entry.tabs };
       const now = Date.now() - t0;
       if (agentAt === null && Object.values(state.agentMissing).every(list => !list.length)) agentAt = now;
       if (tabsAt === null && !Object.keys(state.tabMissing).length) tabsAt = now;
@@ -234,12 +238,22 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       const afterReload = {}, stuckTimeline = {};
       for (const { profile, tab } of liveTabs(model)) {
         const id = `${profile.id}/${tab.id}`, page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
+        // A tab is stuck when it is not locally ready or has no connected peer.
         if (!last.notConnected[id] || !page || page.isClosed()) continue;
-        // The stuck tab's boot timeline (page + Worker) before the reload: which phase never finished.
-        stuckTimeline[id] = await page.evaluate(() => {
+        // The stuck tab's boot timeline (page + Worker) before the reload: which phase never finished,
+        // plus its participation phase and last transport error (`window.tendril.transport`).
+        stuckTimeline[id] = await page.evaluate(async () => {
           const perf = window.tendril?.perf?.();
-          if (!perf) return { perf: null, loaded: Boolean(window.tendril), url: location.href };
-          return { entries: perf.entries.slice(-60).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) })) };
+          let transport = null;
+          try {
+            const api = window.tendril?.transport;
+            const report = api ? await Promise.race([Promise.resolve(api.refresh?.() ?? api.status?.()), new Promise(done => setTimeout(() => done(api.status?.() ?? null), 5_000))]) : null;
+            transport = report ? { state: report.state ?? null, phase: report.phase ?? null, error: report.error ?? null, connectionRevision: report.connectionRevision ?? null,
+              authenticatedPeers: report.authenticatedPeers ?? null, connections: (report.connections ?? []).map(link => ({ kind: link.kind ?? null, reason: link.reason ?? null, role: link.peer?.role ?? null })) } : { available: false };
+          } catch (error) { transport = { error: String(error?.message ?? error).slice(0, 200) }; }
+          const lastError = perf?.entries?.slice().reverse().find(e => e.detail?.error)?.detail?.error ?? null;
+          if (!perf) return { perf: null, loaded: Boolean(window.tendril), url: location.href, transport };
+          return { transport, lastError, entries: perf.entries.slice(-60).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) })) };
         }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
         await page.reload({ timeout: 60_000 }).catch(() => {});
         const recovered = await poll(() => readTabState(page), isLocallyReady, { timeoutMs: 60_000, intervalMs: 1_000 });
@@ -278,6 +292,18 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     }
     if (converged.ok) fail(await membershipAndViews(), entry);
     if (model.config.media?.length && model.profiles.some(profile => profile.callMember)) result.media = await mediaHeal(entry);
+    if (model.config.open?.length) {
+      const open = await openHeal({ world, runtime, model, deadlineMs: config.healDeadlineMs, count });
+      fail(open.violations, entry);
+      result.open = open.results;
+    }
+    if (model.bigState) fail((await bigStateHeal({ world, runtime, model, count })).violations, entry);
+    if (model.forks?.length) fail((await forksHeal({ world, model, deadlineMs: config.healDeadlineMs, count })).violations, entry);
+    if (model.mcp?.connected) {
+      const hosted = await hostedHeal({ world, runtime, model, deadlineMs: config.healDeadlineMs, count });
+      fail(hosted.violations, entry);
+      result.mcp = { ok: hosted.ok };
+    }
     if (injectFault) {
       count('injected-fault');
       const hit = INJECTED_FAULTS[injectFault](entries);
@@ -473,6 +499,8 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         if (entry.name === 'browser.draftReload') count('draft-survives-reload');
         if (entry.name === 'agent.start') count('agent-restarts');
         if (entry.name === 'guest.join' && entry.params.via === 'invite') count('invite-admits');
+        if (entry.name === 'reducer.slow') count('responsive-during-long-reducer');
+        for (const name of ACTIONS[entry.name].checks ?? []) count(name);
         const result = await EXECUTORS[entry.name](world, runtime, entry.params, model);
         const { violations: observed = [], ...rest } = result ?? {};
         entry.result = rest; entry.status = rest.skipped ? 'skipped-at-runtime' : 'ok';
@@ -508,6 +536,9 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     }
   }
   if (!stop() && entries.at(-1)?.name !== 'heal') await execute({ index: entries.length, name: 'heal', params: {}, final: true });
+  // A key action that ran but never did its work (setup failing every time) fails the run.
+  if (entries.some(entry => EXERCISED[entry.name] && entry.status !== 'skipped')) count('action-exercised');
+  fail(checkExercised(entries), { index: entries.length, name: 'end-of-run' });
 
   // Final snapshots for the report.
   for (const slug of model.config.pages)

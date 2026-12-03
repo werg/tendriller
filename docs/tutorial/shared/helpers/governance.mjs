@@ -3,13 +3,13 @@
 // OAuth + E2EE model (e.g. zero-OAuth openAdmission public read/write, multisigAdmission,
 // or custom $admission ES Module reducers).
 
-const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:.75rem 1rem;margin:.75rem 0;border-radius:10px;border:1px solid #d2dce6;background:#f4f8fc;color:#142230;font-size:.88rem;line-height:1.45}
-.tg-banner[data-tone=warn]{border-color:#e5c387;background:#fff8eb;color:#3d2807}
-.tg-banner[data-tone=info]{border-color:#c6d9e8;background:#f0f7fc;color:#102a43}
-.tg-banner strong{font-weight:650}
-.tg-banner-badge{display:inline-flex;align-items:center;padding:.15rem .5rem;border-radius:999px;font-size:.75rem;font-weight:650;background:rgba(0,0,0,.08)}
-.tg-banner p{margin:.2rem 0 0}
-@media(prefers-color-scheme:dark){.tg-banner{border-color:#293948;background:#131e28;color:#e6eef5}.tg-banner[data-tone=warn]{border-color:#5c451d;background:#261d0d;color:#f7dfa9}.tg-banner-badge{background:rgba(255,255,255,.12)}}`;
+const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:.85rem 1.05rem;margin:.75rem 0;border-radius:16px;border:1px solid var(--ds-line,#d2dce6);background:var(--ds-surface,#f7fafc);color:var(--ds-ink,#102a43)}
+.tg-banner[data-tone=warn]{border-color:color-mix(in srgb,var(--ds-warn,#c98810) 40%,var(--ds-line,#e5c387));background:color-mix(in srgb,var(--ds-warn,#c98810) 8%,var(--ds-surface,#fff8eb))}
+.tg-banner[data-tone=info]{border-color:color-mix(in srgb,var(--ds-accent,#2b6cb0) 35%,var(--ds-line,#c6d9e8));background:color-mix(in srgb,var(--ds-accent,#2b6cb0) 6%,var(--ds-surface,#f0f7fc))}
+.tg-banner>div{flex:1 1 16rem;min-width:0}
+.tg-banner strong{font-weight:700}
+.tg-banner-badge{display:inline-flex;align-items:center;padding:.2rem .6rem;border-radius:999px;font-size:.75rem;font-weight:700;background:var(--ds-surface-2,rgba(0,0,0,.08));white-space:nowrap}
+.tg-banner p{margin:.25rem 0 0;font-size:.9rem;color:var(--ds-muted,inherit)}`;
 
 /**
  * Inspect the live Chronolog `$reducers` + `$admission` topics and return a
@@ -59,10 +59,10 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
       deviatesFromDefaultPrivacy: true,
       tone: openWrite ? 'warn' : 'info',
       badge: openWrite ? 'Public · Open contributions' : 'Public · Read-only',
-      title: openWrite ? `Public unencrypted page — anyone can contribute${modNote}` : 'Public unencrypted page — anyone can view',
+      title: openWrite ? `Public page: anyone can add to it${modNote}` : 'Public page: anyone can read it',
       securityNote: openWrite
-        ? 'This page uses an unencrypted public Chronolog log with open writes. Anyone with the link can read and submit signed entries without signing in — do not enter private secrets. Admins can block abusive keys anytime.'
-        : 'This page uses an unencrypted public Chronolog log so anyone with the link can view and sync peer-to-peer without signing in. Only authorized writers can publish edits.',
+        ? 'Anyone with the link can read this page and add to it without signing in, so don’t put anything private here. Administrators can block anyone who misbehaves.'
+        : 'Anyone with the link can read this page, even without signing in, so don’t put anything private here. Only people you allow can change it.',
     });
   }
 
@@ -87,8 +87,8 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
       deviatesFromDefaultPrivacy: true,
       tone: 'info',
       badge: `Multisig ${threshold}-of-${signers.length}`,
-      title: `Multisig governance (${threshold} of ${signers.length} signers required)`,
-      securityNote: `Membership and admin changes require ${threshold} independent signer approvals instead of single-owner OAuth auto-admission.${proposals > 0 ? ` ${proposals} proposal(s) awaiting approval.` : ''}`,
+      title: `Letting people in needs ${threshold} of ${signers.length} approvals`,
+      securityNote: `Adding or removing people, or changing who administers this page, needs ${threshold} separate approvals instead of one person’s say-so.${proposals > 0 ? ` ${proposals} ${proposals === 1 ? 'change is' : 'changes are'} waiting for approval.` : ''}`,
     });
   }
 
@@ -107,10 +107,10 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
       deviatesFromDefaultPrivacy: true,
       tone: 'info',
       badge: 'Custom governance',
-      title: `Custom admission reducer (${permBinding?.module ?? 'custom'})`,
+      title: 'This page uses its own rules for who can join',
       securityNote: privateLog
-        ? 'Access rules are governed by a custom hash-pinned ES Module reducer on this encrypted log.'
-        : 'Access rules are governed by a custom hash-pinned ES Module reducer on an unencrypted public log.',
+        ? `Who can join is decided by rules written for this page (${permBinding?.module ?? 'custom'}), which every device checks. Its data stays end-to-end encrypted.`
+        : `Who can join is decided by rules written for this page (${permBinding?.module ?? 'custom'}), which every device checks. Its data isn’t encrypted, so don’t put anything private here.`,
     });
   }
 
@@ -128,8 +128,8 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
       deviatesFromDefaultPrivacy: true,
       tone: 'info',
       badge: `Hosted MCP active (${hostedMcpCount})`,
-      title: 'Private E2EE page with Hosted MCP assistant enabled',
-      securityNote: 'Data stays encrypted at rest, and your opted-in Hosted MCP assistant unseals keys strictly in RAM during OAuth /mcp requests. Revoke anytime in Page settings → Connections.',
+      title: 'Private page, with your hosted assistant switched on',
+      securityNote: 'Your data stays encrypted at rest. While your hosted assistant answers you, Tendriller’s servers unlock it in memory only (RAM during OAuth /mcp requests), so for that you trust Tendriller. Turn it off anytime in Page options → Agents & MCP → Hosted MCP.',
     });
   }
 
@@ -146,10 +146,10 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
     deviatesFromDefaultPrivacy: !privateLog,
     tone: privateLog ? 'default' : 'warn',
     badge: privateLog ? 'Private · E2EE' : 'Unencrypted · Member-gated',
-    title: privateLog ? 'Private end-to-end encrypted page' : 'Unencrypted member-gated page',
+    title: privateLog ? 'Private page, end-to-end encrypted' : 'Members only, but not encrypted',
     securityNote: privateLog
-      ? 'Encrypted end-to-end for admitted members only; Tendriller cannot read your data.'
-      : 'Membership is attested, but privateLog is disabled so application operations are stored in plaintext.',
+      ? 'Only people you let in can read it; Tendriller can’t.'
+      : 'Only signed-in members can open this page, but its data isn’t end-to-end encrypted. Don’t put secrets here.',
   });
 }
 

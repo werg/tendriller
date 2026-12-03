@@ -7,6 +7,8 @@ const suites = [
   ["runtime/test/tts/playwright.config.ts"],
   ["runtime/test/voice-controls.playwright.config.ts"],
   ["runtime/test/app-helpers.playwright.config.ts"],
+  // Call room: real two-peer WebRTC media, presence and stalled-renegotiation recovery.
+  ["runtime/test/call-room.playwright.config.ts"],
   ["test/e2e/playwright.config.ts"],
   ["tools/preview/test/preview.playwright.config.ts"],
 ];
@@ -19,7 +21,7 @@ for (const [config, ...files] of suites) {
   if (code) failed.push(config);
 }
 const starterCode = await new Promise((resolve, reject) => {
-  const child = spawn(process.execPath, ['--test', 'scripts/test/browser/starter-submission.test.mjs', 'scripts/test/browser/inventory-submission.test.mjs', 'scripts/test/browser/submission-controls.test.mjs', 'scripts/test/browser/ui-patterns.test.mjs', 'scripts/test/browser/device-linking.test.mjs', 'scripts/test/browser/session-template.test.mjs', 'scripts/test/browser/page-branches.test.mjs', 'scripts/test/browser/page-worker-preload.test.mjs', 'scripts/test/browser/page-boot-prestart.test.mjs', 'scripts/test/browser/page-reload.test.mjs', 'scripts/test/browser/passkey-unlock.test.mjs'], { stdio: 'inherit' });
+  const child = spawn(process.execPath, ['--test', 'scripts/test/browser/starter-submission.test.mjs', 'scripts/test/browser/inventory-submission.test.mjs', 'scripts/test/browser/submission-controls.test.mjs', 'scripts/test/browser/ui-patterns.test.mjs', 'scripts/test/browser/design-foundation.test.mjs', 'scripts/test/browser/device-linking.test.mjs', 'scripts/test/browser/session-template.test.mjs', 'scripts/test/browser/project-hub.test.mjs', 'scripts/test/browser/page-branches.test.mjs', 'scripts/test/browser/page-worker-preload.test.mjs', 'scripts/test/browser/page-boot-prestart.test.mjs', 'scripts/test/browser/page-reload.test.mjs', 'scripts/test/browser/passkey-unlock.test.mjs', 'scripts/test/browser/home-unlock.test.mjs', 'scripts/test/browser/home-template.test.mjs', 'scripts/test/browser/bench-instrumentation.test.mjs'], { stdio: 'inherit' });
   child.once('error', reject); child.once('exit', code => resolve(code ?? 1));
 });
 if (starterCode) failed.push('starter submission lifecycle and domain UI patterns');
