@@ -232,6 +232,73 @@ npm run build
 cd /path/to/tendriller && npm run bench -- --root /tmp/tendriller-baseline
 ```
 
+### Measured post-quantum view-counter baseline (2026-12-03)
+
+The ML-DSA-65/X-Wing cutover enlarged signing keys, wrap keys and attestations.
+It also changed the amount of data transferred through Chronolog's lazy JSON
+views. The three cold-load `vm.bridge.view` budgets use the five-run measurement
+from the [Public service qualification run](https://github.com/werg/tendriller/actions/runs/47095190122),
+with these exact identities:
+
+| Evidence | Identity |
+| --- | --- |
+| Clean Tendriller source | `d1354c2d3c136f0e3d966cd5a780347107f3ca61` |
+| Source tree | `f68cce8c84087fb91a90f41f967451ed0174773a` |
+| Pinned Chronolog source | `5aaf220856b960fc7efaaaa49a148e81dc48675d` |
+| Sealed engine SHA-256 | `11cdb3bb25a05f8fbaf263ecc0d65493c35e089822e2cdf2b6846ea32063de39` |
+| `performance-report` artifact ID | `15715371383` |
+| Downloaded report ZIP SHA-256 | `4d53635385fca7eb85c26ebf31241d29a27a1c4bacf6b86cf2fad789b3d04408` |
+| Uncompressed `bench.json` SHA-256 | `3b3e5d1f53015aa8e1a1ff956c4c19230e756a6900c0d0386db0bdd565a1d3b4` |
+
+The measurement ran `--runs 5 --scenarios cold,warm,fresh-large,cold-agent` with
+10 small-page notes, 200 large-page notes and no CPU or network throttle. The
+report records `dirty: false` and `buildChangedDuringRun: false`. A complete
+pre-cutover comparison used source `b1816cc54406da540eb5d07fecf4b30f953bd625`;
+its uncompressed `bench.json` SHA-256 is
+`0d5e11988393528b934e4efbce61c17ce3034866485508fb732ab31284d22b5f`.
+
+| Scenario | Pre-cutover bridge calls, in run order | PQ bridge calls, in run order | Enforced ceiling |
+| --- | --- | --- | ---: |
+| cold | 95, 144, 195, 246, 298 | 125, 224, 306, 388, 470 | 1,460 |
+| fresh-large | 95, 144, 195, 246, 298 | 125, 224, 306, 388, 470 | 1,460 |
+| cold-agent | 465, 537, 609, 672, 739 | 719, 801, 893, 985, 1,067 | 3,251 |
+| warm | 36, 36, 36, 36, 36 | 55, 55, 55, 55, 55 | 80, unchanged |
+
+All 20 corresponding runs have identical `kernel.materialize`, `vm.admit`,
+`vm.authorize`, `vm.query`, `vm.reduce`, `vm.verify`, `vm.newContext` and reducer
+`.calls` counts (reducer hashes normalized by `counterKey`). Each fresh run adds
+one member, explaining the rising series. The benchmark opens Notes directly;
+the measured worker counters do not include the separately recorded owner/agent
+timelines or a Home page.
+
+A bounded diagnostic using the real current `QuickJsSandbox` and `JsonBridge`
+confirmed the transfer mechanism. It executed one fixed reducer over 1-, 5-, 10-
+and 150-member maps, reading the same identity, role, label, membership and
+attestation fields. The transaction author stayed fixed; only identity-shaped
+map keys and fields changed from historical signing/wrap/signature widths
+64/64/128 to PQ widths 3904/2432/6618 hexadecimal characters. An attested row
+(including `admittedBy` and the attestation's repeated public/wrap keys) grew
+from 981 to 23,727 JSON text units. The unchanged 4,096-unit inline and
+8,192-unit fill limits therefore require more individual lazy field transfers.
+
+| Map size | One row: historical / PQ bridge calls | All rows: historical / PQ bridge calls |
+| ---: | ---: | ---: |
+| 1 | 1 / 21 | 1 / 21 |
+| 5 | 3 / 21 | 3 / 93 |
+| 10 | 3 / 21 | 13 / 183 |
+| 150 | 3 / 21 | 153 / 2,703 |
+
+Every diagnostic invocation executed exactly one `vm.reduce` and checked all
+returned values. These were data-shape controls, not signature-validation
+fixtures. They support the format-cost explanation without changing VM inlining
+or deterministic fuel rules.
+
+Only the three exceeded `vm.bridge.view` ceilings were refreshed, using the
+existing `3 * measured maximum + 50` rule: `470 * 3 + 50 = 1460` and
+`1067 * 3 + 50 = 3251`. Warm-load, other counter and timing budgets remain
+unchanged. Counter enforcement remains mandatory; the measured report passes,
+and a value one above any refreshed ceiling still fails the gate.
+
 ## Limits
 
 - Loopback only: real-world RTTs dominate far more than here; use `--throttle`.
