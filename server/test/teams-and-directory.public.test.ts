@@ -8,8 +8,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { createLogGenesis, createSigningIdentity, exportSigningIdentity } from '@chronolog/peer-session';
+import { bytesToHex, createLogGenesis, createSigningIdentity, encodeRecord, exportSigningIdentity, signRecord } from '@chronolog/peer-session';
 import { authorityRecord } from '../../contract/authority.mjs';
+import { HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, type HomeSetup } from '../../contract/home-setup.mjs';
 import { sha256Hex } from '../src/ids';
 import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { createOwnerPage } from '../src/owner-pages';
@@ -87,11 +88,55 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
       body: JSON.stringify({ slug: 'acme-studio', name: 'Acme Studio', description: 'Independent product team' }),
     });
     expect(createRes.status).toBe(201);
-    const created = await createRes.json() as { team: { id: string; slug: string; home_tendril_id: string; home_log_id: string; directory_url: string } };
+    const created = await createRes.json() as { team: { id: string; slug: string; home_tendril_id: string; home_log_id: string | null; directory_url: string; home_open_url: string } };
     expect(created.team.slug).toBe('acme-studio');
     expect(created.team.home_tendril_id).toMatch(/^[a-z2-7]{12}$/);
-    expect(created.team.home_log_id).toMatch(/^[0-9a-f]{64}$/);
+    expect(created.team.home_log_id).toBeNull();
     expect(created.team.directory_url).toContain('/@acme-studio');
+
+    // Team reservation is not authority: the owner chooses and signs a two-controller root.
+    const opened = await req(created.team.home_open_url, { headers: { Cookie: alice.cookie }, redirect: 'manual' });
+    const sessionUrl = opened.headers.get('Location')!;
+    const pageAuth = await req(sessionUrl, { redirect: 'manual' });
+    const pageCookie = pageAuth.headers.get('Set-Cookie')!.split(';')[0]!;
+    const pageOrigin = new URL(sessionUrl).origin;
+    const cfg = await (await req(`${pageOrigin}/configuration.json`, { headers: { Cookie: pageCookie } })).json() as { homeSetup: HomeSetup; groups: { access: { members: string[]; agents: boolean } } };
+    expect(cfg.homeSetup).toMatchObject({ kind: 'organization', scope: 'team:acme-studio' });
+    expect(cfg.homeSetup.organizationGroup).toBeUndefined();
+    expect(cfg.groups.access).toMatchObject({ members: ['role:admin'], agents: false });
+    const metadata = await (await req(`${pageOrigin}/_tendril/application?bootstrap=1`, { headers: { Cookie: pageCookie } })).json() as { hostAttestationKey: string; admissionAccounts: string[] };
+    const initializer = await createSigningIdentity(), second = await createSigningIdentity(), outsider = await createSigningIdentity();
+    const wrap = await generateWrapKeyPair();
+    const genesis = await createLogGenesis({ privateLog: true,
+      creator: { publicKey: initializer.publicKey, wrapKey: wrap.publicKeyHex, subject: 'device', reader: true, writer: true, administrator: true, publisher: true },
+      admission: { mode: 'attested', hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts },
+      authority: { format: 'chronolog-authority/v1', controllers: [initializer.publicKey, second.publicKey].sort(), threshold: 2 },
+      outbox: { format: 'chronolog-outbox/v1', authority: 'self', channels: ['invitations', 'messages'] },
+    });
+    const initialize = async (signer: typeof initializer) => req(`${pageOrigin}/_tendril/peers/enrollment`, {
+      method: 'POST', headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(genesis.genesisBytes),
+        casNodes: genesis.casNodes.filter(node => node.partition !== 'private').map(node => ({ hash: node.hash, bytes: bytesToHex(node.bytes) })),
+        initializationProof: authorityRecord(encodeRecord(await signRecord(HOME_INITIALIZATION_DOMAIN, homeInitializationPayload(cfg.homeSetup, genesis.logId), signer))),
+      }),
+    });
+    const storedRoot = () => env.ACCOUNTS.prepare('SELECT home_log_id FROM teams WHERE id = ?').bind(created.team.id).first<{ home_log_id: string | null }>();
+    expect((await initialize(outsider)).status).toBe(400);
+    expect((await storedRoot())?.home_log_id).toBeNull();
+    const initialized = await initialize(initializer);
+    expect(initialized.status, await initialized.clone().text()).toBe(200);
+    expect((await storedRoot())?.home_log_id).toBe(genesis.logId);
+    // An interrupted cross-store publication is repairable by the exact signed initialization retry.
+    await env.ACCOUNTS.prepare('UPDATE teams SET home_log_id = NULL WHERE id = ?').bind(created.team.id).run();
+    expect((await initialize(initializer)).status).toBe(200);
+    expect((await storedRoot())?.home_log_id).toBe(genesis.logId);
+    const native = await inDO(created.team.home_tendril_id, async t => {
+      const { readControlState } = await import('../src/control-replay');
+      const state = (await readControlState(t))!;
+      return { authority: state.genesis.initialTopics.$authority, administrators: state.control.roster.administrators };
+    });
+    expect(native.authority).toEqual({ format: 'chronolog-authority/v1', controllers: [initializer.publicKey, second.publicKey].sort(), threshold: 2 });
+    expect(native.administrators).toEqual([initializer.publicKey]);
 
     // 2. Last-admin protection prevents Alice from removing herself while sole owner
     const lastAdminRes = await req(`/api/teams/acme-studio/members/${encodeURIComponent(alice.accountId)}`, {

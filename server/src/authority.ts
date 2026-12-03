@@ -858,6 +858,22 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
 }
 
 /** Store a LogGenesis once, verifying logId, root admin, and host policy pins. */
+/** Publish discovery metadata only after this DO has accepted the owner-founded genesis.
+ * Retry also repairs an interrupted DO-to-D1 update; a different root is never overwritten.
+ */
+async function publishTeamHomeRoot(t: Tendril, setup: HomeSetup | null, logId: string): Promise<void> {
+  if (setup?.kind !== 'organization' || !setup.scope.startsWith('team:') || !t.env.ACCOUNTS) return;
+  const owner = t.db.get<string | null>('owner_account', null);
+  const team = await t.env.ACCOUNTS.prepare(
+    'SELECT home_log_id FROM teams WHERE home_tendril_id = ? AND created_by_account = ?',
+  ).bind(t.tid, owner).first<{ home_log_id: string | null }>();
+  if (!team) throw new HttpError(409, 'team_home_registration_missing');
+  if (team.home_log_id !== null && team.home_log_id !== logId) throw new HttpError(409, 'team_home_root_conflict');
+  await t.env.ACCOUNTS.prepare(
+    'UPDATE teams SET home_log_id = ?, updated_at = ? WHERE home_tendril_id = ? AND created_by_account = ? AND (home_log_id IS NULL OR home_log_id = ?)',
+  ).bind(logId, t.now(), t.tid, owner, logId).run();
+}
+
 async function initializeGenesis(
   t: Tendril,
   principal: Principal,
@@ -888,7 +904,10 @@ async function initializeGenesis(
   }
   const stored = readStoredGenesisBytes(t);
   if (stored !== null) {
-    if (stored.byteLength === genesisBytes.byteLength && stored.every((b, i) => b === genesisBytes[i])) return applicationMetadata(t);
+    if (stored.byteLength === genesisBytes.byteLength && stored.every((b, i) => b === genesisBytes[i])) {
+      await publishTeamHomeRoot(t, homeSetup, bytesToHex(genesisLogId(stored)));
+      return applicationMetadata(t);
+    }
     throw new HttpError(409, 'application_initialized');
   }
   try { decodeLogGenesis(genesisBytes); } catch { throw new HttpError(400, 'authority_genesis_invalid'); }
@@ -951,6 +970,7 @@ async function initializeGenesis(
     notifyDiscoveryWatchers(t, 'c');
     commitControlState(t, state);
   });
+  await publishTeamHomeRoot(t, homeSetup, logId);
   return applicationMetadata(t);
 }
 
