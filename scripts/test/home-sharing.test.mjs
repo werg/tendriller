@@ -21,9 +21,9 @@ function windows() {
   };
   return { child, home, requests, replies };
 }
-function reply(w, type, packet) {
+function reply(w, type, packet, options = {}) {
   const request = w.requests.at(-1);
-  w.child.postMessage({ ...request, type, packet, secret: 'e'.repeat(64), source, generation: 'f'.repeat(32) });
+  w.child.postMessage({ ...request, type, packet, secret: 'e'.repeat(64), source, generation: 'f'.repeat(32), ...options });
 }
 
 test('retains evidence before and during admission, including the final revocation', async () => {
@@ -49,6 +49,120 @@ test('retains evidence before and during admission, including the final revocati
       ['unlock', 'admission'], ['receive', 'early-incomparable'], ['receive', 'revocation'],
     ]);
   } finally { transport.close(); }
+});
+
+test('one slow unlock coalesces exact cloned retries without delaying changed custody evidence', async () => {
+  const w = windows(), calls = [];
+  const packet = { certificate: { source, result: { value: true } }, casNodes: [{ partition: 'public', hash: '1'.repeat(64), bytes: new Uint8Array([3, 5, 8]) }] };
+  const custodyPacket = { certificate: { source, result: { value: { epoch: 0 } } }, casNodes: [{ partition: 'public', hash: '2'.repeat(64), bytes: new Uint8Array([13, 21]) }] };
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const session = { extensions: { async call(method, args) {
+    if (method.endsWith('identity')) return device;
+    calls.push([method, args]);
+    if (method.endsWith('unlock')) await pending;
+  } } };
+  const transport = requestHomeSharing(session, 'https://home.example', { targetWindow: w.child, homeWindow: w.home });
+  try {
+    await tick();
+    reply(w, 'admission', structuredClone(packet), { custodyPacket: structuredClone(custodyPacket) });
+    for (let i = 0; i < 17; i++) reply(w, 'admission', structuredClone(packet), { custodyPacket: structuredClone(custodyPacket) });
+    const changed = structuredClone(custodyPacket);
+    changed.certificate.result.value.epoch = 1;
+    reply(w, 'evidence', structuredClone(packet), { custodyPacket: changed });
+    assert.equal(calls.length, 1, 'unlock is still genuinely in flight');
+    release();
+    await transport.ready;
+    await tick();
+    assert.deepEqual(calls.map(([method]) => method.split('.').at(-1)), ['unlock', 'receive']);
+    assert.deepEqual(calls[1][1], [packet, changed], 'the next verification is the distinct custody evidence');
+    reply(w, 'evidence', structuredClone(packet), { custodyPacket: structuredClone(changed) });
+    await tick();
+    assert.equal(calls.length, 2, 'one completed pair suppresses a late exact retry');
+  } finally { release(); transport.close(); }
+});
+
+test('identical early evidence cannot suppress the credential-bearing admission', async () => {
+  const w = windows(), calls = [];
+  const packet = { certificate: { source }, casNodes: [] };
+  const transport = requestHomeSharing({ extensions: { async call(method, args) {
+    if (method.endsWith('identity')) return device;
+    calls.push([method, args]);
+  } } }, 'https://home.example', { targetWindow: w.child, homeWindow: w.home });
+  try {
+    await tick();
+    reply(w, 'evidence', structuredClone(packet));
+    reply(w, 'admission', structuredClone(packet), { secret: '9'.repeat(64), generation: '8'.repeat(32) });
+    await until(() => calls.length === 1);
+    await transport.ready;
+    await tick();
+    assert.equal(calls[0][0], 'admission.sharing.unlock');
+    assert.equal(calls[0][1][0].secret, '9'.repeat(64));
+    assert.equal(calls[0][1][0].generation, '8'.repeat(32));
+    assert.equal(calls.length, 1, 'the completed pair can skip the now-redundant early evidence');
+  } finally { transport.close(); }
+});
+
+test('coalescing preserves every graph byte and failed-delivery retry', async () => {
+  const w = windows(), calls = [], errors = [];
+  const packet = { certificate: { source, result: { value: true } }, disclosure: { computationRef: 'same-declared-ref' }, casNodes: [{ partition: 'public', hash: '1'.repeat(64), bytes: new Uint8Array([1, 2, 3]) }] };
+  let release, attempts = 0;
+  const pending = new Promise(resolve => { release = resolve; });
+  const session = { extensions: { async call(method, args) {
+    if (method.endsWith('identity')) return device;
+    calls.push([method, args]);
+    if (method.endsWith('unlock')) {
+      await pending;
+      if (++attempts === 1) throw Error('dependency temporarily unavailable');
+    }
+  } } };
+  const transport = requestHomeSharing(session, 'https://home.example', { targetWindow: w.child, homeWindow: w.home, onError: error => errors.push(error.message) });
+  try {
+    await tick();
+    reply(w, 'admission', structuredClone(packet));
+    reply(w, 'admission', structuredClone(packet));
+    // Both are queued before admission; declared refs do not stand in for bytes.
+    const changed = structuredClone(packet);
+    changed.casNodes[0].bytes[2] ^= 1;
+    reply(w, 'admission', changed, { secret: '9'.repeat(64) });
+    release();
+    await until(() => errors.length === 1);
+    assert.equal(calls.length, 1, 'the failed delivery remains queued for its normal retry');
+    await transport.ready;
+    await until(() => calls.length === 3);
+    assert.deepEqual(calls.map(([method]) => method.split('.').at(-1)), ['unlock', 'unlock', 'receive']);
+    assert.deepEqual(calls[1][1][0].packet, packet, 'retry verifies the originally failed bytes');
+    assert.deepEqual(calls[2][1][0], changed, 'same claimed refs with changed bytes are not dropped');
+    assert.deepEqual(errors, ['dependency temporarily unavailable']);
+  } finally { release(); transport.close(); }
+});
+
+test('a later window listener cannot mutate the packet recorded as successfully delivered', async () => {
+  const w = windows(), calls = [];
+  const packet = { certificate: { source, result: { value: true } }, casNodes: [{ partition: 'public', hash: '1'.repeat(64), bytes: new Uint8Array([1, 2, 3]) }] };
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const transport = requestHomeSharing({ extensions: { async call(method, args) {
+    if (method.endsWith('identity')) return device;
+    // The real owner RPC clones its input before awaiting the Worker result.
+    calls.push([method, structuredClone(args)]);
+    if (method.endsWith('unlock')) await pending;
+  } } }, 'https://home.example', { targetWindow: w.child, homeWindow: w.home });
+  try {
+    await tick();
+    reply(w, 'admission', packet);
+    packet.certificate.result.value = false;
+    packet.casNodes[0].bytes[2] ^= 1;
+    release();
+    await transport.ready;
+    reply(w, 'evidence', structuredClone(packet));
+    await tick();
+    assert.equal(calls.length, 2, 'the changed graph was never verified by the initial RPC');
+    assert.equal(calls[0][1][0].packet.certificate.result.value, true);
+    assert.deepEqual(calls[0][1][0].packet.casNodes[0].bytes, new Uint8Array([1, 2, 3]));
+    assert.equal(calls[1][0], 'admission.sharing.receive');
+    assert.deepEqual(calls[1][1][0], packet);
+  } finally { release(); transport.close(); }
 });
 
 test('close settles a pending authorization, including before identity arrives', async () => {
