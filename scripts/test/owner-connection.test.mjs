@@ -68,6 +68,26 @@ test('connection status distinguishes waiting-keys, waiting-approval, removed an
   f.controller.close();
   assert.equal(unsubscribed, 1);
 });
+test('unavailable admission overrides stale ready copy and clears when access returns', async t => {
+  let emitAdmission;
+  const session = {
+    status: { canAuthor: true, keyState: 'ready' },
+    extensions: { subscribe(fn) { emitAdmission = fn; return () => {}; } },
+  };
+  const f = fixture(t, async () => ({ session }));
+  await f.controller.start();
+  assert.equal(f.controller.state.phase, 'connected');
+  emitAdmission({ topic: 'admission', state: { phase: 'access-unavailable', members: [] } });
+  assert.equal(f.controller.state.phase, 'key-required');
+  assert.equal(f.controller.state.admissionPhase, 'access-unavailable');
+  assert.match(f.controller.state.title, /Access is unavailable/u);
+  assert.match(f.controller.state.detail, /local copy and drafts are kept/u);
+  assert.doesNotMatch(f.controller.state.detail, /removed|deleted|reconciling|automatically/u);
+  emitAdmission({ topic: 'admission', state: { phase: 'admitted', members: [{ self: true, writer: true }] } });
+  assert.equal(f.controller.state.phase, 'connected');
+  assert.equal(f.controller.state.admissionPhase, 'admitted');
+  assert.match(f.controller.state.title, /Local session ready/u);
+});
 test('worker load and boot timeout surface specific diagnostic error codes', () => {
   const loadErr = describeConnectionError({ code: 'WORKER_LOAD_FAILED' });
   assert.equal(loadErr.action, 'reload');

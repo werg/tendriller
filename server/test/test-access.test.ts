@@ -21,6 +21,7 @@ it('test links create ordinary isolated sessions and revoke on disable or expiry
   const loginPage = await request('/auth/test');
   expect(loginPage.headers.get('Referrer-Policy')).toBe('no-referrer');
   expect(loginPage.headers.get('Cache-Control')).toBe('no-store');
+  expect(loginPage.headers.get('Content-Security-Policy')).toContain(`form-action 'self' https://*.${settings.PAGE_BASE_DOMAIN};`);
   expect(await loginPage.text()).not.toContain(token);
   expect((await post()).status).toBe(403);
   await env.ACCOUNTS.batch([

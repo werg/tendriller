@@ -207,9 +207,12 @@ p{margin:0;color:#4f5954;font-size:17px}
                 preview: copyToolState.preview,
               });
 
-              const calls = [], changeListeners = new Set(), statusListeners = new Set(), signalQueues = new Map();
+              const calls = [], changeListeners = new Set(), statusListeners = new Set(), admissionListeners = new Set(), signalQueues = new Map();
               const delayedSearch = new Map(), finishedSearches = [];
               let nextMessageFailure;
+              let viewFailure = window.__HUB_INITIAL_VIEW_ERROR__;
+              let admissionPhase = 'admitted';
+              const admissionState = () => ({ phase: admissionPhase, publicKey: meLaptop, mode: 'attested', administrator: true, canAdmit: true, members: [{ publicKey: meLaptop, self: true, reader: true, writer: true, administrator: true, label: 'Laptop' }], pending: [], invites: [], notices: [] });
               let version = 0;
               const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
               const revision = () => ({ digest: 'rev-' + version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
@@ -240,9 +243,9 @@ p{margin:0;color:#4f5954;font-size:17px}
                 extensions: {
                   async call(name) {
                     if (name !== 'admission.state') throw Error('unsupported ' + name);
-                    return { phase: 'admitted', publicKey: meLaptop, mode: 'attested', administrator: true, canAdmit: true, members: [{ publicKey: meLaptop, self: true, reader: true, writer: true, administrator: true, label: 'Laptop' }], pending: [], invites: [], notices: [] };
+                    return admissionState();
                   },
-                  subscribe() { return () => {}; },
+                  subscribe(fn) { admissionListeners.add(fn); return () => admissionListeners.delete(fn); },
                 },
                 signals: {
                   async send(topic, payload) {
@@ -305,7 +308,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                     revision: revision(),
                     release() {},
                     query(topic) {
-                      if (topic === 'hub') return structuredClone(raw);
+                      if (topic === 'hub') { if (viewFailure) throw Error(viewFailure); return structuredClone(raw); }
                       if (topic === 'tool/copy-editor') return structuredClone(queryCopyTool());
                       throw Error('unknown topic ' + topic);
                     },
@@ -395,6 +398,9 @@ p{margin:0;color:#4f5954;font-size:17px}
                 calls,
                 raw,
                 changed,
+                failView(message) { viewFailure = message; changed(); },
+                setStatus(patch) { Object.assign(status, patch); for (const fn of [...statusListeners]) fn({ ...status }); },
+                setAdmission(phase) { admissionPhase = phase; for (const fn of [...admissionListeners]) fn({ topic: 'admission', state: admissionState() }); },
                 failMessage(mode) { nextMessageFailure = mode; },
                 delaySearch(query, ms) { delayedSearch.set(query.toLowerCase(), ms); },
                 finishedSearches,
@@ -461,14 +467,15 @@ test.after(async () => {
 });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function openHub(t, { viewport = { width: 1360, height: 900 }, colorScheme = 'light', hash = '#/overview' } = {}) {
+async function openHub(t, { viewport = { width: 1360, height: 900 }, colorScheme = 'light', hash = '#/overview', initialViewError, waitReady = true } = {}) {
   const context = await browser.newContext({ viewport, colorScheme });
   t.after(() => context.close());
   const page = await context.newPage();
   const errors = [];
   page.setDefaultTimeout(8000);
   page.on('pageerror', err => errors.push(err.message));
-  await page.addInitScript(() => {
+  await page.addInitScript(({ initialViewError }) => {
+    window.__HUB_INITIAL_VIEW_ERROR__ = initialViewError;
     window.tendril = {
       application: { install() {} },
       signals: { install() {} },
@@ -478,11 +485,55 @@ async function openHub(t, { viewport = { width: 1360, height: 900 }, colorScheme
       on: () => () => {},
       ready() { window.tendrilReady = true; },
     };
-  });
+  }, { initialViewError });
   await page.goto(url + hash);
-  await page.waitForFunction(() => window.tendrilReady && document.querySelector('#view-root')?.children.length > 0);
+  if (waitReady) await page.waitForFunction(() => window.tendrilReady && document.querySelector('#view-root')?.children.length > 0);
   return { page, errors };
 }
+
+test('status banners keep access and view failures visible until their own evidence recovers', { timeout: 40_000 }, async t => {
+  const { page, errors } = await openHub(t);
+  assert.equal(await page.locator('#boot-skeleton').isVisible(), false);
+  assert.equal(await page.locator('#open-status').isVisible(), false);
+  assert.equal(await page.locator('#action-status').isVisible(), false);
+
+  await page.evaluate(() => window.fixture.setStatus({ canAuthor: false, extensions: { history: 'awaiting-admission' } }));
+  await page.waitForFunction(() => document.querySelector('#open-status-title').textContent.includes('waiting for approval'));
+  await page.evaluate(() => {
+    window.fixture.setAdmission('access-unavailable');
+    window.fixture.setStatus({ extensions: { history: 'catching-up' } });
+    window.fixture.changed();
+  });
+  await page.waitForFunction(() => document.querySelector('#open-status-title').textContent === 'Access is unavailable on this browser.');
+  assert.equal(await page.locator('#open-status').isVisible(), true);
+  assert.match(await page.locator('#open-status-sub').textContent(), /local copy and drafts are kept/);
+  assert.doesNotMatch(await page.locator('#open-status-sub').textContent(), /Verifying|Waiting|automatically/);
+  assert.equal(await page.locator('#connection').textContent(), 'Access unavailable');
+
+  await page.evaluate(() => {
+    window.fixture.setAdmission('admitted');
+    window.fixture.setStatus({ canAuthor: true, extensions: { history: 'current' } });
+    window.fixture.failView('Snapshot unavailable');
+  });
+  await page.waitForFunction(() => document.querySelector('#open-status-title').textContent === 'View not current: Snapshot unavailable');
+  await page.evaluate(() => window.fixture.setStatus({ connectedPeers: 2 }));
+  assert.equal(await page.locator('#open-status').isVisible(), true, 'sync status cannot clear a failed view');
+  assert.match(await page.locator('#open-status-sub').textContent(), /most recent readable snapshot/);
+  await page.evaluate(() => window.fixture.failView(null));
+  await page.waitForSelector('#open-status', { state: 'hidden' });
+  assert.deepEqual(errors, []);
+});
+
+test('a first view failure stops the boot skeleton without claiming a saved snapshot', { timeout: 40_000 }, async t => {
+  const { page, errors } = await openHub(t, { initialViewError: 'Initial snapshot unavailable', waitReady: false });
+  await page.waitForFunction(() => document.querySelector('#open-status-title').textContent === 'View not current: Initial snapshot unavailable');
+  assert.equal(await page.locator('#boot-skeleton').isVisible(), false);
+  assert.equal(await page.locator('#open-status').getAttribute('data-tone'), 'danger');
+  assert.match(await page.locator('#open-status-sub').textContent(), /No readable snapshot is available yet/);
+  await page.evaluate(() => window.fixture.failView(null));
+  await page.waitForSelector('#open-status', { state: 'hidden' });
+  assert.deepEqual(errors, []);
+});
 
 test('phone 390px layout surfaces project title, sync indicator, branch switcher, Review action, zero utility-dock overlap & honest machine presence expiry', { timeout: 40_000 }, async t => {
   const { page, errors } = await openHub(t, { viewport: { width: 390, height: 844 }, colorScheme: 'dark' });

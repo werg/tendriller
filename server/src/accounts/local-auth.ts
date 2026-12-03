@@ -44,8 +44,10 @@ export function authFormAction(env: Env, customOrigin?: string | null): string {
   const extra = customOrigin ? ` ${customOrigin}` : "";
   const domain = (env.PAGE_BASE_DOMAIN ?? "").trim().toLowerCase();
   if (!domain || /[^a-z0-9.-]/.test(domain)) return `'self'${extra}`;
-  const port = new URL(publicBase(env)).port;
-  const scheme = usesPlainHttpLoopback(env) ? "http" : "https";
+  // Match pageOriginForLabel: only plain-HTTP loopback pages inherit the service port.
+  const localHttp = usesPlainHttpLoopback(env);
+  const port = localHttp ? new URL(publicBase(env)).port : "";
+  const scheme = localHttp ? "http" : "https";
   return `'self' ${scheme}://*.${domain}${port ? `:${port}` : ""}${extra}`;
 }
 

@@ -54,7 +54,7 @@ describe('page sign-in prompt', () => {
     expect(withReturn.headers.get('Location')).toBe(back);
 
     // Open-redirect attempts are rejected and fall back to '/'.
-    for (const bad of ['https://evil.example/phish', '//evil.example/phish', '/\\evil.example']) {
+    for (const bad of ['https://evil.example/phish', '//evil.example/phish', '/\\evil.example', '/\t/evil.example/phish']) {
       const blocked = await route(new Request(`${BASE}/auth/logout`, {
         method: 'POST',
         headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -63,6 +63,65 @@ describe('page sign-in prompt', () => {
       expect(blocked.status).toBe(302);
       expect(blocked.headers.get('Location')).toBe('/');
     }
+  });
+
+  it('account sign-out from a page requires an inert service confirmation and a same-origin POST', async () => {
+    const h = await create();
+    const cookie = `${h.session}; __Host-tendriller-provider=google`;
+    const signedIn = () => route(new Request(`${BASE}/auth/me`, { headers: { Cookie: cookie } }), withProviders);
+    expect((await signedIn()).status).toBe(200);
+
+    // URL parsers remove TABs: this relative-looking value would become an
+    // external authority if it reached a Location header unchanged.
+    const unsafeSignInReturn = await route(new Request(`${BASE}/auth?return_to=${encodeURIComponent('/\t/evil.example/phish')}`, {
+      headers: { Cookie: cookie },
+    }), withProviders);
+    expect(unsafeSignInReturn.status).toBe(302);
+    expect(unsafeSignInReturn.headers.get('Location')).toBe('/dashboard');
+    expect(unsafeSignInReturn.headers.getSetCookie()).toEqual([]);
+    expect((await signedIn()).status).toBe(200);
+
+    const back = '/auth/page?tendril=abcdef234567&choose=1';
+    const confirmation = await route(new Request(`${BASE}/auth/logout?return_to=${encodeURIComponent(back)}`, {
+      headers: { Cookie: cookie, Origin: new URL(h.page_url).origin },
+    }), withProviders);
+    expect(confirmation.status).toBe(200);
+    expect(confirmation.headers.getSetCookie()).toEqual([]);
+    const html = await confirmation.text();
+    expect(html).toContain('<form method="post" action="/auth/logout">');
+    expect(html).toContain('<button type="submit">Sign out of Tendriller account</button>');
+    expect(html).toContain('name="return_to" value="/auth/page?tendril=abcdef234567&amp;choose=1"');
+    expect(confirmation.headers.get('Content-Security-Policy')).toContain("form-action 'self'");
+    expect((await signedIn()).status).toBe(200);
+
+    for (const bad of ['https://evil.example/phish', '//evil.example/phish', '/\\evil.example', '/\t/evil.example/phish', '/\r\nInjected: yes']) {
+      const inert = await route(new Request(`${BASE}/auth/logout?return_to=${encodeURIComponent(bad)}`, {
+        headers: { Cookie: cookie },
+      }), withProviders);
+      expect(inert.status).toBe(200);
+      expect(inert.headers.getSetCookie()).toEqual([]);
+      expect(await inert.text()).toContain('name="return_to" value="/"');
+    }
+    for (const origin of [new URL(h.page_url).origin, 'https://evil.example', 'null']) {
+      const denied = await route(new Request(`${BASE}/auth/logout`, {
+        method: 'POST', headers: { Cookie: cookie, Origin: origin },
+      }), withProviders);
+      expect(denied.status).toBe(403);
+      expect(denied.headers.getSetCookie()).toEqual([]);
+    }
+    expect((await signedIn()).status).toBe(200);
+
+    const confirmed = await route(new Request(`${BASE}/auth/logout`, {
+      method: 'POST',
+      headers: { Cookie: cookie, Origin: new URL(BASE).origin, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ return_to: back }).toString(),
+    }), withProviders);
+    expect(confirmed.status).toBe(302);
+    expect(confirmed.headers.get('Location')).toBe(back);
+    for (const name of ['__Host-tendriller', '__Host-tendriller-provider']) {
+      expect(confirmed.headers.getSetCookie().some(c => c.startsWith(`${name}=;`) && c.includes('Max-Age=0'))).toBe(true);
+    }
+    expect((await signedIn()).status).toBe(401);
   });
 
   it('wrong-account recovery screens and on-log invite screens preserve the page URL through Sign out & switch account', async () => {
@@ -88,8 +147,14 @@ describe('page sign-in prompt', () => {
     }), withProviders);
     expect(bareRes.status).toBe(403);
     const bareHtml = await bareRes.text();
+    const expectedBare = `/auth/page?tendril=${h.id}&bare=1&choose=1`;
     const matchBare = /name="return_to" value="([^"]+)"/.exec(bareHtml);
-    expect(matchBare?.[1]?.replaceAll('&amp;', '&')).toBe(`/auth/page?tendril=${h.id}&bare=1&choose=1`);
+    expect(matchBare?.[1]?.replaceAll('&amp;', '&')).toBe(expectedBare);
+    const barePrompt = await route(new Request(`${BASE}${expectedBare}`, {
+      headers: { Cookie: '__Host-tendriller-provider=github' },
+    }), withProviders);
+    expect(barePrompt.status).toBe(200);
+    expect(await barePrompt.text()).toContain('Continue with GitHub');
 
     // 3. On-log invitation screen preserves /invite/<page>/<inviteId> on Sign out & switch account.
     const inviteId = 'a'.repeat(32);

@@ -675,9 +675,17 @@ test('raw authenticated publication uploads bound fragments, files and aggregate
 
 test('one workspace socket attaches to pages that share one managed signer but keep separate device stores', async t => {
   const root = await mkdtemp(join(tmpdir(), 'native-workspace-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const signerDevice = await native.openNativeDevice({ path: join(root, 'identity.sqlite'), create: true });
-  const signer = signerDevice.identity; await signerDevice.close();
+  let signerDevice, supervisor;
+  t.after(async () => {
+    try { await supervisor?.close(); }
+    finally {
+      try { await signerDevice?.close(); }
+      finally { await rm(root, { recursive: true, force: true }); }
+    }
+  });
+  signerDevice = await native.openNativeDevice({ path: join(root, 'identity.sqlite'), create: true });
+  // Its opaque signing key is borrowed by every page and stays alive until they close.
+  const signer = signerDevice.identity;
   const openPage = async (applicationId, create) => {
     await mkdir(join(root, applicationId.slice(0, 4)), { recursive: true });
     return native.openNativeDevice({ path: join(root, applicationId.slice(0, 4), 'device.sqlite'), managedSigner: signer, ...(create ? { create: true } : {}) });
@@ -691,8 +699,7 @@ test('one workspace socket attaches to pages that share one managed signer but k
     pages[page] = { dirName, applicationId: logId, genesisBytes, casNodes, key };
   }
   const token = createNativeAttachmentKey(), directory = join(root, 'owner');
-  const supervisor = await createNativeWorkspaceSupervisor({ directory, workspaceId: 'workspace', bindings: [{ id: 'terminal', token }] });
-  t.after(() => supervisor.close());
+  supervisor = await createNativeWorkspaceSupervisor({ directory, workspaceId: 'workspace', bindings: [{ id: 'terminal', token }] });
   for (const [page, { dirName, genesisBytes, casNodes, key }] of Object.entries(pages)) {
     const session = await p.createApplicationSession({ device: await openPage(dirName), definition, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, key]]) });
     const profile = await supervisor.addPage(page, worker.createApplicationOwner(session));
@@ -709,6 +716,9 @@ test('one workspace socket attaches to pages that share one managed signer but k
   await second.detach();
   assert.equal(await supervisor.removePage('bbbbbbbbbbbb'), true);
   assert.deepEqual(supervisor.pages().map(entry => entry.page), ['aaaaaaaaaaaa']);
+  assert.equal((await (await first.session.command('add', 'after sibling close')).materialized()).outcome, 'accepted',
+    'closing a page does not destroy its borrowed workspace signer');
+  assert.deepEqual((await first.session.query('notes', null)).value, [{ text: 'first page' }, { text: 'after sibling close' }]);
   await first.detach();
 });
 
@@ -768,6 +778,36 @@ test('an attached $reducers change keeps a binding-scoped operation ID that its 
   assert.equal((await again.inspect()).opId, inspected.opId);
   const other = await f.attach(otherKey); t.after(() => other.detach());
   assert.notEqual(other.session.scopeOperationId('counter-module'), inspected.operationId);
+});
+
+test('native observation operations remain bound to the attached client through materialization and inspection', { timeout: 20_000 }, async t => {
+  const f = await fixture(t), token = createNativeAttachmentKey(), otherToken = createNativeAttachmentKey();
+  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner,
+    bindings: [{ id: 'observer', token }, { id: 'other', token: otherToken }] });
+  t.after(() => supervisor.close());
+  const attached = await f.attach(token); t.after(() => attached.detach());
+  const input = { name: 'remote', source: 'a'.repeat(64), projection: { kind: 'json-path', topic: '$registry', path: [] } };
+  const operation = await attached.session.observations.connect(input);
+  assert.equal((await operation.materialized()).outcome, 'accepted');
+  const inspected = await operation.inspect();
+  assert.match(inspected.operationId, /^native_[a-f0-9]{64}_[a-f0-9]{64}$/);
+  assert.equal((await (await attached.session.operations.get(inspected.opId)).inspect()).operationId, inspected.operationId);
+  const options = { operationId: 'named-observation', authorTimestampMs: BigInt(Date.now()) };
+  const named = await attached.session.observations.connect(input, options);
+  assert.equal((await named.materialized()).outcome, 'accepted');
+  const recorded = await named.inspect();
+  assert.equal(recorded.operationId, attached.session.scopeOperationId(options.operationId));
+  assert.equal(recorded.authorTimestampMs, String(options.authorTimestampMs));
+  assert.equal((await (await attached.session.operations.get(options.operationId)).inspect()).opId, recorded.opId);
+  assert.equal((await (await attached.session.operations.retry(options.operationId)).inspect()).opId, recorded.opId);
+  const repeated = await attached.session.observations.connect(input, options);
+  assert.equal((await repeated.inspect()).opId, recorded.opId, 'an exact retry retains the original signed operation');
+  const other = await f.attach(otherToken); t.after(() => other.detach());
+  await assert.rejects(other.session.operations.get(inspected.opId), { code: 'OPERATION_BINDING_MISMATCH' });
+  await assert.rejects(other.session.operations.get(recorded.opId), { code: 'OPERATION_BINDING_MISMATCH' });
+  const independent = await other.session.observations.connect(input, options);
+  assert.equal((await independent.materialized()).outcome, 'accepted');
+  assert.notEqual((await independent.inspect()).opId, recorded.opId, 'identical local IDs remain independent across bindings');
 });
 
 test('every authoring owner method Chronolog forwards has its operation ID scoped by the supervisor', async () => {

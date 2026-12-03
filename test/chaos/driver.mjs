@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { expectedRetainedText } from './text.mjs';
 import { ACCOUNTS, launchProfile, markUiVersion, uiMarker, OWNER_PROFILE } from './environment.mjs';
 import { HISTORY_BY_EMPTY_STATE, leftoverLocalData } from './invariants.mjs';
+import { isSigningPublicKeyHex } from '@chronolog/authority';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -204,7 +205,7 @@ export async function waitReady(page, timeoutMs = 60_000) {
 
 async function recordDevice(runtime, page, profileId, slug) {
   const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
-  if (/^[a-f0-9]{64}$/.test(key)) {
+  if (isSigningPublicKeyHex(key)) {
     runtime.knownDevices.add(key);
     runtime.deviceOf.set(`${profileId}/${slug}`, key);
   }
@@ -245,7 +246,7 @@ async function openSlug(world, runtime, page, profileId, slug, { enrollMs = 90_0
   await gotoLikeAPerson(runtime, page, entryUrl(world, runtime, profileId, slug));
   const known = runtime.deviceOf.has(`${profileId}/${slug}`);
   if (!known) {
-    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
+    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), isSigningPublicKeyHex, { timeoutMs: 30_000 });
     if (!key.ok) throw Error('Browser device key did not appear');
     // A brand-new device on this page origin cannot author until an online member admits it.
     const authorized = await poll(() => readyState(page), value => AUTHOR_READY.test(value.connection ?? ''), { timeoutMs: 5_000 });
@@ -293,7 +294,7 @@ const entryUrl = (world, runtime, profileId, slug) => runtime.entryUrl.get(`${pr
  */
 async function openPending(world, runtime, page, profileId, slug, url = entryUrl(world, runtime, profileId, slug)) {
   await gotoLikeAPerson(runtime, page, url);
-  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
+  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), isSigningPublicKeyHex, { timeoutMs: 30_000 });
   if (!key.ok) return '';
   const id = `${profileId}/${slug}`;
   if (!runtime.pendingOf.get(id) && !runtime.deviceOf.get(id)) runtime.pendingOf.set(id, key.value);
@@ -307,7 +308,7 @@ async function openRefused(world, runtime, page, url) {
   const loaded = await page.evaluate(() => Boolean(window.tendril?.application)).catch(() => false);
   const text = (await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
   const key = await page.locator('#public-key').inputValue({ timeout: 1_000 }).catch(() => '');
-  if (/^[a-f0-9]{64}$/.test(key)) runtime.strangerDevices.add(key);
+  if (isSigningPublicKeyHex(key)) runtime.strangerDevices.add(key);
   return { loaded, status: response?.status?.() ?? null, text };
 }
 
@@ -619,8 +620,20 @@ export const EXECUTORS = {
   },
 };
 
+/** Return from a routed tool/detail sheet before editing the main page. */
+async function returnToComposer(page) {
+  if (!await page.locator('dialog.ds-sheet[open]').count()) return;
+  const sheetUrl = page.url();
+  // Membership administration can leave the Devices modal open. Its background editor is
+  // inert even though fill() may return successfully; close it through the same UI as a person.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(url => !document.querySelector('dialog.ds-sheet[open]') && location.href !== url,
+    sheetUrl, { timeout: 15_000 });
+}
+
 /** Type and save one note in a tab (the notes or SQL inventory template). */
 async function addNoteIn(world, page, params) {
+  await returnToComposer(page);
   if (isSqlWorld(world)) {
     const addBtn = page.locator('#bin-form button[value="add"]');
     const enabled = await poll(() => addBtn.isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
@@ -701,6 +714,7 @@ Object.assign(EXECUTORS, {
 
   async 'browser.draftReload'(world, runtime, params) {
     const page = tabPage(runtime, params.profile, params.tab);
+    await returnToComposer(page);
     const field = isSqlWorld(world) ? '#bin-id' : '#note';
     const draftText = isSqlWorld(world) ? params.text.replace(/\s+/g, ' ').slice(0, 100) : params.text;
     await page.locator(field).fill(draftText);

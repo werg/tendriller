@@ -92,6 +92,52 @@ test('window.open + postMessage handoff delivers only the launched page secret a
   }
 });
 
+test('unavailable access can request Home recovery without treating the opener as an admission grant', async t => {
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const homeOrigin = 'https://home.example';
+  const listeners = new Set(), requests = [], unlocks = [];
+  const home = { postMessage(data, origin) { assert.equal(origin, homeOrigin); requests.push(data); } };
+  const child = {
+    opener: home, document: { referrer: homeOrigin + '/' },
+    addEventListener(_type, listener) { listeners.add(listener); },
+    removeEventListener(_type, listener) { listeners.delete(listener); },
+  };
+  const identity = { logId: LOG_A, publicKey: 'b'.repeat(3904), wrapKey: 'c'.repeat(2432) };
+  let emitAdmission;
+  const session = { signal: lifetime.signal, extensions: {
+    subscribe(listener) { emitAdmission = listener; return () => {}; },
+    async call(name, args) {
+      if (name === 'admission.state') return { phase: 'access-unavailable', keyrings: [] };
+      if (name === 'admission.sharing.identity') return identity;
+      assert.equal(name, 'admission.sharing.unlock');
+      unlocks.push(args);
+    },
+  } };
+  attachChildHomeUnlock(session, child);
+  await tick();
+  assert.equal(requests.length, 0, 'unavailable access alone cannot bypass the Home keyring guard');
+  emitAdmission({ topic: 'admission', state: { phase: 'access-unavailable', keyrings: [{ scope: 'home' }] } });
+  await tick();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].device, { publicKey: identity.publicKey, wrapKey: identity.wrapKey });
+  assert.deepEqual(unlocks, [], 'an opener and a request confer no access');
+
+  const packet = { id: 'fresh-proof' }, custodyPacket = { id: 'current-custody' };
+  const data = { ...requests[0], type: 'admission', secret: newSecret(), source: 'd'.repeat(64),
+    generation: 'e'.repeat(32), packet, custodyPacket };
+  for (const listener of listeners) listener({ source: home, origin: 'https://foreign.example', data });
+  await tick();
+  assert.deepEqual(unlocks, []);
+  for (const listener of listeners) listener({ source: home, origin: homeOrigin, data });
+  await tick();
+  assert.deepEqual(unlocks, [[{ secret: data.secret, source: data.source, generation: data.generation, packet, custodyPacket }]],
+    'the controller must still verify the complete source and custody evidence');
+  lifetime.abort();
+  assert.equal(listeners.size, 0);
+});
+
 test('top-level #fragment bounce unlocks allowlisted pages without touching any server and strips fragment', async () => {
   const pageSecret = newSecret();
   const childOrigin = 'https://hub-5678.tendriller.site';

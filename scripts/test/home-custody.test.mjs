@@ -93,12 +93,12 @@ test('Home renews interrupted custody, preserves independent device grants, and 
     assert.equal(late.session.member(identity.publicKey).observation.expected.generation, lateGrant.generation);
     await home.observations.revokeDevice(lateGrant.generation);
     await late.admission.call('admission.sharing.receive',await home.observations.share('grant-'+lateGrant.generation,child.session.logId),(await prepareHomeCustody(home,child.session.logId)).packet);
-    assert.equal(late.admission.state.phase,'removed');
+    assert.equal(late.admission.state.phase,'access-unavailable');
     assert.equal(late.session.isReader(identity.publicKey), false, 'source revocation removes the maintained grant');
-    assert.ok(late.admission.state.notices.some(n=>n.kind==='removed'&&n.self));
+    assert.equal(late.admission.state.selfRemoved,false,'source denial alone cannot trigger a local wipe');
+    assert.ok(!late.admission.state.notices.some(n=>n.kind==='removed'&&n.self));
     await assert.rejects(late.admission.call('admission.sharing.unlock',{secret:renewed.secret,...lateGrant,packet:currentPacket,custodyPacket:currentCustody.packet}),{code:'ADMISSION_POLICY_REJECTED'});
-    assert.equal(late.admission.state.phase,'removed','old proof with retained local keys cannot report successful unlock');
+    assert.equal(late.admission.state.phase,'access-unavailable','old proof with retained local keys cannot report successful unlock');
 
   } finally { await w.close(); await home.close(); }
 });
-

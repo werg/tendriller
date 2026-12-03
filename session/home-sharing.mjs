@@ -2,12 +2,32 @@
 // admission separately verifies the source computation and exact device grant.
 const CHANNEL = 'tendriller-sharing/v1';
 const HEX = /^[0-9a-f]{64}$/u;
+const CAS_REF = /^cas:sha256-[0-9a-f]{64}$/u;
 const SIGNING_KEY = /^[0-9a-f]{3904}$/u, WRAP_KEY = /^[0-9a-f]{2432}$/u;
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const secureOrigin = raw => {
   const u = new URL(raw);
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname))) throw new Error('Secure Home origin required.');
   return u.origin;
+};
+
+// Used only after the admission controller has verified a complete packet successfully.
+// Computation and policy refs bind the certificate, replay and consent; the remaining
+// disclosure fields bind its intended recipient/export. Unrecognized packets are never skipped.
+const disclosureKey = packet => {
+  const d = packet?.disclosure;
+  if (!d || Object.keys(d).length !== 5 || d.format !== 'chronolog-disclosure/v1' || typeof d.target !== 'string' || !HEX.test(d.target) ||
+      typeof d.exportName !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/u.test(d.exportName) ||
+      typeof d.computationRef !== 'string' || !CAS_REF.test(d.computationRef) || typeof d.policyRef !== 'string' || !CAS_REF.test(d.policyRef)) return null;
+  return [d.format, d.target, d.exportName, d.computationRef, d.policyRef];
+};
+const completedPacketKey = message => {
+  const packet = disclosureKey(message.packet), custody = message.custodyPacket == null ? null : disclosureKey(message.custodyPacket);
+  if (packet === null || (message.custodyPacket != null && custody === null) ||
+      (message.source != null && (typeof message.source !== 'string' || !HEX.test(message.source))) ||
+      (message.secret != null && (typeof message.secret !== 'string' || !HEX.test(message.secret))) ||
+      (message.generation != null && (typeof message.generation !== 'string' || !/^[0-9a-f]{32}$/u.test(message.generation)))) return null;
+  return JSON.stringify([message.type, message.logId, message.source ?? null, message.generation ?? null, message.secret ?? null, packet, custody]);
 };
 
 /** Public, replay-verified lifetime of a Home recovery key group; no epoch secret is exported. */
@@ -131,9 +151,10 @@ export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis
     const device = { publicKey, wrapKey };
     return new Promise((resolve, reject) => {
       let admitted = false, working = false, retryWork;
-      const queue = [];
+      const queue = [], completed = new Set();
       const cleanup = () => {
         clearInterval(retry); clearTimeout(timer); clearTimeout(retryWork);
+        completed.clear();
         targetWindow.removeEventListener('message', onMessage);
         session.signal?.removeEventListener('abort', close);
       };
@@ -147,6 +168,8 @@ export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis
             const index = admitted ? 0 : queue.findIndex(d => d.type === 'admission');
             if (index < 0) break;
             const d = queue[index];
+            const key = completedPacketKey(d);
+            if (key !== null && completed.has(key)) { queue.splice(index, 1); continue; }
             try {
               if (admitted) await session.extensions.call('admission.sharing.receive', [d.packet, d.custodyPacket]);
               else await session.extensions.call('admission.sharing.unlock', [{ secret: d.secret, source: d.source, generation: d.generation, packet: d.packet, custodyPacket: d.custodyPacket }]);
@@ -155,6 +178,13 @@ export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis
               // Missing dependencies and transient Worker failures must not lose final revocations.
               retryWork = setTimeout(() => { retryWork = undefined; void drain(); }, 1000);
               break;
+            }
+            // A one-second request retry can arrive throughout a slow first verification.
+            // Skip its already verified result, so queued retries cannot delay revocation.
+            // Failed/incomplete work never enters this bounded, request-local cache.
+            if (!closed && key !== null) {
+              completed.add(key);
+              if (completed.size > 32) completed.delete(completed.values().next().value);
             }
             queue.splice(index, 1);
             if (!admitted && !closed) {
@@ -168,6 +198,8 @@ export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis
         if (closed || event.source !== peer || event.origin !== origin || d?.channel !== CHANNEL || d.nonce !== nonce || d.logId !== logId) return;
         if (d.type === 'error') { fail(new Error(d.message || 'Home authorization failed.')); return; }
         if (!['admission', 'evidence'].includes(d.type) || !d.packet) return;
+        const key = completedPacketKey(d);
+        if (key !== null && completed.has(key)) return;
         queue.push(d);
         void drain();
       };

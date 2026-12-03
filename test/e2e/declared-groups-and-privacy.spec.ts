@@ -9,10 +9,12 @@
 //    - Raw public HTTP HTML/JS reveals ZERO app-specific UI strings/title.
 //    - Admitted owner browser decrypts the private release in RAM (Worker + SW),
 //      renders the full bespoke UI, writes encrypted notes, and persists across reload.
-import { test, expect } from '@playwright/test';
+import { test as base, expect } from '@playwright/test';
 import { cp } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createAgentWorkspace } from './agent-workspace';
+import { LOCAL_WORKER_PORT } from '../../scripts/e2e-network.mjs';
+import { localCertificatePin } from '../../scripts/first-app-fixture.mjs';
 import {
   claim,
   localPageUrl,
@@ -23,6 +25,15 @@ import {
   SERVICE,
   signInFixture,
 } from './local-helpers';
+
+// Service-worker script fetches need browser-level trust, beyond a context's
+// ignoreHTTPSErrors. Trust only this fixture's current loopback certificate.
+const test = base.extend({
+  launchOptions: [async ({ launchOptions }, use) => {
+    const certificatePin = await localCertificatePin(LOCAL_WORKER_PORT);
+    await use({ ...launchOptions, args: [...(launchOptions.args ?? []), `--ignore-certificate-errors-spki-list=${certificatePin}`] });
+  }, { scope: 'worker' }],
+});
 
 test('knowledge template declared key groups (agents: false): owner personal memories stay hidden from collaborator and agent while shared memories converge', async ({ browser }) => {
   test.setTimeout(240_000);

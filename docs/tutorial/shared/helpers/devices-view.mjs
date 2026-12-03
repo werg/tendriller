@@ -34,6 +34,7 @@ const WAITING = {
   'waiting-admission': `Waiting for one of your devices or your agent to come online to let this browser in. Keep this page open; it retries automatically. ${PASSKEY_PITCH}`,
   'waiting-approval': 'Signed in. An administrator must approve this browser on one of their devices (this page uses paranoid mode). It retries automatically.',
   'waiting-keys': 'Admitted. Waiting for a device or agent that holds the page keys to send them to this browser.',
+  'access-unavailable': 'Access is unavailable on this browser. Your local copy and drafts are kept.',
   removed: 'This browser was removed from the page. New changes are no longer shared with it, and its local copy and keys are deleted from this device once the removal is confirmed.',
 };
 const REASONS = { paranoid_mode: 'Needs approval (paranoid mode)', account_not_authorized: 'Another account — approve only if you know them',

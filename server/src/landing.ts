@@ -679,8 +679,8 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     ? `<section class="home-welcome-banner" aria-label="Your Personal Home">` +
       `<div class="home-welcome-copy">` +
       `<span class="home-welcome-kicker"><span class="live-dot" aria-hidden="true" style="width:.46rem;height:.46rem"></span>Signed in${options?.email ? ` · ${escapeHtml(options.email)}` : ""}</span>` +
-      `<strong>Your encrypted Personal Home is ready</strong>` +
-      `<p>Open your private Home site to manage your pages, templates, connected agents, billing, and device keyring.</p>` +
+      `<strong>Your Personal Home</strong>` +
+      `<p>Open your Home for encrypted page links and device keys, alongside account controls for hosted pages, connected agents, and billing.</p>` +
       `</div>` +
       `<div class="home-welcome-actions">` +
       `<a class="home-welcome-cta" href="/home">${icon("home")} Open my Home ${icon("arrow")}</a>` +

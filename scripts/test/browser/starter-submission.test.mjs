@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
 import { measureDetailNavigation } from '../../harness/detail-navigation.mjs';
+import { createRuntime, EXECUTORS } from '../../../test/chaos/driver.mjs';
 
 // The actual docs/tutorial page, helpers and DOM in Chromium. Deterministic session boundary: the browser owner is a
 // fixture implementing the current public session surface (identity, status/onStatus, readView/onChange,
@@ -41,7 +42,7 @@ async function bundles() {
         export async function openBrowserOwner({ context, profileId }) {
           window.ownerAttachments = (window.ownerAttachments ?? 0) + 1;
           if (sessionStorage.getItem('fixture-fail-open')) throw Object.assign(Error('Owner unreachable'), { code: 'OWNER_UNREACHABLE' });
-          const author = 'b'.repeat(64), other = 'd'.repeat(64), applicationId = 'c'.repeat(64);
+          const author = 'b'.repeat(3904), other = 'd'.repeat(3904), applicationId = 'c'.repeat(64);
           // Durable local store across reloads: operations and materialized events survive like the retained owner profile.
           const store = JSON.parse(localStorage.getItem('fixture-store') || '{"ops":[],"events":[],"version":0}');
           const persist = () => localStorage.setItem('fixture-store', JSON.stringify(store));
@@ -52,7 +53,7 @@ async function bundles() {
           let readGate, releaseRead; const gate = () => { readGate = new Promise(resolve => { releaseRead = resolve; }); }; gate();
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
           const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); for (const fn of [...factListeners]) fn(); };
-          const revision = () => ({ digest: 'revision-' + store.version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
+          const revision = () => ({ digest: store.version.toString(16).padStart(64, '0'), view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
@@ -347,7 +348,7 @@ test('a note’s receipt shows stored, reached others, settled and excluded inde
   await step('stored', true).waitFor();
   await step('shared', false).waitFor();
   assert.equal(await page.locator('#receipt [data-step="final"]').count(), 0);
-  await page.evaluate(([id, peer]) => fixture.fact(id, { retained: [peer] }), [id, 'd'.repeat(64)]);
+  await page.evaluate(([id, peer]) => fixture.fact(id, { retained: [peer] }), [id, 'd'.repeat(3904)]);
   await step('shared', true).waitFor();
   assert.match(await step('shared', true).textContent(), /Reached 1 other device/);
   await page.evaluate(id => fixture.fact(id, { finalized: true }), id);
@@ -402,6 +403,22 @@ test('an unreachable local owner keeps the draft editable, explains itself and r
   assert.equal(await page.locator('#note').inputValue(), 'Typed while unavailable');
   assert.equal(await page.evaluate(() => window.ownerAttachments), 2);
   assert.equal(await page.locator('#reconnect').isHidden(), true);
+  assert.deepEqual(errors, []);
+});
+
+test('chaos tab entry records the full signing identity rendered by the actual Notes page', { timeout: 60000 }, async t => {
+  const { page, context, errors } = await open(t); await settled(page);
+  const runtime = createRuntime();
+  runtime.profiles.set('b0', { context, tabs: new Map([['t0', page]]) });
+  const world = { golden: { profile: 'notes', pages: { notes: { page_url: url } } } };
+  const result = await EXECUTORS['browser.navigate'](world, runtime, { profile: 'b0', tab: 't0', slug: 'notes' });
+  assert.deepEqual(result.violations, []);
+  const device = await page.locator('#public-key').inputValue();
+  assert.equal(device, 'b'.repeat(3904));
+  assert.equal(runtime.deviceOf.get('b0/notes'), device);
+  assert.equal(runtime.knownDevices.has(device), true);
+  assert.equal(runtime.knownDevices.has(device.slice(0, 64)), false, 'a digest-sized prefix is never recorded as the signer');
+  assert.deepEqual(runtime.messages.filter(item => item.type === 'pageerror'), []);
   assert.deepEqual(errors, []);
 });
 
@@ -639,3 +656,40 @@ test('published-page navigation harness measures a card without discarding the d
   assert.equal(sample.documentRequests, 0); assert.ok(sample.openMs >= 0); assert.ok(sample.closeMs >= 0);
   assert.deepEqual(errors, []);
 });
+
+for (const [label, viewport] of [['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 800 }]]) {
+  for (const action of ['browser.addNote', 'browser.draftReload']) {
+    test(`chaos ${action} returns from Devices to the composer on ${label}`, { timeout: 60000 }, async t => {
+      const { page, context, errors } = await open(t, { viewport }); await settled(page);
+      const runtime = createRuntime();
+      runtime.profiles.set('b0', { context, tabs: new Map([['t0', page]]) });
+      runtime.deviceOf.set('b0/notes', 'b'.repeat(3904));
+      const world = { golden: { profile: 'notes', pages: { notes: { page_url: url } } } };
+      const text = `A ${label} note after managing devices`;
+      // Membership actions can leave this routed native modal open. Its background textarea
+      // remains in the DOM but is inert; a successful locator.fill alone does not mean it typed.
+      await page.evaluate(() => {
+        window.tendril.application.backend = fixture.session;
+        location.hash = '#/system/devices';
+      });
+      await page.locator('dialog[open] #devices').waitFor();
+      const origin = await page.evaluate(() => performance.timeOrigin);
+      const result = await EXECUTORS[action](world, runtime, { profile: 'b0', tab: 't0', slug: 'notes', text });
+      assert.deepEqual(result.violations ?? [], []);
+      assert.equal(await page.locator('dialog[open]').count(), 0);
+      assert.equal(new URL(page.url()).hash.includes('/system/devices'), false);
+      if (action === 'browser.addNote') {
+        assert.equal(result.saved, true);
+        assert.equal(result.retained, text);
+        assert.equal(await page.evaluate(() => performance.timeOrigin), origin, 'returning to the composer preserves the document');
+        assert.deepEqual(await page.evaluate(() => fixture.calls.map(call => call.input.text)), [text]);
+      } else {
+        assert.equal(result.kept, true);
+        assert.equal(result.ready, true);
+        assert.equal(await page.locator('#note').inputValue(), text);
+        assert.deepEqual(await page.evaluate(() => fixture.calls), [], 'reloading a draft must not submit it');
+      }
+      assert.deepEqual(errors, []);
+    });
+  }
+}

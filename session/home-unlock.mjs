@@ -360,7 +360,7 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
         });
       return;
     }
-    if (!['waiting-admission','admitted','removed'].includes(state.phase) ||
+    if (!['waiting-admission','admitted','access-unavailable','removed'].includes(state.phase) ||
         !state.keyrings?.some(keyring => keyring.scope === 'home')) return;
     attempted = true;
     stop();

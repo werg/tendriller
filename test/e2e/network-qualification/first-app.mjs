@@ -7,13 +7,14 @@ import { runNetworkScenario } from './scenarios.mjs';
 import { activityTimeline, counterDelta, assertDirectWork, waitForHostQuiet, requestsInSegment } from './evidence.mjs';
 import { progressWriter } from './idle-progress.mjs';
 import { waitForDirectEvidence } from './wait-direct.mjs';
+import { isSigningPublicKeyHex } from '@chronolog/authority';
 
 // `receipt` is the note's receipt as the page renders it (#receipt data attributes): its own operation,
 // stored locally, accepted locally, and retained by at least one other authenticated signer.
 export function currentOperationApplied(priorOperation, operationId, receipt) {
   return typeof operationId === 'string' && operationId.length > 0 && operationId !== priorOperation &&
     receipt?.operationId === operationId && receipt.stored === 'true' && receipt.outcome === 'accepted' &&
-    String(receipt.retainedBy ?? '').split(' ').some(signer => /^[a-f0-9]{64}$/u.test(signer));
+    String(receipt.retainedBy ?? '').split(' ').some(isSigningPublicKeyHex);
 }
 /** Read a note's receipt where a person finds it: open the note, read, close. */
 export async function readNoteReceipt(page, expect, text) {

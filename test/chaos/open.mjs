@@ -4,6 +4,7 @@ import { EXECUTORS, gotoLikeAPerson, poll, readAgentRows, readTabRows, readTabSt
 import { launchProfile } from './environment.mjs';
 import { checkClosedExcluded, closedOpenNotes, compareTokenSets, openState, requiredOpenNotes } from './open-actions.mjs';
 import { tokenOf } from './text.mjs';
+import { isSigningPublicKeyHex } from '@chronolog/authority';
 
 // Anonymous visitors use the page's bare origin (no owner share link): the host serves an open-read page there to anyone.
 const openUrl = (world, slug) => new URL('/', world.golden.open[slug].page_url).href;
@@ -26,7 +27,7 @@ async function openVisitor(world, runtime, { profile, tab, slug }) {
     throw Error(`The open page did not let an anonymous visitor write (HTTP ${response?.status() ?? '?'}, ${page.url()}): ${body} ${JSON.stringify(await readTabState(page).then(({ html, ...state }) => state).catch(error => error.message)).slice(0, 300)}`);
   }
   const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
-  if (/^[a-f0-9]{64}$/.test(key)) runtime.knownDevices.add(key);
+  if (isSigningPublicKeyHex(key)) runtime.knownDevices.add(key);
   sample(runtime, 'open.visitReady', Date.now() - started);
   return { device: key || null, ms: Date.now() - started };
 }

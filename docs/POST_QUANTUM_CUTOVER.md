@@ -8,8 +8,10 @@ publish evidence establishing a practical Ed25519 break.
 See [Post-quantum application security](POST_QUANTUM_SECURITY.md) for exact
 encodings, purpose separation, operator key records and external boundaries.
 
-The unpublished application format changes directly. There is no migration,
-legacy verifier, algorithm negotiation, or upgrade path.
+The unpublished application cryptographic format changes directly. There is no
+Ed25519 identity importer, legacy signature verifier, or algorithm negotiation.
+Storage ownership metadata upgrades within the supported suite are a separate
+boundary; they must not convert identities or replace retained keys.
 
 ## Required application boundaries
 
@@ -32,15 +34,22 @@ device-registry proof backend is disabled pending complete v2 ML-DSA-65 receipt
 and portable-verifier qualification; verified full replay remains the supported
 sharing path during that work.
 
-## Implementation checklist
+## Qualification requirements
 
-- [x] Replace workspace/device and host signing interfaces and validators.
-- [x] Replace OAuth hosted-key and connection handoff encryption.
-- [x] Update broadcasts, SDK types, generated contracts and examples.
-- [x] Disable unqualified private-witness proof profiles and retain signed-history replay.
-- [ ] Pin clean Chronolog archives and package-lock integrity values.
-- [ ] Run required build, declaration, boundary and consumer gates.
-- [ ] Record focused and full test results in the draft PR.
+- Commit matching clean Chronolog archives and their package-lock integrity
+  values before packaging the Tendriller candidate.
+- Run the required build, declaration, contract, boundary and consumer gates.
+  Browser and Worker qualification must consume that same candidate composition.
+- Record exact source commits, archive hashes, runtime versions and test results
+  in the candidate PR, distinguishing focused checks from complete gates and
+  unavailable environments from passing evidence.
+
+[Tendriller PR 172](https://github.com/werg/tendriller/pull/172) records the
+cryptographic cutover. [Chronolog PR 29](https://github.com/werg/chronolog/pull/29)
+tracks the ongoing integration and verification across Chronolog, Tendriller
+and the independent contributor consumers. Follow
+[release composition](RELEASE_COMPOSITION.md) for the candidate qualification
+procedure; passing results for an earlier source tuple do not qualify a new one.
 
 Application envelopes do not change provider TLS, OAuth provider signatures,
 WebAuthn authenticators, WebPush, or SSH. Their actual capabilities and deployment
@@ -73,10 +82,8 @@ Full signing identities change transport sizes as well as cryptographic APIs.
 Socket hibernation metadata uses compact durable references while preserving
 full identities and rechecking authorization after wake; no identity is truncated.
 
-## Remaining integration qualification
+## External boundaries
 
-The draft is tested against provisional packages only while Chronolog's clean
-checkpoint is being finalized. Provisional archives are never committed. The
-final package pins and complete gate results must be recorded before this draft
-is ready. WebAuthn and WebPush keep their required P-256 interfaces; external
-OAuth providers and deployment TLS remain outside this application format.
+WebAuthn and WebPush keep their required P-256 interfaces; external OAuth
+providers and deployment TLS remain outside this application format. Application
+qualification does not establish post-quantum protection for those boundaries.

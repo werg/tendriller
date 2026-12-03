@@ -41,6 +41,8 @@ const viewKey = liveViewKey('project-hub');
 
 let session, attachment, live, devices, pageBranches, branchSwitcher, mobileBranchSwitcher, tunnelWatcher;
 let hub = null, feed = { messages: [], activity: [], rooms: {}, receipts: {} };
+let latestStatus, admissionPhase, stopAdmissionStatus, viewError;
+let snapshotStale = false;
 let liveTunnels = [];
 let admittedMembers = new Map(), myAccountId = null;
 let sending = Promise.resolve();
@@ -193,6 +195,43 @@ function setOpenStatus(title, { sub = '', tone = 'syncing', steady = false, hidd
   if (subEl) {
     subEl.textContent = sub;
     subEl.hidden = !sub;
+  }
+}
+
+function renderOpenStatus() {
+  const unavailable = admissionPhase === 'access-unavailable';
+  const removed = admissionPhase === 'removed';
+  if (unavailable || removed) {
+    setOpenStatus(unavailable ? 'Access is unavailable on this browser.' : 'This browser was removed from the page.', {
+      sub: unavailable ? 'Your local copy and drafts are kept. Check Devices & access.' : 'Check Devices & access for the current page permissions.',
+      tone: 'warn', steady: true,
+    });
+  } else if (viewError) {
+    setOpenStatus(`View not current: ${viewError.message}`, {
+      sub: hub ? 'Showing the most recent readable snapshot.' : 'No readable snapshot is available yet. Check Devices & access.',
+      tone: 'danger', steady: true,
+    });
+  } else {
+    const sync = syncState(latestStatus, { stale: snapshotStale });
+    if (sync.text) {
+      const tone = sync.kind === 'offline' || sync.kind === 'joining' ? 'warn' : 'syncing';
+      const sub = sync.kind === 'joining'
+        ? 'Waiting for an admitted device or your running agent to approve this browser.'
+        : sync.kind === 'offline'
+          ? 'Working locally — your changes will sync automatically when reconnected.'
+          : 'Verifying signed history and pulling recent changes from peers.';
+      setOpenStatus(sync.text, { sub, tone, steady: sync.kind === 'offline' });
+    } else if (hub) {
+      setOpenStatus('', { hidden: true });
+    }
+  }
+  if (!latestStatus) return;
+  const state = unavailable || removed ? 'unknown' : latestStatus.canAuthor ? (latestStatus.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
+  const label = unavailable ? 'Access unavailable' : removed ? 'Browser removed' : !latestStatus.canAuthor ? 'Waiting for approval' : latestStatus.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
+  for (const node of [$('#connection'), $('#mobile-connection')]) {
+    if (!node) continue;
+    node.dataset.state = state;
+    node.textContent = label;
   }
 }
 
@@ -1928,16 +1967,11 @@ $('#action-form').addEventListener('submit', async ev => {
 
 function renderSnapshot(snapshot) {
   hub = snapshot.value;
+  snapshotStale = snapshot.stale;
+  if (!snapshot.stale) viewError = null;
   const skeleton = $('#boot-skeleton');
   if (skeleton) skeleton.hidden = true;
-  if (snapshot.stale) {
-    setOpenStatus('Showing saved copy on this device — refreshing…', {
-      sub: 'Syncing the latest updates from connected peers.',
-      tone: 'syncing',
-    });
-  } else {
-    setOpenStatus('', { hidden: true });
-  }
+  renderOpenStatus();
   if (hub.project?.name && !params.title) setProjectTitle(hub.project.name);
   if (hub.project?.description && !params.description) $('#project-desc').textContent = hub.project.description;
   updateNavBadges();
@@ -1960,26 +1994,20 @@ async function connect() {
     window.tendril.signals.install(session.signals);
     window.tendril.transport.install(session);
     session.onStatus(status => {
-      const sync = syncState(status);
-      if (sync.text) {
-        const tone = sync.kind === 'offline' || sync.kind === 'joining' ? 'warn' : 'syncing';
-        const sub = sync.kind === 'joining'
-          ? 'Waiting for an admitted device or your running agent to approve this browser.'
-          : sync.kind === 'offline'
-            ? 'Working locally — your changes will sync automatically when reconnected.'
-            : 'Verifying signed history and pulling recent changes from peers.';
-        setOpenStatus(sync.text, { sub, tone, steady: sync.kind === 'offline' });
-      } else if (hub) {
-        setOpenStatus('', { hidden: true });
-      }
-      const state = status.canAuthor ? (status.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
-      const label = !status.canAuthor ? 'Waiting for approval' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
-      for (const node of [$('#connection'), $('#mobile-connection')]) {
-        if (!node) continue;
-        node.dataset.state = state;
-        node.textContent = label;
-      }
+      latestStatus = status;
+      renderOpenStatus();
     });
+    let admissionNotices = 0;
+    const showAdmission = state => { admissionPhase = state?.phase; renderOpenStatus(); };
+    stopAdmissionStatus = session.extensions.subscribe(message => {
+      if (message?.topic !== 'admission') return;
+      admissionNotices++;
+      showAdmission(message.state);
+    });
+    const initialAdmissionNotice = admissionNotices;
+    void session.extensions.call('admission.state', []).then(state => {
+      if (!shutDown && admissionNotices === initialAdmissionNotice) showAdmission(state);
+    }).catch(() => {});
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
     branchSwitcher = mountBranchSwitcher($('#branch-switcher-slot'), { label: 'UI Branch' });
@@ -1987,7 +2015,12 @@ async function connect() {
     live = createLiveView(adoptedSnapshotReads(session), deriveHubView, {
       persistKey: viewKey,
       storage: liveViewStorage(profileId),
-      onError: err => setOpenStatus(`View not current: ${err.message}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
+      onError: err => {
+        viewError = err;
+        const skeleton = $('#boot-skeleton');
+        if (skeleton) skeleton.hidden = true;
+        renderOpenStatus();
+      },
     });
     live.subscribe(renderSnapshot);
     if (session.signals?.subscribe) {
@@ -2048,6 +2081,7 @@ function shutdown() {
   router.close();
   branchSwitcher?.unmount?.();
   mobileBranchSwitcher?.unmount?.();
+  stopAdmissionStatus?.();
   live?.close?.();
   devices?.close?.();
   pageBranches?.close?.();

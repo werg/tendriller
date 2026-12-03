@@ -170,11 +170,15 @@ test('public starter /fork: unauthenticated redirect preserves fork intent, styl
     await forkPage.goto(`${SERVICE}/dashboard`);
     const cardRow = forkPage.locator('li.has-action', { hasText: 'My 24h Tryout' });
     await expect(cardRow).toBeVisible({ timeout: 15_000 });
-    await expect(cardRow).toContainText('24h Tryout');
+    const tryoutBadge = cardRow.locator('.ds-badge', { hasText: /^24h Tryout$/ });
+    await expect(tryoutBadge).toBeVisible();
     forkedId = await cardRow.locator('a.ds-item').getAttribute('data-ds-item');
     await cardRow.locator('[data-action="manage-page"]').click();
     await forkPage.getByRole('button', { name: 'Keep this page' }).click();
-    await expect(forkPage.locator('li.has-action', { hasText: 'My 24h Tryout' })).not.toContainText('24h Tryout');
+    // The page keeps its name, which deliberately also contains "24h Tryout".
+    // Its lifetime badge must change after the actual Keep operation succeeds.
+    await expect(tryoutBadge).toHaveCount(0);
+    await expect(cardRow.locator('.ds-badge', { hasText: /^Private$/ })).toBeVisible();
   } finally {
     if (forkedId) {
       await forkCtx.request.post(`${SERVICE}/dashboard/t/${forkedId}/delete`, {

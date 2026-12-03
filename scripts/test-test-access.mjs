@@ -13,7 +13,8 @@ try {
   await page.goto(record.url);
   assert.equal(new URL(page.url()).hash, '');
   await page.getByRole('button', { name: 'Open test account' }).click();
-  await page.waitForURL(record.origin + '/dashboard');
+  // The account landing route opens Home on its page origin.
+  await page.getByRole('tab', { name: 'Pages', exact: true }).waitFor();
   const me = await context.request.get(record.origin + '/auth/me');
   assert.equal((await me.json()).accountId, record.accountId);
   assert.ok(requests.every(url => !url.includes(secret) && !url.includes(new URLSearchParams(secret).get('token'))));

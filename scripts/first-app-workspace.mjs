@@ -11,6 +11,7 @@ import { prepareSignalQualification, createSignalQualification, qualifyFirstAppS
 import {qualifyFirstAppMedia} from './first-app-media.mjs';
 import { qualifyFirstAppPublication } from './first-app-publication.mjs';
 import { expectConnectionInspector } from './first-app-connections.mjs';
+import { isSigningPublicKeyHex } from '@chronolog/authority';
 
 export const EVIDENCE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=', 'base64');
 export async function prepareWorkspaceQualification({ app, slug, feedback, network }) {
@@ -69,7 +70,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
   // Save through the composer, then read the operation where a person finds it: the note's receipt.
   const receiptOf = async (page, text) => { await page.locator('#notes a.ds-item').filter({ hasText: text }).first().click(); await expect(page.locator('#receipt [data-step="stored"][data-done="true"]')).toBeVisible({ timeout: 30000 }); const id = await page.locator('#receipt').getAttribute('data-operation-id'); await page.keyboard.press('Escape'); return id; };
   const save = async (page, text) => { if (await page.locator('#new').isVisible()) await page.locator('#new').click(); await page.locator('#note').fill(text); await page.locator('#submit').click(); await expect(page.locator('#note')).toHaveValue(''); await expect(page.locator('#notes')).toContainText(text); return receiptOf(page, text); };
-  const opened = async (item, width = 390) => { const value = await profile({ width, height: 844 }); await value.page.goto(item.page_url); await expect(value.page.locator('#public-key')).toHaveValue(/^[a-f0-9]{64}$/, { timeout: 60000 }); await expect(value.page.locator('#submit')).toBeEnabled({ timeout: 60000 }); return value; };
+  const opened = async (item, width = 390) => { const value = await profile({ width, height: 844 }); await value.page.goto(item.page_url); await expect.poll(async () => isSigningPublicKeyHex(await value.page.locator('#public-key').inputValue()), { timeout: 60000 }).toBe(true); await expect(value.page.locator('#submit')).toBeEnabled({ timeout: 60000 }); return value; };
   try {
     checkpoint('optional workspace: ONE native hub; the browser-created page admits the agent from its signed grant');
     // Other browser data links would invalidate single-link network evidence.

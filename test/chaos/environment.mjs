@@ -22,6 +22,7 @@ import { CONTRACT_VERSION } from '../../contract/index.mjs';
 import { frontWorkerSource, hostControl } from '../../scripts/harness/front-worker.mjs';
 import { benchConfigRoot } from '../../scripts/bench/host.mjs';
 import { startH2Front } from '../../scripts/harness/h2-front.mjs';
+import { isSigningPublicKeyHex } from '@chronolog/authority';
 
 const execute = promisify(execFile);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -294,7 +295,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       // The call room renders its lobby once the local session is open (the browser-first owner created the page data).
       await waitFor(() => tab.getByRole('button', { name: 'Join call' }).isVisible(), Boolean, 90_000, `owner browser call lobby on ${page.slug}`);
       page.ownerDeviceId = await waitFor(() => tab.evaluate(() => window.tendril?.application?.backend?.identity?.publicKey ?? null),
-        value => /^[a-f0-9]{64}$/.test(value ?? ''), 30_000, `owner device key on ${page.slug}`);
+        isSigningPublicKeyHex, 30_000, `owner device key on ${page.slug}`);
     }
 
     const events = [];

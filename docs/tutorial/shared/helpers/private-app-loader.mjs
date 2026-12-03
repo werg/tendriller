@@ -135,6 +135,7 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
           const phase = msg.state.phase;
           if (phase === 'waiting-approval') onStatus?.('Waiting for device approval in Paranoid Mode…');
           else if (phase === 'waiting-keys') onStatus?.('Device admitted — waiting for encrypted page keys…');
+          else if (phase === 'access-unavailable') onStatus?.('Access is unavailable on this browser. Your local copy is kept.');
           else if (phase === 'waiting-admission' || phase === 'pending') onStatus?.('Waiting for an online device or agent to admit this browser…');
           else if (phase === 'removed') onStatus?.('This device was removed from the page.');
         }

@@ -107,6 +107,7 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     const page = await open(t2, { url: base + '#~review/pantry/eggs' });
     await page.getByRole('heading', { name: 'Free-range eggs', level: 2 }).waitFor();
     await page.keyboard.press('Escape');
+    await page.waitForURL(/#~review\/$/);
     assert.equal(new URL(page.url()).hash, '#~review/');
     assert.match(await page.getByRole('link', { name: /Maple syrup/ }).getAttribute('href'), /^#~review\/pantry\/maple$/);
     await page.getByRole('link', { name: /Maple syrup/ }).click();

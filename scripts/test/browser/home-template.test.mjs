@@ -13,11 +13,12 @@ import { chromium } from '@playwright/test';
 const root = resolve(import.meta.dirname, '../../..');
 const homeDir = join(root, 'docs/tutorial/templates/home');
 const sdkDir = join(root, 'dist/sdk');
-const kitDir = join(root, 'dist/kit');
+const kitDir = join(root, 'docs/tutorial/shared');
 
 async function buildMockedHomeBundle() {
   const sdkPkg = JSON.parse(await readFile(join(sdkDir, 'package.json'), 'utf8'));
-  const kitPkg = JSON.parse(await readFile(join(kitDir, 'package.json'), 'utf8'));
+  // Keep the public export map while exercising the current template helpers.
+  const kitPkg = JSON.parse(await readFile(join(root, 'dist/kit/package.json'), 'utf8'));
   const resolvePkg = (dir, pkg, subpath) => {
     const key = subpath ? `./${subpath}` : '.';
     const direct = pkg.exports?.[key];
@@ -122,25 +123,37 @@ async function buildMockedHomeBundle() {
 
 test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with Steward exit, merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
   const bundleJs = await buildMockedHomeBundle();
-  const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home');
+  const pagePath = '/s/home-owner/', publicationPath = `${pagePath}_publications/7/`;
+  const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home')
+    .replace('<head>', `<head><base href="${publicationPath}">`);
   let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
   let stewardExited = false;
+  let serviceOrigin = 'https://tendriller.dev';
+  const apiRequests = [];
+  const bulkRequests = [];
+  let releaseBulk;
+  let receiveBulk;
+  const bulkReceived = new Promise(resolve => { receiveBulk = resolve; });
 
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname === '/' || url.pathname === '/index.html') {
+    if (url.pathname.includes('/_tendril/')) apiRequests.push({ path: url.pathname, method: req.method });
+    // Published assets resolve through <base>; live account/participant APIs must not.
+    if (url.pathname.startsWith(`${pagePath}_tendril/`)) url.pathname = '/' + url.pathname.slice(pagePath.length);
+    if (url.pathname === pagePath || url.pathname === `${pagePath}index.html`) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(indexHtml);
       return;
     }
-    if (url.pathname === '/page.mjs') {
+    if (url.pathname === `${publicationPath}page.mjs`) {
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
       res.end(bundleJs);
       return;
     }
-    if (url.pathname === '/configuration.json') {
+    if (url.pathname === `${publicationPath}configuration.json`) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), params: { title: 'My Home', scope: 'account' } }));
+      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), page_url: `http://127.0.0.1:${server.address().port}${pagePath}`,
+        params: { title: 'My Home', scope: 'account' } }));
       return;
     }
     if (url.pathname === '/_tendril/participants/steward') {
@@ -158,7 +171,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     if (url.pathname === '/_tendril/account/overview') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
-        serviceOrigin: 'https://tendriller.dev',
+        serviceOrigin,
         pageBaseDomain: 'tendriller.site',
         starterPrompt: 'Read https://tendriller.dev/agent.md and build me an app.',
         account: {
@@ -233,6 +246,24 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       res.end(JSON.stringify({ mcpPages: [], external: { connections: [], providers: [] }, oauthClients: [] }));
       return;
     }
+    if (url.pathname === '/_tendril/account/pages/bulk' && req.method === 'POST') {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        const request = JSON.parse(body);
+        bulkRequests.push(request);
+        const reply = () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ action: request.action, results: request.ids.map((id, index) => ({
+            id, ok: bulkRequests.length === 1 && index === 0,
+            ...(bulkRequests.length === 1 && index === 0 ? {} : { error: { code: 'denied', message: 'This page needs owner approval.' } }),
+          })) }));
+        };
+        if (bulkRequests.length === 1) { releaseBulk = reply; receiveBulk(); }
+        else reply();
+      });
+      return;
+    }
     res.writeHead(404);
     res.end('Not found');
   });
@@ -241,7 +272,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
-  const baseUrl = `http://127.0.0.1:${server.address().port}/`;
+  const baseUrl = `http://127.0.0.1:${server.address().port}${pagePath}`;
 
   for (const [label, viewport, colorScheme] of [
     ['desktop-light', { width: 1280, height: 900 }, 'light'],
@@ -255,8 +286,22 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     // Fail loudly if window.confirm/alert/prompt is ever called!
     page.on('dialog', dialog => { errors.push(`Unexpected browser dialog: ${dialog.message()}`); void dialog.dismiss(); });
 
+    const overview = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/_tendril/account/overview'));
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    assert.equal((await overview).status(), 200, 'Home reads its live account API outside the immutable publication');
+    assert.equal(await page.evaluate(() => new URL(document.baseURI).pathname), publicationPath);
     await page.waitForSelector('text=Project Roadmap');
+
+    const initialTheme = colorScheme === 'dark' ? 'dark' : 'light';
+    const chosenTheme = initialTheme === 'dark' ? 'light' : 'dark';
+    await page.getByRole('button', { name: `Switch to ${chosenTheme} mode`, exact: true }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), chosenTheme);
+    assert.equal(await page.evaluate(() => localStorage.getItem('tendriller-theme')), chosenTheme);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('text=Project Roadmap');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), chosenTheme, 'chosen theme survives a reload');
+    await page.getByRole('button', { name: `Switch to ${initialTheme} mode`, exact: true }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), initialTheme);
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     assert.equal(overflow, false, `${label}: no horizontal overflow`);
@@ -292,6 +337,42 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('dialog[open] summary:has-text("Share & invite someone")');
       await page.keyboard.press('Escape');
 
+      // The service can return HTTP 200 with mixed per-page outcomes. Freeze the
+      // exact choices during confirmation/request, and retain only failed work.
+      const bulk = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: 'Bulk manage pages' }) });
+      await bulk.locator('summary').click();
+      const roadmap = bulk.locator('label').filter({ hasText: 'Project Roadmap' }).locator('input');
+      const stack = bulk.locator('label').filter({ hasText: 'Tendriller Stack' }).locator('input');
+      await roadmap.check();
+      await stack.check();
+      await bulk.getByLabel('Bulk page action').selectOption('delete');
+      await bulk.getByRole('button', { name: 'Apply', exact: true }).click();
+      assert.equal(await roadmap.isDisabled(), true, 'selection is locked during confirmation');
+      assert.equal(await bulk.getByLabel('Bulk page action').isDisabled(), true);
+      await bulk.getByRole('button', { name: 'Delete 2', exact: true }).click();
+      await bulkReceived;
+      assert.deepEqual(bulkRequests, [{ action: 'delete', ids: ['note00000001', 'znmjvcxlma46'], confirm: 'DELETE' }]);
+      assert.equal(await bulk.getByRole('button', { name: 'Apply', exact: true }).isDisabled(), true);
+      await bulk.getByRole('button', { name: 'Apply', exact: true }).evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      assert.equal(await bulk.locator('.ds-confirm').count(), 0, 'pending work cannot start a second confirmation or request');
+      releaseBulk();
+      await bulk.getByRole('status').filter({ hasText: 'This page needs owner approval.' }).waitFor();
+      assert.match(await bulk.getByRole('status').textContent(), /Project Roadmap: Applied “delete”/u);
+      assert.match(await bulk.getByRole('status').textContent(), /Tendriller Stack: Not applied/u);
+      assert.equal(await roadmap.isChecked(), false, 'successful page is not selected for retry');
+      assert.equal(await stack.isChecked(), true, 'failed page remains selected');
+      assert.equal(await bulk.getByLabel('Bulk page action').inputValue(), 'delete');
+      assert.equal(bulkRequests.length, 1);
+
+      // Single-page controls use the same per-item result contract.
+      await page.click('li:has-text("Project Roadmap") [data-action="manage-page"]');
+      await page.getByRole('dialog').getByRole('button', { name: 'Unpin', exact: true }).click();
+      await page.locator('.ds-toast').filter({ hasText: 'This page needs owner approval.' }).waitFor();
+      assert.equal(await page.getByRole('dialog').isVisible(), true, 'a failed single-page action keeps its details open');
+      assert.equal(await page.getByRole('dialog').getByRole('button', { name: 'Unpin', exact: true }).isDisabled(), false);
+      assert.equal(await page.locator('.ds-toast').filter({ hasText: 'Unpinned page' }).count(), 0);
+      await page.keyboard.press('Escape');
+
       // 2. Verify + Build or link sheet has starter prompt, NO raw 64-hex logId input, and saves cleanly
       await page.click('button:has-text("Build or link")');
       await page.waitForSelector('text=Build a new app with an AI agent');
@@ -319,6 +400,8 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=@review-pilot');
       await page.waitForSelector('text=Acme Home');
       await page.waitForSelector('[data-action="account-sign-out"]');
+      assert.equal(await page.locator('a[data-action="account-sign-out"]').getAttribute('href'), 'https://tendriller.dev/auth/logout', 'account sign-out navigates to service confirmation');
+      assert.equal(await page.locator('form[action$="/auth/logout"]').count(), 0, 'Home never submits account logout across origins');
       assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');
 
       // 6. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
@@ -332,4 +415,36 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);
     await context.close();
   }
+  // Without a service origin the recovery fallback still belongs to the live
+  // page API, not the immutable publication selected by the document's <base>.
+  serviceOrigin = '';
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(baseUrl, { waitUntil: 'networkidle' });
+  await page.waitForSelector('text=Project Roadmap');
+  await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [] }));
+  await page.waitForSelector('[data-action="home-recovery-link"]');
+  assert.equal(await page.getAttribute('[data-action="home-recovery-link"]', 'href'), `${baseUrl}_tendril/recovery?reason=locked`);
+
+  // The ten-second boot recovery timer can run before configuration arrives.
+  // Keep the real timer and delay only that response; recovery must still use
+  // the opened /s/ link rather than the immutable publication or a missing base.
+  const slowContext = await browser.newContext();
+  t.after(() => slowContext.close());
+  const slowPage = await slowContext.newPage();
+  const bootError = new Promise((_, reject) => slowPage.on('pageerror', reject));
+  let releaseConfiguration;
+  const configurationGate = new Promise(resolve => { releaseConfiguration = resolve; });
+  await slowPage.route('**/configuration.json', async route => { await configurationGate; await route.continue(); });
+  try {
+    await slowPage.goto(baseUrl, { waitUntil: 'commit' });
+    await Promise.race([slowPage.waitForSelector('[data-action="home-recovery-link"]', { timeout: 15_000 }), bootError]);
+    assert.equal(await slowPage.getAttribute('[data-action="home-recovery-link"]', 'href'), `${baseUrl}_tendril/recovery?reason=boot`);
+  } finally {
+    releaseConfiguration();
+  }
+  await slowPage.waitForSelector('text=Project Roadmap');
+  assert(apiRequests.every(({ path }) => path.startsWith(`${pagePath}_tendril/`)), 'every Home API uses the opened page link');
+  assert(apiRequests.some(({ path, method }) => path === `${pagePath}_tendril/participants/steward/exit` && method === 'POST'));
 });

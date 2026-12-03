@@ -533,6 +533,9 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     const rootHtml = await rootRes.text();
     expect(rootHtml).toContain("Open my Home");
     expect(rootHtml).toContain('href="/home"');
+    expect(rootHtml).toContain('Your Personal Home');
+    expect(rootHtml).not.toContain('Your encrypted Personal Home is ready');
+    expect(rootHtml).toContain('alongside account controls');
 
     // Signed-out GET /home -> 302 to /auth?return_to=%2Fhome
     const anonHome = await route(new Request(`${BASE}/home`, { method: "GET" }), env);
