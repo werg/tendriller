@@ -55,7 +55,8 @@ export default {
         const options = { ref, cas, fuelBudget: 2_000_000, maxMemoryBytes: 16 * 1024 * 1024,
           sandboxOptions: { observationProofModules } };
         const verified = await verifyPublicObservation(options);
-        require(verified.status === 'observation-verified' && verified.certificate.result.value === expected.valid, 'Wrong observation result');
+        require(expected.valid === true && verified.status === 'observation-verified'
+          && verified.certificate.result.present === true && verified.certificate.result.value === true, 'Positive observation required');
         require(verified.disclosure.permitted && verified.disclosure.disclosure === 'predicate', 'Missing predicate disclosure');
         const publicNodes = await cas.collectSubgraph([parseCasRef(ref)], { allowedPartition: 'public' });
         require(publicNodes.every(node => node.bytes.byteLength <= CONTROL_CAS_LIMITS.nodeBytes), 'Proof node exceeds host CAS admission bound');
@@ -98,6 +99,7 @@ test('real private-proof observations verify in workerd through the production s
     assert.ok(receipt.length > 32 && receipt.length <= 1024 * 1024, `${name}: final succinct receipt required`);
     assert.equal(receipt.readUInt32LE(0), 1);
     assert.deepEqual(JSON.parse(journal), JSON.parse(expected));
+    assert.equal(JSON.parse(expected).valid, true, `${name}: positive authorization fixture required`);
     return { name, receipt: receipt.toString('base64'), journal: journal.toString('base64'),
       unresolved: unresolved.toString('base64'), expected: JSON.parse(expected),
       ...(name === 'admission' ? { target: JSON.parse(await readFile(join(directory, 'target.json'), 'utf8')) } : {}) };

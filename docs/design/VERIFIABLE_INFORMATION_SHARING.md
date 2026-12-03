@@ -41,8 +41,8 @@ The implementation uses the certificate/context model for strict replay and the 
 The qualified `risc0-device-registry/v2` proof program is deliberately narrow:
 one immutable source administrator, at most 128 operations, 64 issued device
 entries including permanent tombstones, ML-DSA-65 signatures and the complete
-X-Wing wrap key. Its two complete receipts and exact pinned image/verifier hashes
-are recorded in Chronolog's [qualification record](https://github.com/werg/chronolog/blob/ec0ecf7587320ebe226709f1054463babe90154c/proofs/device-registry/qualification.json).
+X-Wing wrap key. Its two complete receipts and exact verifier hashes
+are recorded in Chronolog's [qualification record](https://github.com/werg/chronolog/blob/8da283984663b7c77101dfc6f089c451ea0742b3/proofs/device-registry/qualification.json).
 The positive fixtures and malformed/unresolved negatives passed native,
 public-API and Node/Chromium/workerd verification. The current public tests
 require the backend to be enabled, including actual target admission and
@@ -50,8 +50,9 @@ revocation that an old valid proof cannot undo.
 
 The verifier accepts only the fully resolved RISC Zero 3.1.0 succinct STARK
 profile, with fixed Poseidon2 and recursion/Keccak roots. Receipt and journal
-limits are 1 MiB and 32 KiB; the verifier declares a 16 MiB memory maximum and
-has a 2,000,000 proof-fuel ceiling. The two committed one-operation fixtures
+limits are 1 MiB and 32 KiB; public certificate/disclosure metadata is separately
+capped at 65,536 encoded JSON bytes before parsing. The verifier declares a
+16 MiB memory maximum and has a 2,000,000 proof-fuel ceiling. The two committed one-operation fixtures
 use 51,645/51,644 shared-adapter fuel and 2,490,368 bytes peak linear memory in
 all three portable runtimes. Full-capacity proving has not been benchmarked.
 The STARK's conjectural soundness and upstream privacy qualifications are
@@ -462,7 +463,7 @@ Exit: late earlier source removals revise target outcomes identically across all
 
 ### M4 Proof backend evaluation and private device predicate
 
-The fixed device-registry backend is implemented and qualified in Chronolog. It binds source history, immutable governance, recipient, complete keys, program, coverage and result. Both real fixtures pass the native verifier, public APIs and metered Node/Chromium/workerd verifier; actual source-grant admission and revocation tests pass. The portable verifier rejects development-mode and unresolved-assumption receipts. Native, guest and QuickJS replay agree on the checked histories. The qualification record documents exact artifacts, proof-system assumptions, verification cost and the measured local generation cost.
+The fixed device-registry backend is implemented and qualified in Chronolog. It binds source history, immutable governance, recipient, complete keys, program, coverage and result. Both real fixtures pass the native verifier, public APIs and metered Node/Chromium/workerd verifier; actual source-grant admission and revocation tests pass. The portable verifier rejects development-mode and unresolved-assumption receipts. Native, guest and QuickJS replay agree on the checked histories. The qualification record and pinned proof README document exact artifacts, proof-system assumptions, verification cost and the measured local generation cost.
 
 This completes the narrow proof implementation and its core qualification. It does not complete broader backend comparison, arbitrary private projections or Tendriller's independent final package/Worker integration gates. Every additional program needs its own statement, equivalence, resource and platform evidence.
 

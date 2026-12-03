@@ -110,10 +110,12 @@ still contributes authenticated coverage. An older valid receipt cannot remove
 newer revocation knowledge. Proof verification supplies no encryption keys;
 Home's recovery custody and the normal signed-history replay path remain separate.
 
-The [immutable Chronolog qualification record](https://github.com/werg/chronolog/blob/ec0ecf7587320ebe226709f1054463babe90154c/proofs/device-registry/qualification.json)
-binds both newly generated positive receipts, their unresolved negative fixtures,
-the guest and verifier hashes, and completed native, public-API, Chromium and
-static-workerd checks. Each positive receipt is 236,537 bytes. The two fixtures
+The [immutable Chronolog qualification record](https://github.com/werg/chronolog/blob/8da283984663b7c77101dfc6f089c451ea0742b3/proofs/device-registry/qualification.json)
+records both newly generated positive receipts, the verifier hashes and completed
+Node, Chromium and static-workerd checks. Native verification and public
+observation/admission tests are also required and have passed in Chronolog.
+The guest image and control roots are pinned by the profile. Each positive
+receipt is 236,537 bytes. The two fixtures
 consume 51,645 and 51,644 fuel through the shared adapter, with peak WASM linear
 memory of 2,490,368 bytes in Node, Chromium and workerd. These are measurements
 of the committed synthetic one-operation workloads, not a latency or capacity
@@ -123,6 +125,7 @@ promise for every permitted history.
 | --- | --- |
 | Public receipt | 1 MiB |
 | Public journal | 32 KiB |
+| Public certificate/disclosure metadata | 65,536 encoded JSON bytes, checked before parsing |
 | Declared WASM memory maximum | 16 MiB |
 | Proof-verification fuel ceiling | 2,000,000 |
 
@@ -147,10 +150,10 @@ Private proofs omit the witness bytes, while the journal exposes source and
 target identities, the queried device and wrapping keys, coverage operation IDs
 and count, and the predicate result. They cannot erase previously disclosed
 information or make a publicly retrievable source log private. The
-[pinned proof documentation](https://github.com/werg/chronolog/blob/ec0ecf7587320ebe226709f1054463babe90154c/proofs/device-registry/README.md)
-records these qualifications and the substantial generation cost: the registry
-fixture's successful local proving stages total about 70 minutes under varying
-contention. The full 128-operation parser bound has not been benchmarked.
+[pinned proof documentation](https://github.com/werg/chronolog/blob/8da283984663b7c77101dfc6f089c451ea0742b3/proofs/device-registry/README.md)
+records these qualifications and the substantial generation cost: an identical
+registry witness's successful local proving stages total about 70 minutes under
+varying contention. The full 128-operation parser bound has not been benchmarked.
 
 ## External standards and release qualification
 
