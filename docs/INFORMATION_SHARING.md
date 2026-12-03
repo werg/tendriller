@@ -86,8 +86,11 @@ relink its targets. Existing host/account mappings never manufacture a replaceme
 controller identity.
 
 Home's **Devices & access** screen brings Home membership and connected-page
-access together. **Remove device** requests native revocation of its active direct
-grants and removes Home membership in one user workflow. These remain separate
+access together. **Remove Home access** requests native revocation of active
+direct grants for the same key and removes Home membership in one user workflow.
+Browser identities are per origin: this does not discover other keys belonging to
+the same physical device. Other browser entries are managed explicitly in the
+connected-page list; verified device grouping is not implemented. These remain separate
 signed changes, not an atomic cross-log transaction. Pending quorum approvals
 are shown explicitly; managers recover the exact pending requests from verified
 original source operations. A manager device must first be retired through an

@@ -295,9 +295,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     summary.textContent = `${value.members.length} with access · ${admins} administrator${admins === 1 ? '' : 's'}${value.administrator ? ' (including this one)' : ''}`;
     renderList(members, value.members, member => member.publicKey, member => {
       const kindWord = member.subject === 'agent' ? 'agent' : 'device';
-      const remove = value.administrator && !member.self ? button(isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove device' : `Remove ${kindWord}`, async () => {
+      const remove = value.administrator && !member.self ? button(isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove Home access' : `Remove ${kindWord}`, async () => {
         const message = isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
-          : configuration?.homeSetup ? `Remove ${member.label} from Home and pages connected to it? If this Home needs several approvals, other managers must also approve removal from connected pages. Previously downloaded content cannot be recalled.`
+          : configuration?.homeSetup ? `Remove ${member.label} from Home? Connected-page permissions tied to this entry will also be submitted for removal, which may need other managers to approve. Other browser entries are managed in Access to connected pages above. Previously downloaded content cannot be recalled.`
             : `Remove ${member.label}? It stops getting new changes; the page key is rotated.`;
         if (await ask(remove, { message, action: 'remove' })) void call(configuration?.homeSetup ? 'admission.removeHomeDevice' : 'admission.remove', member.publicKey).then(result => toast(result?.pending || result?.pendingAccess?.length ? 'Removal requested — see the status below' : `Removed ${member.label}`)).catch(() => {});
       }, { className: 'ds-btn ghost sm', iconName: 'trash', dataset: { action: 'remove' } }) : null;
