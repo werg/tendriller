@@ -15,6 +15,7 @@ export const EXACT = Object.freeze({
   // Verified foreign observations and maintained Home custody.
   DEVICE_PROOF_AMBIENT_IMPORTS: 'The proof verifier requested imports outside its fixed deterministic profile. Use the pinned verifier artifact from the qualified package; do not grant it extra imports.',
   DEVICE_PROOF_DAG_SIZE: 'The proof artifact exceeds the supported verification closure size. Produce a receipt within the fixed profile limits or use a supported bounded replay export.',
+  DEVICE_PROOF_JOURNAL_ENCODING: 'The receipt journal is not encoded in the fixed proof profile format. Keep the receipt rejected and regenerate it from the exact signed history using the pinned prover; do not rewrite the journal separately from its proof.',
   DEVICE_PROOF_TRAP: 'The fixed proof verifier trapped while checking this receipt. Keep the receipt rejected and check its format and pinned verifier version before trying a newly produced proof.',
   OBSERVATION_CONTRIBUTOR_NOT_ADMITTED: 'The source evidence includes an author who was never admitted in its covered history. Obtain the missing admission history or discard the unauthenticated contribution.',
   OBSERVATION_DISCLOSURE_DENIED: 'The source export does not permit this projection for this recipient. Ask the source governance to authorize an appropriate export, then obtain fresh evidence.',
