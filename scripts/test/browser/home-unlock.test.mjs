@@ -10,7 +10,9 @@ import { createPhysicalSession } from '../../../collaboration/test/physical-fixt
 import * as domain from '../../../docs/tutorial/templates/home/domain.mjs';
 import { prepareHomeCustody } from '../../../session/home-sharing.mjs';
 
-const wire = value => value instanceof Uint8Array ? { $bytes: [...value] } : Array.isArray(value) ? value.map(wire)
+// Playwright's exposed functions serialize JSON; keep full replay packets as exact base64
+// rather than expanding every binary byte into a JSON number on this fixture-only bridge.
+const wire = value => value instanceof Uint8Array ? { $bytes: Buffer.from(value).toString('base64') } : Array.isArray(value) ? value.map(wire)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v])=>[k,wire(v)])) : value;
 
 test('Home verifies desktop and phone browsers; admitted offline reload, peer evidence convergence and expired custody', { timeout: 180_000 }, async () => {
@@ -52,7 +54,7 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     `},bundle:true,write:false,format:'esm',platform:'browser',target:'es2022'});
     const homeScript=`
       import {attachHomeSharingResponder} from '/home-sharing.mjs';
-      const revive=v=>v?.$bytes?new Uint8Array(v.$bytes):Array.isArray(v)?v.map(revive):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,revive(x)])):v;
+      const revive=v=>v?.$bytes?Uint8Array.from(atob(v.$bytes),c=>c.charCodeAt(0)):Array.isArray(v)?v.map(revive):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,revive(x)])):v;
       const call=async(name,args)=>revive(await window.homeCall(name,args));
       const listeners=new Set();window.homeChanged=()=>{for(const fn of listeners)fn();};
       const session={query:(...args)=>call('query',args),groups:{visibility:(...args)=>call('visibility',args)},observations:Object.fromEntries(['share','authorizeDevice','defineExport'].map(n=>[n,(...args)=>call(n,args)])),extensions:{call:()=>Promise.resolve({logId:'${home.logId}'})},onChange(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
