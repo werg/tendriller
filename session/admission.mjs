@@ -751,6 +751,12 @@ function attestedAccountAuthorized(admission, payload) {
   return false;
 }
 
+/** Match Chronolog's device pre-authorization rule when an account delegates to a source log. */
+function observationRequired(admission, payload) {
+  return payload.subject !== 'agent' && Object.values(admission?.observationSources ?? {})
+    .some(policy => policy?.accountId === payload.accountId);
+}
+
 /**
  * The role an account already holds through its admitted devices (Chronolog's std admission
  * pre-authorizes exactly this for another device of the account), or null: the grant of its
@@ -1265,6 +1271,9 @@ export function createAdmission(session, {
       if (session.isAdministrator(identity.publicKey)) via = 'group';
       else reason = 'group_admin_required';
     } else if (via === null && !matchedInvite) reason = 'account_not_authorized';
+    // Administrator-authored setMember is an explicit grant in the kernel. Automatic duties
+    // must still honor source-based device admission instead of bypassing it with that power.
+    if (observationRequired(perms.admission, payload)) { reason = 'observation_required'; via = null; }
     // Paranoid mode admits nobody by policy: an administrator approves each device (the account's
     // known role is still offered as the approval's role).
     if (paranoidOf(perms.admission) && via !== null) { reason = 'paranoid_mode'; via = null; }
@@ -1374,6 +1383,8 @@ export function createAdmission(session, {
         if (session.isMember(entry.payload.publicKey)) { standbys.delete(entry.payload.publicKey); continue; }
         // Several online members: the first-ranked admits, the others wait their turn.
         if (await standingBy(entry.payload.publicKey)) continue;
+        // The policy may have changed while attestations or the device-duty lock were awaited.
+        if (observationRequired(roster().admission, entry.payload)) { standbys.delete(entry.payload.publicKey); continue; }
         const roleGrant = entry.via === 'group'
           ? ROLE_GRANTS[entry.groupRule.role] ?? ROLE_GRANTS.reader
           : entry.via === 'account' ? entry.accountGrant
