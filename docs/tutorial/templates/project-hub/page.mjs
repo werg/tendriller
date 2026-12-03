@@ -17,6 +17,7 @@ import { deriveHubView, hubAgentAliases } from './domain.mjs';
 import { HUB_MACHINE_SIGNAL_TOPIC, isHubRunnerId } from '@tendriller/kit/helpers/project-hub';
 import { createToolSessionBridge, loadToolModule, mountAssetTree } from '@tendriller/kit/helpers/hub-tools';
 import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
+import { mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
 
 const $ = sel => pageElement(sel);
 document.head.append(Object.assign(document.createElement('style'), { textContent: `${MARKDOWN_STYLE}\n${CHART_STYLE}` }));
@@ -39,7 +40,7 @@ const profileId = browserProfileId(configuration.applicationId);
 const { storage, viewId } = openPageStorage({ profileId });
 const viewKey = liveViewKey('project-hub');
 
-let session, attachment, live, devices, pageBranches, branchSwitcher, mobileBranchSwitcher, tunnelWatcher;
+let session, attachment, live, devices, pageBranches, branchSwitcher, mobileBranchSwitcher, tunnelWatcher, upstreamBanner;
 let hub = null, feed = { messages: [], activity: [], rooms: {}, receipts: {} };
 let liveTunnels = [];
 let admittedMembers = new Map(), myAccountId = null;
@@ -2025,6 +2026,25 @@ async function connect() {
     void refreshFeed();
     void (async () => { try { for await (const _ of session.changes()) await refreshFeed(); } catch {} })();
     try { await live.ready({ timeoutMs: 30_000 }); } catch {}
+    if (params.upstream && $('#view')) {
+      const hostEl = document.createElement('div');
+      hostEl.style.marginBottom = '12px';
+      $('#view').parentElement?.insertBefore(hostEl, $('#view'));
+      upstreamBanner = mountUpstreamUpdateBanner(hostEl, {
+        session,
+        configuration,
+        slug: params.slug || 'project-hub',
+        paranoid: Boolean(configuration?.paranoid),
+        onAskAgent: async ({ cliCmd, versionLabel }) => {
+          const onlineAgent = [...admittedMembers.values()].find(m => m.subject === 'agent' && m.handle)?.handle;
+          const prefix = onlineAgent ? `@${onlineAgent} ` : '';
+          await session.command('postMessage', {
+            channel: 'main',
+            body: `${prefix}Upstream template update **${versionLabel}** is available (local edits detected). Please run \`${cliCmd}\` and share the \`[Preview](#~upgrade-upstream/overview)\` link for review.`,
+          });
+        },
+      });
+    }
     window.tendril.ready();
   } catch (err) {
     const skeleton = $('#boot-skeleton');
@@ -2042,6 +2062,7 @@ function shutdown() {
   clearInterval(launchHintTimer);
   if (machineExpiryTimer) { clearTimeout(machineExpiryTimer); machineExpiryTimer = null; }
   tunnelWatcher?.close?.();
+  upstreamBanner?.destroy?.();
   signalAbort?.abort();
   unmountActiveTool();
   if (activeFacetUnmount) { try { activeFacetUnmount(); } catch {} }

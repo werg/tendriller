@@ -46,6 +46,9 @@ export const STEWARD_LABEL = 'Tendriller Cloud Steward';
 
 interface HomeBundleManifest {
   readonly format: string;
+  readonly version?: string;
+  readonly sourceCommit?: string;
+  readonly bundleHash?: string;
   readonly entry: string;
   readonly files: ReadonlyArray<{ readonly path: string; readonly type: string; readonly size: number; readonly sha256: string }>;
   readonly definition: string;
@@ -253,7 +256,19 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     applicationId: appId,
     page_url: pageUrlValue,
     serviceOrigin: baseOrigin,
-    params: { title: name, scope },
+    params: {
+      title: name,
+      scope,
+      upstream: {
+        name: 'official-home',
+        kind: 'home-bundle',
+        url: `${baseOrigin}/_tendril/home-bundle/manifest.json`,
+        ...(manifest.version ? { version: manifest.version } : {}),
+        ...(manifest.sourceCommit ? { sourceCommit: manifest.sourceCommit } : {}),
+        ...(manifest.bundleHash ? { bundleHash: manifest.bundleHash } : {}),
+        policy: 'prompt',
+      },
+    },
     ...(definition.groups ? { groups: definition.groups } : {}),
   };
   const configBytes = encoder.encode(JSON.stringify(configObj, null, 2) + '\n');

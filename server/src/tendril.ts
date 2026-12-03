@@ -24,6 +24,7 @@ import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
 import { mcpRequest } from './mcp-participant';
 import { bootstrapStewardPage } from './steward';
+import { readPublicUpstreamHead } from './upstream-hints';
 import { requireWritesOpen } from './service-state';
 import { addActivity, pruneActivity } from './activity';
 import { handleAgent } from './agent';
@@ -204,6 +205,9 @@ export class Tendril extends DurableObject<Env> {
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
         return await bootstrapStewardPage(this, req);
+      }
+      if (kind === "upstream" && url.pathname === "/upstream/public-head" && req.method === "GET") {
+        return await readPublicUpstreamHead(this, url.searchParams.get("branch") || "main");
       }
       if (kind === "remix-source" && req.method === "GET") return await this.remixSource(req);
       if (kind === "icon-blob" && (req.method === "GET" || req.method === "HEAD")) {
