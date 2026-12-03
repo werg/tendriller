@@ -11,6 +11,7 @@ import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
 import { getAccountHomes } from "./home-tendrils";
+import { handleTeamsApiRoute, routeDirectoryUrl } from "./teams";
 import { resolveOrProvisionPersonalHome } from "./steward";
 import { routeAccountPagesApi } from "./accounts/pages-api";
 import { allocateFork, forkLifetime, forkSourceName, type ForkLifetime } from "./owner-pages";
@@ -399,7 +400,13 @@ async function routeInner(
   }
   if (page) {
     const shareTargetFallback = page.rest === "_tendril/share-target" && req.method === "POST";
-    if (!shareTargetFallback && ((req.method !== "GET" && req.method !== "HEAD") || req.headers.get("Upgrade")?.toLowerCase() === "websocket") &&
+    const publicCorsPreflight = req.method === "OPTIONS" && page.rest !== null && (
+      page.rest.startsWith("_publications/")
+      || page.rest === "_tendril/upstream/release"
+      || page.rest === "_tendril/application"
+      || page.rest.startsWith("_tendril/cas/")
+    );
+    if (!shareTargetFallback && !publicCorsPreflight && ((req.method !== "GET" && req.method !== "HEAD") || req.headers.get("Upgrade")?.toLowerCase() === "websocket") &&
       req.headers.get("Origin") !== url.origin) {
       return errorResponse(403, "bad_origin", "Request must originate from this tendril");
     }
@@ -542,6 +549,9 @@ async function routeInner(
     const denied = response.headers.get(PAGE_ACCESS_HEADER);
     if (denied === "signin" || denied === "unavailable") {
       await response.body?.cancel();
+      if (rest === "_tendril/upstream/release") {
+        return errorResponse(denied === "unavailable" ? 403 : 401, denied === "unavailable" ? "forbidden" : "unauthorized", "Public read access required");
+      }
       return pageAdmissionFailure(req, env, page, denied === "unavailable", customHost);
     }
     return response;
@@ -601,6 +611,14 @@ async function routeInner(
     }
   }
   if (path === "/passkey/broker") return passkeyBroker(req, env);
+  if (path === "/templates" || path.startsWith("/templates/") || path.startsWith("/@")) {
+    const dirRes = await routeDirectoryUrl(req, env, url);
+    if (dirRes) return dirRes;
+  }
+  if (path === "/api/teams" || path.startsWith("/api/teams/")) {
+    const teamApi = await handleTeamsApiRoute(req, env, url);
+    if (teamApi) return teamApi;
+  }
   if (path.startsWith("/api/account/")) {
     const accountPages = await routeAccountPagesApi(req, env, url);
     if (accountPages) return accountPages;
@@ -651,20 +669,31 @@ async function routeInner(
   if (path === "/dashboard/export" || path === "/dashboard/delete") return accountData(req, env, url);
   if (path === "/dashboard" || path.startsWith("/dashboard/")) return dashboard(req, env, url);
 
-  if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
-    const explicitHome = url.searchParams.has("home");
+  if (path === "/home" && (req.method === "GET" || req.method === "HEAD")) {
     const session = env.ACCOUNTS ? await serviceSession(req, env, true, true).catch(() => null) : null;
-    if (session && !explicitHome) {
-      const destination = (session.suspendedAt || session.deletingAt)
-        ? "/dashboard"
-        : await resolveOrProvisionPersonalHome(env, session.accountId);
+    if (!session) {
       return new Response(null, {
         status: 302,
-        headers: { Location: destination, "Cache-Control": "private, no-store", Vary: "Cookie" },
+        headers: { Location: "/auth?return_to=%2Fhome", "Cache-Control": "private, no-store", Vary: "Cookie" },
       });
     }
+    const destination = (session.suspendedAt || session.deletingAt)
+      ? "/dashboard"
+      : await resolveOrProvisionPersonalHome(env, session.accountId);
+    return new Response(null, {
+      status: 302,
+      headers: { Location: destination, "Cache-Control": "private, no-store", Vary: "Cookie" },
+    });
+  }
+
+  if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
+    const session = env.ACCOUNTS ? await serviceSession(req, env, true, true).catch(() => null) : null;
     const homes = session ? await getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] })) : null;
-    return new Response(req.method === "HEAD" ? null : landingPage(publicBase(env), { signedIn: Boolean(session), homeUrl: homes?.account?.bare_url ?? null }), {
+    return new Response(req.method === "HEAD" ? null : landingPage(publicBase(env), {
+      signedIn: Boolean(session),
+      email: session?.email ?? null,
+      homeUrl: homes?.account?.bare_url ?? null,
+    }), {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": session ? "private, no-store" : "public, max-age=60",

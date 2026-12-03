@@ -525,7 +525,9 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
     if (existsSync(join(pageDir, 'index.html'))) return { mode: 'copy', label: slug, params: { root: 'page' }, source, pageDir };
     throw failure('page_build_missing', `pages/${slug} needs tendril.json, build.mjs, or an index.html.`);
   }
-  const params = (source.instance ? source.instance.params : source.params) ?? {};
+  const rawParams = (source.instance ? source.instance.params : source.params) ?? {};
+  const manifestUpstream = source.manifest?.upstream ?? source.template?.manifest?.upstream ?? null;
+  const params = manifestUpstream && !rawParams.upstream ? { ...rawParams, upstream: manifestUpstream } : rawParams;
   const template = source.instance ? { name: source.template.name, version: source.template.version } : source.origin;
   const { pageConfiguration } = await import('./page-derivation.mjs');
   const configuration = await pageConfiguration(context, {

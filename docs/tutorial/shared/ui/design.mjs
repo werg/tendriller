@@ -67,10 +67,11 @@ input.ds-input[type=number]{-moz-appearance:textfield}input.ds-input[type=number
 .ds-switch-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:var(--ds-tap);cursor:pointer}
 /* Segmented choice */
 .ds-seg{display:inline-flex;flex-wrap:wrap;gap:3px;padding:3px;border-radius:12px;background:var(--ds-surface-2);border:1px solid var(--ds-line);max-width:100%}
-.ds-seg label{position:relative;display:inline-flex;align-items:center;gap:.35rem;min-height:calc(var(--ds-tap) - 8px);padding:.3rem .85rem;border-radius:9px;font-size:.9rem;font-weight:600;color:var(--ds-muted);cursor:pointer;transition:background .15s,color .15s}
+.ds-seg label,.ds-seg button{position:relative;display:inline-flex;align-items:center;gap:.4rem;min-height:calc(var(--ds-tap) - 8px);padding:.32rem .85rem;border:0;border-radius:9px;background:transparent;font:inherit;font-size:.9rem;font-weight:620;color:var(--ds-muted);cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,box-shadow .15s}
+.ds-seg label:hover,.ds-seg button:hover{color:var(--ds-ink)}
 .ds-seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
-.ds-seg label:has(input:checked){background:var(--ds-surface);color:var(--ds-ink);box-shadow:var(--ds-shadow-sm)}
-.ds-seg label:has(input:focus-visible){outline:2.5px solid var(--ds-highlight);outline-offset:1px}
+.ds-seg label:has(input:checked),.ds-seg button[aria-selected=true],.ds-seg button[aria-pressed=true]{background:var(--ds-surface);color:var(--ds-ink);box-shadow:var(--ds-shadow-sm)}
+.ds-seg label:has(input:focus-visible),.ds-seg button:focus-visible{outline:2.5px solid var(--ds-highlight);outline-offset:1px}
 /* Cards, sections */
 .ds-card{background:var(--ds-surface);border:1px solid var(--ds-line);border-radius:var(--ds-r-lg);padding:clamp(1rem,2.4vw,1.4rem);box-shadow:var(--ds-shadow);min-width:0}
 .ds-section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:.75rem;flex-wrap:wrap;margin:0 0 .9rem}
@@ -444,6 +445,14 @@ const ICONS = {
   hangup: 'M3 14.5c5-5 13-5 18 0l-2.5 2.5-3.2-1.6.2-2.4a10 10 0 0 0-7 0l.2 2.4L5.5 17z',
   captions: 'M3 5h18v14H3zM10 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3',
   link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7L11.5 6.8M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5',
+  home: 'M3 11 12 3l9 8M5 9.5V20h5v-6h4v6h5V9.5',
+  external: 'M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6',
+  sliders: 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4',
+  globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18',
+  settings: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+  sparkles: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.7 1.8L21.5 18.5l-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z',
+  layers: 'M12 2 22 7 12 12 2 7zM2 17l10 5 10-5M2 12l10 5 10-5',
+  logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
 };
 /** A 24px stroke icon by name (see ICON_NAMES). Decorative (aria-hidden) unless `label` is given. */
 export function icon(name, { label } = {}) {

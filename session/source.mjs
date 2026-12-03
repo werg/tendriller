@@ -147,6 +147,7 @@ export function validatePageManifest(value) {
     ...(value.kit ? { kit: String(value.kit) } : {}),
     ...(value.starter && typeof value.starter === 'object' ? { starter: value.starter } : {}),
     ...(value.upstreamUrl ? { upstreamUrl: String(value.upstreamUrl) } : {}),
+    ...(value.upstream && typeof value.upstream === 'object' && !Array.isArray(value.upstream) ? { upstream: Object.freeze({ ...value.upstream }) } : {}),
   });
 }
 
@@ -1065,6 +1066,90 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     /** Record the mirror remote (credentials, query and fragment are stripped first). */
     async setMirror({ url, lastSha, operationId } = {}) {
       await submit(operationId, { action: 'setMirror', url: url === null ? null : redactGitRemoteUrl(url), ...(lastSha ? { lastSha } : {}) });
+    },
+    /** Read upstream template/remote metadata from `tendril.json` and `refs/remotes/upstream/<branch>`. */
+    async upstream({ ref } = {}) {
+      if (!(await isBound())) return null;
+      const head = await commitOf(ref ?? null);
+      let manifest = null;
+      if (head) {
+        try {
+          const entry = await readTreePath(head.treeSha, head.treeRef, 'tendril.json');
+          if (entry && entry.mode !== TREE_MODE) {
+            manifest = JSON.parse(decoder.decode(await readBlob(entry.sha, entry.ref)));
+          }
+        } catch { /* optional manifest */ }
+      }
+      const raw = manifest?.upstream && typeof manifest.upstream === 'object' ? manifest.upstream : null;
+      const url = raw?.url || manifest?.upstreamUrl || null;
+      if (!url) return null;
+      const branch = typeof raw?.branch === 'string' && raw.branch.trim() ? raw.branch.trim() : 'main';
+      const trackedRefSha = (await query({ kind: 'resolve', ref: `refs/remotes/upstream/${branch}` }))?.sha ?? null;
+      return {
+        name: typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim() : 'upstream',
+        url: redactGitRemoteUrl(url),
+        ...(typeof raw?.logId === 'string' && /^[0-9a-f]{64}$/u.test(raw.logId) ? { logId: raw.logId } : {}),
+        branch,
+        baseCommitSha: trackedRefSha || (typeof raw?.baseCommitSha === 'string' && /^[0-9a-f]{40}$/u.test(raw.baseCommitSha) ? raw.baseCommitSha : null),
+        baseReleaseRev: Number.isInteger(raw?.baseReleaseRev) ? raw.baseReleaseRev : null,
+        baseTreeRoot: typeof raw?.baseTreeRoot === 'string' ? raw.baseTreeRoot : null,
+        policy: raw?.policy === 'auto-ff' || raw?.policy === 'manual' ? raw.policy : 'prompt',
+        ...(Array.isArray(raw?.trustedSigners) ? { trustedSigners: raw.trustedSigners.filter(s => typeof s === 'string') } : {}),
+      };
+    },
+    /** True when `ancestorSha` is reachable from `descendantSha` by walking commit parents. */
+    async isAncestor(ancestorSha, descendantSha, { maxDepth = 512 } = {}) {
+      if (!ancestorSha || !descendantSha) return false;
+      if (ancestorSha === descendantSha) return true;
+      const visited = new Set([descendantSha]);
+      const queue = [descendantSha];
+      let steps = 0;
+      while (queue.length && steps < maxDepth) {
+        const cur = queue.shift();
+        steps++;
+        const commit = await commitOf(cur);
+        if (!commit) continue;
+        for (const parent of commit.parents ?? []) {
+          if (parent === ancestorSha) return true;
+          if (!visited.has(parent)) {
+            visited.add(parent);
+            queue.push(parent);
+          }
+        }
+      }
+      return false;
+    },
+    /** Classify local branch vs upstream base/tip: `{ status, localSha, baseSha, ahead, behind }`. */
+    async divergence({ branch = 'main', baseSha = null, upstreamSha = null, maxDepth = 256 } = {}) {
+      const localSha = (await query({ kind: 'resolve', ref: `refs/heads/${branch}` }))?.sha ?? null;
+      const effectiveBase = baseSha ?? (await query({ kind: 'resolve', ref: `refs/remotes/upstream/${branch}` }))?.sha ?? null;
+      if (!localSha) return { status: 'untracked', localSha: null, baseSha: effectiveBase, ahead: 0, behind: upstreamSha ? 1 : 0 };
+      if (upstreamSha && localSha === upstreamSha) return { status: 'up-to-date', localSha, baseSha: effectiveBase, ahead: 0, behind: 0 };
+      if (!effectiveBase) return { status: upstreamSha ? 'diverged' : 'untracked', localSha, baseSha: null, ahead: 1, behind: upstreamSha ? 1 : 0 };
+      if (localSha === effectiveBase) {
+        return { status: upstreamSha && upstreamSha !== localSha ? 'fast-forward' : 'up-to-date', localSha, baseSha: effectiveBase, ahead: 0, behind: upstreamSha && upstreamSha !== localSha ? 1 : 0 };
+      }
+      // Count local commits since effectiveBase (BFS bounded by maxDepth).
+      let ahead = 0;
+      let reachesBase = false;
+      const visited = new Set([localSha]);
+      const queue = [localSha];
+      while (queue.length && visited.size <= maxDepth) {
+        const cur = queue.shift();
+        if (cur === effectiveBase) { reachesBase = true; continue; }
+        ahead++;
+        const commit = await commitOf(cur);
+        if (!commit) continue;
+        for (const parent of commit.parents ?? []) {
+          if (parent === effectiveBase) { reachesBase = true; continue; }
+          if (!visited.has(parent)) { visited.add(parent); queue.push(parent); }
+        }
+      }
+      if (!reachesBase) return { status: 'diverged', localSha, baseSha: effectiveBase, ahead: Math.max(1, ahead), behind: upstreamSha ? 1 : 0 };
+      if (upstreamSha && upstreamSha !== effectiveBase) {
+        return { status: ahead === 0 ? 'fast-forward' : 'diverged', localSha, baseSha: effectiveBase, ahead, behind: 1 };
+      }
+      return { status: 'up-to-date', localSha, baseSha: effectiveBase, ahead, behind: 0 };
     },
   });
 }

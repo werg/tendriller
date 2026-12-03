@@ -775,6 +775,7 @@ export function participateApplication(session, {
         void advertise();
       }
       try { onNotification?.(notification); } catch {}
+      if (notification.type === 'upstream_hint') return;
       deferredNotification = notification;
       evaluateNotification();
     });

@@ -128,6 +128,18 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
   // Home and the capability-image service deliberately use different origins.
   const iconServer = createServer((req, res) => {
+    if (req.url === '/_tendril/home-bundle/manifest.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({
+        format: 'tendriller-home-bundle/v1',
+        version: '0.3.0-rc.18',
+        sourceCommit: 'f'.repeat(40),
+        bundleHash: '9'.repeat(64),
+        entry: 'index.html',
+        files: [],
+      }));
+      return;
+    }
     if (req.url !== '/_tendril/icon-blob/roadmap/authored') { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cross-Origin-Resource-Policy': 'cross-origin' });
     res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><path fill="#d54" d="M10 4h4v56h-4zM14 4l40 16-40 16z"/></svg>');
@@ -181,7 +193,49 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
         },
         billing: { plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } },
         homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}/` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
-        pages: [{ id: 'note00000001', name: 'Project Roadmap', pinned: true, last_active_at: Date.now(), grants: ['ag_1'], summary: { name: 'Project Roadmap', icon_url: '/_tendril/icon-blob/roadmap/authored', log_id: 'd'.repeat(64), version: 3, agents: 1, bytes: 204800, subdomain: 'roadmap', bare_url: 'https://roadmap.tendriller.site/', open_url: 'https://tendriller.dev/auth/page?tendril=note00000001' } }],
+        teams: [{ id: 'team00000001', slug: 'acme-studio', name: 'Acme Studio', description: 'Core product team', role: 'owner', member_count: 3, directory_url: 'https://tendriller.dev/@acme-studio', home_open_url: 'https://tendriller.dev/auth/page?tendril=teamhome0001&bare=1', home_bare_url: 'https://team-acme-studio.tendriller.site/' }],
+        pages: [
+          {
+            id: 'note00000001',
+            name: 'Project Roadmap',
+            pinned: true,
+            last_active_at: Date.now(),
+            grants: ['ag_1'],
+            summary: {
+              name: 'Project Roadmap',
+              icon_url: '/_tendril/icon-blob/roadmap/authored',
+              log_id: 'd'.repeat(64),
+              version: 3,
+              agents: 1,
+              bytes: 204800,
+              subdomain: 'roadmap',
+              bare_url: 'https://roadmap.tendriller.site/',
+              open_url: 'https://tendriller.dev/auth/page?tendril=note00000001',
+              upstream: { paranoid: false, watchCount: 1, hasUpdate: true, latestVersion: 'v4', latestRev: 4, upstreamUrl: 'https://template-roadmap.tendriller.site/' },
+            },
+          },
+          {
+            id: 'znmjvcxlma46',
+            name: 'Tendriller Stack',
+            pinned: false,
+            last_active_at: Date.now() - 1000,
+            grants: ['ag_1'],
+            summary: {
+              name: 'Tendriller Stack',
+              log_id: 'e'.repeat(64),
+              version: 3,
+              agents: 1,
+              bytes: 102400,
+              subdomain: 'tendriller-hub-znmj',
+              subdomain_semantic: true,
+              subdomain_paused: false,
+              bare_url: 'https://tendriller-hub-znmj.tendriller.site/',
+              open_url: 'https://tendriller.dev/auth/page?tendril=znmjvcxlma46&key=k&host=tendriller-hub-znmj.tendriller.site',
+              fallback_page_url: 'https://znmjvcxlma46.tendriller.site/s/k/',
+              fallback_bare_url: 'https://znmjvcxlma46.tendriller.site/',
+            },
+          },
+        ],
         archived: [{ id: 'arch00000001', name: 'Old Draft' }],
         shared: [{ id: 'shrd00000001', name: 'Shared Board', open_url: 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1' }],
         agents: [{ id: 'ag_1', handle: 'review-pilot', bio: 'Reviews PRs', grants: 2 }],
@@ -202,6 +256,21 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     if (url.pathname === '/_tendril/account/connections') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ mcpPages: [], external: { connections: [], providers: [] }, oauthClients: [] }));
+      return;
+    }
+    if (url.pathname === '/_tendril/upstream/hints') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ paranoid: false, hints: [] }));
+      return;
+    }
+    if (url.pathname === '/_tendril/upstream/watches') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ paranoid: false, watches: [] }));
+      return;
+    }
+    if (url.pathname === '/_tendril/upstream/watch' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ watch: { id: 'upstream' }, watches: [] }));
       return;
     }
     res.writeHead(404);
@@ -252,17 +321,32 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       const removed = await page.evaluate(() => window.__TEST_HOME__.removedKeys);
       assert.deepEqual(removed, ['c'.repeat(3904)], 'browser removed Steward publicKey from $admission');
 
-      // 1a. Verify 1-click open href on Project Roadmap card and working Shared with you link!
+      // 1a. Verify restored Dashboard Hero, Tendriller.dev homepage link, semantic subdomain URL preservation, and 1-click open hrefs
+      await page.waitForSelector('text=Welcome back, Owner');
+      // Verify retroactive Home upstream update banner + Updates (1) hero button + Template updates sheet!
+      await page.waitForSelector('[data-upstream-banner="1"] [data-action="apply-upstream-ff"]');
+      await page.waitForSelector('[data-action="open-updates-sheet"]');
+      await page.click('[data-action="open-updates-sheet"]');
+      await page.waitForSelector('dialog[open] [data-action="open-page-upgrade"]');
+      const upgradeHref = await page.getAttribute('dialog[open] [data-action="open-page-upgrade"]', 'href');
+      assert.ok(upgradeHref?.includes('#upgrade-upstream=prompt'), `expected upgrade deep link, got ${upgradeHref}`);
+      await page.keyboard.press('Escape');
+      assert.ok((await page.locator(`a[href="${iconServiceOrigin}/"]`).count()) >= 2, 'links back to Tendriller.dev homepage in nav & footer');
       const cardHref = await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'href');
       assert.equal(cardHref, 'https://tendriller.dev/auth/page?tendril=note00000001', 'clicking card opens page directly in 1 click');
+      const stackHref = await page.getAttribute('a.ds-item:has-text("Tendriller Stack")', 'href');
+      assert.equal(stackHref, 'https://tendriller.dev/auth/page?tendril=znmjvcxlma46&key=k&host=tendriller-hub-znmj.tendriller.site', 'semantic subdomain preserves authorized origin open_url');
       const sharedHref = await page.getAttribute('a:has-text("Open")', 'href');
       assert.equal(sharedHref, 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1', 'Shared with you link is real, not #');
 
-      // 1b. Click ⋯ manage button on Project Roadmap card -> opens pageSheet with Instant unlock, Agent grants, Subdomain editor
-      await page.click('[data-action="manage-page"]');
+      // 1b. Click ⋯ manage button on Project Roadmap card -> opens pageSheet with Instant unlock, Agent grants, Subdomain editor, Share & Delete
+      await page.click('li:has-text("Project Roadmap") [data-action="manage-page"]');
       await page.waitForSelector('dialog[open] button:has-text("Enable instant unlock")');
       await page.waitForSelector('dialog[open] :text("Connected agents for this page")');
       await page.waitForSelector('dialog[open] input[aria-label="Named subdomain"]');
+      await page.waitForSelector('dialog[open] [data-action="delete-page"]');
+      await page.waitForSelector('dialog[open] summary:has-text("Share & invite someone")');
+      await page.waitForSelector('dialog[open] summary:has-text("Move to team")');
       await page.keyboard.press('Escape');
 
       // 2. Verify + Build or link sheet has starter prompt, NO raw 64-hex logId input, and saves cleanly
@@ -279,10 +363,11 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.click('button[role="tab"]:has-text("Templates")');
       await page.waitForSelector('text=Notes Pro');
 
-      // 4. Switch to Device access tab -> badge reflects Peer-only E2EE after removal + re-attach CTA
+      // 4. Switch to Device access tab -> badge reflects Peer-only E2EE after removal + re-attach CTA + Version history & rollback card
       await page.click('button[role="tab"]:has-text("Device access")');
       await page.waitForSelector('text=Peer-only E2EE');
       await page.waitForSelector('[data-action="reattach-steward"]');
+      await page.waitForSelector('[data-rollback-control="1"]');
 
       // 5. Switch to Account & billing tab -> Usage meters, Billing, Domains, @review-pilot, Acme Home, Sign out, /dashboard/recovery
       await page.click('button[role="tab"]:has-text("Account & billing")');
@@ -290,6 +375,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=Plan & Billing');
       await page.waitForSelector('text=Domains & Subdomains');
       await page.waitForSelector('text=@review-pilot');
+      await page.waitForSelector('[data-teams-card="1"] [data-team-slug="acme-studio"]');
       await page.waitForSelector('text=Acme Home');
       await page.waitForSelector('[data-action="account-sign-out"]');
       assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');
@@ -302,9 +388,9 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
     }
 
-    // A failed image keeps the card usable and displays the ordinary page fallback.
+    // A failed image keeps the card usable and displays the deterministic letter avatar fallback.
     await pageIcon.dispatchEvent('error');
-    assert.equal(await page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon').innerText(), '📄');
+    assert.equal((await page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon').innerText()).trim(), 'P');
     assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);
     await context.close();
   }

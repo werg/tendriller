@@ -520,19 +520,35 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(html).toContain("3.0 GB complimentary excluded");
   });
 
-  it("redirects signed-in users from / and /auth to Home/dashboard, supports /?home=1, and reflects plans on /dashboard/billing", async () => {
+  it("keeps signed-in users on / with a prominent /home CTA, redirects /home to Personal Home, and reflects plans on /dashboard/billing", async () => {
     const h = await create();
 
-    // Signed-in GET / -> 302 auto-provisioned Personal Home (or recovery fallback), with Vary: Cookie
+    // Signed-in GET / -> 200 landing page with conspicuous /home CTA (no cross-domain auto-redirect!)
     const rootRes = await route(new Request(`${BASE}/`, {
       method: "GET",
       headers: { Cookie: h.session! },
     }), env);
-    expect(rootRes.status).toBe(302);
-    expect(rootRes.headers.get("Location")).toBeTruthy();
+    expect(rootRes.status).toBe(200);
     expect(rootRes.headers.get("Vary")).toBe("Cookie");
+    const rootHtml = await rootRes.text();
+    expect(rootHtml).toContain("Open my Home");
+    expect(rootHtml).toContain('href="/home"');
 
-    // Signed-in GET /?home=1 -> 200 landing page
+    // Signed-out GET /home -> 302 to /auth?return_to=%2Fhome
+    const anonHome = await route(new Request(`${BASE}/home`, { method: "GET" }), env);
+    expect(anonHome.status).toBe(302);
+    expect(anonHome.headers.get("Location")).toBe("/auth?return_to=%2Fhome");
+
+    // Signed-in GET /home -> 302 auto-provisioned Personal Home (or recovery fallback), with Vary: Cookie
+    const homeRedirect = await route(new Request(`${BASE}/home`, {
+      method: "GET",
+      headers: { Cookie: h.session! },
+    }), env);
+    expect(homeRedirect.status).toBe(302);
+    expect(homeRedirect.headers.get("Location")).toBeTruthy();
+    expect(homeRedirect.headers.get("Vary")).toBe("Cookie");
+
+    // Signed-in GET /?home=1 -> still renders 200 landing page cleanly
     const explicitHome = await route(new Request(`${BASE}/?home=1`, {
       method: "GET",
       headers: { Cookie: h.session! },
@@ -540,7 +556,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(explicitHome.status).toBe(200);
     const homeHtml = await explicitHome.text();
     expect(homeHtml).toContain("Room to grow");
-    expect(homeHtml).toContain('href="/dashboard"');
+    expect(homeHtml).toContain('href="/home"');
 
     // Signed-in GET /auth -> 302 requested return_to
     const authRes = await route(new Request(`${BASE}/auth?return_to=%2Fdashboard%2Fbilling`, {
