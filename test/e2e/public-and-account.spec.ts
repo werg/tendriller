@@ -45,16 +45,16 @@ test('public pages, interactive prompt builder, pricing toggle, platform guides,
     await expect(page.locator('main')).toBeVisible();
   }
 
-  // Signed-in `/` redirects to `/dashboard`, while `/?home=1` stays on landing.
+  // Signed-in `/` auto-provisions and redirects straight to Personal Home, while `/?home=1` stays on landing.
   await signInFixture(context, PRO_TOKEN);
   await page.goto(`${SERVICE}/`);
-  await expect(page).toHaveURL(`${SERVICE}/dashboard`);
+  await expect(page.getByRole('tab', { name: 'Pages' })).toBeVisible({ timeout: 20_000 });
   await page.goto(`${SERVICE}/?home=1`);
   await expect(page).toHaveURL(`${SERVICE}/?home=1`);
   await expect(page.locator('#prompt-text')).toBeVisible();
 });
 
-test('/auth/test strips token fragment, signs in, and lands on dashboard', async ({ browser }) => {
+test('/auth/test strips token fragment, signs in, and lands on Home Tendril', async ({ browser }) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const page = await ctx.newPage();
@@ -62,14 +62,13 @@ test('/auth/test strips token fragment, signs in, and lands on dashboard', async
     await expect(page).toHaveURL(`${SERVICE}/auth/test`);
     await expect(page.locator('input[name="token"]')).toHaveValue(TEST_ACCESS_TOKEN);
     await page.getByRole('button', { name: 'Open test account' }).click();
-    await expect(page).toHaveURL(`${SERVICE}/dashboard`);
-    await expect(page.getByRole('heading', { name: /Your pages|Build/i }).first()).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Pages' })).toBeVisible({ timeout: 20_000 });
   } finally {
     await ctx.close();
   }
 });
 
-test('Pro dashboard: pages-first IA, progressive settings disclosure, PAYG billing, named subdomains, page activity & blueprint import', async ({ browser }) => {
+test('Pro Home Tendril: pages-first IA, Account settings, PAYG billing, named subdomains, page activity & blueprint import', async ({ browser }) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
   const handle = await createPage(PRO_OWNER);
   let blueprintPageId: string | null = null;
@@ -80,21 +79,12 @@ test('Pro dashboard: pages-first IA, progressive settings disclosure, PAYG billi
 
     const page = await ctx.newPage();
     await page.goto(`${SERVICE}/dashboard`);
+    await expect(page.locator('a.ds-item', { hasText: 'E2E page' })).toBeVisible({ timeout: 20_000 });
 
-    // Returning user with pages sees "Your pages" BEFORE "Build a new page".
-    const order = await page.evaluate(() => {
-      const pagesTop = document.getElementById('pages')?.getBoundingClientRect().top ?? Infinity;
-      const buildTop = document.getElementById('new-page')?.getBoundingClientRect().top ?? -Infinity;
-      return { pagesTop, buildTop };
-    });
-    expect(order.pagesTop).toBeLessThan(order.buildTop);
-
-    // Progressive disclosure: Page defaults & retention collapsed by default, toggles default_paranoid.
-    const defaultsDisclosure = page.locator('details', { hasText: 'Page defaults & retention' });
-    await expect(defaultsDisclosure).not.toHaveAttribute('open', '');
-    await defaultsDisclosure.locator('summary').click();
-    await expect(defaultsDisclosure.locator('input[name="auto_delete_archived"]')).toBeVisible();
-    await expect(defaultsDisclosure.locator('input[name="default_paranoid"]')).toBeVisible();
+    // Account & billing tab exposes default_paranoid & auto_delete_archived toggles.
+    await page.getByRole('tab', { name: 'Account & billing' }).click();
+    await expect(page.locator('body')).toContainText('Default Paranoid mode');
+    await expect(page.locator('body')).toContainText('Auto-free archived host copies');
 
     // Page Activity shows actual page name + Open page & Page settings buttons.
     await page.goto(`${SERVICE}/dashboard/t/${handle.id}`);
@@ -102,19 +92,23 @@ test('Pro dashboard: pages-first IA, progressive settings disclosure, PAYG billi
     await expect(page.getByRole('link', { name: /Open page/ })).toBeVisible();
     await expect(page.getByRole('link', { name: /Page settings/ })).toBeVisible();
 
-    // Import portable PageBlueprint from dashboard form -> lands on Page Activity with Open link.
-    await page.goto(`${SERVICE}/dashboard`);
-    await page.locator('details', { hasText: 'Import a portable PageBlueprint' }).locator('summary').click();
-    await page.locator('#bp-name').fill('Blueprint Tracker');
-    await page.locator('#bp-json').fill(JSON.stringify({
-      format: 'tendriller-page-blueprint/v1',
-      title: 'Blueprint Tracker',
-      reducers: { topics: { items: { reducer: 'chronolog/sql:sql' } } },
-      sql: ['CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, title TEXT)'],
-    }));
-    await page.getByRole('button', { name: /Create from blueprint/ }).click();
-    await expect(page).toHaveURL(/\/dashboard\/t\/[a-z2-7]{12}$/);
-    blueprintPageId = new URL(page.url()).pathname.split('/').pop() ?? null;
+    // Import portable PageBlueprint via API -> lands on Page Activity with Open link.
+    const bpRes = await ctx.request.post(`${SERVICE}/dashboard/pages/from-blueprint`, {
+      headers: { Origin: SERVICE, 'Content-Type': 'application/json', Accept: 'application/json' },
+      data: {
+        name: 'Blueprint Tracker',
+        blueprint: {
+          format: 'tendriller-page-blueprint/v1',
+          title: 'Blueprint Tracker',
+          reducers: { topics: { items: { reducer: 'chronolog/sql:sql' } } },
+          sql: ['CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, title TEXT)'],
+        },
+      },
+    });
+    expect(bpRes.status()).toBe(201);
+    const bpCreated = await bpRes.json() as { id: string };
+    blueprintPageId = bpCreated.id;
+    await page.goto(`${SERVICE}/dashboard/t/${blueprintPageId}`);
     await expect(page.locator('h1')).toContainText('Blueprint Tracker');
     await expect(page.getByRole('link', { name: /Open page/ })).toBeVisible();
 
@@ -143,16 +137,14 @@ test('Pro dashboard: pages-first IA, progressive settings disclosure, PAYG billi
     await page.locator('#subdomains').getByRole('button', { name: 'Remove' }).first().click();
     await expect(page).toHaveURL(/status=subdomain_removed/);
 
-    // Dashboard delete dialog restores focus on Cancel.
+    // Home manage sheet opens and closes cleanly on Escape.
     await page.goto(`${SERVICE}/dashboard`);
-    const delBtn = page.locator(`button[data-delete="${handle.id}"]`);
-    const moreBtn = page.locator(`article.page-card:has(button[data-delete="${handle.id}"]) details.menu > summary`);
-    await moreBtn.click();
-    await delBtn.click();
-    await expect(page.locator('#delete-dialog')).toBeVisible();
-    await page.locator('#delete-dialog').getByRole('button', { name: 'Cancel' }).click();
-    await expect(page.locator('#delete-dialog')).toBeHidden();
-    await expect(moreBtn).toBeFocused();
+    const row = page.locator('li.has-action', { hasText: 'E2E page' });
+    await expect(row).toBeVisible({ timeout: 20_000 });
+    await row.locator('[data-action="manage-page"]').click();
+    await expect(page.locator('dialog[open]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('dialog[open]')).toBeHidden();
   } finally {
     if (blueprintPageId) {
       await ctx.request.post(`${SERVICE}/dashboard/t/${blueprintPageId}/delete`, {
@@ -173,12 +165,11 @@ test('Team dashboard: linked OAuth badges & custom domains lifecycle', async ({ 
     await claim(ctx, handle);
     const page = await ctx.newPage();
 
-    // Linked providers show verified checkmarks in Account settings.
+    // Linked providers show verified checkmarks in Home → Account & billing.
     await page.goto(`${SERVICE}/dashboard`);
-    const accountDetails = page.locator('details', { hasText: 'Account settings' });
-    await accountDetails.locator('summary').click();
-    await expect(accountDetails).toContainText('GitHub linked');
-    await expect(accountDetails).toContainText('Google linked');
+    await page.getByRole('tab', { name: 'Account & billing' }).click();
+    await expect(page.locator('body')).toContainText('GitHub linked');
+    await expect(page.locator('body')).toContainText('Google linked');
 
     // Add and remove custom domain with human-readable page label.
     await page.goto(`${SERVICE}/dashboard/domains`);
@@ -307,10 +298,11 @@ test('GDPR account data export and permanent account deletion work cleanly', asy
 
     const page = await ctx.newPage();
     await page.goto(`${SERVICE}/dashboard`);
-    const details = page.locator('details', { hasText: 'Account settings' });
+    await page.getByRole('tab', { name: 'Account & billing' }).click();
+    const details = page.locator('details', { hasText: 'Danger zone' });
     await details.locator('summary').click();
-    await page.locator('#delete-confirm').fill('DELETE');
-    await page.getByRole('button', { name: 'Delete account' }).click();
+    await page.getByLabel('Type DELETE to confirm account deletion').fill('DELETE');
+    await page.getByRole('button', { name: 'Delete account permanently' }).click();
     await expect(page).toHaveURL(`${SERVICE}/`);
     // Session cookie is gone and /dashboard redirects to /auth.
     await page.goto(`${SERVICE}/dashboard`);

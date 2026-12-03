@@ -251,13 +251,11 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     expect(displayFeed.broadcasts.some(b => b.payload.id === ownerOnly.payload.id)).toBe(false);
     expect(displayFeed.broadcasts.some(b => b.payload.id === everyone.payload.id)).toBe(true);
 
-    // Dashboard shows system announcements to the page owner.
-    const dashHtml = await (await req("/dashboard", {
-      anonymous: true,
-      headers: { Cookie: handle.session! },
-    })).text();
-    expect(dashHtml).toContain("System announcements");
-    expect(dashHtml).toContain("Owner-only republish reminder");
+    // Public /api/broadcasts?audience=dashboard surfaces owner announcements for Home Tendril.
+    const dashFeedRes = await req("/api/broadcasts?audience=dashboard", { anonymous: true });
+    expect(dashFeedRes.status).toBe(200);
+    const dashFeed = await dashFeedRes.json() as { broadcasts: SignedBroadcast[] };
+    expect(dashFeed.broadcasts.some(b => b.payload.id === ownerOnly.payload.id)).toBe(true);
 
     await req(`/api/admin/broadcasts/${ownerOnly.payload.id}`, { method: "DELETE", anonymous: true, headers: { Cookie: cookie } });
     await req(`/api/admin/broadcasts/${everyone.payload.id}`, { method: "DELETE", anonymous: true, headers: { Cookie: cookie } });

@@ -171,7 +171,9 @@ dialog.ds-sheet[open]{animation:ds-rise .28s var(--ds-ease)}.ds-sheet-grip{displ
 .ds-count-line{margin:0;font-size:.84rem;color:var(--ds-muted)}
 .ds-items{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,16.5rem),1fr));gap:.75rem;margin:0;padding:0;list-style:none}
 .ds-items.list{grid-template-columns:1fr;gap:.5rem}
-.ds-items>li{min-width:0;display:grid}
+.ds-items>li{min-width:0;display:grid;position:relative}
+.ds-items>li.has-action .ds-item{padding-right:2.9rem}
+.ds-item-action{position:absolute;top:.55rem;right:.55rem;z-index:2}
 .ds-root a.ds-item,.ds-item{position:relative;display:grid;grid-template-columns:auto 1fr;align-content:start;column-gap:.8rem;row-gap:.15rem;padding:.95rem 1rem;border:1px solid var(--ds-line);border-radius:var(--ds-r);background:var(--ds-surface);color:var(--ds-ink);text-decoration:none;box-shadow:var(--ds-shadow-sm);transition:transform .16s var(--ds-ease),box-shadow .16s,border-color .16s;min-width:0}
 .ds-item:hover{transform:translateY(-2px);box-shadow:var(--ds-shadow);border-color:var(--ds-line-strong)}
 .ds-item:focus-visible{outline-offset:1px}
@@ -945,10 +947,10 @@ export function emptyState({ icon: ic = 'inbox', title, body, action, suggestion
  */
 export function mountCollection(container, {
   items = [], href = item => `#${encodeURIComponent(item.id)}`, toCard = item => item, search = {}, filters = [], sorts = [],
-  layout = 'cards', empty = {}, noun = ['item', 'items'], pageSize = 60, loading = items == null, label, selected,
+  layout = 'cards', empty = {}, noun = ['item', 'items'], pageSize = 60, loading = items == null, label, selected, onOpen,
 } = {}) {
   const state = { query: '', filter: filters[0]?.id ?? null, sort: sorts[0]?.id ?? null, limit: pageSize };
-  let list = items ?? [], isLoading = loading, error = null;
+  let list = items ?? [], isLoading = loading, error = null, emptySpec = empty;
   const input = el('input.ds-input', { type: 'search', placeholder: search.placeholder ?? `Search ${noun[1]}`, 'aria-label': search.label ?? `Search ${noun[1]}`, autocomplete: 'off', enterkeyhint: 'search' });
   const kbd = el('span.ds-kbd', { 'aria-hidden': 'true', title: 'Press / to search' }, '/');
   const clear = el('button.ds-btn.ghost.round.sm.ds-clear', { type: 'button', 'aria-label': 'Clear search', hidden: true }, icon('close'));
@@ -975,12 +977,28 @@ export function mountCollection(container, {
     const c = toCard(item);
     const meta = el('div.ds-item-meta', c.badge ? badge(c.badge.text, c.badge.tone) : null,
       (c.tags ?? []).slice(0, 4).map(t => el('span.ds-chip.tag', t)), c.meta ?? null, c.at != null ? timeAgo(c.at) : null);
-    const a = el('a.ds-item', { href: sameDocumentHref(href(item)), dataset: { dsItem: item.id }, 'aria-current': String(selected?.() === item.id) },
+    const rawHref = href(item);
+    const aProps = {
+      href: rawHref ? sameDocumentHref(rawHref) : '#',
+      dataset: { dsItem: item.id },
+      'aria-current': String(selected?.() === item.id),
+      ...(c.external ? { target: '_blank', rel: 'noopener' } : {}),
+      ...(onOpen ? { onclick: ev => { if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return; onOpen(item, ev); } } : {}),
+    };
+    const a = el('a.ds-item', aProps,
       el('span.ds-item-icon', { 'aria-hidden': 'true' }, glyph(c.icon ?? 'chevron')),
       el('span.ds-item-title', el('span', c.title ?? 'Untitled')),
       c.subtitle ? el('span.ds-item-sub', c.subtitle) : null, meta.childElementCount ? meta : null);
     if (!c.subtitle && !meta.childElementCount) a.firstChild.style.gridRow = 'span 1';
-    return el('li', a);
+    if (!c.action) return el('li', a);
+    const actBtn = el('button.ds-btn.ghost.round.sm.ds-item-action', {
+      type: 'button',
+      'aria-label': c.action.ariaLabel ?? c.action.label ?? `Manage ${c.title ?? 'item'}`,
+      title: c.action.title ?? c.action.label ?? 'Manage',
+      dataset: { dsItemAction: item.id, ...(c.action.dataset ?? {}) },
+      onclick: ev => { ev.preventDefault(); ev.stopPropagation(); c.action.run?.(item, ev); },
+    }, c.action.icon ? icon(c.action.icon) : icon('more'));
+    return el('li.has-action', a, actBtn);
   };
   const renderChips = () => {
     if (!chips) return;
@@ -1010,7 +1028,7 @@ export function mountCollection(container, {
     if (search.remote && state.query && !all.length) {
       slot.append(emptyState({ icon: 'search', title: `Nothing matches “${state.query}”`, body: search.emptyHint ?? 'Try fewer words or another filter.',
         action: { label: 'Show everything', run: () => setQuery('') } }));
-    } else if (!list.length) slot.append(emptyState({ icon: empty.icon ?? 'inbox', title: empty.title ?? `No ${noun[1]} yet`, body: empty.body, action: empty.action, suggestions: empty.suggestions }));
+    } else if (!list.length) slot.append(emptyState({ icon: emptySpec.icon ?? 'inbox', title: emptySpec.title ?? `No ${noun[1]} yet`, body: emptySpec.body, action: emptySpec.action, suggestions: emptySpec.suggestions }));
     else if (!all.length) {
       slot.append(emptyState({ icon: 'search', title: state.query ? `Nothing matches “${state.query}”` : `No ${noun[1]} here`, body: 'Try fewer words or another filter.',
         action: { label: 'Show everything', run: () => { state.filter = filters[0]?.id ?? null; setQuery(''); } } }));
@@ -1057,6 +1075,7 @@ export function mountCollection(container, {
     element: root, input, toolbar: root.firstElementChild, get state() { return { ...state }; },
     setQuery: (value, options) => setQuery(value, { focus: false, ...options }),
     setItems(next) { list = next ?? []; isLoading = false; error = null; render(); },
+    setEmpty(next) { emptySpec = next ?? {}; render(); },
     setLoading(value = true) { isLoading = value; render(); },
     setError(value) { error = value ? (typeof value === 'string' ? { title: value } : value) : null; render(); },
     setLayout, refresh: render,

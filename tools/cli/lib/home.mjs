@@ -261,7 +261,10 @@ async function recoveryTopic(home) {
   const visibility = await home.groups.visibility('homeRecovery');
   if (!visibility.canRead || !/^[0-9a-f]{64}$/u.test(visibility.group) ||
       visibility.policy?.members?.join() !== 'owner' || visibility.members.some(member => !member.owner)) {
-    throw failure('home_recovery_unavailable', 'An owner-only recovery group is required to enroll this page.');
+    throw failure(
+      'home_recovery_unavailable',
+      'Personal Home keeps its recovery group owner-device-only (`agents: false`), so CLI agents cannot enroll or rotate child pages directly. Open your Personal Home in a browser, choose ⋯ on the page card, and click “Enable instant unlock”.',
+    );
   }
   return `g.${visibility.group}.homeRecovery`;
 }

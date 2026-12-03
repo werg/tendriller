@@ -137,18 +137,34 @@ export function createShareModal(
   shareCurrentBtn.addEventListener("click", () => { void deliverLink(location.href, shared.pageName, `Open ${shared.pageName}`); });
   copyCurrentBtn.addEventListener("click", () => { void copyText(location.href, "Link copied to clipboard."); });
 
-  // ─ Tab 2: Invite Person (Modern, clean card-based UI) ─
+  // ─ Tab 2: Invite Person (Delegates to unified on-log invites when the page provides them) ─
   const personLoading = el("p", "Loading sharing options…", "muted");
   const personVisitorNote = el("p", "Only the page owner can create invite or page-only links.", "muted"); personVisitorNote.hidden = true;
   const personOwnerWrap = el("div", undefined, "stack"); personOwnerWrap.hidden = true;
+
+  const unifiedInviteCard = el("div", undefined, "card-box highlight"); unifiedInviteCard.hidden = true;
+  const unifiedInviteBtn = btn("Invite someone (Can view / Can edit / Admin)", "btn primary full");
+  unifiedInviteCard.append(
+    el("strong", "Invite a person to collaborate"),
+    el("p", "Creates a signed invite with the exact role you choose — your guest joins and gets access in one step.", "muted"),
+    unifiedInviteBtn,
+  );
+  const openOnLogInvites = () => {
+    const fn = (window as unknown as { __tendrilOpenInvites?: () => void }).__tendrilOpenInvites;
+    if (typeof fn === "function") {
+      try { (personOwnerWrap.closest("dialog") as HTMLDialogElement | null)?.close?.(); } catch { /* ignore */ }
+      fn();
+    }
+  };
+  unifiedInviteBtn.addEventListener("click", openOnLogInvites);
 
   const roleGrid = el("div", undefined, "role-grid");
   roleGrid.setAttribute("role", "radiogroup");
   roleGrid.setAttribute("aria-label", "Access level");
   const guestCard = btn("", "role-card"); guestCard.setAttribute("role", "radio"); guestCard.setAttribute("aria-checked", "true");
-  guestCard.append(el("strong", "Collaborator"), el("span", "Signs in to join the shared page"));
+  guestCard.append(el("strong", "Collaborator"), el("span", "Host-level access link (requires sign-in)"));
   const displayCard = btn("", "role-card"); displayCard.setAttribute("role", "radio"); displayCard.setAttribute("aria-checked", "false");
-  displayCard.append(el("strong", "Page-only link"), el("span", "Anyone with the link can open the published files"));
+  displayCard.append(el("strong", "Display / kiosk link"), el("span", "Read-only static files, no sign-in required"));
   roleGrid.append(guestCard, displayCard);
 
   const expiryWrap = el("div", undefined, "field");
@@ -227,7 +243,7 @@ export function createShareModal(
   });
   syncRoleUi();
 
-  personOwnerWrap.append(roleGrid, expiryWrap, emailField, labelField, viewField, createInviteBtn, readyCard);
+  personOwnerWrap.append(unifiedInviteCard, roleGrid, expiryWrap, emailField, labelField, viewField, createInviteBtn, readyCard);
   personPanel.append(personLoading, personOwnerWrap, personVisitorNote);
 
   // ─ Tab 3: Links & Pending Guest Requests ─
@@ -317,6 +333,7 @@ export function createShareModal(
       pendingList.append(li);
     }
 
+    unifiedInviteCard.hidden = typeof (window as unknown as { __tendrilOpenInvites?: unknown }).__tendrilOpenInvites !== "function";
     linksVisitor.hidden = !shared.ownerChecked || shared.canManage;
     linksHeader.hidden = !shared.canManage;
     linksList.hidden = !shared.canManage || active.length === 0;

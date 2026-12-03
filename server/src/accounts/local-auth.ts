@@ -197,6 +197,8 @@ export function renderAuthControls(
     parts.push(`<p class="notice danger" role="alert">Incorrect password. Please try again.</p>`);
   } else if (options?.error === "invalid_email") {
     parts.push(`<p class="notice danger" role="alert">Enter a valid email address to continue locally.</p>`);
+  } else if (options?.error === "cancelled") {
+    parts.push(`<p class="notice" role="status">Sign-in was cancelled. Choose a sign-in method below to try again.</p>`);
   }
 
   // The expected account's provider, when the address shows it, goes first as the primary button.

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { create, inDO, req } from './helpers';
-import { renderDashboardContent } from '../src/accounts/keys';
 
 describe('Zero-OAuth public visibility and security UX', () => {
   it('exposes visibility in _tendril/info, renders public-access security notices on _tendril/manage, and keeps admin routes 403 for anonymous openPublic callers', async () => {
@@ -43,38 +42,5 @@ describe('Zero-OAuth public visibility and security UX', () => {
     const rwManageHtml = await (await req(h.page_url + '_tendril/manage')).text();
     expect(rwManageHtml).toContain('Public · Open contributions');
     expect(rwManageHtml).toContain('Security notice:');
-  });
-
-  it('renders clear visibility badges on dashboard cards for public read-only and open-write pages', () => {
-    const rendered = renderDashboardContent({
-      origin: 'https://tendriller.dev',
-      who: 'owner@example.com',
-      email: 'owner@example.com',
-      planName: 'Free',
-      planId: 'free',
-      unlimitedHost: false,
-      inGracePeriod: false,
-      limits: { activePages: 10, residents: 3, agents: 3 },
-      tendrils: [
-        { id: 'aaaaaaaaaaaa', lifetime: 'ad_hoc', state: 'active', created_at: Date.now() },
-        { id: 'bbbbbbbbbbbb', lifetime: 'ad_hoc', state: 'active', created_at: Date.now() },
-      ],
-      summaries: [
-        {
-          name: 'Public Status', page_url: 'https://aaaaaaaaaaaa.pages.tendriller.dev/s/k/',
-          version: 1, held: false, bytes: 1024, agents: 1, guests_waiting: 0,
-          open_readers: true, open_writers: false, last_activity: null,
-        },
-        {
-          name: 'Community Board', page_url: 'https://bbbbbbbbbbbb.pages.tendriller.dev/s/k/',
-          version: 1, held: false, bytes: 1024, agents: 1, guests_waiting: 0,
-          open_readers: true, open_writers: true, last_activity: null,
-        },
-      ],
-      agents: [],
-      grants: new Map(),
-    });
-    expect(rendered.body).toContain('Public · Read-only');
-    expect(rendered.body).toContain('Public · Open write');
   });
 });

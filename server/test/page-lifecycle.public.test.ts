@@ -253,22 +253,6 @@ describe("page lifecycle", () => {
       // The agent API shares the contract, restricted to the agent's granted pages.
       const agentList = await (await agentReq(agent.token, "GET", "/api/agent/pages?search=first")).json() as any;
       expect(agentList.pages.map((p: any) => p.id)).toEqual([owner.id]);
-
-      // The dashboard renders one page of the index with search, filters, meters and a pager.
-      const html = await (await dashboard(owner, "/dashboard?q=session&state=archived")).text();
-      expect(html).toContain('id="pages-q"');
-      expect(html).toContain("Showing 20 of 20 matching");
-      expect(html).toContain("Active pages");
-      expect(html).toContain("Host storage");
-      const all = await (await dashboard(owner, "/dashboard")).text();
-      // Active pages as cards, then a collapsible archived row list with its own search and paging.
-      expect(all).toMatch(/Showing 25 of 41/);
-      expect(all).toContain('rel="next"');
-      expect(all).toContain("Archived (20)");
-      expect(all.match(/<tr data-lifecycle="archived">/g)).toHaveLength(20);
-      const archivedPage = await (await dashboard(owner, "/dashboard?aq=session-3&asize=25")).text();
-      expect(archivedPage).toMatch(/<details class="card archived-panel" id="archived" open>/);
-      expect(archivedPage.match(/<tr data-lifecycle=/g)).toHaveLength(5); // session-3, -30, -33, -36, -39
     } finally {
       await env.ACCOUNTS.prepare("UPDATE service_state SET account_page_cap = 20, account_resident_cap = 20, account_storage_cap = 1073741824 WHERE id = 1").run();
     }

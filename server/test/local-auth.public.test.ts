@@ -47,8 +47,10 @@ describe("local dev and self-hosted password sign-in", () => {
     expect(await me.json()).toMatchObject({ email: "dev@localhost" });
 
     const dash = await route(new Request(`${localOrigin}/dashboard`, { headers: { Cookie: cookie } }), localEnv);
-    expect(dash.status).toBe(200);
-    expect(await dash.text()).toContain("dev@localhost");
+    expect(dash.status).toBe(302);
+    const billing = await route(new Request(`${localOrigin}/dashboard/billing`, { headers: { Cookie: cookie } }), localEnv);
+    expect(billing.status).toBe(200);
+    expect(await billing.text()).toContain("dev@localhost");
 
     // Logout revokes the session and clears the cookie.
     const logout = await route(new Request(`${localOrigin}/auth/logout`, {

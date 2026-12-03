@@ -520,19 +520,19 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(html).toContain("3.0 GB complimentary excluded");
   });
 
-  it("redirects signed-in users from / and /auth to /dashboard, supports /?home=1, and shows contextual upgrade card on /dashboard", async () => {
+  it("redirects signed-in users from / and /auth to Home/dashboard, supports /?home=1, and reflects plans on /dashboard/billing", async () => {
     const h = await create();
 
-    // Signed-in GET / -> 302 /dashboard (with Vary: Cookie)
+    // Signed-in GET / -> 302 auto-provisioned Personal Home (or recovery fallback), with Vary: Cookie
     const rootRes = await route(new Request(`${BASE}/`, {
       method: "GET",
       headers: { Cookie: h.session! },
     }), env);
     expect(rootRes.status).toBe(302);
-    expect(rootRes.headers.get("Location")).toBe("/dashboard");
+    expect(rootRes.headers.get("Location")).toBeTruthy();
     expect(rootRes.headers.get("Vary")).toBe("Cookie");
 
-    // Signed-in GET /?home=1 -> 200 landing page with signed-in Dashboard link
+    // Signed-in GET /?home=1 -> 200 landing page
     const explicitHome = await route(new Request(`${BASE}/?home=1`, {
       method: "GET",
       headers: { Cookie: h.session! },
@@ -542,7 +542,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(homeHtml).toContain("Room to grow");
     expect(homeHtml).toContain('href="/dashboard"');
 
-    // Signed-in GET /auth -> 302 /dashboard (or requested return_to)
+    // Signed-in GET /auth -> 302 requested return_to
     const authRes = await route(new Request(`${BASE}/auth?return_to=%2Fdashboard%2Fbilling`, {
       method: "GET",
       headers: { Cookie: h.session! },
@@ -550,35 +550,28 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(authRes.status).toBe(302);
     expect(authRes.headers.get("Location")).toBe("/dashboard/billing");
 
-    // Dashboard on Free plan shows "Want more tendrils?" upgrade card and Home link
-    const dashFree = await route(new Request(`${BASE}/dashboard`, {
+    // /dashboard/billing reflects Free, Pro, and Team plans cleanly
+    const billingFree = await route(new Request(`${BASE}/dashboard/billing`, {
       method: "GET",
       headers: { Cookie: h.session! },
     }), env);
-    expect(dashFree.status).toBe(200);
-    const dashFreeHtml = await dashFree.text();
-    expect(dashFreeHtml).toContain('href="/?home=1"');
-    expect(dashFreeHtml).toContain("Want more tendrils?");
-    expect(dashFreeHtml).toContain("Upgrade to Pro");
+    expect(billingFree.status).toBe(200);
+    expect(await billingFree.text()).toContain("Free plan");
 
-    // Dashboard on Pro plan shifts prompt to Team upgrade
     await applyPlanToAccount(env, h.account!, "pro");
-    const dashPro = await route(new Request(`${BASE}/dashboard`, {
+    const billingPro = await route(new Request(`${BASE}/dashboard/billing`, {
       method: "GET",
       headers: { Cookie: h.session! },
     }), env);
-    const dashProHtml = await dashPro.text();
-    expect(dashProHtml).toContain("Need room for a bigger team?");
-    expect(dashProHtml).toContain("Upgrade to Team");
+    expect(billingPro.status).toBe(200);
+    expect(await billingPro.text()).toContain("Pro plan");
 
-    // Dashboard on Team plan does not show an upgrade card
     await applyPlanToAccount(env, h.account!, "team");
-    const dashTeam = await route(new Request(`${BASE}/dashboard`, {
+    const billingTeam = await route(new Request(`${BASE}/dashboard/billing`, {
       method: "GET",
       headers: { Cookie: h.session! },
     }), env);
-    const dashTeamHtml = await dashTeam.text();
-    expect(dashTeamHtml).not.toContain("Want more tendrils?");
-    expect(dashTeamHtml).not.toContain("Need room for a bigger team?");
+    expect(billingTeam.status).toBe(200);
+    expect(await billingTeam.text()).toContain("Team plan");
   });
 });

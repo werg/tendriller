@@ -10,6 +10,7 @@ import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
+import { ensureDeclaredGroups } from '@tendriller/core/groups';
 import { initializePageFork } from '@tendriller/core/branches';
 import { browserBranchExtensions } from '@tendriller/core/browser-branches';
 import { collectDecryptedPublications, openPrivateRelease } from '@tendriller/core/private-publication';
@@ -275,6 +276,35 @@ export function servePageWorker({
               },
             });
             const baseHref = new URL('_tendril/', pageApiBase(configuration)).href;
+            const effectiveTopics = definition?.topics ?? topics ?? {};
+            const effectiveImports = definition?.imports ?? imports ?? {};
+            let declaredGroupsPromise = null;
+            const runEnsureDeclaredGroups = () => {
+              if (!configuration?.groups || typeof configuration.groups !== 'object') return Promise.resolve([]);
+              if (declaredGroupsPromise) return declaredGroupsPromise;
+              declaredGroupsPromise = ensureDeclaredGroups(session, device.store, {
+                groups: configuration.groups,
+                topics: effectiveTopics,
+                imports: effectiveImports,
+              }).then(async results => {
+                if (results.some(r => r.status === 'created' || r.status === 'updated')) {
+                  await admission?.refresh?.().catch(() => {});
+                }
+                return results;
+              }).catch(() => []).finally(() => { declaredGroupsPromise = null; });
+              return declaredGroupsPromise;
+            };
+            const groupsEnsureExtension = Object.freeze({
+              async call(name) {
+                if (name !== 'groups.ensureDeclared') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
+                return runEnsureDeclaredGroups();
+              },
+            });
+            if (configuration?.groups && typeof configuration.groups === 'object') {
+              const maybeEnsure = st => { if (st?.phase === 'admitted') void runEnsureDeclaredGroups(); };
+              admission.extensions.subscribe?.(msg => { if (msg?.topic === 'admission') maybeEnsure(msg.state); });
+              void admission.extensions.call('admission.state', []).then(maybeEnsure).catch(() => {});
+            }
             const custom = typeof extraExtensions === 'function' ? extraExtensions({ session, admission, opened }) : [];
             if (reducerHost) {
               const startWorkers = setTimeout(() => { reducerHost.start?.(); }, REDUCER_WORKERS_AFTER_OPEN_MS);
@@ -286,6 +316,7 @@ export function servePageWorker({
               hostedMcpExtensions({ session, admission, base: baseHref }),
               pubRecoveryExtension,
               privatePubExtension,
+              groupsEnsureExtension,
               browserBranchExtensions({ session, opened }),
               ...(Array.isArray(custom) ? custom : custom ? [custom] : []),
             ];
