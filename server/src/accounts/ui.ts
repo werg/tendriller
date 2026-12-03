@@ -482,7 +482,7 @@ input[type=checkbox]:disabled{opacity:.5;cursor:default}
 .search-field .search-go{position:absolute;right:.3rem;top:50%;transform:translateY(-50%);min-height:2.15rem;padding:.3rem .8rem;border-radius:999px}
 .search-field:has(.search-go) input{padding-right:5.2rem}
 /* Segmented filter chips (links, so filters work without JavaScript) */
-.chips{display:flex;gap:.4rem;overflow-x:auto;scrollbar-width:none;padding:2px;margin:-2px;-webkit-overflow-scrolling:touch}
+.chips{display:flex;flex-wrap:wrap;gap:.4rem;padding:2px;margin:-2px}
 .chips::-webkit-scrollbar{display:none}
 .chip{display:inline-flex;align-items:center;gap:.35rem;flex:none;min-height:2.25rem;padding:.3rem .85rem;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--muted);font-size:.85rem;font-weight:640;text-decoration:none;white-space:nowrap;transition:background .14s,border-color .14s,color .14s}
 .chip:hover{border-color:var(--green);color:var(--ink)}

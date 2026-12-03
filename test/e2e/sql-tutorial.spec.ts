@@ -43,7 +43,7 @@ async function retainUncertainIntent(page: Page, intent: Record<string, unknown>
   }, { intent });
 }
 async function proposalOf(page: Page) {
-  const text = await page.locator('#result').innerText();
+  const text = await page.locator('#result').textContent() ?? '';
   return /^Op ID ([a-f0-9]{64})$/m.exec(text)?.[1];
 }
 

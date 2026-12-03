@@ -115,6 +115,25 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     assert.equal(new URL(page.url()).hash, '#~review/');
   });
 
+  for (const assetBase of ['/immutable/release/', 'https://assets.example/release/', '?assets=1']) {
+    await t.test(`sheet links remain in the document with asset base ${assetBase}`, async t2 => {
+      const page = await open(t2, { url: base + '?view=notes#~review/' });
+      await page.evaluate(href => {
+        window.navigationMarker = 'retained';
+        const node = document.createElement('base'); node.href = href; document.head.prepend(node);
+      }, assetBase);
+      await page.getByRole('searchbox', { name: 'Search items' }).fill('rice');
+      await page.getByRole('link', { name: /Basmati rice/ }).click();
+      await page.getByRole('heading', { name: 'Basmati rice', level: 2 }).waitFor();
+      assert.equal(await page.evaluate(() => window.navigationMarker), 'retained');
+      assert.equal(new URL(page.url()).pathname, '/ui/showcase.html');
+      assert.equal(new URL(page.url()).search, '?view=notes');
+      await page.keyboard.press('Escape');
+      await page.waitForURL(/#~review\/$/);
+      assert.equal(await page.evaluate(() => window.navigationMarker), 'retained');
+    });
+  }
+
   await t.test('collection search, filters, keyboard and empty results', async t2 => {
     const page = await open(t2);
     const search = page.getByRole('searchbox', { name: 'Search items' });
