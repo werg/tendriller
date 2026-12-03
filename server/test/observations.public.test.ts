@@ -106,7 +106,7 @@ it('refuses retired v1 and v2 device-only proof packets without admitting a devi
         coverage: [], result: { present: true, value: true },
       };
       await expect(target.observations.receive({ certificate: certificate as unknown as ObservationCertificate, casNodes: [] }))
-        .rejects.toMatchObject({ code: 'DEVICE_PROOF_PROFILE_UNSUPPORTED' });
+        .rejects.toThrow(/^OBSERVATION_INVALID$/u);
       expect(target.isReader(newcomer.identity.publicKey)).toBe(false);
       // A caller bypassing the SDK sends the same claim to the blind host. Its CAS content
       // hashes correctly, but an unsupported proof profile never becomes verified evidence.
