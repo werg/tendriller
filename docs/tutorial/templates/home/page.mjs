@@ -152,10 +152,17 @@ const systemSheet = mountSheet({
   },
 });
 
-function homeFetch(path, options) {
+function pageApiUrl(path) {
   // <base> points at immutable UI assets; account and Steward APIs live under
   // the opened page link, including its current /s/<key>/ access prefix.
-  return fetch(new URL(path, pageApiBase(configuration)), options);
+  // Recovery is also offered while configuration is still loading. In that
+  // interval use this origin's root; pageApiBase still preserves the live link.
+  const configured = configuration ?? { page_url: new URL('/', location.href).href };
+  return new URL(path, pageApiBase(configured)).href;
+}
+
+function homeFetch(path, options) {
+  return fetch(pageApiUrl(path), options);
 }
 
 async function accountPost(path, body, method = 'POST') {
@@ -1848,7 +1855,7 @@ async function renderTemplates() {
 
 function recoveryHref(reason = 'locked') {
   const origin = String(accountOverview?.serviceOrigin || configuration?.serviceOrigin || '').replace(/\/+$/u, '');
-  if (!origin) return `./_tendril/recovery?reason=${encodeURIComponent(reason)}`;
+  if (!origin) return pageApiUrl(`./_tendril/recovery?reason=${encodeURIComponent(reason)}`);
   return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
 }
 

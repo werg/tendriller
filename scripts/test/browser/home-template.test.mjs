@@ -127,6 +127,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     .replace('<head>', `<head><base href="${publicationPath}">`);
   let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
   let stewardExited = false;
+  let serviceOrigin = 'https://tendriller.dev';
   const apiRequests = [];
 
   const server = createServer((req, res) => {
@@ -165,7 +166,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     if (url.pathname === '/_tendril/account/overview') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
-        serviceOrigin: 'https://tendriller.dev',
+        serviceOrigin,
         pageBaseDomain: 'tendriller.site',
         starterPrompt: 'Read https://tendriller.dev/agent.md and build me an app.',
         account: {
@@ -299,6 +300,36 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);
     await context.close();
   }
+  // Without a service origin the recovery fallback still belongs to the live
+  // page API, not the immutable publication selected by the document's <base>.
+  serviceOrigin = '';
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(baseUrl, { waitUntil: 'networkidle' });
+  await page.waitForSelector('text=Project Roadmap');
+  await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [] }));
+  await page.waitForSelector('[data-action="home-recovery-link"]');
+  assert.equal(await page.getAttribute('[data-action="home-recovery-link"]', 'href'), `${baseUrl}_tendril/recovery?reason=locked`);
+
+  // The ten-second boot recovery timer can run before configuration arrives.
+  // Keep the real timer and delay only that response; recovery must still use
+  // the opened /s/ link rather than the immutable publication or a missing base.
+  const slowContext = await browser.newContext();
+  t.after(() => slowContext.close());
+  const slowPage = await slowContext.newPage();
+  const bootError = new Promise((_, reject) => slowPage.on('pageerror', reject));
+  let releaseConfiguration;
+  const configurationGate = new Promise(resolve => { releaseConfiguration = resolve; });
+  await slowPage.route('**/configuration.json', async route => { await configurationGate; await route.continue(); });
+  try {
+    await slowPage.goto(baseUrl, { waitUntil: 'commit' });
+    await Promise.race([slowPage.waitForSelector('[data-action="home-recovery-link"]', { timeout: 15_000 }), bootError]);
+    assert.equal(await slowPage.getAttribute('[data-action="home-recovery-link"]', 'href'), `${baseUrl}_tendril/recovery?reason=boot`);
+  } finally {
+    releaseConfiguration();
+  }
+  await slowPage.waitForSelector('text=Project Roadmap');
   assert(apiRequests.every(({ path }) => path.startsWith(`${pagePath}_tendril/`)), 'every Home API uses the opened page link');
   assert(apiRequests.some(({ path, method }) => path === `${pagePath}_tendril/participants/steward/exit` && method === 'POST'));
 });
