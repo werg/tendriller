@@ -7,7 +7,7 @@ import { createPageFork, decodePageFork, encodePageFork, initializePageFork, ini
 import { openPrivateRelease, publishPrivateRelease } from '../../session/private-publication.mjs';
 import { createSourceRepo, defaultGitIdentity } from '../../session/source.mjs';
 
-const hostKey = 'cd'.repeat(32), encode = text => new TextEncoder().encode(text);
+const hostKey = 'cd'.repeat(1952), encode = text => new TextEncoder().encode(text);
 const KEEP = `export default { reduce(state, tx) { return { ok: true, state: { value: tx.payload.value } }; }, query(state) { return state; } };`;
 const OMIT = `// PRIVATE_OMITTED_REDUCER_8124\n${KEEP}`;
 
@@ -28,7 +28,7 @@ async function fixture(t) {
   const targetStore = new MemoryBytesStore();
   const target = await openApplicationDevice({ store: targetStore, create: true });
   const fork = options => createPageFork(source, { creatorPublicKey: target.identity.publicKey,
-    wrapKey: target.wrapKey.publicKey, pqWrapKey: target.pqWrapKey.publicKey, hostKey, ...options });
+    wrapKey: target.wrapKey.publicKey, hostKey, ...options });
   const open = async prepared => {
     const child = await createApplicationSession({ device: target, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
       epochKeys: new Map([[0, prepared.epoch0Key]]) });
