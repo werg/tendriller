@@ -192,7 +192,7 @@ export async function openPage(context) {
       switch (request.action) {
         case 'configure':
           // The harness learns the enrolled browser key after the agent program started.
-          assert.match(request.browserDeviceId, /^[a-f0-9]{64}$/);
+          assert.match(request.browserDeviceId, /^[a-f0-9]{3904}$/);
           if (browserDeviceId === request.browserDeviceId) return { configured: true };
           assert.equal(browserDeviceId, null, 'One qualified browser device per agent program lifetime.');
           browserDeviceId = request.browserDeviceId;

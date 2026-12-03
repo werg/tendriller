@@ -1,4 +1,4 @@
-import { INFERENCE_TOPICS, INFERENCE_LIMITS, normalizeEvidenceType, digestPattern, validId, inferenceError, sha256, jsonCopy, abortable } from './inference-protocol.mjs';
+import { INFERENCE_TOPICS, INFERENCE_LIMITS, normalizeEvidenceType, digestPattern, validDeviceId, deviceFingerprint, validId, inferenceError, sha256, jsonCopy, abortable } from './inference-protocol.mjs';
 
 /**
  * Browser-side analysis adapter for createReviewedInput({ analyze }). No HTTP
@@ -7,7 +7,7 @@ import { INFERENCE_TOPICS, INFERENCE_LIMITS, normalizeEvidenceType, digestPatter
  */
 export function createPeerInferenceClient({ session, workerDeviceId, prompt,
   maxEvidenceBytes = INFERENCE_LIMITS.evidenceBytes, timeoutMs = 45_000 }) {
-  if (!digestPattern.test(workerDeviceId) || typeof prompt !== 'string' || !prompt.trim() || prompt.length > INFERENCE_LIMITS.promptCharacters
+  if (!validDeviceId(workerDeviceId) || !validDeviceId(session.identity.publicKey) || typeof prompt !== 'string' || !prompt.trim() || prompt.length > INFERENCE_LIMITS.promptCharacters
     || !Number.isSafeInteger(maxEvidenceBytes) || maxEvidenceBytes < 1 || maxEvidenceBytes > INFERENCE_LIMITS.evidenceBytes
     || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) throw inferenceError('invalid');
   let active = null, closed = false;
@@ -24,10 +24,10 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
       const lifetime = signal ? AbortSignal.any([owner.signal, signal]) : owner.signal;
       const deadline = setTimeout(() => owner.abort(inferenceError('deadline')), timeoutMs);
       const requestId = crypto.randomUUID();
-      let reference = null, dispatched = false, iterator;
+      let reference = null, dispatched = false, iterator, workerFingerprint, recipientFingerprint;
       const cancelRemote = () => {
         if (!dispatched) return;
-        void session.signals.send(INFERENCE_TOPICS.cancel, { workerDeviceId, requestId },
+        void session.signals.send(INFERENCE_TOPICS.cancel, { workerFingerprint, requestId },
           { ttlMs: 5000, signal: AbortSignal.timeout(2000) }).catch(() => {});
       };
       lifetime.addEventListener('abort', cancelRemote, { once: true });
@@ -40,8 +40,11 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
           for (;;) {
             const next = await iterator.next();
             if (next.done) throw lifetime.reason ?? inferenceError('unavailable');
-            const item = next.value, reply = item.payload;
-            if (item.authorId !== workerDeviceId || item.scope !== session.applicationId || !reply || reply.recipient !== session.identity.publicKey
+            const item = next.value;
+            if (item.authorId !== workerDeviceId || item.scope !== session.applicationId) continue;
+            let reply;
+            try { reply = jsonCopy(item.payload, INFERENCE_LIMITS.wireBytes); } catch { continue; }
+            if (!reply || reply.recipientFingerprint !== recipientFingerprint
               || reply.requestId !== requestId || reply.candidateId !== captured.id || reply.sha256 !== captured.sha256
               || !reference || reply.contentId !== reference.id) continue;
             if (reply.kind === 'error') throw inferenceError(reply.code);
@@ -52,15 +55,19 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
         // A subscription failure while staging must not become an unhandled
         // rejection; the same promise is still awaited for its actual outcome.
         response.catch(() => {});
+        [workerFingerprint, recipientFingerprint] = await abortable(Promise.all([
+          deviceFingerprint(workerDeviceId), deviceFingerprint(session.identity.publicKey),
+        ]), lifetime);
         const bytes = new Uint8Array(await abortable(captured.blob.arrayBuffer(), lifetime));
         if (await abortable(sha256(bytes), lifetime) !== captured.sha256) throw inferenceError('source');
         // Content references accept a canonical type/subtype, not MIME
         // parameters. Keep the original Blob and bytes; do not transcode.
         reference = await abortable(session.content.put(bytes, { mediaType, signal: lifetime }), lifetime);
         lifetime.throwIfAborted();
+        const request = jsonCopy({ workerFingerprint, requestId, candidateId: captured.id,
+          sha256: captured.sha256, reference, context: captured.context, prompt }, INFERENCE_LIMITS.wireBytes);
         dispatched = true;
-        await session.signals.send(INFERENCE_TOPICS.request, { workerDeviceId, requestId, candidateId: captured.id,
-          sha256: captured.sha256, reference, context: captured.context, prompt }, { ttlMs: 30_000, signal: lifetime });
+        await session.signals.send(INFERENCE_TOPICS.request, request, { ttlMs: 30_000, signal: lifetime });
         const suggestion = await abortable(response, lifetime);
         lifetime.throwIfAborted();
         return { suggestion, source: { candidateId: captured.id, sha256: captured.sha256, reference: structuredClone(reference) } };

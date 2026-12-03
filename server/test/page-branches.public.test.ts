@@ -1,3 +1,4 @@
+import { MLDSA65_SIGNATURE_BYTES } from '@chronolog/authority';
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { create, inDO, ownerHeaders, req } from './helpers';
@@ -121,10 +122,10 @@ it('initializes an open page fork from its signed origin and relays original par
     const writerEnvelope = inherited.find(bytes => bytesToHex(decodeEncryptedEnvelope(bytes).author) === parentWriter.identity.publicKey)!;
     expect(writerEnvelope).toBeDefined();
     const parsed = decodeEncryptedEnvelope(writerEnvelope);
-    expect(parsed.mailboxTag).toHaveLength(3309);
+    expect(parsed.mailboxTag).toHaveLength(MLDSA65_SIGNATURE_BYTES);
     const { mailboxTag: _tag, ...withoutProof } = parsed;
     const unsigned = encodeEncryptedEnvelope(withoutProof);
-    const forgedTag = encodeEncryptedEnvelope({ ...parsed, mailboxTag: new Uint8Array(3309) });
+    const forgedTag = encodeEncryptedEnvelope({ ...parsed, mailboxTag: new Uint8Array(MLDSA65_SIGNATURE_BYTES) });
     const rejected = await syncRequest(page.ownerSync, 'mailbox', [unsigned, forgedTag]);
     expect(rejected.status).toBe(200);
     expect(rejected.rejected.map(item => item.code)).toEqual(['signature', 'signature']);

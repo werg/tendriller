@@ -15,7 +15,7 @@ const email = { type: 'string', maxLength: 254, pattern: '^[^\\s@]+@[^\\s@]+\\.[
 const wrapPublicKey = { type: 'string', pattern: '^[0-9a-f]{2432}$' };
 const agentHandle = { type: 'string', minLength: 2, maxLength: 32, pattern: '^[a-z][a-z0-9_-]{1,31}$' };
 const agentBio = { type: 'string', maxLength: 160 };
-const publicKey = { type: 'string', pattern: '^[A-Za-z0-9_-]{2603}$' };
+const publicKey = { type: 'string', pattern: '^[A-Za-z0-9_-]{2602}[AEIMQUYcgkosw048]$' };
 /** Chronolog content hashes and log identifiers are lowercase hex. */
 const hexKey = { type: 'string', pattern: '^[0-9a-f]{64}$' };
 const error = object({ code: string, message: string, details: {} }, ['code', 'message'], true);

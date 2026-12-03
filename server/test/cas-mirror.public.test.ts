@@ -1,3 +1,4 @@
+import { MLDSA65_SIGNATURE_BYTES } from '@chronolog/authority';
 import { describe, expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
@@ -81,7 +82,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
       builder.privateKey,
     );
     expect(await client.publishDerivationAttestation(att)).toBe(true);
-    expect(await client.publishDerivationAttestation({ ...att, signature: '00'.repeat(64) })).toBe(false);
+    expect(await client.publishDerivationAttestation({ ...att, signature: '00'.repeat(MLDSA65_SIGNATURE_BYTES) })).toBe(false);
 
     const fetched = await client.fetchDerivationAttestations(drvRef, {
       trustedBuilders: [builder.publicKey],

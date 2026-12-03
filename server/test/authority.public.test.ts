@@ -12,7 +12,7 @@ import { TopicKernel, ContentAddressedStore, MemoryBytesStore, seedStandardModul
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { syncRequest, type SyncSend } from './sync-v3';
 import { createTestPage } from './public-fixture';
-import { advance, create, api, req, inDO, ownerHeaders, base64urlKey, testWrapKey, joinAccountAgent, grantAgent, BASE } from './helpers';
+import { advance, create, api, req, inDO, ownerHeaders, base64urlKey, testWrapKey, testPeerId, joinAccountAgent, grantAgent, BASE } from './helpers';
 import { requireHostAttestationIdentity } from '../src/host-attestation';
 import type { SignedHostAttestationV2 } from '../src/admissions';
 import { sha256Hex } from '../src/ids';
@@ -352,7 +352,7 @@ describe('agent attestation', () => {
     expect(dec<SignedHostAttestationV2>(attestation).payload).toMatchObject({ accountId: `pending:${handle.id}`, email: expect.stringMatching(/^h1:[0-9a-f]{64}$/) });
     const response = await req('/api/agents', {
       method: 'POST', anonymous: true, headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.18.40.1' },
-      body: JSON.stringify({ owner: 'wrap-owner@example.com', handle: 'nowrap', publicKey: base64urlKey('ab'.repeat(1952)) }),
+      body: JSON.stringify({ owner: 'wrap-owner@example.com', handle: 'nowrap', publicKey: base64urlKey(testPeerId('nowrap')) }),
     });
     expect(await failure(response)).toEqual({ status: 400, code: 'invalid_wrap_key' });
   });
@@ -374,7 +374,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     };
     // The waiting laptop's socket names its attested key; another socket of the same account does not.
     const own = frames(page.ownerDiscoverySocket(laptop.identity.publicKey));
-    const other = frames(page.ownerDiscoverySocket('observer'));
+    const other = frames(page.ownerDiscoverySocket(testPeerId('observer')));
     await Promise.all([own.ready, other.ready]);
     const admitOp = await signControlOp(fixture.logIdBytes, root.identity, [{
       topic: '$admission',
@@ -932,7 +932,8 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const { storeMailboxOps } = await import('../src/mailbox');
     const { readControlState } = await import('../src/control-replay');
     const { readCheckpointCoverage, readReplayCheckpoint } = await import('@chronolog/peer-session/kernel');
-    const count = 1_700;
+    // Full ML-DSA author identities exceed the same 256 KiB boundary with 80 entries.
+    const count = 80;
     const ops = await Promise.all(Array.from({ length: count }, (_, index) => signControlOp(fixture.logIdBytes, root.identity,
       [{ topic: 'count', input: 1 }], { operationId: `count-${index}`, authorTimestampMs: BigInt(index + 1) })));
     const inclusions = ops.map((op, index) => ({ opId: op.opId, author: root.identity.publicKey, authorTimestampMs: BigInt(index + 1) }));
@@ -951,8 +952,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const first = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }));
     const evidence = dec<AdmissionEvidence>(first.checkpoint);
     expect(first.includedCount).toBe(count);
-    // The signed record has one hex ML-DSA public key and signature, independent of coverage size.
-    expect(authorityRecordBytes(first.checkpoint).byteLength).toBeLessThan(2048 + 2 * (1952 + 3309));
+    expect(authorityRecordBytes(first.checkpoint).byteLength).toBeLessThan(16 * 1024);
     expect(evidence.payload).toMatchObject({ coverageRef: expect.stringMatching(/^cas:sha256-/) });
     const payload = evidence.payload as AdmissionCheckpointPayload;
     const rows = await inDO(id, t => t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas'));

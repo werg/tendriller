@@ -6,6 +6,7 @@ import { createPageGenesis } from '../../session/admission.mjs';
 import { authorityRecord, authorityRecordBytes, type HostApplication } from '../../contract/authority.mjs';
 import { createTestPage } from './public-fixture';
 import { syncPullAll, syncRequest } from './sync-v3';
+import { testPeerId } from './helpers';
 
 async function fixture(privateLog: boolean) {
   const page = await createTestPage();
@@ -44,7 +45,7 @@ for (const privateLog of [true, false]) {
     const f = await fixture(privateLog);
     let observer: ApplicationSession | undefined;
     try {
-      const admitted = 'be'.repeat(1952);
+      const admitted = testPeerId('included-reader');
       const op = await f.child.submit({ visibility: 'public', updates: [{ topic: '$admission', input: {
         action: 'setMember', member: { publicKey: admitted, reader: true, writer: false, administrator: false },
       } }], awaitMaterialized: true });

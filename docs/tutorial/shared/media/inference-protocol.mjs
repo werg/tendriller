@@ -1,7 +1,10 @@
 // Authenticated session signals are visible to application readers. A target
 // device is routing metadata, not a private recipient or a grant of authority.
 export const INFERENCE_TOPICS = Object.freeze({ request: 'media/inference/request', cancel: 'media/inference/cancel', reply: 'media/inference/reply' });
-export const INFERENCE_LIMITS = Object.freeze({ evidenceBytes: 8 * 1024 * 1024, contextBytes: 4096, suggestionBytes: 6000, promptCharacters: 2000 });
+// Request and reply JSON share this budget with the full ML-DSA-65 signer and
+// signature in a 16 KiB signal frame. Individual field limits are additional
+// bounds, not a promise that every field's maximum fits together.
+export const INFERENCE_LIMITS = Object.freeze({ evidenceBytes: 8 * 1024 * 1024, wireBytes: 10_000, contextBytes: 4096, suggestionBytes: 6000, promptCharacters: 2000 });
 export const IMAGE_TYPES = Object.freeze(['image/jpeg', 'image/png', 'image/webp']);
 // Bounded clips use the same immutable evidence transport. Provider support is
 // separate: the bundled OpenAI image adapter deliberately rejects audio.
@@ -19,6 +22,7 @@ export function normalizeEvidenceType(type) {
 }
 export function isEvidenceType(type) { return normalizeEvidenceType(type) !== null; }
 export const digestPattern = /^[a-f0-9]{64}$/u;
+export const validDeviceId = value => typeof value === 'string' && /^[a-f0-9]{3904}$/u.test(value);
 export const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value);
 export function inferenceError(code) {
   const messages = { cancelled: 'Analysis was cancelled. No suggestion was accepted.', deadline: 'Analysis timed out. Retry only if you want a new provider request.',
@@ -31,6 +35,12 @@ export function inferenceError(code) {
 export async function sha256(bytes) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(value => value.toString(16).padStart(2, '0')).join('');
 }
+// Hash every decoded public-key byte for compact routing. Authorization still
+// compares the complete identity from the authenticated signal envelope.
+export async function deviceFingerprint(publicKey) {
+  if (!validDeviceId(publicKey)) throw inferenceError('invalid');
+  return sha256(Uint8Array.from(publicKey.match(/../gu), value => Number.parseInt(value, 16)));
+}
 export function jsonCopy(value, maximum) {
   const encoded = JSON.stringify(value);
   if (typeof encoded !== 'string' || new TextEncoder().encode(encoded).length > maximum) throw inferenceError('invalid');
@@ -42,10 +52,10 @@ export function requestFingerprint(value) {
       : `{${Object.keys(item).sort().map(key => `${JSON.stringify(key)}:${canonical(item[key])}`).join(',')}}`;
   return canonical(value);
 }
-export function validRequest(value, { applicationId, workerDeviceId, maxEvidenceBytes }) {
+export function validRequest(value, { applicationId, workerFingerprint, maxEvidenceBytes }) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).sort().join(',') !== 'candidateId,context,prompt,reference,requestId,sha256,workerDeviceId'
-    || value.workerDeviceId !== workerDeviceId || !validId(value.requestId) || !validId(value.candidateId)
+    || Object.keys(value).sort().join(',') !== 'candidateId,context,prompt,reference,requestId,sha256,workerFingerprint'
+    || value.workerFingerprint !== workerFingerprint || !validId(value.requestId) || !validId(value.candidateId)
     || !digestPattern.test(value.sha256) || typeof value.prompt !== 'string' || !value.prompt.trim()
     || value.prompt.length > INFERENCE_LIMITS.promptCharacters) throw inferenceError('invalid');
   const ref = value.reference;
