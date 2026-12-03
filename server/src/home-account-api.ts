@@ -327,6 +327,9 @@ export async function handleHomeAccountRequest(
   if (sub === 'account/pages/bulk' && m === 'POST') {
     const body = await readJson(req, 16 * 1024);
     const action = typeof body.action === 'string' ? body.action : '';
+    if (['archive', 'delete', 'delete_host_data'].includes(action) && Array.isArray(body.ids) && body.ids.includes(t.tid)) {
+      requireOwnerBrowser('Archiving or deleting your Personal Home Tendril requires your browser session.');
+    }
     const results = await bulkLifecycle(t.env, accountId, action, body.ids, actor,
       id => removeOwnedPage(t.env, accountId, id));
     return json({ action, results, usage: await lifecycleUsage(t.env, accountId) }, 200, HEADERS);
@@ -386,6 +389,7 @@ export async function handleHomeAccountRequest(
 
   const grantMatch = /^account\/t\/([a-z2-7]{12})\/agents$/.exec(sub);
   if (grantMatch && m === 'POST') {
+    requireOwnerBrowser('Changing agent page grants requires your browser session.');
     const body = await readJson(req, 4096);
     if (typeof body.agent !== 'string' || typeof body.granted !== 'boolean') {
       throw new HttpError(400, 'bad_request', 'Expected { agent, granted }');
@@ -416,6 +420,9 @@ export async function handleHomeAccountRequest(
 
   const delMatch = /^account\/t\/([a-z2-7]{12})\/delete$/.exec(sub);
   if (delMatch && m === 'POST') {
+    if (delMatch[1] === t.tid) {
+      requireOwnerBrowser('Deleting your Personal Home Tendril requires your browser session.');
+    }
     await removeOwnedPage(t.env, accountId, delMatch[1]);
     return json({ deleted: true, id: delMatch[1] }, 200, HEADERS);
   }
@@ -438,7 +445,8 @@ export async function handleHomeAccountRequest(
     const name = isPlainObject(body) && typeof body.name === 'string' ? body.name.trim() : undefined;
     const org = isPlainObject(body) && typeof body.org === 'string' && body.org.trim() ? body.org.trim() : null;
     const mode: StewardMode = isPlainObject(body) && body.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
-    const created = await provisionHomeWithSteward(t.env, { accountId, name, org, mode });
+    const replaceExisting = isPlainObject(body) && (body.replace === true || body.replaceExisting === true);
+    const created = await provisionHomeWithSteward(t.env, { accountId, name, org, mode, replaceExisting });
     return json(created, 201, HEADERS);
   }
 
