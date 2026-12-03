@@ -2,6 +2,7 @@
 // exactly the folded (held) envelope ids. Real Chronolog sessions and bundles.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { createApplicationSession, createLogGenesis, defineApplication, defineCommand, openApplicationDevice } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createCheckpointWriter } from '../../session/checkpoint-writer.mjs';
@@ -42,15 +43,20 @@ async function writerFor(t, exportBundle) {
     },
   });
   t.after(() => writer.close());
-  const writeOnce = async () => {
+  const writeOnce = async ({ closedDuringWrite = false } = {}) => {
     const settled = new Promise(resolve => { settle = resolve; });
     writer.observe({ snapshotOps: -1 });
     await writer.evaluate();
     assert.ok(timers.length > 0, `the writer scheduled no write: ${events.join()}`);
     for (const timer of timers.splice(0)) { now = Math.max(now, timer.at); timer.fn(); }
-    // Wait for the write's outcome event, not a fixed delay.
+    // Closing cancels the write without an outcome event. In that case wait for
+    // the in-flight write to finish, so the no-upload assertion observes its end.
+    const completed = closedDuringWrite ? (async () => {
+      while (writer.pendingWork.writing) await setImmediate();
+    })() : settled;
+    // Wait for completion, not a fixed delay.
     let timeout;
-    await Promise.race([settled, new Promise((_, reject) => { timeout = setTimeout(() => reject(Error(`no write outcome: ${events.join()}`)), 60_000); })])
+    await Promise.race([completed, new Promise((_, reject) => { timeout = setTimeout(() => reject(Error(`no write outcome: ${events.join()}`)), 60_000); })])
       .finally(() => clearTimeout(timeout));
   };
   return { session, own, writer, uploads, events, writeOnce };
@@ -86,7 +92,7 @@ test('closing during coverage inspection prevents an upload', async t => {
       has(id) { checked = true; world.writer.close(); return ids.has(id); },
     };
   };
-  await world.writeOnce();
+  await world.writeOnce({ closedDuringWrite: true });
   assert.equal(checked, true, 'the real signed bundle reaches its membership check');
   assert.deepEqual(world.uploads, [], 'the coverage await cannot outlive the writer');
 });

@@ -567,7 +567,7 @@ export function participateApplication(session, {
       try {
         const bundle = await session.exportControlSnapshot({ includeReachableCas: false, minOps: CONTROL_SNAPSHOT_STEP });
         if (!bundle || bundle.byteLength > CONTROL_SNAPSHOT_MAX_BYTES) return;
-        if (signal.aborted || !networkActive || !reads(readiness.value.access) || readiness.value.control !== 'own') return;
+        if (signal.aborted || !activeRun || !reads(readiness.value.access) || readiness.value.control !== 'own') return;
         controlSnapshotMark = held;
         await span('participation:control-snapshot-upload', () => peers.uploadControlSnapshot(bundle, { signal }).catch(() => null), { bytes: bundle.byteLength });
       } catch {}
@@ -612,7 +612,7 @@ export function participateApplication(session, {
    * the scope off.
    */
   const hostRound = options => {
-    const link = networkActive && !signal.aborted ? liveHostSync() : null;
+    const link = activeRun && !signal.aborted ? liveHostSync() : null;
     return link ? span('participation:host-sync', () => link.synchronize(options)) : Promise.resolve(null);
   };
   // A round's shared sync belongs to the network run that started it: a pause and resume
@@ -705,7 +705,7 @@ export function participateApplication(session, {
           }
           else return;
           // A failed sync throws; a paused or replaced run cannot refresh checkpoint activity.
-          if (!result || runSignal.aborted || signal.aborted || !networkActive || activeRun?.signal !== runSignal) return;
+          if (!result || runSignal.aborted || signal.aborted || activeRun?.signal !== runSignal) return;
           maybeWriteCheckpoint();
           maybeUploadControlSnapshot();
         })(),
@@ -953,6 +953,7 @@ export function participateApplication(session, {
 
   const deliveryExtension = Object.freeze({
     async call(name, args = []) {
+      if (name === 'participation.pendingWork') return pendingWork();
       // A tab's call room links the other joined call members directly (`preferPeers`); `[]` clears.
       if (name === 'participation.preferPeers') {
         const ids = Array.isArray(args?.[0]) ? args[0].filter(id => typeof id === 'string' && /^[0-9a-f]{64}$/u.test(id)) : [];
@@ -969,6 +970,7 @@ export function participateApplication(session, {
 
   return Object.freeze({
     get status() { return status(); },
+    get pendingWork() { return pendingWork(); },
     extensions: deliveryExtension,
     signal,
     closed,

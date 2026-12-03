@@ -16,6 +16,13 @@ export interface ApplicationLinkDiagnostics {
 }
 export interface ApplicationParticipation {
   readonly status: ApplicationParticipationStatus;
+  /** Local scheduler activity only; reading this starts no network requests. */
+  readonly pendingWork: {
+    readonly network: boolean;
+    readonly controlSnapshot: boolean;
+    readonly checkpoint: { readonly evaluating: boolean; readonly scheduled: boolean; readonly deferred: boolean;
+      readonly writing: boolean; readonly auditScheduled: boolean; readonly auditing: boolean };
+  };
   readonly signal: AbortSignal;
   readonly closed: Promise<void>;
   onStatus(listener: (status: ApplicationParticipationStatus) => void): () => void;
@@ -29,7 +36,7 @@ export interface ApplicationParticipation {
    * for full-mesh media; at most 12 links in all.
    */
   preferPeers(ids: Iterable<string>): void;
-  /** Owner extension: `delivery.pending` and `{ topic: 'delivery', state: { pending } }` pushes (facts the host has not received yet). */
+  /** Owner extensions: `participation.pendingWork`, `delivery.pending` and `{ topic: 'delivery', state: { pending } }` pushes. */
   readonly extensions: { call(name: string, args?: unknown[]): Promise<unknown>; subscribe(listener: (message: unknown) => void): () => void };
   resume(): Promise<void>;
   close(): Promise<void>;
