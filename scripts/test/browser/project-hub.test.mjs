@@ -88,11 +88,11 @@ p{margin:0;color:#4f5954;font-size:17px}
           contents: `
             import { serveLocalTunnel } from ${JSON.stringify(root + "session/tunnel.mjs")};
             export async function openBrowserOwner() {
-              const meLaptop = '1'.repeat(64);
-              const mePhone = '2'.repeat(64);
-              const teammate = '3'.repeat(64);
+              const meLaptop = '1'.repeat(3904);
+              const mePhone = '2'.repeat(3904);
+              const teammate = '3'.repeat(3904);
               const agentKey = 'a'.repeat(3904);
-              const runnerId = 'runner-' + agentKey + '-' + '1'.repeat(32);
+              const runnerId = 'runner-' + ${JSON.stringify(createHash('sha256').update('a'.repeat(3904)).digest('hex'))} + '-' + '1'.repeat(32);
               const applicationId = 'c'.repeat(64);
               const now = Date.now();
 
@@ -102,7 +102,8 @@ p{margin:0;color:#4f5954;font-size:17px}
               };
 
               const raw = {
-                meta: [['project', JSON.stringify({ name: 'Tendriller Stack', description: 'Multi-repo coding command center', primaryRepo: 'tendriller' }), agentKey, now - 120000]],
+                identities: [agentKey, meLaptop, mePhone, teammate],
+                meta: [['project', JSON.stringify({ name: 'Tendriller Stack', description: 'Multi-repo coding command center', primaryRepo: 'tendriller' }), 0, now - 120000]],
                 repos: [
                   ['tendriller', 'tendriller', '/home/dev/tendriller', 'https://github.com/example/tendriller', 'main', 'primary', null, now - 60000],
                   ['chronolog', 'chronolog', '/home/dev/chronolog', 'https://github.com/example/chronolog', 'main', 'linked', null, now - 60000],
@@ -111,7 +112,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                   [runnerId, 'devbox-1', 'linux 6.8', 'x64', 28.5, 11200, 32768, 44, '1.12 0.98 0.84', JSON.stringify(['claude-code', 'codex', 'antigravity']), JSON.stringify([{ pid: 4120, name: 'vitest', cpu: 19.2, memMb: 512 }]), 1, now - 5000],
                 ],
                 activeSessions: [
-                  ['s-auth', 'claude-auth', 'claude-code', 'devbox-1', 'tendriller', '/wt/auth', 'feat/auth-handles', 'conv-auth', 'session-auth', 'Per-page agent handles', 'Enforce distinct handles', 'working', 'Running server public tests', null, 0.72, 'active', now - 180000, null, now - 4000, null, agentKey],
+                  ['s-auth', 'claude-auth', 'claude-code', 'devbox-1', 'tendriller', '/wt/auth', 'feat/auth-handles', 'conv-auth', 'session-auth', 'Per-page agent handles', 'Enforce distinct handles', 'working', 'Running server public tests', null, 0.72, 'active', now - 180000, null, now - 4000, null, 0],
                   ['s-rev', 'codex-review', 'codex', 'devbox-1', 'tendriller', '/wt/review', 'review/hub', null, 'review-hub', 'Hub chaos audit', 'Stress test multi-agent hub', 'working', 'Auditing FTS5 rowid cleanup', null, 0.45, 'active', now - 120000, null, now - 2000, null],
                 ],
                 archivedSessions: [
@@ -145,11 +146,11 @@ p{margin:0;color:#4f5954;font-size:17px}
                   ['copy-editor', 'Site Copy Editor', 'Inline [data-copy] page editor with encrypted CAS previews & atomic agent handoff.', '✏️', 'editor', 'tool/copy-editor', null, JSON.stringify({ cas: 'copy-editor-view' }), ${JSON.stringify(copyEditorViewSha)}, JSON.stringify({ cas: 'copy-preview-manifest' }), JSON.stringify({ treeId: ${JSON.stringify(sampleTreeId)}, pageCount: 1, gitSha: 'abc1234' }), 's-auth', 'main', 'ready', now - 12000, JSON.stringify([null, JSON.stringify({ cas: 'copy-editor-view' }), ${JSON.stringify(copyEditorViewSha)}])],
                 ],
                 decisions: [
-                  ['d-deploy', 'approval', 'Deploy Project Hub to production?', 'All chaos & perf budgets green.', JSON.stringify(['approve', 'deny']), agentKey, now - 8000, null, null, null, null],
+                  ['d-deploy', 'approval', 'Deploy Project Hub to production?', 'All chaos & perf budgets green.', JSON.stringify(['approve', 'deny']), 0, now - 8000, null, null, null, null],
                 ],
                 hostActions: [],
                 events: [
-                  ['ev-1', now - 4000, 'test', 'Chaos suite passed across 6 peers', null, 'tendriller', 's-rev', 'codex-review', null, agentKey],
+                  ['ev-1', now - 4000, 'test', 'Chaos suite passed across 6 peers', null, 'tendriller', 's-rev', 'codex-review', null, 0, ${JSON.stringify(createHash('sha256').update('a'.repeat(3904)).digest('hex'))}],
                 ],
                 counts: { archivedSessions: 1, events: 1 },
               };
@@ -360,14 +361,14 @@ p{margin:0;color:#4f5954;font-size:17px}
                   calls.push({ name, input, options });
                   if (name === 'decide') {
                     const row = raw.decisions.find(d => d[0] === input.id);
-                    if (row) { row[7] = input.decision; row[8] = input.note ?? null; row[9] = meLaptop; row[10] = Date.now(); }
+                    if (row) { row[7] = input.decision; row[8] = input.note ?? null; row[9] = 1; row[10] = Date.now(); }
                   }
                   if (name === 'upsertMilestone') {
                     const row = raw.milestones.find(m => m[0] === input.id);
                     if (row) row[3] = input.done ? 1 : 0;
                   }
                   if (name === 'requestHostAction') {
-                    raw.hostActions.unshift([input.id, input.kind, input.targetMachine, input.payloadJson, 'queued', meLaptop, Date.now(), null, Date.now()]);
+                    raw.hostActions.unshift([input.id, input.kind, input.targetMachine, input.payloadJson, 'queued', 1, Date.now(), null, Date.now()]);
                   }
                   if (name === 'agentMessage') {
                     if (nextMessageFailure) {

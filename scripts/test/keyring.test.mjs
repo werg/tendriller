@@ -146,6 +146,55 @@ test('a keyring lets in only owner devices, never an agent; only administrators 
   } finally { await w.close(); }
 });
 
+test('Home enrollment settles current device evidence and refuses a revoked administrator', { timeout: 60_000 }, async () => {
+  const { createPhysicalSession } = await import('../../collaboration/test/physical-fixture.mjs');
+  const { prepareHomeCustody } = await import('../../session/home-sharing.mjs');
+  const domain = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const home = await createPhysicalSession({
+    definition: domain.definition, imports: { 'app/home': domain.imports['app/home'] }, topics: { home: domain.topics.home },
+  });
+  const w = await keyringWorld();
+  try {
+    await home.groups.create({
+      topics: { homeRecovery: domain.topics.homeRecovery }, imports: { 'app/home-recovery': domain.imports['app/home-recovery'] },
+      memberPolicy: { members: ['owner'] }, members: [home.identity.publicKey],
+    });
+    const owner = await w.participant();
+    const identity = await owner.admission.call('admission.sharing.identity');
+    const initialCustody = await prepareHomeCustody(home, owner.session.logId);
+    const initialSecret = secret();
+    await owner.admission.call('admission.keyring.enroll', initialSecret, { scope: 'home', custody: initialCustody });
+    await owner.admission.call('admission.sharing.configure', { source: home.logId });
+    const grant = await home.observations.authorizeDevice({ target: owner.session.logId, publicKey: identity.publicKey, wrapKey: identity.wrapKey });
+    const currentCustody = await prepareHomeCustody(home, owner.session.logId);
+    assert.equal((await owner.admission.call('admission.sharing.unlock', { ...grant, secret: initialSecret, custodyPacket: currentCustody.packet })).phase, 'admitted');
+    initialSecret.fill(0);
+    assert.equal(owner.session.isAdministrator(identity.publicKey), true);
+
+    // Another authenticated source projection advances the required replay coverage.
+    // The existing grant has to be recomputed against that coverage before use.
+    const later = await home.observations.authorizeDevice({ target: owner.session.logId, publicKey: identity.publicKey, wrapKey: identity.wrapKey });
+    const custody = await prepareHomeCustody(home, owner.session.logId);
+    await owner.session.observations.receive(later.packet);
+    assert.equal(owner.session.isAdministrator(identity.publicKey), false, 'the old grant cannot be used while its source coverage is reconciling');
+    const enrolled = await owner.admission.call('admission.keyring.enroll', secret(), { scope: 'home', custody });
+    assert.equal(enrolled.created, true);
+    assert.equal(owner.session.isAdministrator(identity.publicKey), true);
+    assert.equal(owner.session.member(identity.publicKey).observation.expected.generation, grant.generation, 'reconciliation preserves the independent device grant');
+    assert.equal(owner.session.isReader(enrolled.keyring), true);
+
+    await home.observations.revokeDevice(grant.generation);
+    const revokedCustody = await prepareHomeCustody(home, owner.session.logId);
+    const rejectedSecret = secret();
+    const rejectedKeys = await deriveKeyringKeys(rejectedSecret, owner.session.logId);
+    try {
+      await assert.rejects(owner.admission.call('admission.keyring.enroll', rejectedSecret, { scope: 'home', custody: revokedCustody }), { code: 'ADMINISTRATOR_REQUIRED' });
+      assert.equal(owner.session.isAdministrator(identity.publicKey), false, 'current revocation is never replaced with cached administrator authority');
+      assert.equal(owner.session.isMember(rejectedKeys.publicKey), false, 'a revoked administrator cannot enroll a new recovery key');
+    } finally { rejectedKeys.wipe(); rejectedSecret.fill(0); }
+  } finally { await w.close(); await home.close(); }
+});
+
 test('public read access cannot turn a revoked observed member into a successful Home unlock', {timeout:60_000}, async()=>{
   const {createPhysicalSession}=await import('../../collaboration/test/physical-fixture.mjs');
   const {prepareHomeCustody}=await import('../../session/home-sharing.mjs');

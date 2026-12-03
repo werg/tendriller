@@ -110,6 +110,23 @@ running and restart it after handling each message. See
 | Idle push wakeup | `tendril hub wait --handle codex-review` | Blocks (non-daemon background task) until a message targets `@codex-review` |
 | Kick off a cross-harness review | `tendril hub review feat/auth --harness codex --handle codex-review` | Requests approval for one review on a selected runner |
 
+### Compact snapshots and authenticated identities
+
+`hubView` and `hubHistory` carry complete ML-DSA-65 public keys once in an
+`identities` array. The snapshot's `authorRef`, `publicKeyRef`, `requestedByRef`
+and `decidedByRef` fields index that array; a null or absent reference resolves to
+`null`. Resolve a reference against the same snapshot with `resolveHubIdentity(snapshot, ref)`
+from `@tendriller/kit/helpers/project-hub`. References belong to one query result,
+so retain the complete resolved key when comparing identities across snapshots
+or history pages.
+
+Use `hubAgentAliases(snapshot)` when supplying session aliases to message
+routing: it resolves full authenticated keys for every active and archived
+agent handle. The reducer retains complete authors for its permission checks.
+Repeated event and session authors share a dictionary entry, keeping the view
+compact without shortening keys or reducing the latest 100 events, latest 50
+archived sessions, total counts, or paginated history.
+
 ### Formatting & Deep Links for Agents
 
 Chat messages and plan documents render safe GitHub-style Markdown (headings, bold, italics,
@@ -149,9 +166,10 @@ Instead, import `createPageRouter` from `@tendriller/kit/helpers/router`:
 The `hubView` query returns plan previews, the latest 100 activity events, and up to
 50 archived sessions; load full plans or additional history through their dedicated
 queries. Activity rows expose `authorFingerprint`, the SHA-256 digest of the complete
-authenticated signing key, for display and correlation. The original signed event
-and SQLite record retain the full author key. Agent aliases, permissions, and host
-action authorization continue to use complete keys.
+authenticated signing key, for display and correlation. Each event's `authorRef`
+also resolves its complete key from the snapshot's `identities` table. The original
+signed event and SQLite record retain the full author key. Agent aliases,
+permissions, and host action authorization continue to use complete keys.
 
 ### 1. Multi-repo & Git worktree tracking (with orphan detection)
 
