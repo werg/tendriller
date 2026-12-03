@@ -1,7 +1,8 @@
-import { generateWrapKeys, sealWrapPayload, signingPublicKey } from '../../contract/pq-crypto.mjs';
+import { createSigningIdentity, createWrapKeyPair, exportSigningIdentity } from '@chronolog/peer-session';
+import { sealKeyEnvelope } from '../../contract/key-envelope.mjs';
 // Executors and heal check of the hosted MCP actions (hosted-actions.mjs). The harness mints its own
 // OAuth grant and access token in the isolated host (the synthetic client is configured with the
-// application scopes by openWorld), with the grant's X-Wing wrap key sealed into the token's `wk`
+// application scopes by openWorld), with the grant's X25519 wrap key sealed into the token's `wk`
 // claim exactly as the host's token endpoint does, then connects a fresh hosted identity to the
 // open page from an owner tab, as the page owner would.
 import { createHash, randomUUID, webcrypto } from 'node:crypto';
@@ -27,23 +28,23 @@ async function sealTokenWrapKey(secretMaterial, context, raw32) {
   return b64u(Buffer.concat([iv, ct]));
 }
 
-/** Same domain-bound X-Wing envelope as the portable browser and hosted participant. */
+/** Seal the revocable hosted signing seed to the grant's X-Wing key. */
 async function sealHostedKeys(wrapPublicKeyHex, material, aadContext) {
-  return encoder.encode(JSON.stringify(await sealWrapPayload(wrapPublicKeyHex, material, `mcp-keys:${aadContext}`)));
+  return encoder.encode(JSON.stringify(await sealKeyEnvelope(wrapPublicKeyHex, material, 'tendriller-mcp-keys/v1', aadContext)));
 }
 
 /** A fresh grant (with a wrap key pair) and an access token whose `wk` claim carries the sealed wrap private key. */
 async function mintGrant(world) {
   const host = world.host, now = Date.now(), service = host.service;
   const grantId = randomUUID(), jti = randomUUID();
-  const wrap = generateWrapKeys();
+  const wrap = await createWrapKeyPair();
   const wrapPublic = wrap.publicKey, wrapPrivate = wrap.privateKey;
   const wk = await sealTokenWrapKey(JSON.stringify(host.oauthJwk), grantId, wrapPrivate);
   const part = value => b64u(Buffer.from(JSON.stringify(value)));
   const input = part({ alg: 'RS256', typ: 'JWT', kid: host.oauthJwk.kid }) + '.' + part({ iss: service, aud: service + '/mcp', sub: ACCOUNT, client_id: CLIENT, sid: grantId, jti,
     scope: SCOPE, wk, exp: Math.floor((now + 86_400_000) / 1000) });
   const signingKey = await subtle.importKey('jwk', host.oauthJwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
-  const token = input + '.' + b64u(new Uint8Array(await subtle.sign('RSASSA-PKCS1-v1_5', signingKey, encoder.encode(input))));
+  const token = input + '.' + b64u(new Uint8Array(await subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, signingKey, encoder.encode(input))));
   const accounts = host.accounts;
   await accounts.batch([
     accounts.prepare('INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)')
@@ -76,9 +77,10 @@ export const HOSTED_EXECUTORS = {
   async 'mcp.connect'(world, runtime, params) {
     const { grantId, token, wrapPublic } = await mintGrant(world);
     const page = world.golden.open[params.slug];
-    // A fresh hosted ML-DSA-65 identity, its seed sealed to the grant's wrap key.
-    const seed = webcrypto.getRandomValues(new Uint8Array(32));
-    const pk = signingPublicKey(seed);
+    // A fresh hosted Ed25519 identity, its seed sealed to the grant's wrap key.
+    const identity = await createSigningIdentity();
+    const exported = await exportSigningIdentity(identity);
+    const seed = Buffer.from(exported.privateKey, 'hex'), pk = Buffer.from(exported.publicKey, 'hex');
     const owner = await launchProfile(world, OWNER_PROFILE, { trace: false });
     try {
       const tab = owner.pages()[0] ?? await owner.newPage();

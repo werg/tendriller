@@ -104,7 +104,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
 
     // Initialize a real Chronolog v2 private log genesis on the page
     const signer = await createSigningIdentity();
-    const wrapKey = '07'.repeat(32);
+    const wrapKey = '07'.repeat(1216);
     const created = await createLogGenesis({
       privateLog: true,
       creator: { publicKey: signer.publicKey, wrapKey },
@@ -187,7 +187,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
     const val = await createSigningIdentity();
     const created = await createLogGenesis({
       privateLog: true,
-      creator: { publicKey: admin.publicKey, wrapKey: '07'.repeat(32), reader: true, writer: true, administrator: true },
+      creator: { publicKey: admin.publicKey, wrapKey: '07'.repeat(1216), reader: true, writer: true, administrator: true },
       topics: { items: { module: 'chronolog/crdt', export: 'lwwMap' } },
     });
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), managedSigner: admin, create: true });

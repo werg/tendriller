@@ -217,6 +217,7 @@ export async function bootstrapControlCas(
     topics: state.control.topics,
     executionState: {},
     publicOps: ops.map(row => storedKernelOp(row).core),
+    roots: state.control.verifiedFactEvidence.filter(e => e.kind === 'observation').map(e => (e.payload as {certificate:string}).certificate),
     casNodes: new Map(rows.map(node => [node.hash, node.bytes])),
   });
   for (const root of [genesisExecutionState?.public, snapshotExecutionState.public]) {

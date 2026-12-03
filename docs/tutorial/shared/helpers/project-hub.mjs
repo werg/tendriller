@@ -12,7 +12,7 @@ import { RETAINED_FEED_REDUCER_SOURCE } from './retained-feed.mjs';
 
 export const HUB_TOPIC = 'hub';
 export const HUB_MACHINE_SIGNAL_TOPIC = 'hub/machine';
-const RUNNER_ID = /^runner-([0-9a-f]{64})-[0-9a-f]{32}$/;
+const RUNNER_ID = /^runner-([0-9a-f]{3904})-[0-9a-f]{32}$/;
 export const isHubRunnerId = value => typeof value === 'string' && RUNNER_ID.test(value);
 
 export const projectHubReducerSource = String.raw`

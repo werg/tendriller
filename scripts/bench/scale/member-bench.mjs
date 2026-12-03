@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Membership cost without a host: one administrator session of the page's own genesis
-// (createPageGenesis) admits synthetic members (ML-DSA-65 + X-Wing keys) up to each count
+// (createPageGenesis) admits synthetic members (Ed25519 + X25519 + X-Wing keys) up to each count
 // of the ladder and removes one member (a key rotation) at each step. Reports, per step, the
 // admitMember op size/time, the rotation op size/time, and the session's control state size.
 // The host refuses public control ops over 256 KiB (server/src/authority.ts) and more than 2,048
 // control ops per page.
-//   node scripts/bench/scale/member-bench.mjs --app WORKSPACE_APP [--members 50,100,200,500,1000] [--pq] [--mode flat|tree]
+//   node scripts/bench/scale/member-bench.mjs --app WORKSPACE_APP [--members 50,100,200,500,1000] [--mode flat|tree]
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -13,16 +13,15 @@ import { performance } from 'node:perf_hooks';
 import { parseCounts } from './plan.mjs';
 
 const { values } = parseArgs({ options: { app: { type: 'string' }, members: { type: 'string', default: '50,100,200,500,1000' },
-  pq: { type: 'boolean', default: true }, 'no-pq': { type: 'boolean' }, mode: { type: 'string' }, rotations: { type: 'string', default: '1' }, concurrency: { type: 'string', default: '1' } } });
+  mode: { type: 'string' }, rotations: { type: 'string', default: '1' }, concurrency: { type: 'string', default: '1' } } });
 const mod = path => import(pathToFileURL(join(values.app, 'node_modules', path)).href);
 const ps = await mod('@chronolog/peer-session/index.mjs');
 const { MemoryBytesStore } = await mod('@chronolog/peer-session/kernel.mjs');
 const { createPageGenesis } = await mod('@tendriller/core/session/admission.mjs');
 const { definition, imports, topics } = await import(pathToFileURL(join(values.app, 'pages/scale/domain.mjs')).href);
-const pq = !values['no-pq'];
 const device = await ps.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-const hostKey = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
-const created = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,  hostKey, imports, topics });
+const hostKey = Buffer.from(crypto.getRandomValues(new Uint8Array(1952))).toString('hex');
+const created = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey, hostKey, imports, topics });
 const session = await ps.createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, definition, epochKeys: new Map([[0, created.epoch0Key]]) });
 if (values.mode === 'tree') {
   console.log(JSON.stringify({ setKeysPolicy: (await (await session.setKeysPolicy({ distribution: 'tree' })).materialized()).outcome }));
@@ -45,7 +44,7 @@ for (const target of parseCounts(values.members)) {
     const batch = [];
     for (let i = 0; i < Math.min(concurrency, target - members.length); i++) {
       const identity = await ps.createSigningIdentity(), wrap = await ps.createWrapKeyPair();
-      batch.push({ publicKey: identity.publicKey, wrapKey: wrap.publicKey });
+      batch.push({ publicKey: identity.publicKey, wrapKey: wrap.publicKey, });
     }
     const started = performance.now();
     const outcomes = await Promise.race([Promise.all(batch.map(key => session.admitMember({ ...key, reader: true, writer: true, label: 'bench' }).then(op => op.materialized()))),
@@ -57,7 +56,7 @@ for (const target of parseCounts(values.members)) {
   }
   while (members.length < target) {
     const identity = await ps.createSigningIdentity(), wrap = await ps.createWrapKeyPair();
-    const key = { publicKey: identity.publicKey, wrapKey: wrap.publicKey };
+    const key = { publicKey: identity.publicKey, wrapKey: wrap.publicKey, };
     const before = new Set(session.factIds('public').ids(''));
     const started = performance.now();
     const done = await (await session.admitMember({ ...key, reader: true, writer: true, label: 'bench' })).materialized();
@@ -76,7 +75,7 @@ for (const target of parseCounts(values.members)) {
     rotations.push({ ms: Math.round(performance.now() - started), outcome: done.outcome, ops: await newOps(before), epoch: session.currentEpoch() });
   }
   const control = await session.exportFacts();
-  console.log(JSON.stringify({ members: target, pq, mode: values.mode ?? 'flat', admitMsMean: admitMs, lastAdmitOp: lastOp, rotations,
+  console.log(JSON.stringify({ members: target, suite: 'hpke-xwing-aes256gcm', mode: values.mode ?? 'flat', admitMsMean: admitMs, lastAdmitOp: lastOp, rotations,
     controlOps: control.publicOps.length, controlBytes: control.publicOps.reduce((a, op) => a + op.byteLength, 0), stepMs: Math.round(performance.now() - t0) }));
 }
 process.exit(0);

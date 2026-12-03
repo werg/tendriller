@@ -1,3 +1,5 @@
+import { observationProofModules } from './observation-proof';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 /**
  * The one way facts reach or leave the blind host: Chronolog's sync-v3
  * `BlindSyncStore` over the control store (`control-state.ts`, merged through
@@ -19,7 +21,7 @@
 import { snapshotSyncMeta } from './app-snapshot';
 import { bytesToHex, decodeRecord, evidenceDigest, hasCheckpointCoverage, type AdmissionEvidence } from '@chronolog/authority';
 import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeCasNode, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic, MAX_CONTROL_OP_BYTES,
-  operationIdDigest, parseCasRef, readCoverageIds, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
+  OperationalTimeoutError, UnsupportedReducerRuntimeError, observationVerificationBudget, verifyPublicObservation, operationIdDigest, parseCasRef, readCoverageIds, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
 import { FactIdSet, type BlindSyncStore, type HttpSyncFactItem, type HttpSyncScope, type MirrorCasNode } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
 import { CONTROL_CAS_LIMITS, isAnonymousPrincipal, syncControlState, type CasRefusal } from './authority';
@@ -511,6 +513,27 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
             assembly.facts.delete(key);
             refusedFacts.push({ id, reason: 'policy' });
           }
+          continue;
+        }
+      }
+      if (cp?.kind === 'observation') {
+        const p = cp.payload as {logId?:unknown;certificate?:unknown} | null;
+        const id = await evidenceDigest(cp), key = bytesToHex(operationIdDigest(raw));
+        if (p?.logId !== state.logId || typeof p.certificate !== 'string') { refusedFacts.push({id,reason:'policy'}); continue; }
+        const cas = await historyResolver();
+        try {
+          await verifyPublicObservation({ref:p.certificate,cas,fuelBudget:observationVerificationBudget(state.genesis.limits.maxFuel),
+            maxMemoryBytes:state.genesis.limits.maxMemoryBytes,sandboxOptions:{wasmModule:quickJsWasm,observationProofModules}});
+          for (const hash of await cas.reachable([parseCasRef(p.certificate)])) {
+            if (availableCas.has(hash) || t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) continue;
+            const bytes = await cas.getRaw(hash,'public');
+            if (bytes !== null) availableCas.set(hash,{hash,bytes});
+          }
+          assembly.facts.delete(key);
+        } catch(error) {
+          if (error instanceof OperationalTimeoutError || error instanceof UnsupportedReducerRuntimeError || (error instanceof Error && error.name === 'ReducerStuckError')) throw error;
+          if (error instanceof MissingDependencyError) defer(key,id,raw,[error.hash]);
+          else { assembly.facts.delete(key); refusedFacts.push({id,reason:'policy'}); }
           continue;
         }
       }

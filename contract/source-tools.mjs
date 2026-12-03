@@ -116,9 +116,9 @@ export const SOURCE_TOOLS = Object.freeze([
   {
     name: 'source_route',
     scope: 'write',
-    description: 'Route a participant to a published branch at the page address (`$publications` setRoute): target `account:<id>`, `pk:<64-hex>`, `invite:<32-hex>` or `link:<id>`; `branch: null` clears it.',
+    description: 'Route a participant to a published branch at the page address (`$publications` setRoute): target `account:<id>`, `pk:<3904-hex>`, `invite:<32-hex>` or `link:<id>`; `branch: null` clears it.',
     inputSchema: object({
-      target: { type: 'string', minLength: 1, maxLength: 200, pattern: '^(account|pk|invite|link):[A-Za-z0-9_.:-]{1,128}$' },
+      target: { type: 'string', minLength: 1, maxLength: 3907, pattern: '^(?:pk:[0-9a-f]{3904}|(?:account|invite|link):[A-Za-z0-9_.:-]{1,128})$' },
       branch: { anyOf: [{ type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' }, { type: 'null' }] },
       operationId,
     }, ['target', 'branch', 'operationId']),

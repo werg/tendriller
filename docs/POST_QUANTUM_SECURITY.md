@@ -19,25 +19,29 @@ and the key exchange that protects application data.
 | --- | --- | --- |
 | Chronolog operations, admission proofs, host attestations, peer handshakes, checkpoints and signals | FIPS 204 ML-DSA-65; external signing context `chronolog/ML-DSA-65/v1` | 1952-byte public key, 3309-byte signature, 32-byte private seed |
 | Chronolog epoch lockboxes and private-recipient encryption | X-Wing with the RFC 9180 HPKE key schedule and AES-256-GCM | 1216-byte public key, 1120-byte encapsulation, 32-byte private seed |
-| Tendriller system broadcasts | ML-DSA-65 with signing context `tendriller/broadcast/mldsa65/v1` and the existing canonical broadcast domain | Same ML-DSA-65 sizes |
-| Hosted MCP key material, external OAuth token handoffs and tunnel frames | X-Wing KEM, HKDF-SHA256 and AES-256-GCM, with an application-specific authenticated context | Same X-Wing sizes; 12-byte GCM nonce and 16-byte tag |
+| Tendriller system broadcasts | Chronolog ML-DSA-65 with the fixed external context and the signed `tendriller.broadcast.v1` purpose domain | Same ML-DSA-65 sizes |
+| Hosted MCP key material, external OAuth token handoffs and tunnel frames | Chronolog X-Wing HPKE with an application-specific authenticated purpose and context | Same X-Wing sizes; ciphertext includes a 16-byte GCM tag |
 
-Chronolog owns its application identity, signed records and HPKE protocol.
-Tendriller's small `@tendriller/core/pq-crypto` utility uses exactly pinned
-`@noble/post-quantum@0.7.1` for the separate broadcast and application-envelope
-trust domains. It keeps SDK/service wire modules independent of the full
-Chronolog execution runtime.
+Chronolog owns application identity, signed records and HPKE. Tendriller consumes
+its public authority and session interfaces. Broadcasts use the same fixed
+FIPS context `chronolog/ML-DSA-65/v1`; their signed message is
+`tendriller.broadcast.v1`, a newline and the canonical broadcast payload.
+The independently packed SDK includes the required portable authority code.
 
-The Tendriller envelope is explicitly a KEM-DEM construction, **not an HPKE wire
-format**. X-Wing's specified combiner supplies the shared secret. HKDF-SHA256 uses
-`SHA256(encapsulation || recipientPublicKey)` as salt, with
-`tendriller/xwing-wrap/v1` plus a NUL and the purpose/context as `info`. The same
-bytes are AES-256-GCM AAD. Hosted material uses `mcp-keys:<context>`; agent OAuth
-handoffs use `agent-oauth:<context>`. Tunnel context additionally binds the
-application, tunnel ID, signal topic, both authenticated participant identities
-and both endpoint key fingerprints. Each sealed frame has a fresh encapsulation
-and random nonce. Decoding validates canonical encodings, exact fields and sizes,
-and the private/public key pair before opening.
+`@tendriller/core/key-envelope` provides the application envelope
+`{v:1, alg:"X-Wing/HKDF-SHA256/AES-256-GCM", enc, ct}` over Chronolog's
+`hpkeSealBase` and `hpkeOpenBase`. `enc` is the complete 1120-byte encapsulation
+in lowercase hex; `ct` is canonical unpadded base64url. The HPKE `info` is the
+UTF-8 purpose domain, and AAD is the UTF-8 JSON encoding of `[domain, context]`.
+The HPKE key schedule derives the GCM key and nonce; each seal generates a
+fresh encapsulation.
+
+Hosted material uses the purpose `tendriller-mcp-keys/v1`, and agent OAuth
+handoffs use `tendriller-agent-oauth/v1`. Tunnel frames use
+`tendriller-tunnel-relay/v1/X-Wing`; their context binds the application,
+tunnel ID, signal topic, both authenticated participant identities and both
+endpoint keys through full-key SHA-256 fingerprints. Decoding validates exact
+fields, canonical encodings, widths, and the recipient key pair before opening.
 
 Private seeds and expanded signing keys are cleared when their owned lifetime
 ends. JavaScript and WebCrypto do not provide a general guarantee that every
@@ -72,11 +76,13 @@ raw application DataChannel payload bypass.
 `privateKey` (64-hex ML-DSA-65 seed). `scripts/attestation-key.mjs` generates it.
 The public key in each new page's genesis must match its configured host key.
 
-`BROADCAST_SIGNING_KEY` is a record containing `kid`, `algorithm: "ML-DSA-65"`,
-`publicKey` (canonical base64url) and `privateSeed` (canonical base64url).
-`BROADCAST_PUBLIC_KEYS` is an array of the corresponding public records.
-Broadcast storage contains `public_key` and `private_key` JSON records. Ed25519
-JWKs and the old JWK environment names have no compatibility fallback.
+`BROADCAST_SIGNING_KEY` is a record containing `kid`, `alg: "ML-DSA-65"`,
+`publicKey` (3904 lowercase hex characters) and `seed` (64 lowercase hex
+characters). `BROADCAST_PUBLIC_KEYS` is an array of the corresponding public
+records with the seed omitted. Broadcast storage uses `public_key_json` and
+`private_key_json`. Key generation returns `{kid, publicKey, privateKey}`, and
+`publicBroadcastKeyFromPrivate` validates the seed/public-key pair before
+returning the public record.
 
 Workspace `wrap-key.json` contains exactly `publicKey` (2432 hex) and `privateKey`
 (64-hex seed). The current development database schema stores one `wrap_key` and
@@ -119,7 +125,7 @@ a release task; passing tests is not a FIPS-module certification or a full audit
 ## Verification
 
 The portable crypto tests check ML-DSA message/key/context substitution and
-malformed signatures, plus X-Wing round trips, encapsulation/nonce/ciphertext
+malformed signatures, plus X-Wing round trips, encapsulation/ciphertext
 tampering, wrong recipients, mismatched key pairs, purpose substitution and
 classical-only suite rejection. Broadcast tests verify canonical signed records
 and negative cases. Host tests exercise full-size enrollment proofs and

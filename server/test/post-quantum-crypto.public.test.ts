@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bytesToHex, generateWrapKeys, sealWrapPayload, signingPublicKey,
-} from '../../contract/pq-crypto.mjs';
+  bytesToHex, createWrapKeyPair, mldsa65PublicKeyFromSeedSync as signingPublicKey,
+} from '@chronolog/peer-session';
+import { sealKeyEnvelope } from '../../contract/key-envelope.mjs';
 import {
   generateWrapKeyPair, sealHostedKeys, unsealHostedKeys, sealTokenWrapKey, unsealTokenWrapKey,
   type HostedKeyMaterial,
@@ -25,12 +26,12 @@ describe('hosted keys and agent handoffs use mandatory post-quantum envelopes in
       await expect(unsealHostedKeys(recipient.privateKeyBytes, recipient.publicKeyHex, sealed, context + ':wrong')).rejects.toMatchObject({ code: 'mcp_key_unwrap_failed' });
       await expect(unsealHostedKeys(other.privateKeyBytes, other.publicKeyHex, sealed, context)).rejects.toMatchObject({ code: 'mcp_key_unwrap_failed' });
       const envelope = JSON.parse(new TextDecoder().decode(sealed));
-      for (const field of ['enc', 'ct', 'iv']) {
+      for (const field of ['enc', 'ct']) {
         const value = envelope[field];
         const tampered = { ...envelope, [field]: (value[0] === 'a' ? 'b' : 'a') + value.slice(1) };
         await expect(unsealHostedKeys(recipient.privateKeyBytes, recipient.publicKeyHex, encode(tampered), context)).rejects.toMatchObject({ code: 'mcp_key_unwrap_failed' });
       }
-      const wrongPurpose = await sealWrapPayload(recipient.publicKeyHex, material, `agent-oauth:${context}`);
+      const wrongPurpose = await sealKeyEnvelope(recipient.publicKeyHex, material, 'tendriller-agent-oauth/v1', context);
       await expect(unsealHostedKeys(recipient.privateKeyBytes, recipient.publicKeyHex, encode(wrongPurpose), context)).rejects.toMatchObject({ code: 'mcp_key_unwrap_failed' });
     } finally { seed.fill(0); recipient.privateKeyBytes.fill(0); other.privateKeyBytes.fill(0); }
   });
@@ -45,14 +46,15 @@ describe('hosted keys and agent handoffs use mandatory post-quantum envelopes in
         { ...material, signingPublicKey: bytesToHex(signingPublicKey(new Uint8Array(32))) },
         { ...material, epochKeys: { '0': '00'.repeat(32) } },
       ]) {
-        const sealed = await sealHostedKeys(recipient.publicKeyHex, changed as HostedKeyMaterial, context);
-        await expect(unsealHostedKeys(recipient.privateKeyBytes, recipient.publicKeyHex, sealed, context)).rejects.toMatchObject({ code: 'invalid_wrapped_keys' });
+        await expect(sealHostedKeys(recipient.publicKeyHex, changed as HostedKeyMaterial, context)).rejects.toMatchObject({ code: 'invalid_wrapped_keys' });
+        const sealed = await sealKeyEnvelope(recipient.publicKeyHex, changed, 'tendriller-mcp-keys/v1', context);
+        await expect(unsealHostedKeys(recipient.privateKeyBytes, recipient.publicKeyHex, encode(sealed), context)).rejects.toMatchObject({ code: 'invalid_wrapped_keys' });
       }
     } finally { seed.fill(0); recipient.privateKeyBytes.fill(0); }
   });
 
   it('binds outbound OAuth handoffs and token-wrapped X-Wing seeds to their independent contexts', async () => {
-    const recipient = generateWrapKeys(), copy = recipient.privateKey.slice();
+    const recipient = await createWrapKeyPair(), copy = recipient.privateKey.slice();
     try {
       const payload = { access_token: 'fixture-access', refresh_token: 'fixture-refresh' };
       const sealed = await sealXWingPayload(recipient.publicKey, payload, context);

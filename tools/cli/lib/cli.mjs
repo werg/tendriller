@@ -66,7 +66,7 @@ Workspace (one agent credential and signing key for many pages):
   source branches <slug>                List published UI branches, access policies, participant routes, and source branch heads
   source branch-policy <slug> <branch> [--kind shared|personal] [--read all|members|restricted] [--write admins|publishers|restricted] [--owner-account ID] [--owner-key PK] [--read-accounts CSV] [--read-links CSV] [--read-keys CSV] [--read-groups CSV] [--write-keys CSV] [--write-scopes CSV] [--hidden] [--label TEXT] [--description TEXT]
   source delete-branch <slug> <branch>  Delete a non-default published UI branch from $publications
-  source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id>, pk:<64-hex>, invite:<32-hex>, or link:<id>)
+  source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id>, pk:<3904-hex>, invite:<32-hex>, or link:<id>)
   source delete-ref <slug> <ref>        Delete a non-default Git ref (e.g. a resolved refs/conflicts/... ref)
   source default-branch <slug> <branch> Set the default branch of the page's source (and $publications if present)
   source checkout <slug> [dir] [--branch B] [--no-git]  Checkout self-hosted source into a Git repo (or plain directory with --no-git)

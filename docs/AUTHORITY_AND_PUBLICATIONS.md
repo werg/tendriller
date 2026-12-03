@@ -18,7 +18,7 @@ Canonical Chronolog records (`LogGenesis`, `SignedOperation`, `AdmissionEvidence
 | --- | --- |
 | `application({ bootstrap?: true })` | Read selection, optional prepared config, stored `genesis` (`null` before init), blind-host `stateRoot`, `historyDigest`, `currentEpoch`, `closedThroughMs`, `hostAttestationKey`, and `admissionAccounts`. Passing `bootstrap: true` (`GET _tendril/application?bootstrap=1`) returns initial `control: { publicOps, casNodes, checkpoints, revision }` in the same 1 RTT. |
 | `prepare(configuration)` | Optional pre-genesis metadata (`publisherKeys`, `executionProfile`, `tools`). |
-| `enroll(proof, invite?)` | Signed-in browser proves its ML-DSA-65 + hybrid PQ X-Wing `wrapKey` in **1 RTT** with a fresh single-use proof (`issuedAt`, `nonce`) at the exact page origin and receives a `signHostAttestationV2` attestation; the host rejects a wrap key that differs from the one it attests. |
+| `enroll(proof, invite?)` | Signed-in browser proves its ML-DSA-65 signing key and mandatory X-Wing `wrapKey` in **1 RTT** with a fresh single-use proof (`issuedAt`, `nonce`) at the exact page origin and receives a `signHostAttestationV2` attestation; the host rejects a wrap key that differs from the one it attests. |
 | `enrollAgent()` | Granted agent receives a `signHostAttestationV2` attestation for its registered key bundle (ML-DSA-65, X-Wing `wrapKey`). |
 | `initialize({ genesis, casNodes?, publicOps? })` | Store the creator's canonical `LogGenesis` and public CAS nodes once; validated via blind-host `TopicKernel` before commit. |
 | `admissions()` | Read pending `signHostAttestationV2` records for keys not yet present in `$admission.members`. |

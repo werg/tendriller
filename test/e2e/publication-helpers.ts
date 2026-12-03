@@ -1,6 +1,6 @@
-import { generateWrapKeys } from '../../contract/pq-crypto.mjs';
 import { createHash } from 'node:crypto';
 import { bytesToHex, createSigningIdentity, hexToBytes, type SigningIdentity } from '@chronolog/authority';
+import { generateXWingKeyPair } from '@chronolog/peer-session';
 import { encodeSignedOperation, genesisLogId, signOperationCore, verifySignedOperation } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import type { PeersClient } from '../../dist/sdk/peers.mjs';
@@ -11,10 +11,10 @@ export type PublicationReceipt = { opId: string; revision: number; version: numb
 export type PublishedAssets = Record<string, { body: string | Uint8Array; type: string }>;
 
 export const newAgentSigner = (): Promise<AgentSigner> => createSigningIdentity();
-/** Chronolog ML-DSA-65 public keys are hex; the host registers an agent's key as base64url. */
+/** Chronolog Ed25519 public keys are hex; the host registers an agent's key as base64url. */
 export const registrationKey = (signer: AgentSigner): string => Buffer.from(signer.publicKey, 'hex').toString('base64url');
-/** A fresh X-Wing key-wrap public key (2432 hex) for agent registration; these fixtures never receive wrapped page keys. */
-export const registrationWrapKey = (): string => generateWrapKeys().publicKey;
+/** A fresh X25519 key-wrap public key (64 hex) for agent registration; these fixtures never receive wrapped page keys. */
+export const registrationWrapKey = (): string => Buffer.from(generateXWingKeyPair().publicKey).toString('hex');
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 

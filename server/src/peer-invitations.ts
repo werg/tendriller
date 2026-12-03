@@ -9,6 +9,7 @@ import {
   type HubStreamDataResult, type HubStreamOpenResult, type HubStreamRef, type HubSubscriber,
 } from './hub-streams';
 import type { Tendril } from './tendril';
+import { readSocketAttachment, writeSocketAttachment, deleteSocketAttachment } from './socket-state';
 
 interface PendingInvitation extends PeerInvitation { fingerprint: string }
 // One listener per connection (`peerId` + `instance`): another tab of the same device is another
@@ -22,13 +23,13 @@ type InvitationListener =
   | { kind: 'ws'; ws: WebSocket; value: Attachment }
   | { kind: 'hub'; sub: HubSubscriber<InvitationState>; value: InvitationState };
 
-const attachment = (ws: WebSocket): Attachment | null => {
-  const value = ws.deserializeAttachment() as Attachment | null;
+const attachment = (t: Tendril, ws: WebSocket): Attachment | null => {
+  const value = readSocketAttachment<Attachment>(t, ws);
   return value?.kind === 'peer-invitations' ? value : null;
 };
-export const isInvitationSocket = (ws: WebSocket): boolean => attachment(ws) !== null;
-export function closeInvitationSocket(ws: WebSocket): void {
-  try { ws.serializeAttachment(null); } catch {}
+export const isInvitationSocket = (ws: WebSocket): boolean => ws.deserializeAttachment()?.kind === 'peer-invitations';
+export function closeInvitationSocket(t: Tendril, ws: WebSocket): void {
+  deleteSocketAttachment(t, ws);
 }
 function identity(t: Tendril, principal: Principal): string {
   return participantIdentity(t, principal).route;
@@ -39,24 +40,25 @@ async function fresh(t: Tendril, principal: Principal): Promise<void> {
     throw new HttpError(403, 'forbidden', 'Peer invitation access is no longer active');
   identity(t, principal);
 }
-function retireWs(ws: WebSocket, code: number, reason: string): void {
+function retireWs(t: Tendril, ws: WebSocket, code: number, reason: string): void {
   // Detach before closing so a half-open or hibernated socket can never be
   // matched ahead of its replacement listener.
-  try { ws.serializeAttachment(null); } catch {}
+  deleteSocketAttachment(t, ws);
   try { ws.close(code, reason); } catch {}
 }
 function retireListener(t: Tendril, listener: InvitationListener, code: number, reason: string): void {
-  if (listener.kind === 'ws') retireWs(listener.ws, code, reason);
+  if (listener.kind === 'ws') retireWs(t, listener.ws, code, reason);
   else closeHubSubscriber(t, listener.sub, code, reason);
 }
 function active(t: Tendril): InvitationListener[] {
   const result: InvitationListener[] = [];
   for (const ws of t.ctx.getWebSockets('peer-invitations')) {
-    const value = attachment(ws);
-    if (ws.readyState !== WebSocket.READY_STATE_OPEN || !value) continue;
+    const value = attachment(t, ws);
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+    if (!value) { retireWs(t, ws, 4003, 'Peer state unavailable'); continue; }
     // A listener from before per-connection instances: its client reconnects with one.
-    if (typeof value.instance !== 'string') { retireWs(ws, 1012, 'Invitation listener upgraded'); continue; }
-    if (!currentPrincipal(t, value.principal)) { retireWs(ws, 4003, 'Peer host access revoked'); continue; }
+    if (typeof value.instance !== 'string') { retireWs(t, ws, 1012, 'Invitation listener upgraded'); continue; }
+    if (!currentPrincipal(t, value.principal)) { retireWs(t, ws, 4003, 'Peer host access revoked'); continue; }
     result.push({ kind: 'ws', ws, value });
   }
   for (const sub of listHubSubscribers<InvitationState>(t, 'peer-invitations')) {
@@ -87,7 +89,7 @@ export async function handleInvitations(t: Tendril, req: Request, url: URL, prin
     for (const stale of previous) retireListener(t, stale, 1000, 'Invitation listener replaced');
     const [client, server] = Object.values(new WebSocketPair());
     t.ctx.acceptWebSocket(server, ['peer-invitations']);
-    server.serializeAttachment({ kind: 'peer-invitations', peerId, instance, owner, principal, window: t.now(), seen: [], pending: [] } satisfies Attachment);
+    writeSocketAttachment(t, server, { kind: 'peer-invitations', peerId, instance, owner, principal, window: t.now(), seen: [], pending: [] } satisfies Attachment);
     server.send(JSON.stringify({ t: 'ready', version: 1, peerId, instance }));
     return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': PEER_INVITATION_PROTOCOL } });
   }
@@ -155,7 +157,7 @@ export async function sendPeerInvitation(t: Tendril, principal: Principal, input
   let current: InvitationState | null = null;
   let latestHubSub: HubSubscriber<InvitationState> | null = null;
   if (recipient.kind === 'ws') {
-    current = recipient.ws.readyState === WebSocket.READY_STATE_OPEN ? attachment(recipient.ws) : null;
+    current = recipient.ws.readyState === WebSocket.READY_STATE_OPEN ? attachment(t, recipient.ws) : null;
   } else {
     latestHubSub = getHubSubscriber<InvitationState>(t, recipient.sub.key);
     current = latestHubSub?.state ?? null;
@@ -179,9 +181,9 @@ export async function sendPeerInvitation(t: Tendril, principal: Principal, input
   };
   const payload = JSON.stringify({ t: 'invitation', ...invitation });
   if (recipient.kind === 'ws') {
-    recipient.ws.serializeAttachment({ kind: 'peer-invitations', ...nextState } satisfies Attachment);
+    writeSocketAttachment(t, recipient.ws, { kind: 'peer-invitations', ...nextState } satisfies Attachment);
     try { recipient.ws.send(payload); }
-    catch { retireWs(recipient.ws, 1011, 'Invitation delivery failed'); throw new HttpError(503, 'peer_unavailable'); }
+    catch { retireWs(t, recipient.ws, 1011, 'Invitation delivery failed'); throw new HttpError(503, 'peer_unavailable'); }
   } else {
     putHubSubscriber<InvitationState>(t, { ...latestHubSub!, state: nextState });
     const delivery = await deliverHubData(t, latestHubSub!, payload);
@@ -198,18 +200,19 @@ export async function sendPeerInvitation(t: Tendril, principal: Principal, input
 
 /** Consumption acknowledgements only release a bounded routing-hint slot. */
 export function handleInvitationMessage(t: Tendril, ws: WebSocket, message: string | ArrayBuffer): void {
-  const value = attachment(ws);
-  if (!value || ws.readyState !== WebSocket.READY_STATE_OPEN) return;
-  if (!currentPrincipal(t, value.principal)) { retireWs(ws, 4003, 'Peer host access revoked'); return; }
-  if (typeof message !== 'string' || new TextEncoder().encode(message).byteLength > LIMITS.messageBytes) { retireWs(ws, 1009, 'Invitations accept bounded acknowledgements'); return; }
+  const value = attachment(t, ws);
+  if (ws.readyState !== WebSocket.READY_STATE_OPEN) return;
+  if (!value) { retireWs(t, ws, 4003, 'Peer state unavailable'); return; }
+  if (!currentPrincipal(t, value.principal)) { retireWs(t, ws, 4003, 'Peer host access revoked'); return; }
+  if (typeof message !== 'string' || new TextEncoder().encode(message).byteLength > LIMITS.messageBytes) { retireWs(t, ws, 1009, 'Invitations accept bounded acknowledgements'); return; }
   try {
     const input = JSON.parse(message);
     if (!input || typeof input !== 'object' || Object.keys(input).length !== 4 || input.t !== 'received') throw new Error('frame');
     const invitation = validatePeerInvitation({ channel: input.channel, requesterPeerId: input.requesterPeerId, requesterInstance: input.requesterInstance });
     const pending = value.pending.filter(item => item.channel !== invitation.channel || item.requesterPeerId !== invitation.requesterPeerId);
     if (pending.length === value.pending.length) throw new Error('unknown acknowledgement');
-    ws.serializeAttachment({ ...value, pending });
-  } catch { retireWs(ws, 1008, 'Invalid invitation acknowledgement'); }
+    writeSocketAttachment(t, ws, { ...value, pending });
+  } catch { retireWs(t, ws, 1008, 'Invalid invitation acknowledgement'); }
 }
 
 /** Stateless hub-backed invitation acknowledgement handler. */

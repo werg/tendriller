@@ -77,7 +77,6 @@ async function world({ owner } = {}) {
       store: device.store,
       identity: device.identity,
       wrapKey,
-
       peers,
       applicationId: host.state.applicationId,
       create,

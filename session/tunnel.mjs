@@ -11,7 +11,7 @@
  *   cannot bypass this encryption and authentication.
  */
 
-import { bytesToHex, generateWrapKeys, sealWrapBytes, openWrapBytes } from '../contract/pq-crypto.mjs';
+import { sealKeyBytes, openKeyBytes } from '../contract/key-envelope.mjs';
 
 export const TUNNEL_ANNOUNCE_TOPIC = 'tendril/tunnel/announce';
 const TUNNEL_DISCOVER_TOPIC = 'tendril/tunnel/discover';
@@ -256,26 +256,34 @@ async function isAuthorizedPeer(session, authorId, { allowReaders = false } = {}
 // Chronolog authenticates each signal. Independent ephemeral X-Wing endpoint keys
 // keep tunnel traffic private from other admitted application members. Each frame
 // has a fresh encapsulation; endpoint identities, key fingerprints, topic and page
-// are authenticated as KEM-DEM context. There is no classical-only tunnel suite.
+// are authenticated as HPKE context. There is no classical-only tunnel suite.
 function relayEndpoint(session, tunnelId) {
   const author = session.identity?.publicKey;
   let localKeys, closed = false;
-  const local = () => { if (closed) throw fail('TUNNEL_CLOSED'); return localKeys ??= generateWrapKeys(); };
+  const local = async () => {
+    if (closed) throw fail('TUNNEL_CLOSED');
+    return localKeys ??= import('@chronolog/peer-session').then(({ createWrapKeyPair }) => createWrapKeyPair()).then(pair => {
+      if (closed) { pair.privateKey.fill(0); throw fail('TUNNEL_CLOSED'); }
+      return pair;
+    });
+  };
+  const bytesToHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  const domain = 'tendriller-tunnel-relay/v1/X-Wing';
   const fingerprint = async value => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))));
   const authorHash = fingerprint(author ?? '');
   const validKey = key => typeof key === 'string' && /^[0-9a-f]{2432}$/u.test(key);
   const context = (topic, sender, recipient, fromKey, toKey) =>
     JSON.stringify(['tunnel', session.applicationId ?? '', tunnelId, topic, sender, recipient, fromKey, toKey]);
   return {
-    publicKey: async () => local().publicKey,
-    close() { closed = true; localKeys?.privateKey.fill(0); localKeys = null; },
+    publicKey: async () => (await local()).publicKey,
+    close() { closed = true; void localKeys?.then(pair => pair.privateKey.fill(0), () => {}); },
     async seal(topic, to, toKey, frame, body) {
       if (!author || !to || !validKey(toKey)) throw fail('TUNNEL_RELAY_KEY_REQUIRED');
-      const fromKey = local().publicKey;
+      const fromKey = (await local()).publicKey;
       const [sender, recipient, fromHash, toHash] = await Promise.all([authorHash, fingerprint(to), fingerprint(fromKey), fingerprint(toKey)]);
       const plaintext = encodeTunnelBinaryFrame(frame, body);
       let envelope;
-      try { envelope = await sealWrapBytes(toKey, plaintext, context(topic, sender, recipient, fromHash, toHash)); }
+      try { envelope = await sealKeyBytes(toKey, plaintext, domain, context(topic, sender, recipient, fromHash, toHash)); }
       finally { plaintext.fill(0); }
       const packet = { v: 1, tid: tunnelId, to: recipient, fromKey, toKey: toHash, envelope };
       // Leave room for full ML-DSA-65 identity/signature + signed CBOR framing.
@@ -288,10 +296,10 @@ function relayEndpoint(session, tunnelId) {
         || (expectedPeer && from !== expectedPeer) || (expectedKey && packet.fromKey !== expectedKey)
         || !validKey(packet.fromKey) || encoder.encode(JSON.stringify(packet)).length > 10_000) return null;
       try {
-        const current = local(), [sender, fromHash, toHash] = await Promise.all([fingerprint(from), fingerprint(packet.fromKey), fingerprint(current.publicKey)]);
+        const current = await local(), [sender, fromHash, toHash] = await Promise.all([fingerprint(from), fingerprint(packet.fromKey), fingerprint(current.publicKey)]);
         if (packet.toKey !== toHash) return null;
-        const bytes = await openWrapBytes(current.privateKey, current.publicKey, packet.envelope,
-          context(topic, sender, await authorHash, fromHash, toHash));
+        const bytes = await openKeyBytes(current.privateKey, current.publicKey, packet.envelope,
+          domain, context(topic, sender, await authorHash, fromHash, toHash));
         try {
           const decoded = decodeTunnelBinaryFrame(bytes);
           return { header: decoded.header, body: Uint8Array.from(decoded.body), remoteKey: packet.fromKey };

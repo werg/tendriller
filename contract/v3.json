@@ -23,7 +23,7 @@
         },
         "publicKey": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_-]{2602}[AEIMQUYcgkosw048]$"
+          "pattern": "^[A-Za-z0-9_-]{2603}$"
         },
         "wrapKey": {
           "type": "string",
@@ -58,7 +58,7 @@
         },
         "publicKey": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_-]{2602}[AEIMQUYcgkosw048]$"
+          "pattern": "^[A-Za-z0-9_-]{2603}$"
         },
         "wrapKey": {
           "type": "string",

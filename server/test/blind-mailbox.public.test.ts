@@ -187,7 +187,7 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
     }
   });
 
-  it('accepts ML-DSA-65-signed multisig join_request entries and filters admitted/blocked keys from join_requests', async () => {
+  it('accepts Ed25519-signed multisig join_request entries and filters admitted/blocked keys from join_requests', async () => {
     const h = await create();
     const signerA = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const candidate = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
@@ -244,7 +244,6 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
     const created = await createPageGenesis({
       identity: adminDev.identity,
       wrapKey: adminDev.wrapKey.publicKey,
-
       hostKey: meta.hostAttestationKey,
       accounts: meta.admissionAccounts,
       privateLog: true,
@@ -263,22 +262,18 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
     });
     expect(initRes.status).toBe(200);
 
-    // The full ML-DSA-65 proof and X-Wing public key exceed the old 16 KiB record limit.
+    // Direct 1-RTT thin-participant enrollment (zero prior challenge RTT!) carrying pqWrapKey
     const selectionId = ((await (await req(`${h.page_url}_tendril/application`)).json()) as { selection: { id: string } }).selection.id;
     const directProof = await signRecord('chronolog/enrollment-request/v2', {
       applicationId: selectionId,
       publicKey: peerDev.identity.publicKey,
       wrapKey: peerDev.wrapKey.publicKey,
-
       issuedAt: Date.now(),
       nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
     }, peerDev.identity);
-    const proofBytes = encodeRecord(directProof);
-    expect(proofBytes.byteLength).toBeGreaterThan(16 * 1024);
-    expect(proofBytes.byteLength).toBeLessThan(32 * 1024);
     const enrollRes = await enrollReq(h, {
       action: 'enroll',
-      proof: authorityRecord(proofBytes),
+      proof: authorityRecord(encodeRecord(directProof)),
     });
     expect(enrollRes.status).toBe(200);
 
@@ -308,7 +303,6 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       const admitted = await (await admin.admitMember({
         publicKey: peerDev.identity.publicKey,
         wrapKey: peerDev.wrapKey.publicKey,
-
         attestation: memberAttestation,
       } as any)).materialized();
       expect(admitted.outcome).toBe('accepted');

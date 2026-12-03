@@ -42,7 +42,7 @@ async function pageWithDevices(count: number) {
   const admitted: string[] = [];
   for (let i = 0; i < count; i++) {
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-    await (await admin.admitMember({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey,  reader: true, writer: true })).materialized();
+    await (await admin.admitMember({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true })).materialized();
     admitted.push(device.identity.publicKey);
     await device.close();
   }

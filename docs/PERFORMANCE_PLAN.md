@@ -4,6 +4,14 @@ Status: in progress (2026-11-28). Pre-launch, so wire formats, storage layouts a
 APIs may change freely. Constraint: every step stays peer-to-peer capable; central
 resources (Worker, DO, R2, Cache API) are optional accelerators only.
 
+The measurements below are historical and predate the December 2026 direct
+ML-DSA-65/X-Wing format switch. They do not qualify the current archive graph.
+Re-measure signing, verification, full-identity roster growth, lockbox storage
+and cold startup with the exact current composition. Earlier findings about a
+separate optional wrapping key or a missing-suite fallback describe removed
+protocol behavior; the current protocol requires one X-Wing key and an explicit
+`hpke-xwing-aes256gcm` lockbox suite.
+
 ## 1. Measured baseline (chronolog `pnpm bench`, KV reducer, private log)
 
 | N=400 ops | baseline |

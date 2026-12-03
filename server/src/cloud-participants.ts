@@ -23,7 +23,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, createSigningIdentity, exportSigningIdentity, destroySigningPrivateKey,
-  hexToBytes, importSigningIdentity, type ApplicationSession, type SigningIdentity,
+  hexToBytes, importSigningIdentity, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import type { Principal } from './access';
@@ -437,7 +437,8 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
 
   const wrapPrivateBytes = hexToBytes(secrets.wrapPrivateKeyHex);
   const epoch0Bytes = secrets.epoch0KeyHex ? hexToBytes(secrets.epoch0KeyHex) : null;
-  let signer: SigningIdentity | undefined;
+  const wrapKey = { publicKey: participant.wrapPublicKey, privateKey: wrapPrivateBytes.slice() };
+  let signer: Awaited<ReturnType<typeof importSigningIdentity>> | undefined;
   try {
     signer = await importSigningIdentity({ publicKey: participant.publicKey, privateKey: secrets.signingPrivateKeyHex });
     const [publicOpRows, publicCasRows] = await Promise.all([
@@ -448,7 +449,6 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
     if (options.includeAppHistory ?? role.needsAppHistory ?? false) {
       for await (const row of envelopeHistory(t, state.logId)) encryptedEnvelopes.push(row.raw);
     }
-    const wrapKey = { publicKey: participant.wrapPublicKey, privateKey: wrapPrivateBytes };
     const { value, delta } = await runEphemeralHostedSession(
       {
         genesisBytes,
@@ -481,6 +481,7 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
     return { value, controlOpsAdded: delta.newPublicOps.length, envelopesAdded: delta.newEnvelopes.length };
   } finally {
     if (signer) destroySigningPrivateKey(signer.privateKey);
+    wrapKey.privateKey.fill(0);
     wrapPrivateBytes.fill(0);
     epoch0Bytes?.fill(0);
   }

@@ -8,7 +8,7 @@ import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, createApplicationSession,  createSigningIdentity, createWrapKeyPair, openApplicationDevice,
+  bytesToHex, createApplicationSession, createSigningIdentity, createWrapKeyPair, openApplicationDevice,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';

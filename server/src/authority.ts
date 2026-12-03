@@ -1,3 +1,5 @@
+import { readSocketAttachment } from './socket-state';
+import { observationProofModules } from './observation-proof';
 /**
  * Chronolog blind-host control engine inside the Tendril Durable Object.
  *
@@ -68,15 +70,15 @@ export const CONTROL_OP_LIMITS = { total: 65_536, perAuthor: 4096, administrator
  * at most `nodes` / `totalBytes` (reducer code, packages, publication trees, TreeKEM nodes), plus
  * an allowance the accepted `$keys` state earns (`controlCasQuota`): CAS lockbox sets and grant
  * nodes of large key groups (Chronolog `chronolog-lockbox-set/v1`, `chronolog-lockbox-grant/v1`)
- * grow with members x rotations, ~2.5 KB per X-Wing box, so a fixed 8 MB held only ~3 rotations
- * of a 1,000-member group. The allowance is `lockboxBytes` per recipient of each lockbox-set
- * epoch (plus `lockboxSetNodes` nodes) and per granted `{ ref }` box, capped at `maxNodes` /
+ * grow with members x rotations. Full ML-DSA-65 recipient names and X-Wing encapsulations
+ * require an 8 KiB per-recipient allowance for their canonical records. Each lockbox-set
+ * epoch earns that allowance (plus `lockboxSetNodes` nodes) and per granted `{ ref }` box, capped at `maxNodes` /
  * `maxTotalBytes` whatever the state says. Not frozen so tests can exercise per-hash quota
  * refusals without uploading megabytes.
  */
 export const CONTROL_CAS_LIMITS = {
-  nodes: 4096, nodeBytes: 512 * 1024, totalBytes: 32 * 1024 * 1024,
-  lockboxBytes: 4 * 1024, lockboxSetNodes: 258,
+  nodes: 4096, nodeBytes: 2 * 1024 * 1024, totalBytes: 32 * 1024 * 1024,
+  lockboxBytes: 8 * 1024, lockboxSetNodes: 258,
   // The host replays control with every retained node in memory (`control-replay.ts`), within
   // the Durable Object's 128 MB isolate: the ceiling leaves room for the kernel.
   maxNodes: 16_384, maxTotalBytes: 48 * 1024 * 1024,
@@ -132,7 +134,7 @@ export const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
 export interface EnrollmentRequestPayload {
   readonly applicationId: string;
   readonly publicKey: string;
-  readonly wrapKey: string
+  readonly wrapKey: string;
   readonly issuedAt: number;
   readonly nonce: string;
 }
@@ -278,7 +280,7 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
   if (purged) historyRowsRemoved(t, state);
   if (revokedKeys.size > 0) {
     for (const ws of t.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as { peerId?: string; remotePeerId?: string } | null;
+      const att = readSocketAttachment<{ peerId?: string; remotePeerId?: string }>(t, ws);
       if (!att) continue;
       if ((att.peerId && revokedKeys.has(att.peerId)) || (att.remotePeerId && revokedKeys.has(att.remotePeerId))) {
         try { ws.close(4003, 'Peer membership revoked'); } catch { /* already closed */ }
@@ -539,9 +541,11 @@ export async function syncControlState(
     const payload = cp && typeof cp === 'object' && cp.payload && typeof cp.payload === 'object' && !Array.isArray(cp.payload)
       ? cp.payload as Record<string, unknown> : null;
     if (!cp || typeof cp !== 'object' || typeof cp.kind !== 'string' || !payload || payload.logId !== logId) throw new HttpError(400, 'checkpoint_invalid');
-    const scopeId = typeof payload.scopeId === 'string' && payload.scopeId.length > 0 ? payload.scopeId : 'default';
+    const independent = cp.kind === 'observation' || cp.kind === 'key-exposure';
+    const scopeId = independent ? `fact:${await evidenceDigest(cp)}` : typeof payload.scopeId === 'string' && payload.scopeId.length > 0 ? payload.scopeId : 'default';
+    if (!independent && scopeId.startsWith('fact:')) throw new HttpError(400, 'checkpoint_scope_invalid');
     const closed = payload.closedThroughMs;
-    const closedThroughMs = typeof closed === 'bigint' ? Number(closed) : typeof closed === 'number' ? closed : 0;
+    const closedThroughMs = independent ? 0 : typeof closed === 'bigint' ? Number(closed) : typeof closed === 'number' ? closed : 0;
     // A scope keeps its newest evidence: an older checkpoint a replica still holds never replaces it.
     const stored = storedClosed.get(scopeId);
     if (stored !== undefined && stored >= closedThroughMs) continue;
@@ -584,7 +588,7 @@ export async function syncControlState(
     const newCps: typeof decodedCheckpoints = [];
     if (decodedCheckpoints.length > 0) {
       if (state.control.admission.equivocations.length > 0) throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence triggered equivocation');
-      const verifiedDigests = new Set(await Promise.all(state.control.admission.verifiedEvidence.map(ev => evidenceDigest(ev))));
+      const verifiedDigests = new Set(await Promise.all([...state.control.admission.verifiedEvidence, ...state.control.verifiedFactEvidence].map(ev => evidenceDigest(ev))));
       for (const item of decodedCheckpoints) {
         if (!verifiedDigests.has(await evidenceDigest(item.cp))) {
           throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence failed policy or handoff verification');
@@ -594,7 +598,7 @@ export async function syncControlState(
     }
     const existingScopes = new Set(t.db.all<{ scope_id: string }>('SELECT DISTINCT scope_id FROM checkpoints').map(r => r.scope_id));
     for (const item of newCps) existingScopes.add(item.scopeId);
-    if (existingScopes.size > MAX_CHECKPOINTS) throw new HttpError(413, 'checkpoints_limit');
+    if ([...existingScopes].filter(id => !id.startsWith('fact:')).length > MAX_CHECKPOINTS || [...existingScopes].filter(id => id.startsWith('fact:')).length > 4096) throw new HttpError(413, 'checkpoints_limit');
 
     const snapshotCas = await controlSnapshotReferencedCas(t, state,
       new Map([...listControlCasRows(t), ...newCas].map(node => [node.hash, node.bytes])));
@@ -616,7 +620,7 @@ export async function syncControlState(
     }
 
     // Every checkpoint's coverage graph must be held: replicas and this host resolve it to verify it.
-    const coverage = newCps.flatMap(({ cp }) => hasCheckpointCoverage(cp.payload) ? [cp.payload.coverageRef] : []);
+    const coverage = newCps.flatMap(({ cp }) => cp.kind === 'observation' ? [(cp.payload as {certificate:string}).certificate] : hasCheckpointCoverage(cp.payload) ? [cp.payload.coverageRef] : []);
     if (coverage.length > 0) {
       const stored = new Map([...listControlCasRows(t), ...acceptedNewCas].map(node => [node.hash, node.bytes]));
       const required = await collectControlReferencedCasHashes({
@@ -646,6 +650,9 @@ export async function syncControlState(
       const admitted = t.db.all<{ public_key: string }>('SELECT public_key FROM admission_attestations').map(row => row.public_key)
         .filter(key => !isReader(current, key) && isReader(state, key));
       if (admitted.length && acceptedOps.length) queueAdmissionPush(t, admitted, { publicOps: acceptedOps.map(op => op.raw), casNodes: acceptedNewCas });
+      for (const member of state.control.roster.members as readonly {publicKey:string;reader?:boolean;accountId?:string;observation?:unknown}[]) {
+        if (member.reader && member.observation && member.accountId) recordMemberAccount(t,member.publicKey,member.accountId);
+      }
       prunePendingAdmissions(t, state);
       reconcileHostEffects(t, state);
       notifyDiscoveryWatchers(t, 'c');
@@ -748,7 +755,6 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
           accountId,
           publicKey: request.publicKey,
           wrapKey: request.wrapKey,
-
           invite,
           commit() {
             authorityAccount(t, principal);
@@ -981,8 +987,8 @@ export async function notarizeBlindFrontier(
   const derived = await createReplayCheckpoint({ genesis: state.genesisBytes, cas,
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
     ...(stateBase === undefined ? {} : { stateBase }),
-    evidence: decision.verifiedEvidence, scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
-    sandboxOptions: { wasmModule: quickJsWasm, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
+    evidence: [...decision.verifiedEvidence, ...state.control.verifiedFactEvidence], scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
+    sandboxOptions: { wasmModule: quickJsWasm, observationProofModules, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
   const covered = new Set(derived.opIds);
   if ([...decision.includedOpIds].some(opId => !covered.has(opId))) {
     throw new HttpError(409, 'notary_history_incomplete', 'Previously finalized signed history must remain available before the frontier advances');

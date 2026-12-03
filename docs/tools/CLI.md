@@ -58,8 +58,7 @@ under `.tendriller/upgrade/<time>/local/`; `--plan` changes nothing. An installe
 predates this command runs the new kit's own tools archive instead:
 `node <extracted tools archive>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT_DIR`
 ([Build an app](../BUILD_AN_APP.md) has the full verified sequence). `workspace reenroll`
-keeps an intact current ML-DSA-65 signer and X-Wing wrap key. The unreleased cryptographic
-cutover has no migration path for earlier keys or stored data.
+keeps the current ML-DSA-65 signer and mandatory X-Wing pair when changing the account credential.
 
 ## Create or join a workspace
 
@@ -84,10 +83,10 @@ tendril workspace adopt --service https://YOUR_HOST --credential FILE
 host derives the owner from the linked account, so no email is needed.
 
 `workspace init` checks readiness and the host contract, creates the shared
-signing key in `.tendriller/agent/identity.sqlite` and the agent's X-Wing wrap key in
-`.tendriller/agent/wrap-key.json` (`publicKey`: 2432 hex, `privateKey`: 64-hex seed),
-registers an unclaimed agent for that owner (`POST /api/agents`, sending that `wrapKey`)
-and saves its `ta_` token and `wrapKey` in
+ML-DSA-65 signing key in `.tendriller/agent/identity.sqlite` and the X-Wing pair in
+`.tendriller/agent/wrap-key.json` (`publicKey`: 2432 hex, `privateKey`: 64 hex seed),
+registers an unclaimed agent for that owner (`POST /api/agents`, sending the 2603-character
+base64url signing key and 2432-hex `wrapKey`) and saves its `ta_` token and public keys in
 `.tendriller/agent/credential.json` (mode 600). One key bundle serves every page of the agent. The owner claims the agent by
 signing in to any page it created. `workspace join` registers the agent under the
 inviting account instead. Both write `tendriller.json`:
@@ -522,7 +521,7 @@ Command reference (`tendril help`):
 | `admission schedule --kind open\|signed-frontier\|threshold-quorum\|member-quorum` | Sign a `$admission` `schedulePolicy` taking effect after `--effective-after MS` (default now + 5 s). `member-quorum` counts administrators |
 | `admission close --through MS`, `admission notarize`, `admission submit <record>` | Issue, notarize through the host, or submit admission evidence |
 | `admission members` | `$admission` roster (members carry `admittedBy`) |
-| `admission set-member <member-json>` | Admit through `admitMember`: updates `$admission` and grants key boxes (X-Wing when `wrapKey` is given) for the retained epochs in one op |
+| `admission set-member <member-json>` | Admit through `admitMember`: updates `$admission` and grants key boxes (mandatory X-Wing) for the retained epochs in one op |
 | `admission remove-member <pk>` | Remove the member; always rotates every key group whose latest epoch the member holds |
 | `admission invite\|revoke-invite\|set-open\|set-admin\|set-antispam\|block-author\|unblock-author\|vouch-author <json\|pk>` | The matching `$admission` actions |
 | `admission multisig-propose\|multisig-approve\|multisig-cancel` | `multisigAdmission` proposals |

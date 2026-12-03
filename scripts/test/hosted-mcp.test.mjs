@@ -1,9 +1,9 @@
-import { generateWrapKeys, openWrapPayload } from '../../contract/pq-crypto.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   bytesToHex,
   createApplicationSession,
+  createWrapKeyPair,
   defineApplication,
   defineCommand,
   defineQuery,
@@ -17,6 +17,7 @@ import { connectApplicationOwner } from '@chronolog/peer-session/browser';
 import { composeOwnerExtensions, createAdmission, openPageGenesis } from '../../session/admission.mjs';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
 import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
+import { openKeyEnvelope } from '../../contract/key-envelope.mjs';
 import {
   connectHostedMcpGrant,
   enableHostedMcp,
@@ -110,7 +111,7 @@ async function openFixture(t) {
 
 test('connectHostedMcpGrant adds a revocable identity through the owner, sealed to the grant key; the page never sees its keys', async t => {
   const f = await openFixture(t);
-  const wrapPair = generateWrapKeys();
+  const wrapPair = await createWrapKeyPair();
   const wrapPubHex = wrapPair.publicKey;
 
   let postedConnect = null;
@@ -150,10 +151,11 @@ test('connectHostedMcpGrant adds a revocable identity through the owner, sealed 
   // The page holds no owned session; the Worker's sync-v3 link carries the new membership.
   assert.equal(syncCalls, 0);
 
-  // The actual X-Wing envelope binds this page, application, and OAuth grant.
+  // Open the mandatory X-Wing envelope with its exact purpose and grant context.
   const sealedEnvelope = JSON.parse(new TextDecoder().decode(unbase64url(postedConnect.wrappedKeysBase64)));
-  const material = await openWrapPayload(wrapPair.privateKey, wrapPubHex, sealedEnvelope,
-    `mcp-keys:pg1234567890:${f.appId}:og_test_grant`);
+  assert.equal(sealedEnvelope.v, 1);
+  const material = await openKeyEnvelope(wrapPair.privateKey, wrapPair.publicKey, sealedEnvelope,
+    'tendriller-mcp-keys/v1', `pg1234567890:${f.appId}:og_test_grant`);
   assert.equal(material.signingPublicKey, postedConnect.publicKey);
   assert.match(material.signingSeedHex, /^[a-f0-9]{64}$/u);
   // Epoch keys travel only as `$keys` lockboxes addressed to the grant's wrap key, never in the sealed material.

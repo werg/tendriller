@@ -1,5 +1,5 @@
 // One Node peer of the scale harness, run as a child process (`fork`) of scripts/bench/scale/run.mjs.
-// It is a real device of the page's owner account: its own ML-DSA-65 signer and X-Wing wrap
+// It is a real device of the page's owner account: its own Ed25519 signer, X25519 and X-Wing wrap
 // keys in a native SQLite device store, a Chronolog ApplicationSession opened from the host's
 // genesis bootstrap exactly as the agent program opens a page (docs/tutorial/shared/native-page.mjs),
 // and the workspace's own installed @tendriller/core + @chronolog/peer-session (the code the page
@@ -97,7 +97,7 @@ const checkpointEvents = [];
 async function open() {
   const started = performance.now();
   opened = await openPageGenesis({ store: device.store, identity: device.identity, wrapKey: device.wrapKey,
-     peers, applicationId, imports, topics, create: false });
+    peers, applicationId, imports, topics, create: false });
   const genesisMs = performance.now() - started;
   session = await ps.createApplicationSession({ device, applicationId, genesis: opened.genesisBytes, casNodes: opened.casNodes,
     casMirrors: [base.replace(/\/+$/, '')], ...(opened.epoch0Key ? { epochKeys: new Map([[0, opened.epoch0Key]]) } : {}), definition });
@@ -105,8 +105,7 @@ async function open() {
   if (opened.publicOps.length > 0 || (opened.checkpoints?.length ?? 0) > 0)
     await session.mergeFacts({ publicOps: opened.publicOps, encryptedEnvelopes: [], casNodes: opened.casNodes, retentions: [], evidence: opened.checkpoints ?? [] });
   if (role === 'admin' || role === 'member') {
-    admission = createAdmission(session, { peers, wrapKey: device.wrapKey,
-      ...(opened.controlRevision ? { initialControlRevision: opened.controlRevision } : {}), store: device.store, subject: 'device',
+    admission = createAdmission(session, { peers, wrapKey: device.wrapKey, ...(opened.controlRevision ? { initialControlRevision: opened.controlRevision } : {}), store: device.store, subject: 'device',
       onEvent: notice => event('admission', { kind: notice.kind, publicKey: notice.publicKey, ...(notice.error ? { error: String(notice.error) } : {}) }) });
     // `rtc: 'native'`: direct WebRTC through the agent program's own stack (session/native-rtc.mjs,
     // werift); otherwise direct connections are off and peers that meet use the host relay.
@@ -242,8 +241,7 @@ const handlers = {
       const pending = [];
       for (const member of members.slice(index, index + concurrency)) {
         const t0 = performance.now();
-        pending.push(session.admitMember({ publicKey: member.publicKey, wrapKey: member.wrapKey,
-          label: memberLabel, subject: 'device', reader: true, writer: member.writer !== false, administrator: member.administrator === true, publisher: false })
+        pending.push(session.admitMember({ publicKey: member.publicKey, wrapKey: member.wrapKey, label: memberLabel, subject: 'device', reader: true, writer: member.writer !== false, administrator: member.administrator === true, publisher: false })
           .then(operation => withTimeout(operation.materialized(), timeoutMs, () => `admitMember did not materialize in ${timeoutMs} ms: ${inspect(operation)}`))
           .then(done => { perMember.push(performance.now() - t0); return done; }));
       }

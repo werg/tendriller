@@ -117,7 +117,7 @@ const randomHex = (bytes: number) => bytesToHex(crypto.getRandomValues(new Uint8
 
 async function signAttestation(
   t: Tendril,
-  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'label' | 'inviteId'> & {  readonly groups?: readonly string[] },
+  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'label' | 'inviteId'> & { readonly groups?: readonly string[] },
 ): Promise<SignedHostAttestationV2> {
   const host = await requireHostAttestationIdentity(t.env);
   const now = t.now();
@@ -133,7 +133,6 @@ async function signAttestation(
     email: fields.email,
     publicKey: fields.publicKey,
     wrapKey: fields.wrapKey,
-
     label: fields.label,
     inviteId: fields.inviteId,
     ...(fields.groups ? { groups: [...fields.groups] } : {}),
@@ -236,7 +235,6 @@ export async function attestDevice(
     email: checked?.email ?? await admissionEmailDigest(t, attestedEmail(t, emails)),
     publicKey: input.publicKey,
     wrapKey: input.wrapKey,
-
     label: 'Browser device',
     inviteId: checked?.invite.inviteId ?? null,
     groups: await attestedGroups(t, state, input.accountId),
@@ -273,7 +271,6 @@ export async function issueAgentAttestation(t: Tendril, agentId: string): Promis
     email,
     publicKey: agentKeyHex(grant.public_key),
     wrapKey: grant.wrap_key,
-
     label: `@${grant.handle}`,
     inviteId: null,
   });
@@ -348,7 +345,7 @@ const sameGroups = (a: readonly string[], b: readonly string[]) => a.length === 
 
 interface AttestedMemberLike {
   readonly publicKey: string;
-  readonly wrapKey?: string
+  readonly wrapKey?: string;
   readonly attested?: { readonly accountId?: string; readonly subject?: string; readonly attestation?: { readonly payload?: Partial<HostAttestationV2Payload> } };
 }
 
@@ -383,7 +380,6 @@ export async function groupAttestationRefreshes(t: Tendril, state: ControlState 
       email: typeof recorded.email === 'string' ? recorded.email : null,
       publicKey: m.publicKey,
       wrapKey: m.wrapKey!,
-
       label: typeof recorded.label === 'string' ? recorded.label : 'Browser device',
       inviteId: null,
       groups: want,

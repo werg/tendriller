@@ -125,7 +125,7 @@ describe('page request budgets follow admission', () => {
 
   it('passes a pending device\'s control sync on the control lane while the page budget is exhausted, within a strict per-principal allowance', async () => {
     const h = await create(), signer = await createSigningIdentity();
-    const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: '07'.repeat(32) } });
+    const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: '07'.repeat(1216) } });
     const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(h.page_url).origin },
       body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes), casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),

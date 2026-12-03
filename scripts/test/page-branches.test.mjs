@@ -6,7 +6,7 @@ import { createPageGenesis, openPageGenesis } from '../../session/admission.mjs'
 import { controlDependencies, createPageFork, followParent, forkPage, initializePageFork, mergePages, validatePageFork, previewPageMerge } from '../../session/branches.mjs';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 
-const app = 'ab'.repeat(32), hostKey = 'cd'.repeat(32);
+const app = 'ab'.repeat(32), hostKey = 'cd'.repeat(1952);
 const code = `export default { reduce(state, tx) { return { ok: true, state: { value: tx.payload.value } }; }, query(state) { return state; } };`;
 
 async function fixture({ privateLog = true, keysPolicy } = {}) {

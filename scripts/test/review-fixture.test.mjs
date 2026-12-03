@@ -14,7 +14,7 @@ function project(t, { credential = true, page = true } = {}) {
   t.after(() => rmSync(path, { recursive: true, force: true }));
   if (credential) {
     mkdirSync(join(path, '.tendriller/agent'), { recursive: true });
-    writeFileSync(join(path, '.tendriller/agent/credential.json'), JSON.stringify({ service: origin, token, publicKey: 'ab'.repeat(32), agent: { id: 'ag_' + 'a'.repeat(26), name: 'review-fixture' } }));
+    writeFileSync(join(path, '.tendriller/agent/credential.json'), JSON.stringify({ service: origin, token, publicKey: 'ab'.repeat(1952), agent: { id: 'ag_' + 'a'.repeat(26), name: 'review-fixture' } }));
     writeFileSync(join(path, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: origin, pages: page ? { review: { id } } : {} }));
   }
   if (credential && page) {

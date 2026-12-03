@@ -333,7 +333,7 @@ export default {
       };
       return { ok: true, state: { ...state, [input.logId]: next } };
     }
-    if (input.action === 'activate' && current?.pending && hex.test(input.keyring)) {
+    if (input.action === 'activate' && current?.pending && /^[0-9a-f]{3904}$/.test(input.keyring)) {
       const next = {
         origin: current.origin,
         pageId: current.pageId,

@@ -39,7 +39,7 @@ async function host(t, { rejectUpgrade = false } = {}) {
 
 test('a real client upgrade error rejects invitations without an uncaught invalid close code', { timeout: 5000 }, async t => {
   const server = await host(t, { rejectUpgrade: true });
-  const socket = new WebSocket(server.url), listener = createPeerInvitationListener(socket, 'target', 'tab-aaaaaaaa');
+  const socket = new WebSocket(server.url), listener = createPeerInvitationListener(socket, 'ab'.repeat(1952), 'tab-aaaaaaaa');
   await assert.rejects(listener.ready, { code: 'invitation_failed' });
   assert.deepEqual(await listener.closed, { code: 1011, reason: 'Invitation transport failed' });
   await assert.rejects(listener.invitations[Symbol.asyncIterator]().next(), { code: 'invitation_failed' });
@@ -47,7 +47,7 @@ test('a real client upgrade error rejects invitations without an uncaught invali
 
 test('a real client sends a legal close frame while retaining an invalid invitation result', { timeout: 5000 }, async t => {
   const server = await host(t);
-  const socket = new WebSocket(server.url), listener = createPeerInvitationListener(socket, 'target', 'tab-aaaaaaaa');
+  const socket = new WebSocket(server.url), listener = createPeerInvitationListener(socket, 'ab'.repeat(1952), 'tab-aaaaaaaa');
   (await server.connected).send('{');
   await assert.rejects(listener.ready, SyntaxError);
   assert.deepEqual(await listener.closed, { code: 1008, reason: 'Invalid invitation frame' });

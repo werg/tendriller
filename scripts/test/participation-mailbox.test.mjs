@@ -57,7 +57,7 @@ function mockSession(local = [], { wantsSnapshot = false, keyMissing = false } =
   const factListeners = new Set(), changeListeners = new Set();
   let hasKey = !keyMissing;
   const session = {
-    identity: { publicKey: '11'.repeat(32) }, device: { storageId: 'self', identity: { publicKey: '11'.repeat(32) } },
+    identity: { publicKey: '11'.repeat(1952) }, device: { storageId: 'self', identity: { publicKey: '11'.repeat(1952) } },
     signal: abort.signal, genesis: { privateLog: true }, isReader: () => true,
     factIds(scope) { const ids = new FactIdSet(); if (scope === 'private') for (const id of envelopes.keys()) ids.add(id); return ids; },
     exportFactsById(scope, ids) {

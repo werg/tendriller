@@ -1,6 +1,7 @@
-import { openWrapPayload } from './pq-crypto.mjs';
+import { openKeyEnvelope } from './key-envelope.mjs';
+export { sealKeyEnvelope, openKeyEnvelope } from './key-envelope.mjs';
 // Portable client SDK for Issue #136 outbound OAuth connections:
-// - Tier A (`agent-held`): XWing-HKDF-SHA256-A256GCM unsealing using the agent's private wrapKey.
+// - Tier A (`agent-held`): X-Wing HPKE unsealing using the agent's private wrapKey.
 // - Tier B (`host-brokered`): client-side `K_conn` generation + `_tendril/connections` client.
 
 const encoder = new TextEncoder();
@@ -20,14 +21,23 @@ function base64urlToBytes(text) {
   return out;
 }
 
+function hexToBytes(hex) {
+  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(hex)) {
+    throw new TypeError('Expected even-length hex string');
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
 /** Generate a fresh 32-byte connection wrap key (`K_conn`) encoded as base64url. */
 export function generateConnectionKey() {
   return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-/** Open an X-Wing token envelope using the agent's 32-byte wrap seed. */
+/** Unseal a purpose-bound X-Wing handoff using the agent's compact private seed. */
 export async function unsealAgentTokens(wrapPrivateKey, wrapPublicKeyHex, envelope, aadContext) {
-  return openWrapPayload(wrapPrivateKey, wrapPublicKeyHex, envelope, `agent-oauth:${aadContext}`);
+  return openKeyEnvelope(wrapPrivateKey, wrapPublicKeyHex, envelope, 'tendriller-agent-oauth/v1', aadContext);
 }
 
 /**

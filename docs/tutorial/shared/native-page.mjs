@@ -117,7 +117,6 @@ export async function openNativePage(context, { definition, imports, topics, ass
       store: device.store,
       identity: device.identity,
       wrapKey: context.wrapKey,
-
       peers: context.host.peers,
       applicationId: context.page.applicationId,
       imports,
@@ -157,7 +156,6 @@ export async function openNativePage(context, { definition, imports, topics, ass
     admission = createAdmission(session, {
       peers: context.host.peers,
       wrapKey: context.wrapKey,
-
       ...(opened.controlRevision ? { initialControlRevision: opened.controlRevision } : {}),
       store: device.store,
       subject: 'agent',

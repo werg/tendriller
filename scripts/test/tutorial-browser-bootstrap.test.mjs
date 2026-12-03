@@ -24,7 +24,7 @@ const built = await build({
       builder.onResolve({ filter: /^@tendriller\/core\/admission$/ }, () => ({ path: root + 'session/admission.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/authority$/ }, () => ({ path: root + 'contract/authority.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/branches$/ }, () => ({ path: root + 'session/branches.mjs' }));
-      builder.onResolve({ filter: /^@tendriller\/core\/(browser-branches|home-unlock)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/core\/(browser-branches|home-unlock|home-sharing)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/publication$/ }, () => ({ path: root + 'session/publication.mjs' }));
     },
   }],
@@ -162,8 +162,7 @@ async function prepareBrowserFork(device, metadata) {
   try {
     const resource = await source.cas.put(new TextEncoder().encode('retained private branch resource'), [], 'private');
     await (await source.command('notes:set', { key: 'resource', value: `cas:sha256-${resource}` })).materialized();
-    return await createPageFork(source, { creatorPublicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey,
-       hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts });
+    return await createPageFork(source, { creatorPublicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts });
   } finally { await source.close(); }
 }
 

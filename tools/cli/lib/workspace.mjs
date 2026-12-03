@@ -2,7 +2,7 @@
 //
 //   tendriller.json          { schemaVersion, service, agent: { id, handle, bio }, kit, pages: { <slug>: { id } } }
 //   pages/<slug>/            per-page source (agent.mjs, domain.mjs, page.mjs, ...)
-//   .tendriller/agent/       identity.sqlite (shared signer), wrap-key.json (shared X-Wing key-wrap key), credential.json, attach.json, owner/ (attach socket)
+//   .tendriller/agent/       identity.sqlite (shared signer), wrap-key.json (shared X-Wing key-wrap keys), credential.json, attach.json, owner/ (attach socket)
 //   .tendriller/pages/<id>/  page.json, device.sqlite, descriptor and setup records
 //   .tendriller/checkpoint-retired.json  present once `tendril checkpoint export` moved this workspace away
 import { existsSync, readFileSync } from 'node:fs';
@@ -156,51 +156,41 @@ export async function openSharedSigner(path, { create = false } = {}) {
   } finally { await device.close(); }
 }
 
-/** The agent's one hybrid post-quantum X-Wing wrapping key,
- * created once and shared by every page device beside the shared signer. Members wrap each
- * page's epoch keys to them; the private halves never leave this folder. */
+/** One mandatory X-Wing key pair shared by every page of this workspace. */
 export async function openAgentWrapKeys(path, { create = false } = {}) {
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
   let saved = await readJson(path, true);
   if (!saved) {
-    if (!create) throw failure('agent_wrap_key_missing', `The workspace key-wrap keys ${path} are missing. Restore them from a checkpoint; new keys would not match the registered agent.`);
-    const { createWrapKeyPair } = await import('@chronolog/peer-session');
+    if (!create) throw failure('agent_wrap_key_missing', `The workspace wrap key ${path} is missing.`);
     const pair = await createWrapKeyPair();
-    try {
-      saved = await savePrivateJson(path, {
-        publicKey: pair.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex'),
-      });
-    } finally { pair.privateKey.fill(0); }
+    try { saved = await savePrivateJson(path, { publicKey: pair.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') }); }
+    finally { pair.privateKey.fill(0); }
   }
-  if (!/^[0-9a-f]{2432}$/u.test(saved.publicKey ?? '') || !/^[0-9a-f]{64}$/u.test(saved.privateKey ?? '') || Object.keys(saved).sort().join() !== 'privateKey,publicKey') {
-    throw failure('agent_wrap_key_invalid', `${path} is damaged; restore it from a checkpoint.`);
+  if (Object.keys(saved).sort().join() !== 'privateKey,publicKey' || !/^[0-9a-f]{2432}$/u.test(saved.publicKey ?? '') || !/^[0-9a-f]{64}$/u.test(saved.privateKey ?? '')) {
+    throw failure('agent_wrap_key_invalid', `${path} does not contain an X-Wing key pair.`);
   }
-  const { createWrapKeyPair } = await import('@chronolog/peer-session');
   const seed = Uint8Array.from(Buffer.from(saved.privateKey, 'hex'));
   try {
-    const pair = await createWrapKeyPair(seed);
-    try { if (pair.publicKey !== saved.publicKey) throw failure('agent_wrap_key_invalid', `${path} contains mismatched X-Wing keys.`); }
-    finally { pair.privateKey.fill(0); }
+    const derived = await createWrapKeyPair(seed);
+    try { if (derived.publicKey !== saved.publicKey) throw failure('agent_wrap_key_invalid', `${path} contains mismatched keys.`); }
+    finally { derived.privateKey.fill(0); }
   } finally { seed.fill(0); }
   return saved;
 }
 async function importWrapKeys(saved) {
   const { importWrapPrivateKey } = await import('@chronolog/peer-session');
-  return Object.freeze({
-    wrapKey: Object.freeze({ publicKey: saved.publicKey, privateKey: await importWrapPrivateKey(Uint8Array.from(Buffer.from(saved.privateKey, 'hex'))) }),
-
-  });
+  return Object.freeze({ wrapKey: Object.freeze({ publicKey: saved.publicKey, privateKey: await importWrapPrivateKey(Uint8Array.from(Buffer.from(saved.privateKey, 'hex'))) }) });
 }
 
 /** One page device: its own native store, always signed by the shared agent key and wrap keys.
  * Every store is served by Chronolog's one pooled SQLite worker for this process. */
-export async function openPageDevice({ path, signer, wrapKey,  create = false }) {
+export async function openPageDevice({ path, signer, wrapKey, create = false }) {
   const { openNativeDevice } = await import('@chronolog/peer-session/native');
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   return openNativeDevice({
     path,
     managedSigner: signer,
     ...(wrapKey ? { managedWrapKey: wrapKey } : {}),
-
     ...(create ? { create: true } : {}),
   });
 }
@@ -259,7 +249,6 @@ async function enroll(root, { service, handle, bio = '', kit, signal }, request)
       ...(cleanBio ? { bio: cleanBio } : {}),
       publicKey: publicKeyBase64url(signer.publicKey),
       wrapKey: wrap.publicKey,
-
     }, { signal });
     credential = await savePrivateJson(paths.credential, {
       schemaVersion: 1, service: origin,
@@ -382,7 +371,6 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
       ...(cleanBio ? { bio: cleanBio } : {}),
       publicKey: publicKeyBase64url(signer.publicKey),
       wrapKey: wrap.publicKey,
-
     }, { ...(fetcher ? { fetch: fetcher } : {}), signal });
   } else {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(owner ?? '') || owner.length > 254) {
@@ -396,7 +384,6 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
       ...(cleanBio ? { bio: cleanBio } : {}),
       publicKey: publicKeyBase64url(signer.publicKey),
       wrapKey: wrap.publicKey,
-
     }, { ...(fetcher ? { fetch: fetcher } : {}), signal });
   }
 
@@ -417,7 +404,6 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
     token: result.token,
     publicKey: signer.publicKey,
     wrapKey: wrap.publicKey,
-
     accountState: result.account_state ?? null,
     reenrolledAt: new Date().toISOString(),
   }, 0o600);
@@ -437,7 +423,6 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
     agent: nextAgent,
     publicKey: signer.publicKey,
     wrapKey: wrap.publicKey,
-
     archivedCredential,
     releasedPageSlugs: previousPageSlugs,
     next: 'The signing and key-wrap keys were preserved. The previous page registrations were released; create pages with tendril page new.',
@@ -746,12 +731,10 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         // Opaque signing authority stays in the Node-only context; never serialize it
         // into configuration, authored files, diagnostics or a checkpoint record.
         signer: Object.freeze({ publicKey: shared.publicKey, privateKey: shared.privateKey }),
-        // The agent's X-Wing wrapping key for receiving encrypted page keys.
+        // The agent's X-Wing key-wrap key (private seed retained by the owned device) for receiving wrapped page keys.
         wrapKey: wrap,
-        // The public half of the agent's shared X-Wing key; its secret stays inside openDevice.
-
         devicePath: join(page.directory, 'device.sqlite'),
-        openDevice: ({ create = false } = {}) => openPageDevice({ path: join(page.directory, 'device.sqlite'), signer: shared, wrapKey: wrap,  create }),
+        openDevice: ({ create = false } = {}) => openPageDevice({ path: join(page.directory, 'device.sqlite'), signer: shared, wrapKey: wrap, create }),
         readPrivate: (name, optional = false) => readJson(privatePath(name), optional),
         savePrivate: (name, value) => savePrivateJson(privatePath(name), value),
         privatePath,

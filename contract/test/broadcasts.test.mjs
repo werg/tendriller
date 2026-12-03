@@ -6,9 +6,11 @@ import {
   evaluateBroadcastMatch,
   generateBroadcastKeyPair,
   matchesBroadcast,
+  publicBroadcastKeyFromPrivate,
   satisfiesVersionConstraint,
   signBroadcastPayload,
   validateBroadcastInput,
+  validateBroadcastKey,
   validateClientVersions,
   verifyBroadcastSignature,
 } from '../broadcasts.mjs';
@@ -37,6 +39,11 @@ test('ML-DSA-65 broadcast signing and verification succeeds and rejects tamperin
   const signed = await signBroadcastPayload(payload, privateKey);
   assert.equal(signed.signature.alg, 'ML-DSA-65');
   assert.equal(signed.signature.kid, kid);
+  assert.equal(publicKey.publicKey.length, 1952 * 2);
+  assert.equal(privateKey.seed.length, 32 * 2);
+  assert.equal(Buffer.from(signed.signature.sig, 'base64url').byteLength, 3309);
+  assert.deepEqual(Object.keys(publicKey).sort(), ['alg', 'kid', 'publicKey']);
+  assert.deepEqual(publicBroadcastKeyFromPrivate(privateKey), publicKey);
 
   const ok = await verifyBroadcastSignature(signed, [publicKey], { issuer: 'https://tendriller.dev' });
   assert.deepEqual(ok, { valid: true, kid });
@@ -62,6 +69,32 @@ test('ML-DSA-65 broadcast signing and verification succeeds and rejects tamperin
   const wrongKey = await verifyBroadcastSignature(signed, [other.publicKey], { issuer: 'https://tendriller.dev' });
   assert.equal(wrongKey.valid, false);
   assert.equal(wrongKey.reason, 'unknown_key_id');
+
+  // Reusing a trusted key id does not make another key's signatures valid.
+  const substitutedKey = { ...other.publicKey, kid };
+  assert.equal((await verifyBroadcastSignature(signed, [substitutedKey])).valid, false);
+
+  // Only the fixed signing scheme and exact encodings are admitted.
+  assert.equal((await verifyBroadcastSignature({ ...signed, signature: { ...signed.signature, alg: 'ML-DSA-44' } }, [publicKey])).reason, 'unsupported_signature_alg');
+  for (const sig of [signed.signature.sig.slice(0, -4), signed.signature.sig + 'AAAA']) {
+    assert.equal((await verifyBroadcastSignature({ ...signed, signature: { ...signed.signature, sig } }, [publicKey])).reason, 'invalid_signature_length');
+  }
+  assert.equal((await verifyBroadcastSignature({ ...signed, signature: { ...signed.signature, sig: '!'.repeat(signed.signature.sig.length) } }, [publicKey])).reason, 'invalid_signature_encoding');
+  assert.equal(validateBroadcastKey({ ...publicKey, publicKey: publicKey.publicKey.slice(2) }), false);
+  assert.equal(validateBroadcastKey({ ...publicKey, publicKey: publicKey.publicKey.toUpperCase() }), false);
+
+  // Keys with inconsistent public/private material fail before publishing a notice.
+  const mismatchedPrivateKey = { ...privateKey, publicKey: other.publicKey.publicKey };
+  assert.throws(() => publicBroadcastKeyFromPrivate(mismatchedPrivateKey), /does not match/);
+  await assert.rejects(signBroadcastPayload(payload, mismatchedPrivateKey), /does not match/);
+  for (const seed of [privateKey.seed.slice(2), privateKey.seed + '00', 'z'.repeat(64)]) {
+    assert.throws(() => publicBroadcastKeyFromPrivate({ ...privateKey, seed }), /Invalid ML-DSA-65/);
+  }
+
+  // A fresh signing attempt remains valid while using fresh signing randomness.
+  const resigned = await signBroadcastPayload(payload, privateKey);
+  assert.notEqual(resigned.signature.sig, signed.signature.sig);
+  assert.equal((await verifyBroadcastSignature(resigned, [publicKey])).valid, true);
 });
 
 test('semver comparisons and version constraints handle prereleases and compound ranges', () => {

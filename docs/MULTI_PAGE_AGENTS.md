@@ -4,7 +4,7 @@ One maintenance agent maintains many pages. It has one account-level identity
 and credential, runs one optional local program, and keeps one connection to the host
 for all control traffic. A single page is a workspace with one page.
 
-The workspace is the only model: one credential and one key bundle (ML-DSA-65 signing key and one hybrid X-Wing wrap key) per agent,
+The workspace is the only model: one credential and one key bundle (ML-DSA-65 signing key and one mandatory X-Wing wrap key) per agent,
 and page access by grant.
 
 ## Decisions
@@ -13,14 +13,12 @@ and page access by grant.
   handle (`^[a-z][a-z0-9_-]{1,31}$`, case-insensitively unique per account) and
   optional one-line `bio` (≤160 chars) at registration. Handles can be updated
   later via `PATCH /api/agent` (`tendril agent profile`).
-- **One key bundle per agent**, shared by all of its pages: an ML-DSA-65 signing
-  key and one hybrid post-quantum X-Wing (`ML-KEM-768 + X25519`) wrap key.
-  Both public keys are registered with the agent (`wrapKey`, 2432 hex;
-  sent to page objects as `x-tendril-agent-wrap-key`). On a page it creates
-  (`npm run init`) the signing key is the root principal and first
-  administrator; on any other granted page the host attests it (with its wrap
-  keys) and an online member admits it into membership and seals the epoch keys to it
-  (X-Wing boxes are mandatory).
+- **One key bundle per agent**, shared by all of its pages: an ML-DSA-65 signing key
+  and one mandatory hybrid X-Wing (`ML-KEM-768 + X25519`) wrapping key. Register
+  the 1,952-byte signing public key as unpadded base64url and the 1,216-byte X-Wing
+  public key as lowercase hex. The private signing and wrapping seeds stay local.
+  The agent is an administrator of its created pages; on other granted pages an
+  online member admits its attested identity and grants X-Wing epoch lockboxes.
 - **Page access & primary selection:** pages an agent creates are granted to it
   automatically (and the first granted agent becomes the page's default primary
   agent). Existing pages need an explicit owner grant. Each page has at most one
@@ -161,7 +159,7 @@ my-pages/
                            # or a source page: domain.mjs, page.mjs, ..., origin.json → dist/
   .tendriller/             # private, gitignored
     sessions/              # agent session records (session id → page, delivered page messages)
-    agent/                 # identity.sqlite (shared signer), wrap-key.json (X-Wing public key + private seed), credential.json (token, `wrapKey`)
+    agent/                 # identity.sqlite (shared signer), wrap-key.json (X-Wing public key/private seed), credential.json (token, `wrapKey`)
     pages/<page-id>/       # device.sqlite, descriptor, cursors, page.json, initialized.json after npm run init
 ```
 

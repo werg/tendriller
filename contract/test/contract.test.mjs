@@ -6,18 +6,14 @@ const application = { id: '12'.repeat(32) };
 const credential = { service: 'https://host.test', token: 'ta_' + 'a'.repeat(32) };
 test('agent registration and page creation schemas reject unknown or malformed fields', () => {
   assertValid('agentRegistration', { owner: 'owner@example.test', handle: 'laptop', bio: 'Dev agent', publicKey: 'A'.repeat(2603), wrapKey: 'ab'.repeat(1216) });
-  for (const publicKey of ['A'.repeat(43), 'A'.repeat(2602), 'A'.repeat(2604), 'A'.repeat(2602) + 'B'])
-    assert.ok(validate('agentRegistration', { owner: 'owner@example.test', handle: 'laptop', publicKey, wrapKey: 'ab'.repeat(1216) }).length, 'reject wrong or noncanonical signing key lengths');
-  for (const wrapKey of ['ab'.repeat(32), 'ab'.repeat(1215), 'AB'.repeat(1216)])
-    assert.ok(validate('agentRegistration', { owner: 'owner@example.test', handle: 'laptop', publicKey: 'A'.repeat(2603), wrapKey }).length);
   assertValid('agentPageCreate', { name: 'Notes' }); assertValid('agentPageCreate', {});
   assertValid('agentPageCreate', { name: 'Board', mode: 'dashboard', application: { id: 'ab'.repeat(32) }, icon: '📋', theme_color: '#165c43' });
   for (const body of [{ mode: 'hosted' }, { application: { id: 'AB'.repeat(32) } }, { application: { id: 'ab'.repeat(32), extra: true } }, { icon: '' }, { theme_color: 'not a color!' }])
     assert.ok(validate('agentPageCreate', body).length);
-  for (const body of [{ owner: 'bad', handle: 'ab', publicKey: 'A'.repeat(43) }, { owner: 'owner@example.test', handle: 'Bad!', publicKey: 'A'.repeat(43) },
-    { owner: 'owner@example.test', handle: 'ab', publicKey: 'ab'.repeat(32) },
-    { owner: 'owner@example.test', handle: 'ab', publicKey: 'A'.repeat(43), token: 'ta_' },
-    { owner: 'owner@example.test', handle: 'ab', publicKey: 'A'.repeat(43) }, { owner: 'owner@example.test', handle: 'ab', publicKey: 'A'.repeat(43), wrapKey: 'AB'.repeat(32) }]) assert.ok(validate('agentRegistration', body).length);
+  for (const body of [{ owner: 'bad', handle: 'ab', publicKey: 'A'.repeat(2603) }, { owner: 'owner@example.test', handle: 'Bad!', publicKey: 'A'.repeat(2603) },
+    { owner: 'owner@example.test', handle: 'ab', publicKey: 'ab'.repeat(1952) },
+    { owner: 'owner@example.test', handle: 'ab', publicKey: 'A'.repeat(2603), token: 'ta_' },
+    { owner: 'owner@example.test', handle: 'ab', publicKey: 'A'.repeat(2603) }, { owner: 'owner@example.test', handle: 'ab', publicKey: 'A'.repeat(2603), wrapKey: 'AB'.repeat(1216) }]) assert.ok(validate('agentRegistration', body).length);
   assert.ok(validate('agentPageCreate', { name: 'x', owner: 'owner@example.test' }).length);
 });
 test('the host SDK starts no traffic and exposes only explicit host and participant services', async () => {

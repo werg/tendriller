@@ -1,8 +1,8 @@
+export { sealKeyEnvelope, openKeyEnvelope, type KeyEnvelope } from './key-envelope.mjs';
 export interface SealedAgentTokenEnvelope {
   readonly v: 1;
-  readonly alg: 'XWing-HKDF-SHA256-A256GCM';
+  readonly alg: 'X-Wing/HKDF-SHA256/AES-256-GCM';
   readonly enc: string;
-  readonly iv: string;
   readonly ct: string;
 }
 

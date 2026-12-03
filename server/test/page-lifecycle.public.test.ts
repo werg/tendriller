@@ -165,7 +165,7 @@ describe("page lifecycle", () => {
     const author = await createSigningIdentity();
     const appMeta = await apiJson(owner, "GET", "application");
     const created = await createLogGenesis({
-      creator: { publicKey: author.publicKey, wrapKey: "11".repeat(32), reader: true, writer: true, administrator: true, publisher: true },
+      creator: { publicKey: author.publicKey, wrapKey: "11".repeat(1216), reader: true, writer: true, administrator: true, publisher: true },
       privateLog: true, hostPublicKey: appMeta.hostAttestationKey,
     });
     const genesis = structuredClone(created.genesis) as any;

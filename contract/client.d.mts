@@ -114,7 +114,7 @@ export interface AgentHub {
 export class HubError extends Error { code: string }
 export const HUB_PROTOCOL: 'tendriller.hub.v1';
 export const HUB_PATHS: readonly string[];
-export const HUB_LIMITS: Readonly<{ streams: number; frameBytes: number; maxStreamId: number; openTimeoutMs: number; closeTimeoutMs: number; pingMs: number; retryMs: number; maxRetryMs: number }>;
+export const HUB_LIMITS: Readonly<{ streams: number; pathBytes: number; frameBytes: number; maxStreamId: number; openTimeoutMs: number; closeTimeoutMs: number; pingMs: number; retryMs: number; maxRetryMs: number }>;
 export function validateHubPath(path: string): string;
 export function createAgentHub(options: AgentHubOptions): AgentHub;
 export class ApiError extends Error { status: number; code: string; details?: ValidationIssue[]; error?: Partial<PublicError>; constructor(status: number, error?: Partial<PublicError>) }

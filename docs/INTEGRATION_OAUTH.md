@@ -82,7 +82,7 @@ Access tokens are `at+jwt` JWTs containing `iss`, `sub` (Tendriller account ID),
 
 ## Account-bound agent registration
 
-With `tendrils:create`, `register_agent {handle, bio?, publicKey, wrapKey}` registers an agent under the caller's linked account. The client generates and retains an ML-DSA-65 signing key, an X-Wing wrap key and a hybrid X-Wing wrap key (`tendril workspace key` prints all public keys) and sends only the base64url signing public key and the hex wrap public keys (`wrapKey`: 2432 hex); the result carries the agent's `ta_` credential once. Calling it again with the same name rotates the token and keys. The agent creates pages with `POST /api/agent/pages`, and the owner grants any existing page from the dashboard. See [Agents and grants](AGENT_BINDINGS.md).
+With `tendrils:create`, `register_agent {handle, bio?, publicKey, wrapKey}` registers an agent under the caller's linked account. The client generates and retains an ML-DSA-65 signing key and one mandatory hybrid X-Wing wrap key (`tendril workspace key` prints all public keys) and sends only the base64url signing public key and the hex wrap public key (`wrapKey`: 2432 hex); the result carries the agent's `ta_` credential once. Calling it again with the same name rotates the token and keys. The agent creates pages with `POST /api/agent/pages`, and the owner grants any existing page from the dashboard. See [Agents and grants](AGENT_BINDINGS.md).
 
 ## Security invariants
 

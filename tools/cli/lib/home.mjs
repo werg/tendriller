@@ -1,4 +1,5 @@
 // Canonical Personal & Org Home Tendril CLI commands + Tendril-backed template library adapter.
+import { prepareHomeCustody } from '@tendriller/core/home-sharing';
 import { attachPage } from './agent.mjs';
 import { createPageFromTemplate, detectRepoRoot } from './templates.mjs';
 import {
@@ -283,17 +284,24 @@ async function linkChild(workspace, home, slug, { rotate, signal, org, folder, n
     let entry = await query();
     if (rotate && !entry) throw failure('home_link_required', 'Link this child before rotating it.');
     if (entry?.pending && entry.origin !== origin) throw failure('home_origin_changed', 'Finish the pending child rotation at its recorded origin first.');
-    if (!entry || (!entry.pending && (rotate || entry.origin !== origin))) {
+    const custody = await prepareHomeCustody(home, logId);
+    { // Never reuse a previous recovery secret across enrollment or epoch renewal.
       const { randomBytes } = await import('node:crypto');
       await write({ action: 'prepare', expected: entry?.version ?? null, secret: randomBytes(32).toString('hex'), origin, pageId: page.id });
       entry = await query();
     }
     if (!entry) throw failure('home_recovery_changed', 'The recovery entry changed. Retry the link.');
-    const { keyring } = await child.extensions.call('admission.keyring.enroll', [entry.secret, { scope: 'home' }]);
+    const source=custody.source;
+    const { keyring } = await child.extensions.call('admission.keyring.enroll', [entry.secret, { scope: 'home', custody }]);
+    await child.extensions.call('admission.sharing.configure',[{source}]);
+    const childState=await child.extensions.call('admission.state',[]);
+    if (childState.phase!=='admitted') {
+      const identity=await child.extensions.call('admission.sharing.identity',[]);
+      const grant=await home.observations.authorizeDevice({target:logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey,});
+      const latest=await prepareHomeCustody(home,logId);
+      await child.extensions.call('admission.sharing.unlock',[{...grant,secret:entry.secret,custodyPacket:latest.packet}]);
+    }
     if (entry.pending) {
-      if (entry.previous && entry.previous !== keyring) {
-        await child.extensions.call('admission.keyring.remove', [{ scope: 'home', publicKey: entry.previous }]);
-      }
       await write({ action: 'activate', expected: entry.version, keyring });
     }
     if (!rotate) await accepted(home.command('upsertLink', { id: page.id, slug, title: page.name || slug, url, origin, logId,

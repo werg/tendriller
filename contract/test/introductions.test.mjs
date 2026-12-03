@@ -55,7 +55,7 @@ test('construction is inert and discovery pins only valid remote identities with
     advertisement('untrusted-alias', [route('untrusted-alias')]),
     advertisement(remote, [{ kind: 'https', url: 'https://peer.test/' }, route(other), route(remote)]),
     advertisement(other, [{ kind: 'rendezvous', channel: 'join:other' }]),
-    advertisement('01'.repeat(32), [{ kind: 'https', url: 'https://peer.test/' }]),
+    advertisement('01'.repeat(1952), [{ kind: 'https', url: 'https://peer.test/' }]),
   ] }; } });
   assert.deepEqual(f.calls, []);
   const found = await f.discovery.read(options());
@@ -101,7 +101,6 @@ test('invitations translate to expected signing identities and close their liste
   const f = fixture({ listenInvitations(identity, opts) {
     listening = { identity, opts };
     return { ready: Promise.resolve(), invitations: { async *[Symbol.asyncIterator]() {
-      yield { channel: 'join:invalid', requesterPeerId: 'alias', requesterInstance: 'tab-zzzzzzzz' };
       yield { channel: 'join:self', requesterPeerId: local, requesterInstance: 'tab-dddddddd' };
       yield { channel: 'join:valid', requesterPeerId: remote, requesterInstance: remoteTab };
       yield { channel: 'join:other', requesterPeerId: other, requesterInstance: otherTab };

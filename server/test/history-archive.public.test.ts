@@ -416,7 +416,7 @@ describe('history archive: control tier', () => {
       epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
     const member = async () => {
       const m = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-      const op = await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey,  reader: true, writer: false });
+      const op = await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey, reader: true, writer: false });
       await m.close();
       return op.materialized();
     };

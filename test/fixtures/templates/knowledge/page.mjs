@@ -329,7 +329,9 @@ const SYSTEM = {
   branches: ['Versions & branches', 'Try changes on a copy, then bring them back.'],
   search: ['How search works', 'Everything runs inside this page, on your device.'],
 };
+let autoOpenedDevices = false;
 const system = mountSheet({
+  onClose(id) { if (id === 'devices') autoOpenedDevices = false; },
   path: '/system', title: id => SYSTEM[id]?.[0] ?? 'Not found',
   render(id, body, sheet) {
     if (!SYSTEM[id]) { body.append(emptyState({ icon: 'search', title: 'Nothing here', body: 'This link points to a part of the app that doesn’t exist.' })); return; }
@@ -476,7 +478,8 @@ try {
   agent = createAgentSuggestions(session);
   govBanner = mountGovernanceBanner({ root: governance, session });
   hostedMcp = enableHostedMcp({ session, label: 'Knowledge & AI memory' });
-  devices = mountDevices({ root: $('#devices'), session, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) system.open('devices'); } });
+  devices = mountDevices({ root: $('#devices'), session, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
+    onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });
   pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
   session.onStatus?.(status => {
     const changed = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);

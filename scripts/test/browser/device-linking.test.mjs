@@ -21,7 +21,7 @@ async function bundle() {
     plugins: [{
       name: 'tendriller-core',
       setup(b) {
-        b.onResolve({ filter: /^@tendriller\/core\/home-unlock$/ }, () => ({ path: root + 'session/home-unlock.mjs' }));
+        b.onResolve({ filter: /^@tendriller\/core\/(home-unlock|home-sharing)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
       },
     }],
   });
@@ -31,7 +31,7 @@ async function bundle() {
 }
 
 const baseState = phase => ({
-  phase, publicKey: SELF, wrapKey: 'c'.repeat(64), subject: 'device', mode: 'attested', openRead: false, administrator: phase === 'admitted',
+  phase, publicKey: SELF, wrapKey: 'c'.repeat(2432), subject: 'device', mode: 'attested', openRead: false, administrator: phase === 'admitted',
   canAdmit: phase === 'admitted', canWrite: phase === 'admitted', ownerGrant: { reader: true, writer: true, administrator: true },
   members: phase === 'admitted' ? [{ publicKey: SELF, label: 'This laptop', administrator: true, writer: true, reader: true, self: true, subject: 'device', via: 'creator' }] : [],
   pending: [], invites: [], notices: [], error: null,

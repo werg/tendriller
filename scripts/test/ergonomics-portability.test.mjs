@@ -263,7 +263,7 @@ test('ServerlessHostAdapter acknowledges stored operations with independent fact
   const ops = new Map(), id = '33'.repeat(32);
   const inspection = (operationId, input) => ({ applicationId: id, author: 'author', opId: 'p'.repeat(64), operationId, stored: true, pending: 'materializer', materialized: null, retained: [], finalized: false, excluded: false, input });
   const fakeSession = {
-    applicationId: id, identity: { publicKey: '44'.repeat(32) }, status: { canAuthor: true },
+    applicationId: id, identity: { publicKey: '44'.repeat(1952) }, status: { canAuthor: true },
     async query() { return { applicationId: id, revision: { digest: 'a'.repeat(64) }, value: { count: ops.size } }; },
     async command(_name, input, { operationId }) { const state = inspection(operationId, input); ops.set(operationId, state); return { inspect: () => state }; },
     operations: { get: async operationId => ops.has(operationId) ? { inspect: () => ops.get(operationId) } : null },

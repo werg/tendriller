@@ -3,7 +3,9 @@ import { env } from "cloudflare:workers";
 import { agentReq, BASE, create, createAgent, inDO, req } from "./helpers";
 import { HUB_PROTOCOL } from "../src/agents";
 import { sha256Hex } from "../src/ids";
-import { verifyBroadcastSignature, type BroadcastPublicKey, type SignedBroadcast } from "../../contract/broadcasts.mjs";
+import { generateBroadcastKeyPair, verifyBroadcastSignature, type BroadcastPublicKey, type SignedBroadcast } from "../../contract/broadcasts.mjs";
+import { publicBroadcastKeys } from "../src/broadcasts";
+import type { Env } from "../src/env";
 
 async function adminCookie(provider = "github", subject = "broadcast-admin-1"): Promise<string> {
   const accountId = crypto.randomUUID();
@@ -21,6 +23,22 @@ async function adminCookie(provider = "github", subject = "broadcast-admin-1"): 
 }
 
 describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => {
+  it("publishes only public key fields and rejects a signing record with mismatched private material", async () => {
+    const active = await generateBroadcastKeyPair();
+    const additional = await generateBroadcastKeyPair();
+    const settings = {
+      PUBLIC_BASE: BASE,
+      BROADCAST_SIGNING_KEY: JSON.stringify(active.privateKey),
+      // Even if an operator mistakenly supplies a private record here, discovery strips the seed.
+      BROADCAST_PUBLIC_KEYS: JSON.stringify([additional.privateKey]),
+    } as Env;
+    expect(await publicBroadcastKeys(settings)).toEqual({ issuer: BASE, keys: [active.publicKey, additional.publicKey] });
+    await expect(publicBroadcastKeys({
+      ...settings,
+      BROADCAST_SIGNING_KEY: JSON.stringify({ ...active.privateKey, publicKey: additional.publicKey.publicKey }),
+    })).rejects.toThrow("mismatched private seed");
+  });
+
   it("signs broadcasts with ML-DSA-65, publishes public keys, serves ETag-cached /api/broadcasts, and revokes cleanly", async () => {
     const cookie = await adminCookie("github", "bc-admin-a");
 
@@ -45,6 +63,7 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     const created = await createdRes.json() as SignedBroadcast;
     expect(created.payload.id).toMatch(/^bc_[a-z2-7]{26}$/);
     expect(created.signature.alg).toBe("ML-DSA-65");
+    expect(created.signature.sig.length).toBe(4412);
 
     // Verify public signing keys at /.well-known/tendriller-broadcast-keys.json and /.well-known/tendriller.json.
     const keysRes = await req("/.well-known/tendriller-broadcast-keys.json", { anonymous: true });
@@ -52,7 +71,9 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     const keysDoc = await keysRes.json() as { issuer: string; keys: BroadcastPublicKey[] };
     expect(keysDoc.issuer).toBe(BASE);
     expect(keysDoc.keys.length).toBeGreaterThanOrEqual(1);
-    expect((keysDoc.keys[0] as unknown as Record<string, unknown>).d).toBeUndefined();
+    expect(keysDoc.keys[0].alg).toBe("ML-DSA-65");
+    expect(keysDoc.keys[0].publicKey).toMatch(/^[a-f0-9]{3904}$/);
+    expect((keysDoc.keys[0] as unknown as Record<string, unknown>).seed).toBeUndefined();
 
     const verified = await verifyBroadcastSignature(created, keysDoc.keys, { issuer: BASE });
     expect(verified.valid).toBe(true);

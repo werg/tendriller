@@ -140,8 +140,10 @@ test('top-level #fragment bounce unlocks allowlisted pages without touching any 
 
 test('browser-to-browser #home-enroll= enrolls a child page keyring from Home and refuses non-administrators', async () => {
   const pageSecret = newSecret();
+  const custody={source:'b'.repeat(64),group:'c'.repeat(64),exportName:'custody-test',packet:{certificate:{},casNodes:[]}};
   const childOrigin = 'https://notes-abcd.tendriller.site';
   const homeOrigin = 'https://home-1234.tendriller.site';
+  let senderOrigin = homeOrigin;
   const homeListeners = new Set();
   const childListeners = new Set();
   let openedUrl = '';
@@ -154,9 +156,10 @@ test('browser-to-browser #home-enroll= enrolls a child page keyring from Home an
     addEventListener(_t, fn) { childListeners.add(fn); },
     removeEventListener(_t, fn) { childListeners.delete(fn); },
     close() { closedByChild = true; },
+    confirm(message) { assert.match(message,/manage this page’s devices and recovery keys/); return true; },
     postMessage(data, targetOrigin) {
       assert.equal(targetOrigin, childOrigin);
-      for (const fn of childListeners) fn({ origin: homeOrigin, source: homeWin, data });
+      for (const fn of childListeners) fn({ origin: senderOrigin, source: homeWin, data });
     },
   };
   const homeWin = {
@@ -169,7 +172,7 @@ test('browser-to-browser #home-enroll= enrolls a child page keyring from Home an
     addEventListener(_t, fn) { homeListeners.add(fn); },
     removeEventListener(_t, fn) { homeListeners.delete(fn); },
     postMessage(data, targetOrigin) {
-      assert.equal(targetOrigin, homeOrigin);
+      assert.equal(targetOrigin, senderOrigin);
       for (const fn of homeListeners) fn({ origin: childOrigin, source: childWin, data });
     },
   };
@@ -178,7 +181,7 @@ test('browser-to-browser #home-enroll= enrolls a child page keyring from Home an
   const responder = attachHomeUnlockResponder({ getPageSecret: () => null, targetWindow: homeWin });
   try {
     // 1. Administrator child page accepts enrollment and returns enrolled keyring info
-    const enrollPromise = responder.enrollPage(`${childOrigin}/`, { logId: LOG_A, secret: pageSecret, timeoutMs: 2000 });
+    const enrollPromise = responder.enrollPage(`${childOrigin}/`, { logId: LOG_A, secret: pageSecret, source:custody.source, custody, timeoutMs: 2000 });
     assert.ok(openedUrl.startsWith(`${childOrigin}/#home-enroll=`), 'opens child with #home-enroll= fragment');
 
     const captured = takeHomeUnlockFragment(childWin);
@@ -203,10 +206,21 @@ test('browser-to-browser #home-enroll= enrolls a child page keyring from Home an
     const res = await enrollPromise;
     assert.equal(res.keyring, 'f'.repeat(64));
     assert.equal(enrolledArgs?.[0], pageSecret);
-    assert.deepEqual(enrolledArgs?.[1], { scope: 'home' });
+    assert.deepEqual(enrolledArgs?.[1], { scope: 'home', custody });
+
+    // An attacker-controlled opener/root cannot enroll a signed-in administrator silently.
+    senderOrigin='https://unrelated-attacker.example';
+    homeWin.location.origin=senderOrigin;
+    childWin.confirm=message=>{assert.ok(message.includes(senderOrigin));return false;};
+    const declined=responder.enrollPage(`${childOrigin}/`,{logId:LOG_A,secret:newSecret(),source:custody.source,custody,timeoutMs:2000});
+    const declinedFragment=takeHomeUnlockFragment(childWin);
+    enrolledArgs=null;
+    attachChildHomeUnlock(childSession,childWin,declinedFragment);
+    await assert.rejects(declined,/not approved/);
+    assert.equal(enrolledArgs,null);
 
     // 2. Non-administrator child page refuses enrollment cleanly
-    const enrollDeniedPromise = responder.enrollPage(`${childOrigin}/`, { logId: LOG_A, secret: pageSecret, timeoutMs: 2000 });
+    const enrollDeniedPromise = responder.enrollPage(`${childOrigin}/`, { logId: LOG_A, secret: pageSecret, source:custody.source, custody, timeoutMs: 2000 });
     const captured2 = takeHomeUnlockFragment(childWin);
     const nonAdminSession = {
       extensions: {
