@@ -37,9 +37,9 @@ import { readinessOf, reads } from './readiness.mjs';
 /** Pushed CAS stays below the host's 4 MiB sync request bound. */
 const REQUEST_BUDGET = 3.5 * 1024 * 1024;
 const MAX_CAS_PER_REQUEST = 256;
-const CAS_REF = /cas:sha256-([0-9a-f]{64})|[0-9a-f]{64}/gu;
+const CAS_REF = /cas:sha256-([0-9a-f]{64})(?![0-9a-f])|(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/gu;
 // Only explicit `cas:sha256-` refs are pulled (a bare 64-hex string in an op is usually a key, not CAS).
-const PULL_REF = /cas:sha256-([0-9a-f]{64})/gu;
+const PULL_REF = /cas:sha256-([0-9a-f]{64})(?![0-9a-f])/gu;
 const latin1 = new TextDecoder('latin1');
 
 const links = new WeakMap();

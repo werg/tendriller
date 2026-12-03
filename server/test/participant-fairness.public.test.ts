@@ -1,7 +1,7 @@
 import { readSocketAttachment } from '../src/socket-state';
-import { testPeerId, testWrapKey } from './helpers';
+import { testPeerId } from './helpers';
 import { expect, it } from 'vitest';
-import { agentPrincipal, api, create, grantAgent, inDO, joinAccountAgent, req, revokeGrant, ownerHeaders, type Handle } from './helpers';
+import { testWrapKey, agentPrincipal, api, create, grantAgent, inDO, joinAccountAgent, req, revokeGrant, ownerHeaders, type Handle } from './helpers';
 import { peerApi, peerApiJson, peerOwnerApi } from './peer-exchange';
 import { PEER_DIRECTORY_LIMITS, PEER_INVITATION_LIMITS, PEER_INVITATION_PROTOCOL, PEER_RELAY_LIMITS, PEER_RELAY_PROTOCOL } from '../../contract/peers.mjs';
 import { type PagePrincipal } from '../src/access';

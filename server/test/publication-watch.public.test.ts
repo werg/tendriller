@@ -5,7 +5,7 @@ import {
   genesisLogId, hexToBytes, signOperationCore,
 } from '@chronolog/peer-session';
 import { authorityRecord } from '../../contract/authority.mjs';
-import { advance, api, create, inDO, req, stub, type Handle } from './helpers';
+import { testWrapKey, advance, api, create, inDO, req, stub, type Handle } from './helpers';
 import { peerApiJson } from './peer-exchange';
 import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import type { Tendril } from '../src/tendril';
@@ -71,7 +71,7 @@ async function publisher(h: Handle) {
   const created = await createLogGenesis({
     creator: {
       publicKey: author.publicKey,
-      wrapKey: '11'.repeat(1216),
+      wrapKey: testWrapKey(),
       reader: true,
       writer: true,
       administrator: true,

@@ -3,7 +3,7 @@ import { endsParanoid, forbiddenDowngrades, isOwnerDevice } from '../src/paranoi
 import { isParanoid, snapshotTrust, type ControlState, type VerifiedControlOp } from '../src/control-state';
 import { create, inDO } from './helpers';
 
-const OWNER_DEVICE = 'a1'.repeat(32), OTHER_ACCOUNT_DEVICE = 'b2'.repeat(32), AGENT = 'c3'.repeat(32), WRITER = 'd4'.repeat(32);
+const OWNER_DEVICE = 'a1'.repeat(1952), OTHER_ACCOUNT_DEVICE = 'b2'.repeat(1952), AGENT = 'c3'.repeat(1952), WRITER = 'd4'.repeat(1952);
 
 /** A control state with only what the paranoid rules read. */
 function state(mode: 'attested' | 'paranoid', trust?: string): ControlState {

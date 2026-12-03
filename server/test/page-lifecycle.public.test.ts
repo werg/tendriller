@@ -7,7 +7,7 @@ import {
   genesisLogId, hexToBytes, signOperationCore,
 } from "@chronolog/peer-session";
 import { authorityRecord } from "../../contract/authority.mjs";
-import { agentReq, api, apiJson, create, createPage, dashboard, inDO, joinAccountAgent, req, type Handle } from "./helpers";
+import { testWrapKey, agentReq, api, apiJson, create, createPage, dashboard, inDO, joinAccountAgent, req, type Handle } from "./helpers";
 import { peerApiJson } from "./peer-exchange";
 import { syncRequest } from "./sync-v3";
 import { ARCHIVE_IDLE, HEADROOM_IDLE, runQuotaCheck, runScheduledQuotaChecks } from "../src/page-lifecycle";
@@ -165,7 +165,7 @@ describe("page lifecycle", () => {
     const author = await createSigningIdentity();
     const appMeta = await apiJson(owner, "GET", "application");
     const created = await createLogGenesis({
-      creator: { publicKey: author.publicKey, wrapKey: "11".repeat(1216), reader: true, writer: true, administrator: true, publisher: true },
+      creator: { publicKey: author.publicKey, wrapKey: testWrapKey(), reader: true, writer: true, administrator: true, publisher: true },
       privateLog: true, hostPublicKey: appMeta.hostAttestationKey,
     });
     const genesis = structuredClone(created.genesis) as any;

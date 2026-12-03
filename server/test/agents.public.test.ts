@@ -250,7 +250,7 @@ it('multiplexes control streams over one hub connection onto real page socket en
   expect(snapshot).toMatchObject({ t: 'data', s: 1 });
   expect(JSON.parse(snapshot.text)).toEqual({ type: 'setup', version: 1, mcp: { connected: false, grants: [], updatedAt: 0 } });
 
-  const peerId = 'ab'.repeat(32);
+  const peerId = 'ab'.repeat(1952);
   connection.send({ t: 'open', s: 2, page: h.id, path: `peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`, protocols: [PEER_DISCOVERY_PROTOCOL] });
   expect(await connection.until(frame => frame.s === 2 && frame.t === 'opened')).toEqual({ t: 'opened', s: 2, protocol: PEER_DISCOVERY_PROTOCOL });
   expect(JSON.parse((await connection.until(frame => frame.s === 2 && frame.t === 'data')).text)).toEqual({ type: 'ready', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){4}$/) });
@@ -352,8 +352,8 @@ it('join codes are single-use, expire and add agents only to the issuing account
 
 it('runs discovery, invitations, and WebRTC rendezvous end-to-end over stateless hub streams with direct browser sockets', async () => {
   const h = await create();
-  const agentPeerId = '11'.repeat(32);
-  const browserPeerId = '22'.repeat(32);
+  const agentPeerId = '11'.repeat(1952);
+  const browserPeerId = '22'.repeat(1952);
   const agentInstance = 'tab-aaaaaaaa', browserInstance = 'tab-bbbbbbbb';
   const connection = await hub(h.token);
 

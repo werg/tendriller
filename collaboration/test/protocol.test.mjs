@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createViewStore, createEffectDispatcher } from '../local.mjs';
-import { canonicalJson, prepareCollaborationCommand, resolveRecipient, consumerCursor, validateConsumerCursor, operationReference } from '../protocol.mjs';
+import { canonicalJson, prepareCollaborationCommand, resolveRecipient, consumerCursor, validateConsumerCursor, operationReference, signerId, hashId, endpointReference } from '../protocol.mjs';
 
 function storage(){const data=new Map();return{get length(){return data.size;},key:i=>[...data.keys()][i]??null,getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)};}
 const signer='a'.repeat(3904),app='b'.repeat(64),opId='c'.repeat(64);
@@ -47,6 +47,21 @@ test('recipient selection rejects ambiguity and presence cannot confer authority
   const target={kind:'agent',agentBindingId:'reviewer'};
   assert.throws(()=>resolveRecipient(target,[{agentBindingId:'reviewer',deviceId:signer,available:true}]),{code:'RECIPIENT_UNAVAILABLE'});
   assert.throws(()=>resolveRecipient(target,[{agentBindingId:'reviewer',deviceId:signer,authorized:true},{agentBindingId:'reviewer',deviceId:'b'.repeat(3904),authorized:true}]),{code:'RECIPIENT_AMBIGUOUS'});
+});
+test('signing identities retain their complete key and cannot be substituted with hashes or noncanonical keys',()=>{
+  const other=signer.slice(0,-2)+'bb';
+  assert.equal(signerId(signer),signer);assert.equal(signerId(other),other);assert.equal(hashId(opId),opId);
+  const endpoint={endpointId:'endpoint',endpointIncarnation:'incarnation'};
+  for(const invalid of ['a'.repeat(64),signer.slice(2),signer+'00',signer.toUpperCase(),'g'+signer.slice(1)]){
+    assert.throws(()=>signerId(invalid),{code:'INVALID_SIGNER'});
+    assert.throws(()=>endpointReference({...endpoint,deviceId:invalid}),{code:'INVALID_SIGNER'});
+    assert.throws(()=>operationReference({applicationId:app,identity:{publicKey:invalid}},'operation'),{code:'INVALID_SIGNER'});
+  }
+  assert.throws(()=>hashId(signer),{code:'INVALID_HASH'});
+  const entries=[signer,other].map(deviceId=>({deviceId,agentBindingId:'reviewer',authorized:true}));
+  assert.equal(resolveRecipient({kind:'signer',deviceId:other},entries).deviceId,other);
+  assert.throws(()=>resolveRecipient({kind:'agent',agentBindingId:'reviewer'},entries),{code:'RECIPIENT_AMBIGUOUS'});
+  assert.throws(()=>operationReference({applicationId:app,identity:{publicKey:signer}},'operation',{...reference,author:other}),{code:'OPERATION_REFERENCE_CONFLICT'});
 });
 test('consumer cursors bind consumer, filter and exact projection digest, not application ordering',()=>{
   const scope={applicationId:app,consumerId:'worker-a',filterVersion:'filter-v1',revisionDigest:'1'.repeat(64)},cursor=consumerCursor(scope,12);

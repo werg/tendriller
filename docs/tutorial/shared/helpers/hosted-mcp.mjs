@@ -12,7 +12,7 @@
 // keeps the full peer-session/QuickJS graph out of the page's critical bundle.
 const chronolog = () => import('@chronolog/peer-session');
 
-const encoder = new TextEncoder();
+const encode = value => new TextEncoder().encode(value);
 
 function base64url(bytes) {
   let binary = '';
@@ -23,12 +23,8 @@ function base64url(bytes) {
 /** Seal the hosted signing seed to the grant's mandatory X-Wing public key. */
 export async function sealHostedKeys(wrapPublicKeyHex, material, aadContext) {
   if (!/^[0-9a-f]{2432}$/u.test(wrapPublicKeyHex ?? '') || typeof aadContext !== 'string' || !aadContext) throw Error('HOSTED_MCP_INPUT_INVALID');
-  const { hpkeSealBase, hexToBytes, bytesToHex } = await chronolog();
-  const domain = 'tendriller-mcp-keys/v1', plaintext = encoder.encode(JSON.stringify(material));
-  try {
-    const sealed = await hpkeSealBase(hexToBytes(wrapPublicKeyHex), plaintext, encoder.encode(domain), encoder.encode(JSON.stringify([domain, aadContext])));
-    return encoder.encode(JSON.stringify({ v: 1, alg: 'X-Wing/HKDF-SHA256/AES-256-GCM', enc: bytesToHex(sealed.encapsulatedKey), ct: base64url(sealed.ciphertext) }));
-  } finally { plaintext.fill(0); }
+  const { sealKeyEnvelope } = await import('@tendriller/core/key-envelope');
+  return encode(JSON.stringify(await sealKeyEnvelope(wrapPublicKeyHex, material, 'tendriller-mcp-keys/v1', aadContext)));
 }
 
 /**
@@ -56,8 +52,10 @@ export function hostedMcpExtensions({ session, admission, base = null, fetchImpl
       if (name !== 'hosted.seal') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
       const [{ wrapPublicKey, aad, writer = true, handle }] = args;
       if (!/^[0-9a-f]{2432}$/u.test(wrapPublicKey ?? '') || typeof aad !== 'string' || !aad) throw Error('HOSTED_MCP_INPUT_INVALID');
-      const { createSigningIdentity, exportSigningIdentity } = await chronolog();
-      const hostedIdentity = await createSigningIdentity(), exported = await exportSigningIdentity(hostedIdentity);
+      const { createSigningIdentity, exportSigningIdentity, destroySigningPrivateKey } = await chronolog();
+      const hostedIdentity = await createSigningIdentity();
+      try {
+      const exported = await exportSigningIdentity(hostedIdentity);
       // The grant's X-Wing key is the member wrap key: lockboxes for this and every later epoch open with it.
       await admission.call('admission.addKey', hostedIdentity.publicKey, wrapPublicKey, {
         writer, subject: 'agent', label: handle ? `@${handle}` : 'Hosted MCP assistant',
@@ -65,6 +63,7 @@ export function hostedMcpExtensions({ session, admission, base = null, fetchImpl
       // Its epoch keys are the `$keys` lockboxes `addKey` sealed to the grant key; only the signer is sealed here.
       const sealed = await sealHostedKeys(wrapPublicKey, { signingSeedHex: exported.privateKey, signingPublicKey: exported.publicKey }, aad);
       return { publicKey: exported.publicKey, wrappedKeysBase64: base64url(sealed) };
+      } finally { destroySigningPrivateKey(hostedIdentity.privateKey); }
     },
   });
 }

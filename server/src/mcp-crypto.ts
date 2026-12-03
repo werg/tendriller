@@ -2,8 +2,8 @@
  * Zero-plaintext-at-rest key wrapping for hosted MCP participants.
  *
  * Each OAuth grant owns an X-Wing wrapping keypair:
- * - `wrap_public_key` (2432-hex) is stored in D1 so the owner's browser can HPKE-seal
- *   a page's revocable ML-DSA-65 signing seed + epoch keys at any later time.
+ * - `wrap_public_key` (2432-hex) is stored in D1 so the owner's browser can seal
+ *   a page's revocable ML-DSA-65 signing seed at any later time.
  * - `wrap_private_key` (32 bytes) is NEVER stored in D1 or DO SQLite; it travels only
  *   inside the OAuth access & refresh tokens (encrypted under the Worker's OAUTH_SIGNING_JWK
  *   secret) and is unwrapped strictly in RAM for the duration of an authenticated /mcp call.

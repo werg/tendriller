@@ -121,10 +121,10 @@ it('initializes an open page fork from its signed origin and relays original par
     const writerEnvelope = inherited.find(bytes => bytesToHex(decodeEncryptedEnvelope(bytes).author) === parentWriter.identity.publicKey)!;
     expect(writerEnvelope).toBeDefined();
     const parsed = decodeEncryptedEnvelope(writerEnvelope);
-    expect(parsed.mailboxTag).toHaveLength(64);
+    expect(parsed.mailboxTag).toHaveLength(3309);
     const { mailboxTag: _tag, ...withoutProof } = parsed;
     const unsigned = encodeEncryptedEnvelope(withoutProof);
-    const forgedTag = encodeEncryptedEnvelope({ ...parsed, mailboxTag: new Uint8Array(64) });
+    const forgedTag = encodeEncryptedEnvelope({ ...parsed, mailboxTag: new Uint8Array(3309) });
     const rejected = await syncRequest(page.ownerSync, 'mailbox', [unsigned, forgedTag]);
     expect(rejected.status).toBe(200);
     expect(rejected.rejected.map(item => item.code)).toEqual(['signature', 'signature']);

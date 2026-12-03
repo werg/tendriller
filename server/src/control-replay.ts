@@ -1,4 +1,3 @@
-import { observationProofModules } from './observation-proof';
 /**
  * Every blind-host control replay, and the materialized control state cache.
  *
@@ -93,7 +92,7 @@ export async function replayBlindHostControl(input: {
     publicOps: input.publicOps,
     publicCasNodes: input.publicCas,
     evidence: input.checkpoints,
-    observationProofModules, wasmModule: quickJsWasm,
+    wasmModule: quickJsWasm,
   });
   return { logId: bytesToHex(genesisLogId(input.genesisBytes)), genesis, genesisBytes: input.genesisBytes, control };
 }
@@ -230,13 +229,13 @@ async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Rep
     let control: BlindHostControl, build: ReplicaBuild;
     if (saved && !stored) {
       control = await withRebuildVmImages(() => openBlindHostControl({
-        genesis, publicCasNodes: cas, observationProofModules, wasmModule: quickJsWasm,
+        genesis, publicCasNodes: cas, wasmModule: quickJsWasm,
         restore: { state: saved, publicOps: ops, evidence: evidence.map(item => item.evidence) },
       }));
       const restore = control.restored ?? { resumed: false, replayed: ops.length };
       build = { ops: ops.length, loadMs: loaded - started, openMs: Date.now() - loaded, foldMs: 0, restore };
     } else {
-      control = await openBlindHostControl({ genesis, publicCasNodes: cas, observationProofModules, wasmModule: quickJsWasm });
+      control = await openBlindHostControl({ genesis, publicCasNodes: cas, wasmModule: quickJsWasm });
       const opened = Date.now();
       try {
         await withRebuildVmImages(() => control.apply({ publicOps: ops, evidence: evidence.map(item => item.evidence) }));
@@ -265,7 +264,7 @@ async function openReplicaOnBase(genesis: ReturnType<typeof decodeLogGenesis>, c
   evidence: readonly ScopedEvidence[], ref: string): Promise<BlindHostControl | null> {
   let control: BlindHostControl;
   try {
-    control = await openBlindHostControl({ genesis, publicCasNodes: cas, observationProofModules, wasmModule: quickJsWasm, base: ref });
+    control = await openBlindHostControl({ genesis, publicCasNodes: cas, wasmModule: quickJsWasm, base: ref });
   } catch {
     return null;
   }
@@ -285,7 +284,9 @@ async function openReplicaOnBase(genesis: ReturnType<typeof decodeLogGenesis>, c
 /** Metadata key of the persisted replica state (`BlindHostControl.exportState()`). */
 export const REPLICA_STATE_KEY = 'control_replica';
 /** Bump when the persisted envelope below changes. */
-const REPLICA_STATE_FORMAT = 'control-replica/1';
+const REPLICA_STATE_FORMAT = 'control-replica/2';
+export const REPLICA_STATE_CHUNK_PREFIX = 'control_replica_chunk:';
+export const REPLICA_STATE_LIMITS = Object.freeze({ chunkBytes: 256 * 1024, totalBytes: 16 * 1024 * 1024 });
 /** Persist once this many ops were folded since the last save... */
 const PERSIST_AFTER_FOLDS = 32;
 /** ...or once the replica has been idle this long. */
@@ -296,8 +297,10 @@ interface PersistedReplicaState {
   /** Vendored Chronolog session identity: a kernel upgrade rebuilds rather than trust an older kernel's cache. */
   readonly kernel: string;
   readonly logId: string;
-  /** Base64 `exportState()` bytes. */
-  readonly state: string;
+  /** One atomic generation of bounded base64 chunks holding `exportState()` bytes. */
+  readonly generation: string;
+  readonly byteLength: number;
+  readonly chunks: number;
 }
 
 /** Ops folded into the kept replica since its state was last persisted, and the pending idle save. */
@@ -314,12 +317,35 @@ function base64ToBytes(text: string): Uint8Array {
   return out;
 }
 
-/** The persisted state bytes for this log and kernel, or null (a stale or unreadable envelope is ignored). */
+const replicaChunkKey = (generation: string, index: number) => `${REPLICA_STATE_CHUNK_PREFIX}${generation}:${index}`;
+
+/** The complete bounded generation for this log and kernel, or null if any chunk is missing or malformed. */
 function readReplicaState(t: Tendril, logId: string): Uint8Array | null {
   const saved = t.db.get<PersistedReplicaState | null>(REPLICA_STATE_KEY, null);
   if (!saved || saved.format !== REPLICA_STATE_FORMAT || saved.kernel !== runtimeRelease.chronologSession || saved.logId !== logId
-    || typeof saved.state !== 'string') return null;
-  try { return base64ToBytes(saved.state); } catch { return null; }
+    || typeof saved.generation !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(saved.generation)
+    || !Number.isSafeInteger(saved.byteLength) || saved.byteLength <= 0 || saved.byteLength > REPLICA_STATE_LIMITS.totalBytes
+    || saved.chunks !== Math.ceil(saved.byteLength / REPLICA_STATE_LIMITS.chunkBytes)) return null;
+  try {
+    const state = new Uint8Array(saved.byteLength);
+    for (let index = 0, offset = 0; index < saved.chunks; index++) {
+      const encoded = t.db.get<unknown>(replicaChunkKey(saved.generation, index), null);
+      const expected = Math.min(REPLICA_STATE_LIMITS.chunkBytes, saved.byteLength - offset);
+      if (typeof encoded !== 'string' || encoded.length !== 4 * Math.ceil(expected / 3)) return null;
+      const chunk = base64ToBytes(encoded);
+      if (chunk.byteLength !== expected) return null;
+      state.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return state;
+  } catch { return null; }
+}
+
+/** Remove superseded generations without invalidating unrelated metadata-dependent replica reads. */
+function pruneReplicaChunks(t: Tendril, keep: ReadonlySet<string>): void {
+  for (const { k } of t.db.all<{ k: string }>('SELECT k FROM meta WHERE k GLOB ?', `${REPLICA_STATE_CHUNK_PREFIX}*`)) {
+    if (!keep.has(k)) t.db.del(k);
+  }
 }
 
 /** `folds` ops were folded into the kept replica: persist its state soon (debounced, after the response). */
@@ -348,7 +374,8 @@ function noteReplicaFolds(t: Tendril, folds: number): void {
 /**
  * Persist the kept replica's state if ops were folded since the last save. Only a replica that
  * holds exactly the stored inputs is saved (never one mid-candidate). The page alarm also calls
- * this. A state larger than one metadata row is simply not persisted.
+ * this. Bounded chunks and their manifest commit together, so large PQ identities do not make
+ * the cache silently retain an older snapshot. States over the total cache cap rebuild normally.
  */
 export function persistControlReplica(t: Tendril): Promise<void> {
   if (!unsavedFolds.get(t)?.folds) return Promise.resolve();
@@ -358,12 +385,33 @@ export function persistControlReplica(t: Tendril): Promise<void> {
     const folds = pending.folds, token = replica.token;
     const state = await replica.control.exportState();
     if (replicas.get(t) !== replica || t.db.peek(REPLICA_TOKEN) !== token) return;
-    const saved: PersistedReplicaState = {
-      format: REPLICA_STATE_FORMAT, kernel: runtimeRelease.chronologSession,
-      logId: bytesToHex(genesisLogId(readStoredGenesisBytes(t)!)), state: bytesToBase64(state),
-    };
-    // Too large for one row: skipped, and retried only after further folds rather than on every commit.
-    try { t.db.set(REPLICA_STATE_KEY, saved); } catch {}
+    // This cache is optional. A failed transaction preserves the entire previous generation;
+    // an over-budget state drops it so the next open rebuilds from authoritative stored inputs.
+    try {
+      t.transaction(() => {
+        if (state.byteLength <= 0 || state.byteLength > REPLICA_STATE_LIMITS.totalBytes) {
+          t.db.del(REPLICA_STATE_KEY);
+          pruneReplicaChunks(t, new Set());
+          return;
+        }
+        const generation = crypto.randomUUID();
+        const chunks = Math.ceil(state.byteLength / REPLICA_STATE_LIMITS.chunkBytes);
+        const keep = new Set<string>();
+        for (let index = 0; index < chunks; index++) {
+          const key = replicaChunkKey(generation, index);
+          const offset = index * REPLICA_STATE_LIMITS.chunkBytes;
+          t.db.set(key, bytesToBase64(state.subarray(offset, offset + REPLICA_STATE_LIMITS.chunkBytes)));
+          keep.add(key);
+        }
+        const saved: PersistedReplicaState = {
+          format: REPLICA_STATE_FORMAT, kernel: runtimeRelease.chronologSession,
+          logId: bytesToHex(genesisLogId(readStoredGenesisBytes(t)!)), generation,
+          byteLength: state.byteLength, chunks,
+        };
+        t.db.set(REPLICA_STATE_KEY, saved);
+        pruneReplicaChunks(t, keep);
+      });
+    } catch { /* Optional cache failure never rejects committed control facts. */ }
     pending.folds = Math.max(0, pending.folds - folds);
   });
 }

@@ -70,6 +70,10 @@ test('child input cannot override the allowlisted target or invoke a different s
     } });
   try {
     const request = { channel: 'tendriller-sharing/v1', type: 'request', logId, nonce: '1'.repeat(32), device: { ...device, target: source, action: 'revoke', generation: '2'.repeat(32) } };
+    w.home.postMessage({ ...request, device: { ...device, publicKey: 'c'.repeat(64) } });
+    w.home.postMessage({ ...request, device: { ...device, wrapKey: 'd'.repeat(64) } });
+    await tick();
+    assert.equal(issued.length, 0, 'classical key shapes cannot obtain a Home grant');
     w.home.postMessage(request);
     await until(()=>w.replies.length===1);
     assert.deepEqual(issued, [{ publicKey: device.publicKey, wrapKey: device.wrapKey, target: logId }]);

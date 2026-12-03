@@ -11,6 +11,7 @@
 const words = value => value.toLowerCase().replaceAll('_', ' ');
 
 export const EXACT = Object.freeze({
+  CLAIM_NOT_A_DERIVATION: 'This signed claim does not describe a derivation. Supply a derivation claim with its computation reference and runtime before requesting computation verification.',
   // Verified foreign observations and maintained Home custody.
   DEVICE_PROOF_AMBIENT_IMPORTS: 'The proof verifier requested imports outside its fixed deterministic profile. Use the pinned verifier artifact from the qualified package; do not grant it extra imports.',
   DEVICE_PROOF_DAG_SIZE: 'The proof artifact exceeds the supported verification closure size. Produce a receipt within the fixed profile limits or use a supported bounded replay export.',

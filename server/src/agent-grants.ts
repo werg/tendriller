@@ -365,7 +365,8 @@ export async function deleteAgentGrant(t: Tendril, agentId: string, by: string):
 /** Internal grant & roster routes, called by account surfaces after their D1 ownership checks. */
 export async function handleAgentGrants(t: Tendril, req: Request, url: URL): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-  const body = await readJson(req, 16384), account = req.headers.get('x-account-id');
+  // A grant carries the complete ML-DSA identity and X-Wing wrap key plus bounded metadata.
+  const body = await readJson(req, url.pathname === '/agent-grant/put' ? 16 * 1024 : 4096), account = req.headers.get('x-account-id');
   if (url.pathname === '/agent-grant/primary') {
     if (!account || account !== t.db.get<string | null>('owner_account', null)) throw new HttpError(403, 'forbidden', 'Only the page owner can choose the primary agent');
     const agentId = body.agentId === null || body.agentId === '' ? null : typeof body.agentId === 'string' ? body.agentId : undefined;

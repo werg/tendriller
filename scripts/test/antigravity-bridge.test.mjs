@@ -28,8 +28,8 @@ import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
-const AGENT_KEY = 'a'.repeat(64);
-const USER_KEY = 'b'.repeat(64);
+const AGENT_KEY = 'a'.repeat(3904);
+const USER_KEY = 'b'.repeat(3904);
 const CONV_ID = '9e40855f-fb38-41db-b7c8-90512ee1320e';
 const CREATED_CONV_ID = '11111111-2222-3333-4444-555555555555';
 

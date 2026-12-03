@@ -45,3 +45,22 @@ test('snapshot requests use the authenticated page transport (agents)', async ()
   assert.equal(await client.fetchSnapshot(), null);
   assert.deepEqual(seen, [['https://host.test/api/agent/pages/p/peers/snapshot', 'GET']]);
 });
+
+test('snapshot and archived-history references use SHA-256 hashes, never ML-DSA identities', async () => {
+  const seen = [], bytes = new Uint8Array([1, 2, 3]);
+  const client = peers.createPeersClient({ base: 'https://host.test/_tendril', request: async () => {},
+    fetch: async (url, init) => { seen.push([url, init]); return new Response(bytes); } });
+  const hash = 'ab'.repeat(32), controller = new AbortController();
+  assert.deepEqual((await client.fetchSnapshotByHash(hash, { signal: controller.signal })).bytes, bytes);
+  assert.deepEqual(await client.fetchHistorySegment(hash, { signal: controller.signal }), bytes);
+  assert.deepEqual(seen.map(([url]) => url), [
+    `https://host.test/_tendril/peers/snapshot/${hash}`,
+    `https://host.test/_tendril/history/segment/${hash}`,
+  ]);
+  assert.ok(seen.every(([, init]) => init.signal === controller.signal && init.credentials === 'same-origin'));
+  for (const invalid of ['ab'.repeat(1952), hash.slice(2), hash + '00', hash.toUpperCase(), { toString: () => hash }]) {
+    assert.equal(await client.fetchSnapshotByHash(invalid), null);
+    assert.equal(await client.fetchHistorySegment(invalid), null);
+  }
+  assert.equal(seen.length, 2, 'invalid references never trigger a request');
+});

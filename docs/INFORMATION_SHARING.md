@@ -1,6 +1,6 @@
 # Verified sharing between Tendrils
 
-A Tendril can use a limited result from another Chronolog without trusting a publisher, host or prover to compute it correctly. Each participant verifies a replay from genesis or a supported cryptographic proof. Source governance decides what facts and exports exist; the receiving Tendril decides what they permit locally.
+A Tendril can use a limited result from another Chronolog without trusting a publisher, host or prover to compute it correctly. Each participant verifies a strict replay from genesis. Private-witness proof profiles remain disabled pending qualification for the current cryptography. Source governance decides what facts and exports exist; the receiving Tendril decides what they permit locally.
 
 ## General sharing
 
@@ -42,14 +42,28 @@ The target account mapping comes from the current administrator's verified accou
 
 ## Proof-backed projections
 
-The optional `risc0-device-registry/v2` profile is a real transparent ZK-STARK proof of a fixed device registry. Its pinned program verifies source signatures and exact history, then publishes a target/device/X-Wing-wrap-key predicate. It hides the remaining witness while revealing the source, query, operation IDs and boolean result. It supports at most 128 operations and immutable source governance; arbitrary QuickJS/SQL proving is outside this profile.
+The former `risc0-device-registry/v1` program verifies Ed25519 signatures and
+classical X25519 wrap-key predicates. It is unavailable after the post-quantum
+cutover: certificate parsing, proof import and verifier construction reject it
+with `DEVICE_PROOF_PROFILE_UNSUPPORTED`, and the packages no longer ship its
+verifier WASM. A valid historical receipt cannot authorize a current device.
+All private-witness proof certificates remain unsupported in this release.
 
-Replay and proof certificates enter the same observation context. Qualification includes a real target device admission, its accepted signed write, equivalent replay verification, source revocation and rejection of an old proof's attempted resurrection. Browser verification is subsecond for the small measured fixture; CPU proof production takes several minutes. Home therefore uses replay exports initially.
+Home and ordinary information sharing use independently verified full replay of
+ML-DSA-65-signed source history and bind the complete X-Wing wrap key. The blind
+host retains verified replay observation and key-exposure facts across restart,
+checkpointing and bootstrap. Host operational quotas still bound retained data
+and do not establish global completeness.
 
-The blind host imports the fixed metered verifier as a static WASM module. It retains verified observation and key-exposure facts independently of membership operations, including across restart, checkpointing and bootstrap. Host operational quotas still bound retained data and do not establish global completeness.
+A private-witness backend needs a new program that verifies ML-DSA-65 signatures,
+a new image and verifier pin, and fresh differential, revocation, tamper and
+Node/browser/workerd qualification. The existing classical fixture remains only
+as negative evidence. There is no automatic conversion or proof fallback.
 
 ## Prerelease runtime boundary
 
-The deterministic context changes are pinned by `quickjs-ng@0.32.0-chronolog.2`. Existing `.1` logs must stay on their pinned runtime or be explicitly recreated/migrated into a new `.2` root. A new client never silently reinterprets old history. A recreated root is an authorized initial state, not independent proof of the old history. This change does not deploy a service or migrate stored pages automatically.
+New applications use the current deterministic runtime and fresh post-quantum
+identities. The project is unreleased; this cutover provides no migration path
+for old roots or stored classical keys. No service is deployed by this change.
 
 See the [reviewed design and implementation ledger](design/VERIFIABLE_INFORMATION_SHARING.md) for the precise contract, trade-offs and roadmap for broader proof programs and composition.
