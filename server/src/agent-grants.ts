@@ -13,8 +13,8 @@ import type { Tendril } from './tendril';
 
 export type AgentEventKind = 'grant' | 'revoked' | 'page-deleted' | 'page-lifecycle' | 'publication' | 'agents-changed';
 export const AGENT_PUBLIC_KEY_RE = /^[A-Za-z0-9_-]{2602}[AEIMQUYcgkosw048]$/;
-/** X-Wing key-wrap public key, 2432 lowercase hex (Chronolog encoding). */
-export const AGENT_WRAP_KEY_RE = /^[0-9a-f]{2432}$/;
+/** ML-KEM-768 key-wrap public key, 2368 lowercase hex (Chronolog encoding). */
+export const AGENT_WRAP_KEY_RE = /^[0-9a-f]{2368}$/;
 export const AGENT_HANDLE_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 export const AGENT_BIO_MAX = 160;
 /** Placeholder/unnamed handles that cannot be used by connected agents. */
@@ -365,7 +365,7 @@ export async function deleteAgentGrant(t: Tendril, agentId: string, by: string):
 /** Internal grant & roster routes, called by account surfaces after their D1 ownership checks. */
 export async function handleAgentGrants(t: Tendril, req: Request, url: URL): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-  // A grant carries the complete ML-DSA identity and X-Wing wrap key plus bounded metadata.
+  // A grant carries the complete ML-DSA identity and ML-KEM-768 wrap key plus bounded metadata.
   const body = await readJson(req, url.pathname === '/agent-grant/put' ? 16 * 1024 : 4096), account = req.headers.get('x-account-id');
   if (url.pathname === '/agent-grant/primary') {
     if (!account || account !== t.db.get<string | null>('owner_account', null)) throw new HttpError(403, 'forbidden', 'Only the page owner can choose the primary agent');

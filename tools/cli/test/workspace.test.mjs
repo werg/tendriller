@@ -405,7 +405,7 @@ test('account-linked MCP route: workspace key prints register_agent arguments an
   const publicKeyBytes = Buffer.from(key.register_agent.publicKey, 'base64url');
   assert.equal(publicKeyBytes.byteLength, 1952, 'registration retains the complete ML-DSA-65 identity');
   assert.equal(publicKeyBytes.toString('base64url'), key.register_agent.publicKey, 'registration uses canonical base64url');
-  assert.match(key.register_agent.wrapKey, /^[0-9a-f]{2432}$/u);
+  assert.match(key.register_agent.wrapKey, /^[0-9a-f]{2368}$/u);
   assert.equal(key.register_agent.handle, 'assistant');
   assert.deepEqual((await workspaceKey(dir, { service, handle: 'assistant' })).register_agent, key.register_agent, 'the key is created once');
   await write(joinPath(dir, 'bad.json'), JSON.stringify({ structuredContent: { id: 'ag_' + 'e'.repeat(26), handle: 'assistant', token: 'ta_' + 'f'.repeat(32) } }));

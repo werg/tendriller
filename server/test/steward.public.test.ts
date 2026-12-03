@@ -3,7 +3,8 @@ import { env } from 'cloudflare:workers';
 import { createSigningIdentity, encodeRecord, signRecord } from '@chronolog/authority';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { ENROLLMENT_REQUEST_DOMAIN } from '../src/authority';
-import { runCloudParticipantSession } from '../src/cloud-participants';
+import { bytesToHex, createLogGenesis, encodeSignedOperation, genesisLogId, hexToBytes, signOperationCore } from '@chronolog/peer-session';
+import { HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, type HomeSetup } from '../../contract/home-setup.mjs';
 import { readControlState } from '../src/control-replay';
 import { isAdministrator, rosterMembers, servedRelease } from '../src/control-state';
 import { sha256Hex } from '../src/ids';
@@ -57,8 +58,8 @@ async function makeEnrollmentProof(applicationId: string) {
   };
 }
 
-describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
-  it('provisions Home with Cloud Steward, admits new browsers over pure HTTP (no WebSockets), serves canonical Home Account API, redirects /dashboard, and exits cleanly', async () => {
+describe('Owner-founded Home and optional Cloud Steward', () => {
+  it('reserves an owner-founded Home, verifies its signed genesis and publication, keeps HTTP enrollments pending, and preserves account recovery', async () => {
     const owner = await createAccountSession('steward-owner@example.test', 'gh-steward-1');
 
     // 1. Provision Personal Home Tendril via POST /dashboard/home/provision
@@ -83,7 +84,7 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
       home: { account: { id: string } | null };
     };
     expect(provisioned.mode).toBe('stay');
-    expect(provisioned.stewardPublicKey).toMatch(/^[0-9a-f]{3904}$/);
+    expect(provisioned.stewardPublicKey).toBe('');
     expect(provisioned.home.account?.id).toBe(provisioned.id);
 
     // 2. GET / and GET /dashboard redirect straight into Personal Home; /?home=1 links "My Home";
@@ -113,54 +114,13 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
     expect(classicRes.status).toBe(302);
     expect(classicRes.headers.get('Location')).toContain(provisioned.id);
 
-    // Verify signed on-log `$publications` release exists immediately after Steward bootstrap,
-    // references shared runtime WASM (zero duplicated .wasm files), and Cloud Steward itself
-    // holds ZERO admin/writer/publisher privileges (only reader + scope:steward)!
-    const initialCheck = await inDO(provisioned.id, async t => {
-      const state = await readControlState(t);
-      const rel = state ? servedRelease(state) : null;
-      const stewardMember = state ? rosterMembers(state).find(m => m.publicKey === provisioned.stewardPublicKey) : null;
-      let secondPublishCode: string | null = null;
-      if (rel) {
-        await runCloudParticipantSession(t, 'steward', async session => {
-          const op = await session.submit({
-            visibility: 'public',
-            awaitMaterialized: true,
-            updates: [{
-              topic: '$publications',
-              input: {
-                action: 'publish',
-                entry: rel.entry,
-                files: rel.files.map(f => ({ path: f.path, hash: f.hash, size: f.size, type: f.type })),
-                treeRoot: rel.treeRoot ?? '',
-              },
-            }],
-          });
-          secondPublishCode = (await op.materialized()).rejectionCode ?? null;
-        }, { includeAppHistory: false });
-      }
-      return {
-        pub: rel ? { entry: rel.entry, treeRoot: rel.treeRoot, files: rel.files.map(f => f.path) } : null,
-        stewardMember,
-        secondPublishCode,
-      };
-    });
-    expect(initialCheck.pub).not.toBeNull();
-    expect(initialCheck.pub?.entry).toBe('index.html');
-    expect(initialCheck.pub?.treeRoot).toMatch(/^cas:sha256-[0-9a-f]{64}$/);
-    expect(initialCheck.pub?.files.some(p => p.endsWith('.wasm'))).toBe(false);
-    expect(initialCheck.stewardMember).toMatchObject({
-      reader: true,
-      writer: false,
-      administrator: false,
-      publisher: true,
-    });
-    expect(initialCheck.secondPublishCode).toBe('steward_bootstrap_publish_only');
+    // Reservation serves assets but creates neither crypto authority nor a host member.
+    expect(await inDO(provisioned.id, async t => await readControlState(t))).toBeNull();
 
     // 3. Establish first-party page session on Home Tendril
     const { pageCookie, pageOrigin } = await openOwnerPageSession(owner.cookie, provisioned.open_url);
 
-    // Confirm generalized Cloud Participants API lists steward + available roles
+    // The optional Cloud Steward role remains available, but reservation does not attach it.
     const listPartRes = await req(`${pageOrigin}/_tendril/participants`, {
       headers: { Cookie: pageCookie },
     });
@@ -170,17 +130,11 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
       roles: Array<{ kind: string }>;
     };
     expect(listPart.roles.some(r => r.kind === 'steward')).toBe(true);
-    expect(listPart.participants).toEqual([
-      expect.objectContaining({ id: 'steward', kind: 'steward', onLog: true, publicKey: provisioned.stewardPublicKey }),
-    ]);
+    expect(listPart.participants).toEqual([]);
 
-    // Confirm unified participant status endpoint reports attached + onLog (and legacy /_tendril/steward/* alias is gone)
-    const statusRes = await req(`${pageOrigin}/_tendril/participants/steward`, {
-      headers: { Cookie: pageCookie },
-    });
+    const statusRes = await req(`${pageOrigin}/_tendril/participants/steward`, {headers:{Cookie:pageCookie}});
     expect(statusRes.status).toBe(200);
-    const status = await statusRes.json() as { attached: boolean; onLog: boolean; publicKey: string; config: { mode: string } };
-    expect(status).toMatchObject({ attached: true, onLog: true, publicKey: provisioned.stewardPublicKey, config: { mode: 'stay' } });
+    expect(await statusRes.json()).toEqual({id:'steward',attached:false,onLog:false});
 
     const removedAliasRes = await req(`${pageOrigin}/_tendril/steward/status`, {
       headers: { Cookie: pageCookie },
@@ -192,10 +146,10 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
     expect(htmlRes.status).toBe(200);
     expect(await htmlRes.text()).toContain('<title>My Cloud Home</title>');
 
-    // 4. Zero-WebSocket pure-HTTP 1-RTT device enrollment -> Cloud Steward admits browser immediately!
+    // 4. HTTP enrollment supplies an attestation; only the owner device can found this Home.
     const cfgRes = await req(`${pageOrigin}/configuration.json`, { headers: { Cookie: pageCookie } });
     expect(cfgRes.status).toBe(200);
-    const cfg = await cfgRes.json() as { applicationId: string };
+    const cfg = await cfgRes.json() as { applicationId: string; homeSetup:HomeSetup };
     const appId = cfg.applicationId;
     expect(appId).toMatch(/^[0-9a-f]{64}$/);
     const dev1 = await makeEnrollmentProof(appId);
@@ -211,17 +165,54 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
     });
     expect(enrollRes.status).toBe(200);
 
-    // Verify in DO control state that dev1 was IMMEDIATELY admitted as administrator by Cloud Steward!
-    const afterAdmit = await inDO(provisioned.id, async t => {
-      const state = await readControlState(t);
-      return state ? {
-        isAdmin: isAdministrator(state, dev1.identity.publicKey),
-        members: rosterMembers(state).map(m => m.publicKey),
-      } : null;
+    expect(await inDO(provisioned.id, async t => await readControlState(t))).toBeNull();
+    const metadata = await (await req(`${pageOrigin}/_tendril/application?bootstrap=1`, {headers:{Cookie:pageCookie}})).json() as {
+      hostAttestationKey:string;admissionAccounts:string[];
+      seededVersion:{version:number;entry:string;treeRoot:string;files:Array<{path:string;hash:string;size:number;type:string}>};
+    };
+    expect(metadata.seededVersion.entry).toBe('index.html');
+    expect(metadata.seededVersion.treeRoot).toMatch(/^cas:sha256-[0-9a-f]{64}$/);
+    expect(metadata.seededVersion.files.some(file=>file.path.endsWith('.wasm'))).toBe(false);
+    const created=await createLogGenesis({privateLog:true,
+      creator:{publicKey:dev1.identity.publicKey,wrapKey:dev1.wrap.publicKeyHex,subject:'device',reader:true,writer:true,administrator:true,publisher:true},
+      admission:{hostKey:metadata.hostAttestationKey,mode:'attested',accounts:metadata.admissionAccounts,grant:{reader:true,writer:true,administrator:true,publisher:true}},
+      authority:{format:'chronolog-authority/v1',controllers:[dev1.identity.publicKey],threshold:1},
+      outbox:{format:'chronolog-outbox/v1',authority:'self',channels:['invitations','messages']},
     });
-    expect(afterAdmit?.isAdmin).toBe(true);
-    expect(afterAdmit?.members).toContain(dev1.identity.publicKey);
-    expect(afterAdmit?.members).toContain(provisioned.stewardPublicKey);
+    const initialize=(initializationProof?:unknown)=>req(`${pageOrigin}/_tendril/peers/enrollment`,{
+      method:'POST',headers:{Cookie:pageCookie,Origin:pageOrigin,'Content-Type':'application/json'},
+      body:JSON.stringify({action:'initialize',genesis:authorityRecord(created.genesisBytes),
+        casNodes:created.casNodes.filter(node=>node.partition!=='private').map(node=>({hash:node.hash,bytes:bytesToHex(node.bytes)})),initializationProof}),
+    });
+    const missing=await initialize();expect(missing.status).toBe(400);
+    expect((await missing.json() as {error:{code:string}}).error.code).toBe('home_initialization_proof_invalid');
+    const outsider=await createSigningIdentity();
+    const alienProof=authorityRecord(encodeRecord(await signRecord(HOME_INITIALIZATION_DOMAIN,homeInitializationPayload(cfg.homeSetup,created.logId),outsider)));
+    expect((await initialize(alienProof)).status).toBe(400);
+    expect(await inDO(provisioned.id, async t => await readControlState(t))).toBeNull();
+    const proof=authorityRecord(encodeRecord(await signRecord(HOME_INITIALIZATION_DOMAIN,homeInitializationPayload(cfg.homeSetup,created.logId),dev1.identity)));
+    const initialized=await initialize(proof);
+    expect(initialized.status,await initialized.clone().text()).toBe(200);
+    expect((await initialize(proof)).status).toBe(200);
+
+    // The owner signs the seeded release; the host never manufactures this operation.
+    const seeded=metadata.seededVersion;
+    const publication=await signOperationCore({version:1,logId:genesisLogId(created.genesisBytes),author:hexToBytes(dev1.identity.publicKey),
+      authorTimestampMs:BigInt(Date.now()),operationId:`browser-first-v${seeded.version}`,nonce:crypto.getRandomValues(new Uint8Array(16)),visibility:'public',
+      updates:[{topic:'$publications',input:{action:'publish',entry:seeded.entry,files:seeded.files,treeRoot:seeded.treeRoot}}]},dev1.identity.privateKey);
+    const published=await req(`${pageOrigin}/_tendril/peers/publication`,{method:'POST',headers:{Cookie:pageCookie,Origin:pageOrigin,'Content-Type':'application/json'},
+      body:JSON.stringify({action:'publish',op:authorityRecord(encodeSignedOperation(publication)),assets:[]})});
+    expect(published.status,await published.clone().text()).toBe(200);
+    const afterAdmit=await inDO(provisioned.id,async t=>{
+      const state=(await readControlState(t))!;
+      return {isAdmin:isAdministrator(state,dev1.identity.publicKey),members:rosterMembers(state).map(member=>member.publicKey),
+        authority:state.genesis.initialTopics.$authority,publication:servedRelease(state),authors:t.db.all<{author:string}>('SELECT DISTINCT author FROM control_ops').map(row=>row.author)};
+    });
+    expect(afterAdmit.isAdmin).toBe(true);
+    expect(afterAdmit.members).toEqual([dev1.identity.publicKey]);
+    expect(afterAdmit.authority).toEqual({format:'chronolog-authority/v1',controllers:[dev1.identity.publicKey],threshold:1});
+    expect(afterAdmit.publication).toMatchObject({entry:seeded.entry,treeRoot:seeded.treeRoot});
+    expect(afterAdmit.authors).toEqual([dev1.identity.publicKey]);
 
     // 5. Same-origin canonical Home Account API works on Home, but returns 403 on any non-Home page!
     const overviewRes = await req(`${pageOrigin}/_tendril/account/overview`, {
@@ -262,19 +253,19 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
     const forbiddenBody = await forbiddenOverview.json() as { error: { code: string } };
     expect(forbiddenBody.error.code).toBe('personal_home_required');
 
-    // 6. Sovereign exit: calling POST /_tendril/participants/steward/exit wipes Steward keys so new devices are NOT host-admitted!
+    // 6. Exiting an absent optional adapter is harmless; no host keys existed to remove.
     const exitRes = await req(`${pageOrigin}/_tendril/participants/steward/exit`, {
       method: 'POST',
       headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
       body: '{}',
     });
     expect(exitRes.status).toBe(200);
-    expect(await exitRes.json()).toEqual({ exited: true, removedKeys: true });
+    expect(await exitRes.json()).toEqual({ exited: true, removedKeys: false });
 
     const statusAfterExit = await (await req(`${pageOrigin}/_tendril/participants/steward`, { headers: { Cookie: pageCookie } })).json() as { id: string; attached: boolean; onLog: boolean };
     expect(statusAfterExit).toEqual({ id: 'steward', attached: false, onLog: false });
 
-    // A second device enrolling after Steward exit is NOT auto-admitted by the host!
+    // A second OAuth-authenticated browser remains pending without a device-authorized admission.
     const dev2 = await makeEnrollmentProof(appId);
     const enroll2 = await req(`${pageOrigin}/_tendril/peers/enrollment`, {
       method: 'POST',

@@ -1,8 +1,9 @@
 // Passkey self-admission (session/keyring.mjs + the admission controller's keyring actions) with
-// real Chronolog sessions, ML-DSA-65 signatures, X-Wing lockboxes and the blind TopicKernel host
+// real Chronolog sessions, ML-DSA-65 signatures, ML-KEM-768 lockboxes and the blind TopicKernel host
 // double. A random 32-byte secret stands in for the passkey's per-page secret.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { authorizeHomeDevice, exportHomeGrant, revokeHomeDevice } from './helpers/native-home.mjs';
 import { keyedMapGet, openApplicationDevice } from '@chronolog/peer-session';
 import { deriveKeyringKeys, keyringMemberRecord, keyringPrfSalt, keyringScopeOf } from '../../session/admission.mjs';
 import { keyringWorld, MemoryStore, until } from './helpers/keyring-world.mjs';
@@ -17,7 +18,7 @@ test('keyring keys derive deterministically per log, and the member record is re
   const [one, two, other] = await Promise.all([deriveKeyringKeys(s, logA), deriveKeyringKeys(s, logA), deriveKeyringKeys(s, logB)]);
   assert.equal(one.publicKey, two.publicKey);
   assert.equal(one.wrapKey.publicKey, two.wrapKey.publicKey);
-  assert.equal(one.wrapKey.publicKey.length, 2432);
+  assert.equal(one.wrapKey.publicKey.length, 2368);
   assert.notEqual(one.publicKey, other.publicKey, 'another log gets an unrelated keyring');
   assert.notEqual(one.wrapKey.publicKey, other.wrapKey.publicKey);
   const record = keyringMemberRecord(one, 'page');
@@ -62,7 +63,7 @@ test('a new owner device lets itself in with the passkey while no member is onli
     assert.equal(self.admittedBy, enrolled.keyring, 'the keyring signed the admission');
     assert.deepEqual([self.reader, self.writer, self.administrator], [true, true, true], 'exactly the on-log owner grant');
     const box = keyedMapGet(phone.session.topic('$keys').groups.default.epochs['0'].boxes, phone.device.identity.publicKey);
-    assert.equal(box.suite, 'hpke-xwing-aes256gcm', 'the device holds its own post-quantum lockbox');
+    assert.equal(box.suite, 'hpke-mlkem768-aes256gcm', 'the device holds its own post-quantum lockbox');
     await until(async () => (await messages(phone)).length === 2, 'phone reads the page');
     assert.deepEqual((await messages(phone)).sort(), ['after the passkey', 'before the passkey']);
     // It authors at once.
@@ -150,9 +151,7 @@ test('Home observation policy keeps host-attested devices pending for verified a
   const w = await keyringWorld();
   try {
     const laptop = await w.participant();
-    const policy = await laptop.session.observations.trustDevices({
-      source: 'a'.repeat(64), policy: { topic: '$devices', accountId: 'acct_owner' },
-    });
+    const policy = await laptop.session.authority.trust({source:'a'.repeat(64),accountId:'acct_owner'});
     assert.equal((await policy.materialized()).outcome, 'accepted');
     await laptop.admission.refresh();
     const phone = await w.participant();
@@ -179,109 +178,74 @@ test('Home observation policy keeps host-attested devices pending for verified a
   } finally { await w.close(); }
 });
 
-test('Home enrollment settles current device evidence and refuses a revoked administrator', { timeout: 60_000 }, async () => {
-  const { createPhysicalSession } = await import('../../collaboration/test/physical-fixture.mjs');
-  const { prepareHomeCustody } = await import('../../session/home-sharing.mjs');
-  const domain = await import('../../docs/tutorial/templates/home/domain.mjs');
-  const home = await createPhysicalSession({
-    definition: domain.definition, imports: { 'app/home': domain.imports['app/home'] }, topics: { home: domain.topics.home },
-  });
-  const w = await keyringWorld();
+test('Home bridge admission preserves independent device authorization and rejects a revoked administrator', {timeout:60_000}, async()=>{
+  const {createPhysicalSession}=await import('../../collaboration/test/physical-fixture.mjs');
+  const {prepareHomeBridge}=await import('../../session/home-sharing.mjs');
+  const domain=await import('../../docs/tutorial/templates/home/domain.mjs');
+  const home=await createPhysicalSession({nativeAuthority:true,definition:domain.definition,imports:{'app/home':domain.imports['app/home']},topics:{home:domain.topics.home}});
+  const w=await keyringWorld();
   try {
-    await home.groups.create({
-      topics: { homeRecovery: domain.topics.homeRecovery }, imports: { 'app/home-recovery': domain.imports['app/home-recovery'] },
-      memberPolicy: { members: ['owner'] }, members: [home.identity.publicKey],
-    });
-    const owner = await w.participant();
-    const identity = await owner.admission.call('admission.sharing.identity');
-    const initialCustody = await prepareHomeCustody(home, owner.session.logId);
-    const initialSecret = secret();
-    await owner.admission.call('admission.keyring.enroll', initialSecret, { scope: 'home', custody: initialCustody });
-    await owner.admission.call('admission.sharing.configure', { source: home.logId });
-    const grant = await home.observations.authorizeDevice({ target: owner.session.logId, publicKey: identity.publicKey, wrapKey: identity.wrapKey });
-    const currentCustody = await prepareHomeCustody(home, owner.session.logId);
-    assert.equal((await owner.admission.call('admission.sharing.unlock', { ...grant, secret: initialSecret, custodyPacket: currentCustody.packet })).phase, 'admitted');
-    initialSecret.fill(0);
-    assert.equal(owner.session.isAdministrator(identity.publicKey), true);
-
-    // Another authenticated source projection advances the required replay coverage.
-    // The existing grant has to be recomputed against that coverage before use.
-    const later = await home.observations.authorizeDevice({ target: owner.session.logId, publicKey: identity.publicKey, wrapKey: identity.wrapKey });
-    const custody = await prepareHomeCustody(home, owner.session.logId);
-    await owner.session.observations.receive(later.packet);
-    assert.equal(owner.session.isAdministrator(identity.publicKey), false, 'the old grant cannot be used while its source coverage is reconciling');
-    let enrolled;
-    try { enrolled = await owner.admission.call('admission.keyring.enroll', secret(), { scope: 'home', custody }); }
-    catch (error) {
-      // Preserve the original failure while exposing whether an awaited read changes
-      // the authority snapshot. Never retry enrollment or substitute cached rights.
-      const summarize = member => member === null || member === undefined ? null : ({ administrator: member.administrator, generation: member.observation?.expected?.generation });
-      const details = { before: summarize(owner.session.member(identity.publicKey)), revision: owner.session.revision(), status: owner.session.status };
-      try {
-        const roster = (await owner.session.query('$admission', { kind: 'roster' })).value;
-        details.queried = summarize(roster.members.find(member => member.publicKey === identity.publicKey));
-        details.after = summarize(owner.session.member(identity.publicKey));
-        details.afterRevision = owner.session.revision();
-        const source = (await home.query('$devices', { generation: grant.generation })).value;
-        details.sourceGrant = { valid: source?.valid, generation: source?.generation };
-      } catch (inspection) { details.inspectionError = inspection.code ?? inspection.message; }
-      console.error('Home enrollment authority failure', JSON.stringify(details, (_key, value) => typeof value === 'bigint' ? value.toString() : value));
-      throw error;
-    }
-    assert.equal(enrolled.created, true);
-    assert.equal(owner.session.isAdministrator(identity.publicKey), true);
-    assert.equal(owner.session.member(identity.publicKey).observation.expected.generation, grant.generation, 'reconciliation preserves the independent device grant');
-    assert.equal(owner.session.isReader(enrolled.keyring), true);
-
-    await home.observations.revokeDevice(grant.generation);
-    const revokedCustody = await prepareHomeCustody(home, owner.session.logId);
-    const rejectedSecret = secret();
-    const rejectedKeys = await deriveKeyringKeys(rejectedSecret, owner.session.logId);
+    await home.groups.create({topics:{homeAccess:domain.topics.homeAccess},imports:{'app/home-access':domain.imports['app/home-access']},memberPolicy:{members:['owner'],agents:false},members:[home.identity.publicKey]});
+    const owner=await w.participant(),identity=await owner.admission.call('admission.sharing.identity');
+    const grant=await authorizeHomeDevice(home,{target:owner.session.logId,...identity});
+    const bridge=await prepareHomeBridge(home,owner.session.logId),id='ab'.repeat(32);
+    await owner.admission.call('admission.sharing.enroll',{id,...bridge});
+    const capsule=await home.openReceiveBridge({target:owner.session.logId,capsule:await owner.admission.call('admission.sharing.bridge',{id}),device:{publicKey:identity.publicKey,wrapKey:identity.wrapKey,generation:grant.generation}});
+    assert.equal((await owner.admission.call('admission.sharing.unlock',{capsule,sourcePacket:bridge.packet})).phase,'admitted');
+    assert.equal(owner.session.member(identity.publicKey).observation.projection.query.generation,grant.generation);
+    const label=bridge.packet.certificate.result.value.mailboxVerifyKey;
+    assert.equal(owner.session.isMember(label),false,'receive principal never has membership');
+    const enrolled=await owner.admission.call('admission.keyring.enroll',secret(),{scope:'page'});
+    assert.equal(enrolled.created,true,'ordinary standards passkeys remain available to an administrator');
+    await home.rotateEpoch({group:bridge.sourceGroup});
+    const changed=await prepareHomeBridge(home,owner.session.logId);
+    await owner.admission.call('admission.sharing.receive',await exportHomeGrant(home,{generation:grant.generation,target:owner.session.logId,...identity}),changed.packet);
+    assert.equal(owner.session.isAdministrator(identity.publicKey),true,'bridge rotation does not revoke the device grant');
+    assert.ok((await owner.session.keysNeedsRotation()).staleMembers.includes(label));
+    await revokeHomeDevice(home,grant.generation);
+    await owner.admission.call('admission.sharing.receive',await exportHomeGrant(home,{generation:grant.generation,target:owner.session.logId,...identity}),(await prepareHomeBridge(home,owner.session.logId)).packet);
+    const rejectedSecret=secret(),rejected=await deriveKeyringKeys(rejectedSecret,owner.session.logId);
     try {
-      await assert.rejects(owner.admission.call('admission.keyring.enroll', rejectedSecret, { scope: 'home', custody: revokedCustody }), { code: 'ADMINISTRATOR_REQUIRED' });
-      assert.equal(owner.session.isAdministrator(identity.publicKey), false, 'current revocation is never replaced with cached administrator authority');
-      assert.equal(owner.session.isMember(rejectedKeys.publicKey), false, 'a revoked administrator cannot enroll a new recovery key');
-    } finally { rejectedKeys.wipe(); rejectedSecret.fill(0); }
-  } finally { await w.close(); await home.close(); }
+      await assert.rejects(owner.admission.call('admission.keyring.enroll',rejectedSecret,{scope:'page'}),{code:'ADMINISTRATOR_REQUIRED'});
+      assert.equal(owner.session.isAdministrator(identity.publicKey),false);
+      assert.equal(owner.session.isMember(rejected.publicKey),false);
+    } finally {rejected.wipe();rejectedSecret.fill(0);}
+  } finally {await w.close();await home.close();}
 });
 
 test('public read access cannot turn a revoked observed member into a successful Home unlock', {timeout:60_000}, async()=>{
   const {createPhysicalSession}=await import('../../collaboration/test/physical-fixture.mjs');
-  const {prepareHomeCustody}=await import('../../session/home-sharing.mjs');
   const domain=await import('../../docs/tutorial/templates/home/domain.mjs');
-  const home=await createPhysicalSession({definition:domain.definition,imports:{'app/home':domain.imports['app/home']},topics:{home:domain.topics.home}});
+  const home=await createPhysicalSession({nativeAuthority:true,definition:domain.definition,imports:{'app/home':domain.imports['app/home']},topics:{home:domain.topics.home}});
   const w=await keyringWorld({privateLog:false});
   try{
-    await home.groups.create({topics:{homeRecovery:domain.topics.homeRecovery},imports:{'app/home-recovery':domain.imports['app/home-recovery']},memberPolicy:{members:['owner']},members:[home.identity.publicKey]});
     const owner=await w.participant();
-    await owner.session.observations.trustDevices({source:home.logId,policy:{topic:'$devices',accountId:'acct_owner',reader:true,writer:true,administrator:false,publisher:false}});
+    await owner.session.authority.trust({source:home.logId,accountId:'acct_owner',writer:true,administrator:false,publisher:false});
     await owner.admission.refresh();owner.admission.close();
     const child=await w.participant();
     const identity=await child.admission.call('admission.sharing.identity');
-    const grant=await home.observations.authorizeDevice({target:child.session.logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey});
-    const custody=await prepareHomeCustody(home,child.session.logId);
-    grant.packet=await home.observations.share('grant-'+grant.generation,child.session.logId);
+    const grant=await authorizeHomeDevice(home,{target:child.session.logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey});
+    grant.packet=await exportHomeGrant(home,{generation:grant.generation,target:child.session.logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey});
     const unlocked=await child.admission.call('admission.sharing.unlock',grant);
     assert.equal(unlocked.phase,'admitted');
     assert.equal(child.session.isWriter(identity.publicKey),true,'public admission needs only verified source evidence, with original admission controller closed');
-    await owner.session.observations.receive(custody.packet);
     await owner.session.observations.receive(grant.packet);
     await owner.session.observations.reconcile();
     // An independent target administrator installs a maintained member record;
     // the record remains visible with false effective roles when its source revokes.
     const admitted=await owner.session.admitMember({publicKey:identity.publicKey,wrapKey:identity.wrapKey,reader:true,writer:true,
-      observation:{source:home.logId,projection:grant.packet.certificate.projection,expected:grant.packet.certificate.result.value,exportName:'grant-'+grant.generation}});
+      observation:{source:home.logId,projection:grant.packet.certificate.projection,expected:grant.packet.certificate.result.value}});
     assert.equal((await admitted.materialized()).outcome,'accepted');
     await child.session.mergeFacts(await owner.session.exportFacts());
     assert.equal(child.session.member(identity.publicKey).writer,true);
-    await home.observations.revokeDevice(grant.generation);
-    await child.admission.call('admission.sharing.receive',await home.observations.share('grant-'+grant.generation,child.session.logId),(await prepareHomeCustody(home,child.session.logId)).packet);
+    await revokeHomeDevice(home,grant.generation);
+    await child.admission.call('admission.sharing.receive',await exportHomeGrant(home,{generation:grant.generation,target:child.session.logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey}));
     assert.equal(child.session.isReader(identity.publicKey),true,'public data remains readable without membership');
     assert.equal(child.session.member(identity.publicKey).reader,false,'retained member has no effective reader permission');
     assert.equal(child.session.isWriter(identity.publicKey),false);
-    await assert.rejects(child.admission.call('admission.sharing.unlock',{secret:hex(secret()),...grant,custodyPacket:custody.packet}),{code:'ADMISSION_POLICY_REJECTED'});
+    await assert.rejects(child.admission.call('admission.sharing.unlock',grant),{code:'ADMISSION_POLICY_REJECTED'});
     assert.equal(child.session.isWriter(identity.publicKey),false);
-    const fresh=await home.observations.authorizeDevice({target:child.session.logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey});
+    const fresh=await authorizeHomeDevice(home,{target:child.session.logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey});
     assert.notEqual(fresh.generation,grant.generation);
     assert.equal((await child.admission.call('admission.sharing.unlock',fresh)).phase,'admitted');
     assert.equal(child.session.isWriter(identity.publicKey),true,'a fresh source generation permits explicit readmission');

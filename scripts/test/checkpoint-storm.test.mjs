@@ -85,7 +85,7 @@ test('storm: three admin browsers and the agent under bursts write about one che
       genesis: { privateLog: true },
       status: { canAuthor: true, extensions: { history: 'current' } },
       isAdministrator: () => true,
-      topic: topic => topic === '$admission' ? { snapshotTrust: 'administrators', admission: { mode: 'attested' } } : null,
+      topic: topic => topic === '$admission' ? { admission: { mode: 'attested' } } : null,
       factIds: () => ({ size: ops }),
       exportFacts: async () => ({ encryptedEnvelopes: Array.from({ length: Math.min(ops, 50) }, () => new Uint8Array(800)) }),
       async exportMaterializedSnapshot() {
@@ -138,13 +138,13 @@ test('storm: three admin browsers and the agent under bursts write about one che
   assert.equal(stats.phone.uploads <= 1, true, 'the phone, waiting longest, rarely writes');
 });
 
-test('a refusal moves the mark and is never retried; trust none and non-administrators never write', async () => {
+test('a refusal moves the mark and is never retried; pending verification and devices without authoring permission never write', async () => {
   const sim = simulation();
-  let ops = 40, trust = 'administrators', admin = true, uploads = 0;
+  let ops = 40, admin = true, uploads = 0;
   const session = {
     identity: { publicKey: 'a'.repeat(3904) }, genesis: { privateLog: true }, status: {},
     isAdministrator: () => admin,
-    topic: () => ({ snapshotTrust: trust, admission: { mode: 'attested' } }),
+    topic: () => ({ admission: { mode: 'attested' } }),
     factIds: () => ({ size: ops }),
     exportMaterializedSnapshot: async () => new Uint8Array(1000),
   };
@@ -165,18 +165,18 @@ test('a refusal moves the mark and is never retried; trust none and non-administ
   await sim.runUntil(120_000);
   assert.equal(uploads, 1, 'no retry inside the writer floor');
 
-  for (const [t, a] of [['none', true], ['administrators', false]]) {
-    trust = t; admin = a;
+  for (const [pending, a] of [[true, true], [false, false]]) {
+    session.status = pending ? { snapshot: 'pending-verification' } : { canAuthor: a }; admin = a;
     const other = createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, counters: () => ({}), upload: async () => { uploads++; return { stored: true }; } });
     other.observe({ snapshotOps: -1 });
     await other.evaluate();
     await sim.runUntil(sim.now() + 60_000);
-    assert.equal(other.stats.fired, 0, `${t}/${a ? 'admin' : 'not admin'} never fires`);
+    assert.equal(other.stats.fired, 0, `${pending ? 'pending' : 'settled'}/${a ? 'admin' : 'not admin'} never fires`);
   }
 
-  // Paranoid mode reads as trust none even if the field says otherwise.
-  trust = 'administrators'; admin = true;
-  session.topic = () => ({ snapshotTrust: 'administrators', admission: { mode: 'paranoid' } });
+  // Paranoid mode disables optional hosted snapshot distribution.
+  session.status = {}; admin = true;
+  session.topic = () => ({ admission: { mode: 'paranoid' } });
   const paranoid = createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, counters: () => ({}), upload: async () => ({ stored: true }) });
   paranoid.observe({ snapshotOps: -1 });
   await paranoid.evaluate();
@@ -188,7 +188,7 @@ test('a newer host checkpoint during the wait cancels the write', async () => {
   let uploads = 0;
   const session = {
     identity: { publicKey: 'b'.repeat(3904) }, genesis: { privateLog: true }, status: {},
-    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    isAdministrator: () => true, topic: () => ({ admission: {} }),
     factIds: () => ({ size: 100 }), exportMaterializedSnapshot: async () => new Uint8Array(10),
   };
   const writer = createCheckpointWriter({
@@ -206,18 +206,13 @@ test('a newer host checkpoint during the wait cancels the write', async () => {
   assert.equal(writer.stats.suppressed, 1);
 });
 
-for (const field of ['snapshot', 'controlSnapshot']) test(`a trusted ${field} audits before export and can publish the same facts after confirmation`, async () => {
+for (const field of ['snapshot', 'controlSnapshot']) test(`a pending ${field} cannot be exported until independent replay completes`, async () => {
   const sim = simulation();
-  let audits = 0, exports = 0, uploads = 0;
+  let exports = 0, uploads = 0;
   const session = {
-    identity: { publicKey: 'c'.repeat(3904) }, genesis: { privateLog: true }, status: { [field]: 'trusted' },
-    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    identity: { publicKey: 'c'.repeat(3904) }, genesis: { privateLog: true }, status: { [field]: 'pending-verification' },
+    isAdministrator: () => true, topic: () => ({ admission: {} }),
     factIds: () => ({ size: 40 }),
-    async auditSnapshot() {
-      if (++audits === 1) return 'incomplete';
-      delete session.status[field];
-      return 'confirmed';
-    },
     async exportMaterializedSnapshot() { exports++; return new Uint8Array(100); },
   };
   const writer = createCheckpointWriter({
@@ -227,20 +222,16 @@ for (const field of ['snapshot', 'controlSnapshot']) test(`a trusted ${field} au
   try {
     writer.observe({ snapshotOps: -1 });
     await writer.evaluate();
-    assert.equal(writer.stats.fired,0);
-    assert.equal(writer.pendingWork.auditScheduled, true);
-    assert.equal(writer.pendingWork.scheduled, false);
     await sim.runUntil(60_000);
-    assert.equal(audits,1); assert.equal(exports,0);
-    assert.equal(writer.pending, false, 'an incomplete local audit leaves no hidden pending timer');
-    // Later sync has the needed facts. An incomplete audit must not suppress the next audit.
+    assert.equal(writer.stats.fired, 0);
+    assert.equal(exports, 0); assert.equal(uploads, 0);
+    assert.equal(writer.pending, false, 'a pending computation has no hidden timer bypass');
+    // The session independently replays the original facts and clears its pending marker.
+    delete session.status[field];
     await writer.evaluate();
     await sim.runUntil(120_000);
-    assert.equal(audits,2); assert.equal(exports,0);
-    await writer.evaluate();
-    await sim.runUntil(130_000);
     await writer.evaluate(); await sim.flush();
-    assert.equal(exports,1); assert.equal(uploads,1,'no new operations are needed after the audit');
+    assert.equal(exports, 1); assert.equal(uploads, 1);
   } finally { writer.close(); }
 });
 
@@ -249,7 +240,7 @@ test('an unavailable export does not mark unuploaded facts as attempted', async 
   let exports = 0, uploads = 0;
   const session = {
     identity: { publicKey: 'd'.repeat(3904) }, genesis: { privateLog: true }, status: {},
-    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    isAdministrator: () => true, topic: () => ({ admission: {} }),
     factIds: () => ({ size: 40 }),
     async exportMaterializedSnapshot() { return ++exports === 1 ? null : new Uint8Array(100); },
   };
@@ -275,7 +266,7 @@ test('pending-work diagnostics span sampling, backoff and an unavailable export 
   const exported = new Promise(resolve => { releaseExport = resolve; });
   const session = {
     identity: { publicKey: 'e'.repeat(3904) }, genesis: { privateLog: true }, status: {},
-    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators' }),
+    isAdministrator: () => true, topic: () => ({ admission: {} }),
     factIds: () => ({ size: 40 }), exportFacts: () => sampled,
     exportMaterializedSnapshot: () => { exports++; return exported; },
   };
@@ -316,7 +307,7 @@ for (const change of ['close', 'revoke', 'frontier']) test(`sampling rechecks ${
   const sampled = new Promise(resolve => { releaseSample = resolve; });
   const session = {
     identity: { publicKey: 'f'.repeat(3904) }, genesis: { privateLog: true }, status: {},
-    isAdministrator: () => administrator, topic: () => ({ snapshotTrust: 'administrators' }),
+    isAdministrator: () => administrator, topic: () => ({ admission: {} }),
     factIds: () => ({ size: 40 }), exportFacts: () => sampled,
     exportMaterializedSnapshot: async () => new Uint8Array(100),
   };
@@ -326,7 +317,7 @@ for (const change of ['close', 'revoke', 'frontier']) test(`sampling rechecks ${
     writer.observe({ snapshotOps: -1 });
     const pass = writer.evaluate();
     if (change === 'close') writer.close();
-    if (change === 'revoke') administrator = false;
+    if (change === 'revoke') { administrator = false; session.status.canAuthor = false; }
     if (change === 'frontier') writer.observe({ snapshotOps: 40 });
     releaseSample({ encryptedEnvelopes: [] });
     await pass; await sim.runUntil(60_000);
@@ -342,7 +333,7 @@ test('close cancels scheduled work and prevents an in-flight export from uploadi
   const exported = new Promise(resolve => { releaseExport = resolve; });
   const session = {
     identity: { publicKey: '9'.repeat(3904) }, genesis: { privateLog: true }, status: {},
-    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators' }),
+    isAdministrator: () => true, topic: () => ({ admission: {} }),
     factIds: () => ({ size: 40 }), exportMaterializedSnapshot: () => exported,
   };
   const create = () => createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer,
@@ -368,7 +359,7 @@ test('only a settled revision is exported: no undecryptable or dependency-blocke
     { materializationError: 'KERNEL_FRONTIER_REWIND' },
     { database: 'failed' },
     { phase: 'awaiting-keys' },
-    { snapshot: 'provisional' },
+    { snapshot: 'pending-verification' },
     { extensions: { history: 'syncing' } },
   ];
   for (const extra of unsettled) {
@@ -377,7 +368,7 @@ test('only a settled revision is exported: no undecryptable or dependency-blocke
     const session = {
       identity: { publicKey: 'd'.repeat(3904) }, genesis: { privateLog: true },
       status: { canAuthor: true, phase: 'ready', database: 'ready', pendingOperations: 0, materializationError: null, extensions: { history: 'current' }, ...extra },
-      isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+      isAdministrator: () => true, topic: () => ({ admission: {} }),
       factIds: () => ({ size: 100 }), exportMaterializedSnapshot: async () => { exports++; return new Uint8Array(10); },
     };
     const writer = createCheckpointWriter({
@@ -408,7 +399,7 @@ test('a checkpoint belongs to its activity: a page that went quiet makes no requ
   const session = {
     identity: { publicKey: 'e'.repeat(3904) }, genesis: { privateLog: true },
     status: { canAuthor: true, phase: 'ready', database: 'ready', pendingOperations: 0, extensions: { history: 'current' } },
-    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    isAdministrator: () => true, topic: () => ({ admission: {} }),
     factIds: () => ({ size: ops }), exportMaterializedSnapshot: async () => new Uint8Array(100),
   };
   let stored = -1;
@@ -426,7 +417,7 @@ test('a checkpoint belongs to its activity: a page that went quiet makes no requ
   assert.deepEqual(requests.filter(r => r.at > quietAt + CHECKPOINT_DEFAULTS.tailMs), [], 'no request after quiet + tail');
   assert.ok(CHECKPOINT_DEFAULTS.tailMs < TAIL, 'the tail stays inside the 2 s host quiet the network qualification waits for');
   assert.equal(writer.deferred, true, 'the write waits for the next activity');
-  assert.deepEqual(writer.pendingWork, { evaluating: false, scheduled: false, deferred: true, writing: false, auditScheduled: false, auditing: false });
+  assert.deepEqual(writer.pendingWork, { evaluating: false, scheduled: false, deferred: true, writing: false });
   // The next activity writes it, inside that activity.
   ops += 1;
   await round();
@@ -445,7 +436,7 @@ test('mailbox fill: a writer whose host checkpoint is recent still writes once u
   let uploads = 0;
   const session = {
     identity: { publicKey: 'f'.repeat(3904) }, genesis: { privateLog: true }, status: {},
-    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    isAdministrator: () => true, topic: () => ({ admission: {} }),
     factIds: () => ({ size: 400 }), exportMaterializedSnapshot: async () => new Uint8Array(10),
   };
   const writer = createCheckpointWriter({
@@ -473,7 +464,7 @@ test('a write that falls due inside the activity tail runs at once', async () =>
   const requests = [];
   const session = {
     identity: { publicKey: '1'.repeat(3904) }, genesis: { privateLog: true }, status: {},
-    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    isAdministrator: () => true, topic: () => ({ admission: {} }),
     factIds: () => ({ size: 100 }), exportMaterializedSnapshot: async () => new Uint8Array(10),
   };
   const writer = createCheckpointWriter({

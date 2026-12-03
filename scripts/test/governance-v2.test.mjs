@@ -296,10 +296,10 @@ test('openPageGenesis keys local records by applicationId and never opens an unc
   await assert.rejects(openPageGenesis({ store: dev.store, identity: dev.identity, wrapKey: dev.wrapKey, peers: unreachable }), { code: 'GENESIS_INPUT_INVALID' });
 });
 
-test('multisig genesis records the creator X-Wing key and openPageGenesis passes salt through to createPageGenesis', async () => {
+test('multisig genesis records the creator ML-KEM-768 key and openPageGenesis passes salt through to createPageGenesis', async () => {
   const dev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const wrapKey = dev.wrapKey.publicKey;
-  assert.match(wrapKey, /^[0-9a-f]{2432}$/u);
+  assert.match(wrapKey, /^[0-9a-f]{2368}$/u);
   const created = await createPageGenesis({
     identity: dev.identity, wrapKey: dev.wrapKey.publicKey,
     authority: { mode: 'multisig', threshold: 1 },

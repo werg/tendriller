@@ -146,7 +146,7 @@ test('connectHostedMcpGrant adds a revocable identity through the owner, sealed 
   // The page holds no owned session; the Worker's sync-v3 link carries the new membership.
   assert.equal(syncCalls, 0);
 
-  // Open the mandatory X-Wing envelope with its exact purpose and grant context.
+  // Open the mandatory ML-KEM-768 envelope with its exact purpose and grant context.
   const sealedEnvelope = JSON.parse(new TextDecoder().decode(unbase64url(postedConnect.wrappedKeysBase64)));
   assert.equal(sealedEnvelope.v, 1);
   const material = await openKeyEnvelope(wrapPair.privateKey, wrapPair.publicKey, sealedEnvelope,

@@ -46,7 +46,7 @@ async function bootstrap(h: Handle) {
 }
 
 /** A private page whose administrator (alice) admitted `members` devices, synced to the host; bob holds no membership. */
-async function privatePage(members: number, snapshotTrust?: 'verify' | 'administrators') {
+async function privatePage(members: number) {
   const h = await create();
   const aliceDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const bobDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
@@ -58,7 +58,6 @@ async function privatePage(members: number, snapshotTrust?: 'verify' | 'administ
     accounts: metadata.admissionAccounts,
     privateLog: true,
     topics: { db: { module: 'chronolog/sql' } },
-    ...(snapshotTrust ? { snapshotTrust } : {}),
   } as any);
   const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin(h) },
@@ -82,8 +81,8 @@ async function privatePage(members: number, snapshotTrust?: 'verify' | 'administ
 }
 
 describe('control snapshot bundles on the blind host', () => {
-  it('serves execution roots in a small bootstrap and lazily supplies suffix paths after a cold restart', async () => {
-    const { h, alice, bob, logId, open } = await privatePage(17, 'administrators');
+  it('serves a small candidate bootstrap and independently replays archived originals after a cold restart', async () => {
+    const { h, alice, bob, logId, open } = await privatePage(17);
     try {
       const initial = await bootstrap(h);
       expect(initial.snapshot).toBeUndefined();
@@ -127,8 +126,7 @@ describe('control snapshot bundles on the blind host', () => {
       expect(control.casNodes.some(node => node.hash === executionRoot), 'the served snapshot retains its execution root after the live root advances').toBe(true);
       expect(control.casNodes).toHaveLength(rootBootstrap.casNodes.length);
 
-      // The device adopts the trusted base from its descriptor, then asks for
-      // only the trie paths needed by the newer admission through ordinary sync.
+      // The candidate does not grant rights. Original signed facts must be replayed first.
       const fresh = await open(late, false);
       try {
         // The real browser installs the bootstrap's public CAS before adopting
@@ -137,22 +135,12 @@ describe('control snapshot bundles on the blind host', () => {
           hash: node.hash, bytes: hexToBytes(node.bytes), partition: 'public' as const,
         })), retentions: [], evidence: [] });
         expect(await fresh.importControlSnapshot(authorityRecordBytes(control.snapshot!.bundle, 8 * 1024 * 1024))).toBe(true);
-        expect(fresh.status.controlSnapshot).toBe('trusted');
+        expect(fresh.status.controlSnapshot).toBe('pending-verification');
+        expect(fresh.isReader(late.identity.publicKey)).toBe(false);
         expect(await fresh.exportControlSnapshot({ minOps: 0, includeReachableCas: false })).toBeNull();
         await fresh.mergeFacts({ publicOps: control.publicOps.map(r => authorityRecordBytes(r as never)), encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
-        const requestedCas = new Set<string>();
-        // Each ordinary sync bounds dependency traversal; later rounds continue
-        // the same missing paths without downloading the rest of the graph.
-        for (let round = 0; round < 4 && !fresh.isReader(late.identity.publicKey); round++) {
-          await syncWithHost(h, fresh, requestedCas);
-        }
-        expect(requestedCas.size).toBeGreaterThan(0);
-        expect(requestedCas.size).toBeLessThan(retainedNodes - rootBootstrap.casNodes.length);
-        expect(fresh.isReader(late.identity.publicKey), JSON.stringify({ requested: requestedCas.size, missing: fresh.missingCasDependencies(), controlSnapshot: fresh.status.controlSnapshot })).toBe(true);
-        expect(fresh.status.keyState).toBe('ready');
-        expect(fresh.partitionRoots().public).toEqual(alice.partitionRoots().public);
-        // The covered history comes from the archive's control segments. Receiving it does not turn
-        // administrator trust into a locally verified checkpoint; only the explicit audit can do so.
+        expect(fresh.status.controlSnapshot).toBe('pending-verification');
+        // Original signed history remains independently retrievable from the archive.
         const headRes = await req(`${h.page_url}_tendril/history/head`, { headers: { Origin: origin(h) } });
         expect(headRes.status).toBe(200);
         const manifest = decodeRecord<{ segments: { hash: string; kind: string; covered?: boolean }[] }>(
@@ -163,9 +151,16 @@ describe('control snapshot bundles on the blind host', () => {
           const bytes = new Uint8Array(await (await req(`${h.page_url}_tendril/history/segment/${segment.hash}`, { headers: { Origin: origin(h) } })).arrayBuffer());
           await fresh.mergeFacts({ publicOps: decodeRecord<{ ops: Uint8Array[] }>(bytes).ops, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
         }
-        expect(fresh.status.controlSnapshot).toBe('trusted');
-        expect(await fresh.exportControlSnapshot({ minOps: 0, includeReachableCas: false })).toBeNull();
-        expect(await fresh.auditSnapshot()).toBe('confirmed');
+        for (let round = 0; round < 8; round++) {
+          await syncWithHost(h, fresh);
+          await fresh.auditSnapshot();
+          if (fresh.status.controlSnapshot === undefined && fresh.isReader(late.identity.publicKey)) break;
+        }
+        expect(fresh.isReader(late.identity.publicKey)).toBe(true);
+        expect(fresh.status.keyState).toBe('ready');
+        expect(fresh.partitionRoots().public).toEqual(alice.partitionRoots().public);
+        await fresh.auditSnapshot();
+        expect(fresh.status.controlSnapshot).toBeUndefined();
         expect(await fresh.exportControlSnapshot({ minOps: 0, includeReachableCas: false })).not.toBeNull();
       } finally { await fresh.close(); }
     } finally { await alice.close(); await bob.close(); }

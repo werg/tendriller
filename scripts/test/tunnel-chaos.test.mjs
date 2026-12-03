@@ -216,7 +216,7 @@ test('Chaos Storm 1: reordered/duplicated/jittered multi-chunk HTTP + backpressu
     client3.fetch({ method: 'POST', path: '/echo-sha?c=3', body: postPayloadB }),
   ]);
 
-  assert.equal(p2pLarge.transport, 'signals', 'client1 retains signed X-Wing framing');
+  assert.equal(p2pLarge.transport, 'signals', 'client1 retains signed ML-KEM-768 framing');
   assert.equal(sha256(p2pLarge.body), largeBlobHash, '180 KiB encrypted response bit-for-bit exact');
   assert.equal(c2Large.transport, 'signals', 'client2 uses chaotic signal relay');
   assert.equal(sha256(c2Large.body), largeBlobHash, '180 KiB heavily reordered/duplicated signal response bit-for-bit exact');

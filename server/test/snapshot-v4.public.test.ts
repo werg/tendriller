@@ -125,7 +125,7 @@ describe('Chronolog v4 snapshot bundles on the blind host', () => {
     try {
       await author(alice, 3);
       const control = await alice.submit({ visibility: 'public', updates: [{
-        topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'verify' },
+        topic: '$admission', input: { action: 'setMode', mode: 'attested' },
       }] });
       expect((await control.materialized()).outcome).toBe('accepted');
       const through = BigInt(Date.now());
@@ -137,7 +137,7 @@ describe('Chronolog v4 snapshot bundles on the blind host', () => {
       expect(before).toBeGreaterThan(0);
       const bundle = (await alice.exportMaterializedSnapshot())!;
       const header = (await readSnapshotBundleHeader(bundle, logId))!;
-      expect(header.evidence, 'a public control proof cannot attest the private state bundle').toEqual([]);
+      expect(header.evidence, 'history-inclusion evidence is retained as a replay input, never a state endorsement').toEqual([evidence]);
       expect(header.envelopes.count).toBeGreaterThan(0);
       // Both the bundled history and a later private envelope stay available.
       await (await alice.command('exec', { statements: [{ sql: 'INSERT INTO notes(id, body) VALUES (?, ?)', params: ['late', 'after checkpoint'] }] }, { operationId: 'late' })).materialized();

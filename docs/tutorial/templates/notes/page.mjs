@@ -9,7 +9,7 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
-import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountHistoryAdmission } from '@tendriller/kit/helpers/admission-view';
@@ -568,7 +568,7 @@ async function connect() {
     agent.subscribe(() => { for (const fn of agentListeners) fn(); });
     for (const fn of agentListeners) fn();
     // Every current snapshot is persisted for the next launch's first paint.
-    live = createLiveView(adoptedSnapshotReads(session), view => deriveNotes(view, { limit: shown + 1 }), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
+    live = createLiveView(session, view => deriveNotes(view, { limit: shown + 1 }), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
     live.subscribe(renderNotes);
     media = mountReviewedMedia({ container: $('#media-panel'), session, runtime: window.tendril, inferenceParticipantKey: configuration.optionalAnalysisPeer,
       getContext: () => live.snapshot ? { revision: live.snapshot.revision, collection: 'shared-notes' } : { viewCurrent: false },

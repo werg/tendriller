@@ -4,23 +4,19 @@
 // full effect, and the page periodically closes history behind a checkpoint. The frontier is the
 // existing history-admission closed frontier (`$admission.schedule`, `signed-frontier`): the signer
 // is a member or administrator device, or the page's agent program, never the host. Behind it,
-// anonymous op bytes may be evicted everywhere (the host's hot store, its archive segments and
-// peers); new devices boot from the checkpoint.
+// inclusion may be finalized by policy; original signed operations remain available for
+// independent computation verification. A checkpoint signature never certifies state.
 //
 // Two pieces run on devices:
 // - `closeHistoryOnce(session)`: on the scheduled signer, sign a checkpoint through `now - lagMs`
 //   once the last one is at least `cadenceMs` old, and submit it as admission evidence (the next
 //   host sync carries it). Cadence and lag come from page policy (`$admission.historyClosing`:
-//   `{ cadenceMs, lagMs, evictMembers }`), defaulting to a daily checkpoint 24 h behind now.
+//   `{ cadenceMs, lagMs }`), defaulting to a daily checkpoint 24 h behind now.
 // - `restampExcluded(session)`: an op of this device that sorts before the closed frontier and the
 //   checkpoint did not include is excluded on every peer (and refused by the host, `closed`). Its
 //   content is submitted again as a new op after the frontier: same updates and visibility, a new
 //   timestamp and a derived operation id (`<original>~r<n>`). The excluded original stays
 //   inspectable (`operations.get`), as every excluded op does.
-// - `evictClosedHistory(session)`: behind the closed frontier, drop this device's stored bytes of
-//   anonymous ops (authors that are not members; every op under `historyClosing.evictMembers`)
-//   that its settled, persisted state frontier covers (`session.evictClosedOps`). The state keeps
-//   their effect and sync keeps counting them as held.
 import { bytesToHex, decodeSignedOperation, operationIdDigest } from '@chronolog/peer-session';
 import { decodeOperationCore } from '@chronolog/peer-session/kernel';
 
@@ -33,7 +29,6 @@ export function historyClosingPolicy(session) {
   return Object.freeze({
     cadenceMs: ms(policy?.cadenceMs, HISTORY_CLOSING_DEFAULTS.cadenceMs),
     lagMs: ms(policy?.lagMs, HISTORY_CLOSING_DEFAULTS.lagMs),
-    evictMembers: policy?.evictMembers === true,
   });
 }
 
@@ -96,16 +91,4 @@ export async function restampExcluded(session) {
     }));
   }
   return out;
-}
-
-/**
- * Peers' share of history closing: drop held anonymous ops behind the closed frontier that the
- * settled adopted frontier covers (members' ops too under `historyClosing.evictMembers`). Returns
- * how many were dropped (0 when Chronolog has no `evictClosedOps`, or nothing is closed).
- */
-export async function evictClosedHistory(session) {
-  if (typeof session.evictClosedOps !== 'function' || session.genesis?.privateLog !== false) return 0;
-  const { evictMembers } = historyClosingPolicy(session);
-  // Anonymous: no roster record (on an open page `isMember` is true for everyone).
-  return session.evictClosedOps(op => evictMembers || !session.member?.(op.author));
 }

@@ -1,10 +1,7 @@
-// First visit whose only online member is the agent program, on a page whose host holds a
-// control bundle. The new device adopts that bundle provisionally at boot: reads come from it,
-// but membership and keys wait for the device's own background control replay, whose
-// completion is a status notice only (`status.controlSnapshot` clears), not a change. An
-// admission that arrives while the replay runs must still give first data at once, and a device
-// whose admission push never arrives must find it by its own host rounds, not the slow poll.
-// Real Chronolog sessions and participation against an in-memory sync-v3 host.
+// First visit with only the agent program online: the host supplies a candidate and original
+// control facts. Candidate bytes grant no reads, membership or keys. Independent replay clears
+// pending verification, while later admissions are processed through normal host rounds.
+// Real Chronolog sessions and participation use an in-memory sync-v3 host.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createApplicationSession, createLiveView, createLogGenesis, defineApplication, defineCommand, openApplicationDevice } from '@chronolog/peer-session';
@@ -12,7 +9,6 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createHttpSyncHandler } from '@chronolog/peer-session/mirror';
 import { participateApplication } from '../../session/participation.mjs';
 import { synchronizeHost } from '../../session/host-sync.mjs';
-import { adoptedSnapshotReads } from '../../docs/tutorial/shared/helpers/persisted-view.mjs';
 
 const NOTES = `export default {
   reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload], events: [] }; },
@@ -96,20 +92,20 @@ async function agentPage(t) {
 /**
  * A new device as the page Worker opens it: the control bundle, then the bootstrap's control ops.
  * `bootstrap: false` defers those ops: the bundle's verifying replay cannot finish without the
- * ops it covers, so the bundle stays provisional until the test merges them.
+ * ops it covers, so the bundle stays pending until the test merges them.
  */
 async function openNewDevice(t, { genesis, host, snapshot, controlBundle, controlOps }, { bootstrap = true } = {}) {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const session = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes, definition });
-  assert.equal(await session.importControlSnapshot(controlBundle), true, 'the control bundle is adopted');
+  assert.equal(await session.importControlSnapshot(controlBundle), true, 'the control bundle is staged');
   if (bootstrap) await session.mergeFacts({ publicOps: controlOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
   const participation = participateApplication(session, { peers: peersFor(host, snapshot), passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
-  const live = createLiveView(adoptedSnapshotReads(session), view => view.query('notes', null));
+  const live = createLiveView(session, view => view.query('notes', null));
   t.after(async () => { live.close(); await participation.close(); await session.close(); });
   return { device, session, live };
 }
 
-test('an admission merged while the provisional control bundle is still replaying gives first data at once', { timeout: 60_000 }, async t => {
+test('an admission merged while the pending control bundle is still replaying gives first data at once', { timeout: 60_000 }, async t => {
   const world = await agentPage(t);
   // Deterministic: until the covered ops arrive, the bundle's replay cannot settle. The host
   // holds them back too, so no round of the device fetches them early.
@@ -119,7 +115,7 @@ test('an admission merged while the provisional control bundle is still replayin
   const facts = await world.agent.exportFacts();
   // The admission arrives first, as the host's `admitted` push would: only the admitting op.
   await session.mergeFacts({ publicOps: [facts.publicOps.at(-1)], encryptedEnvelopes: [], casNodes: facts.casNodes, retentions: [], evidence: [] });
-  assert.equal(session.status.controlSnapshot, 'provisional', 'precondition: the control replay is still running');
+  assert.equal(session.status.controlSnapshot, 'pending-verification', 'precondition: the control replay is still running');
   assert.equal(session.isReader(device.identity.publicKey), false, 'precondition: access waits for the replay');
   // Then the ops the bundle covers (the page bootstrap's), and the host answers again.
   await session.mergeFacts({ publicOps: world.controlOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });

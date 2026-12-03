@@ -261,7 +261,7 @@ describe('history archive: control tier', () => {
     const created = await createPageGenesis({
       identity: aliceDev.identity, wrapKey: aliceDev.wrapKey.publicKey,
       hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey, accounts: metadata.admissionAccounts,
-      privateLog: true, topics: { db: { module: 'chronolog/sql' } }, snapshotTrust: 'administrators',
+      privateLog: true, topics: { db: { module: 'chronolog/sql' } },
     } as any);
     const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin(h) },
@@ -294,7 +294,7 @@ describe('history archive: control tier', () => {
     return count;
   }
 
-  it('moves control ops a trusted control bundle covers out of the page object; boot, quotas, sync and a late earlier op stay correct', async () => {
+  it('archives original control ops a computation candidate covers out of the page object; boot, quotas, sync and a late earlier op stay correct', async () => {
     const { h, alice, aliceKey, logId, genesisBytes } = await privatePage();
     try {
       let last;
@@ -398,14 +398,14 @@ describe('history archive: control tier', () => {
     expect(refused({ ...header, claim: null })).toBe('invalid_snapshot');
   });
 
-  it('a pruned lockbox set goes cold: it leaves the hot control CAS for a `cas` segment, and a replay from genesis still matches', async () => {
+  it('retains original lockbox dependencies without a trusted state base, and independently replays after restart', async () => {
     const h = await create();
     const aliceDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const metadata = await (await req(`${h.page_url}_tendril/application`, { headers: { Origin: origin(h) } })).json() as { admissionAccounts: string[] };
     const created = await createPageGenesis({
       identity: aliceDev.identity, wrapKey: aliceDev.wrapKey.publicKey,
       hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey, accounts: metadata.admissionAccounts,
-      privateLog: true, snapshotTrust: 'administrators', topics: {},
+      privateLog: true,  topics: {},
     } as any);
     const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin(h) },
@@ -463,14 +463,14 @@ describe('history archive: control tier', () => {
           loaded: (await loadControlCasRows(t)).some(row => row.hash === oldSet),
         };
       });
-      expect(cold.base?.ref).toMatch(/^cas:sha256-/);
-      expect(cold).toMatchObject({ hotOld: false, hotCurrent: true, segment: 'cas', object: true, loaded: true });
-      // The hot quota frees: what went cold (the pruned set among it) no longer counts.
+      expect(cold.base, 'serialized state never replaces original computation facts').toBeNull();
+      expect(cold).toMatchObject({ hotOld: true, hotCurrent: true, segment: null, object: false, loaded: true });
+      // A candidate cannot authorize deletion of dependencies needed by original signed facts.
       const freed = hotBefore.rows.filter(row => !cold.hot.has(row.hash));
-      expect(freed.map(row => row.hash)).toContain(oldSet);
-      expect(freed.reduce((sum, row) => sum + row.n, 0)).toBeGreaterThan(0);
+      expect(freed.map(row => row.hash)).not.toContain(oldSet);
+      expect(cold.loaded).toBe(true);
 
-      // A replay from genesis fetches the cold set back and matches the kept replica.
+      // A replay from genesis uses retained original dependencies and matches the kept replica.
       const roots = await inDO(h.id, async t => {
         const kept = (await readControlState(t))!;
         const full = await replayStoredControl(t, kept.genesisBytes);

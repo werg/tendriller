@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium} from '@playwright/test';
+import {createServer} from 'node:http';
+import {build} from 'esbuild';
+const helperBundle=()=>build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/home-setup.mjs',import.meta.url).pathname],bundle:true,format:'esm',platform:'browser',write:false}).then(result=>result.outputFiles[0].text);
+
+test('organization Home requires explicit controller threshold at desktop and phone widths',async()=>{
+  const module=await helperBundle();
+  const setup={format:'tendriller-home-setup/v1',kind:'organization',scope:'org:test',applicationId:'app',pageId:'page'};
+  const server=createServer((req,res)=>{
+    if(req.url==='/setup.mjs'){res.setHeader('content-type','text/javascript');res.end(module);}
+    else if(req.url.startsWith('/_tendril/')){res.setHeader('content-type','application/json');res.end(JSON.stringify({homeSetup:setup,genesis:null}));}
+    else {res.setHeader('content-type','text/html');res.end(`<script type="module">import {configureHomeAuthority} from '/setup.mjs';const configuration={homeSetup:${JSON.stringify(setup)},page_url:location.origin};await configureHomeAuthority(configuration);window.result=configuration.homeAuthority;</script>`);}
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const browser=await chromium.launch({headless:true});
+  try {
+    for(const viewport of [{width:1280,height:900},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      await page.goto(`http://127.0.0.1:${server.address().port}`);
+      await page.getByRole('heading',{name:'Choose your organization’s controllers'}).waitFor();
+      await page.getByRole('button',{name:'Create organization Home'}).click();
+      assert.equal(await page.evaluate(()=>window.result),undefined);
+      await page.getByLabel('Required signatures',{exact:false}).fill('2');
+      await page.getByRole('button',{name:'Create organization Home'}).click();
+      await page.getByRole('alert').filter({hasText:'distinct full ML-DSA-65'}).waitFor();
+      await page.getByLabel('Required signatures',{exact:false}).fill('1');
+      await page.getByRole('button',{name:'Create organization Home'}).click();
+      await page.waitForFunction(()=>window.result?.threshold===1);
+      assert.deepEqual(await page.evaluate(()=>window.result),{controllers:[],threshold:1});
+      await page.close();
+    }
+  } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
+});
+
+test('child device authority requires explicit Home approval and remains scoped to its exact target',async()=>{
+  const module=await helperBundle();
+  const server=createServer((req,res)=>{res.setHeader('content-type',req.url==='/setup.mjs'?'text/javascript':'text/html');res.end(req.url==='/setup.mjs'?module:'<!doctype html><title>Home device approval</title>');});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const browser=await chromium.launch({headless:true});
+  try {
+    for(const viewport of [{width:1280,height:900},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      await page.goto(`http://127.0.0.1:${server.address().port}`);
+      await page.evaluate(async()=>{
+        const {approveHomeDevice}=await import('/setup.mjs');
+        window.endorsements=[];window.requests=[];
+        const request={origin:'https://notes.example',logId:'a'.repeat(64),publicKey:'b'.repeat(3904),wrapKey:'c'.repeat(2368),nonce:'d'.repeat(32)};
+        const session={logId:'e'.repeat(64),extensions:{call:async()=>({publicKey:'controller'})},onChange:()=>()=>{},authority:{
+          query:async q=>q.kind==='controllers'?{epoch:'root',controllers:['controller'],threshold:1}:window.endorsements.length>0,
+          endorse:async input=>{window.endorsements.push(input);return {id:'f'.repeat(64),operation:{materialized:async()=>({outcome:'accepted'})}}},
+        }};
+        window.start=()=>{window.requests.push(approveHomeDevice(session,request).then(generation=>({generation}),error=>({error:error.message})));};
+        window.start();
+      });
+      await page.getByRole('dialog',{name:'Authorize a device through Home'}).waitFor();
+      assert.equal(await page.evaluate(()=>window.endorsements.length),0);
+      await page.getByRole('button',{name:'Decline',exact:true}).click();
+      assert.match((await page.evaluate(()=>window.requests[0])).error,/not approved/);
+      assert.equal(await page.evaluate(()=>window.endorsements.length),0);
+      await page.evaluate(()=>window.start());
+      await page.getByRole('button',{name:'Approve for this page',exact:true}).click();
+      assert.equal((await page.evaluate(()=>window.requests[1])).generation,'f'.repeat(64));
+      const [input]=await page.evaluate(()=>window.endorsements);
+      assert.deepEqual(input.command.grant,{nonce:'d'.repeat(32),publicKey:'b'.repeat(3904),wrapKey:'c'.repeat(2368),capabilities:['member'],audiences:['a'.repeat(64)],outbox:[]});
+      assert.equal(await page.getByRole('dialog').count(),0);
+      await page.close();
+    }
+  } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
+});

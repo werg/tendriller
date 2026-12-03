@@ -1,7 +1,7 @@
 import type { ApplicationSession, ApplicationDevice, CreatedLogBranch, JsonValue, SessionCasNode } from '@chronolog/peer-session';
 import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
 import type { AuthorityClient } from '../contract/authority.mjs';
-import type { OwnerGrant, SignalPolicyPreset, SnapshotTrustMode } from './admission.mjs';
+import type { OwnerGrant, SignalPolicyPreset } from './admission.mjs';
 import type { PrivateReleaseInputFile, PublishedPrivateRelease } from './private-publication.mjs';
 
 /** Private transfer material; files are re-encrypted under the child's fresh keys. */
@@ -48,7 +48,6 @@ export interface PageForkOptions {
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
   readonly signalPolicy?: SignalPolicyPreset;
-  readonly snapshotTrust?: SnapshotTrustMode;
   readonly minClientVersion?: string;
   readonly fuel?: 'trusted' | 'metered';
   readonly paranoid?: boolean;

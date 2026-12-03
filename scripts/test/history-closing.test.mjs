@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createApplicationSession, openApplicationDevice } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from '../../session/admission.mjs';
-import { closeHistoryOnce, evictClosedHistory, restampExcluded } from '../../session/history-closing.mjs';
+import { closeHistoryOnce, restampExcluded } from '../../session/history-closing.mjs';
 
 const NOTES = `export default { reduce(state, tx) {
   const next = { ...(state && typeof state === 'object' ? state : {}) };
@@ -68,9 +68,8 @@ test('the signer closes history on its cadence; a late op before the frontier is
   }
 });
 
-test('a device settled on a checkpointed state drops the anonymous ops behind the frontier, keeps members\' ops, and sync still counts them as held', async () => {
+test('a signed closed frontier retains every original for independent replay on another device', async () => {
   const { signer, visitor, signerDev, open } = await openWritePage();
-  // Another device of the signer's identity: it adopts the signer's own bundle, so its frontier settles at once.
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true, managedSigner: signerDev.identity, managedWrapKey: signerDev.wrapKey });
   const replica = await open(device);
   try {
@@ -79,25 +78,14 @@ test('a device settled on a checkpointed state drops the anonymous ops behind th
     await exchange(signer, visitor);
     await note(visitor, 'anonymous', BigInt(now - 3 * 3_600_000 + 5));
     await exchange(visitor, signer);
-    assert.equal(await closeHistoryOnce(signer, { now, lagMs: 3_600_000, cadenceMs: 1 }), BigInt(now - 3_600_000));
+    const originals = (await signer.exportFacts()).publicOps;
+    await closeHistoryOnce(signer, { now, lagMs: 3_600_000, cadenceMs: 1 });
     assert.equal(await replica.importMaterializedSnapshot(await signer.exportMaterializedSnapshot()), true);
+    assert.equal(replica.topic('notes')?.anonymous, undefined, 'same-device seal supplies no state');
     await exchange(signer, replica);
-    const held = replica.factIds('public').ids('');
-    // Only once the adopted frontier is persisted (a reopen must not need the ops); the checkpoint
-    // writer retries after every sync.
-    let evicted = 0;
-    for (let i = 0; i < 100 && evicted === 0; i++) { evicted = await evictClosedHistory(replica); if (!evicted) await new Promise(r => setTimeout(r, 20)); }
-    assert.equal(evicted, 1);
-    const after = new Set(replica.factIds('public').ids(''));
-    const dropped = held.filter(id => !after.has(id));
-    assert.equal(dropped.length, 1);
-    assert.ok(replica.syncFactIds('public').has(dropped[0]), 'sync still counts the dropped op as held');
     assert.deepEqual(replica.topic('notes'), signer.topic('notes'));
+    const retained = (await replica.exportFacts()).publicOps;
+    for (const op of originals) assert.ok(retained.some(value => Buffer.from(value).equals(Buffer.from(op))), 'every original remains transferable');
     assert.equal(replica.topic('notes')?.anonymous, 'anonymous');
-    assert.equal(await evictClosedHistory(replica), 0, 'the member\'s op stays');
-  } finally {
-    await replica.close();
-    await signer.close();
-    await visitor.close();
-  }
+  } finally { await replica.close(); await signer.close(); await visitor.close(); }
 });

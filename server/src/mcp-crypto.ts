@@ -1,17 +1,17 @@
 /**
  * Zero-plaintext-at-rest key wrapping for hosted MCP participants.
  *
- * Each OAuth grant owns an X-Wing wrapping keypair:
- * - `wrap_public_key` (2432-hex) is stored in D1 so the owner's browser can seal
+ * Each OAuth grant owns an ML-KEM-768 wrapping keypair:
+ * - `wrap_public_key` (2368-hex) is stored in D1 so the owner's browser can seal
  *   a page's revocable ML-DSA-65 signing seed at any later time.
- * - `wrap_private_key` (32 bytes) is NEVER stored in D1 or DO SQLite; it travels only
+ * - `wrap_private_key` (64-byte ML-KEM seed) is NEVER stored in D1 or DO SQLite; it travels only
  *   inside the OAuth access & refresh tokens (encrypted under the Worker's OAUTH_SIGNING_JWK
  *   secret) and is unwrapped strictly in RAM for the duration of an authenticated /mcp call.
  */
 import { base64url } from './accounts/oauth-support';
 import { HttpError } from './http';
 
-import { createWrapKeyPair, isSigningPublicKeyHex, mldsa65PublicKeyFromSeedSync } from '@chronolog/peer-session';
+import { createWrapKeyPair, MLKEM_SEED_BYTES, isSigningPublicKeyHex, mldsa65PublicKeyFromSeedSync } from '@chronolog/peer-session';
 import { sealKeyEnvelope, openKeyEnvelope } from '../../contract/key-envelope.mjs';
 
 const encoder = new TextEncoder();
@@ -49,7 +49,7 @@ function asBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-/** Generate the sole OAuth-grant wrapping key: X-Wing with a compact private seed. */
+/** Generate the sole OAuth-grant wrapping key: ML-KEM-768 with a compact private seed. */
 export async function generateWrapKeyPair(): Promise<{ publicKeyHex: string; privateKeyBytes: Uint8Array }> {
   const pair = await createWrapKeyPair();
   return { publicKeyHex: pair.publicKey, privateKeyBytes: pair.privateKey };
@@ -93,15 +93,15 @@ async function tokenProtectionKey(secretMaterial: string): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', hash, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 
-export async function sealTokenWrapKey(secretMaterial: string, context: string, raw32: Uint8Array): Promise<string> {
-  if (raw32.byteLength !== 32) throw new Error('Expected 32-byte wrap key');
+export async function sealTokenWrapKey(secretMaterial: string, context: string, seed: Uint8Array): Promise<string> {
+  if (seed.byteLength !== MLKEM_SEED_BYTES) throw new Error('Expected 64-byte ML-KEM-768 seed');
   const key = await tokenProtectionKey(secretMaterial);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const aad = encoder.encode(`wk:${context}`);
   const ct = new Uint8Array(await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: asBuffer(iv), additionalData: asBuffer(aad) },
     key,
-    asBuffer(raw32),
+    asBuffer(seed),
   ));
   const combined = new Uint8Array(12 + ct.byteLength);
   combined.set(iv, 0);
@@ -122,7 +122,7 @@ export async function unsealTokenWrapKey(secretMaterial: string, context: string
       key,
       asBuffer(ct),
     ));
-    if (plain.byteLength !== 32) throw Error('bad length');
+    if (plain.byteLength !== MLKEM_SEED_BYTES) { plain.fill(0); throw Error('bad length'); }
     return plain;
   } catch {
     throw new HttpError(401, 'invalid_token');

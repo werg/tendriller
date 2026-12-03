@@ -41,13 +41,14 @@ export function createAuthorityClient(dispatch, { applicationId } = {}) {
     prepare: configuration => metadata(request('application', { method: 'POST', body: configuration })),
     enroll: (proof, invite) => metadata(request('peers/enrollment', { method: 'POST', body: { action: 'enroll', proof, ...(invite === undefined ? {} : { invite }) } })),
     enrollAgent: () => metadata(request('peers/enrollment', { method: 'POST', body: { action: 'enroll-agent' } })),
-    initialize: ({ genesis, casNodes, publicOps } = {}) => metadata(request('peers/enrollment', {
+    initialize: ({ genesis, casNodes, publicOps, initializationProof } = {}) => metadata(request('peers/enrollment', {
       method: 'POST',
       body: {
         action: 'initialize',
         genesis,
         ...(casNodes === undefined ? {} : { casNodes }),
         ...(publicOps === undefined ? {} : { publicOps }),
+        ...(initializationProof === undefined ? {} : { initializationProof }),
       },
     })),
     notarizeFrontier: (options) => request('peers/enrollment', {

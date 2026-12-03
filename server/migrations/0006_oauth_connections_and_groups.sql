@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS outbound_connections (
   actions TEXT NOT NULL DEFAULT '[]',
   -- Tier B: AES-256-GCM ciphertext wrapped under client-held K_conn (never plaintext). NULL for Tier A.
   wrapped_tokens TEXT,
-  -- Tier A: ephemeral X-Wing sealed envelope for agent wrapKey; wiped immediately on agent ack. NULL for Tier B.
+  -- Tier A: ephemeral ML-KEM-768 sealed envelope for agent wrapKey; wiped immediately on agent ack. NULL for Tier B.
   sealed_handoff TEXT,
   external_subject TEXT,
   external_label TEXT,

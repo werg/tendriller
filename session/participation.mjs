@@ -6,7 +6,7 @@ import { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { markOnce, measure, now as timelineNow, span } from './timeline.mjs';
 import { createCheckpointWriter, detectWriterKind } from './checkpoint-writer.mjs';
-import { snapshotTrustOf } from './admission.mjs';
+import { paranoidOf } from './admission.mjs';
 import { readinessOf, reads } from './readiness.mjs';
 import { backoffDelay, jitteredBackoff, schedulerOf } from './sync-scheduler.mjs';
 import { connectionKey, neighboursOf, OVERLAY_LIMITS, onlinePeersOf, setOnlinePeers } from './overlay.mjs';
@@ -35,7 +35,7 @@ const pause = (ms, signal) => new Promise(resolve => {
  * one-shot CLI read): adopt the host's state snapshot when the session can (the same import a
  * viewer's participation does), then one host round through the session's host link, which fetches
  * only what that state does not cover: newer ops by sync-v3, archived ones from the history
- * segments the host manifest lists. A trusted snapshot's covered history is never downloaded.
+ * segments the host manifest lists, including originals needed to verify snapshot candidates.
  * Resolves `{ snapshot, round }`; a failed round rejects.
  */
 export async function readPublicPage(session, peers, { signal } = {}) {
@@ -485,7 +485,7 @@ export function participateApplication(session, {
             const header = await readSnapshotBundleHeader(fetched.bytes, session.logId).catch(() => null);
             if (isPrivate && header?.envelopes?.ids?.length) hostSync?.coverMailbox(header.envelopes.ids);
             else if (!isPrivate && header?.ops?.ids?.length) hostSync?.coverControl(header.ops.ids);
-            markOnce('participation:snapshot-adopted', { provisional: session.snapshotProvisional === true });
+            markOnce('participation:snapshot-adopted', { pendingVerification: session.status?.snapshot === 'pending-verification' });
           }
           // The envelopes prefetched while waiting: what the snapshot does not cover. A view that
           // must not wait for their fold reads the adopted state unsettled
@@ -522,8 +522,7 @@ export function participateApplication(session, {
       ...checkpointOptions, session, signal, kind: writerKind, onEvent: onCheckpoint,
       upload: bytes => span('participation:checkpoint-upload', () => peers.uploadSnapshot(bytes, { signal }), { bytes: bytes.byteLength }),
       onlineAdmins: () => (onlinePeersOf(session) ?? []).filter(id => id !== session.identity.publicKey && session.isAdministrator?.(id)).length,
-      // The covered facts first: rounds leave a trusted snapshot's history on the host.
-      audit: () => liveHostSync()?.audit() ?? session.auditSnapshot(),
+      // Backfill every original fact needed for independent snapshot verification first.
     })
     : null;
   signal.addEventListener('abort', () => checkpoints?.close(), { once: true });
@@ -542,7 +541,7 @@ export function participateApplication(session, {
   let controlSnapshotMark = Number.isSafeInteger(controlSnapshotOps) && controlSnapshotOps >= 0 ? controlSnapshotOps : null;
   let controlUploading = false;
   function pendingWork() {
-    const checkpoint = checkpoints?.pendingWork ?? { evaluating: false, scheduled: false, deferred: false, writing: false, auditScheduled: false, auditing: false };
+    const checkpoint = checkpoints?.pendingWork ?? { evaluating: false, scheduled: false, deferred: false, writing: false };
     const scheduled = scheduler.work(['control', 'admissions', 'mailbox', 'directory']);
     return Object.freeze({
       // A checkpoint backoff still belongs to preceding activity, even before its next
@@ -555,7 +554,7 @@ export function participateApplication(session, {
   function maybeUploadControlSnapshot() {
     if (controlUploading || signal.aborted || session.genesis?.privateLog === false) return;
     // Paranoid mode or snapshot trust none: no device adopts another's bundle, so none is offered.
-    if (snapshotTrustOf(session.topic?.('$admission')) === 'none') return;
+    if (paranoidOf(session.topic?.('$admission'))) return;
     if (typeof peers.uploadControlSnapshot !== 'function' || typeof session.exportControlSnapshot !== 'function' || typeof session.factIds !== 'function') return;
     const held = session.factIds('public').size;
     if (controlSnapshotMark === null) { controlSnapshotMark = held; return; }
@@ -888,7 +887,7 @@ export function participateApplication(session, {
   // replay, whose completion is only a status notice. The session's readiness (`readiness.mjs`)
   // watches both and names the edge (`became-reader`).
   const awaitingAdmission = () => !reads(readiness.value.access);
-  const controlReplaying = () => readiness.value.control === 'provisional';
+  const controlReplaying = () => readiness.value.control === 'pending-verification';
   const awaiting = scheduler.fallback('awaiting', {
     scopes: ['control', 'admissions'],
     active: () => !signal.aborted && awaitingAdmission(),

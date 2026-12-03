@@ -3,7 +3,7 @@ import test from 'node:test';
 import { p, memoryStore, genesisForDevices } from '../../collaboration/test/physical-fixture.mjs';
 import { createTunnelClient, serveLocalTunnel } from '../../session/tunnel.mjs';
 
-test('X-Wing tunnel chunks traverse actual ML-DSA-65 signal framing within 16 KiB', { timeout: 30_000 }, async t => {
+test('ML-KEM-768 tunnel chunks traverse actual ML-DSA-65 signal framing within 16 KiB', { timeout: 30_000 }, async t => {
   const devices = await Promise.all([0, 1].map(() => p.openApplicationDevice({ store: memoryStore(), create: true })));
   const created = await genesisForDevices(devices);
   const definition = p.defineApplication({ id: 'tunnel-pq-wire', version: '1', commands: {}, queries: {} });

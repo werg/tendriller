@@ -2,9 +2,9 @@
 
 A passkey lets the owner's new devices open a private page at once, even when the agent program and every other device are offline. It is optional and never required: without it (or in a browser without WebAuthn PRF), a new device waits for an online member, usually the agent, exactly as before.
 
-The design and its threat analysis are in [Self-admission of an owner's own devices](design/SELF_ADMISSION.md). The account/page passkey flow below remains client-driven. Home uses a separate verified sharing and custody protocol described at the end of this guide.
+The design and its threat analysis are in [Self-admission of an owner's own devices](design/SELF_ADMISSION.md). The account/page passkey flow below remains client-driven. Home uses a separate verified sharing protocol described at the end of this guide.
 
-The PRF-derived application keys are ML-DSA-65 and X-Wing. That does not change
+The PRF-derived application keys are ML-DSA-65 and ML-KEM-768. That does not change
 the authenticator's assertion algorithm or the passkey provider's synchronization
 and account-recovery security. The selected broker and authenticator remain
 inside the trust boundary; see [Post-quantum application security](POST_QUANTUM_SECURITY.md).
@@ -17,8 +17,8 @@ inside the trust boundary; see [Post-quantum application security](POST_QUANTUM_
 
 ## How it works
 
-1. **The keyring.** The passkey's PRF output yields a 32-byte secret per page. From it, `session/keyring.mjs` derives an ML-DSA-65 signing key and an X-Wing wrap key: `seed = HKDF(secret, salt = logId, info = "tendriller/keyring/v1")`, then one HKDF per key. The keys belong to a **keyring member**: an ordinary `$admission` member with `subject: 'keyring'`, reader only (`writer`, `administrator` and `publisher` are false), label "Passkey unlock" and the scope `keyring:account` or `keyring:page`.
-2. **Enrollment** (an administrator device, one tap): the device evaluates the passkey, derives the keyring keys and admits the keyring with `session.admitMember`. That one public operation seals every retained epoch of the default key group to the keyring (X-Wing). Flat envelope groups the device holds get the keyring too (`session.groups.addMember`). The seed is never stored.
+1. **The keyring.** The passkey's PRF output yields a 32-byte secret per page. From it, `session/keyring.mjs` derives an ML-DSA-65 signing key and an ML-KEM-768 wrap key: `seed = HKDF(secret, salt = logId, info = "tendriller/keyring/v1")`, then one HKDF per key. The keys belong to a **keyring member**: an ordinary `$admission` member with `subject: 'keyring'`, reader only (`writer`, `administrator` and `publisher` are false), label "Passkey unlock" and the scope `keyring:account` or `keyring:page`.
+2. **Enrollment** (an administrator device, one tap): the device evaluates the passkey, derives the keyring keys and admits the keyring with `session.admitMember`. That one public operation seals every retained epoch of the default key group to the keyring (ML-KEM-768). Flat envelope groups the device holds get the keyring too (`session.groups.addMember`). The seed is never stored.
 3. **Rotation needs no prompt.** The keyring is a reader like any other, so every later rotation (`rotateOnRemove`, a removal) seals the new epoch to its public keys.
 4. **Unlock** (the new device, one tap): the device evaluates the passkey, rebuilds the keyring keys and finds the matching keyring member. It opens the keyring's lockboxes and checks each key against the epoch's `keyCommitment`. Then it signs **one** public operation as the keyring:
    - `$admission setMember`: this device's key and wrap keys, its host attestation, and exactly the on-log owner grant;
@@ -26,7 +26,7 @@ inside the trust boundary; see [Post-quantum application security](POST_QUANTUM_
 
    The `chronolog/admission` reducer already lets a reader admit a host-attested owner device with exactly the owner grant, and `chronolog/groups` lets the member's `admittedBy` (the keyring) write its boxes. The host replays the operation blind and serves the device's mailbox from then on.
 
-The new device then catches up on data like any admitted device. Qualify admission latency with the exact current ML-DSA-65/X-Wing archives and browser; earlier loopback measurements do not measure this cryptographic format.
+The new device then catches up on data like any admitted device. Qualify admission latency with the exact current ML-DSA-65/ML-KEM-768 archives and browser; earlier loopback measurements do not measure this cryptographic format.
 
 ## Account-wide or per page
 
@@ -69,12 +69,12 @@ In the page owner the admission extension exposes `admission.keyring.status`, `a
 - **Losing every passkey** loses only the shortcut. Data is safe. Remove the keyring, which rotates the key.
 - **Clock bound.** The keyring-signed admission carries the new device's own clock. The reducer checks only that the attestation has not expired, so the device could date its admission back by up to the attestation lifetime (10 minutes). Chronolog's admission reducer is gaining a lower bound (`issuedAt - 2 min`) for every attested admission; nothing in Tendriller needs to change for it.
 
-## Personal Home recovery
+## Home authorization and encrypted key access
 
-A personal Home stores a fresh child recovery credential in its owner-only encrypted recovery group. Home admission now requires independently verified, target-specific device evidence. The credential supplies key custody; it does not establish permission by itself.
+Personal and organization Homes use native controller-authorized device grants and group receive bridges. Home stores target descriptors in its encrypted `homeAccess` directory; it stores no per-page bearer secret or Home keyring signing identity. Account and page passkeys above remain independent standards adapters.
 
-The child's Home keyring is conditional on the exact current recovery-group epoch and key commitment. A Home removal rotates that group and invalidates the old custodian. Fresh target epochs exclude the retired keyring after rotation repair. Renew Home unlock with a fresh secret from a currently authorized target administrator and Home device; never rebind an old credential to a new epoch. Until renewal, a brand-new child device may need a current target key holder. Admitted browsers keep their local reads, writes and offline behavior.
+An administrator explicitly links the target to Home's private access-group epoch. An authorized device can then verify the target bridge, receive keys encrypted to its exact wrapping key, and sign its own admission and durable key receipts while target peers are offline. An unknown device requires explicit controller approval in Home. Linking a child origin never authorizes that child to mint Home grants.
 
-Use `tendril home link <slug>`, `tendril home rotate <slug>`, or the Home page's enrollment/renewal action. Existing enrolled links also expose renewal. Organization Home links remain directory bookmarks. Removing a bookmark does not revoke a separate target relationship. Explicit target administrators, agents and independently configured recovery grants remain separately governed.
+After Home's access-group epoch changes, the old bridge becomes unusable when participants learn the update. Renew the connection from a target administrator and Home device. Target rotation excludes retired receive permissions. Already delivered keys and plaintext remain disclosed; existing admitted browsers keep their local behavior under the maintained authority policy.
 
-See [verified information sharing](INFORMATION_SHARING.md) for proof, disclosure, revocation, source-coverage and prerelease runtime boundaries.
+Use Home's browser enrollment/renewal action. `tendril home link <slug>` and `tendril home rotate <slug>` require an attachment that holds the private Home access group and can administer the target; ordinary workspace agents are excluded from default Home access groups. Removing a directory bookmark does not revoke the target permission. Native generation revocation, ordinary Home membership removal, and target bridge revocation are distinct actions. See [Verified sharing](INFORMATION_SHARING.md) for their consequences and qualification status.

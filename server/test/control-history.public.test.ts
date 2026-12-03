@@ -47,7 +47,7 @@ async function privatePage() {
   const created = await createPageGenesis({
     identity: aliceDev.identity, wrapKey: aliceDev.wrapKey.publicKey,
     hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey, accounts: metadata.admissionAccounts,
-    privateLog: true, topics: { db: { module: 'chronolog/sql' } }, snapshotTrust: 'administrators',
+    privateLog: true, topics: { db: { module: 'chronolog/sql' } },
   } as any);
   const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin(h) },

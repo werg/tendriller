@@ -2,14 +2,11 @@
  * App snapshot bundles on the blind host (`GET` / `POST _tendril/peers/snapshot`): Chronolog
  * bundle v6, CBOR `[6, logId, sealing, epoch|null, sealer, signature, header, body]`. The host
  * reads only the sealed header (`readSnapshotBundleHeader`), never the body
- * (docs/design/ADMIN_CHECKPOINTS.md).
+ * (docs/VERIFIED_CHECKPOINTS.md).
  *
- * What the host stores follows the page's `$admission.snapshotTrust`, read from its own blind
- * replay (`snapshotTrust`):
- * - `none` (also paranoid mode): nothing is stored, served or compacted;
- * - `administrators`: only a bundle an administrator sealed (an admin checkpoint), served only
- *   while its sealer is still an administrator;
- * - `verify`: a bundle any admitted writer sealed.
+ * The host distributes candidates sealed by admitted writers. Every recipient independently
+ * verifies their computation; neither writer nor administrator signatures certify state.
+ * Paranoid pages disable this optional hosted distribution.
  * A replacement covers only facts the host holds, is strictly newer (a later epoch, or at least
  * `APP_SNAPSHOT_STEP` more ops) and arrives at most once per `APP_SNAPSHOT_MIN_INTERVAL_MS`
  * unless it covers `APP_SNAPSHOT_BACKSTOP_OPS` more ops or a later epoch. Every refusal is a cheap
@@ -25,7 +22,7 @@ import type { Principal } from './access';
 import { freshAuthorityAccess, isAnonymousPrincipal, withAuthorityMutation } from './authority';
 import { readControlState, replayStoredControl } from './control-replay';
 import {
-  canWrite, isAdministrator, isBlocked, principalHasRole, reachedEpoch, requirePrincipalRole, snapshotTrust,
+  canWrite, isAdministrator, isBlocked, principalHasRole, reachedEpoch, requirePrincipalRole, isParanoid,
   type ControlState,
 } from './control-state';
 import { HttpError, json, readBody } from './http';
@@ -114,14 +111,12 @@ function writeStoredCoverage(t: Tendril, prev: StoredSnapshotMeta | null, covera
   return { opChunks, envChunks };
 }
 
-/** The stored bundle the host serves now, or null (none, trust `none`, or its sealer lost the right). */
+/** The stored candidate, if optional distribution and writer authorization permit it. */
 export function servedSnapshotMeta(t: Tendril, state: ControlState): StoredSnapshotMeta | null {
-  const trust = snapshotTrust(state);
-  if (trust === 'none') return null;
+  if (isParanoid(state)) return null;
   const meta = t.db.get<StoredSnapshotMeta | null>(META_KEY, null);
   if (!meta || isBlocked(state, meta.sealer)) return null;
-  if (trust === 'administrators' && !isAdministrator(state, meta.sealer)) return null;
-  if (trust === 'verify' && !canWrite(state, meta.sealer)) return null;
+  if (!canWrite(state, meta.sealer)) return null;
   return meta;
 }
 
@@ -299,8 +294,7 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   const state = await readControlState(t);
   if (!state) throw new HttpError(409, 'application_uninitialized');
   requirePrincipalRole(t, state, principal, 'read');
-  const trust = snapshotTrust(state);
-  if (trust === 'none') throw new HttpError(403, 'snapshots_disabled', 'This page trusts no snapshot (paranoid mode or snapshot trust none); every device replays its history.');
+  if (isParanoid(state)) throw new HttpError(403, 'snapshots_disabled', 'This page disables hosted snapshot distribution in paranoid mode.');
   if (!principalHasRole(t, state, principal, 'write') || (isAnonymousPrincipal(t, principal) && !state.control.roster.openWrite)) {
     throw new HttpError(403, 'participant_member_required', 'Only writers can replace the snapshot');
   }
@@ -319,9 +313,7 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   if (!state.genesis.privateLog && Object.entries(header.partitions).some(([name, roots]) => name !== 'public' && (roots.stateRoot !== null || roots.historyDigest !== null))) {
     throw new HttpError(400, 'invalid_snapshot', 'A public log snapshot cannot carry a private partition');
   }
-  if (trust === 'administrators') {
-    if (!isAdministrator(state, header.sealer) || isBlocked(state, header.sealer)) throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an administrator');
-  } else if (!canWrite(state, header.sealer) || state.control.roster.openWrite && !state.control.roster.writers.includes(header.sealer) && !isAdministrator(state, header.sealer)) {
+  if (!canWrite(state, header.sealer) || state.control.roster.openWrite && !state.control.roster.writers.includes(header.sealer) && !isAdministrator(state, header.sealer)) {
     throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an admitted writer');
   }
   const epochNow = reachedEpoch(state);

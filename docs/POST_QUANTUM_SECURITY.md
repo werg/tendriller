@@ -1,7 +1,7 @@
 # Post-quantum application security
 
 This unreleased protocol switches application authentication to **ML-DSA-65** and
-requires **X-Wing (ML-KEM-768 + X25519)** for every recipient wrap key. There is one
+requires **ML-KEM-768** for every recipient wrap key. There is one
 signing key and one wrap key per identity. Earlier signing keys, classical-only
 lockboxes, `pqWrapKey` fields and PKCS#8 private-key records are not accepted.
 There is no migration or mixed-version compatibility path; development fixtures
@@ -18,9 +18,9 @@ and the key exchange that protects application data.
 | Purpose | Current construction | Public / signature / private sizes |
 | --- | --- | --- |
 | Chronolog operations, admission proofs, host attestations, peer handshakes, checkpoints and signals | FIPS 204 ML-DSA-65; external signing context `chronolog/ML-DSA-65/v1` | 1952-byte public key, 3309-byte signature, 32-byte private seed |
-| Chronolog epoch lockboxes and private-recipient encryption | X-Wing with the RFC 9180 HPKE key schedule and AES-256-GCM | 1216-byte public key, 1120-byte encapsulation, 32-byte private seed |
+| Chronolog epoch lockboxes and private-recipient encryption | ML-KEM-768 with the RFC 9180 HPKE key schedule and AES-256-GCM | 1184-byte public key, 1088-byte encapsulation, 64-byte d||z private seed |
 | Tendriller system broadcasts | Chronolog ML-DSA-65 with the fixed external context and the signed `tendriller.broadcast.v1` purpose domain | Same ML-DSA-65 sizes |
-| Hosted MCP key material, external OAuth token handoffs and tunnel frames | Chronolog X-Wing HPKE with an application-specific authenticated purpose and context | Same X-Wing sizes; ciphertext includes a 16-byte GCM tag |
+| Hosted MCP key material, external OAuth token handoffs and tunnel frames | Chronolog ML-KEM-768 HPKE with an application-specific authenticated purpose and context | Same ML-KEM-768 sizes; ciphertext includes a 16-byte GCM tag |
 
 Chronolog owns application identity, signed records and HPKE. Tendriller consumes
 its public authority and session interfaces. Broadcasts use the same fixed
@@ -34,8 +34,8 @@ public Chronolog authority. The independently packed SDK bundles this primitive;
 all application key envelopes reuse the public Chronolog HPKE implementation.
 
 `@tendriller/core/key-envelope` provides the application envelope
-`{v:1, alg:"X-Wing/HKDF-SHA256/AES-256-GCM", enc, ct}` over Chronolog's
-`hpkeSealBase` and `hpkeOpenBase`. `enc` is the complete 1120-byte encapsulation
+`{v:1, alg:"ML-KEM-768/HKDF-SHA256/AES-256-GCM", enc, ct}` over Chronolog's
+`hpkeSealBase` and `hpkeOpenBase`. `enc` is the complete 1088-byte encapsulation
 in lowercase hex; `ct` is canonical unpadded base64url. The HPKE `info` is the
 UTF-8 purpose domain, and AAD is the UTF-8 JSON encoding of `[domain, context]`.
 The HPKE key schedule derives the GCM key and nonce; each seal generates a
@@ -43,7 +43,7 @@ fresh encapsulation.
 
 Hosted material uses the purpose `tendriller-mcp-keys/v1`, and agent OAuth
 handoffs use `tendriller-agent-oauth/v1`. Tunnel frames use
-`tendriller-tunnel-relay/v1/X-Wing`; their context binds the application,
+`tendriller-tunnel-relay/v1/ML-KEM-768`; their context binds the application,
 tunnel ID, signal topic, both authenticated participant identities and both
 endpoint keys through full-key SHA-256 fingerprints. Decoding validates exact
 fields, canonical encodings, widths, and the recipient key pair before opening.
@@ -58,8 +58,8 @@ handle before closing the temporary device that loaded it.
 ## Wire and application bounds
 
 Public signing keys are **3904 lowercase hexadecimal characters** (2603 canonical
-base64url characters). Signatures are **6618 hex characters**. X-Wing public keys
-are **2432 hex characters**. SHA-256 identifiers and private seeds remain 64 hex
+base64url characters). Signatures are **6618 hex characters**. ML-KEM-768 public keys
+are **2368 hex characters**. SHA-256 identifiers and signing seeds remain 64 hex
 characters and must use separate validators.
 
 Enrollment and join proofs allow the full signed record within a 32 KiB JSON
@@ -70,7 +70,7 @@ Project Hub runner IDs use the SHA-256 fingerprint of the complete public key,
 with the reducer checking that fingerprint against the authenticated author.
 
 Tunnel traffic always uses authenticated Chronolog signals. A 2048-byte payload
-chunk, complete X-Wing envelope, full public key and signature fit the existing
+chunk, complete ML-KEM-768 envelope, full public key and signature fit the existing
 16 KiB signal-frame limit. Recipients and endpoint keys use bound fingerprints
 inside the encrypted packet to avoid repeating full public keys. There is no
 raw application DataChannel payload bypass.
@@ -89,18 +89,19 @@ records with the seed omitted. Broadcast storage uses `public_key_json` and
 `publicBroadcastKeyFromPrivate` validates the seed/public-key pair before
 returning the public record.
 
-Workspace `wrap-key.json` contains exactly `publicKey` (2432 hex) and `privateKey`
-(64-hex seed). The current development database schema stores one `wrap_key` and
+Workspace `wrap-key.json` contains exactly `publicKey` (2368 hex) and `privateKey`
+(128-hex d||z seed). The current development database schema stores one `wrap_key` and
 no secondary post-quantum column. Fresh databases and generated development
 artifacts must use the current source and a clean, matching Chronolog archive.
 
 ## External dependencies and remaining qualification
 
-The optional private-witness device-registry proof path is disabled. Neither the
-classical v1 receipts nor unqualified ML-DSA-65 v2 receipts can authorize a device;
-both return `DEVICE_PROOF_PROFILE_UNSUPPORTED`. Home and information sharing use
-verified signed-history replay. Qualifying real v2 receipts and a pinned portable
-verifier remains necessary before restoring private-witness support.
+The device-registry proof backend has been retired in Chronolog. Its replacement
+is the sequence proof backend: reusable authentication of original signed
+operations, bounded attribute programs, native authority queries and commitments
+to replay-derived snapshots. The consolidated guest images are undergoing fresh
+receipt and portable-verifier qualification. Earlier receipts do not qualify
+changed images. The downstream Home migration remains in progress.
 
 This change does not make every surrounding authentication or transport standard
 post-quantum:
@@ -109,24 +110,32 @@ post-quantum:
   protocols. Tendriller's own JOSE issuer accepts RS256 with RSA moduli of at least
   3072 bits; it rejects ES256/P-256 and weaker RSA configuration. RSA is still
   vulnerable to a sufficiently capable quantum attacker. A supported
-  post-quantum JOSE deployment requires interoperable standards and clients.
+  post-quantum JOSE deployment requires compatible clients. ML-DSA JOSE is now
+  standardized by [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html), including
+  the `AKP` key type and 32-byte private seed representation. An owned issuer
+  can add it after its token consumers support and test that exact algorithm;
+  changing the issuer alone would break those consumers. The current issuer
+  retains RS256.
 - **WebAuthn/passkeys:** assertion algorithms and PRF support belong to the
   authenticator and browser. The PRF-derived application signing and wrapping
-  keys are ML-DSA-65 and X-Wing, but this does not change the authenticator's own
+  keys are ML-DSA-65 and ML-KEM-768, but this does not change the authenticator's own
   signature algorithm. The P-256 verifier remains for that explicit external
-  boundary.
+  boundary. [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/#dom-publickeycredentialcreationoptions-pubkeycredparams)
+  negotiates signature algorithms through `pubKeyCredParams`. Adding ML-DSA
+  requires matching COSE parsing, assertion verification and actual authenticator
+  support; retaining P-256 permits existing authenticators to work.
 - **Web Push:** VAPID and browser push encryption retain the algorithms required
-  by that ecosystem. Treat notification delivery as an external boundary.
+  by that ecosystem. [RFC 8291](https://www.rfc-editor.org/rfc/rfc8291.html)
+  specifies P-256 for push encryption. Keep sensitive content in Chronolog's
+  encrypted messaging; browser push can carry a content-free wakeup.
 - **HTTPS, OAuth-provider connections and WebRTC DTLS:** the platform controls
   these transports. Chronolog's application secure channel and signed/encrypted
   tunnel payloads add their own protection; they do not upgrade provider TLS,
   browser certificates, cookie authentication or a proxy's cryptography.
-- **Private-witness device proofs:** the experimental RISC Zero v2 guest verifies
-  ML-DSA-65 signatures and full X-Wing keys, with native/guest/replay differential
-  checks complete. Its real receipts, proof-system parameters and portable
-  verifier still require qualification. Proof certificates and verifier
-  construction fail with `DEVICE_PROOF_PROFILE_UNSUPPORTED` until those gates
-  pass; active verifier WASM is not shipped. Full replay sharing remains supported.
+- **Sequence proofs:** transparent STARK verification uses pinned guest images
+  and a pinned portable verifier. There is no elliptic-curve proof wrapper. CPU
+  proving, portable verification and disclosure trade-offs are qualified
+  separately; protocol use remains contingent on matching verified artifacts.
 - **Hosted MCP remains host-trusted:** the server generates and can unwrap its
   grant keys. Switching its envelope algorithms does not make that opt-in path
   blind to the host.
@@ -142,7 +151,7 @@ a release task; passing tests is not a FIPS-module certification or a full audit
 ## Verification
 
 The portable crypto tests check ML-DSA message/key/context substitution and
-malformed signatures, plus X-Wing round trips, encapsulation/ciphertext
+malformed signatures, plus ML-KEM-768 round trips, encapsulation/ciphertext
 tampering, wrong recipients, mismatched key pairs, purpose substitution and
 classical-only suite rejection. Broadcast tests verify canonical signed records
 and negative cases. Host tests exercise full-size enrollment proofs and

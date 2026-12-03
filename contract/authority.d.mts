@@ -1,3 +1,4 @@
+import type { HomeSetup } from './home-setup.mjs';
 /** Base64 characters of asset bytes one publication request carries. */
 export declare const PUBLICATION_PAGE_BASE64: number;
 export interface AuthorityRecord { readonly record: string }
@@ -11,6 +12,8 @@ export interface HostAppConfig {
 }
 
 export interface HostApplication {
+  readonly homeSetup?: HomeSetup;
+  readonly initializationProof?: AuthorityRecord | null;
   readonly selection: { readonly id: string };
   readonly configuration: HostAppConfig | null;
   /** Canonical Chronolog v2 LogGenesis record, or null before initialization. */
@@ -44,7 +47,7 @@ export interface HostApplication {
     readonly publicOps: readonly AuthorityRecord[];
     /**
      * A member-sealed Chronolog control bundle (`session.importControlSnapshot`) covering
-     * `opCount` control ops. Untrusted host data: the device decides trust under `snapshotTrust`.
+     * `opCount` control ops. Untrusted host data: the device independently replays the covered original operations.
      */
     readonly snapshot?: { readonly bundle: AuthorityRecord; readonly opCount: number };
     readonly casNodes: readonly PublicCasNodePayload[];
@@ -84,7 +87,7 @@ export interface AuthorityClient {
   prepare(configuration: HostAppConfig): Promise<HostApplication>;
   enroll(proof: AuthorityRecord, invite?: InviteRedemption): Promise<HostEnrollment>;
   enrollAgent(): Promise<HostEnrollment>;
-  initialize(input: { readonly genesis: AuthorityRecord; readonly casNodes?: readonly PublicCasNodePayload[]; readonly publicOps?: readonly AuthorityRecord[] }): Promise<HostApplication>;
+  initialize(input: { readonly genesis: AuthorityRecord; readonly casNodes?: readonly PublicCasNodePayload[]; readonly publicOps?: readonly AuthorityRecord[]; readonly initializationProof?: AuthorityRecord }): Promise<HostApplication>;
   submitJoinRequest?(request: AuthorityRecord, options?: AuthorityRequestOptions): Promise<{ readonly accepted: boolean; readonly count: number }>;
   joinRequests?(options?: AuthorityRequestOptions): Promise<{ readonly requests: readonly HostJoinRequestEntry[] }>;
   admissions(options?: AuthorityRequestOptions): Promise<HostAdmissions>;

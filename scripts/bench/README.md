@@ -93,7 +93,7 @@ waves; 4 of them removed, one key rotation each). Plan and text are deterministi
 - **Operations**: the owner tab submits `putNote`/`deleteNote` through
   `window.tendril.application.backend.submit` in batches of 16; any rejection fails the setup.
 - **Members**: each is a synthetic device of the owner account with its own ML-DSA-65 signing key,
-  X-Wing (post-quantum) wrap key. Its signed enrollment proof is POSTed to
+  ML-KEM-768 (post-quantum) wrap key. Its signed enrollment proof is POSTed to
   `_tendril/peers/enrollment` from the owner's page origin, so the host attests it as it attests a
   browser, and the online owner admits it (`session.admitMember`, attested owner-account
   auto-admission). They join as writers (`--large-member-role writer`, set once through the
@@ -248,7 +248,7 @@ grows one notes page through a ladder of sizes and measures it at every rung. Se
 not a browser: real `ApplicationSession`s of the owner account (`scale/peer.mjs`, child processes)
 opened from the host's genesis bootstrap like the agent program. One `admin` peer (admitted by the
 owner's first browser, which then closes) runs admission + participation (it admits every new device and
-writes checkpoints) and executes the bulk steps: `admitMember` of synthetic X-Wing members, `removeMember`
+writes checkpoints) and executes the bulk steps: `admitMember` of synthetic ML-KEM-768 members, `removeMember`
 with key rotation. `--authors N` author peers (writers admitted directly by the admin) author the
 deterministic notes workload (`scale/plan.mjs`, `--seed`) in parallel; they sync control but push only
 their own envelopes (no folding of each other's ops), and each wave waits until the admin holds every

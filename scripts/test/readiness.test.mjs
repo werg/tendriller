@@ -29,19 +29,21 @@ function fakeSession({ privateLog = true, status = {}, roles = {}, removed = [] 
 }
 
 test('derivation: access, control, state, history, keys, settled', () => {
-  const session = fakeSession({ status: { controlSnapshot: 'provisional', keyState: 'missing-lockbox' } });
+  const session = fakeSession({ status: { controlSnapshot: 'pending-verification', keyState: 'missing-lockbox' } });
   assert.deepEqual(deriveReadiness(session), {
-    access: 'awaiting', role: 'peer', control: 'provisional', state: 'own', history: 'current', keys: 'missing-lockbox',
+    access: 'awaiting', role: 'peer', control: 'pending-verification', state: 'own', history: 'current', keys: 'missing-lockbox',
     canAuthor: true, fold: 'idle', basis: null, settled: false, waitingHistory: 0, excluded: 0,
   });
   session.roles = { reader: true, writer: true };
-  session.status = { ...session.status, controlSnapshot: undefined, snapshot: 'trusted', extensions: { history: 'catching-up' } };
+  session.status = { ...session.status, controlSnapshot: undefined, snapshot: 'pending-verification', extensions: { history: 'catching-up' } };
   const value = deriveReadiness(session);
   assert.equal(value.access, 'writer');
-  assert.equal(value.state, 'trusted');
+  assert.equal(value.state, 'pending-verification');
   assert.equal(value.settled, false, 'history catching up');
   session.status = { ...session.status, extensions: { history: 'current' } };
-  assert.equal(deriveReadiness(session).settled, true, 'a trusted snapshot is settled');
+  assert.equal(deriveReadiness(session).settled, false, 'a signed snapshot is still pending');
+  session.status = { ...session.status, snapshot: undefined };
+  assert.equal(deriveReadiness(session).settled, true, 'independent replay settles the candidate');
   session.roles.administrator = true;
   assert.equal(deriveReadiness(session).access, 'administrator');
 });
@@ -102,7 +104,7 @@ test('fold: pending, failed, stuck and opening from status', () => {
 });
 
 test('edges: became-reader, control-settled, state-settled, removed', () => {
-  const base = { access: 'awaiting', control: 'provisional', state: 'provisional' };
+  const base = { access: 'awaiting', control: 'pending-verification', state: 'pending-verification' };
   assert.deepEqual(readinessEdges(base, { access: 'reader', control: 'own', state: 'own' }), ['became-reader', 'control-settled', 'state-settled']);
   assert.deepEqual(readinessEdges({ ...base, access: 'reader' }, { ...base, access: 'removed' }), ['removed']);
   assert.deepEqual(readinessEdges({ ...base, access: 'reader' }, { ...base, access: 'writer' }), [], 'a role change is no reader edge');
@@ -110,7 +112,7 @@ test('edges: became-reader, control-settled, state-settled, removed', () => {
 });
 
 test('one shared readiness per session: subscribes to onChange and onStatus once, notifies only on field changes', () => {
-  const session = fakeSession({ status: { controlSnapshot: 'provisional' } });
+  const session = fakeSession({ status: { controlSnapshot: 'pending-verification' } });
   const readiness = readinessOf(session);
   assert.equal(readinessOf(session), readiness);
   const all = [], control = [], edges = [];

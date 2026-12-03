@@ -1,10 +1,10 @@
-// Browser-side helper for opt-in Hosted MCP (OAuth-token-wrapped X-Wing keys,
+// Browser-side helper for opt-in Hosted MCP (OAuth-token-wrapped ML-KEM-768 keys,
 // `_tendril/mcp/*`) and a one-shot sync-v3 pass (`_tendril/sync/*`) after it writes.
 //
 // The owner Worker (an administrator device) generates a revocable ML-DSA-65 identity and
 // admits it as an agent member whose wrap key is the OAuth grant's `wrap_public_key`, so
 // ordinary `$keys` lockboxes (every epoch, including after key rotations) cover it. The
-// signing seed is X-Wing-sealed to that key for the host. Hosted MCP is host-trusted: the
+// signing seed is ML-KEM-768-sealed to that key for the host. Hosted MCP is host-trusted: the
 // host opens the seed and lockboxes in RAM while it serves an authenticated MCP call.
 // Disconnecting removes the identity from `$admission` and rotates the page key.
 // The page imports `enableHostedMcp` at boot, but the Chronolog primitives are only
@@ -20,9 +20,9 @@ function base64url(bytes) {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-/** Seal the hosted signing seed to the grant's mandatory X-Wing public key. */
+/** Seal the hosted signing seed to the grant's mandatory ML-KEM-768 public key. */
 export async function sealHostedKeys(wrapPublicKeyHex, material, aadContext) {
-  if (!/^[0-9a-f]{2432}$/u.test(wrapPublicKeyHex ?? '') || typeof aadContext !== 'string' || !aadContext) throw Error('HOSTED_MCP_INPUT_INVALID');
+  if (!/^[0-9a-f]{2368}$/u.test(wrapPublicKeyHex ?? '') || typeof aadContext !== 'string' || !aadContext) throw Error('HOSTED_MCP_INPUT_INVALID');
   const { sealKeyEnvelope } = await import('@tendriller/core/key-envelope');
   return encode(JSON.stringify(await sealKeyEnvelope(wrapPublicKeyHex, material, 'tendriller-mcp-keys/v1', aadContext)));
 }
@@ -51,12 +51,12 @@ export function hostedMcpExtensions({ session, admission, base = null, fetchImpl
       }
       if (name !== 'hosted.seal') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
       const [{ wrapPublicKey, aad, writer = true, handle }] = args;
-      if (!/^[0-9a-f]{2432}$/u.test(wrapPublicKey ?? '') || typeof aad !== 'string' || !aad) throw Error('HOSTED_MCP_INPUT_INVALID');
+      if (!/^[0-9a-f]{2368}$/u.test(wrapPublicKey ?? '') || typeof aad !== 'string' || !aad) throw Error('HOSTED_MCP_INPUT_INVALID');
       const { createSigningIdentity, exportSigningIdentity, destroySigningPrivateKey } = await chronolog();
       const hostedIdentity = await createSigningIdentity();
       try {
       const exported = await exportSigningIdentity(hostedIdentity);
-      // The grant's X-Wing key is the member wrap key: lockboxes for this and every later epoch open with it.
+      // The grant's ML-KEM-768 key is the member wrap key: lockboxes for this and every later epoch open with it.
       await admission.call('admission.addKey', hostedIdentity.publicKey, wrapPublicKey, {
         writer, subject: 'agent', label: handle ? `@${handle}` : 'Hosted MCP assistant',
       });

@@ -403,8 +403,7 @@ tendril page sync-template [--std-modules]              # rebuild, republish, up
 `page new --template` creates the host page, writes the instance, creates the genesis (this
 agent holds the page keys), builds and publishes in one call, and reports per-step
 `timings`. It accepts the genesis options of `npm run init` (`--authority`,
-`--admission-schedule`, `--seals`, `--signal-policy`, `--snapshot-trust`,
-`--min-client-version`, `--owner-grant`).
+`--admission-schedule`, `--seals`, `--signal-policy`, `--min-client-version`, `--owner-grant`).
 A retry resumes the same page. `sync-template` compares each instance's recorded template
 digest with the template's current files; it republishes the UI and, through the running
 agent program, publishes any unsealed `$reducers` import whose CAS hash changed (after a

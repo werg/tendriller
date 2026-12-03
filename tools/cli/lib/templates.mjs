@@ -656,7 +656,7 @@ export async function initializeWorkspacePage(workspace, slug, { context, source
     importSharedKitModule(workspace.root, 'helpers/page-data.mjs'),
     import(pathToFileURL(domainScript).href),
   ]);
-  const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, snapshotTrust, minClientVersion, fuel, paranoid } = genesis;
+  const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, minClientVersion, fuel, paranoid } = genesis;
   const executionProfile = domain.executionProfile ?? 'chronolog-v2-sqlite';
   const prepared = await prepareHost(page, { definition: domain.definition, executionProfile, admissionSchedule, seals });
   const initialized = await initializePageData(page, {
@@ -670,7 +670,6 @@ export async function initializeWorkspacePage(workspace, slug, { context, source
     admissionSchedule,
     seals: seals ?? domain.seals,
     signalPolicy,
-    snapshotTrust,
     ...(minClientVersion === undefined ? {} : { minClientVersion }),
     fuel,
     paranoid,

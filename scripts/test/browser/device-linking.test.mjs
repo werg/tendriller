@@ -31,7 +31,7 @@ async function bundle() {
 }
 
 const baseState = phase => ({
-  phase, publicKey: SELF, wrapKey: 'c'.repeat(2432), subject: 'device', mode: 'attested', openRead: false, administrator: phase === 'admitted',
+  phase, publicKey: SELF, wrapKey: 'c'.repeat(2368), subject: 'device', mode: 'attested', openRead: false, administrator: phase === 'admitted',
   canAdmit: phase === 'admitted', canWrite: phase === 'admitted', ownerGrant: { reader: true, writer: true, administrator: true },
   members: phase === 'admitted' ? [{ publicKey: SELF, label: 'This laptop', administrator: true, writer: true, reader: true, self: true, subject: 'device', via: 'creator' }] : [],
   pending: [], invites: [], notices: [], error: null,
@@ -108,6 +108,19 @@ test('open pages never show the waiting code', async () => {
     await page.waitForTimeout(4600);
     assert.equal(await page.locator('.device-link-qr svg').count(), 0);
   } finally { await context.close(); }
+});
+
+test('a configured Home bridge exposes device authorization without any passkey keyring',async()=>{
+  const {context,page}=await mount(browser,{phase:'waiting-admission',viewport:{width:390,height:844},mobile:true,
+    state:{homeSharing:true,keyrings:[],keyringUnlock:false}});
+  try {
+    await page.getByRole('button',{name:'Open via Home',exact:true}).waitFor();
+    assert.equal(await page.locator('[data-home-unlock="unlock"]').count(),1);
+    await page.evaluate(()=>window.setAdmission({phase:'admitted',homeSharing:true}));
+    await page.getByText('Home Tendril unlock is on',{exact:true}).waitFor();
+    await page.evaluate(()=>window.setAdmission({homeSharing:false}));
+    assert.equal(await page.locator('[data-home-unlock="none"]').count(),1);
+  }finally{await context.close();}
 });
 
 test('a member device shows a single-use invite QR on "Add a device" (keyboard operable)', async () => {

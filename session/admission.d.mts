@@ -1,3 +1,4 @@
+import type { HomeAuthorityChoice, HomeAuthorityPolicy } from '../contract/home-setup.mjs';
 import type {
   ApplicationSession, ApplicationDevice, SigningIdentity, ApplicationOwnerExtensions,
   LogGenesis, SessionCasNode, CreateLogGenesisOptions, MemberRecord,
@@ -30,17 +31,6 @@ export interface SignalRule {
 export declare function signalRules(preset: SignalPolicyPreset): SignalRule[];
 /** The preset a `$admission.signals` rule list equals, or null for a custom or absent rule list. */
 export declare function signalPolicyPreset(signals: unknown): SignalPolicyPreset | null;
-/**
- * `$admission.snapshotTrust`: whose snapshot bundles a new replica adopts without replaying the
- * ops they cover. `verify` (default) adopts provisionally and verifies by background replay;
- * `administrators` trusts a bundle an administrator sealed (fast cold start; trusts administrators
- * not to forge state, including content attributed to others); `none` never adopts another
- * device's bundle.
- */
-export type SnapshotTrustMode = 'verify' | 'administrators' | 'none';
-export declare const SNAPSHOT_TRUST_MODES: readonly SnapshotTrustMode[];
-/** The mode a `$admission` state holds (`verify` when unset). */
-export declare function snapshotTrustOf(admission: unknown): SnapshotTrustMode;
 /** Advisory minimum Chronolog outer-shell SemVer declared on `$admission.minClientVersion`, or null. */
 export declare function minClientVersionOf(admission: unknown): string | null;
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
@@ -75,16 +65,18 @@ export type PageAuthorityConfig =
 
 type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'enableBranches' | 'builders' | 'topics' |
-  'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
+  'outbox' | 'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
   readonly identity: Pick<SigningIdentity, 'publicKey'>;
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
   readonly agentGrant?: Partial<OwnerGrant>;
   readonly authority?: PageAuthorityConfig;
+  readonly nativeAuthority?: HomeAuthorityPolicy;
+  readonly groupPolicy?: { readonly rules: readonly { readonly group: string; readonly role: 'reader' | 'writer' | 'admin' }[] };
+  /** Explicit additional organization controller keys and threshold; this device is included automatically. */
+  readonly homeAuthority?: HomeAuthorityChoice;
   /** Who may publish presence/live signals (default `writers`); ignored for multisig and custom `$admission`. */
   readonly signalPolicy?: SignalPolicyPreset;
-  /** Whose snapshot bundles a new device adopts without replay (default `administrators`). */
-  readonly snapshotTrust?: SnapshotTrustMode;
   /** Optional advisory minimum Chronolog outer-shell SemVer (`$admission.minClientVersion`). */
   readonly minClientVersion?: string;
   /** Keep application topics, imports, and reducer seals out of public genesis (`chronolog.reducers.default`). */
@@ -102,7 +94,8 @@ export declare function createPageGenesis(options: PageGenesisOptions & {
   readonly admission?: null;
 }): Promise<CreatedPageGenesis>;
 
-export declare function openPageGenesis(options: PageGenesisOptions & {
+export declare function openPageGenesis(options: Omit<PageGenesisOptions, 'identity'> & {
+  readonly identity: SigningIdentity;
   readonly store?: BytesStore;
   readonly wrapKey: DeviceWrapKey;
   readonly peers: AuthorityClient;
@@ -199,6 +192,8 @@ export interface AdmissionState {
   readonly keyrings: readonly AdmissionKeyring[];
   /** This waiting device can let itself in with a keyring's passkey (`admission.keyring.unlock`). */
   readonly keyringUnlock: boolean;
+  /** A receive bridge is configured; current source evidence is checked separately. */
+  readonly homeSharing: boolean;
   /** Ordinary passkey admission is available for this account (Home-governed accounts use verified sharing). */
   readonly passkeyUnlock: boolean;
   /** This administrator device can register a passkey keyring (`admission.keyring.enroll`). */
@@ -227,8 +222,6 @@ export interface AdmissionState {
   readonly agentGrant: Required<OwnerGrant> & { readonly scopes?: readonly string[] };
   /** Managed signal preset on the log, or null when the page uses custom signal rules. */
   readonly signalPolicy: SignalPolicyPreset | null;
-  /** `$admission.snapshotTrust` on the log. */
-  readonly snapshotTrust: SnapshotTrustMode;
   /** Advisory minimum Chronolog outer-shell SemVer (`$admission.minClientVersion`), or null. */
   readonly minClientVersion: string | null;
   /** Set when this client's Chronolog SemVer is older than `minClientVersion` (advisory only). */
@@ -307,22 +300,21 @@ export declare function enrollEarly(options: {
   readonly now?: () => number;
 }): Promise<EarlyEnrollment | null>;
 // ---- passkey keyrings (session/keyring.mjs) ----
-/** `account`: service passkey broker; `page`: page-origin passkey; `home`: E2EE Home Tendril per-page unlock. */
-export type KeyringScope = 'account' | 'page' | 'home';
+/** `account`: service passkey broker; `page`: page-origin passkey. */
+export type KeyringScope = 'account' | 'page';
 export declare const KEYRING_SCOPES: readonly KeyringScope[];
 export declare const KEYRING_SUBJECT: 'keyring';
 export declare const KEYRING_LABEL: string;
-export declare const HOME_KEYRING_LABEL: string;
 export interface KeyringKeys {
   readonly publicKey: string;
   readonly identity: SigningIdentity;
   readonly wrapKey: DeviceWrapKey;
-  /** Zero the X-Wing seed. */
+  /** Zero the ML-KEM-768 seed. */
   wipe(): void;
 }
 /** PRF input of a page-scope passkey: SHA-256("tendriller/keyring/v1" ‖ logId). */
 export declare function keyringPrfSalt(logId: string): Promise<Uint8Array>;
-/** Derive a keyring's ML-DSA-65 and X-Wing keys from its 32-byte secret and the log id. */
+/** Derive a keyring's ML-DSA-65 and ML-KEM-768 keys from its 32-byte secret and the log id. */
 export declare function deriveKeyringKeys(secret: Uint8Array, logId: string): Promise<KeyringKeys>;
 export declare function isKeyringMember(member: unknown): boolean;
 export declare function keyringScopeOf(member: unknown): KeyringScope;
@@ -349,3 +341,7 @@ export declare function signKeyringAdmission(options: {
   readonly now?: number | bigint;
 }): Promise<{ readonly opBytes: Uint8Array | null; readonly exposures: readonly AdmissionEvidence[]; readonly keys: { readonly group: string; readonly epoch: number; readonly key: Uint8Array }[] }>;
 export declare function composeOwnerExtensions(...extensions: readonly ApplicationOwnerExtensions[]): ApplicationOwnerExtensions;
+
+/** Exact first-device proposal for explicit endorsement by every required controller. */
+export declare function homeInitialDeviceCommand(genesis: LogGenesis): import('@chronolog/peer-session').AuthorityCommand;
+export declare function initializeHomeAuthority(session: ApplicationSession): Promise<{generation:string;command:import('@chronolog/peer-session').AuthorityCommand;authorized:boolean} | null>;

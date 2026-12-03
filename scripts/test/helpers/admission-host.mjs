@@ -189,7 +189,7 @@ export async function createAdmissionHost({
         const { applicationId, publicKey, wrapKey, issuedAt, nonce } = signed.payload;
         // Like the host: the proof names the page's selection id.
         if (applicationId !== (pinnedSelectionId ?? state.applicationId) || publicKey !== signed.signer ||
-            !/^[a-f0-9]{2432}$/u.test(wrapKey) || !/^[a-f0-9]{32}$/u.test(nonce) ||
+            !/^[a-f0-9]{2368}$/u.test(wrapKey) || !/^[a-f0-9]{32}$/u.test(nonce) ||
             !Number.isSafeInteger(issuedAt) || Math.abs(now() - issuedAt) > 300_000) {
           fail(400, 'enrollment_proof_invalid');
         }

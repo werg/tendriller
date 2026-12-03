@@ -12,7 +12,6 @@ import { adoptDesign, icon, avatar, toast, copyButton, badge } from '../ui/desig
 const short = key => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const roleOf = member => member.administrator ? 'Administrator' : member.writer ? 'Can edit' : 'Can read';
 const isKeyring = member => member.subject === 'keyring';
-const isHomeKeyring = member => isKeyring(member) && Boolean(member.scopes?.includes('keyring:home'));
 const HOME_URL_STORAGE_KEY = 'tendril:home-url';
 const PASSKEY_PITCH = 'With a passkey, your new devices open this page instantly.';
 const PASSKEY_ERRORS = { prf_unsupported: 'This passkey or browser can’t open pages. Your new devices keep waiting for your agent or another device instead.',
@@ -199,7 +198,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const mode = element('input', { type: 'checkbox', id: ids.mode, className: 'ds-switch', role: 'switch' });
   const modeLabel = element('label', { className: 'setting', htmlFor: ids.mode },
     element('span', {}, element('b', { textContent: 'Paranoid mode: verify everything yourself' }),
-      element('small', { textContent: 'Every new device needs your approval, no snapshot is trusted and all page code is metered. Pages load more slowly. Devices already in stay.' })), mode);
+      element('small', { textContent: 'Every new device needs your approval and all page code is metered. Computation is independently verified in every mode. Devices already in stay.' })), mode);
   // The signed admission policy names the rights the owner's own signed-in devices receive.
   const ownerGrant = element('select', { id: ids.owner, className: 'ds-input' }, element('option', { value: 'admin', textContent: 'Administrator' }), element('option', { value: 'writer', textContent: 'Can edit' }), element('option', { value: 'reader', textContent: 'Can read' }));
   const ownerGrantRow = element('div', { className: 'setting' },
@@ -295,11 +294,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     summary.textContent = `${value.members.length} with access · ${admins} administrator${admins === 1 ? '' : 's'}${value.administrator ? ' (including this one)' : ''}`;
     renderList(members, value.members, member => member.publicKey, member => {
       const kindWord = member.subject === 'agent' ? 'agent' : 'device';
-      const homeRing = isHomeKeyring(member);
-      const remove = value.administrator && !member.self ? button(homeRing ? 'Remove Home unlock' : isKeyring(member) ? 'Remove passkey' : `Remove ${kindWord}`, async () => {
-        const message = homeRing
-          ? 'Remove Home Tendril unlock? New devices will wait for your agent, passkey, or another device.'
-          : isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
+      const remove = value.administrator && !member.self ? button(isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove from Home' : `Remove ${kindWord}`, async () => {
+        const message = isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
+          : configuration?.homeSetup ? `Remove ${member.label} from this Home and rotate its shared keys? Separately revoke its device authorization in Home device authority to withdraw access to linked pages.`
             : `Remove ${member.label}? It stops getting new changes; the page key is rotated.`;
         if (await ask(remove, { message, action: 'remove' })) void call('admission.remove', member.publicKey).then(() => toast(`Removed ${member.label}`)).catch(() => {});
       }, { className: 'ds-btn ghost sm', iconName: 'trash', dataset: { action: 'remove' } }) : null;
@@ -382,9 +379,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     try { localStorage.setItem(HOME_URL_STORAGE_KEY, url); } catch {}
   }
   function renderHomeUnlock(value) {
-    const keyrings = value.keyrings ?? [];
-    const hasHome = keyrings.some(k => k.scope === 'home');
-    const waiting = value.phase === 'waiting-admission' && value.keyringUnlock && hasHome;
+    const hasHome = value.homeSharing === true;
+    const waiting = ['waiting-admission', 'removed'].includes(value.phase) && hasHome;
     const savedHome = readSavedHomeUrl();
     const kind = waiting ? `unlock:${savedHome && !homeUnlockEditing ? 'saved' : 'input'}`
       : value.phase === 'admitted' && hasHome ? 'on' : 'none';
@@ -409,7 +405,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         const openBtn = button('Open via Home', () => launchBounce(savedHome), { className: 'ds-btn sm', iconName: 'key', dataset: { action: 'home-unlock' } });
         const changeBtn = button('Use another Home', () => { homeUnlockEditing = true; homeUnlockShown = null; renderHomeUnlock(state); }, { className: 'ds-btn ghost sm' });
         homeUnlockCard.replaceChildren(
-          cardHead('key', 'Open via your Home Tendril', 'Home verifies your device and current recovery keys.'),
+          cardHead('key', 'Open via your Home Tendril', 'Home verifies this device and its encrypted connection.'),
           element('p', { textContent: 'This page is linked to your Home Tendril. Home verifies a grant for this device and shares the keys it needs.' }),
           element('div', { className: 'row' }, openBtn, changeBtn),
           note,
@@ -430,13 +426,13 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         );
       }
     } else if (kind === 'on') {
-      homeUnlockCard.replaceChildren(cardHead('key', 'Home Tendril unlock is on', 'Home authorizes your devices while its recovery keys remain current.'));
+      homeUnlockCard.replaceChildren(cardHead('key', 'Home Tendril unlock is on', 'Home authorizes each device; the linked group supplies its encrypted keys.'));
     } else {
       homeUnlockCard.replaceChildren();
     }
   }
   function renderPasskey(value) {
-    const keyrings = (value.keyrings ?? []).filter(k => k.scope !== 'home');
+    const keyrings = value.keyrings ?? [];
     const has = keyrings.length > 0;
     // A waiting device unlocks with the scope of a passkey keyring the page holds (the configured one first).
     const unlockScope = keyrings.some(k => k.scope === scope) ? scope : keyrings[0]?.scope ?? scope;

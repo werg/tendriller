@@ -15,7 +15,7 @@ export function blob(bytes: Uint8Array): ArrayBuffer {
 }
 
 export const isSigningKey = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{3904}$/.test(value);
-export const isWrapKey = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{2432}$/.test(value);
+export const isWrapKey = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{2368}$/.test(value);
 export const isHex32 = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
 /** Lowercase even-length hex to bytes, or null. */

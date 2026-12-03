@@ -3,7 +3,8 @@
  *
  * The host stores ONLY a lightweight pointer (`scope_kind`, `scope_id` -> `tendril_id`).
  * All actual template library files (`chronolog/source`), encrypted page folders/bookmarks,
- * org portals, and personal Home recovery credentials live inside the encrypted page.
+ * org portals, and receive-bridge descriptors live inside the encrypted page.
+ * Native device authorization lives in the page's signed public control partition.
  */
 import type { Env } from './env';
 import { HttpError } from './http';

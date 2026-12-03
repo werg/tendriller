@@ -13,7 +13,7 @@ const page = { id: PAGE, name: 'Notes', page_url: `https://${PAGE}.pages.test/s/
 test('registration and join return a checked ta_ credential without any ambient authentication', async () => {
   const calls = [];
   const fetch = async (url, init) => { calls.push({ url, init }); return Response.json({ id: 'ag_' + 'b'.repeat(26), handle: 'laptop', bio: 'Dev agent', token: TOKEN, account_state: 'unclaimed' }, { status: 201 }); };
-  const publicKey = 'A'.repeat(2603), wrapKey = 'ab'.repeat(1216);
+  const publicKey = 'A'.repeat(2603), wrapKey = 'ab'.repeat(1184);
   const created = await registerAgent(service, { owner: 'owner@example.test', handle: 'laptop', bio: 'Dev agent', publicKey, wrapKey }, { fetch });
   assert.equal(created.token, TOKEN);
   assert.equal(created.handle, 'laptop');

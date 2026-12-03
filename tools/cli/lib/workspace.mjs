@@ -2,7 +2,7 @@
 //
 //   tendriller.json          { schemaVersion, service, agent: { id, handle, bio }, kit, pages: { <slug>: { id } } }
 //   pages/<slug>/            per-page source (agent.mjs, domain.mjs, page.mjs, ...)
-//   .tendriller/agent/       identity.sqlite (shared signer), wrap-key.json (shared X-Wing key-wrap keys), credential.json, attach.json, owner/ (attach socket)
+//   .tendriller/agent/       identity.sqlite (shared signer), wrap-key.json (shared ML-KEM-768 key-wrap keys), credential.json, attach.json, owner/ (attach socket)
 //   .tendriller/pages/<id>/  page.json, device.sqlite, descriptor and setup records
 //   .tendriller/checkpoint-retired.json  present once `tendril checkpoint export` moved this workspace away
 import { existsSync, readFileSync } from 'node:fs';
@@ -156,7 +156,7 @@ export async function openSharedSigner(path, { create = false } = {}) {
   } finally { await device.close(); }
 }
 
-/** One mandatory X-Wing key pair shared by every page of this workspace. */
+/** One mandatory ML-KEM-768 key pair shared by every page of this workspace. */
 export async function openAgentWrapKeys(path, { create = false } = {}) {
   const { createWrapKeyPair } = await import('@chronolog/peer-session');
   let saved = await readJson(path, true);
@@ -166,8 +166,8 @@ export async function openAgentWrapKeys(path, { create = false } = {}) {
     try { saved = await savePrivateJson(path, { publicKey: pair.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') }); }
     finally { pair.privateKey.fill(0); }
   }
-  if (Object.keys(saved).sort().join() !== 'privateKey,publicKey' || !/^[0-9a-f]{2432}$/u.test(saved.publicKey ?? '') || !/^[0-9a-f]{64}$/u.test(saved.privateKey ?? '')) {
-    throw failure('agent_wrap_key_invalid', `${path} does not contain an X-Wing key pair.`);
+  if (Object.keys(saved).sort().join() !== 'privateKey,publicKey' || !/^[0-9a-f]{2368}$/u.test(saved.publicKey ?? '') || !/^[0-9a-f]{128}$/u.test(saved.privateKey ?? '')) {
+    throw failure('agent_wrap_key_invalid', `${path} does not contain an ML-KEM-768 key pair.`);
   }
   const seed = Uint8Array.from(Buffer.from(saved.privateKey, 'hex'));
   try {
@@ -731,7 +731,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         // Opaque signing authority stays in the Node-only context; never serialize it
         // into configuration, authored files, diagnostics or a checkpoint record.
         signer: Object.freeze({ publicKey: shared.publicKey, privateKey: shared.privateKey }),
-        // The agent's X-Wing key-wrap key (private seed retained by the owned device) for receiving wrapped page keys.
+        // The agent's ML-KEM-768 key-wrap key (private seed retained by the owned device) for receiving wrapped page keys.
         wrapKey: wrap,
         devicePath: join(page.directory, 'device.sqlite'),
         openDevice: ({ create = false } = {}) => openPageDevice({ path: join(page.directory, 'device.sqlite'), signer: shared, wrapKey: wrap, create }),

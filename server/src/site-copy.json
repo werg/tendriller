@@ -255,7 +255,7 @@
         {
           "icon": "shield",
           "title": "End-to-end encrypted: data, logic and UI",
-          "body": "Your app’s data, databases, source code, custom logic, bespoke UI and confidential branches are encrypted end-to-end with post-quantum X-Wing keys that never leave your devices. Tendriller sees only sign-in and membership metadata, sync timing and the shared boot shell. Want zero shortcuts? **Paranoid Mode** adds manual device approval and full local replay, and drops snapshots, keyrings and page branding.",
+          "body": "Your app’s data, databases, source code, custom logic, bespoke UI and confidential branches are encrypted end-to-end with post-quantum ML-KEM-768 keys that never leave your devices. Tendriller sees only sign-in and membership metadata, sync timing and the shared boot shell. Want zero shortcuts? **Paranoid Mode** adds manual device approval and full local replay, and drops snapshots, keyrings and page branding.",
           "note": "**Host boundaries**: Like every web app, first visit trusts the host for the shared open boot shell; opt-in hosted MCP is host-trusted in RAM (and blocked in Paranoid Mode)."
         },
         {
@@ -851,7 +851,7 @@
     "external": {
       "eyebrow": "External OAuth",
       "title": "Apps your agents can use",
-      "lead": "Tendriller never keeps a usable OAuth token: each one is sealed to your agent (X-Wing) or wrapped under your own key (AES-256-GCM).",
+      "lead": "Tendriller never keeps a usable OAuth token: each one is sealed to your agent (ML-KEM-768) or wrapped under your own key (AES-256-GCM).",
       "empty": "Nothing connected yet. Ask your agent to connect GitHub, Google, Linear, Notion, Slack, Spotify or any OAuth 2.1 service.",
       "builtinTitle": "Built-in providers",
       "byoSummary": "Bring your own OAuth app",

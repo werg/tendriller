@@ -5,12 +5,12 @@ APIs may change freely. Constraint: every step stays peer-to-peer capable; centr
 resources (Worker, DO, R2, Cache API) are optional accelerators only.
 
 The measurements below are historical and predate the December 2026 direct
-ML-DSA-65/X-Wing format switch. They do not qualify the current archive graph.
+ML-DSA-65/ML-KEM-768 format switch. They do not qualify the current archive graph.
 Re-measure signing, verification, full-identity roster growth, lockbox storage
 and cold startup with the exact current composition. Earlier findings about a
 separate optional wrapping key or a missing-suite fallback describe removed
-protocol behavior; the current protocol requires one X-Wing key and an explicit
-`hpke-xwing-aes256gcm` lockbox suite.
+protocol behavior; the current protocol requires one ML-KEM-768 key and an explicit
+`hpke-mlkem768-aes256gcm` lockbox suite.
 
 ## 1. Measured baseline (chronolog `pnpm bench`, KV reducer, private log)
 
@@ -145,9 +145,9 @@ Findings and fixes:
   reports data readiness plus `canAuthorControl` and `keyState`. This exposed a real bug: on a page where two
   members could admit it, the agent stays at `keyState: pending-unseal` (lockbox present, unseal fails silently).
 
-Agent `pending-unseal` root cause: (1) at 5c7268ea the server dropped agents' X-Wing wrap keys (no
+Agent `pending-unseal` root cause: (1) at 5c7268ea the server dropped agents' ML-KEM-768 wrap keys (no
 `pq_wrap_key` in grants or attestations), so admitters sealed classical boxes; (2) Chronolog's `$keys` reducer
-labels a box without `suite` with the epoch's suite, so a classical box in an X-Wing epoch can never be opened.
+labels a box without `suite` with the epoch's suite, so a classical box in an ML-KEM-768 epoch can never be opened.
 The agent program reports `keyDiagnosis` for such a lockbox; `scripts/test/admission-policy.test.mjs` covers it.
 
 Open (owner in parentheses): `$keys` box relabeling and PQ admission on the revendored Chronolog (Chronolog

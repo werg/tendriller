@@ -204,7 +204,7 @@ function archivedBase(t: Tendril): FactIdBase {
   return base;
 }
 
-/** Control ops whose bytes are archived (a trusted control bundle covers them), reused while their count is unchanged. */
+/** Control ops whose original bytes are in history segments, reused while their count is unchanged. */
 const archivedControl = new WeakMap<Tendril, { n: number; ids: ReadonlySet<string> }>();
 function archivedControlIds(t: Tendril): ReadonlySet<string> {
   const n = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops WHERE LENGTH(raw) = 0')?.n ?? 0;
@@ -311,7 +311,7 @@ async function readScopeFacts(t: Tendril, state: ControlState, principal: Princi
   const appOps = publicAppOps(t, state, principal);
   const blocked = new Set(state.control.roster.blockedAuthors);
   for (const id of ids) {
-    // An archived control op (covered by a trusted control bundle) lives in a history segment.
+    // An archived control operation's original bytes live in a history segment.
     const control = t.db.one<{ raw: ArrayBuffer | Uint8Array }>('SELECT raw FROM control_ops WHERE op_id = ? AND LENGTH(raw) > 0', id);
     if (control) { out.push({ id, bytes: asBytes(control.raw) }); continue; }
     const cp = evidence.get(id);

@@ -7,7 +7,7 @@
  * archivers, cloud bridges, etc.).
  *
  * Core security & sovereignty invariants enforced uniformly across ALL cloud participant roles:
- * 1. Zero plaintext keys in DO SQLite: each participant's ML-DSA-65 signing key, X-Wing wrap key,
+ * 1. Zero plaintext keys in DO SQLite: each participant's ML-DSA-65 signing key, ML-KEM-768 wrap key,
  *    and optional creator epoch-0 key are AES-256-GCM wrapped under an HKDF key derived from the
  *    host secret and bound via AAD to `(tid, participantId, publicKey)`.
  * 2. Strict on-log revocability: every cloud participant is an ordinary visible `$admission`
@@ -285,7 +285,7 @@ export async function saveCloudParticipantRecord<Config = Record<string, unknown
   return record;
 }
 
-/** Generate fresh revocable ML-DSA-65 + X-Wing keys and attach a cloud participant to this Tendril. */
+/** Generate fresh revocable ML-DSA-65 + ML-KEM-768 keys and attach a cloud participant to this Tendril. */
 export async function attachCloudParticipant<Config = Record<string, unknown>>(
   t: Tendril,
   input: {

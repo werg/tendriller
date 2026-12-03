@@ -1,6 +1,6 @@
 /**
  * Outbound third-party OAuth 2.1 routes (Issue #136):
- * - Tier A (`agent-held`): zero-trust X-Wing sealed handoff to agent wrapKey + stateless confidential refresh broker.
+ * - Tier A (`agent-held`): zero-trust ML-KEM-768 sealed handoff to agent wrapKey + stateless confidential refresh broker.
  * - Tier B (`host-brokered`): zero-plaintext-at-rest AES-256-GCM wrapped token storage under client-held K_conn
  *   (both `personal` and `page` custody), SSRF-checked typed action proxy, atomic K_conn re-keying, and HMAC webhooks.
  */
@@ -37,9 +37,9 @@ import {
   generateConnectionKey,
   sealAgentTokens,
   sealHostConfigSecret,
-  sealXWingPayload,
+  sealMlKemPayload,
   unsealHostConfigSecret,
-  unsealXWingPayload,
+  unsealMlKemPayload,
   unwrapConnectionTokens,
   verifyHmacSha256,
   wrapConnectionTokens,
@@ -230,7 +230,7 @@ export async function startOutboundConnect(
   let agentWrapKey: string | null = defaults.agentWrapKey ?? null;
   if (tier === 'agent-held') {
     if (!agentId || !AGENT_ID_RE.test(agentId)) {
-      throw new HttpError(400, 'agent_required', 'tier="agent-held" requires an agent_id with a registered X-Wing wrapKey');
+      throw new HttpError(400, 'agent_required', 'tier="agent-held" requires an agent_id with a registered ML-KEM-768 wrapKey');
     }
     if (!agentWrapKey) {
       const ag = await env.ACCOUNTS.prepare('SELECT wrap_key FROM agents WHERE id = ? AND account_id = ? AND revoked_at IS NULL')
@@ -239,7 +239,7 @@ export async function startOutboundConnect(
       agentWrapKey = ag.wrap_key;
     }
   } else if (defaults.mcpGrantId && defaults.mcpWrapKey) {
-    // Hosted MCP Tier B flow: seal K_conn to the MCP OAuth grant's X-Wing wrap_public_key (zero plaintext at rest).
+    // Hosted MCP Tier B flow: seal K_conn to the MCP OAuth grant's ML-KEM-768 wrap_public_key (zero plaintext at rest).
     agentId = null;
     agentWrapKey = `mcp:${defaults.mcpGrantId}:${defaults.mcpWrapKey}`;
   } else if (agentId && AGENT_ID_RE.test(agentId) && !agentWrapKey) {
@@ -471,14 +471,14 @@ export async function handleOutboundCallback(req: Request, env: Env, url: URL, p
       const mcpGrantId = parts[1] ?? '';
       const mcpWrapPub = parts[2] ?? '';
       if (mcpGrantId && mcpWrapPub) {
-        sealedHandoff = await sealXWingPayload(
+        sealedHandoff = await sealMlKemPayload(
           mcpWrapPub,
           { connection_key: oneTimeConnectionKey, mcp_grant: mcpGrantId },
           `${pending.connection_id}:mcp:${mcpGrantId}:${providerId}`,
         );
       }
     } else if (pending.agent_id && pending.agent_wrap_key) {
-      sealedHandoff = await sealXWingPayload(
+      sealedHandoff = await sealMlKemPayload(
         pending.agent_wrap_key,
         { connection_key: oneTimeConnectionKey },
         `${pending.connection_id}:${pending.agent_id}:${providerId}`,
@@ -548,7 +548,7 @@ export async function handleOutboundCallback(req: Request, env: Env, url: URL, p
 
   const keyBlock = oneTimeConnectionKey
     ? `<div class="card" style="margin-top:1rem"><h2>One-time connection wrap key</h2><p class="muted">Tendriller stores only wrapped ciphertext and never retains this key. Your page can receive it automatically, or copy it now:</p><pre><code id="tendril-kconn">${escapeHtml(oneTimeConnectionKey)}</code></pre><div class="actions tight" style="margin-top:.75rem"><button class="button secondary sm" type="button" id="tendril-copy-kconn">Copy key</button><span class="muted" id="tendril-handoff-status" aria-live="polite"></span></div></div>`
-    : `<p class="muted">Your token was sealed directly to your agent’s X-Wing wrap key. If <code>tendril agent run</code> is active, it pulls automatically; otherwise run <code>tendril connection pull</code>.</p>`;
+    : `<p class="muted">Your token was sealed directly to your agent’s ML-KEM-768 wrap key. If <code>tendril agent run</code> is active, it pulls automatically; otherwise run <code>tendril connection pull</code>.</p>`;
 
   const safeJson = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
   const script = oneTimeConnectionKey
@@ -1296,7 +1296,7 @@ export async function mcpInvokeExternalConnection(
     if (!row.sealed_handoff || !wrapPublicKeyHex || !wrapPrivateKeyRaw32) {
       throw new HttpError(403, 'connection_key_required', 'This connection is not sealed to this MCP grant. Connect it via connect_external_provider or pass connection_key.');
     }
-    const unsealed = await unsealXWingPayload<{ connection_key?: string; mcp_grant?: string }>(
+    const unsealed = await unsealMlKemPayload<{ connection_key?: string; mcp_grant?: string }>(
       wrapPrivateKeyRaw32,
       wrapPublicKeyHex,
       row.sealed_handoff,

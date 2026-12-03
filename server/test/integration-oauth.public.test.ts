@@ -90,7 +90,7 @@ async function authorization(f: Awaited<ReturnType<typeof hostFixture>>, overrid
   const html = await response.text(), token = /name="intent" value="([^"]+)"/u.exec(html)![1];
   expect(html).toContain('Allow access'); expect(html).toContain('Individual apps keep their own permissions');
   const result = await formPost('/oauth/authorize', { intent: token, decision }, f.settings, f.cookie);
-  expect(result.status).toBe(303);
+  expect(result.status,await result.clone().text()).toBe(303);
   const location = new URL(result.headers.get('Location')!);
   expect(location.searchParams.get('iss')).toBe(ISSUER); expect(location.searchParams.get('state')).toBe(state);
   return { code: location.searchParams.get('code'), error: location.searchParams.get('error'), verifier, token };
@@ -381,7 +381,7 @@ it.each(['wildcard redirect', 'unsupported scope', 'duplicate client', 'private 
     const body = await response.text(); expect(body).not.toContain(privateJwk.d); expect(body).not.toContain('admin:*');
   });
 
-it('authorization code flow issues X25519 wrap key in tokens only and clears transient code key at redemption', async () => {
+it('authorization code flow issues an ML-KEM-768 wrap key in tokens only and clears transient code key at redemption', async () => {
   const f = await hostFixture(), issued = await tokens(f), [header, payload, signature] = issued.access_token.split('.');
   const claims = decodePart(payload);
   expect(decodePart(header)).toEqual({ typ: 'at+jwt', alg: 'RS256', kid: 'signing-1' });
@@ -395,7 +395,7 @@ it('authorization code flow issues X25519 wrap key in tokens only and clears tra
   expect(await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, bytes, new TextEncoder().encode(header + '.' + payload))).toBe(true);
   expect(await accessActive(issued.access_token, f.settings)).toBe(true);
   const grantRow = await env.ACCOUNTS.prepare('SELECT wrap_public_key FROM integration_oauth_grants WHERE id=?').bind(issued.grantId).first<{ wrap_public_key: string }>();
-  expect(grantRow?.wrap_public_key).toMatch(/^[a-f0-9]{2432}$/u);
+  expect(grantRow?.wrap_public_key).toMatch(/^[a-f0-9]{2368}$/u);
   const codeRow = await env.ACCOUNTS.prepare('SELECT sealed_wrap_key, used_at FROM integration_oauth_codes WHERE grant_id=?').bind(issued.grantId).first<{ sealed_wrap_key: string | null; used_at: number | null }>();
   expect(codeRow?.used_at).toBeGreaterThan(0);
   expect(codeRow?.sealed_wrap_key).toBeNull();
@@ -529,7 +529,7 @@ it('register_agent over /mcp registers a handle + bio and rotates on repeat hand
   const f = await hostFixture(), issued = await tokens(f);
   const kp1 = await createSigningIdentity();
   const pub1 = base64url(hexToBytes(kp1.publicKey));
-  const first = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'atlas', bio: 'Research helper', publicKey: pub1, wrapKey: '1a'.repeat(1216) });
+  const first = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'atlas', bio: 'Research helper', publicKey: pub1, wrapKey: '1a'.repeat(1184) });
   expect(first.response.status).toBe(200);
   expect(first.result.isError).not.toBe(true);
   expect(first.value).toMatchObject({ agent: { handle: 'atlas', bio: 'Research helper' }, rotated: false });
@@ -537,11 +537,11 @@ it('register_agent over /mcp registers a handle + bio and rotates on repeat hand
 
   const kp2 = await createSigningIdentity();
   const pub2 = base64url(hexToBytes(kp2.publicKey));
-  const second = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'atlas', bio: 'Updated bio', publicKey: pub2, wrapKey: '2b'.repeat(1216) });
-  expect(second.value).toMatchObject({ agent: { id: first.value.agent.id, handle: 'atlas', bio: 'Updated bio', wrap_key: '2b'.repeat(1216) }, rotated: true });
+  const second = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'atlas', bio: 'Updated bio', publicKey: pub2, wrapKey: '2b'.repeat(1184) });
+  expect(second.value).toMatchObject({ agent: { id: first.value.agent.id, handle: 'atlas', bio: 'Updated bio', wrap_key: '2b'.repeat(1184) }, rotated: true });
   expect(second.value.token).not.toBe(first.value.token);
 
-  const invalid = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'Bad Handle!', publicKey: pub2, wrapKey: '2b'.repeat(1216) });
+  const invalid = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'Bad Handle!', publicKey: pub2, wrapKey: '2b'.repeat(1184) });
   expect(invalid.result.isError).toBe(true);
   const missingWrap = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'nowrap', publicKey: pub2 });
   expect(missingWrap.result.isError).toBe(true);
@@ -614,7 +614,7 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
   }
 });
 
-it('uses a verified public checkpoint for hosted MCP after mailbox eviction', async () => {
+it('independently replays archived signed originals for hosted MCP despite a served checkpoint', async () => {
   const f = await hostFixture(), issued = await tokens(f);
   const restore = await inDO(f.page.id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
   await inDO(f.page.id, t => Object.assign(t.env, {
@@ -655,8 +655,8 @@ it('uses a verified public checkpoint for hosted MCP after mailbox eviction', as
     const checkpoint = await notarized.json() as { includedCount: number };
     expect(notarized.status, JSON.stringify(checkpoint)).toBe(200);
     expect(checkpoint.includedCount).toBe(2);
-    // The mailbox evicts the finalized ops into the history archive: ordinary calls start from the
-    // checkpoint, history readers replay the archive.
+    // The hot mailbox moves signed originals into the archive. Every call, including ordinary
+    // queries, reconstructs state from those originals rather than trusting checkpoint output.
     const { archiveHistory } = await import('../src/history-archive');
     const { readControlState } = await import('../src/control-replay');
     expect(await inDO(f.page.id, async t => archiveHistory(t, (await readControlState(t))!, { segmentOps: 1, controlSegmentOps: 10_000 }))).toBeGreaterThan(0);
@@ -710,7 +710,7 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
     const grantsData = await grantsResp.json() as { configured: boolean; grants: Array<{ id: string; wrap_public_key: string }> };
     expect(grantsData.configured).toBe(true);
     const grantInfo = grantsData.grants.find(g => g.id === issued.grantId)!;
-    expect(grantInfo.wrap_public_key).toMatch(/^[a-f0-9]{2432}$/u);
+    expect(grantInfo.wrap_public_key).toMatch(/^[a-f0-9]{2368}$/u);
 
     const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
     const notesReducer = `
@@ -1320,7 +1320,7 @@ it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP 
   expect(content._meta).toEqual({ ui: { csp: { connectDomains: [], resourceDomains: [] } } });
 });
 
-it('hosted MCP on a page whose history closed behind a frontier boots from the served checkpoint, reads and authors', async () => {
+it('rejects missing signed originals despite a served snapshot, and reads and authors after recovery', async () => {
   const f = await hostFixture();
   const issued = await tokens(f);
   const restore = await inDO(f.page.id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
@@ -1352,7 +1352,7 @@ it('hosted MCP on a page whose history closed behind a frontier boots from the s
     });
     f.page.application.id = logId;
     const session = await createApplicationSession({ device: owner, genesis: genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
-    let closedIds: string[] = [];
+    let removedRows: Array<{ op_id: string; raw: ArrayBuffer | Uint8Array }> = [];
     try {
       await (await session.admitMember({ publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key, subject: 'agent', reader: true, writer: true, administrator: false, publisher: false })).materialized();
       for (const text of ['old-1', 'old-2']) await (await session.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { text } }] })).materialized();
@@ -1367,13 +1367,13 @@ it('hosted MCP on a page whose history closed behind a frontier boots from the s
       });
       expect(uploaded.status, await uploaded.clone().text()).toBeLessThan(300);
     } finally { await session.close(); }
-    // History behind the frontier is closed: the application ops' bytes are gone everywhere.
-    closedIds = await inDO(f.page.id, t => {
-      const ids = t.db.all<{ op_id: string }>("SELECT op_id FROM mailbox_ops WHERE LENGTH(raw) > 0").map(r => r.op_id);
+    // A legacy dropped-history marker cannot make a signed snapshot computation authority.
+    removedRows = await inDO(f.page.id, t => {
+      const rows = t.db.all<{ op_id: string; raw: ArrayBuffer | Uint8Array }>("SELECT op_id, raw FROM mailbox_ops WHERE LENGTH(raw) > 0");
       t.db.run("UPDATE mailbox_ops SET raw = X'', segment = NULL, spill = -1");
-      return ids;
+      return rows;
     });
-    expect(closedIds.length).toBeGreaterThan(0);
+    expect(removedRows.length).toBeGreaterThan(0);
 
     const wrapped = await sealHostedKeys(grantInfo.wrap_public_key, { signingSeedHex: hostedIdentity.privateKey, signingPublicKey: hostedIdentity.publicKey },
       `${f.page.id}:${logId}:${issued.grantId}`);
@@ -1382,6 +1382,15 @@ it('hosted MCP on a page whose history closed behind a frontier boots from the s
       body: JSON.stringify({ grantId: issued.grantId, handle: 'closer', bio: '', publicKey: hostedIdentity.publicKey, wrappedKeysBase64: base64url(wrapped), label: 'Closed' }),
     });
     expect(connect.status, await connect.clone().text()).toBe(201);
+    const incomplete = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId: logId, query: 'notes', input: null });
+    expect(incomplete.result?.isError, JSON.stringify(incomplete.body)).toBe(true);
+    expect(incomplete.value).toMatchObject({ code: 'public_history_incomplete' });
+    const blockedWrite = await mcpCall(f.settings, issued.access_token, 'call_application_command', { applicationId: logId, command: 'add', input: { text: 'must-not-write' }, operationId: 'missing-originals' });
+    expect(blockedWrite.result?.isError, JSON.stringify(blockedWrite.body)).toBe(true);
+    expect(blockedWrite.value).toMatchObject({ code: 'public_history_incomplete' });
+    await inDO(f.page.id, t => {
+      for (const original of removedRows) t.db.run('UPDATE mailbox_ops SET raw = ?, spill = 0 WHERE op_id = ?', original.raw, original.op_id);
+    });
     const read = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId: logId, query: 'notes', input: null });
     expect(read.result?.isError, JSON.stringify(read.body)).not.toBe(true);
     expect(read.value.value).toEqual(['old-1', 'old-2']);

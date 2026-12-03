@@ -11,12 +11,28 @@
 const words = value => value.toLowerCase().replaceAll('_', ' ');
 
 export const EXACT = Object.freeze({
+  HOME_NATIVE_ROOT_REQUIRED: 'This Home uses an older founding root. Create an owner-controlled Home from Home recovery and explicitly relink targets; the immutable genesis cannot be silently upgraded.',
+  HOME_AUTHORITY_POLICY_INVALID: 'Choose distinct full controller signing keys and an explicit threshold. The initializing owner device must be a controller; organization sign-in does not choose controller keys.',
+  HOME_AUTHORITY_RUNTIME_REQUIRED: 'This Home requires the native authority runtime and its exact selected controller policy. Update the client before retrying the retained initialization.',
+  HOME_INITIALIZATION_CONFLICT: 'Another initialization or mismatched Home binding was returned. Reload to review the established owner-controlled root; do not overwrite the retained pending genesis.',
+  HOME_AUTHORITY_ENDORSEMENT_REJECTED: 'The initial device proposal was rejected. Inspect its retained operation and current controller epoch; never lower the organization threshold to bypass missing endorsements.',
+
+  REPLAY_HISTORY_UNAVAILABLE: 'Original signed operations required for independent replay are missing. Recover the named history from a peer or archive; a signed snapshot cannot replace those facts.',
   CLAIM_NOT_A_DERIVATION: 'This signed claim does not describe a derivation. Supply a derivation claim with its computation reference and runtime before requesting computation verification.',
-  // Verified foreign observations and maintained Home custody.
-  DEVICE_PROOF_AMBIENT_IMPORTS: 'The proof verifier requested imports outside its fixed deterministic profile. Use the pinned verifier artifact from the qualified package; do not grant it extra imports.',
-  DEVICE_PROOF_DAG_SIZE: 'The proof artifact exceeds the supported verification closure size. Produce a receipt within the fixed profile limits or use a supported bounded replay export.',
-  DEVICE_PROOF_JOURNAL_ENCODING: 'The receipt journal is not encoded in the fixed proof profile format. Keep the receipt rejected and regenerate it from the exact signed history using the pinned prover; do not rewrite the journal separately from its proof.',
-  DEVICE_PROOF_TRAP: 'The fixed proof verifier trapped while checking this receipt. Keep the receipt rejected and check its format and pinned verifier version before trying a newly produced proof.',
+  // Verified foreign observations and Home receive bridges.
+  SEQUENCE_PROOF_AMBIENT_IMPORTS: 'The proof verifier requested imports outside its fixed deterministic profile. Use the pinned verifier artifact from the qualified package; do not grant it extra imports.',
+  PROOF_DAG_SIZE: 'The proof DAG byte count does not match its declared size. Fetch the complete original artifact by hash; do not change its manifest to bypass verification.',
+  SEQUENCE_PROOF_TRAP: 'The fixed proof verifier trapped while checking this receipt. Keep the receipt rejected and check its format and pinned verifier version before trying a newly produced proof.',
+  SEQUENCE_AUTHENTICATION_DUPLICATE: 'The proof bundle repeats an authentication receipt. Rebuild the bundle with each required authentication receipt included exactly once.',
+  VERIFY_ENGINE_INVALID_FILE_HASH: 'The verification engine manifest has an invalid file name or digest. Rebuild it with the original file bytes and their exact SHA-256 hashes.',
+  AUTHORITY_SEQUENCE_ORDER: 'The authority history is not in canonical operation order. Prepare a fresh sequence from the original signed operations; do not alter their timestamps or signatures.',
+  OBSERVATION_AUTHORITY_CONTRIBUTOR: 'The authority sequence includes an endorsement by a key outside its controller epoch. Obtain the correct controller history or discard that contribution.',
+  OBSERVATION_AUTHORITY_CYCLE: 'The observation depends on its own source authority through a cycle. Remove the circular dependency and supply independently established authority evidence.',
+  OBSERVATION_DEPENDENCY_CYCLE: 'The observation dependency graph is cyclic or exceeds its supported depth. Use an acyclic graph within the fixed verification limits.',
+  OBSERVATION_AUTHORITY_REQUIRES_NATIVE: 'This authority query requires the native authority profile. Prepare it through session.authority using the source log with that profile pinned in genesis.',
+  OBSERVATION_OUTBOX_REQUIRES_NATIVE: 'This message requires the native outbox profile. Prepare it through session.outbox with its original message operation and source authority evidence.',
+  OBSERVATION_SEQUENCE_REQUIRES_PROFILE: 'This sequence projection requires a supported proof profile. Supply its pinned program and linked authentication receipts, or use an explicit replay projection.',
+  OBSERVATION_PREPARATION_CONTENTION: 'The source changed repeatedly while its transfer was being prepared. Retry preparation after the current writes settle; retain already submitted operation IDs.',
   OBSERVATION_CONTRIBUTOR_NOT_ADMITTED: 'The source evidence includes an author who was never admitted in its covered history. Obtain the missing admission history or discard the unauthenticated contribution.',
   OBSERVATION_DISCLOSURE_DENIED: 'The source export does not permit this projection for this recipient. Ask the source governance to authorize an appropriate export, then obtain fresh evidence.',
   OBSERVATION_EQUIVALENCE_FAILURE: 'Independent replay and the supplied observation disagree. Keep the observation rejected and regenerate it from the exact signed history with the pinned runtime.',
@@ -24,8 +40,11 @@ export const EXACT = Object.freeze({
   OBSERVATION_QUERY_REQUIRES_KERNEL: 'This projection requires deterministic source query execution. Verify it through the public observation API with the source code and history closure available.',
   OBSERVATION_SOURCE_NOT_CONFIGURED: 'The target has no admission policy for this source. A target administrator must explicitly configure its allowed device source and roles before admission.',
   SHARING_SOURCE_NOT_CONFIGURED: 'This page has no maintained Home device policy for the supplied source. Link it from an authorized target administrator and the intended Home.',
-  SHARING_CUSTODY_EXPIRED: 'Home recovery custody belongs to a retired source epoch. Renew Home unlock using a currently authorized target administrator and Home device; renewal must create a fresh secret.',
-  HOME_SHARING_PROOF_REQUIRED: 'A Home secret alone cannot admit this device. Open the target through Home so it receives verified evidence for its device keys and current custody.',
+  SHARING_BRIDGE_REQUIRED: 'Link this private page from Home using a verified receive bridge before requesting Home unlock.',
+  RECEIVE_BRIDGE_UNAVAILABLE: 'The Home receive bridge is no longer live. Review its source authorization and renew the link with an authorized target administrator and Home key holder.',
+  RECEIVE_BRIDGE_SOURCE_EPOCH_CHANGED: 'Home has rotated its access group. Renew the receive bridge with an authorized target administrator and a holder of the current Home access key.',
+  RECEIVE_BRIDGE_DEVICE_UNAUTHORIZED: 'This exact device has no current Home authorization for the target. Review and endorse its device proposal in Home before unlocking.',
+  RECEIVE_BRIDGE_EXPOSURE_MISSING: 'The encrypted delivery is missing required historical-key exposure evidence. Keep it rejected and request a complete capsule from Home.',
   KEY_ROTATION_REQUIRED: 'A previously exposed group key needs replacement after permission loss. Sync the revocation evidence and let an authorized administrator rotate the affected group before new encrypted writes.',
   // Attachments and operation identity.
   OPERATION_BINDING_MISMATCH: 'An operation ID that belongs to one attachment binding was used through another, or a retained operation no longer matches this binding. Operation IDs are scoped to the binding that created them: retry through the original binding\'s token, or pass the plain ID you chose and let this binding scope it. Do not edit the scoped ID by hand.',

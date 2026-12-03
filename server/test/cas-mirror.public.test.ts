@@ -85,11 +85,11 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
     expect(await client.publishDerivationAttestation({ ...att, signature: '00'.repeat(MLDSA65_SIGNATURE_BYTES) })).toBe(false);
 
     const fetched = await client.fetchDerivationAttestations(drvRef, {
-      trustedBuilders: [builder.publicKey],
-      threshold: 1,
+      signers: [builder.publicKey],
     });
     expect(fetched.attestations).toHaveLength(1);
-    expect(fetched.trusted?.outputRef).toBe(pkg.ref);
+    expect(fetched.attestations[0].payload.outputRef).toBe(pkg.ref);
+    expect(Object.keys(fetched)).toEqual(['attestations']);
   });
 
   it('reconciles public control ops and blind encrypted mailbox envelopes via binary CBOR sync-v3 (/_tendril/sync/{control,mailbox})', async () => {

@@ -6,7 +6,7 @@ import { createPageGenesis } from './admission.mjs';
 
 const failure = (code, message = code) => Object.assign(Error(message), { code });
 const SIGNING = /^[0-9a-f]{3904}$/u;
-const WRAP = /^[0-9a-f]{2432}$/u;
+const WRAP = /^[0-9a-f]{2368}$/u;
 const HEX = /^[0-9a-f]{64}$/u;
 const cacheKey = applicationId => `tendriller/admission/genesis/${applicationId}`;
 const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((value, i) => value === b[i]);
@@ -25,7 +25,7 @@ const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array &
  */
 export async function createPageFork(source, {
   wrapKey, creatorPublicKey = source.identity?.publicKey, hostKey, accounts = [], mode = 'closed', label, topics, resourceRoots = [], keepParentWriters = false,
-  subject = 'device', ownerGrant, signalPolicy, snapshotTrust, minClientVersion, fuel, paranoid, privateLog, resetApplicationState = false, copyPrivatePublications = topics === undefined,
+  subject = 'device', ownerGrant, signalPolicy, minClientVersion, fuel, paranoid, privateLog, resetApplicationState = false, copyPrivatePublications = topics === undefined,
   signal,
 } = {}) {
   signal?.throwIfAborted();
@@ -98,7 +98,7 @@ export async function createPageFork(source, {
   const fresh = await createPageGenesis({
     identity: { publicKey: creatorPublicKey }, wrapKey, hostKey, accounts, subject,
     privateLog: privateLog ?? info.privateLog,
-    ownerGrant, signalPolicy, snapshotTrust, minClientVersion, fuel, paranoid,
+    ownerGrant, signalPolicy, minClientVersion, fuel, paranoid,
   });
   if (!fresh.genesis.privateLog && (privatePublicationSeeds.length || selectedBindings.some(([topic]) => !Object.hasOwn(reducers.topics, topic)))) throw failure('PAGE_FORK_PRIVATE_REDUCERS_REQUIRE_ENCRYPTION', 'Private reducer bindings and UI releases require an encrypted destination page.');
   const controls = fresh.genesis.initialTopics;

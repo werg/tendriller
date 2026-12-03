@@ -1,35 +1,37 @@
+import { HOME_SETUP_FORMAT, HOME_SETUP_KEY, type HomeSetup } from '../../contract/home-setup.mjs';
 /**
- * Cloud Steward: the first specialized role registered on the generalized
+ * Optional Cloud Steward adapter registered on the generalized
  * Cloudflare-hosted Chronolog v2 Participant Runtime (`cloud-participants.ts`).
  *
  * Responsibilities:
- * - Provision Personal or Organization Home Tendrils with zero local CLI (`provisionHomeWithSteward`).
- * - Automatically admit attested owner / org devices over pure HTTP (zero WebSockets) via
+ * - Reserve Personal or Organization Home setup shells with zero local CLI (`provisionHomeWithSteward`).
+ *   Only the owner browser creates genesis. Reservation never attaches this optional participant.
+ * - When explicitly attached and granted membership, admit attested owner / org devices over HTTP (zero WebSockets) via
  *   `onDeviceAttested` (triggered during `POST _tendril/application` `enroll`) or explicit
  *   `POST _tendril/participants/steward/admit`.
  * - Support both `stay` (ongoing multi-device admittance) and `exit-after-first` (admit first
  *   device, then user removes Steward from `$admission` in-browser and wipes host keys).
  */
-import { bytesToHex, createLogGenesis, createSigningIdentity, decodeRecord, exportSigningIdentity, type JsonValue, type LogTopicSeed } from '@chronolog/peer-session';
-import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
+import { decodeRecord, type JsonValue } from '@chronolog/peer-session';
+import { authorityRecordBytes } from '../../contract/authority.mjs';
 import { addActivity } from './activity';
 import { admissionAccounts, pendingAdmissions, prunePendingAdmissions, type SignedHostAttestationV2 } from './admissions';
 import { selectedApplication } from './application';
-import { reconcileHostEffects, withAuthorityMutation } from './authority';
+import { withAuthorityMutation } from './authority';
 import { getAccountEntitlements } from './billing/entitlements';
 import {
-  registerCloudParticipantRole, runCloudParticipantSession, saveCloudParticipantRecord,
+  registerCloudParticipantRole, runCloudParticipantSession,
   updateCloudParticipantConfig, type CloudParticipantRole, type StoredCloudParticipant,
 } from './cloud-participants';
-import { commitControlState, readControlState, replayBlindHostControl } from './control-replay';
-import { admissionPolicy, GENESIS_KEY, isParanoid, readStoredGenesisBytes, rosterMembers } from './control-state';
+import { readControlState } from './control-replay';
+import { admissionPolicy, isParanoid, readStoredGenesisBytes, rosterMembers } from './control-state';
 import { notifyDiscoveryWatchers } from './discovery';
 import type { Env } from './env';
 import { createVersion, storeContent, type VersionFile } from './files';
+import { GROUP_ID_RE } from './groups/org-groups';
 import { getAccountHomes, setHomeTendril, type AccountHomes } from './home-tendrils';
 import { hostAttestationKey, requireHostAttestationIdentity } from './host-attestation';
 import { HttpError, isPlainObject, json, readJson } from './http';
-import { generateWrapKeyPair } from './mcp-crypto';
 import { createOwnerPage } from './owner-pages';
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot } from './release-tree';
 import { semanticPageSubdomain, setPageSubdomain } from './subdomains';
@@ -201,8 +203,8 @@ registerCloudParticipantRole(STEWARD_ROLE);
 /**
  * Internal DO bootstrap (`POST https://tendril.internal/steward/bootstrap`):
  * loads the compiled Home bundle directly from `t.env.ASSETS` (zero base64 JSON over Worker→DO),
- * stores assets in R2, initializes private Chronolog genesis with Cloud Steward as founding admin,
- * and signs the initial on-log `$publications` release with verified `treeRoot`.
+ * stores the public setup shell in R2. The owner browser creates and signs the authority
+ * genesis initialization; the host never creates controller or epoch keys.
  */
 export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Response> {
   const body = await readJson(req, 16 * 1024) as {
@@ -213,7 +215,7 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     mode?: StewardMode;
   };
   const accountId = typeof body.accountId === 'string' ? body.accountId : t.db.get<string | null>('owner_account', null);
-  if (!accountId) throw new HttpError(400, 'missing_owner');
+  if (!accountId || accountId !== t.db.get<string | null>('owner_account', null)) throw new HttpError(400, 'missing_owner');
   if (readStoredGenesisBytes(t) !== null) throw new HttpError(409, 'application_initialized');
 
   const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'My Home';
@@ -233,6 +235,8 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   const definition = JSON.parse(decoder.decode(defBytes)) as HomeBundleDefinition;
 
   const appId = selectedApplication(t).id;
+  const homeSetup: HomeSetup = {format:HOME_SETUP_FORMAT,kind:org?'organization':'personal',scope:org?scope:'account',pageId:t.tid,applicationId:appId,...(org?{organizationGroup:scope}:{})};
+  if (org && !GROUP_ID_RE.test(scope)) throw new HttpError(400,'home_scope_invalid');
   const pageUrlValue = t.mainPageUrl();
   const ent = await getAccountEntitlements(t.env, accountId, t.now()).catch(() => null);
   const pageLimit = ent?.quotas.pageStorageBytes;
@@ -254,7 +258,11 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     page_url: pageUrlValue,
     serviceOrigin: baseOrigin,
     params: { title: name, scope },
-    ...(definition.groups ? { groups: definition.groups } : {}),
+    homeSetup,
+    ...(definition.groups ? { groups: org ? {
+      ...definition.groups,
+      access: { ...(definition.groups.access as Record<string, unknown>), members: ['role:admin'], agents: false },
+    } : definition.groups } : {}),
   };
   const configBytes = encoder.encode(JSON.stringify(configObj, null, 2) + '\n');
   const storedConfig = await storeContent(t, blob(configBytes), 'application/json', { pageLimit });
@@ -263,119 +271,23 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
 
   const computedTreeRoot = releaseTreeRoot(entries);
   let version = 0;
-  await createVersion(t, versionMap, null, `owner:${accountId}`, {
-    entry: 'index.html',
-    beforeCommit: async () => {},
-    commit: v => { version = v; setVersionTreeRoot(t, v, computedTreeRoot); },
-  });
-
-  const identity = await createSigningIdentity();
-  const exported = await exportSigningIdentity(identity);
-  const wrap = await generateWrapKeyPair();
-  const accounts = await admissionAccounts(t);
-
-  const imports: Record<string, string> = {};
-  const topics: Record<string, LogTopicSeed> = {};
-  for (const [topicName, binding] of Object.entries(definition.topics ?? {})) {
-    // Bind public control overlays (`$admission`, `$publications`) and the default `home` topic at genesis;
-    // owner-only `homeRecovery` lives in the `recovery` key group (`agents: false`) materialized on owner visit.
-    if (!topicName.startsWith('$') && topicName !== 'home') continue;
-    topics[topicName] = {
-      module: binding.module,
-      ...(binding.export !== undefined ? { export: binding.export } : {}),
-      ...(binding.initialState !== undefined ? { initialState: binding.initialState } : {}),
-    };
-    const src = definition.imports?.[binding.module];
-    if (typeof src === 'string') imports[binding.module] = src;
-  }
-
-  const created = await createLogGenesis({
-    creator: {
-      publicKey: exported.publicKey,
-      wrapKey: wrap.publicKeyHex,
-      subject: 'agent',
-      label: STEWARD_LABEL,
-      scopes: ['steward'],
-      reader: true,
-      writer: false,
-      administrator: false,
-      publisher: true,
-    } as any,
-    privateLog: true,
-    enableBranches: true,
-    fuel: 'metered',
-    admission: {
-      hostKey,
-      mode: 'attested',
-      accounts,
-      grant: { reader: true, writer: true, administrator: true, publisher: true },
-      agentGrant: {
-        reader: definition.agentGrant?.reader ?? true,
-        writer: definition.agentGrant?.writer ?? true,
-        administrator: definition.agentGrant?.administrator ?? false,
-        publisher: definition.agentGrant?.publisher ?? false,
-      },
-      invites: [],
-      ...(org ? { groupPolicy: { rules: [{ group: org, role: 'writer' }] } } : {}),
-    } as any,
-    ...(Object.keys(imports).length ? { imports } : {}),
-    ...(Object.keys(topics).length ? { topics } : {}),
-  });
-
-  const state = await replayBlindHostControl({
-    genesisBytes: created.genesisBytes,
-    publicCas: created.casNodes,
-    publicOps: [],
-    checkpoints: [],
-  });
-  const acceptedCas = created.casNodes.filter(n => state.control.referencedCasHashes.has(n.hash));
-  const wrapPrivateHex = bytesToHex(wrap.privateKeyBytes);
-  const epoch0Hex = created.epoch0Key ? bytesToHex(created.epoch0Key) : undefined;
-  wrap.privateKeyBytes.fill(0);
-  created.epoch0Key?.fill(0);
-
-  const sortedFiles = [...versionMap.values()]
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-    .map(({ path, hash, size, type }) => ({ path, hash, size, type }));
-
   await withAuthorityMutation(t, async () => {
-    await saveCloudParticipantRecord<StewardConfig>(t, {
-      id: STEWARD_PARTICIPANT_ID,
-      kind: 'steward',
-      publicKey: exported.publicKey,
-      signingPrivateKeyHex: exported.privateKey,
-      wrapPublicKey: wrap.publicKeyHex,
-      wrapPrivateKeyHex: wrapPrivateHex,
-      ...(epoch0Hex ? { epoch0KeyHex: epoch0Hex } : {}),
-      label: STEWARD_LABEL,
-      config: { mode },
+    if (readStoredGenesisBytes(t) !== null) throw new HttpError(409, 'application_initialized');
+    const reserved = t.db.get<HomeSetup | null>(HOME_SETUP_KEY, null);
+    if (reserved && JSON.stringify(reserved) !== JSON.stringify(homeSetup)) throw new HttpError(409, 'home_setup_conflict');
+    if (reserved && t.db.get<number>('current', 0) > 0) { version = t.db.get<number>('current', 0); return; }
+    await createVersion(t, versionMap, null, `owner:${accountId}`, {
+      entry: 'index.html', beforeCommit: async () => {},
+      commit: v => {
+        version = v;
+        setVersionTreeRoot(t, v, computedTreeRoot);
+        t.db.set(HOME_SETUP_KEY, homeSetup);
+        t.db.set('application_configuration', { executionProfile: 'home-owner-v1' });
+        addActivity(t, { kind: 'home_setup_reserved', summary: 'Home setup reserved; waiting for its owner device to establish controller authority', by: `owner:${accountId}` });
+      },
     });
-    t.transaction(() => {
-      t.db.set(GENESIS_KEY, authorityRecord(created.genesisBytes));
-      for (const node of acceptedCas) {
-        t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
-      }
-      prunePendingAdmissions(t, state);
-      reconcileHostEffects(t, state);
-      notifyDiscoveryWatchers(t, 'c');
-      commitControlState(t, state);
-      addActivity(t, {
-        kind: 'steward_bootstrap',
-        summary: `Cloud Steward initialized Home Tendril (${mode === 'stay' ? 'staying on board for device admittance' : 'ready for first-device handover'})`,
-        by: `owner:${accountId}`,
-      });
-    });
-    // Sign the initial `$publications` release on-log so this Home is immediately `$publications`-managed.
-    await runCloudParticipantSession(t, STEWARD_PARTICIPANT_ID, async session => {
-      await session.publishRelease({
-        entry: 'index.html',
-        files: sortedFiles,
-        treeRoot: computedTreeRoot,
-      });
-    }, { includeAppHistory: false });
   });
-
-  return json({ id: t.tid, version, logId: created.logId, stewardPublicKey: exported.publicKey, mode, treeRoot: computedTreeRoot }, 201);
+  return json({id:t.tid,version,logId:null,stewardPublicKey:'',mode,treeRoot:computedTreeRoot,homeSetup},201);
 }
 
 async function readAssetBytes(env: Env, origin: string, path: string): Promise<Uint8Array> {
@@ -399,8 +311,8 @@ const provisionInFlight = new Map<string, Promise<{
 }>>();
 
 /**
- * Allocate, bootstrap, publish, and designate a Personal or Organization Home Tendril
- * backed by the Cloudflare-hosted Steward — zero CLI required.
+ * Allocate, publish a setup shell, and designate a Personal or Organization Home.
+ * Its owner browser establishes native controller authority — zero CLI required.
  * Single-flight per `(accountId, org)` prevents double-click / concurrent-tab duplicate Homes.
  */
 export async function provisionHomeWithSteward(
@@ -444,20 +356,32 @@ async function provisionHomeWithStewardInner(
   const org = options.org;
   const mode: StewardMode = options.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
 
-  if (!options.replaceExisting && !org) {
+  let resolvedOrgScope: string | null = null;
+  if (org) {
+    const { resolveOrgScope } = await import('./home-tendrils');
+    const resolved = await resolveOrgScope(env, options.accountId, org);
+    const manager = await env.ACCOUNTS.prepare('SELECT 1 FROM org_home_managers WHERE scope_id = ? AND account_id = ?')
+      .bind(resolved.scope, options.accountId).first();
+    if (!manager) throw new HttpError(403, 'org_home_manager_required', 'Organization Home management requires delegation.');
+    resolvedOrgScope = resolved.scope;
+  }
+
+  if (!options.replaceExisting) {
     const existingHomes = await getAccountHomes(env, options.accountId).catch(() => ({ account: null, orgs: [] }));
-    if (existingHomes.account) {
-      const h = existingHomes.account;
-      const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(h.id)).fetch(new Request('https://tendril.internal/account/summary', {
+    const existing = resolvedOrgScope
+      ? existingHomes.orgs.find(o => o.scope === resolvedOrgScope) ?? null
+      : existingHomes.account;
+    if (existing) {
+      const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(existing.id)).fetch(new Request('https://tendril.internal/account/summary', {
         headers: { 'x-account-id': options.accountId },
       })).catch(() => null);
       const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string } : null;
       return {
-        id: h.id,
-        name: h.name || 'My Home',
-        page_url: summary?.bare_url ?? h.bare_url,
-        open_url: summary?.open_url ?? h.bare_url,
-        bare_url: summary?.bare_url ?? h.bare_url,
+        id: existing.id,
+        name: existing.name || (resolvedOrgScope ? `${resolvedOrgScope.split(':').pop()} Home` : 'My Home'),
+        page_url: summary?.bare_url ?? existing.bare_url,
+        open_url: summary?.open_url ?? existing.bare_url,
+        bare_url: summary?.bare_url ?? existing.bare_url,
         mode,
         stewardPublicKey: '',
         home: existingHomes,
@@ -465,20 +389,12 @@ async function provisionHomeWithStewardInner(
     }
   }
 
-  if (org) {
-    const { resolveOrgScope } = await import('./home-tendrils');
-    const resolved = await resolveOrgScope(env, options.accountId, org);
-    const manager = await env.ACCOUNTS.prepare('SELECT 1 FROM org_home_managers WHERE scope_id = ? AND account_id = ?')
-      .bind(resolved.scope, options.accountId).first();
-    if (!manager) throw new HttpError(403, 'org_home_manager_required', 'Organization Home management requires delegation.');
-  }
-
   const title = (options.name?.trim() || (org ? `${org.split(':').pop()} Home` : 'My Home')).slice(0, 80);
   const created = await createOwnerPage(env, options.accountId, {
     name: title,
     icon: '🏠',
     theme_color: '#165c43',
-    activitySummary: org ? `Created ${org} Home Tendril with Cloud Steward` : 'Created Personal Home Tendril with Cloud Steward',
+    activitySummary: org ? `Reserved ${org} Home for owner controller setup` : 'Reserved Personal Home for owner controller setup',
   });
 
   const subCandidate = semanticPageSubdomain(org ? `home-${org.split(':').pop()}` : 'home', created.id, env);
@@ -489,7 +405,7 @@ async function provisionHomeWithStewardInner(
   const bootRes = await env.TENDRIL.get(env.TENDRIL.idFromName(created.id)).fetch(new Request('https://tendril.internal/steward/bootstrap', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ accountId: options.accountId, name: title, scope: org ? `org:${org}` : 'account', org, mode }),
+    body: JSON.stringify({ accountId: options.accountId, name: title, scope: resolvedOrgScope ?? 'account', org, mode }),
   }));
   if (!bootRes.ok) {
     const err = await bootRes.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;

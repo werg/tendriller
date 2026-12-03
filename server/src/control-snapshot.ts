@@ -7,7 +7,7 @@
  * object) and serves it inside the 1-RTT bootstrap (`GET _tendril/application?bootstrap=1`)
  * beside every control op (the device folds only those newer than the bundle and verifies or
  * audits it with the covered ones). The host never vouches for it: a device decides trust from
- * the seal and its own verified control state under `$admission.snapshotTrust`. The host only
+ * independent replay of the covered original history. The host only
  * refuses what it can check cheaply against its own blind replay:
  * - the sealer is an admitted, unblocked reader;
  * - the bundle covers exactly the control ops the host holds and its roots equal the host's
@@ -23,7 +23,7 @@ import { authorityRecord } from '../../contract/authority.mjs';
 import type { Principal } from './access';
 import { CONTROL_CAS_LIMITS, freshAuthorityAccess, withAuthorityMutation } from './authority';
 import { readComputedControlCas, readControlState, withControlCandidate } from './control-replay';
-import { isBlocked, isReader, listControlCasRows, requirePrincipalRole, snapshotTrust, storedKernelOp, type ControlState } from './control-state';
+import { isBlocked, isReader, listControlCasRows, requirePrincipalRole, isParanoid, storedKernelOp, type ControlState } from './control-state';
 import { scheduleHistoryArchive, verifiedSealClaim, type SealClaim } from './history-archive';
 import { blob } from './bytes';
 import { HttpError, json, readBody } from './http';
@@ -67,7 +67,7 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
   if (!state) throw new HttpError(409, 'application_uninitialized');
   requirePrincipalRole(t, state, principal, 'read');
   if (!state.genesis.privateLog) throw new HttpError(400, 'invalid_snapshot', 'Control snapshots are for private logs; a public log has one partition');
-  if (snapshotTrust(state) === 'none') throw new HttpError(403, 'snapshots_disabled', 'This page trusts no snapshot (paranoid mode or snapshot trust none); every device replays its history.');
+  if (isParanoid(state)) throw new HttpError(403, 'snapshots_disabled', 'This page disables hosted snapshot distribution in paranoid mode.');
   const raw = new Uint8Array(rawBuf);
   const header = await readSnapshotBundleHeader(raw, state.logId).catch(() => null);
   if (!header || header.scope !== 'control') throw new HttpError(400, 'invalid_snapshot', 'Invalid control snapshot bundle');
@@ -135,7 +135,7 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
 /** The stored control bundle the host serves now, or null (none, trust `none`, or its sealer is no longer a reader). */
 export function servedControlSnapshotMeta(t: Tendril, state: ControlState): StoredControlSnapshotMeta | null {
   const meta = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
-  if (!meta || snapshotTrust(state) === 'none' || !isReader(state, meta.sealer)) return null;
+  if (!meta || isParanoid(state) || !isReader(state, meta.sealer)) return null;
   return meta;
 }
 
@@ -188,7 +188,7 @@ export async function bootstrapControlSnapshot(t: Tendril, state: ControlState):
   readonly executionState: Readonly<Record<string, string>>;
 } | null> {
   const meta = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
-  if (!meta || !t.env.FILES || snapshotTrust(state) === 'none') return null;
+  if (!meta || !t.env.FILES || isParanoid(state)) return null;
   // A sealer removed since is no longer served (devices would judge its bundle on its own anyway).
   if (!isReader(state, meta.sealer)) return null;
   const cached = await immutableObject(t.env, objectKey(t, meta.hash), { sha256: meta.hash, expectedBytes: meta.size, context: t.ctx }).catch(() => null);

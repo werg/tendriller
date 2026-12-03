@@ -73,7 +73,7 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
   assert.equal(nextCred.wrapKey, wrap.publicKey);
 });
 
-// A workspace stores one validated X-Wing public key and its private seed.
+// A workspace stores one validated ML-KEM-768 public key and its private seed.
 async function workspaceWithWrapRecord(t, wrapRecord) {
   const dir = await mkdtemp(join(tmpdir(), 'ws-reenroll-wrap-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -105,7 +105,7 @@ const ownerReenroll = (dir, registered) => reenrollWorkspace(dir, {
   },
 });
 
-test('reenroll retains one X-Wing pair and registers exactly its public key', async t => {
+test('reenroll retains one ML-KEM-768 pair and registers exactly its public key', async t => {
   const { createWrapKeyPair } = await import('@chronolog/peer-session');
   const pair = await createWrapKeyPair();
   const record = { publicKey: pair.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') };
@@ -114,7 +114,7 @@ test('reenroll retains one X-Wing pair and registers exactly its public key', as
   const result = await ownerReenroll(dir, registered);
   assert.equal(result.publicKey, signer.publicKey);
   assert.equal(result.wrapKey, record.publicKey);
-  assert.match(result.wrapKey, /^[0-9a-f]{2432}$/);
+  assert.match(result.wrapKey, /^[0-9a-f]{2368}$/);
   const saved = JSON.parse(await readFile(join(agentDir, 'wrap-key.json'), 'utf8'));
   assert.deepEqual(saved, record);
   assert.equal((await stat(join(agentDir, 'wrap-key.json'))).mode & 0o777, 0o600);
@@ -127,7 +127,7 @@ test('reenroll retains one X-Wing pair and registers exactly its public key', as
   assert.equal((await ownerReenroll(dir, registered)).wrapKey, record.publicKey);
 });
 
-test('reenroll refuses mismatched X-Wing public and private keys without modifying storage', async t => {
+test('reenroll refuses mismatched ML-KEM-768 public and private keys without modifying storage', async t => {
   const { createWrapKeyPair } = await import('@chronolog/peer-session');
   const pair = await createWrapKeyPair(), other = await createWrapKeyPair();
   const damaged = { publicKey: other.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') };

@@ -52,7 +52,7 @@ test('host sync follows complete CAS digests without splitting post-quantum keys
   } });
   let handle;
   try {
-    await (await session.command('say', JSON.stringify({ publicKey: 'ab'.repeat(1952), wrapKey: 'cd'.repeat(1216),
+    await (await session.command('say', JSON.stringify({ publicKey: 'ab'.repeat(1952), wrapKey: 'cd'.repeat(1184),
       signature: 'ef'.repeat(3309), content: `cas:sha256-${digest}` }))).materialized();
     handle = acquireHostSync(observed, { syncEndpoint: { baseUrl: 'https://host.test/_tendril',
       fetch: (url, init) => host.handler(new Request(url, init)) } });
@@ -246,7 +246,7 @@ test('after a snapshot import a round fetches only envelopes it does not cover; 
     const header = await readSnapshotBundleHeader(bundle, writer.logId);
     assert.ok(header.envelopes.count >= 6 && hosted - header.envelopes.count === 2, 'the host holds the covered history and two newer envelopes');
 
-    assert.equal(await fresh.importMaterializedSnapshot(bundle), true, 'adopted provisionally');
+    assert.equal(await fresh.importMaterializedSnapshot(bundle), true, 'staged for independent verification');
     const rounds = [];
     onHostRound(fresh, round => rounds.push(round));
     handle = acquireHostSync(fresh, peers);
@@ -257,12 +257,14 @@ test('after a snapshot import a round fetches only envelopes it does not cover; 
     assert.equal(rounds.at(-1).mailbox.converged, true, 'and proves the mailbox converged');
     assert.equal(rounds.at(-1).mailbox.pulled, 2);
     assert.ok(Number.isSafeInteger(rounds.at(-1).requests.mailbox), 'the round names its last mailbox request');
-    assert.deepEqual((await fresh.query('notes')).value.length, 8, 'the snapshot plus the newer envelopes: everything reads at once');
+    const beforeBackfill = (await fresh.query('notes')).value.length;
+    assert.ok(beforeBackfill <= fresh.factIds('private').size, 'reads derive only held signed envelopes');
 
-    // The covered envelopes follow, so the provisional snapshot can be verified by replay.
+    // The covered envelopes follow, so the pending snapshot can be verified by replay.
     await until(() => fresh.factIds('private').size === hosted, 'covered envelopes fetched in the background');
     await fresh.settleProvisionalSnapshot().catch(() => {});
     assert.equal(fresh.snapshotProvisional, false, 'the replay settled the snapshot');
+    assert.equal((await fresh.query('notes')).value.length, 8, 'original history establishes the complete state');
     assert.deepEqual(fresh.status.snapshotRejections ?? [], []);
     replies.length = 0;
     await handle.synchronize();

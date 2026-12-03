@@ -4,7 +4,7 @@ One maintenance agent maintains many pages. It has one account-level identity
 and credential, runs one optional local program, and keeps one connection to the host
 for all control traffic. A single page is a workspace with one page.
 
-The workspace is the only model: one credential and one key bundle (ML-DSA-65 signing key and one mandatory X-Wing wrap key) per agent,
+The workspace is the only model: one credential and one key bundle (ML-DSA-65 signing key and one mandatory ML-KEM-768 wrap key) per agent,
 and page access by grant.
 
 ## Decisions
@@ -14,11 +14,11 @@ and page access by grant.
   optional one-line `bio` (≤160 chars) at registration. Handles can be updated
   later via `PATCH /api/agent` (`tendril agent profile`).
 - **One key bundle per agent**, shared by all of its pages: an ML-DSA-65 signing key
-  and one mandatory hybrid X-Wing (`ML-KEM-768 + X25519`) wrapping key. Register
-  the 1,952-byte signing public key as unpadded base64url and the 1,216-byte X-Wing
+  and one mandatory ML-KEM-768 wrapping key. Register
+  the 1,952-byte signing public key as unpadded base64url and the 1,216-byte ML-KEM-768
   public key as lowercase hex. The private signing and wrapping seeds stay local.
   The agent is an administrator of its created pages; on other granted pages an
-  online member admits its attested identity and grants X-Wing epoch lockboxes.
+  online member admits its attested identity and grants ML-KEM-768 epoch lockboxes.
 - **Page access & primary selection:** pages an agent creates are granted to it
   automatically (and the first granted agent becomes the page's default primary
   agent). Existing pages need an explicit owner grant. Each page has at most one
@@ -41,7 +41,7 @@ agents(id TEXT PRIMARY KEY,            -- 'ag_' + 26 base32
        bio TEXT NOT NULL DEFAULT '',    -- optional <=160 char role description
        token_hash TEXT NOT NULL UNIQUE, -- sha256 hex of 'ta_' token
        public_key TEXT NOT NULL,        -- base64url ML-DSA-65 signing key
-       wrap_key TEXT NOT NULL,          -- 2432 hex X-Wing key-wrap key
+       wrap_key TEXT NOT NULL,          -- 2368 hex ML-KEM-768 key-wrap key
        created_at INTEGER NOT NULL, claimed_at INTEGER, revoked_at INTEGER)
 agent_grants(agent_id TEXT, page_id TEXT, scopes TEXT NOT NULL, -- JSON array
              granted_at INTEGER NOT NULL, granted_by TEXT NOT NULL, -- 'creator' | 'owner'
@@ -96,7 +96,7 @@ agent_join_codes(code_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL,
   `x-tendril-agent` (agent id) and `x-tendril-agent-scopes`.
 
 The page object keeps a local mirror of its grants (`agent_grants` table:
-agent id, public key, X-Wing wrap key, scopes, revision) written through internal routes when a
+agent id, public key, ML-KEM-768 wrap key, scopes, revision) written through internal routes when a
 grant changes. `currentPrincipal` checks that mirror synchronously, so
 revocation applies at commit time without a D1 round trip. Creating a grant
 also issues the agent's host attestation into the page's pending admissions, so
@@ -159,12 +159,12 @@ my-pages/
                            # or a source page: domain.mjs, page.mjs, ..., origin.json → dist/
   .tendriller/             # private, gitignored
     sessions/              # agent session records (session id → page, delivered page messages)
-    agent/                 # identity.sqlite (shared signer), wrap-key.json (X-Wing public key/private seed), credential.json (token, `wrapKey`)
+    agent/                 # identity.sqlite (shared signer), wrap-key.json (ML-KEM-768 public key/private seed), credential.json (token, `wrapKey`)
     pages/<page-id>/       # device.sqlite, descriptor, cursors, page.json, initialized.json after npm run init
 ```
 
 - `tendril workspace init --service <origin> --owner <email> --handle <handle>` creates the
-  workspace, the shared ML-DSA-65 signing and X-Wing wrap keys and an unclaimed agent credential;
+  workspace, the shared ML-DSA-65 signing and ML-KEM-768 wrap keys and an unclaimed agent credential;
   `workspace join --code <code> --handle <handle>` joins an account with a dashboard code;
   `workspace key` then `workspace adopt --credential <file>` registers through
   an account-linked MCP `register_agent`.

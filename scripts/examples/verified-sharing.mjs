@@ -29,12 +29,13 @@ async function open(created, device) {
   sessions.add(session);
   return session;
 }
-async function create(topic, module, initialState) {
+async function create({topic, module, initialState, authority = false}) {
   const store = new MemoryBytesStore();
   const device = await openApplicationDevice({store,create:true});
   const created = await createLogGenesis({privateLog:false,
     creator:{publicKey:device.identity.publicKey,wrapKey:device.wrapKey.publicKey,reader:true,writer:true,administrator:true},
-    imports:{example:module}, topics:{[topic]:{module:'example',initialState}},
+    ...(topic ? {imports:{example:module}, topics:{[topic]:{module:'example',initialState}}} : {}),
+    ...(authority ? {authority:{format:'chronolog-authority/v1',controllers:[device.identity.publicKey],threshold:1}} : {}),
   });
   return {created, store, session:await open(created,device)};
 }
@@ -43,17 +44,23 @@ async function accepted(operation) {
 }
 
 try {
-  const authority = await create('$registry',ownedValue,{active:true});
-  const project = await create('$project',ownedValue,{milestones:[{title:'First shared release',done:false}]});
-  const home = await create('overview',homeView,null);
-  const grant = {kind:'json-path',topic:'$registry',path:['active']};
+  const authority = await create({authority:true});
+  const project = await create({topic:'$project',module:ownedValue,initialState:{milestones:[{title:'First shared release',done:false}]}});
+  const home = await create({topic:'overview',module:homeView,initialState:null});
+  const issued=await authority.session.authority.endorse({operationId:'example-device',command:{action:'issue',epoch:'root',
+    grant:{nonce:Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('hex'),publicKey:home.session.identity.publicKey,
+      wrapKey:home.session.device.wrapKey.publicKey,capabilities:['member'],audiences:'any',outbox:[]}}});
+  await accepted(issued.operation);
+  const grant = {kind:'authority',query:{kind:'authorized',generation:issued.id,publicKey:home.session.identity.publicKey,
+    wrapKey:home.session.device.wrapKey.publicKey,target:home.session.logId,capability:'member'}};
   const summary = {kind:'query',topic:'$project',input:{kind:'summary'}};
-  for (const [producer,name,projection] of [[authority,'device-authority',grant],[project,'project',summary]]) {
+  await accepted(home.session.observations.connect({name:'device-authority',source:authority.session.logId,projection:grant}));
+  for (const [producer,name,projection] of [[project,'project',summary]]) {
     await accepted(producer.session.observations.defineExport({name,projection,recipients:[home.session.logId],disclosure:'full-replay'}));
     await accepted(home.session.observations.connect({name,source:producer.session.logId,projection,exportName:name}));
   }
   const packets = await Promise.all([
-    authority.session.observations.share('device-authority',home.session.logId),
+    authority.session.authority.export(grant.query),
     project.session.observations.share('project',home.session.logId),
   ]);
   await authority.session.close();
@@ -69,8 +76,9 @@ try {
   assert.equal((await replica.query('overview')).value.note,'Provisional note');
 
   authority.session = await open(authority.created,await openApplicationDevice({store:authority.store}));
-  await accepted(authority.session.submit({updates:[{topic:'$registry',input:{active:false}}],awaitMaterialized:true}));
-  await home.session.observations.receive(await authority.session.observations.share('device-authority',home.session.logId));
+  const revoked=await authority.session.authority.endorse({operationId:'example-revoke',command:{action:'revoke',epoch:'root',generation:issued.id}});
+  await accepted(revoked.operation);
+  await home.session.observations.receive(await authority.session.authority.export(grant.query));
   await replica.mergeFacts(await home.session.exportFacts());
   assert.equal((await home.session.query('overview')).value.note,null);
   assert.equal((await replica.query('overview')).value.note,null);
