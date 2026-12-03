@@ -748,7 +748,7 @@ export function renderBillingDashboardHtml(view: BillingDashboardView): string {
   return renderShell({ title: "Plan & usage", body, script, width: "wide", extraCss: BILLING_CSS });
 }
 
-async function renderBillingDashboard(req: Request, env: Env, url: URL, accountId: string, email: string | null): Promise<Response> {
+export async function getAccountBillingData(env: Env, accountId: string, email: string | null) {
   const db = env.ACCOUNTS;
   const [ent, pageStats, agentStats, mcpPageStats, subdomainStats, storageStats] = await Promise.all([
     getAccountEntitlements(env, accountId),
@@ -766,20 +766,145 @@ async function renderBillingDashboard(req: Request, env: Env, url: URL, accountI
     db.prepare("SELECT reserved, payg_enabled FROM accounts WHERE id = ?")
       .bind(accountId).first<{ reserved: number; payg_enabled: number }>(),
   ]);
+  const spec = planSpec(ent.plan);
+  const sub = ent.subscription;
+  const effectiveMcpCalls = ent.premiumGrant ? ent.usage.mcpCalls : Math.max(0, ent.usage.mcpCalls - ent.usage.complimentaryMcpCalls);
+  const effectiveMediaBytes = ent.premiumGrant ? ent.usage.mediaBytes : Math.max(0, ent.usage.mediaBytes - ent.usage.complimentaryMediaBytes);
+  return {
+    accountId,
+    email,
+    plan: ent.plan,
+    billingPlan: ent.billingPlan,
+    planName: spec.name,
+    tagline: spec.tagline,
+    unlimitedHost: ent.unlimitedHost,
+    inGracePeriod: ent.inGracePeriod,
+    premiumGrant: ent.premiumGrant ? { plan: ent.premiumGrant.plan, expiresAt: ent.premiumGrant.expiresAt } : null,
+    subscription: sub ? {
+      status: sub.status,
+      planId: sub.planId,
+      billingInterval: sub.billingInterval,
+      periodEnd: sub.periodEnd,
+      cancelAtPeriodEnd: sub.cancelAtPeriodEnd,
+      graceUntil: sub.graceUntil,
+    } : null,
+    quotas: ent.quotas,
+    usage: {
+      period: ent.usage.period,
+      resetsAt: ent.usage.resetsAt,
+      activePages: pageStats?.pages ?? 0,
+      residents: pageStats?.residents ?? 0,
+      agents: agentStats?.n ?? 0,
+      mcpPages: mcpPageStats?.n ?? 0,
+      subdomains: subdomainStats?.n ?? 0,
+      storageBytes: storageStats?.reserved ?? 0,
+      mcpCalls: effectiveMcpCalls,
+      relayMs: ent.usage.relayMs,
+      mediaBytes: effectiveMediaBytes,
+    },
+    payg: {
+      allowed: ent.quotas.paygAllowed,
+      enabled: ent.paygEnabled,
+      optedIn: Boolean(storageStats?.payg_enabled),
+      spendCapCents: ent.paygSpendCapCents,
+      overageCents: ent.overage.totalCents,
+      mediaCentsPerGb: ent.quotas.paygMediaCentsPerGb,
+      mcpCentsPer10k: ent.quotas.paygMcpCentsPer10k,
+    },
+    checkoutLive: Boolean(env.POLAR_ACCESS_TOKEN && env.POLAR_PRODUCTS_JSON),
+    portalLive: Boolean(env.POLAR_ACCESS_TOKEN && (sub?.customerId || sub?.subscriptionId)),
+    ent,
+  };
+}
 
+export async function startAccountCheckout(
+  env: Env,
+  options: { accountId: string; email: string | null; plan: unknown; interval: unknown; customerIp: string | null; returnPath?: string },
+) {
+  const plan = options.plan === "team" ? "team" : options.plan === "pro" ? "pro" : null;
+  const interval: BillingInterval = options.interval === "year" ? "year" : "month";
+  if (!plan) throw new HttpError(400, "bad_request", "Select pro or team plan.");
+  const origin = publicBase(env);
+  const ret = options.returnPath ?? "/";
+  const sep = ret.includes("?") ? "&" : "?";
+  return createPolarCheckout(env, {
+    accountId: options.accountId,
+    email: options.email,
+    plan,
+    interval,
+    customerIp: options.customerIp,
+    successUrl: `${origin}${ret}${sep}checkout=success`,
+    returnUrl: `${origin}${ret}`,
+  });
+}
+
+export async function startAccountPortal(env: Env, accountId: string, returnPath = "/") {
+  const sub = await env.ACCOUNTS.prepare("SELECT customer_id FROM subscriptions WHERE account_id = ?")
+    .bind(accountId).first<{ customer_id: string | null }>();
+  const origin = publicBase(env);
+  return createPolarCustomerSession(env, {
+    accountId,
+    customerId: sub?.customer_id,
+    returnUrl: `${origin}${returnPath}`,
+  });
+}
+
+export async function updateAccountPayg(env: Env, accountId: string, params: Record<string, unknown>) {
+  const enabled = params.payg_enabled === true || params.payg_enabled === "1" || params.payg_enabled === "true" || params.payg_enabled === "on";
+  if (enabled) {
+    const ent = await getAccountEntitlements(env, accountId);
+    if (!ent.quotas.paygAllowed) {
+      throw new HttpError(402, "plan_required", "Pay-as-you-go overage requires a paid Pro or Team plan without an active complimentary grant.");
+    }
+  }
+  const uncapped = params.uncapped === true || params.uncapped === "1" || params.uncapped === "true" || params.uncapped === "on" || params.spend_cap_cents === null;
+  let capSpecified = true;
+  let capCents: number | null = DEFAULT_PAYG_SPEND_CAP_CENTS;
+  if (uncapped) {
+    capCents = null;
+  } else if (params.spend_cap_cents !== undefined && params.spend_cap_cents !== "") {
+    const parsed = Number(params.spend_cap_cents);
+    if (!Number.isSafeInteger(parsed) || parsed < 100 || parsed > 1_000_000) {
+      throw new HttpError(400, "invalid_spend_cap", "Spend cap must be between $1 and $10,000 (or disabled).");
+    }
+    capCents = parsed;
+  } else if (params.spend_cap_usd !== undefined && params.spend_cap_usd !== "") {
+    const usd = Number(params.spend_cap_usd);
+    if (!Number.isFinite(usd) || usd < 1 || usd > 10_000) {
+      throw new HttpError(400, "invalid_spend_cap", "Spend cap must be between $1 and $10,000 (or disabled).");
+    }
+    capCents = Math.round(usd * 100);
+  } else {
+    capSpecified = false;
+  }
+  let storedCapCents: number | null = capCents;
+  if (capSpecified) {
+    await env.ACCOUNTS.prepare("UPDATE accounts SET payg_enabled = ?, payg_spend_cap_cents = ? WHERE id = ?")
+      .bind(enabled ? 1 : 0, capCents, accountId).run();
+  } else {
+    const updated = await env.ACCOUNTS.prepare(
+      "UPDATE accounts SET payg_enabled = ? WHERE id = ? RETURNING payg_spend_cap_cents",
+    ).bind(enabled ? 1 : 0, accountId).first<{ payg_spend_cap_cents: number | null }>();
+    storedCapCents = updated ? updated.payg_spend_cap_cents : DEFAULT_PAYG_SPEND_CAP_CENTS;
+  }
+  return { payg_enabled: enabled, payg_spend_cap_cents: storedCapCents };
+}
+
+async function renderBillingDashboard(req: Request, env: Env, url: URL, accountId: string, email: string | null): Promise<Response> {
+  const data = await getAccountBillingData(env, accountId, email);
   const { body, script } = renderBillingDashboardContent({
     accountId,
     email,
-    ent,
-    pagesUsed: pageStats?.pages ?? 0,
-    residentsUsed: pageStats?.residents ?? 0,
-    agentsUsed: agentStats?.n ?? 0,
-    mcpPagesUsed: mcpPageStats?.n ?? 0,
-    subdomainsUsed: subdomainStats?.n ?? 0,
-    storageUsed: storageStats?.reserved ?? 0,
-    paygOptedIn: Boolean(storageStats?.payg_enabled),
-    checkoutLive: Boolean(env.POLAR_ACCESS_TOKEN && env.POLAR_PRODUCTS_JSON),
-    portalLive: Boolean(env.POLAR_ACCESS_TOKEN && (ent.subscription?.customerId || ent.subscription?.subscriptionId)),
+    ent: data.ent,
+    pagesUsed: data.usage.activePages,
+    residentsUsed: data.usage.residents,
+    agentsUsed: data.usage.agents,
+    mcpPagesUsed: data.usage.mcpPages,
+    subdomainsUsed: data.usage.subdomains,
+    storageUsed: data.usage.storageBytes,
+    paygOptedIn: data.payg.optedIn,
+    checkoutLive: data.checkoutLive,
+    portalLive: data.portalLive,
     checkoutSuccess: url.searchParams.get("checkout") === "success",
     saved: url.searchParams.get("saved") === "1",
   });
@@ -825,18 +950,13 @@ export async function routeBillingDashboard(req: Request, env: Env, url: URL): P
       await requireWritesOpen(env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { params } = parseFormOrJson(req, raw);
-      const plan = params.plan === "team" ? "team" : params.plan === "pro" ? "pro" : null;
-      const interval: BillingInterval = params.interval === "year" ? "year" : "month";
-      if (!plan) throw new HttpError(400, "bad_request", "Select pro or team plan.");
-      const origin = publicBase(env);
-      const checkout = await createPolarCheckout(env, {
+      const checkout = await startAccountCheckout(env, {
         accountId: session.accountId,
         email: session.email,
-        plan,
-        interval,
+        plan: params.plan,
+        interval: params.interval,
         customerIp: req.headers.get("CF-Connecting-IP"),
-        successUrl: `${origin}/dashboard/billing?checkout=success`,
-        returnUrl: `${origin}/dashboard/billing`,
+        returnPath: "/dashboard/billing",
       });
       if ((req.headers.get("Accept") ?? "").includes("application/json")) {
         return json({ id: checkout.id, url: checkout.url });
@@ -845,14 +965,7 @@ export async function routeBillingDashboard(req: Request, env: Env, url: URL): P
     }
     if (url.pathname === "/dashboard/billing/portal" && req.method === "POST") {
       sameOrigin(req, env);
-      const sub = await env.ACCOUNTS.prepare("SELECT customer_id FROM subscriptions WHERE account_id = ?")
-        .bind(session.accountId).first<{ customer_id: string | null }>();
-      const origin = publicBase(env);
-      const portal = await createPolarCustomerSession(env, {
-        accountId: session.accountId,
-        customerId: sub?.customer_id,
-        returnUrl: `${origin}/dashboard/billing`,
-      });
+      const portal = await startAccountPortal(env, session.accountId, "/dashboard/billing");
       if ((req.headers.get("Accept") ?? "").includes("application/json")) {
         return json({ url: portal.customer_portal_url });
       }
@@ -863,46 +976,9 @@ export async function routeBillingDashboard(req: Request, env: Env, url: URL): P
       await requireWritesOpen(env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { isJson, params } = parseFormOrJson(req, raw);
-      const enabled = params.payg_enabled === true || params.payg_enabled === "1" || params.payg_enabled === "true" || params.payg_enabled === "on";
-      if (enabled) {
-        const ent = await getAccountEntitlements(env, session.accountId);
-        if (!ent.quotas.paygAllowed) {
-          throw new HttpError(402, "plan_required", "Pay-as-you-go overage requires a paid Pro or Team plan without an active complimentary grant.");
-        }
-      }
-      const uncapped = params.uncapped === true || params.uncapped === "1" || params.uncapped === "true" || params.uncapped === "on" || params.spend_cap_cents === null;
-      let capSpecified = true;
-      let capCents: number | null = DEFAULT_PAYG_SPEND_CAP_CENTS;
-      if (uncapped) {
-        capCents = null;
-      } else if (params.spend_cap_cents !== undefined && params.spend_cap_cents !== "") {
-        const parsed = Number(params.spend_cap_cents);
-        if (!Number.isSafeInteger(parsed) || parsed < 100 || parsed > 1_000_000) {
-          throw new HttpError(400, "invalid_spend_cap", "Spend cap must be between $1 and $10,000 (or disabled).");
-        }
-        capCents = parsed;
-      } else if (params.spend_cap_usd !== undefined && params.spend_cap_usd !== "") {
-        const usd = Number(params.spend_cap_usd);
-        if (!Number.isFinite(usd) || usd < 1 || usd > 10_000) {
-          throw new HttpError(400, "invalid_spend_cap", "Spend cap must be between $1 and $10,000 (or disabled).");
-        }
-        capCents = Math.round(usd * 100);
-      } else {
-        capSpecified = false;
-      }
-      let storedCapCents: number | null = capCents;
-      if (capSpecified) {
-        await env.ACCOUNTS.prepare("UPDATE accounts SET payg_enabled = ?, payg_spend_cap_cents = ? WHERE id = ?")
-          .bind(enabled ? 1 : 0, capCents, session.accountId).run();
-      } else {
-        // Leave payg_spend_cap_cents untouched so an omitted cap never clobbers a concurrent update.
-        const updated = await env.ACCOUNTS.prepare(
-          "UPDATE accounts SET payg_enabled = ? WHERE id = ? RETURNING payg_spend_cap_cents",
-        ).bind(enabled ? 1 : 0, session.accountId).first<{ payg_spend_cap_cents: number | null }>();
-        storedCapCents = updated ? updated.payg_spend_cap_cents : DEFAULT_PAYG_SPEND_CAP_CENTS;
-      }
+      const updated = await updateAccountPayg(env, session.accountId, params);
       if (isJson || (req.headers.get("Accept") ?? "").includes("application/json")) {
-        return json({ ok: true, payg_enabled: enabled, payg_spend_cap_cents: storedCapCents });
+        return json({ ok: true, ...updated });
       }
       return redirect("/dashboard/billing?saved=1", 303);
     }

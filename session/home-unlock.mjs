@@ -334,6 +334,24 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
       })()
         .then(res => {
           try { targetWindow.opener?.postMessage?.({ source: HOME_UNLOCK_SOURCE, type: 'enrolled', logId: enrollPayload.logId, nonce: enrollPayload.nonce, keyring: res?.keyring }, targetHome); } catch {}
+          // Show a calm completion banner so the user knows they can close this tab and return to Home.
+          try {
+            const doc = targetWindow.document;
+            if (doc?.body) {
+              const bar = doc.createElement('div');
+              bar.setAttribute('role', 'status');
+              bar.style.cssText = 'position:fixed;inset:1rem 1rem auto;z-index:99999;max-width:34rem;margin:0 auto;padding:.9rem 1.1rem;border-radius:14px;background:#165c43;color:#fff;font:600 .95rem/1.4 system-ui,sans-serif;display:flex;align-items:center;justify-content:space-between;gap:.75rem;box-shadow:0 12px 32px rgba(0,0,0,.22)';
+              const msg = doc.createElement('span');
+              msg.textContent = 'Instant unlock enabled! You can close this tab and return to Home.';
+              const btn = doc.createElement('button');
+              btn.type = 'button';
+              btn.textContent = 'Close tab';
+              btn.style.cssText = 'border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.15);color:#fff;border-radius:8px;padding:.4rem .75rem;font:inherit;cursor:pointer;white-space:nowrap';
+              btn.onclick = () => { try { targetWindow.close?.(); } catch {} bar.remove(); };
+              bar.append(msg, btn);
+              doc.body.append(bar);
+            }
+          } catch {}
           // Home activates the recovery record after this acknowledgement; the request retries until then.
           if (res?.created) void requestHomeSharing(session,targetHome,{targetWindow,homeWindow:targetWindow.opener}).ready.catch(()=>{});
         })
@@ -342,7 +360,7 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
         });
       return;
     }
-    if (!['waiting-admission','admitted'].includes(state.phase) ||
+    if (!['waiting-admission','admitted','removed'].includes(state.phase) ||
         !state.keyrings?.some(keyring => keyring.scope === 'home')) return;
     attempted = true;
     stop();

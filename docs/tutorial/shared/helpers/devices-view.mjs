@@ -309,15 +309,16 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         !value.members.some(other => other.self && other.attested?.accountId === account)
         ? button('Remove all their devices', async () => {
           const count = value.members.filter(other => other.attested?.accountId === account && other.subject === 'device').length;
-          if (await ask(removeAll, { message: `Remove all ${count} device${count === 1 ? '' : 's'} of ${account}? New ones need an invite or approval again.`, yes: 'Remove all', action: 'remove-account' }))
+          const who = member.email || member.label || 'this person';
+          if (await ask(removeAll, { message: `Remove all ${count} device${count === 1 ? '' : 's'} of ${who}? New ones will need a fresh invite or approval.`, yes: 'Remove all', action: 'remove-account' }))
             void call('admission.removeAccount', account).catch(() => {});
         }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
       return person({ key: member.publicKey, name: homeRing ? 'Home Tendril unlock' : member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
         badges: [member.administrator ? adminBadge() : null],
         detail: homeRing
-          ? `Lets devices logged into your Home Tendril in · key ${short(member.publicKey)}`
+          ? `Lets devices signed into your Home in · key ${short(member.publicKey)}`
           : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
-            : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject} · key ${short(member.publicKey)}${member.accountId ? ` · account ${member.accountId}` : ''}`,
+            : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject} · key ${short(member.publicKey)}${member.email ? ` · ${member.email}` : ''}`,
         acts: [remove, removeAll], dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } });
     });
     pendingSection.hidden = value.pending.length === 0;
@@ -417,9 +418,13 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         const input = element('input', { type: 'url', value: savedHome, placeholder: 'https://home-xxxx.tendriller.site/', ariaLabel: 'Home Tendril address', className: 'ds-input' });
         const form = element('form', { className: 'row', noValidate: true }, input, element('button', { type: 'submit', className: 'ds-btn sm' }, icon('key'), 'Open via Home'));
         form.addEventListener('submit', ev => { ev.preventDefault(); launchBounce(input.value); });
+        const findHomeBtn = serviceOrigin
+          ? element('a', { href: `${String(serviceOrigin).replace(/\/+$/u, '')}/`, target: '_blank', rel: 'noopener', className: 'ds-btn secondary sm' }, icon('external'), 'Open my Home')
+          : null;
         homeUnlockCard.replaceChildren(
           cardHead('key', 'Open via your Home Tendril', 'Works in every browser with zero server trust.'),
-          element('p', { textContent: 'Open this page from your Home Tendril, or enter your Home address below to authorize this device. Expired recovery keys require renewal by a current page administrator.' }),
+          element('p', { textContent: 'Open this page directly from your Home, or paste your Home address below to authorize this device.' }),
+          ...(findHomeBtn ? [element('div', { className: 'row' }, findHomeBtn)] : []),
           form,
           note,
         );
@@ -448,7 +453,12 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const report = code => { note.textContent = PASSKEY_ERRORS[code] ?? PASSKEY_ERRORS.failed; };
     if (kind.startsWith('unlock:')) {
       passkeyControl = passkeyButton({ mode: 'unlock', scope: unlockScope, serviceOrigin, logId: value.logId, onError: report,
-        onUnsupported: () => { passkeyCard.replaceChildren(); passkeyCard.classList.remove('card'); },
+        onUnsupported: () => {
+          passkeyCard.replaceChildren(
+            cardHead('key', 'Passkey unlock unavailable in this browser', 'WebAuthn PRF is not supported here yet.'),
+            element('p', { textContent: 'Use another online device, Home unlock, or open this page in Chrome, Safari, or Edge to unlock with your passkey.' }),
+          );
+        },
         onSecret: async secret => {
           note.textContent = 'Opening with your passkey…';
           try { await session.extensions.call('admission.keyring.unlock', [secret]); note.textContent = 'Opened with your passkey.'; }
@@ -459,7 +469,12 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         passkeyControl.element, note);
     } else if (kind.startsWith('setup:')) {
       passkeyControl = passkeyButton({ mode: 'setup', scope, serviceOrigin, logId: value.logId, onError: report,
-        onUnsupported: () => { passkeyCard.replaceChildren(); passkeyCard.classList.remove('card'); },
+        onUnsupported: () => {
+          passkeyCard.replaceChildren(
+            cardHead('key', 'Passkey unlock unavailable in this browser', 'WebAuthn PRF is not supported here yet.'),
+            element('p', { textContent: 'This browser does not support passkey encryption yet. Link a second device, set up Trusted Backup Contacts, or keep Cloud Steward on board.' }),
+          );
+        },
         onNeedCreate: () => { note.textContent = 'No passkey yet. Create one; your password manager or phone keeps it.'; },
         onSecret: async secret => {
           note.textContent = 'Setting up your passkey…';
@@ -571,5 +586,13 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     history.replaceState(history.state, '', location.pathname + location.search);
     void admitScanned(scanned[1]);
   }
-  return Object.freeze({ get state() { return state; }, close() { closed = true; clearTimeout(graceTimer); homeSharing?.close(); passkeyControl?.close(); stop(); } });
+  const openInvitesBridge = typeof onAttention === 'function' ? () => { attention(); inviteForm.scrollIntoView?.({ block: 'center', behavior: 'smooth' }); } : null;
+  if (openInvitesBridge && typeof window !== 'undefined') window.__tendrilOpenInvites = openInvitesBridge;
+  return Object.freeze({
+    get state() { return state; },
+    close() {
+      closed = true; clearTimeout(graceTimer); homeSharing?.close(); passkeyControl?.close(); stop();
+      if (openInvitesBridge && typeof window !== 'undefined' && window.__tendrilOpenInvites === openInvitesBridge) delete window.__tendrilOpenInvites;
+    },
+  });
 }
