@@ -7,7 +7,10 @@ export const LOCAL_WORKER_SERVICE = `https://service.localhost:${LOCAL_WORKER_PO
 // The browser and Playwright's Node health/API clients must reach the same
 // isolated Worker while retaining the service and per-page HTTP/TLS origins.
 // Container DNS is not required to resolve subdomains of localhost.
-export const LOCAL_WORKER_HOST_RULES = 'MAP service.localhost 127.0.0.1, MAP pages.localhost 127.0.0.1, MAP *.pages.localhost 127.0.0.1';
+// HTTPS page redirects use their canonical default port even when the service
+// listens on a test port. Route that connection to the Worker without changing
+// the browser-visible page origin, cookies, or the real authentication redirects.
+export const LOCAL_WORKER_HOST_RULES = `MAP *.pages.localhost:443 127.0.0.1:${LOCAL_WORKER_PORT}, MAP pages.localhost:443 127.0.0.1:${LOCAL_WORKER_PORT}, MAP service.localhost 127.0.0.1, MAP pages.localhost 127.0.0.1, MAP *.pages.localhost 127.0.0.1`;
 
 function address(hostname) {
   if (typeof hostname !== 'string') return hostname;

@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
-import { measureDetailNavigation } from '../../harness/detail-navigation.mjs';
+import { closeAppSheet, measureDetailNavigation } from '../../harness/detail-navigation.mjs';
 
 // The actual docs/tutorial page, helpers and DOM in Chromium. Deterministic session boundary: the browser owner is a
 // fixture implementing the current public session surface (identity, status/onStatus, readView/onChange,
@@ -48,7 +48,8 @@ async function bundles() {
           const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null,
             extensions: { history: sessionStorage.getItem('fixture-history') || 'current' } };
           const statusListeners = new Set(), changeListeners = new Set(), factListeners = new Set(), admissionListeners = new Set(), calls = [];
-          const mode = { hold: false, failRead: false, loseReply: false, beforeSave: false, rejectOnRetry: false };
+          const mode = { hold: false, holdNoteQuery: false, failRead: false, loseReply: false, beforeSave: false, rejectOnRetry: false };
+          const noteQueries = [];
           let readGate, releaseRead; const gate = () => { readGate = new Promise(resolve => { releaseRead = resolve; }); }; gate();
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
           const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); for (const fn of [...factListeners]) fn(); };
@@ -79,11 +80,13 @@ async function bundles() {
             async readView() {
               if (mode.hold) await readGate;
               if (mode.failRead) throw Error('Read unavailable');
-              return { applicationId, revision: revision(), release() {},
-                query(topic) {
+              const captured = { revision: revision(), events: structuredClone(store.events) };
+              return { applicationId, revision: captured.revision, release() {},
+                async query(topic, input) {
                   if (topic === 'notes') {
+                    if (mode.holdNoteQuery && input?.count !== true) await new Promise(resolve => noteQueries.push(resolve));
                     const byId = new Map();
-                    for (const ev of store.events) {
+                    for (const ev of captured.events) {
                       if (ev.topic === 'note.put') byId.set(ev.payload.noteId, { id: ev.payload.noteId, text: ev.payload.text, author: ev.author, opId: ev.opId, operationId: ev.operationId, authorTimestampMs: ev.authorTimestampMs });
                       else if (ev.topic === 'note.deleted') byId.delete(ev.payload.noteId);
                     }
@@ -95,7 +98,7 @@ async function bundles() {
                   }
                   return { columns: [], rows: [] };
                 },
-                readEvents(options = {}) { const topics = options.topics; return { revision: revision(), events: structuredClone(store.events.filter(event => !topics || topics.includes(event.topic))), cursor: '', hasMore: false }; } };
+                readEvents(options = {}) { const topics = options.topics; return { revision: captured.revision, events: structuredClone(captured.events.filter(event => !topics || topics.includes(event.topic))), cursor: '', hasMore: false }; } };
             },
             async command(name, input, options) {
               calls.push({ name, input, options });
@@ -128,6 +131,8 @@ async function bundles() {
             peers(count) { status.connectedPeers = count; emitStatus(); },
             history(value) { status.extensions = { history: value }; emitStatus(); },
             holdRead(value) { mode.hold = value; if (value) gate(); else releaseRead(); }, failRead(value) { mode.failRead = value; changed(); },
+            holdNoteQuery(value) { mode.holdNoteQuery = value; }, get noteQueries() { return noteQueries.length; },
+            releaseNoteQuery(index) { noteQueries[index](); }, refresh() { changed(); },
             admission(state) { for (const fn of admissionListeners) fn({ topic: 'admission', state }); },
             loseReply(value) { mode.loseReply = value; }, beforeSave(value) { mode.beforeSave = value; }, rejectOnRetry(value) { mode.rejectOnRetry = value; },
             fact(operationId, patch) { Object.assign(find(operationId), patch); store.version++; persist(); changed(); },
@@ -438,6 +443,35 @@ for (const [label, viewport] of [['phone', { width: 390, height: 844 }], ['deskt
   });
 }
 
+for (const existing of [false, true]) {
+  test(`a held pre-current empty read never flashes empty; the post-current ${existing ? 'nonempty' : 'unchanged empty'} view settles`, { timeout: 30000 }, async t => {
+    const { page, errors } = await open(t, { history: 'catching-up' });
+    await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('0 notes'));
+    await page.evaluate(() => { fixture.holdNoteQuery(true); fixture.refresh(); });
+    await page.waitForFunction(() => fixture.noteQueries === 1);
+    await page.evaluate(existing => {
+      // The first query already captured the older empty state. A later host round can be
+      // current while its reply is still crossing the Worker port.
+      if (existing) fixture.peerNote('already-held', 'A note already held by the host');
+      fixture.history('current');
+      fixture.releaseNoteQuery(0);
+    }, existing);
+    await page.waitForFunction(() => fixture.noteQueries === 2);
+    assert.equal(await page.locator('#empty').getAttribute('data-state'), 'syncing');
+    assert.doesNotMatch(await page.locator('main').innerText(), /Your notebook is empty/);
+    await page.evaluate(() => { fixture.holdNoteQuery(false); fixture.releaseNoteQuery(1); });
+    if (existing) {
+      await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
+      assert.equal(await page.locator('#empty').isHidden(), true);
+      assert.match(await page.locator('#notes').innerText(), /A note already held by the host/);
+    } else {
+      await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'empty');
+      assert.match(await page.locator('#empty').innerText(), /Your notebook is empty/);
+    }
+    assert.deepEqual(errors, []);
+  });
+}
+
 test('a removed device writes nothing more: pagehide and closing the tab leave no Chronolog database and no app key', { timeout: 30000 }, async t => {
   const { page, errors, context } = await open(t, { local: true });
   await settled(page);
@@ -629,6 +663,20 @@ test('finishing a pending device request preserves a manually reopened devices s
   assert.deepEqual(errors, []);
 });
 
+
+test('chaos composition closes the Devices sheet before entering a draft that survives reload', async t => {
+  const { page, errors } = await open(t); await settled(page);
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Devices & access' }).click();
+  await page.locator('dialog[open] #devices').waitFor();
+  await closeAppSheet(page);
+  const text = 'Keep this draft after managing devices';
+  await page.locator('#note').fill(text);
+  assert.equal(await page.locator('#note').inputValue(), text);
+  await page.reload(); await settled(page);
+  await page.waitForFunction(text => document.querySelector('#note')?.value === text, text);
+  assert.deepEqual(errors, []);
+});
 
 test('published-page navigation harness measures a card without discarding the draft', async t => {
   const { page, errors } = await open(t); await settled(page);

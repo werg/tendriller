@@ -2,7 +2,8 @@
 // opened world (environment.mjs). Executors return a JSON-serializable result
 // that feeds the action's model effect, and may return `violations` they observe
 // directly (for example a draft lost across reload).
-import { measureDetailNavigation } from '../../scripts/harness/detail-navigation.mjs';
+import assert from 'node:assert/strict';
+import { closeAppSheet, measureDetailNavigation } from '../../scripts/harness/detail-navigation.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expectedRetainedText } from './text.mjs';
@@ -621,6 +622,9 @@ export const EXECUTORS = {
 
 /** Type and save one note in a tab (the notes or SQL inventory template). */
 async function addNoteIn(world, page, params) {
+  // Admission actions can leave Devices open. The composer behind a native
+  // modal is inert even when Playwright fill() returns without an error.
+  await closeAppSheet(page);
   if (isSqlWorld(world)) {
     const addBtn = page.locator('#bin-form button[value="add"]');
     const enabled = await poll(() => addBtn.isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
@@ -703,7 +707,9 @@ Object.assign(EXECUTORS, {
     const page = tabPage(runtime, params.profile, params.tab);
     const field = isSqlWorld(world) ? '#bin-id' : '#note';
     const draftText = isSqlWorld(world) ? params.text.replace(/\s+/g, ' ').slice(0, 100) : params.text;
+    await closeAppSheet(page);
     await page.locator(field).fill(draftText);
+    assert.equal(await page.locator(field).inputValue(), draftText, 'The intended draft must reach the composer before reload');
     await sleep(100);
     await page.reload({ timeout: 60_000 });
     const kept = await poll(() => page.locator(field).inputValue({ timeout: 2_000 }), value => value === draftText, { timeoutMs: 20_000 });

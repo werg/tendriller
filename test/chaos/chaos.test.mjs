@@ -13,7 +13,25 @@ import { summarizeSamples, samplesAsScenarios } from './report.mjs';
 import { frontWorkerSource, summarizeRequests, NO_SHAPING } from '../../scripts/harness/front-worker.mjs';
 import { ddmin } from './shrink.mjs';
 import { replayEntries, REPORT_FORMAT } from './report.mjs';
-import { createRuntime, recordDevice } from './driver.mjs';
+import { createRuntime, EXECUTORS, recordDevice } from './driver.mjs';
+
+test('draft reload rejects an input that never received the intended text before reloading', async () => {
+  const runtime = createRuntime();
+  let reloaded = false;
+  const page = {
+    isClosed: () => false,
+    locator(selector) {
+      if (selector === 'dialog.ds-sheet[open]') return { count: async () => 0 };
+      assert.equal(selector, '#note');
+      return { fill: async () => {}, inputValue: async () => '' };
+    },
+    async reload() { reloaded = true; throw Error('A draft that was never entered must not be reloaded'); },
+  };
+  runtime.profiles.set('b0', { context: {}, tabs: new Map([['t0', page]]) });
+  await assert.rejects(EXECUTORS['browser.draftReload']({}, runtime, { profile: 'b0', tab: 't0', slug: 'notes', text: 'Keep this draft' }),
+    /The intended draft must reach the composer before reload/);
+  assert.equal(reloaded, false);
+});
 
 test('the PRNG is deterministic per seed and differs across seeds', () => {
   const draw = seed => { const rng = createRng(seed); return Array.from({ length: 50 }, () => rng.u32()); };

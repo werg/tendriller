@@ -6,7 +6,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountGovernanceBanner } from '@tendriller/kit/helpers/governance';
 import { enableHostedMcp } from '@tendriller/kit/helpers/hosted-mcp';
 import { deriveKnowledge } from './domain.mjs';
-import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { currentSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows, PRIVATE_GROUPS_TOPIC } from '@tendriller/kit/helpers/private-rows';
 import { visibilityLabel } from '@tendriller/kit/helpers/visibility';
@@ -33,7 +33,7 @@ const viewKey = liveViewKey('knowledge');
 const readDraft = (k, fb) => { try { return local.readDraft(k) ?? fb; } catch { return fb; } };
 const writeDraft = (k, v) => { try { local.writeDraft(v, k); } catch { /* storage closed */ } };
 
-let session, attachment, live, devices, pageBranches, govBanner, hostedMcp, offChange, agent = null, me = null;
+let session, attachment, live, reads, devices, pageBranches, govBanner, hostedMcp, offChange, agent = null, me = null;
 let canWrite = false, canReadPersonal = false, syncStatus = null, lastSnapshot = null, members = [], openError = null, retryNotice = '';
 // Plaintext of sealed bodies this device opened (null: not in that private circle).
 const opened = new Map();
@@ -357,12 +357,13 @@ function render(snapshot) {
   void openSealed(data.items.map(item => item.body)).then(changed => { if (changed && lastSnapshot === snapshot) render(snapshot); });
   if (!snapshot.stale) viewError.hidden = true;
   const sync = syncState(syncStatus, { stale: snapshot.stale === true });
-  const zero = zeroRecordState(syncStatus?.extensions?.history ?? null, { empty: 'Nothing remembered yet' });
-  const counted = data.initialized ? `${data.total} ${data.total === 1 ? 'memory' : 'memories'}` : zero.kind === 'empty' ? 'Nothing remembered yet' : zero.text;
+  const zero = zeroRecordState(reads?.historyFor(snapshot) ?? null, { empty: 'Nothing remembered yet' });
+  const waitingForRead = data.items.length === 0 && zero.kind !== 'empty';
+  const counted = data.total === 0 && waitingForRead ? zero.text : data.initialized ? `${data.total} ${data.total === 1 ? 'memory' : 'memories'}` : 'Nothing remembered yet';
   shell.setSubtitle(sync.text ? `${counted} · ${sync.text}` : counted);
   $('#summary').dataset.sync = sync.kind;
   renderTags();
-  if (!data.initialized && zero.kind !== 'empty') {
+  if (waitingForRead) {
     collection.setItems([]);
     collection.element.querySelector('.ds-empty')?.replaceWith(emptyState({ icon: zero.kind === 'unknown' ? 'offline' : 'cloud', title: zero.kind === 'joining' ? 'Waiting to join' : zero.kind === 'unknown' ? 'Offline for now' : 'Fetching memories…', body: zero.text }));
   } else collection.setItems(data.items);
@@ -427,7 +428,7 @@ async function refreshSearch() {
       body: 'They’re encrypted for the page owner only. Agents and other people can’t read them, and neither can this browser.' }));
     return;
   }
-  const view = await session.readView();
+  const view = await reads.readView();
   try { render({ revision: view.revision, value: await deriveKnowledge(view, { ...params, limit: 60 }) }); }
   catch (error) { showViewError(error); }
   finally { await view.release(); }
@@ -466,6 +467,7 @@ try {
   });
   retryNotice = '';
   session = attachment.session; me = session.identity.publicKey;
+  reads = currentSnapshotReads(session);
   setIdentityResolver(key => {
     if (key === me) return { name: 'You' };
     const m = members.find(x => x.publicKey?.toLowerCase() === key);
@@ -484,11 +486,13 @@ try {
   session.onStatus?.(status => {
     const changed = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
     syncStatus = status;
+    const historyChanged = reads.updateHistory(status.extensions?.history ?? null);
+    if (historyChanged && status.extensions?.history === 'current' && live) void reads.refresh(live).then(() => { if (lastSnapshot) render(lastSnapshot); }).catch(() => {});
     void refreshAccess();
     if (changed && lastSnapshot) render(lastSnapshot);
   });
   // The first result renders as soon as the session can read it; nothing here waits for admission.
-  live = createLiveView(adoptedSnapshotReads(session), view => deriveKnowledge(view, { ...params, limit: 60 }), {
+  live = createLiveView(reads, view => deriveKnowledge(view, { ...params, limit: 60 }), {
     persistKey: viewKey, storage: liveViewStorage(profileId), onError: showViewError,
   });
   live.subscribe(snapshot => { if (params.topic === 'memory' && !params.query && !params.tag && params.mode === 'hybrid') render(snapshot); else void refreshSearch(); });
