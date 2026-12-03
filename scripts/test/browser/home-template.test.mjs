@@ -348,9 +348,9 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
     }
 
-    // A failed image keeps the card usable and displays the ordinary page fallback.
+    // A failed image keeps the card usable and displays the deterministic letter avatar fallback.
     await pageIcon.dispatchEvent('error');
-    assert.equal(await page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon').innerText(), '📄');
+    assert.equal((await page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon').innerText()).trim(), 'P');
     assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);
     await context.close();
   }

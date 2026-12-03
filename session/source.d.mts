@@ -29,6 +29,17 @@ export interface PageManifest {
   readonly kit?: string;
   readonly starter?: Record<string, unknown>;
   readonly upstreamUrl?: string;
+  readonly upstream?: {
+    readonly name?: string;
+    readonly url: string;
+    readonly logId?: string;
+    readonly branch?: string;
+    readonly baseCommitSha?: string | null;
+    readonly baseReleaseRev?: number | null;
+    readonly baseTreeRoot?: string | null;
+    readonly policy?: 'prompt' | 'auto-ff' | 'manual';
+    readonly trustedSigners?: readonly string[];
+  };
 }
 
 /** The path rules every source writer and reader applies. */
@@ -183,6 +194,25 @@ export interface SourceRepo {
   deleteRef(options: { readonly ref: string; readonly expectedOldSha?: string; readonly operationId?: string }): Promise<{ readonly ref: string; readonly deleted: true; readonly replayed?: true }>;
   setDefaultBranch(branch: string, options?: { readonly operationId?: string }): Promise<void>;
   setMirror(options: { readonly url: string | null; readonly lastSha?: string; readonly operationId?: string }): Promise<void>;
+  upstream(options?: { readonly ref?: string }): Promise<{
+    readonly name: string;
+    readonly url: string;
+    readonly logId?: string;
+    readonly branch: string;
+    readonly baseCommitSha: string | null;
+    readonly baseReleaseRev: number | null;
+    readonly baseTreeRoot: string | null;
+    readonly policy: 'prompt' | 'auto-ff' | 'manual';
+    readonly trustedSigners?: readonly string[];
+  } | null>;
+  isAncestor(ancestorSha: string, descendantSha: string, options?: { readonly maxDepth?: number }): Promise<boolean>;
+  divergence(options?: { readonly branch?: string; readonly baseSha?: string | null; readonly upstreamSha?: string | null; readonly maxDepth?: number }): Promise<{
+    readonly status: 'up-to-date' | 'fast-forward' | 'diverged' | 'untracked';
+    readonly localSha: string | null;
+    readonly baseSha: string | null;
+    readonly ahead: number;
+    readonly behind: number;
+  }>;
 }
 
 export declare function createSourceRepo(session: ApplicationSession, options?: { readonly topic?: string }): SourceRepo;

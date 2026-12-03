@@ -25,6 +25,7 @@ import { handlePageMcp } from "./mcp-participant";
 import { handleCloudParticipantsRequest } from "./cloud-participants";
 import "./steward";
 import { handleHomeAccountRequest } from "./home-account-api";
+import { handleUpstreamRequest } from "./upstream-hints";
 import { handlePageConnections } from "./oauth-outbound/routes";
 import { handlePageGroups } from "./groups/org-groups";
 import { publicBase } from "./urls";
@@ -203,6 +204,10 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === 'groups' || sub.startsWith('groups/')) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handlePageGroups(t, req, sub, principal);
+  }
+  if (sub === 'upstream' || sub.startsWith('upstream/')) {
+    if (principal.openPublic) throw new HttpError(403, 'forbidden');
+    return handleUpstreamRequest(t, req, url, sub, principal);
   }
   if (sub === 'service' && m === 'GET') return json(serviceDescriptor(t.env));
   if (sub === 'broadcasts' && (m === 'GET' || m === 'HEAD')) {

@@ -9,6 +9,7 @@ import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
 import { mountDiagnosticsPanel } from '@tendriller/kit/helpers/diagnostics-panel';
 import { attachHomeUnlockResponder } from '@tendriller/kit/helpers/home-unlock';
 import { mountRecoveryPanel } from '@tendriller/kit/ui/recovery-panel';
+import { mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
 import {
   adoptDesign, mountAppShell, mountSheet, mountCollection, mountFieldEditor, localSuggestions,
   badge, copyButton, confirmInPlace, toast, whatsThis, el, icon,
@@ -883,6 +884,7 @@ navBar.append(tabList, navEnd);
 
 const recoveryBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Admission and recovery status' });
 const stewardBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Cloud Steward status' });
+const upstreamBannerSlot = el('div');
 const noticesBannerSlot = el('div.home-card-stack');
 const heroSlot = el('div');
 const pagesWrap = el('div.home-card-stack');
@@ -892,7 +894,7 @@ const unlockWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
-shell.main.append(navBar, recoveryBannerSlot, stewardBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, unlockWrap, accountWrap, homeFooter);
+shell.main.append(navBar, recoveryBannerSlot, stewardBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, unlockWrap, accountWrap, homeFooter);
 
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
@@ -2357,6 +2359,15 @@ try {
   await renderDirectory();
   void refreshStewardStatus();
   void refreshAccountOverview();
+  if (scopeParam === 'account' || configuration?.params?.upstream) {
+    mountUpstreamUpdateBanner(upstreamBannerSlot, {
+      session,
+      configuration,
+      pageBaseUrl: pageApiUrl('./'),
+      slug: 'home',
+      paranoid: Boolean(admissionState?.paranoid),
+    });
+  }
 } catch (err) {
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
