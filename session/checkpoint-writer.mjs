@@ -284,12 +284,14 @@ export function createCheckpointWriter({
       // Conditional trust or a concurrent materialization can make export unavailable. No
       // upload was attempted, so a later audit must be able to publish these same held facts.
       if (!bundle?.byteLength) return;
-      lastAttemptAt = now();
-      mark = Math.max(mark, count);
       lastBundleBytes = bundle.byteLength;
       // The export's coverage is exactly the folded envelopes: every held one, nothing else (no
       // held-but-unfolded or undecryptable id). Otherwise it is not uploaded.
       if (!await coversHeld(bundle)) { stats.skipped++; emit('skipped', { reason: 'coverage' }); return; }
+      // Coverage inspection yields too; closure or changed authority cannot start a late upload.
+      if (closed || signal?.aborted || !eligible()) return;
+      lastAttemptAt = now();
+      mark = Math.max(mark, count);
       const day = Math.floor(now() / 86_400_000);
       if (budget.day !== day) budget = { day, bytes: 0 };
       if (bundle.byteLength > d.maxUploadBytes || budget.bytes + bundle.byteLength > d.dailyBudgetBytes) {

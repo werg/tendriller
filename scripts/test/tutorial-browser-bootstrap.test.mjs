@@ -84,16 +84,8 @@ const definition = peer.defineApplication({
   commands: { say: peer.defineCommand({ description: 'Say', input: { type: 'string' }, prepare: text => [{ topic: 'messages', input: { text } }] }) },
   queries: {},
 });
-const memoryStore = () => {
-  const values = new Map();
-  return {
-    values,
-    async get(key) { return values.get(key)?.slice() ?? null; },
-    async put(key, value) { values.set(key, value.slice()); },
-    async delete(key) { values.delete(key); },
-    async entries() { return [...values.entries()].map(([key, value]) => ({ key, value: value.slice() })); },
-  };
-};
+const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+const memoryStore = () => new MemoryBytesStore();
 
 function fetchFor(client, { loseInitializeReplies = 0, log = [] } = {}) {
   let lost = loseInitializeReplies;
@@ -244,7 +236,7 @@ test('a browser on an uninitialized page creates v2 genesis: durable before send
   const log = [];
   const opened = await withBrowser(fetchFor(host.client(owner), { loseInitializeReplies: 1, log }), async () => {
     await assert.rejects(bootstrapBrowser({ configuration, device, signal: new AbortController().signal }), /network reply lost/);
-    const intent = [...store.values.keys()].find(key => key.startsWith('tendriller/admission/genesis/'));
+    const intent = (await store.keys()).find(key => key.startsWith('tendriller/admission/genesis/'));
     assert.ok(intent, 'the exact genesis intent survived the lost reply');
     return bootstrapBrowser({ configuration, device, signal: new AbortController().signal });
   });

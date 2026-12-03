@@ -47,7 +47,7 @@ const targetCode = await bundle(`
   worker.onmessage = ({ data }) => {
     if (data.type === 'ready') {
       window.result = data;
-      document.querySelector('#value').textContent = data.value.private;
+      document.querySelector('#value').textContent = data.value?.private ?? '';
       document.querySelector('#status').textContent = 'Fork ready';
       receiver?.complete(data.info);
     } else if (data.type === 'updated') {
@@ -120,8 +120,12 @@ async function listen(handler) {
   } };
 }
 
-for (const viewport of [{ width: 1100, height: 900 }, { width: 320, height: 760 }]) {
-  test(`fork panel transfers private state to a target-owned Worker, announces after initialization and reloads at ${viewport.width}px`, async t => {
+for (const { viewport, starter } of [
+  { viewport: { width: 1100, height: 900 }, starter: 'state' },
+  { viewport: { width: 320, height: 760 }, starter: 'follow' },
+  { viewport: { width: 320, height: 760 }, starter: 'clean' },
+]) {
+  test(`fork panel transfers a ${starter} copy to a target-owned Worker, announces after initialization and reloads at ${viewport.width}px`, async t => {
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
       hostKey, accounts, topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } } });
@@ -157,7 +161,7 @@ for (const viewport of [{ width: 1100, height: 900 }, { width: 320, height: 760 
         const input = await body(request); allocations.push(input);
         targetConfiguration = { applicationId: targetId, page_url: targetHost.origin + '/', sourceAuthor: source.identity.publicKey,
           forkHandoff: { requestId: input.requestId, sourceOrigin: sourceHost.origin, parentLogId: source.logId,
-            mode: input.mode, label: input.name, keepParentWriters: input.keepParentWriters, lifetime: 'ad_hoc', starter: input.mode === 'open' ? 'follow' : 'state' } };
+            mode: input.mode, label: input.name, keepParentWriters: input.keepParentWriters, lifetime: 'ad_hoc', starter: input.starter } };
         return sendJson(response, { id: 'abcdefghijkl', name: input.name, page_url: targetConfiguration.page_url,
           application: { id: targetId }, forkHandoff: targetConfiguration.forkHandoff });
       }
@@ -182,22 +186,25 @@ for (const viewport of [{ width: 1100, height: 900 }, { width: 320, height: 760 
     await page.getByLabel('New page name').fill('My independent copy');
     await page.getByLabel('Notify this page’s community').check();
     assert.equal(await page.getByLabel(/Allow current parent contributors/u).isDisabled(), true);
-    const following = viewport.width === 320;
+    const following = starter === 'follow';
     if (following) {
       await page.getByLabel('Parent changes').selectOption('open');
       await page.getByLabel(/Allow current parent contributors/u).check();
-    }
+      assert.equal(await page.getByLabel('Starting data').isDisabled(), true);
+      assert.equal(await page.getByLabel('Starting data').inputValue(), 'state');
+    } else await page.getByLabel('Starting data').selectOption(starter);
     const opened = page.waitForEvent('popup');
     await page.getByRole('button', { name: 'Fork this page' }).click();
     const target = await opened; target.setDefaultTimeout(30_000);
     await target.getByText('Fork ready', { exact: true }).waitFor();
     await page.getByRole('link', { name: 'Open your fork' }).waitFor();
-    assert.equal(await target.locator('#value').textContent(), secret);
+    assert.equal(await target.locator('#value').textContent(), starter === 'clean' ? '' : secret);
     const ready = await target.evaluate(() => window.result);
     assert.equal(ready.administrator, true); assert.equal(ready.sourceReader, false); assert.equal(ready.sourceAdministrator, false);
     assert.equal(ready.sourceWriter, following); assert.equal(ready.info.mode, following ? 'open' : 'closed');
     assert.notEqual(ready.creator, source.identity.publicKey); assert.equal(ready.info.parentLogId, source.logId);
     assert.equal(allocations.length, 1); assert.equal(initializations.length, 1);
+    assert.equal(allocations[0].starter, starter);
     assert(!JSON.stringify(initializations).includes(secret), 'host receives encrypted bootstrap, not private state');
     assert(!JSON.stringify(results).includes(secret), 'source document sees only public identifiers and recipient ciphertext');
     assert.equal(Object.values(source.topic('$branches').branches)[0].logId, ready.info.logId);
@@ -212,10 +219,102 @@ for (const viewport of [{ width: 1100, height: 900 }, { width: 320, height: 760 
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
     assert.deepEqual(errors, []);
     const output = root + '.results/browser-page-forks'; await mkdir(output, { recursive: true });
-    await page.screenshot({ path: `${output}/source-${viewport.width}.png`, fullPage: true });
-    await target.screenshot({ path: `${output}/child-${viewport.width}.png`, fullPage: true });
+    await page.screenshot({ path: `${output}/source-${starter}-${viewport.width}.png`, fullPage: true });
+    await target.screenshot({ path: `${output}/child-${starter}-${viewport.width}.png`, fullPage: true });
   });
 }
+
+const recoveryCode = await bundle(`
+  import { mountPageBranches } from './docs/tutorial/shared/helpers/branches-view.mjs';
+  window.requests = [];
+  window.reply = 'rejected';
+  window.panel = mountPageBranches({ root: document.querySelector('#branches'), storage: localStorage,
+    session: { branchInfo: async () => ({ logId: 'aa'.repeat(32), depth: 0 }), topic: async () => null, can: async () => false },
+    async onFork(request) {
+      window.requests.push(structuredClone(request));
+      if (window.reply === 'ready') return { page_url: 'https://target.example/page/' };
+      if (window.reply === 'uncertain') throw Error('The transfer reply was lost. Retry this copy.');
+      throw Object.assign(Error('Private attachments need a clean copy or application migration.'), {
+        code: 'PAGE_FORK_RESOURCE_REKEY_REQUIRED', canStartAnotherCopy: true,
+      });
+    },
+  });
+`, 'page-fork-recovery.mjs');
+
+async function recoveryPanel(t) {
+  const page = await browser.newPage({ viewport: { width: 320, height: 760 } });
+  t.after(() => page.close());
+  await page.route('https://panel.test/**', route => route.fulfill({
+    contentType: new URL(route.request().url()).pathname === '/panel.mjs' ? 'text/javascript' : 'text/html',
+    body: new URL(route.request().url()).pathname === '/panel.mjs' ? recoveryCode : shell('<section id="branches"></section>', '/panel.mjs'),
+  }));
+  await page.goto('https://panel.test/');
+  await page.getByText(/Original page ·/u).waitFor();
+  return page;
+}
+
+test('a proven preparation rejection offers an explicit clean copy without changing the retained request silently', async t => {
+  const page = await recoveryPanel(t);
+  await page.getByLabel('New page name').fill('Review original data');
+  await page.getByLabel('Starting data').selectOption('clean');
+  await page.getByLabel('Parent changes').selectOption('open');
+  assert.equal(await page.getByLabel('Starting data').inputValue(), 'state');
+  assert.equal(await page.getByLabel('Starting data').isDisabled(), true);
+  await page.getByLabel('Parent changes').selectOption('closed');
+  await page.getByRole('button', { name: 'Fork this page' }).click();
+  await page.getByRole('button', { name: 'Choose a different copy' }).waitFor();
+  for (const label of ['New page name', 'Parent changes', 'Starting data', 'Notify this page’s community']) {
+    assert.equal(await page.getByLabel(label).isDisabled(), true, `${label} remains locked until the explicit choice`);
+  }
+  const original = await page.evaluate(() => JSON.parse(localStorage.getItem('page-fork-pending')));
+  assert.equal(original.starter, 'state');
+  await page.getByRole('button', { name: 'Choose a different copy' }).click();
+  await page.getByText('The previously allocated page remains. Choose the options for a new copy.', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('page-fork-pending')), null);
+  assert.equal(await page.getByLabel('New page name').isEnabled(), true);
+  await page.getByLabel('New page name').fill('Clean reviewed copy');
+  await page.getByLabel('Starting data').selectOption('clean');
+  await page.evaluate(() => { window.reply = 'ready'; });
+  await page.getByRole('button', { name: 'Fork this page' }).click();
+  await page.getByRole('link', { name: 'Open your fork' }).waitFor();
+  const submitted = await page.evaluate(() => window.requests);
+  assert.deepEqual(submitted[0], original);
+  assert.notEqual(submitted[1].requestId, original.requestId);
+  assert.equal(submitted[1].starter, 'clean'); assert.equal(submitted[1].mode, 'closed');
+  assert.equal(submitted[1].name, 'Clean reviewed copy');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+});
+
+test('uncertain and restored panel requests keep their exact choices and cannot be replaced after a later preparation rejection', async t => {
+  const page = await recoveryPanel(t);
+  await page.getByLabel('New page name').fill('Keep this exact copy');
+  await page.getByLabel('Starting data').selectOption('clean');
+  await page.evaluate(() => { window.reply = 'uncertain'; });
+  await page.getByRole('button', { name: 'Fork this page' }).click();
+  await page.getByText('The transfer reply was lost. Retry this copy.', { exact: true }).waitFor();
+  const original = await page.evaluate(() => JSON.parse(localStorage.getItem('page-fork-pending')));
+  assert.equal(await page.getByRole('button', { name: 'Choose a different copy' }).isVisible(), false);
+  await page.evaluate(() => {
+    document.querySelector('#branches-name').value = 'Late synthetic edit';
+    document.querySelector('#branches-starter').value = 'state';
+    window.reply = 'rejected';
+  });
+  await page.getByRole('button', { name: 'Retry this copy' }).click();
+  await page.getByText('Private attachments need a clean copy or application migration.', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('New page name').inputValue(), original.name);
+  assert.equal(await page.getByLabel('Starting data').inputValue(), original.starter);
+  assert.deepEqual(await page.evaluate(() => window.requests), [original, original]);
+  assert.equal(await page.getByRole('button', { name: 'Choose a different copy' }).isVisible(), false);
+  await page.reload();
+  await page.getByRole('button', { name: 'Retry this copy' }).waitFor();
+  assert.equal(await page.getByLabel('New page name').isDisabled(), true);
+  assert.equal(await page.getByLabel('Starting data').isDisabled(), true);
+  await page.getByRole('button', { name: 'Retry this copy' }).click();
+  await page.getByText('Private attachments need a clean copy or application migration.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Choose a different copy' }).isVisible(), false);
+  assert.deepEqual(await page.evaluate(() => window.requests), [original]);
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('page-fork-pending'))), original);
+});
 
 test('a participant routed to supervisor can explicitly open main and reload it', async t => {
   const page = await browser.newPage();

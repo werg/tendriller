@@ -42,7 +42,7 @@ The qualified `risc0-device-registry/v2` proof program is deliberately narrow:
 one immutable source administrator, at most 128 operations, 64 issued device
 entries including permanent tombstones, ML-DSA-65 signatures and the complete
 X-Wing wrap key. Its two complete receipts and exact verifier hashes
-are recorded in Chronolog's [qualification record](https://github.com/werg/chronolog/blob/8da283984663b7c77101dfc6f089c451ea0742b3/proofs/device-registry/qualification.json).
+are recorded in Chronolog's [qualification record](https://github.com/werg/chronolog/blob/0fbedcd10cac44d9478e6a9cb14502b384fc1d25/proofs/device-registry/qualification.json).
 The positive fixtures and malformed/unresolved negatives passed native,
 public-API and Node/Chromium/workerd verification. The current public tests
 require the backend to be enabled, including actual target admission and

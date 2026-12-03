@@ -59,8 +59,8 @@
   "d1_databases": [
     {
       "binding": "ACCOUNTS",
-      "database_name": "tendriller-staging-s18-accounts",
-      "database_id": "c3003fd5-bb8c-47fe-99d1-8692c77a324e",
+      "database_name": "tendriller-staging-s19-accounts",
+      "database_id": "b545ac04-32f1-438f-aa46-3e4eae9d1235",
       "migrations_dir": "migrations"
     }
   ],

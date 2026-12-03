@@ -48,8 +48,8 @@
   "d1_databases": [
     {
       "binding": "ACCOUNTS",
-      "database_name": "tendriller-production-s18-accounts",
-      "database_id": "b7bf2f13-dfb6-4584-9185-fbcbfee55b4b",
+      "database_name": "tendriller-production-s19-accounts",
+      "database_id": "25b93498-3c63-4db8-9d3b-deac692e7956",
       "migrations_dir": "migrations"
     }
   ],

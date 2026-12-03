@@ -81,8 +81,8 @@ full identities and rechecking authorization after wake; no identity is truncate
 ## Remaining integration qualification
 
 Chronolog's proof-enabled source checkpoint is
-`8da283984663b7c77101dfc6f089c451ea0742b3`. Its
-[qualification record](https://github.com/werg/chronolog/blob/8da283984663b7c77101dfc6f089c451ea0742b3/proofs/device-registry/qualification.json)
+`0fbedcd10cac44d9478e6a9cb14502b384fc1d25`. Its
+[qualification record](https://github.com/werg/chronolog/blob/0fbedcd10cac44d9478e6a9cb14502b384fc1d25/proofs/device-registry/qualification.json)
 pins both complete receipts, verifier hashes and three-runtime measurements.
 Independent native verification and current public authorization tests also pass,
 including revocation and rejection of stale proof redelivery. Public certificate

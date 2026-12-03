@@ -269,7 +269,8 @@ test('maximum inference payloads cross actual ML-DSA signals and content without
   const peer = await import('@chronolog/peer-session'), cleanup = [];
   const { createTestConnection } = await import('../observation-fixture/connection.mjs');
   t.after(async () => { for (const close of cleanup.reverse()) await close(); });
-  const store = () => { const values = new Map(); return { async get(key) { return values.get(key)?.slice() ?? null; }, async put(key, value) { values.set(key, value.slice()); } }; };
+  const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+  const store = () => new MemoryBytesStore();
   const definition = peer.defineApplication({ id: 'audio-inference-content-check', version: '1', commands: {}, queries: {} });
   const [pageDevice, workerDevice] = await Promise.all([0, 1].map(() => peer.openApplicationDevice({ store: store(), create: true })));
   const created = await peer.createLogGenesis({

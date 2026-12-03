@@ -110,7 +110,7 @@ still contributes authenticated coverage. An older valid receipt cannot remove
 newer revocation knowledge. Proof verification supplies no encryption keys;
 Home's recovery custody and the normal signed-history replay path remain separate.
 
-The [immutable Chronolog qualification record](https://github.com/werg/chronolog/blob/8da283984663b7c77101dfc6f089c451ea0742b3/proofs/device-registry/qualification.json)
+The [immutable Chronolog qualification record](https://github.com/werg/chronolog/blob/0fbedcd10cac44d9478e6a9cb14502b384fc1d25/proofs/device-registry/qualification.json)
 records both newly generated positive receipts, the verifier hashes and completed
 Node, Chromium and static-workerd checks. Native verification and public
 observation/admission tests are also required and have passed in Chronolog.
@@ -150,7 +150,7 @@ Private proofs omit the witness bytes, while the journal exposes source and
 target identities, the queried device and wrapping keys, coverage operation IDs
 and count, and the predicate result. They cannot erase previously disclosed
 information or make a publicly retrievable source log private. The
-[pinned proof documentation](https://github.com/werg/chronolog/blob/8da283984663b7c77101dfc6f089c451ea0742b3/proofs/device-registry/README.md)
+[pinned proof documentation](https://github.com/werg/chronolog/blob/0fbedcd10cac44d9478e6a9cb14502b384fc1d25/proofs/device-registry/README.md)
 records these qualifications and the substantial generation cost: an identical
 registry witness's successful local proving stages total about 70 minutes under
 varying contention. The full 128-operation parser bound has not been benchmarked.

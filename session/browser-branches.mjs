@@ -152,6 +152,7 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
   const base = new URL('_tendril/', configuration.page_url);
   if (base.origin !== window.location.origin) throw failure('PAGE_FORK_HOST_MISMATCH');
   const pending = new Map();
+  const transferStarted = new Set();
   return async request => {
     assertValid('pageForkRequest', request);
     const popup = openWindow('about:blank', `tendriller-fork-${request.requestId}`);
@@ -183,9 +184,22 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
         try {
           if (data.type === 'keys') {
             if (data.parentLogId !== allocated.forkHandoff.parentLogId) throw failure('PAGE_FORK_IDENTITY_MISMATCH');
-            preparing ??= session.extensions.call('page.branch.prepare', [{ ...data, ...request }], { timeoutMs: 120_000 });
-            prepared = await preparing; pending.set(request.requestId, prepared);
+            try {
+              preparing ??= session.extensions.call('page.branch.prepare', [{ ...data, ...request }], { timeoutMs: 120_000 });
+              prepared = await preparing;
+            }
+            catch (error) {
+              // Only these preparation failures precede a retained private
+              // package. A later failed retry must never relabel a sent intent.
+              if (error && typeof error === 'object') {
+                error.canStartAnotherCopy = !prepared && !transferStarted.has(request.requestId) &&
+                  ['PAGE_FORK_RESOURCE_REKEY_REQUIRED', 'BRANCH_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY'].includes(error.code);
+              }
+              throw error;
+            }
+            pending.set(request.requestId, prepared);
             if (settled) return;
+            transferStarted.add(request.requestId);
             popup.postMessage({ ...expected, type: 'package', sealed: prepared.sealed }, targetOrigin);
           } else if (data.type === 'ready') {
             prepared ??= await session.extensions.call('page.branch.result', [{ requestId: request.requestId }]);

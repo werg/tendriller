@@ -8,13 +8,7 @@ import { bytesToHex, createApplicationSession, defineApplication, defineCommand,
 import { createAdmission, enrollEarly, openPageGenesis } from '../../session/admission.mjs';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
 
-class MemoryStore {
-  #map = new Map();
-  async get(key) { return this.#map.get(key)?.slice() ?? null; }
-  async put(key, value) { this.#map.set(key, value.slice()); }
-  async delete(key) { this.#map.delete(key); }
-  async initialize(entries) { for (const entry of entries) if (!this.#map.has(entry.key)) this.#map.set(entry.key, entry.value.slice()); }
-}
+import { MemoryBytesStore as MemoryStore } from '@chronolog/peer-session/kernel';
 
 const MESSAGE_REDUCER = `
 export default {

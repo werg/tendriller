@@ -106,6 +106,46 @@ test('a failing scope backs off (1 s doubling, Retry-After first) and success re
   assert.equal(s.stats().failures.directory, 3);
 });
 
+test('work diagnostics include a delayed network retry and exclude a separate local audit', async () => {
+  const c = clock(), s = make(c);
+  const network = ['control', 'admissions', 'mailbox', 'directory'];
+  let runs = 0, finish;
+  s.own(['directory'], async () => {
+    if (++runs === 1) throw Object.assign(Error('down'), { retryAfterMs: 45_000 });
+    await new Promise(resolve => { finish = resolve; });
+  });
+  s.dirty('checkpoint', { at: 60_000, reason: 'local-audit', task() {} });
+  s.dirty('directory', { urgency: 'urgent' });
+  await c.flush();
+  assert.equal(s.pending('directory'), false, 'the ordinary due-soon predicate excludes the retry');
+  const before = s.stats(), timers = c.pending;
+  assert.deepEqual(s.work(network), { scheduled: true, running: false });
+  assert.deepEqual(s.work(network), { scheduled: true, running: false });
+  assert.deepEqual(s.stats(), before, 'diagnostic reads do not run a round or task');
+  assert.equal(c.pending, timers, 'diagnostic reads do not change the timer');
+  await c.advance(45_000);
+  assert.deepEqual(s.work(network), { scheduled: false, running: true });
+  finish();
+  await c.flush();
+  assert.deepEqual(s.work(network), { scheduled: false, running: false });
+  assert.deepEqual(s.work(['checkpoint']), { scheduled: true, running: false });
+  assert.equal(runs, 2);
+  s.close();
+});
+
+test('work diagnostics retain an asynchronous task until its actual completion', async () => {
+  const c = clock(), s = make(c);
+  let finish;
+  const task = s.dirty('admissions', { at: 1000, task: () => new Promise(resolve => { finish = resolve; }) });
+  assert.deepEqual(s.work(['admissions']), { scheduled: true, running: false });
+  await c.advance(1000);
+  assert.deepEqual(s.work(['admissions']), { scheduled: false, running: true });
+  finish();
+  await task.done;
+  assert.deepEqual(s.work(['admissions']), { scheduled: false, running: false });
+  s.close();
+});
+
 test('an urgent push does not wait out the exponential backoff, only Retry-After', async () => {
   const c = clock(), s = make(c);
   let runs = 0, fail = true;

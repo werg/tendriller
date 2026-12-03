@@ -171,13 +171,14 @@ async function retainRelease(session, key, roots) {
  * Upload ciphertext before selecting a release. Use a separate retention slot while uploading
  * so rejected candidates cannot displace the current release or its history.
  */
-export async function publishPrivateRelease(session, { files, entry, css = [], params = {}, group = 'default', branch = 'main', derivation, runtime, signer, mirror, operationId } = {}) {
+export async function publishPrivateRelease(session, { files, entry, css = [], params = {}, group = 'default', branch = 'main', derivation, runtime, signer, mirror, operationId, retainKey: requestedRetainKey } = {}) {
+  if (requestedRetainKey !== undefined && !HEX32.test(requestedRetainKey)) throw fail('private_release_retention_invalid', 'A retained publication intent needs a 64-hex retention key.');
   const resolvedGroup = groupOf(group);
   const { privatePublicationsTopic } = await import('@chronolog/peer-session');
   const topic = privatePublicationsTopic(resolvedGroup);
   const previous = (await session.query(topic, { branch }))?.value ?? null;
   const prevRev = previous?.revision ?? 0;
-  const retainKey = await previousRetainKey(session, previous?.current);
+  const retainKey = await previousRetainKey(session, previous?.current) ?? requestedRetainKey;
   const { input, retain } = await preparePrivateRelease(session, { files, entry, css, params, group: resolvedGroup, branch, derivation, runtime, signer, retainKey, expectedRevision: prevRev });
   const sameRelease = previous?.current?.treeRoot === input.treeRoot
     && previous.current.entry === input.entry && (previous.current.derivation ?? undefined) === (input.derivation ?? undefined);

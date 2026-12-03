@@ -24,7 +24,7 @@ This pre-release target uses fresh matching storage only — there are no legacy
 
 `scripts/provision.mjs` plans and provisions fresh named Worker, D1, R2, and domain resources and writes a complete Wrangler config. Review resource names and page-domain isolation before deploying.
 
-Revision 19 stores a single X-Wing wrapping key per ML-DSA-65 identity. Provision a fresh account database and fresh `TendrilS19`, `AdmissionS19`, and `AgentHubS19` namespaces before deploying this baseline; the checked-in deployment resource IDs must be replaced with those fresh resources. Earlier Cloudflare class declarations remain inert so deployment history stays valid. No existing records are converted.
+Revision 19 stores a single X-Wing wrapping key per ML-DSA-65 identity. It keeps the `tendriller-{staging,production}-s11` Worker scripts, public routes and `FILES` buckets while binding fresh D1 databases (`tendriller-staging-s19-accounts` and `tendriller-production-s19-accounts`), fresh `TendrilS19`, `AdmissionS19`, and `AgentHubS19` Durable Object namespaces, rotated ML-DSA-65 `HOST_ATTESTATION_KEY` secrets, and RS256 (≥3072-bit) `OAUTH_SIGNING_JWK` secrets. Earlier Cloudflare class declarations remain inert so deployment history stays valid. No existing records are converted.
 
 ## Recorded revision 18 deployment in the existing s11 Workers
 
