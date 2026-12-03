@@ -193,6 +193,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
         },
         billing: { plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } },
         homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}/` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
+        teams: [{ id: 'team00000001', slug: 'acme-studio', name: 'Acme Studio', description: 'Core product team', role: 'owner', member_count: 3, directory_url: 'https://tendriller.dev/@acme-studio', home_open_url: 'https://tendriller.dev/auth/page?tendril=teamhome0001&bare=1', home_bare_url: 'https://team-acme-studio.tendriller.site/' }],
         pages: [
           {
             id: 'note00000001',
@@ -345,6 +346,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('dialog[open] input[aria-label="Named subdomain"]');
       await page.waitForSelector('dialog[open] [data-action="delete-page"]');
       await page.waitForSelector('dialog[open] summary:has-text("Share & invite someone")');
+      await page.waitForSelector('dialog[open] summary:has-text("Move to team")');
       await page.keyboard.press('Escape');
 
       // 2. Verify + Build or link sheet has starter prompt, NO raw 64-hex logId input, and saves cleanly
@@ -373,6 +375,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=Plan & Billing');
       await page.waitForSelector('text=Domains & Subdomains');
       await page.waitForSelector('text=@review-pilot');
+      await page.waitForSelector('[data-teams-card="1"] [data-team-slug="acme-studio"]');
       await page.waitForSelector('text=Acme Home');
       await page.waitForSelector('[data-action="account-sign-out"]');
       assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');

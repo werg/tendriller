@@ -9,12 +9,15 @@
  * hints or outbound upstream queries are ever performed.
  */
 import { allows, hasAgentScope, type Principal } from './access';
+import { authorityRecord, type AuthorityRecord } from '../../contract/authority.mjs';
 import { readControlState } from './control-replay';
-import { activeLogId, isParanoid, publicationsBranches, type ControlState } from './control-state';
+import { activeLogId, GENESIS_KEY, isParanoid, publicationsBranches, type ControlState } from './control-state';
 import { broadcastUpstreamHint } from './discovery';
 import type { Env } from './env';
+import { servedVersion, versionFiles } from './files';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { TENDRIL_ID_RE } from './ids';
+import { versionTreeRoot } from './release-tree';
 import { resolveSubdomainRequest } from './subdomains';
 import type { Tendril } from './tendril';
 import { parsePageHostLabel, publicBase } from './urls';
@@ -27,6 +30,20 @@ const MAX_UPSTREAM_SUBSCRIBERS = 256;
 const SUBSCRIBER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 const HEADERS = { 'Cache-Control': 'private, no-store' };
+
+export const PUBLIC_CORS_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': 'Accept, Content-Type',
+  'Cross-Origin-Resource-Policy': 'cross-origin',
+});
+
+/** Attach wildcard CORS headers strictly for unauthenticated read-only `openRead` responses. */
+export function withPublicCors(res: Response): Response {
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(PUBLIC_CORS_HEADERS)) headers.set(k, v);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
 
 interface UpstreamSubscriberRecord {
   readonly watcherId: string;
@@ -196,6 +213,82 @@ export async function readPublicUpstreamHead(t: Tendril, branch = 'main'): Promi
       : null,
     version: t.db.get<number>('current', 0) ? `v${t.db.get<number>('current', 0)}` : null,
   }, 200, HEADERS);
+}
+
+/**
+ * Public CORS-enabled signed release descriptor (`GET _tendril/upstream/release?branch=main`)
+ * for `openRead` Template Tendrils. Includes the stored canonical `genesis` and signed `$publications`
+ * `publicationOp` record so cross-origin downstream browsers cryptographically verify `logId` and
+ * signature before accepting a single release asset.
+ */
+export async function readPublicUpstreamRelease(t: Tendril, branch = 'main'): Promise<Response> {
+  if (!t.db.get<boolean>('open_readers', false)) {
+    return json({ error: 'not_public' }, 403, HEADERS);
+  }
+  const cleanBranch = /^[a-zA-Z0-9._/-]{1,80}$/u.test(branch.trim()) ? branch.trim() : 'main';
+  const control = await readControlState(t).catch(() => null);
+  const pubs = control ? publicationsBranches(control) : null;
+  const effectiveBranch = pubs?.branches?.[cleanBranch] ? cleanBranch : (pubs?.defaultBranch ?? cleanBranch);
+  const branchData = pubs?.branches?.[effectiveBranch] ?? null;
+  const current = branchData?.current as Record<string, unknown> | null | undefined;
+  const v = servedVersion(t, effectiveBranch) || t.db.get<number>('current', 0);
+  const diskFiles = v > 0
+    ? versionFiles(t, v).map(f => ({ path: f.path, type: f.type, size: f.size, hash: f.hash }))
+    : [];
+  const files = Array.isArray(current?.files) && (current.files as unknown[]).length > 0
+    ? current.files
+    : diskFiles;
+  const verRow = v > 0 ? t.db.one<{ entry: string | null }>('SELECT entry FROM versions WHERE version = ?', v) : null;
+  const entry = typeof current?.entry === 'string' && current.entry ? current.entry : (verRow?.entry || 'index.html');
+  const treeRoot = typeof current?.treeRoot === 'string' ? current.treeRoot : (v > 0 ? versionTreeRoot(t, v) : null);
+  const revision = typeof branchData?.revision === 'number' ? branchData.revision : (v > 0 ? v : 0);
+  const genesis = t.db.get<AuthorityRecord | null>(GENESIS_KEY, null);
+  let publicationOp: AuthorityRecord | null = null;
+  const opId = typeof current?.opId === 'string' ? current.opId : null;
+  if (opId) {
+    const opRow = t.db.one<{ raw: ArrayBuffer | Uint8Array }>('SELECT raw FROM control_ops WHERE op_id = ? LIMIT 1', opId);
+    if (opRow?.raw) {
+      publicationOp = authorityRecord(opRow.raw instanceof Uint8Array ? opRow.raw : new Uint8Array(opRow.raw));
+    }
+  }
+  const controlTopics = (control as unknown as { control?: { topics?: Record<string, unknown> } } | null)?.control?.topics ?? {};
+  const buildersTopic = controlTopics.$builders as { distrusted?: unknown } | undefined;
+  const reducersTopic = controlTopics.$reducers as { runtime?: unknown; imports?: unknown; topics?: unknown } | undefined;
+
+  return json({
+    format: 'tendriller-upstream-release/v1',
+    logId: activeLogId(t),
+    branch: effectiveBranch,
+    revision,
+    servedVersion: v,
+    version: typeof current?.version === 'string' ? current.version : (v > 0 ? `v${v}` : (revision ? `v${revision}` : null)),
+    treeRoot,
+    commitSha: typeof current?.commitSha === 'string' ? current.commitSha : null,
+    derivation: typeof current?.derivation === 'string' ? current.derivation : null,
+    entry,
+    signer: typeof (current?.claim as { signer?: unknown } | undefined)?.signer === 'string'
+      ? String((current?.claim as { signer?: unknown }).signer)
+      : (typeof current?.author === 'string' ? current.author : null),
+    files,
+    reducers: reducersTopic
+      ? {
+          runtime: reducersTopic.runtime ?? null,
+          imports: reducersTopic.imports ?? {},
+          topics: reducersTopic.topics ?? {},
+        }
+      : null,
+    builders: {
+      distrusted: Array.isArray(buildersTopic?.distrusted) ? buildersTopic.distrusted : [],
+    },
+    changelog: Array.isArray(current?.changelog)
+      ? (current.changelog as unknown[]).map(String)
+      : (typeof current?.message === 'string' ? [current.message] : []),
+    ...(genesis ? { genesis } : {}),
+    ...(publicationOp ? { publicationOp } : {}),
+  }, 200, {
+    ...PUBLIC_CORS_HEADERS,
+    'Cache-Control': 'public, max-age=15',
+  });
 }
 
 /** Handle `_tendril/upstream/*` endpoints on a Tendril page. */

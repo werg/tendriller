@@ -755,6 +755,11 @@ export async function pinnedAssetResponse(env: Env, req: Request, pageId: string
     "Cache-Control": `${options?.isPublic ? "public" : "private"}, ${options?.finalized ? "max-age=31536000, immutable" : `max-age=${PROVISIONAL_ASSET_MAX_AGE_S}`}`,
     "X-Tendril-Version": String(version),
     "X-Tendril-Publication": String(version), "X-Content-Type-Options": "nosniff", "Content-Type": file.type, ETag: `"${file.hash}"`,
+    ...(options?.isPublic ? {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "Cross-Origin-Resource-Policy": "cross-origin",
+    } : {}),
   });
   if (etagMatches(req.headers.get("If-None-Match"), headers.get("ETag")!)) return new Response(null, { status: 304, headers });
   const obj = await immutableObject(env, `t/${pageId}/files/${file.hash}`, {
