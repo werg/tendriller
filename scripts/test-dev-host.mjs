@@ -108,13 +108,17 @@ async function claimAndCheck(page, handle, accountId) {
   await page.goto(running.serviceOrigin + '/dashboard');
   const openLink = page.locator(`a[href="${handle.open_url}"]`).first();
   await openLink.waitFor({ state: 'visible', timeout: 15_000 });
-  // Home opens page links in another tab through the service's first-open route.
-  // Verify the real link reaches the exact claimed page, leaving Home open.
+  // Home opens another tab with its public origin hint for the child runtime.
+  // This unpublished page has no runtime to consume it, so it remains in the URL.
+  // Verify the exact claimed page and Home hint, leaving Home open.
+  const homePageUrl = new URL(handle.page_url);
+  homePageUrl.hash = '#home-origin=' + encodeURIComponent(new URL(page.url()).origin);
+  const isClaimedPage = url => url.href === handle.page_url || url.href === homePageUrl.href;
   stage = 'Home page open after owner claim';
   const [opened] = await Promise.all([running.browser.waitForEvent('page'), openLink.click()]);
   try {
-    await opened.waitForURL(handle.page_url);
-    assert.equal(opened.url(), handle.page_url, 'The Home link ends on the claimed page URL.');
+    await opened.waitForURL(isClaimedPage);
+    assert(isClaimedPage(new URL(opened.url())), 'The Home link ends on the claimed page with only its exact Home origin hint, if unconsumed.');
   } finally { await opened.close(); }
 }
 
