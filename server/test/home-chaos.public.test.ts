@@ -129,6 +129,12 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
       ids: [home.id],
     });
     expect(bulkArchiveHome.status).toBe(403);
+    const bulkPurgeHome = await agentReq(homeAgent.token, 'POST', `/api/agent/pages/${home.id}/account/pages/bulk`, {
+      action: 'delete_host_data',
+      ids: [home.id],
+    });
+    expect(bulkPurgeHome.status).toBe(403);
+    expect((await bulkPurgeHome.json() as { error?: { code?: string } }).error?.code).toBe('owner_browser_required');
 
     // ATTACK 3: Full owner-browser-only mutation matrix MUST return 403 owner_browser_required for Home agent!
     const forbiddenForAgent: Array<[string, Record<string, unknown>]> = [
@@ -268,6 +274,64 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     expect(byId[orgHome.id]).toBe('active');
     expect(qc.archived).not.toContain(personal.id);
     expect(qc.archived).not.toContain(orgHome.id);
+  });
+
+  it('H4b: storage pressure purges an ordinary archived page while preserving archived canonical Personal and Org Home data', async () => {
+    const owner = await createAccountSession('home-purge-owner@example.test', 'gh-purge-1');
+    const now = Date.now();
+    await env.ACCOUNTS.batch([
+      env.ACCOUNTS.prepare(`INSERT INTO identity_groups (provider, subject, account_id, group_id, display_name, verified_at, expires_at)
+        VALUES ('github', ?, ?, 'github-org:retain-home', 'Retain Home Org', ?, ?)`).bind(owner.subject, owner.accountId, now, now + 86_400_000),
+      env.ACCOUNTS.prepare('INSERT INTO org_home_managers VALUES (?, ?)').bind('github-org:retain-home', owner.accountId),
+    ]);
+    const personal = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Archived Personal', mode: 'stay' });
+    const orgHome = await provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:retain-home', name: 'Archived Org', mode: 'stay' });
+    const agent = await createClaimedAgent(owner.accountId, 'purge-bot');
+    const ordinaryRes = await agentReq(agent.token, 'POST', '/api/agent/pages', { name: 'Archived Scratch' });
+    expect(ordinaryRes.status).toBe(201);
+    const ordinary = await ordinaryRes.json() as { id: string };
+    const ordinaryFile = `t/${ordinary.id}/purge-regression.txt`;
+    await env.FILES.put(ordinaryFile, 'Ordinary archived host data');
+
+    const hostData = (id: string) => inDO(id, async t => ({
+      deletedAt: t.db.get<number | null>('host_data_deleted_at', null),
+      controlOps: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')!.n,
+      current: t.db.get<number>('current', 0),
+      files: (await t.env.FILES.list({ prefix: `t/${t.tid}/` })).objects.map(file => file.key).sort(),
+    }));
+    const before = new Map<string, Awaited<ReturnType<typeof hostData>>>();
+    for (const [index, page] of [personal, orgHome, ordinary].entries()) {
+      await archivePage(env, owner.accountId, page.id, { reason: 'owner', by: `owner:${owner.accountId}` });
+      // Canonical Homes are the oldest, unpinned purge candidates. Controlled
+      // reservations force real quota pressure; their published host data is real.
+      await env.ACCOUNTS.prepare('UPDATE tendrils SET archived_at = ?, pinned = 0, reserved = 10000 WHERE id = ?')
+        .bind(index + 1, page.id).run();
+      before.set(page.id, await hostData(page.id));
+    }
+    for (const home of [personal, orgHome]) {
+      expect(before.get(home.id)).toMatchObject({ deletedAt: null, current: 1 });
+      expect(before.get(home.id)!.controlOps).toBeGreaterThan(0);
+      expect(before.get(home.id)!.files.length).toBeGreaterThan(0);
+    }
+    expect(await env.FILES.head(ordinaryFile)).not.toBeNull();
+    await env.ACCOUNTS.prepare('UPDATE accounts SET storage_cap = 15000, auto_delete_archived = 1 WHERE id = ?')
+      .bind(owner.accountId).run();
+
+    const result = await runQuotaCheck(env, owner.accountId, { now });
+    expect(result.archived).toEqual([]);
+    expect(result.deleted).toEqual([ordinary.id]);
+    // The host must leave protected data over quota instead of deleting a Home.
+    expect(result.storage).toEqual({ used: 20000, limit: 15000 });
+    expect(await env.FILES.head(ordinaryFile)).toBeNull();
+    expect((await hostData(ordinary.id)).deletedAt).not.toBeNull();
+    for (const home of [personal, orgHome]) {
+      expect(await hostData(home.id)).toEqual(before.get(home.id));
+      expect(await env.ACCOUNTS.prepare('SELECT state, reserved, host_data_deleted_at FROM tendrils WHERE id = ?')
+        .bind(home.id).first()).toEqual({ state: 'archived', reserved: 10000, host_data_deleted_at: null });
+    }
+    const homes = await getAccountHomes(env, owner.accountId);
+    expect(homes.account?.id).toBe(personal.id);
+    expect(homes.orgs.map(home => home.id)).toEqual([orgHome.id]);
   });
 
   it('H5+H6: handles archive -> recovery -> restore -> delete -> auto-reprovision loop AND revokes org Home immediately on membership expiry', async () => {
