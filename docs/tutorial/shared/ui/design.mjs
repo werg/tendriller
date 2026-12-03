@@ -831,8 +831,22 @@ export function mountSheet({ path = '/item', title = '', render, onClose, label 
   document.body.append(dialog);
   let current = null, handle = null, returnTo = null, viaNavigation = false, destroyed = false;
   const branch = () => parseRouteHash(location.hash, { defaultPath: '/' }).branch;
-  const href = id => formatRouteHash(`${base}/${encodeURIComponent(id)}`, { branch: branch(), defaultPath: '/' });
-  const parentHref = () => formatRouteHash(base.split('/').slice(0, -1).join('/') || '/', { branch: branch(), defaultPath: '/' });
+  const hashOf = id => formatRouteHash(`${base}/${encodeURIComponent(id)}`, { branch: branch(), defaultPath: '/' });
+  // Tendril pages carry `<base href=".../_publications/<n>/">` so relative assets resolve to the
+  // immutable release; when `<base>` differs from the document path, a bare `#...` link would
+  // resolve against `<base>` and trigger a full reload, so qualify it with the document's path.
+  const sameDoc = hash => {
+    if (typeof location === 'undefined' || typeof document === 'undefined') return hash;
+    try {
+      const baseUrl = new URL(document.baseURI);
+      if (baseUrl.origin !== location.origin || baseUrl.pathname !== location.pathname) {
+        return `${location.pathname}${location.search}${hash}`;
+      }
+    } catch {}
+    return hash;
+  };
+  const href = id => sameDoc(hashOf(id));
+  const parentHref = () => sameDoc(formatRouteHash(base.split('/').slice(0, -1).join('/') || '/', { branch: branch(), defaultPath: '/' }));
   const match = () => {
     const route = parseRouteHash(location.hash, { defaultPath: '/' });
     if (route.reserved) return null;
@@ -902,7 +916,7 @@ export function mountSheet({ path = '/item', title = '', render, onClose, label 
   const api = {
     element: dialog, body, footer, href,
     get current() { return current; },
-    open(id) { location.hash = href(id); },
+    open(id) { location.hash = hashOf(id); },
     close,
     setTitle(text) { heading.textContent = text; },
     setSubtitle(text) { subtitle.textContent = text ?? ''; subtitle.hidden = !text; },
@@ -965,7 +979,17 @@ export function mountCollection(container, {
     const c = toCard(item);
     const meta = el('div.ds-item-meta', c.badge ? badge(c.badge.text, c.badge.tone) : null,
       (c.tags ?? []).slice(0, 4).map(t => el('span.ds-chip.tag', t)), c.meta ?? null, c.at != null ? timeAgo(c.at) : null);
-    const a = el('a.ds-item', { href: href(item), dataset: { dsItem: item.id }, 'aria-current': String(selected?.() === item.id) },
+    const rawHref = href(item);
+    let itemHref = rawHref;
+    if (typeof rawHref === 'string' && rawHref.startsWith('#') && typeof location !== 'undefined' && typeof document !== 'undefined') {
+      try {
+        const baseUrl = new URL(document.baseURI);
+        if (baseUrl.origin !== location.origin || baseUrl.pathname !== location.pathname) {
+          itemHref = `${location.pathname}${location.search}${rawHref}`;
+        }
+      } catch {}
+    }
+    const a = el('a.ds-item', { href: itemHref, dataset: { dsItem: item.id }, 'aria-current': String(selected?.() === item.id) },
       el('span.ds-item-icon', { 'aria-hidden': 'true' }, glyph(c.icon ?? 'chevron')),
       el('span.ds-item-title', el('span', c.title ?? 'Untitled')),
       c.subtitle ? el('span.ds-item-sub', c.subtitle) : null, meta.childElementCount ? meta : null);
