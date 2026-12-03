@@ -137,8 +137,8 @@ export function checklist(log) {
 }
 
 export function intake(log, respondent) {
-  const safeRespondent = typeof respondent === 'string' && /^[0-9a-f]{64}$/i.test(respondent) ? respondent : null;
-  const ownerCheck = safeRespondent ? `actor() = '${safeRespondent}'` : '1 = 1';
+  if (!log.isSigningPublicKeyHex(respondent)) throw new TypeError('Expected a current respondent signing identity');
+  const ownerCheck = `actor() = '${respondent}'`;
   return log.defineApplication({
     id: 'staging-private-intake',
     version: '3',

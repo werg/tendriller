@@ -3,6 +3,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { deletePage, openClaimed, signInFixture } from './local-helpers';
 import { prepareSqlTutorial } from './sql-tutorial-fixture';
+import { isSigningPublicKeyHex } from '@chronolog/authority';
 
 async function stock(page: Page, source: number, destination: number) {
   await expect(page.locator('#stock a.ds-item[data-ds-item="source"]')).toContainText(`${source} unit`, { timeout: 30_000 });
@@ -65,7 +66,7 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
     await publishedGraph(page, app);
     await expect(page.locator('#initialize')).toBeEnabled({ timeout: 60_000 });
     const browserKey = await page.locator('#public-key').inputValue();
-    expect(browserKey).toMatch(/^[a-f0-9]{64}$/);
+    expect(isSigningPublicKeyHex(browserKey)).toBe(true);
     expect(app.nativePublicKey).not.toBe(browserKey);
     await expect(page.locator('#summary')).not.toContainText('Loading', { timeout: 30_000 });
 

@@ -32,6 +32,9 @@ test('existing admission distinguishes unavailable access from verified removal 
     for (let i = 0; i < 2; i++) {
       const child = await w.participant({ create: false,
         admissionOptions: { memberIntervalMs: 0, waitingIntervalMs: 0, pushedWaitingIntervalMs: 0 } });
+      await child.admission.refresh();
+      await until(() => child.session.topic('$admission')?.admission?.observationSources?.[home.logId],
+        'child receives configured Home source');
       const identity = await child.admission.call('admission.sharing.identity');
       const grant = await home.observations.authorizeDevice({ target: logId,
         publicKey: identity.publicKey, wrapKey: identity.wrapKey,

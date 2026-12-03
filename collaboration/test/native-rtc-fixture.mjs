@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { nativeDirectConnectionOpener } from '../../session/native-rtc.mjs';
 import { createPeerIntroductions } from '../../contract/introductions.mjs';
 import { PEER_TRANSPORT_POLICY } from '../../contract/transport-policy.mjs';
+import { MLDSA65_PUBLIC_KEY_BYTES } from '@chronolog/authority';
 function inbox() {
   const values = [], waiters = []; let closed = false;
   return { push(value) { const waiter = waiters.shift(); if (waiter) waiter({ value, done: false }); else values.push(value); },
     close() { closed = true; for (const waiter of waiters.splice(0)) waiter({ done: true }); },
     [Symbol.asyncIterator]() { return { next: () => values.length ? Promise.resolve({ value: values.shift(), done: false }) : closed ? Promise.resolve({ done: true }) : new Promise(resolve => waiters.push(resolve)) }; } };
 }
-const ids = ['ab'.repeat(32), 'cd'.repeat(32)], queues = [inbox(), inbox()];
+const ids = ['ab'.repeat(MLDSA65_PUBLIC_KEY_BYTES), 'cd'.repeat(MLDSA65_PUBLIC_KEY_BYTES)], queues = [inbox(), inbox()];
 const observations = [], sent = [], stop = new AbortController(); let relayCalls = 0;
 const unused = () => { throw Error('Discovery is owned by the session, outside this platform fixture'); };
 const peers = {
