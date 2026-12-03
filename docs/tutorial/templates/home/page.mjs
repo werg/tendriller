@@ -629,6 +629,41 @@ const pageSheet = mountSheet({
         ),
       ));
 
+      const adminTeams = (accountOverview?.teams ?? []).filter(t => t.role === 'owner' || t.role === 'admin');
+      if (adminTeams.length > 0 && !item.isCurrentHome) {
+        const teamSel = el('select.ds-input', { 'aria-label': 'Target team', style: 'min-height:2.1rem;padding:.25rem 2rem .25rem .65rem;font-size:.86rem' },
+          ...adminTeams.map(t => el('option', { value: t.slug }, `${t.name} (/@${t.slug})`)),
+        );
+        const routePathIn = el('input.ds-input', { type: 'text', placeholder: 'Optional path (e.g. roadmap)', maxlength: 120, 'aria-label': 'Team directory path' });
+        const transferBtn = el('button.ds-btn.secondary.sm', {
+          type: 'button',
+          dataset: { action: 'transfer-page-team' },
+          onclick: async () => {
+            transferBtn.disabled = true;
+            try {
+              const res = await accountPost(`./_tendril/account/t/${encodeURIComponent(item.id)}/transfer-team`, {
+                teamSlug: teamSel.value,
+                path: routePathIn.value.trim() || undefined,
+              });
+              toast(res?.route?.directory_url ? `Moved to ${res.route.directory_url}` : `Transferred to @${teamSel.value}`);
+              await refreshAccountOverview();
+            } catch (err) {
+              toast(err?.message || 'Could not transfer page', { tone: 'danger' });
+            } finally { transferBtn.disabled = false; }
+          },
+        }, 'Transfer to team');
+        stack.append(el('div.sheet-kv',
+          el('details.home-disclosure',
+            el('summary', 'Move to team'),
+            el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
+              el('p.ds-muted', { style: 'margin:0;font-size:.84rem' }, 'Transfer governance from your personal email to a team so all team admins can manage this page and mount it under /@team/path.'),
+              el('div.home-inline-form', teamSel, routePathIn),
+              el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, transferBtn),
+            ),
+          ),
+        ));
+      }
+
       // Per-page Activity log (loaded on expand)
       const actBody = el('div.ds-muted', { style: 'font-size:.85rem' }, 'Open to load recent host activity…');
       const actDetails = el('details.home-disclosure', {
@@ -945,12 +980,18 @@ function renderHero() {
   const heading = scopeParam === 'account'
     ? (firstName ? `Welcome back, ${firstName}` : (configuration?.params?.title || 'My Home'))
     : (configuration?.params?.title || `${scopeParam} Home`);
+  const isTeamHome = scopeParam.startsWith('team:');
+  const teamSlug = configuration?.params?.teamSlug || (isTeamHome ? scopeParam.slice('team:'.length) : '');
   const eyebrowText = acct
     ? `Personal Home · ${acct.planName} plan`
-    : (scopeParam === 'account' ? 'Personal Home · End-to-end encrypted' : `${scopeParam} · Organization Home`);
+    : isTeamHome
+      ? `Team Home · /@${teamSlug}`
+      : (scopeParam === 'account' ? 'Personal Home · End-to-end encrypted' : `${scopeParam} · Organization Home`);
   const leadText = acct
     ? 'Your private app directory, templates, device keyring, and account controls — synced end-to-end across your devices.'
-    : 'Your encrypted app directory, self-hosted templates, and instant device unlock keyring.';
+    : isTeamHome
+      ? 'Shared encrypted team directory, templates, and cross-log authority hub — independent of any single personal email.'
+      : 'Your encrypted app directory, self-hosted templates, and instant device unlock keyring.';
 
   const outdatedPages = (accountOverview?.pages ?? []).filter(p => p?.summary?.upstream?.hasUpdate && !p?.summary?.upstream?.paranoid);
   const actions = el('div.home-hero-actions',
@@ -1877,6 +1918,81 @@ function renderAccountTab() {
     ...connNodes,
   );
 
+  // 5b. First-class Teams (Team Homes + directory URLs /@<slug> — zero GitHub/Google org required)
+  const myTeams = accountOverview.teams ?? [];
+  const teamNameIn = el('input.ds-input', { type: 'text', placeholder: 'Team name (e.g. Acme Studio)', maxlength: 80, 'aria-label': 'Team name' });
+  const teamSlugIn = el('input.ds-input', { type: 'text', placeholder: 'slug (e.g. acme-studio)', maxlength: 40, 'aria-label': 'Team slug' });
+  const teamDescIn = el('input.ds-input', { type: 'text', placeholder: 'Short description (optional)', maxlength: 280, 'aria-label': 'Team description' });
+  teamNameIn.addEventListener('input', () => {
+    if (!teamSlugIn.dataset.touched) {
+      teamSlugIn.value = teamNameIn.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    }
+  });
+  teamSlugIn.addEventListener('input', () => { teamSlugIn.dataset.touched = '1'; });
+  const createTeamBtn = el('button.ds-btn.sm', {
+    type: 'button',
+    dataset: { action: 'create-team' },
+    onclick: async () => {
+      const slug = teamSlugIn.value.trim().toLowerCase();
+      if (!slug) { toast('Enter a team slug first', { tone: 'warn' }); return; }
+      createTeamBtn.disabled = true;
+      try {
+        const res = await accountPost('./_tendril/account/teams', {
+          slug,
+          name: teamNameIn.value.trim() || slug,
+          description: teamDescIn.value.trim(),
+        });
+        toast(`Created team @${res?.team?.slug || slug}`);
+        teamNameIn.value = '';
+        teamSlugIn.value = '';
+        delete teamSlugIn.dataset.touched;
+        teamDescIn.value = '';
+        await refreshAccountOverview();
+      } catch (err) {
+        toast(err?.message || 'Could not create team', { tone: 'danger' });
+      } finally { createTeamBtn.disabled = false; }
+    },
+  }, icon('plus'), el('span', 'Create team'));
+
+  const teamsCard = el('section.ds-card', { dataset: { teamsCard: '1' } },
+    el('div.ds-section-head',
+      el('strong', 'Teams'),
+      whatsThis('Teams are sovereign Team Home Tendrils with /@team directory URLs and cross-log authority — no GitHub Org or Google Workspace required.'),
+    ),
+    myTeams.length
+      ? el('div', { style: 'display:grid;gap:.5rem' },
+          ...myTeams.map(tm =>
+            el('div', {
+              style: 'display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;padding:.55rem .7rem;border:1px solid var(--ds-line);border-radius:10px',
+              dataset: { teamSlug: tm.slug },
+            },
+              el('div', { style: 'display:grid;gap:.1rem' },
+                el('div', { style: 'display:flex;align-items:center;gap:.45rem;flex-wrap:wrap' },
+                  el('strong', tm.name),
+                  badge(`/@${tm.slug}`, 'info'),
+                  badge(tm.role, 'neutral'),
+                  el('span.ds-muted', { style: 'font-size:.82rem' }, `${tm.member_count} member${tm.member_count === 1 ? '' : 's'}`),
+                ),
+                tm.description ? el('span.ds-muted', { style: 'font-size:.84rem' }, tm.description) : null,
+              ),
+              el('div', { style: 'display:flex;gap:.4rem;flex-wrap:wrap' },
+                tm.home_open_url ? el('a.ds-btn.secondary.sm', { href: tm.home_open_url, target: '_blank', rel: 'noopener' }, icon('external'), el('span', 'Open Team Home')) : null,
+                copyButton({ text: tm.directory_url, label: 'Copy /@ link', className: 'ds-btn ghost sm' }),
+              ),
+            ),
+          ),
+        )
+      : el('p.ds-muted', { style: 'margin:0;font-size:.88rem' }, 'Create a Team to give your group a shared Team Home, /@team directory paths, and team-owned pages.'),
+    el('details.home-disclosure',
+      el('summary', '+ Create a team'),
+      el('div', { style: 'display:grid;gap:.5rem;margin-top:.5rem' },
+        el('div.home-inline-form', teamNameIn, teamSlugIn),
+        teamDescIn,
+        el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, createTeamBtn),
+      ),
+    ),
+  );
+
   // 6. Organization Homes (open existing + provision for manageable verified orgs)
   const orgHomes = accountOverview.homes?.orgs ?? [];
   const orgHomeScopes = new Set(orgHomes.map(o => o.scope));
@@ -2021,6 +2137,7 @@ function renderAccountTab() {
     domainsCard,
     agentsCard,
     connectionsCard,
+    teamsCard,
     ...(orgSection ? [orgSection] : []),
     accountCard,
   );

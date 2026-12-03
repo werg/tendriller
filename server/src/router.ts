@@ -11,6 +11,7 @@ import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
 import { getAccountHomes } from "./home-tendrils";
+import { handleTeamsApiRoute, routeDirectoryUrl } from "./teams";
 import { resolveOrProvisionPersonalHome } from "./steward";
 import { routeAccountPagesApi } from "./accounts/pages-api";
 import { allocateFork, forkLifetime, forkSourceName, type ForkLifetime } from "./owner-pages";
@@ -399,7 +400,13 @@ async function routeInner(
   }
   if (page) {
     const shareTargetFallback = page.rest === "_tendril/share-target" && req.method === "POST";
-    if (!shareTargetFallback && ((req.method !== "GET" && req.method !== "HEAD") || req.headers.get("Upgrade")?.toLowerCase() === "websocket") &&
+    const publicCorsPreflight = req.method === "OPTIONS" && page.rest !== null && (
+      page.rest.startsWith("_publications/")
+      || page.rest === "_tendril/upstream/release"
+      || page.rest === "_tendril/application"
+      || page.rest.startsWith("_tendril/cas/")
+    );
+    if (!shareTargetFallback && !publicCorsPreflight && ((req.method !== "GET" && req.method !== "HEAD") || req.headers.get("Upgrade")?.toLowerCase() === "websocket") &&
       req.headers.get("Origin") !== url.origin) {
       return errorResponse(403, "bad_origin", "Request must originate from this tendril");
     }
@@ -542,6 +549,9 @@ async function routeInner(
     const denied = response.headers.get(PAGE_ACCESS_HEADER);
     if (denied === "signin" || denied === "unavailable") {
       await response.body?.cancel();
+      if (rest === "_tendril/upstream/release") {
+        return errorResponse(denied === "unavailable" ? 403 : 401, denied === "unavailable" ? "forbidden" : "unauthorized", "Public read access required");
+      }
       return pageAdmissionFailure(req, env, page, denied === "unavailable", customHost);
     }
     return response;
@@ -601,6 +611,14 @@ async function routeInner(
     }
   }
   if (path === "/passkey/broker") return passkeyBroker(req, env);
+  if (path === "/templates" || path.startsWith("/templates/") || path.startsWith("/@")) {
+    const dirRes = await routeDirectoryUrl(req, env, url);
+    if (dirRes) return dirRes;
+  }
+  if (path === "/api/teams" || path.startsWith("/api/teams/")) {
+    const teamApi = await handleTeamsApiRoute(req, env, url);
+    if (teamApi) return teamApi;
+  }
   if (path.startsWith("/api/account/")) {
     const accountPages = await routeAccountPagesApi(req, env, url);
     if (accountPages) return accountPages;

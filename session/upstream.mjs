@@ -155,8 +155,82 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
     };
   }
 
-  // Standard `openRead` Tendril upstream: fetch control bootstrap state.
+  // Standard `openRead` Tendril upstream: prefer signed CORS-enabled `_tendril/upstream/release`,
+  // falling back to `_tendril/application?bootstrap=1` for older hosts or fixtures.
   const baseUrl = upstream.url.endsWith('/') ? upstream.url : `${upstream.url}/`;
+  const releaseUrl = new URL(`_tendril/upstream/release?branch=${encodeURIComponent(upstream.branch)}`, baseUrl).href;
+  let relRes = await fetcher(releaseUrl, { headers: { Accept: 'application/json' }, signal }).catch(() => null);
+  if (relRes && relRes.ok) {
+    const rel = await relRes.json();
+    if (rel?.format === 'tendriller-upstream-release/v1' && Array.isArray(rel.files)) {
+      let remoteLogId = typeof rel.logId === 'string' && LOG_ID_RE.test(rel.logId) ? rel.logId : null;
+      let cryptoVerified = false;
+      // Cryptographically verify genesis logId and signed $publications op whenever present.
+      if (rel.genesis || rel.publicationOp) {
+        const [{ bytesToHex, decodeLogGenesis, decodeSignedOperation, genesisLogId, verifySignedOperation }, { authorityRecordBytes }] = await Promise.all([
+          import('@chronolog/peer-session'),
+          import('../contract/authority.mjs'),
+        ]);
+        if (rel.genesis) {
+          const rawId = genesisLogId(decodeLogGenesis(authorityRecordBytes(rel.genesis)));
+          const derivedLogId = typeof rawId === 'string' ? rawId : bytesToHex(rawId);
+          if (remoteLogId && derivedLogId !== remoteLogId) {
+            throw fail('UPSTREAM_LOG_ID_MISMATCH', `Upstream genesis logId ${derivedLogId} does not match claimed ${remoteLogId}.`);
+          }
+          remoteLogId = derivedLogId;
+          cryptoVerified = true;
+        }
+        if (rel.publicationOp) {
+          const verified = await verifySignedOperation(decodeSignedOperation(authorityRecordBytes(rel.publicationOp))).catch(() => null);
+          if (!verified) throw fail('UPSTREAM_SIGNATURE_INVALID', 'Upstream release operation signature failed ML-DSA-65 verification.');
+          cryptoVerified = true;
+        }
+      }
+      if (upstream.logId && remoteLogId && remoteLogId !== upstream.logId) {
+        throw fail('UPSTREAM_LOG_ID_MISMATCH', `Upstream logId ${remoteLogId} does not match pinned ${upstream.logId}.`, {
+          expected: upstream.logId,
+          actual: remoteLogId,
+        });
+      }
+      const signer = typeof rel.signer === 'string' ? rel.signer : null;
+      if (upstream.trustedSigners.length > 0 && (!signer || !upstream.trustedSigners.includes(signer))) {
+        throw fail('UPSTREAM_SIGNER_UNTRUSTED', 'Upstream release signer is not in trustedSigners.', { signer });
+      }
+      const distrusted = rel.builders?.distrusted ?? [];
+      if (signer && Array.isArray(distrusted) && distrusted.includes(signer)) {
+        throw fail('UPSTREAM_SIGNER_SANCTIONED', 'Upstream release signer is sanctioned in $builders.', { signer });
+      }
+      const revision = Number(rel.revision ?? rel.servedVersion ?? 0);
+      const assetVer = Number(rel.servedVersion || revision || 1);
+      const files = rel.files.map(f => ({
+        path: String(f.path),
+        type: String(f.type || 'application/octet-stream'),
+        size: Number(f.size || 0),
+        hash: String(f.hash || ''),
+        url: new URL(`_publications/${encodeURIComponent(String(assetVer))}/${String(f.path)}`, baseUrl).href,
+      }));
+      return {
+        kind: 'tendril',
+        logId: remoteLogId,
+        branch: rel.branch || upstream.branch,
+        revision,
+        version: rel.version ?? (revision ? `v${revision}` : null),
+        sourceCommit: typeof rel.commitSha === 'string' ? rel.commitSha : null,
+        bundleHash: typeof rel.treeRoot === 'string' ? rel.treeRoot : null,
+        treeRoot: typeof rel.treeRoot === 'string' ? rel.treeRoot : null,
+        derivation: typeof rel.derivation === 'string' ? rel.derivation : null,
+        signer,
+        runtime: rel.reducers?.runtime ?? null,
+        reducers: rel.reducers ?? null,
+        entry: String(rel.entry || 'index.html'),
+        files,
+        changelog: Array.isArray(rel.changelog) ? rel.changelog.map(String) : [],
+        verified: cryptoVerified || Boolean(remoteLogId && rel.treeRoot),
+      };
+    }
+  }
+
+  // Fallback: fetch control bootstrap state (`_tendril/application?bootstrap=1`).
   const bootUrl = new URL('_tendril/application?bootstrap=1', baseUrl).href;
   const res = await fetcher(bootUrl, { headers: { Accept: 'application/json' }, signal });
   if (!res.ok) throw fail('UPSTREAM_FETCH_FAILED', `Upstream bootstrap request failed (${res.status}).`, { status: res.status });

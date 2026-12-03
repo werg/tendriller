@@ -30,6 +30,7 @@ import {
 } from './page-lifecycle';
 import { accountLimits, requireWritesOpen } from './service-state';
 import { provisionHomeWithSteward, type StewardMode } from './steward';
+import { dispatchTeamsAction, listAccountTeams, transferPageToTeam } from './teams';
 import { checkSubdomainAvailability, isSemanticPageSubdomain, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
 import type { Tendril } from './tendril';
 import { publicBase } from './urls';
@@ -100,7 +101,7 @@ export async function handleHomeAccountRequest(
     const cursor = url.searchParams.get('cursor') || null;
     const archivedCursor = url.searchParams.get('acursor') || null;
     const [
-      active, archived, sharedRaw, usage, agents, grantsMap, limits, billing, homes, verifiedOrgs,
+      active, archived, sharedRaw, usage, agents, grantsMap, limits, billing, homes, verifiedOrgs, teams,
       acctRow, linkedRows, noticesRes, broadcastFeed,
     ] = await Promise.all([
       listAccountPages(t.env, accountId, { state: 'active', sort: 'last_active', limit, cursor }),
@@ -113,6 +114,7 @@ export async function handleHomeAccountRequest(
       getAccountBillingData(t.env, accountId, null).catch(() => null),
       getAccountHomes(t.env, accountId),
       listVerifiedOrgs(t.env, accountId).catch(() => []),
+      listAccountTeams(t.env, accountId).catch(() => []),
       t.env.ACCOUNTS.prepare('SELECT email, default_paranoid, auto_delete_archived FROM accounts WHERE id = ?')
         .bind(accountId).first<{ email: string | null; default_paranoid: number; auto_delete_archived: number }>().catch(() => null),
       t.env.ACCOUNTS.prepare('SELECT DISTINCT provider FROM identities WHERE account_id = ?')
@@ -214,6 +216,7 @@ export async function handleHomeAccountRequest(
       broadcasts: (broadcastFeed.broadcasts ?? []).map(b => b.payload),
       notices: noticesRes.results ?? [],
       homes,
+      teams,
       verifiedOrgs,
       pages,
       pagesTotal: active.total,
@@ -452,6 +455,27 @@ export async function handleHomeAccountRequest(
     }
     await removeOwnedPage(t.env, accountId, delMatch[1]);
     return json({ deleted: true, id: delMatch[1] }, 200, HEADERS);
+  }
+
+  if (sub === 'account/teams' || sub.startsWith('account/teams/')) {
+    if (m !== 'GET' && m !== 'HEAD') {
+      requireOwnerBrowser('Managing teams requires your signed-in browser session.');
+    }
+    return dispatchTeamsAction(t.env, req, sub.slice('account/'.length), accountId);
+  }
+
+  const transferMatch = /^account\/t\/([a-z2-7]{12})\/transfer-team$/.exec(sub);
+  if (transferMatch && m === 'POST') {
+    requireOwnerBrowser('Transferring a page to a team requires your browser session.');
+    const body = await readJson(req, 4096);
+    if (!isPlainObject(body) || typeof body.teamSlug !== 'string' || !body.teamSlug.trim()) {
+      throw new HttpError(400, 'team_slug_required', 'Provide a target teamSlug.');
+    }
+    const result = await transferPageToTeam(t.env, accountId, transferMatch[1]!, body.teamSlug.trim(), {
+      path: typeof body.path === 'string' && body.path.trim() ? body.path.trim() : undefined,
+      kind: body.kind === 'template' ? 'template' : 'page',
+    });
+    return json(result, 200, HEADERS);
   }
 
   if (sub === 'account/home' && m === 'POST') {

@@ -214,6 +214,8 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     name?: string;
     scope?: string;
     org?: string | null;
+    teamId?: string;
+    teamSlug?: string;
     mode?: StewardMode;
   };
   const accountId = typeof body.accountId === 'string' ? body.accountId : t.db.get<string | null>('owner_account', null);
@@ -284,6 +286,8 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     params: {
       title: name,
       scope,
+      ...(typeof body.teamId === 'string' && body.teamId ? { teamId: body.teamId } : {}),
+      ...(typeof body.teamSlug === 'string' && body.teamSlug ? { teamSlug: body.teamSlug } : {}),
       upstream: upstreamSpec,
     },
     ...(definition.groups ? { groups: definition.groups } : {}),
@@ -587,4 +591,71 @@ export async function resolveOrProvisionPersonalHome(env: Env, accountId: string
   } catch {
     return '/dashboard/recovery?reason=provision_failed';
   }
+}
+
+/**
+ * Provision a canonical Team Home Tendril backed by Cloud Steward (zero GitHub/Google org required).
+ * Returns its page ID, pinned `logId`, and isolated URLs for registration in `teams`.
+ */
+export async function provisionTeamHomeWithSteward(
+  env: Env,
+  options: { accountId: string; teamId: string; teamSlug: string; name?: string; mode?: StewardMode },
+): Promise<{
+  id: string;
+  logId: string;
+  name: string;
+  page_url: string;
+  open_url: string;
+  bare_url: string;
+  mode: StewardMode;
+  stewardPublicKey: string;
+}> {
+  const mode: StewardMode = options.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
+  const title = (options.name?.trim() || `${options.teamSlug} Home`).slice(0, 80);
+  const created = await createOwnerPage(env, options.accountId, {
+    name: title,
+    icon: '🏛️',
+    theme_color: '#165c43',
+    activitySummary: `Created Team Home Tendril for @${options.teamSlug}`,
+  });
+
+  const subCandidate = semanticPageSubdomain(`team-${options.teamSlug}`, created.id, env);
+  if (subCandidate) {
+    await setPageSubdomain(env, options.accountId, created.id, subCandidate, `owner:${options.accountId}`).catch(() => null);
+  }
+
+  const bootRes = await env.TENDRIL.get(env.TENDRIL.idFromName(created.id)).fetch(new Request('https://tendril.internal/steward/bootstrap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      accountId: options.accountId,
+      name: title,
+      scope: `team:${options.teamSlug}`,
+      teamId: options.teamId,
+      teamSlug: options.teamSlug,
+      org: null,
+      mode,
+    }),
+  }));
+  if (!bootRes.ok) {
+    const err = await bootRes.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+    throw new HttpError(bootRes.status, err?.error?.code ?? 'steward_bootstrap_failed', err?.error?.message ?? 'Could not bootstrap Team Home Tendril.');
+  }
+  const boot = await bootRes.json() as { logId: string; stewardPublicKey: string; mode: StewardMode };
+  const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(created.id)).fetch(new Request('https://tendril.internal/account/summary', {
+    headers: { 'x-account-id': options.accountId },
+  })).catch(() => null);
+  const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string } : null;
+  const bareUrl = summary?.bare_url ?? created.page_url;
+  const openUrl = summary?.open_url ?? created.open_url ?? bareUrl;
+  return {
+    id: created.id,
+    logId: boot.logId,
+    name: title,
+    page_url: bareUrl,
+    open_url: openUrl,
+    bare_url: bareUrl,
+    mode: boot.mode,
+    stewardPublicKey: boot.stewardPublicKey,
+  };
 }
