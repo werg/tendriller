@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
@@ -126,18 +127,21 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
   let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
   let stewardExited = false;
 
+  const mockManifestText = JSON.stringify({
+    format: 'tendriller-home-bundle/v1',
+    version: '0.3.0-rc.18',
+    sourceCommit: 'f'.repeat(40),
+    bundleHash: '9'.repeat(64),
+    entry: 'index.html',
+    files: [],
+  });
+  const mockManifestHash = createHash('sha256').update(mockManifestText).digest('hex');
+
   // Home and the capability-image service deliberately use different origins.
   const iconServer = createServer((req, res) => {
     if (req.url === '/_tendril/home-bundle/manifest.json') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-      res.end(JSON.stringify({
-        format: 'tendriller-home-bundle/v1',
-        version: '0.3.0-rc.18',
-        sourceCommit: 'f'.repeat(40),
-        bundleHash: '9'.repeat(64),
-        entry: 'index.html',
-        files: [],
-      }));
+      res.end(mockManifestText);
       return;
     }
     if (req.url !== '/_tendril/icon-blob/roadmap/authored') { res.writeHead(404); res.end(); return; }
@@ -162,7 +166,21 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     }
     if (url.pathname === '/configuration.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), homeSetup: {format:'tendriller-home-setup/v1',kind:'personal',scope:'account',pageId:'home',applicationId:'a'.repeat(64)}, params: { title: 'My Home', scope: 'account' } }));
+      res.end(JSON.stringify({
+        applicationId: 'a'.repeat(64),
+        homeSetup: { format: 'tendriller-home-setup/v1', kind: 'personal', scope: 'account', pageId: 'home', applicationId: 'a'.repeat(64) },
+        params: {
+          title: 'My Home',
+          scope: 'account',
+          upstream: {
+            name: 'official-home',
+            kind: 'home-bundle',
+            url: `${iconServiceOrigin}/_tendril/home-bundle/manifest.json`,
+            manifestHash: mockManifestHash,
+            policy: 'prompt',
+          },
+        },
+      }));
       return;
     }
     if (url.pathname === '/_tendril/participants/steward') {

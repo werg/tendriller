@@ -1,7 +1,7 @@
 // Home Tendril Chaos, Convergence, Custody & Cross-Origin Unlock Stress Suite:
 // Drives a 6-peer encrypted Home Tendril cluster (Cloud Steward, Owner Laptop, Owner Phone,
 // Org Teammate, Connected Agent, and Cold-Replay Observer) through seeded randomized partitions,
-// concurrent mutual admin removals, adversarial $publications/$admission/$keys/home/homeRecovery
+// concurrent mutual admin removals, adversarial $publications/$admission/$keys/home/homeAccess
 // mutations, clock skew, duplicate retries, and cross-origin unlock/sharing storms.
 //
 // Run: node --test scripts/test/home-chaos.test.mjs
@@ -16,7 +16,6 @@ import {
   HOME_UNLOCK_SOURCE,
   attachHomeUnlockResponder,
   buildHomeBounceUrl,
-  tryHomeUnlock,
 } from '../../session/home-unlock.mjs';
 import { attachHomeSharingResponder, requestHomeSharing } from '../../session/home-sharing.mjs';
 import * as homeDomain from '../../docs/tutorial/templates/home/domain.mjs';
@@ -360,23 +359,23 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
         const op = await admin.command('removeLink', { id: nonCritId });
         await op.materialized();
       } else if (roll < 85) {
-        // Owner-only homeRecovery state machine transitions (concurrent prepare / activate / abort / re-prepare)
+        // Owner-only homeAccess state machine transitions (concurrent prepare / activate / abort / re-prepare)
         const admin = rng.int(0, 1) === 0 ? sessions.laptop : sessions.phone;
         const child = childLogs[rng.int(0, childLogs.length - 1)];
-        const cur = (await admin.query('homeRecovery', { logId: child.logId })).value;
+        const cur = (await admin.query('homeAccess', { logId: child.logId })).value;
         const actionRoll = rng.int(0, 3);
         let op;
         if (!cur || actionRoll === 0) {
           op = await admin.submit({
             awaitMaterialized: true,
             updates: [{
-              topic: 'homeRecovery',
+              topic: 'homeAccess',
               input: {
                 action: 'prepare',
                 logId: child.logId,
                 origin: child.origin,
                 pageId: child.pageId,
-                secret: randomHex(rng, 32),
+                bridgeId: randomHex(rng, 32), sourceGroup: randomHex(rng, 32),
                 expected: cur?.version ?? null,
               },
             }],
@@ -385,11 +384,11 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
           op = await admin.submit({
             awaitMaterialized: true,
             updates: [{
-              topic: 'homeRecovery',
+              topic: 'homeAccess',
               input: {
                 action: 'activate',
                 logId: child.logId,
-                keyring: randomHex(rng, 1952), // 3,904 hex chars (ML-DSA-65)
+                bridgeId: cur.bridgeId,
                 expected: cur.version,
               },
             }],
@@ -398,7 +397,7 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
           op = await admin.submit({
             awaitMaterialized: true,
             updates: [{
-              topic: 'homeRecovery',
+              topic: 'homeAccess',
               input: {
                 action: 'abort',
                 logId: child.logId,
@@ -407,25 +406,25 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
             }],
           });
         } else {
-          // Intentionally stale expected token or bad keyring length (64-hex Ed25519) -> must fail closed!
+          // Intentionally stale expected token or mismatched bridge identifier -> must fail closed!
           const badInput = rng.int(0, 1) === 0
-            ? { action: 'activate', logId: child.logId, keyring: 'ab'.repeat(32), expected: cur.version }
+            ? { action: 'activate', logId: child.logId, bridgeId: 'not-a-bridge', expected: cur.version }
             : { action: 'abort', logId: child.logId, expected: 'stale-version-token' };
-          op = await admin.submit({ awaitMaterialized: true, updates: [{ topic: 'homeRecovery', input: badInput }] });
+          op = await admin.submit({ awaitMaterialized: true, updates: [{ topic: 'homeAccess', input: badInput }] });
           const mat = await op.materialized();
-          assert.notEqual(mat.outcome, 'accepted', 'invalid/stale homeRecovery op must fail closed');
+          assert.notEqual(mat.outcome, 'accepted', 'invalid/stale homeAccess op must fail closed');
           adversarialRejected++;
           continue;
         }
         await op.materialized();
       } else {
-        // Unauthorized actors (Steward, Agent, Teammate) trying to touch homeRecovery or escalate Steward
+        // Unauthorized actors (Steward, Agent, Teammate) trying to touch homeAccess or escalate Steward
         const attacker = [sessions.steward, sessions.agent, sessions.teammate][rng.int(0, 2)];
         const child = childLogs[0];
         const op = rng.int(0, 1) === 0
           ? await attacker.submit({
             awaitMaterialized: true,
-            updates: [{ topic: 'homeRecovery', input: { action: 'prepare', logId: child.logId, origin: child.origin, pageId: child.pageId, secret: randomHex(rng, 32), expected: null } }],
+            updates: [{ topic: 'homeAccess', input: { action: 'prepare', logId: child.logId, origin: child.origin, pageId: child.pageId, bridgeId: randomHex(rng, 32), sourceGroup: randomHex(rng, 32), expected: null } }],
           })
           : await sessions.laptop.submit({
             visibility: 'public',
@@ -482,7 +481,7 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
 
   // Verify strong convergence invariants across ALL surviving peers + cold observer
   const refDirectory = (await sessions.cold.query('directory', {})).value;
-  const refRecovery = (await sessions.cold.query('homeRecovery', { list: true })).value
+  const refRecovery = (await sessions.cold.query('homeAccess', { list: true })).value
     .slice().sort((a, b) => a.logId.localeCompare(b.logId));
   const refRoster = (await sessions.cold.query('$admission', { kind: 'roster' })).value.members;
   const refPub = (await sessions.cold.query('$publications', {})).value;
@@ -530,18 +529,20 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
   for (const peer of [sessions.teammate, sessions.agent, sessions.cold]) {
     assert.deepEqual((await peer.query('directory', {})).value, finalDirectory, 'directory converged across peers');
     assert.deepEqual(
-      (await peer.query('homeRecovery', { list: true })).value.slice().sort((a, b) => a.logId.localeCompare(b.logId)),
-      (await sessions.cold.query('homeRecovery', { list: true })).value.slice().sort((a, b) => a.logId.localeCompare(b.logId)),
-      'homeRecovery converged across peers',
+      (await peer.query('homeAccess', { list: true })).value.slice().sort((a, b) => a.logId.localeCompare(b.logId)),
+      (await sessions.cold.query('homeAccess', { list: true })).value.slice().sort((a, b) => a.logId.localeCompare(b.logId)),
+      'homeAccess converged across peers',
     );
   }
 
-  // Verify every homeRecovery entry satisfies structural invariants (3904-hex keyring when active, valid origin)
+  // Verify every homeAccess entry satisfies structural invariants (exact bridge identifiers when active, valid origin)
   for (const entry of refRecovery) {
-    const full = (await sessions.cold.query('homeRecovery', { logId: entry.logId })).value;
+    const full = (await sessions.cold.query('homeAccess', { logId: entry.logId })).value;
     if (full && !full.pending) {
-      assert.match(full.keyring, /^[0-9a-f]{3904}$/u, 'active recovery keyring must be ML-DSA-65 (3904 hex)');
-      assert.match(full.secret, /^[0-9a-f]{64}$/u, 'active recovery secret must be 64 hex');
+      assert.match(full.bridgeId, /^[0-9a-f]{64}$/u);
+      assert.match(full.sourceGroup, /^[0-9a-f]{64}$/u);
+      assert.equal(full.secret, undefined);
+      assert.equal(full.keyring, undefined);
     }
   }
 });
@@ -588,58 +589,27 @@ test('Home cross-origin unlock & sharing chaos: adversarial messages, replay pro
   const childWin = makeWindow(childOrigin);
   const evilWin = makeWindow(evilOrigin);
 
-  // 1. Bounce + fragment unlock chaos (replay protection, corrupted base64, untrusted origin, javascript: URL)
+  // Routing hints do not authorize a device or transport credentials.
   const responder = attachHomeUnlockResponder({
     targetWindow: homeWin,
-    getPageSecret: (orig, id) => (orig === childOrigin && id === logId ? secret : null),
     isAllowedOrigin: (orig, id) => orig === childOrigin && id === logId,
   });
-
-  // Malformed / adversarial bounce hashes
   assert.deepEqual(await responder.handleBounceHash('#home-admit=!!!not-base64!!!'), { handled: true, reason: 'invalid_request' });
   const badSchemeBounce = '#home-admit=' + Buffer.from(JSON.stringify({
-    logId, nonce: 'abcdefghijklmnop1234', returnUrl: 'javascript:alert(1)',
+    logId, nonce: 'a'.repeat(32), returnUrl: 'javascript:alert(1)',
   })).toString('base64url');
-  assert.deepEqual(await responder.handleBounceHash(badSchemeBounce), { handled: true, reason: 'origin_denied' });
-
+  assert.deepEqual(await responder.handleBounceHash(badSchemeBounce), { handled: true, reason: 'invalid_return_url' });
   const evilBounce = '#home-admit=' + Buffer.from(JSON.stringify({
-    logId, nonce: 'abcdefghijklmnop1234', returnUrl: `${evilOrigin}/steal`,
+    logId, nonce: 'a'.repeat(32), returnUrl: `${evilOrigin}/steal`,
   })).toString('base64url');
   assert.deepEqual(await responder.handleBounceHash(evilBounce), { handled: true, reason: 'origin_denied' });
-
-  // Valid bounce round-trip + replay rejection
-  const bounceUrl = buildHomeBounceUrl({
-    homeUrl: `${homeOrigin}/`,
-    logId,
-    returnUrl: `${childOrigin}/app`,
-    targetWindow: childWin,
-  });
+  const bounceUrl = buildHomeBounceUrl({ homeUrl: `${homeOrigin}/`, logId, returnUrl: `${childOrigin}/app` });
   const bounceRes = await responder.handleBounceHash(new URL(bounceUrl).hash);
   assert.equal(bounceRes.handled, true);
-  assert.ok(bounceRes.redirectUrl?.startsWith(`${childOrigin}/app#home-unlock=`));
-
-  const returnFragment = new URL(bounceRes.redirectUrl).hash;
-  const unlockedSecrets = [];
-  const firstUnlock = await tryHomeUnlock({
-    logId,
-    homeOrigin,
-    targetWindow: childWin,
-    fragment: returnFragment,
-    unlock: async s => { unlockedSecrets.push(s); },
-  });
-  assert.deepEqual(firstUnlock, { unlocked: true, via: 'fragment' });
-  assert.deepEqual(unlockedSecrets, [secret]);
-
-  // Replaying the EXACT same fragment MUST fail because sessionStorage nonce was consumed!
-  const replayUnlock = await tryHomeUnlock({
-    logId,
-    homeOrigin,
-    targetWindow: childWin,
-    fragment: returnFragment,
-    unlock: async s => { unlockedSecrets.push(s); },
-  });
-  assert.deepEqual(replayUnlock, { unlocked: false, reason: 'invalid_fragment' });
-  assert.equal(unlockedSecrets.length, 1);
+  assert.equal(new URL(bounceRes.redirectUrl).hash, '#home-origin=' + encodeURIComponent(homeOrigin));
+  assert.equal(bounceRes.redirectUrl.includes(secret), false);
+  // Replaying a routing hint conveys no additional rights or key material.
+  assert.deepEqual(await responder.handleBounceHash(new URL(bounceUrl).hash), bounceRes);
 
   // Spoofed postMessage from evilOrigin MUST NOT leak secret
   let evilLeaked = false;
@@ -668,28 +638,35 @@ test('Home cross-origin unlock & sharing chaos: adversarial messages, replay pro
     onChange(fn) { changeListeners.add(fn); return () => changeListeners.delete(fn); },
     groups: {
       async visibility(topic) {
-        if (topic === 'homeRecovery') return { canRead: true, everyone: false, group: groupHex };
+        if (topic === 'homeAccess') return { canRead: true, everyone: false, group: groupHex };
         return null;
       },
     },
     extensions: { async call() { return { logId: homeLogId }; } },
     async query(topic, args) {
-      if (topic === '$devices') {
-        if (args?.generation) return { value: grants.has(args.generation) ? { active: true } : null };
-        return { value: { grants: Object.fromEntries(grants) } };
-      }
       if (topic === '$exports') return { value: null };
       return { value: null };
     },
-    observations: {
-      async defineExport() { return { async materialized() { return { outcome: 'accepted' }; } }; },
-      async authorizeDevice(device) {
-        authorizeCalls++;
-        await new Promise(r => setTimeout(r, 15));
-        const generation = `gen-${authorizeCalls}`;
-        grants.set(generation, device);
-        return { source: homeLogId, generation };
+    authority: {
+      async query(input) {
+        if(input.kind==='controllers')return {epoch:'root'};
+        if(input.kind==='devices')return [...grants.values()].filter(g=>g.publicKey===input.publicKey);
+        return grants.has(input.generation);
       },
+      async endorse({command}) {
+        authorizeCalls++;
+        await new Promise(r=>setTimeout(r,15));
+        const generation=randomHex(rng,32);
+        grants.set(generation,{...command.grant,generation});
+        return {id:generation,operation:{async materialized(){return {outcome:'accepted'};}}};
+      },
+      async prepare(input) {return mockHomeSession.observations.share('authority-'+input.generation);},
+    },
+    async openReceiveBridge() { return { recipient: 'encrypted-device-capsule' }; },
+    observations: {
+      async prepare(input) { return mockHomeSession.observations.share(JSON.stringify(input)); },
+      async verifyStep() { return {status:'verified'}; },
+      async defineExport() { return { async materialized() { return { outcome: 'accepted' }; } }; },
       async share(name) {
         shareCalls++;
         await new Promise(r => setTimeout(r, 10));
@@ -706,15 +683,17 @@ test('Home cross-origin unlock & sharing chaos: adversarial messages, replay pro
 
   const sharingResponder = attachHomeSharingResponder({
     session: mockHomeSession,
-    getPageSecret: (orig, id) => (orig === childOrigin && id === logId ? secret : null),
+    getPageBridge: (orig, id) => (orig === childOrigin && id === logId ? {bridgeId: 'b'.repeat(64), sourceGroup: groupHex} : null),
     isAllowedOrigin: (orig, id) => orig === childOrigin && id === logId,
     targetWindow: homeWin,
   });
 
-  // Fire 8 duplicate request retries from the SAME child window/nonce before Home finishes authorizing -> MUST only authorize ONCE!
+  // A preexisting native grant is required; duplicate transport requests never issue authority.
   const devPub = randomHex(rng, 1952);
-  const devWrap = randomHex(rng, 1216);
+  const devWrap = randomHex(rng, 1184);
   const nonce = randomHex(rng, 16);
+  const generation = randomHex(rng, 32);
+  grants.set(generation, {generation, publicKey:devPub, wrapKey:devWrap, capabilities:['member']});
   const receivedByChild = [];
   const childPeer = {
     closed: false,
@@ -733,9 +712,24 @@ test('Home cross-origin unlock & sharing chaos: adversarial messages, replay pro
     }, homeOrigin);
   }
   await new Promise(r => setTimeout(r, 120));
-  assert.equal(authorizeCalls, 1, 'concurrent duplicate requests from same child must coalesce to 1 authorizeDevice call');
-  assert.equal(receivedByChild.length, 1);
-  assert.equal(receivedByChild[0].type, 'admission');
+  assert.equal(authorizeCalls, 0, 'transport must never mint an authority grant');
+  assert.ok(receivedByChild.length >= 1);
+  assert.ok(receivedByChild.every(m => m.type === 'bridge-request'));
+  homeWin._deliverFrom(childPeer, childOrigin, {
+    channel:'tendriller-sharing/v1', type:'bridge', logId, nonce,
+    capsule:{packet:{certificate:{projection:{kind:'query',topic:'$keys',input:{kind:'receiveBridge',id:'b'.repeat(64)}}}}},
+  }, homeOrigin);
+  await new Promise(r=>setTimeout(r,80));
+  assert.ok(receivedByChild.some(m=>m.type==='admission'));
+  const unknownReplies=[];
+  homeWin._deliverFrom({closed:false,postMessage(m){unknownReplies.push(m);}},childOrigin,{
+    channel:'tendriller-sharing/v1',type:'request',logId,nonce:randomHex(rng,16),
+    device:{publicKey:randomHex(rng,1952),wrapKey:randomHex(rng,1184)},
+  },homeOrigin);
+  await new Promise(r=>setTimeout(r,40));
+  assert.equal(authorizeCalls,0,'allowlisted origin cannot authorize an unknown supplied device');
+  assert.equal(unknownReplies[0]?.type,'error');
+  assert.match(unknownReplies[0]?.message,/Approve this device/);
 
   // Verify closed peers are pruned cleanly even past the 64-peer cap!
   for (let i = 0; i < 70; i++) {
@@ -769,11 +763,12 @@ test('Home cross-origin unlock & sharing chaos: adversarial messages, replay pro
   const fakeChildSession = {
     extensions: {
       async call(name, args) {
+        if (name === 'admission.sharing.verifyStep') return {status:'verified'};
         if (name === 'admission.sharing.identity') return { logId, publicKey: devPub, wrapKey: devWrap };
         if (name === 'admission.sharing.unlock') {
           unlockAttempts++;
           if (unlockAttempts === 1) throw new Error('Transient Worker wake failure');
-          eventsSeen.push(['unlock', args[0].generation]);
+          eventsSeen.push(['unlock', args[0].capsule.generation]);
           return { phase: 'admitted' };
         }
         if (name === 'admission.sharing.receive') {
@@ -801,18 +796,18 @@ test('Home cross-origin unlock & sharing chaos: adversarial messages, replay pro
   }, childOrigin);
   childClientWin._deliverFrom(fakeHomePopup, homeOrigin, {
     channel: 'tendriller-sharing/v1', type: 'evidence', nonce: capturedNonce, logId,
-    packet: { seq: 2 }, custodyPacket: { seq: 2 },
+    packet: { seq: 2 }, sourcePacket: { seq: 2 },
   }, childOrigin);
   childClientWin._deliverFrom(fakeHomePopup, homeOrigin, {
     channel: 'tendriller-sharing/v1', type: 'admission', nonce: capturedNonce, logId,
-    secret, source: homeLogId, generation: 'gen-1', packet: { seq: 1 }, custodyPacket: { seq: 1 },
+    capsule: { generation: 'gen-1' }, packet: { seq: 1 }, sourcePacket: { seq: 1 },
   }, childOrigin);
 
   const res = await reqHandle.ready;
   assert.deepEqual(res, { received: true });
   await new Promise(r => setTimeout(r, 50));
   assert.equal(unlockAttempts, 2, 'transient Worker failure retried cleanly');
-  assert.deepEqual(eventsSeen, [['unlock', 'gen-1'], ['receive', 2]], 'admission processed BEFORE queued evidence');
+  assert.deepEqual(eventsSeen, [['receive', 2], ['unlock', 'gen-1']], 'earlier evidence is consumed before attempting admission');
   assert.equal(errors.length, 1);
   reqHandle.close();
 });
