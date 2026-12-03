@@ -813,7 +813,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const { updateLocalManifestUpstream } = await import('./upstream-merge.mjs');
         const pageDir = join(workspace.dir, 'pages', slug);
         if (typeof flags.set === 'string' && flags.set.trim()) {
-          const updated = updateLocalManifestUpstream(pageDir, {
+          const updated = await updateLocalManifestUpstream(pageDir, {
             url: flags.set.trim(),
             ...(typeof flags.branch === 'string' ? { branch: flags.branch.trim() } : {}),
             ...(typeof flags['log-id'] === 'string' ? { logId: flags['log-id'].trim() } : {}),

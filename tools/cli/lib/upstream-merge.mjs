@@ -6,7 +6,6 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { inspectUpstream, normalizeUpstreamSpec } from '@tendriller/core/upstream';
 
 function git(cwd, args, env = process.env) {
   return execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -29,6 +28,7 @@ function tryGit(cwd, args, env = process.env) {
  * (or a template URL), classifying each downstream page.
  */
 export async function analyzeTemplatePropagation(workspace, templateSlugOrUrl, { fetcher = globalThis.fetch } = {}) {
+  const { inspectUpstream, normalizeUpstreamSpec } = await import('@tendriller/core/upstream');
   const pagesRoot = join(workspace.dir, 'pages');
   const entries = existsSync(pagesRoot)
     ? readdirSync(pagesRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort()
@@ -221,7 +221,8 @@ export async function mergeUpstreamInGit({
 }
 
 /** Update or write `upstream` metadata inside a local page's `tendril.json`. */
-export function updateLocalManifestUpstream(pageDir, upstreamPatch) {
+export async function updateLocalManifestUpstream(pageDir, upstreamPatch) {
+  const { normalizeUpstreamSpec } = await import('@tendriller/core/upstream');
   const manifestPath = join(pageDir, 'tendril.json');
   const existing = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : { format: 'tendriller-page/v1', name: dirname(pageDir) };
   const merged = {
