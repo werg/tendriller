@@ -96,6 +96,12 @@ artifacts must use the current source and a clean, matching Chronolog archive.
 
 ## External dependencies and remaining qualification
 
+The optional private-witness device-registry proof path is disabled. Neither the
+classical v1 receipts nor unqualified ML-DSA-65 v2 receipts can authorize a device;
+both return `DEVICE_PROOF_PROFILE_UNSUPPORTED`. Home and information sharing use
+verified signed-history replay. Qualifying real v2 receipts and a pinned portable
+verifier remains necessary before restoring private-witness support.
+
 This change does not make every surrounding authentication or transport standard
 post-quantum:
 
@@ -115,11 +121,12 @@ post-quantum:
   these transports. Chronolog's application secure channel and signed/encrypted
   tunnel payloads add their own protection; they do not upgrade provider TLS,
   browser certificates, cookie authentication or a proxy's cryptography.
-- **Private-witness device proofs:** the old RISC Zero guest verifies classical
-  signatures and wrap-key predicates. Its certificates and verifier construction
-  fail with `DEVICE_PROOF_PROFILE_UNSUPPORTED`; old verifier WASM is not shipped.
-  Full replay sharing remains supported. A new ML-DSA-65 guest and independent
-  qualification are required before private proofs can return.
+- **Private-witness device proofs:** the experimental RISC Zero v2 guest verifies
+  ML-DSA-65 signatures and full X-Wing keys, with native/guest/replay differential
+  checks complete. Its real receipts, proof-system parameters and portable
+  verifier still require qualification. Proof certificates and verifier
+  construction fail with `DEVICE_PROOF_PROFILE_UNSUPPORTED` until those gates
+  pass; active verifier WASM is not shipped. Full replay sharing remains supported.
 - **Hosted MCP remains host-trusted:** the server generates and can unwrap its
   grant keys. Switching its envelope algorithms does not make that opt-in path
   blind to the host.

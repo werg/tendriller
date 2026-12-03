@@ -187,7 +187,7 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
     }
   });
 
-  it('accepts Ed25519-signed multisig join_request entries and filters admitted/blocked keys from join_requests', async () => {
+  it('accepts ML-DSA-65-signed multisig join_request entries and filters admitted/blocked keys from join_requests', async () => {
     const h = await create();
     const signerA = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const candidate = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });

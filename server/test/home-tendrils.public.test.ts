@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { sha256Hex } from '../src/ids';
 import { createJoinCode } from '../src/agents';
-import { testPublicKey, testWrapKey, req } from './helpers';
+import { req, testPublicKey, testWrapKey } from './helpers';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
   const accountId = crypto.randomUUID();

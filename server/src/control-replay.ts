@@ -201,7 +201,7 @@ async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Rep
     const genesis = decodeLogGenesis(genesisBytes);
     const logId = bytesToHex(genesisLogId(genesisBytes));
     const evidence = storedEvidence(t);
-    const saved = readReplicaState(t, logId);
+    const saved = await readReplicaState(t, logId);
     // From the replay base (the served control bundle's state), only the hot control ops and hot
     // CAS: the ops it covers and the CAS only they named are cold. A late op before the base
     // parks (`history/<opId>`), so the replica falls back to a full replay from genesis.
@@ -285,8 +285,10 @@ async function openReplicaOnBase(genesis: ReturnType<typeof decodeLogGenesis>, c
 export const REPLICA_STATE_KEY = 'control_replica';
 /** Bump when the persisted envelope below changes. */
 const REPLICA_STATE_FORMAT = 'control-replica/2';
+/** Base64 shards remain well below SQLite's per-row limit, including full ML-DSA identities. */
 export const REPLICA_STATE_CHUNK_PREFIX = 'control_replica_chunk:';
-export const REPLICA_STATE_LIMITS = Object.freeze({ chunkBytes: 256 * 1024, totalBytes: 16 * 1024 * 1024 });
+export const REPLICA_STATE_CHUNK_BYTES = 256 * 1024;
+export const REPLICA_STATE_MAX_BYTES = 16 * 1024 * 1024;
 /** Persist once this many ops were folded since the last save... */
 const PERSIST_AFTER_FOLDS = 32;
 /** ...or once the replica has been idle this long. */
@@ -297,10 +299,8 @@ interface PersistedReplicaState {
   /** Vendored Chronolog session identity: a kernel upgrade rebuilds rather than trust an older kernel's cache. */
   readonly kernel: string;
   readonly logId: string;
-  /** One atomic generation of bounded base64 chunks holding `exportState()` bytes. */
-  readonly generation: string;
-  readonly byteLength: number;
-  readonly chunks: number;
+  /** Checksummed `exportState()` bytes in bounded, atomically replaced metadata shards. */
+  readonly state: { readonly hash: string; readonly byteLength: number; readonly chunks: number };
 }
 
 /** Ops folded into the kept replica since its state was last persisted, and the pending idle save. */
@@ -317,35 +317,27 @@ function base64ToBytes(text: string): Uint8Array {
   return out;
 }
 
-const replicaChunkKey = (generation: string, index: number) => `${REPLICA_STATE_CHUNK_PREFIX}${generation}:${index}`;
-
-/** The complete bounded generation for this log and kernel, or null if any chunk is missing or malformed. */
-function readReplicaState(t: Tendril, logId: string): Uint8Array | null {
+/** The persisted state bytes for this log and kernel, or null (a stale or unreadable envelope is ignored). */
+async function readReplicaState(t: Tendril, logId: string): Promise<Uint8Array | null> {
   const saved = t.db.get<PersistedReplicaState | null>(REPLICA_STATE_KEY, null);
   if (!saved || saved.format !== REPLICA_STATE_FORMAT || saved.kernel !== runtimeRelease.chronologSession || saved.logId !== logId
-    || typeof saved.generation !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(saved.generation)
-    || !Number.isSafeInteger(saved.byteLength) || saved.byteLength <= 0 || saved.byteLength > REPLICA_STATE_LIMITS.totalBytes
-    || saved.chunks !== Math.ceil(saved.byteLength / REPLICA_STATE_LIMITS.chunkBytes)) return null;
+    || !saved.state || typeof saved.state !== 'object') return null;
+  const { hash, byteLength, chunks } = saved.state;
+  if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/u.test(hash)
+    || !Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > REPLICA_STATE_MAX_BYTES
+    || !Number.isSafeInteger(chunks) || chunks !== Math.ceil(byteLength / REPLICA_STATE_CHUNK_BYTES)) return null;
   try {
-    const state = new Uint8Array(saved.byteLength);
-    for (let index = 0, offset = 0; index < saved.chunks; index++) {
-      const encoded = t.db.get<unknown>(replicaChunkKey(saved.generation, index), null);
-      const expected = Math.min(REPLICA_STATE_LIMITS.chunkBytes, saved.byteLength - offset);
-      if (typeof encoded !== 'string' || encoded.length !== 4 * Math.ceil(expected / 3)) return null;
-      const chunk = base64ToBytes(encoded);
-      if (chunk.byteLength !== expected) return null;
-      state.set(chunk, offset);
-      offset += chunk.byteLength;
+    const state = new Uint8Array(byteLength);
+    for (let index = 0; index < chunks; index++) {
+      const part = t.db.get<unknown>(`${REPLICA_STATE_CHUNK_PREFIX}${hash}:${index}`, null);
+      const size = Math.min(REPLICA_STATE_CHUNK_BYTES, byteLength - index * REPLICA_STATE_CHUNK_BYTES);
+      if (typeof part !== 'string' || part.length !== 4 * Math.ceil(size / 3)) return null;
+      const bytes = base64ToBytes(part);
+      if (bytes.length !== size) return null;
+      state.set(bytes, index * REPLICA_STATE_CHUNK_BYTES);
     }
-    return state;
+    return await sha256Hex(state) === hash ? state : null;
   } catch { return null; }
-}
-
-/** Remove superseded generations without invalidating unrelated metadata-dependent replica reads. */
-function pruneReplicaChunks(t: Tendril, keep: ReadonlySet<string>): void {
-  for (const { k } of t.db.all<{ k: string }>('SELECT k FROM meta WHERE k GLOB ?', `${REPLICA_STATE_CHUNK_PREFIX}*`)) {
-    if (!keep.has(k)) t.db.del(k);
-  }
 }
 
 /** `folds` ops were folded into the kept replica: persist its state soon (debounced, after the response). */
@@ -374,8 +366,8 @@ function noteReplicaFolds(t: Tendril, folds: number): void {
 /**
  * Persist the kept replica's state if ops were folded since the last save. Only a replica that
  * holds exactly the stored inputs is saved (never one mid-candidate). The page alarm also calls
- * this. Bounded chunks and their manifest commit together, so large PQ identities do not make
- * the cache silently retain an older snapshot. States over the total cache cap rebuild normally.
+ * this. Shards and their manifest commit together; failed writes retain the complete previous
+ * snapshot. States over the bounded cache budget are replayed from the retained signed inputs.
  */
 export function persistControlReplica(t: Tendril): Promise<void> {
   if (!unsavedFolds.get(t)?.folds) return Promise.resolve();
@@ -385,33 +377,33 @@ export function persistControlReplica(t: Tendril): Promise<void> {
     const folds = pending.folds, token = replica.token;
     const state = await replica.control.exportState();
     if (replicas.get(t) !== replica || t.db.peek(REPLICA_TOKEN) !== token) return;
-    // This cache is optional. A failed transaction preserves the entire previous generation;
-    // an over-budget state drops it so the next open rebuilds from authoritative stored inputs.
-    try {
-      t.transaction(() => {
-        if (state.byteLength <= 0 || state.byteLength > REPLICA_STATE_LIMITS.totalBytes) {
-          t.db.del(REPLICA_STATE_KEY);
-          pruneReplicaChunks(t, new Set());
-          return;
-        }
-        const generation = crypto.randomUUID();
-        const chunks = Math.ceil(state.byteLength / REPLICA_STATE_LIMITS.chunkBytes);
-        const keep = new Set<string>();
-        for (let index = 0; index < chunks; index++) {
-          const key = replicaChunkKey(generation, index);
-          const offset = index * REPLICA_STATE_LIMITS.chunkBytes;
-          t.db.set(key, bytesToBase64(state.subarray(offset, offset + REPLICA_STATE_LIMITS.chunkBytes)));
-          keep.add(key);
-        }
-        const saved: PersistedReplicaState = {
-          format: REPLICA_STATE_FORMAT, kernel: runtimeRelease.chronologSession,
-          logId: bytesToHex(genesisLogId(readStoredGenesisBytes(t)!)), generation,
-          byteLength: state.byteLength, chunks,
-        };
-        t.db.set(REPLICA_STATE_KEY, saved);
-        pruneReplicaChunks(t, keep);
-      });
-    } catch { /* Optional cache failure never rejects committed control facts. */ }
+    if (state.length <= REPLICA_STATE_MAX_BYTES) {
+      const hash = await sha256Hex(state);
+      if (replicas.get(t) !== replica || t.db.peek(REPLICA_TOKEN) !== token) return;
+      const saved: PersistedReplicaState = {
+        format: REPLICA_STATE_FORMAT, kernel: runtimeRelease.chronologSession,
+        logId: bytesToHex(genesisLogId(readStoredGenesisBytes(t)!)),
+        state: { hash, byteLength: state.length, chunks: Math.ceil(state.length / REPLICA_STATE_CHUNK_BYTES) },
+      };
+      try {
+        t.ctx.storage.transactionSync(() => {
+          const retained = new Set<string>();
+          for (let index = 0; index < saved.state.chunks; index++) {
+            const key = `${REPLICA_STATE_CHUNK_PREFIX}${hash}:${index}`;
+            retained.add(key);
+            t.db.set(key, bytesToBase64(state.subarray(index * REPLICA_STATE_CHUNK_BYTES, (index + 1) * REPLICA_STATE_CHUNK_BYTES)));
+          }
+          t.db.set(REPLICA_STATE_KEY, saved);
+          for (const { k } of t.db.all<{ k: string }>('SELECT k FROM meta WHERE k GLOB ?', `${REPLICA_STATE_CHUNK_PREFIX}*`)) {
+            if (!retained.has(k)) t.db.del(k);
+          }
+        });
+      } catch {
+        // A rolled-back transaction must not leave the in-memory metadata cache on its attempted writes.
+        t.db.clearCache();
+      }
+    }
+    // Oversized or failed caches are retried after further folds, never on every unchanged read.
     pending.folds = Math.max(0, pending.folds - folds);
   });
 }
@@ -600,8 +592,13 @@ function persistLater(t: Tendril, state: ControlState): void {
     const fingerprint = await controlInputDigest(t, state.logId);
     // The digest awaited; the inputs it listed must still be the ones `state` was replayed from.
     if (!await memoHolds(t, state)) return;
-    // A replay larger than one metadata row is simply not persisted.
-    try { t.db.set(CONTROL_CACHE_KEY, encodeCache(fingerprint, state.control)); } catch {}
+    // This optional summary stays in one bounded row. Large full-key rosters use the
+    // multipart replica cache instead: attempting an oversized SQL write would clear
+    // Db's cache and discard the live replica's validity token before its next save.
+    const encoded = encodeCache(fingerprint, state.control);
+    if (encoded.length > REPLICA_STATE_CHUNK_BYTES
+      || new TextEncoder().encode(JSON.stringify(encoded)).byteLength > REPLICA_STATE_CHUNK_BYTES) return;
+    try { t.db.set(CONTROL_CACHE_KEY, encoded); } catch {}
   })().catch(error => console.error('Control state persistence failed', error)));
 }
 

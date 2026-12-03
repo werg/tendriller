@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { encodeRecord } from '@chronolog/authority';
+import { encodeRecord, evidenceDigest } from '@chronolog/authority';
 import { bytesToHex, createApplicationSession, createLogGenesis, openApplicationDevice } from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { computeCasHash, encodeCasNode, MemoryBytesStore, type ObservationCertificate } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createTestPage } from './public-fixture';
 import { inDO } from './helpers';
@@ -57,27 +57,58 @@ it('retains independently verified sharing facts through revocation, bootstrap a
   } finally {await source.close();await target.close();}
 },60000);
 
-it('rejects the retained classical private-witness proof before importing its evidence in workerd', async () => {
-  const fixture = (await import('./fixtures/device-proof.json')).default;
-  const packed = Uint8Array.from(atob(fixture.data), c => c.charCodeAt(0));
-  const decoded = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).json() as {
-    certificate: import('@chronolog/peer-session/kernel').ObservationCertificate;
-    proofCas: { hash: string; bytes: number[]; partition: 'public' }[];
-  };
+it('refuses unqualified v1 and v2 private-witness proof packets without admitting a device', async () => {
   const { createDeviceRegistryProofVerifier } = await import('@chronolog/peer-session/kernel');
   await expect(createDeviceRegistryProofVerifier(new Uint8Array())).rejects.toMatchObject({ code: 'DEVICE_PROOF_PROFILE_UNSUPPORTED' });
+  const page = await createTestPage();
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createLogGenesis({ privateLog: false,
+  const newcomer = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const created = await createLogGenesis({ privateLog: true, hostPublicKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey,
     creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true } });
-  const target = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm });
+  expect((await page.ownerApi('POST', 'peers/enrollment', { action: 'initialize', genesis: authorityRecord(created.genesisBytes),
+    casNodes: created.casNodes.map(node => ({ hash: node.hash, bytes: bytesToHex(node.bytes) })) })).status).toBe(200);
+  const id = (await (await page.api('GET', '')).json() as { id: string }).id;
+  const target = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes,
+    epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm });
+  const inspect = () => inDO(id, async t => {
+    const { readControlState } = await import('../src/control-replay');
+    const state = (await readControlState(t))!.control;
+    return { readers: state.roster.readers, evidence: state.verifiedFactEvidence, root: state.stateRoot };
+  });
   try {
-    expect(device.identity.publicKey).toHaveLength(3904);
-    expect(device.wrapKey.publicKey).toHaveLength(2432);
-    const before = await target.exportFacts({ includePrivateCas: false });
-    await expect(target.observations.receive({ certificate: decoded.certificate,
-      casNodes: decoded.proofCas.map(node => ({ ...node, bytes: Uint8Array.from(node.bytes) })) })).rejects.toMatchObject({ code: 'DEVICE_PROOF_PROFILE_UNSUPPORTED' });
-    const after = await target.exportFacts({ includePrivateCas: false });
-    expect(after.evidence).toEqual(before.evidence);
-    expect(after.publicOps).toEqual(before.publicOps);
+    const source = 'ab'.repeat(32);
+    await target.observations.trustDevices({ source, policy: { topic: '$devices', writer: true } });
+    const facts = await target.exportFacts({ includePrivateCas: false });
+    expect((await syncRequest(page.ownerSync, 'control', facts.publicOps, { casPush: facts.casNodes })).rejected).toEqual([]);
+    const before = await inspect();
+    const beforeFacts = await target.exportFacts({ includePrivateCas: false });
+    expect(before.readers).not.toContain(newcomer.identity.publicKey);
+    for (const profile of ['risc0-device-registry/v1', 'risc0-device-registry/v2']) {
+      const links = ['01'.repeat(32), '02'.repeat(32), '03'.repeat(32)];
+      const certificate = {
+        format: 'chronolog-observation/v1', source,
+        proof: { profile, receiptRef: `cas:sha256-${links[0]}`, journalRef: `cas:sha256-${links[1]}`, verifierRef: `cas:sha256-${links[2]}` },
+        projection: { kind: 'device-authorized', target: target.logId, publicKey: newcomer.identity.publicKey, wrapKey: newcomer.wrapKey.publicKey },
+        coverage: [], result: { present: true, value: true },
+      };
+      await expect(target.observations.receive({ certificate: certificate as unknown as ObservationCertificate, casNodes: [] }))
+        .rejects.toMatchObject({ code: 'DEVICE_PROOF_PROFILE_UNSUPPORTED' });
+      expect(target.isReader(newcomer.identity.publicKey)).toBe(false);
+      // A caller bypassing the SDK sends the same claim to the blind host. Its CAS content
+      // hashes correctly, but an unsupported proof profile never becomes verified evidence.
+      const payload = new TextEncoder().encode(JSON.stringify(certificate));
+      const hash = computeCasHash(payload, links), bytes = encodeCasNode(payload, links);
+      const evidence = { kind: 'observation', payload: { logId: target.logId, certificate: `cas:sha256-${hash}` }, data: null };
+      const pushed = await syncRequest(page.ownerSync, 'control', [encodeRecord(evidence)], { casPush: [{ hash, bytes }] });
+      expect(pushed.status).toBe(200);
+      expect(pushed.reply!.accepted).toBe(0);
+      expect(pushed.rejected).toEqual([{ id: await evidenceDigest(evidence), code: 'policy' }]);
+      expect(await inspect()).toEqual(before);
+    }
+    const afterFacts = await target.exportFacts({ includePrivateCas: false });
+    expect(afterFacts.evidence).toEqual(beforeFacts.evidence);
+    expect(afterFacts.publicOps).toEqual(beforeFacts.publicOps);
+    await page.restart();
+    expect(await inspect()).toEqual(before);
   } finally { await target.close(); }
 }, 60000);

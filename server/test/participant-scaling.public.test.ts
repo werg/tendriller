@@ -1,3 +1,4 @@
+import { testPeerId } from './helpers';
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
@@ -61,9 +62,9 @@ it('an account holds discovery presence and relay sessions in proportion to its 
   const devices = 12;
   const { h } = await pageWithDevices(devices);
   const sockets: WebSocket[] = [];
-  const watch = (peerId: string) => req(`${h.page_url}_tendril/peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`,
+  const watch = (peerId: string) => req(`${h.page_url}_tendril/peers/discovery/watch?peerId=${testPeerId(peerId)}&instance=tab-aaaaaaaa`,
     { headers: { ...ownerHeaders(h.page_url), Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'tendriller.discovery.v1' } });
-  const relay = (index: number) => req(`${h.page_url}_tendril/peers/relay?${new URLSearchParams({ channel: `scale-${index}`, peerId: 'ab'.repeat(1952), remotePeerId: 'cd'.repeat(1952), lane: 'reliable' })}`,
+  const relay = (index: number) => req(`${h.page_url}_tendril/peers/relay?${new URLSearchParams({ channel: `scale-${index}`, peerId: testPeerId('scaling-left'), remotePeerId: testPeerId('scaling-right'), lane: 'reliable' })}`,
     { headers: { ...ownerHeaders(h.page_url), Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RELAY_PROTOCOL } });
   try {
     expect(await inDO(h.id, t => admittedDevices(t, `account:${t.db.get('owner_account', '')}`))).toBe(devices);

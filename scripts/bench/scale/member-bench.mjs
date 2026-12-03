@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Membership cost without a host: one administrator session of the page's own genesis
-// (createPageGenesis) admits synthetic members (Ed25519 + X25519 + X-Wing keys) up to each count
+// (createPageGenesis) admits synthetic members (ML-DSA-65 + X-Wing keys) up to each count
 // of the ladder and removes one member (a key rotation) at each step. Reports, per step, the
 // admitMember op size/time, the rotation op size/time, and the session's control state size.
 // The host refuses public control ops over 256 KiB (server/src/authority.ts) and more than 2,048

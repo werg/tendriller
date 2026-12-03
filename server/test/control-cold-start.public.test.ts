@@ -14,7 +14,8 @@ import { syncRequest } from './sync-v3';
 import { createTestPage } from './public-fixture';
 import { inDO, testWrapKey } from './helpers';
 import type { Tendril } from '../src/tendril';
-import { REPLICA_STATE_CHUNK_PREFIX, REPLICA_STATE_LIMITS } from '../src/control-replay';
+import { REPLICA_STATE_CHUNK_BYTES, REPLICA_STATE_CHUNK_PREFIX, REPLICA_STATE_MAX_BYTES } from '../src/control-replay';
+import { sha256Hex } from '../src/ids';
 
 const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
 async function body(response: Response): Promise<any> {
@@ -76,49 +77,42 @@ const flushed = <T>(id: string, work: (t: Tendril, key: string) => T | Promise<T
   return work(t, REPLICA_STATE_KEY);
 });
 
-interface SavedReplica {
-  format: string; kernel: string; logId: string; generation: string; byteLength: number; chunks: number;
+interface SavedState {
+  format: string;
+  kernel: string;
+  logId: string;
+  state: { hash: string; byteLength: number; chunks: number };
 }
-interface CapturedReplica {
-  manifest: SavedReplica;
-  parts: Array<{ key: string; value: string }>;
-}
-const chunkKey = (generation: string, index: number) => `${REPLICA_STATE_CHUNK_PREFIX}${generation}:${index}`;
-const base64 = (bytes: Uint8Array): string => {
-  let value = '';
-  for (let offset = 0; offset < bytes.length; offset += 0x8000)
-    value += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  return btoa(value);
-};
-const captureReplica = (t: Tendril, key: string): CapturedReplica | null => {
-  const manifest = t.db.get<SavedReplica | null>(key, null);
-  return manifest && { manifest, parts: Array.from({ length: manifest.chunks }, (_, index) => {
-    const part = chunkKey(manifest.generation, index);
-    return { key: part, value: t.db.get<string>(part, '') };
-  }) };
-};
-const installReplica = (t: Tendril, key: string, saved: CapturedReplica): void => t.transaction(() => {
-  for (const part of saved.parts) t.db.set(part.key, part.value);
-  t.db.set(key, saved.manifest);
+interface SavedSnapshot { header: SavedState; chunks: { k: string; value: string }[] }
+const snapshot = (id: string): Promise<SavedSnapshot> => flushed(id, (t, key) => {
+  const header = t.db.get<SavedState | null>(key, null);
+  if (!header) throw new Error('Expected persisted control replica');
+  return { header, chunks: t.db.all<{ k: string; v: string }>('SELECT k,v FROM meta WHERE k GLOB ? ORDER BY k', `${REPLICA_STATE_CHUNK_PREFIX}*`)
+    .map(row => ({ k: row.k, value: JSON.parse(row.v) as string })) };
 });
-const replicaBytes = (saved: CapturedReplica): Uint8Array => {
-  const result = new Uint8Array(saved.manifest.byteLength);
-  let offset = 0;
-  for (const part of saved.parts) {
-    const bytes = Uint8Array.from(atob(part.value), char => char.charCodeAt(0));
-    result.set(bytes, offset); offset += bytes.length;
+const restoreSnapshot = (id: string, saved: SavedSnapshot) => flushed(id, (t, key) => t.ctx.storage.transactionSync(() => {
+  for (const { k } of t.db.all<{ k: string }>('SELECT k FROM meta WHERE k GLOB ?', `${REPLICA_STATE_CHUNK_PREFIX}*`)) t.db.del(k);
+  for (const { k, value } of saved.chunks) t.db.set(k, value);
+  t.db.set(key, saved.header);
+}));
+const stateBytes = (saved: SavedSnapshot): Uint8Array => {
+  const bytes = new Uint8Array(saved.header.state.byteLength);
+  for (let index = 0; index < saved.header.state.chunks; index++) {
+    const text = saved.chunks.find(part => part.k === `${REPLICA_STATE_CHUNK_PREFIX}${saved.header.state.hash}:${index}`)!.value;
+    bytes.set(Uint8Array.from(atob(text), c => c.charCodeAt(0)), index * REPLICA_STATE_CHUNK_BYTES);
   }
-  return result;
+  return bytes;
 };
-const withReplicaBytes = (saved: CapturedReplica, bytes: Uint8Array): CapturedReplica => {
-  const chunks = Math.ceil(bytes.byteLength / REPLICA_STATE_LIMITS.chunkBytes);
-  return {
-    manifest: { ...saved.manifest, chunks, byteLength: bytes.byteLength },
-    parts: Array.from({ length: chunks }, (_, index) => ({
-      key: chunkKey(saved.manifest.generation, index),
-      value: base64(bytes.subarray(index * REPLICA_STATE_LIMITS.chunkBytes, (index + 1) * REPLICA_STATE_LIMITS.chunkBytes)),
-    })),
-  };
+const changedState = async (original: SavedSnapshot, bytes: Uint8Array): Promise<SavedSnapshot> => {
+  const hash = await sha256Hex(bytes);
+  const chunks: SavedSnapshot['chunks'] = [];
+  for (let offset = 0; offset < bytes.length; offset += REPLICA_STATE_CHUNK_BYTES) {
+    const part = bytes.subarray(offset, offset + REPLICA_STATE_CHUNK_BYTES);
+    let binary = '';
+    for (let i = 0; i < part.length; i += 0x8000) binary += String.fromCharCode(...part.subarray(i, i + 0x8000));
+    chunks.push({ k: `${REPLICA_STATE_CHUNK_PREFIX}${hash}:${chunks.length}`, value: btoa(binary) });
+  }
+  return { header: { ...original.header, state: { hash, byteLength: bytes.length, chunks: chunks.length } }, chunks };
 };
 
 /** Push `ops` through the authority in batches of 50 (warm, no Server-Timing). */
@@ -159,10 +153,14 @@ it('reports cold-start phases of the first control push after eviction: a rebuil
     const older: Uint8Array[] = [];
     for (; held < size - NEWER; held++) older.push(await memberOp());
     await pushAll(id, older);
-    const saved = (await flushed(id, captureReplica))!;
-    expect(saved).not.toBeNull();
-    expect(saved.parts.every(part => new TextEncoder().encode(JSON.stringify(part.value)).byteLength < 512 * 1024)).toBe(true);
-    if (size === 300) expect(saved.manifest.chunks).toBeGreaterThan(1);
+    const saved = await snapshot(id);
+    expect(saved.header).not.toBeNull();
+    expect(saved.chunks).toHaveLength(saved.header.state.chunks);
+    expect(saved.chunks.every(part => part.value.length <= 4 * Math.ceil(REPLICA_STATE_CHUNK_BYTES / 3))).toBe(true);
+    if (size === 300) {
+      // Exercise a multi-megabyte cache while every stored shard remains independently bounded.
+      expect(4 * Math.ceil(saved.header.state.byteLength / 3)).toBeGreaterThan(2 * 1024 * 1024);
+    }
     const newer: Uint8Array[] = [];
     for (; held < size; held++) newer.push(await memberOp());
     await pushAll(id, newer);
@@ -180,7 +178,7 @@ it('reports cold-start phases of the first control push after eviction: a rebuil
     await expectFullReplayRoots(id);
 
     // After: the state saved before the newer ops; the cold push folds only the ops it does not cover.
-    await flushed(id, (t, key) => installReplica(t, key, saved));
+    await restoreSnapshot(id, saved);
     const restore = await coldPush(page);
     expect(restore.phases['control-replica-restore']?.desc).toBe(`resumed ${held - (size - NEWER)}/${held} ops`);
     expect(restore.phases['control-replica-fold']).toBeUndefined();
@@ -201,7 +199,7 @@ it('reports cold-start phases of the first control push after eviction: a rebuil
     expect(warm['do-construct']).toBeUndefined();
     expect(warm['control-replica-fold']).toBeUndefined();
     expect(warm['control-replica-restore']).toBeUndefined();
-    report.push({ ops: size, rebuild, restore, warmMs });
+    report.push({ ops: size, cacheBytes: saved.header.state.byteLength, cacheChunks: saved.header.state.chunks, rebuild, restore, warmMs });
   }
   console.info('Cold control push', JSON.stringify(report));
 }, 600_000);
@@ -214,79 +212,75 @@ it('rebuilds from the stored inputs when the persisted replica state is corrupt 
   const otherOps: Uint8Array[] = [];
   for (let i = 0; i < 3; i++) otherOps.push(await other.memberOp());
   await pushAll(other.id, otherOps);
-  const own = (await flushed(page.id, captureReplica))!;
-  const foreign = (await flushed(other.id, captureReplica))!;
-  expect(own.manifest.logId).not.toBe(foreign.manifest.logId);
+  const own = await snapshot(page.id);
+  const foreign = await snapshot(other.id);
+  expect(own.header.logId).not.toBe(foreign.header.logId);
   let held = ops.length;
-  const raw = replicaBytes(own);
-  const cases: Array<[string, CapturedReplica]> = [
-    ['garbage', withReplicaBytes(own, crypto.getRandomValues(new Uint8Array(512)))],
-    ['truncated', withReplicaBytes(own, raw.subarray(0, Math.floor(raw.length / 2)))],
+  const ownBytes = stateBytes(own);
+  const cases: Array<[string, SavedSnapshot]> = [
+    ['garbage', await changedState(own, crypto.getRandomValues(new Uint8Array(512)))],
+    ['truncated', await changedState(own, ownBytes.subarray(0, Math.floor(ownBytes.length / 2)))],
     // Another log's state relabeled as this log's: Chronolog itself refuses it.
-    ['foreign', { ...foreign, manifest: { ...foreign.manifest, logId: own.manifest.logId } }],
+    ['foreign', { ...foreign, header: { ...foreign.header, logId: own.header.logId } }],
   ];
   for (const [name, saved] of cases) {
-    await flushed(page.id, (t, key) => installReplica(t, key, saved));
+    await restoreSnapshot(page.id, saved);
     const { phases } = await coldPush(page);
     expect(phases['control-replica-restore']?.desc, name).toBe(`rebuilt ${held}/${held} ops`);
     held++;
     await expectFullReplayRoots(page.id);
   }
-  // A foreign envelope (its own logId) is not even offered to Chronolog: a plain rebuild.
-  await flushed(page.id, (t, key) => installReplica(t, key, foreign));
-  const { phases } = await coldPush(page);
-  expect(phases['control-replica-restore']).toBeUndefined();
-  expect(phases['control-replica-fold']?.desc).toBe(`${held} ops`);
-  held++;
-  await expectFullReplayRoots(page.id);
-
-  // Missing chunks and an oversized manifest are discarded before allocation/decoding.
-  for (const kind of ['missing', 'oversized'] as const) {
-    await flushed(page.id, (t, key) => {
-      installReplica(t, key, own);
-      if (kind === 'missing') t.db.del(own.parts[0]!.key);
-      else t.db.set(key, { ...own.manifest, byteLength: REPLICA_STATE_LIMITS.totalBytes + 1 });
-    });
-    const missing = await coldPush(page);
-    expect(missing.phases['control-replica-restore'], kind).toBeUndefined();
-    expect(missing.phases['control-replica-fold']?.desc, kind).toBe(`${held} ops`);
+  const first = own.chunks[0]!;
+  const wrongChunk = { ...first, value: (first.value[0] === 'A' ? 'B' : 'A') + first.value.slice(1) };
+  const invalid: Array<[string, SavedSnapshot]> = [
+    ['missing chunk', { ...own, chunks: own.chunks.slice(1) }],
+    ['wrong checksum', { ...own, chunks: [wrongChunk, ...own.chunks.slice(1)] }],
+    ['oversized state', { ...own, header: { ...own.header, state: { ...own.header.state, byteLength: REPLICA_STATE_MAX_BYTES + 1 } } }],
+    ['wrong chunk count', { ...own, header: { ...own.header, state: { ...own.header.state, chunks: own.header.state.chunks + 1 } } }],
+  ];
+  for (const [name, saved] of invalid) {
+    await restoreSnapshot(page.id, saved);
+    const { phases } = await coldPush(page);
+    expect(phases['control-replica-restore'], name).toBeUndefined();
+    expect(phases['control-replica-fold']?.desc, name).toBe(`${held} ops`);
     held++;
     await expectFullReplayRoots(page.id);
   }
+  // A foreign envelope (its own logId) is not even offered to Chronolog: a plain rebuild.
+  await restoreSnapshot(page.id, foreign);
+  const { phases } = await coldPush(page);
+  expect(phases['control-replica-restore']).toBeUndefined();
+  expect(phases['control-replica-fold']?.desc).toBe(`${held} ops`);
+  await expectFullReplayRoots(page.id);
 }, 300_000);
 
-it('commits cached chunks with their manifest atomically and removes superseded generations', async () => {
+it('keeps the previous complete replica cache when replacing its manifest fails', async () => {
   const page = await rootedPage();
-  const ops: Uint8Array[] = [];
-  for (let index = 0; index < 12; index++) ops.push(await page.memberOp());
-  await pushAll(page.id, ops);
-  const before = (await flushed(page.id, captureReplica))!;
-  const next = await page.memberOp();
-  const failed = await inDO(page.id, async t => {
+  await pushAll(page.id, [await page.memberOp()]);
+  const before = await snapshot(page.id);
+  const newer = await page.memberOp();
+  await inDO(page.id, async t => {
+    const { syncControlState } = await import('../src/authority');
     const { persistControlReplica, REPLICA_STATE_KEY } = await import('../src/control-replay');
-    await (await import('../src/authority')).syncControlState(t, null, { publicOps: [next] });
-    const set = t.db.set.bind(t.db);
-    let attempted = 0;
+    expect((await syncControlState(t, null, { publicOps: [newer] })).addedOps).toBe(1);
+    const original = t.db.set.bind(t.db);
+    let attempts = 0;
     t.db.set = (key, value) => {
-      if (key === REPLICA_STATE_KEY) { attempted++; throw Error('Interrupted replica manifest write'); }
-      set(key, value);
+      if (key === REPLICA_STATE_KEY) { attempts++; throw new Error('Injected replica manifest write failure'); }
+      original(key, value);
     };
     try { await persistControlReplica(t); }
-    finally { t.db.set = set; }
-    return {
-      attempted, saved: captureReplica(t, REPLICA_STATE_KEY),
-      parts: t.db.all<{ k: string }>('SELECT k FROM meta WHERE k GLOB ? ORDER BY k', `${REPLICA_STATE_CHUNK_PREFIX}*`).map(row => row.k),
-    };
+    finally { t.db.set = original; }
+    expect(attempts).toBe(1);
+    expect(t.db.get(REPLICA_STATE_KEY, null)).toEqual(before.header);
+    expect(t.db.all<{ k: string; v: string }>('SELECT k,v FROM meta WHERE k GLOB ? ORDER BY k', `${REPLICA_STATE_CHUNK_PREFIX}*`)
+      .map(row => ({ k: row.k, value: JSON.parse(row.v) as string }))).toEqual(before.chunks);
   });
-  expect(failed.attempted).toBe(1);
-  expect(failed.saved).toEqual(before);
-  expect(failed.parts).toEqual(before.parts.map(part => part.key).sort());
-  await pushAll(page.id, [await page.memberOp()]);
-  const saved = (await flushed(page.id, captureReplica))!;
-  expect(saved.manifest.generation).not.toBe(before.manifest.generation);
-  expect(await inDO(page.id, t => t.db.all<{ k: string }>('SELECT k FROM meta WHERE k GLOB ? ORDER BY k', `${REPLICA_STATE_CHUNK_PREFIX}*`).map(row => row.k)))
-    .toEqual(saved.parts.map(part => part.key).sort());
-  const restored = await coldPush(page);
-  expect(restored.phases['control-replica-restore']?.desc).toBe('resumed 0/14 ops');
+  const { phases } = await coldPush(page);
+  expect(phases['control-replica-restore']?.desc).toBe('resumed 1/2 ops');
   await expectFullReplayRoots(page.id);
-}, 120_000);
+  const replacement = await snapshot(page.id);
+  expect(replacement.header.state.hash).not.toBe(before.header.state.hash);
+  expect(replacement.chunks).toHaveLength(replacement.header.state.chunks);
+  expect(replacement.chunks.every(part => part.k.startsWith(`${REPLICA_STATE_CHUNK_PREFIX}${replacement.header.state.hash}:`))).toBe(true);
+});

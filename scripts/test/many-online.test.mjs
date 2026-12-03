@@ -12,7 +12,7 @@ import { schedulerOf } from '../../session/sync-scheduler.mjs';
 import { skewClock } from './helpers/manual-clock.mjs';
 import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
 
-const key = i => createHash('sha256').update(`peer-${i}`).digest('hex');
+const key = i => createHash('sha256').update(`peer-${i}`).digest('hex').repeat(61);
 const keys = n => Array.from({ length: n }, (_, i) => key(i));
 
 test('jittered backoff doubles to its cap, never undercuts Retry-After, and only stretches by the jitter share', () => {
@@ -104,7 +104,7 @@ const idle = signal => ({
 });
 
 function stubPage({ remotes, invite, clock, onDiscover }) {
-  const selfKey = '00'.repeat(32); // the lowest identity: it dials every neighbour itself
+  const selfKey = '00'.repeat(1952); // the lowest identity: it dials every neighbour itself
   const sessionAbort = new AbortController();
   const peers = {
     syncEndpoint: memorySyncEndpoint().endpoint,
