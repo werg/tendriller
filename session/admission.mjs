@@ -883,7 +883,7 @@ export function createAdmission(session, {
   // have delivered a later readmission.
   let removalSyncs = 0;
   let mailboxRefusedAsRemoved = false;
-  let known = new Set((roster().members ?? []).map(m => m.publicKey));
+  let known = new Set((roster().members ?? []).filter(m => m.reader || m.writer || m.administrator).map(m => m.publicKey));
   let seenPending = new Set();
   let seenRejected = new Set();
   // Genesis `$admission.members` is a map keyed (and canonically sorted) by public key, so
@@ -970,7 +970,7 @@ export function createAdmission(session, {
     const hasKey = !isPrivate || epoch < 0 || session.hasEpochKey(epoch);
     const phase = closed ? 'closed'
       : (!isPrivate && canRead) ? 'admitted'
-      : me === null ? (wasMember ? 'removed' : paranoidOf(admission) ? 'waiting-approval' : 'waiting-admission')
+      : !canRead && !canWrite && !isAdmin ? (wasMember ? 'removed' : paranoidOf(admission) ? 'waiting-approval' : 'waiting-admission')
         : !hasKey ? 'waiting-keys' : 'admitted';
     const invites = (admission.invites ?? []).map(item => Object.freeze({
       ...item,
@@ -988,6 +988,8 @@ export function createAdmission(session, {
     const keyringPolicy = isPrivate && authorityMode === 'attested' && Boolean(admission.hostKey) && !paranoidOf(admission);
     // A waiting device of an account that is already a member joins at that account's role: by
     // any online member, or (paranoid) by one administrator approval.
+    const sharingSources=Object.values(admission.observationSources ?? {});
+    const sharingAccount=sharingSources.length>0 && (!attestation?.payload?.accountId || sharingSources.some(p=>p.accountId===attestation.payload.accountId));
     const ownAccountGrant = me === null ? accountDeviceGrant(rawMembers, attestation?.payload?.accountId) : null;
     return Object.freeze({
       phase,
@@ -1001,6 +1003,7 @@ export function createAdmission(session, {
       keyrings,
       /** A passkey this page knows (a keyring member) could let this waiting device in now. */
       keyringUnlock: keyringPolicy && keyrings.length > 0 && phase === 'waiting-admission',
+      passkeyUnlock: keyringPolicy && !sharingAccount && keyrings.some(k=>k.scope!=='home') && phase==='waiting-admission',
       /** This administrator device can set up passkey unlock (attested private page, not paranoid, flat keys). */
       keyringEnroll: keyringPolicy && isAdmin && hasKey && session.keysPolicy?.()?.distribution !== 'tree',
       authorityMode,
@@ -1454,7 +1457,7 @@ export function createAdmission(session, {
   }
 
   function observeMembership() {
-    const list = roster().members ?? [];
+    const list = (roster().members ?? []).filter(m => m.reader || m.writer || m.administrator);
     const current = new Set(list.map(m => m.publicKey));
     for (const m of list) if (!known.has(m.publicKey) && m.publicKey !== identity.publicKey) {
       // A passkey keyring is not a device: its notice says passkey unlock was set up.
@@ -1725,6 +1728,7 @@ export function createAdmission(session, {
       if (session.isMember(identity.publicKey)) return state;
       if (!keyring) throw failure('KEYRING_NO_MATCH', 'This passkey does not unlock this page. Use the passkey you set up for it, or wait for your agent or another device.');
       const policy = roster().admission ?? {};
+      if (keyringScopeOf(keyring)==='home' && Object.keys(policy.observationSources || {}).length) throw failure('HOME_SHARING_PROOF_REQUIRED');
       if (paranoidOf(policy)) throw failure('KEYRING_PARANOID', 'This page is in paranoid mode: an administrator approves each device.');
       if ((policy.removed ?? []).includes(identity.publicKey)) throw failure('KEYRING_REMOVED', 'This browser was removed from the page.');
       if (attestation === null || now() >= attestation.payload.expiresAtMs) { attestation = null; await attest(); }
@@ -1742,6 +1746,7 @@ export function createAdmission(session, {
         grant: onLogGrant(policy.grant), now: now(),
       }));
       try {
+        if (!built.opBytes) throw failure('KEYRING_ADMISSION_REJECTED');
         await session.mergeFacts({ publicOps: [built.opBytes], casNodes: [], encryptedEnvelopes: [], retentions: [], evidence: [] });
         if (!session.isMember(identity.publicKey)) {
           const opId = bytesToHex(operationIdDigest(decodeSignedOperation(built.opBytes).coreBytes));
@@ -2106,14 +2111,101 @@ export function createAdmission(session, {
         return { quarantined: target, stuck: stuckOf(session.status) };
       });
     },
+    // Sharing verifies source computation separately from possession of a decryption credential.
+    'admission.sharing.identity': async () => ({logId:applicationId,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey,...(pqWrapKey ? {pqWrapKey} : {})}),
+    async 'admission.sharing.configure'({source,accountId:requestedAccount}) {
+      return administer(async () => {
+        const policy=roster().admission ?? {};
+        const me=roster().members.find(m=>m.publicKey===identity.publicKey);
+        if (!requestedAccount && !me?.accountId && !me?.attested?.accountId && !attestation) await attest();
+        const accountId=requestedAccount || me?.accountId || me?.attested?.accountId || attestation?.payload?.accountId;
+        if (typeof accountId!=='string' || !policy.accounts?.includes(accountId)) throw failure('SHARING_ACCOUNT_REQUIRED','Select an owner account for this Home relationship.');
+        const replaceDevices=roster().members.filter(m=>!m.observation && (m.subject || 'device')==='device' &&
+          ((accountId && (m.attested?.accountId===accountId || m.accountId===accountId)) || m.publicKey===identity.publicKey)).map(m=>m.publicKey);
+        await acceptedAccessChange(await session.observations.trustDevices({source,replaceDevices,policy:{topic:'$devices',...onLogGrant(policy.grant),...(accountId ? {accountId} : {})}}));
+        return {source};
+      });
+    },
+    async 'admission.sharing.unlock'({secret,source,generation,packet,custodyPacket}) {
+      if (!session.observations) throw failure('SHARING_RUNTIME_REQUIRED');
+      await session.observations.receive(packet);
+      if (custodyPacket) await session.observations.receive(custodyPacket);
+      else if (session.genesis.privateLog !== false) throw failure('SHARING_CUSTODY_EVIDENCE_REQUIRED');
+      await session.observations.reconcile();
+      const active=()=>{
+        const member=roster().members.find(m=>m.publicKey===identity.publicKey);
+        return Boolean(member && (member.reader || member.writer || member.administrator));
+      };
+      const policy=roster().admission?.observationSources?.[source];
+      if (!policy) throw failure('SHARING_SOURCE_NOT_CONFIGURED');
+      if (active() || session.genesis.privateLog === false) {
+        const member=roster().members.find(m=>m.publicKey===identity.publicKey);
+        if (!active() || member?.observation?.source!==source || member?.observation?.expected?.generation!==generation) {
+          await acceptedAccessChange(await session.observations.admitDevice({packet,source,generation,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey,...(pqWrapKey ? {pqWrapKey} : {})}));
+          observeMembership();emit();
+          await syncWithHost().catch(()=>{});
+        }
+        if (!active()) throw failure('SHARING_ADMISSION_REJECTED');
+        if (session.genesis.privateLog === false || session.currentEpoch() < 0 || session.hasEpochKey(session.currentEpoch())) return state;
+      }
+      const bytes=secretBytes(secret), keys=await deriveKeyringKeys(bytes,applicationId);
+      bytes.fill(0);
+      try {
+        const custodian=roster().members.find(m=>m.publicKey===keys.publicKey && isKeyringMember(m) && keyringScopeOf(m)==='home');
+        if (!custodian?.reader || custodian.observation?.source !== source) throw failure('SHARING_CUSTODY_UNAVAILABLE','Home recovery keys expired. Renew Home unlock from a currently authorized target administrator.');
+        if (!active()) {
+          await acceptedAccessChange(await session.observations.admitDevice({packet,source,generation,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey,...(pqWrapKey ? {pqWrapKey} : {})}));
+        }
+        if (!active()) throw failure('SHARING_ADMISSION_REJECTED');
+        // Self-admission must precede the separately self-signed key receipt.
+        const membershipId=roster().members.find(m=>m.publicKey===identity.publicKey)?.membershipId;
+        const membershipTime=membershipId ? (await session.inspectOperation(membershipId)).authorTimestampMs : null;
+        const deliveryTime=membershipTime && BigInt(membershipTime)>=BigInt(now()) ? BigInt(membershipTime)+1n : BigInt(now());
+        const built=await signKeyringAdmission({logId:applicationId,keys,keysState:session.topic('$keys'),getCas:sessionCasReader(session),
+          device:{publicKey:identity.publicKey,wrapKey:wrapKey.publicKey,...(pqWrapKey ? {pqWrapKey} : {})},grant:policy,observed:{source,generation},deviceSigner:identity,now:deliveryTime});
+        try {
+          await session.mergeFacts({publicOps:[],casNodes:[],encryptedEnvelopes:[],retentions:[],evidence:built.exposures});
+          if (built.opBytes) {
+            await session.mergeFacts({publicOps:[built.opBytes],casNodes:[],encryptedEnvelopes:[],retentions:[],evidence:[]});
+            const signed=await verifySignedOperation(decodeSignedOperation(built.opBytes));
+            const result=await session.inspectOperation(bytesToHex(signed.opId));
+            if (result.materialized?.outcome !== 'accepted' || !active()) throw failure('SHARING_ADMISSION_REJECTED',result.materialized?.rejectionCode || 'Home could not deliver current page keys.');
+          }
+          for (const item of built.keys) if (!session.hasEpochKey(item.epoch,item.group)) await session.installEpochKey(item.epoch,item.key,item.group);
+        } finally {for(const item of built.keys)item.key.fill(0);}
+        observeMembership();emit();
+        await syncWithHost().catch(()=>{});
+        return state;
+      } finally {keys.wipe();}
+    },
+    async 'admission.sharing.receive'(packet,custodyPacket) {
+      await session.observations.receive(packet);
+      if (custodyPacket) await session.observations.receive(custodyPacket);
+      await session.observations.reconcile();
+      observeMembership();emit();
+      return {received:true};
+    },
     'admission.keyring.status': async () => ({ keyrings: state.keyrings, enroll: state.keyringEnroll, unlock: state.keyringUnlock }),
     /**
      * Register a passkey keyring (administrators): derive its keys from the passkey's per-page
      * secret and admit it as a reader-only member, which seals every retained epoch to it. Later
      * rotations seal to its public keys, with no passkey prompt.
      */
-    async 'admission.keyring.enroll'(secret, { scope } = {}) {
+    async 'admission.keyring.enroll'(secret, { scope, custody } = {}) {
       const which = keyringScope(scope);
+      let observation;
+      if (which === 'home') {
+        requireAdmin();
+        if (!custody?.packet || !HEX.test(custody.source ?? '') || !HEX.test(custody.group ?? '')) throw failure('SHARING_CUSTODY_EVIDENCE_REQUIRED');
+        const {certificate} = await session.observations.receive(custody.packet);
+        const p=certificate.projection, expected=certificate.result?.value;
+        if (certificate.source!==custody.source || p.kind!=='query' || p.topic!=='$keys' || p.input?.kind!=='currentEpoch' || p.input.group!==custody.group ||
+            expected?.group!==custody.group || !Number.isSafeInteger(expected.epoch) || expected.epoch<0 || !HEX.test(expected.keyCommitment ?? '') ||
+            !HEX.test(expected.mailboxVerifyKey ?? '') || expected.scopeLogId!==custody.source || expected.rotateOnRemove!==true ||
+            custody.packet.disclosure?.target!==applicationId || custody.packet.disclosure.exportName!==custody.exportName) throw failure('SHARING_CUSTODY_EVIDENCE_INVALID');
+        await session.observations.reconcile();
+        observation={source:custody.source,projection:p,expected,exportName:custody.exportName};
+      }
       const bytes = secretBytes(secret);
       try {
         const keys = await deriveKeyringKeys(bytes, applicationId);
@@ -2121,6 +2213,7 @@ export function createAdmission(session, {
           const existing = roster().members.find(member => member.publicKey === keys.publicKey);
           if (existing) {
             if (!isKeyringMember(existing) || keyringScopeOf(existing) !== which) throw failure('KEYRING_SCOPE_MISMATCH');
+            if (which === 'home' && (!existing.reader || JSON.stringify(existing.observation)!==JSON.stringify(observation))) throw failure('KEYRING_RENEWAL_REQUIRES_NEW_SECRET');
             return { keyring: keys.publicKey, scope: which, created: false };
           }
           if (!state.keyringEnroll) {
@@ -2128,7 +2221,15 @@ export function createAdmission(session, {
             throw failure('KEYRING_UNAVAILABLE', 'Passkey unlock needs an attested private page outside paranoid mode, with flat key distribution.');
           }
           return await administer(async () => {
-            await acceptedAccessChange(await session.admitMember(keyringMemberRecord(keys, which)));
+            if (observation) {
+              const name='custody-'+keys.publicKey.slice(0,56);
+              await acceptedAccessChange(await session.observations.connect({name,source:observation.source,projection:observation.projection,exportName:observation.exportName}));
+              const current=await session.observations.get(name);
+              if (current?.status!=='verified' || current.permitted!==true || JSON.stringify(current.result?.value)!==JSON.stringify(observation.expected)) throw failure('SHARING_CUSTODY_EXPIRED');
+              // Remove permanent/older Home recipients before releasing another epoch key.
+              await removeKeyrings('home');
+            }
+            await acceptedAccessChange(await session.admitMember({...keyringMemberRecord(keys, which),...(observation ? {observation} : {})}));
             await addKeyringToGroups(keys.publicKey);
             return { keyring: keys.publicKey, scope: which, created: true };
           });

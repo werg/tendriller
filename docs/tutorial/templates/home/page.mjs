@@ -1,3 +1,4 @@
+import { attachHomeSharingResponder, prepareHomeCustody } from '@tendriller/core/home-sharing';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createSourceRepo } from '@tendriller/core/source';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
@@ -99,12 +100,12 @@ const pageSheet = mountSheet({
     }
     stack.append(
       el('div.sheet-kv',
-        el('small', 'Zero-server device unlock'),
-        badge(item.log_id ? 'Pre-cleared with Home Keyring' : 'Standard link', item.log_id ? 'ok' : 'neutral'),
+        el('small', 'Home device authorization'),
+        badge(item.log_id ? 'Linked to Home' : 'Standard link', item.log_id ? 'ok' : 'neutral'),
       ),
     );
     const candidateLogId = item.log_id || item.accountPage?.summary?.log_id || item.accountPage?.summary?.application?.id || '';
-    if (!item.log_id && !item.isCurrentHome) {
+    if (!item.isCurrentHome) {
       const canBrowserEnroll = scopeParam === 'account' && /^[0-9a-f]{64}$/u.test(candidateLogId) && Boolean(responder?.enrollPage);
       if (canBrowserEnroll) {
         const enrollBtn = el('button.ds-btn.secondary.sm', {
@@ -114,7 +115,7 @@ const pageSheet = mountSheet({
             enrollBtn.disabled = true;
             try {
               await enrollChildInBrowser(item, candidateLogId);
-              toast(`Instant unlock enabled for “${item.title}”`);
+              toast(`Home authorization enabled for “${item.title}”`);
               pageSheet.close();
               await renderDirectory();
             } catch (err) {
@@ -450,8 +451,9 @@ async function enrollChildInBrowser(item, logId) {
     const settled = await op.materialized();
     if (settled.outcome !== 'accepted') throw new Error(settled.rejectionCode || 'Recovery update was rejected.');
   };
+  const custody = await prepareHomeCustody(session, logId);
   let entry = await readEntry();
-  if (!entry || !entry.pending) {
+  { // Every attempt uses a fresh secret, including retries after a recovery-group rotation.
     const bytes = crypto.getRandomValues(new Uint8Array(32));
     const secret = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
     await writeRecovery({ action: 'prepare', expected: entry?.version ?? null, secret, origin: item.origin, pageId: item.accountPage?.id || item.id });
@@ -460,7 +462,7 @@ async function enrollChildInBrowser(item, logId) {
   if (!entry?.secret) throw new Error('Could not prepare recovery credential.');
   let keyring;
   try {
-    ({ keyring } = await responder.enrollPage(item.url, { logId, secret: entry.secret }));
+    ({ keyring } = await responder.enrollPage(item.url, { logId, secret: entry.secret, source: custody.source, custody }));
   } catch (err) {
     // Un-wedge the pending recovery slot if the popup was closed, blocked, or refused.
     await writeRecovery({ action: 'abort', expected: entry.version }).catch(() => {});
@@ -880,8 +882,9 @@ try {
   });
   void session.extensions?.call?.('admission.state', []).then(renderAdmissionRecoveryBanner).catch(() => {});
 
+  attachHomeSharingResponder({session,getPageSecret,isAllowedOrigin:(origin,logId)=>cachedLinks.some(item=>item.origin===origin && item.log_id===logId)});
   responder = attachHomeUnlockResponder({
-    getPageSecret,
+    getPageSecret: async () => null,
     isAllowedOrigin: (origin, logId) => cachedLinks.some(item => item.origin === origin && item.log_id === logId),
     confirmOrigin: confirmBounceOrigin,
   });

@@ -1,0 +1,183 @@
+// Cross-origin transport for Chronolog observations. Custody secrets release keys;
+// admission separately verifies the source computation and exact device grant.
+const CHANNEL = 'tendriller-sharing/v1';
+const HEX = /^[0-9a-f]{64}$/u;
+const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+const secureOrigin = raw => {
+  const u = new URL(raw);
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname))) throw new Error('Secure Home origin required.');
+  return u.origin;
+};
+
+/** Public, replay-verified lifetime of a Home recovery key group; no epoch secret is exported. */
+export async function prepareHomeCustody(session, target) {
+  const visibility = await session.groups.visibility('homeRecovery');
+  if (!visibility?.canRead || visibility.everyone || !HEX.test(visibility.group ?? '')) throw new Error('Owner-only Home recovery group required.');
+  const group = visibility.group;
+  const projection = { kind: 'query', topic: '$keys', input: { kind: 'currentEpoch', group } };
+  const binding = new TextEncoder().encode(target + ':' + group);
+  const exportName = 'custody-' + hex(new Uint8Array(await crypto.subtle.digest('SHA-256', binding))).slice(0, 56);
+  const current = (await session.query('$exports', { name: exportName }).catch(error => {
+    if (String(error?.message).includes('APPLICATION_QUERY_UNKNOWN')) return { value: null };
+    throw error;
+  })).value;
+  if (!current) {
+    const operation = await session.observations.defineExport({ name: exportName, projection, recipients: [target], disclosure: 'full-replay' });
+    if ((await operation.materialized()).outcome !== 'accepted') throw new Error('Home custody disclosure refused.');
+  } else if ((current.projection?.kind !== 'query' || current.projection?.topic !== '$keys' || current.projection?.input?.kind !== 'currentEpoch' || current.projection?.input?.group !== group) || !current.recipients?.includes(target)) {
+    throw new Error('Home recovery group changed; renew the custody export policy.');
+  }
+  const packet = await session.observations.share(exportName, target);
+  const expected = packet.certificate.result?.value;
+  if (expected?.group !== group || !Number.isSafeInteger(expected.epoch) || expected.epoch < 0 || !HEX.test(expected.keyCommitment ?? '') ||
+      !HEX.test(expected.mailboxVerifyKey ?? '') || expected.rotateOnRemove !== true) throw new Error('Home recovery group must rotate on removal.');
+  return { source: packet.certificate.source, group, exportName, packet };
+}
+
+export function attachHomeSharingResponder({ session, getPageSecret, isAllowedOrigin, targetWindow = globalThis }) {
+  const peers = new Map();
+  let closed = false, retryTimer, sourceRevision = 0;
+  async function send(peer, initial) {
+    // Retries can arrive while a cold source is constructing a replay witness.
+    // Share that work, and reuse the witness until source state changes.
+    if (peer.delivery) {
+      await peer.delivery;
+      if (!closed && peer.cached?.revision !== sourceRevision) await send(peer, initial);
+      return;
+    }
+    peer.delivery = (async () => {
+      const revision = sourceRevision;
+      const cached = peer.cached;
+      const packet = cached?.revision === revision ? cached.packet : await session.observations.share('grant-' + peer.generation, peer.logId);
+      const custodyPacket = cached?.revision === revision ? cached.custodyPacket : await session.observations.share(peer.custodyExportName, peer.logId);
+      peer.cached = { revision, packet, custodyPacket };
+      const credentials = initial ? { secret: await getPageSecret(peer.origin, peer.logId), source: peer.source, generation: peer.generation } : {};
+      if (!closed && !peer.window.closed) peer.window.postMessage({ channel: CHANNEL, type: initial ? 'admission' : 'evidence', nonce: peer.nonce, logId: peer.logId, ...credentials, packet, custodyPacket }, peer.origin);
+    })();
+    try { await peer.delivery; } finally { peer.delivery = undefined; }
+  }
+  async function onMessage(event) {
+    const d = event.data;
+    if (closed || !d || d.channel !== CHANNEL || d.type !== 'request' || !HEX.test(d.logId ?? '') || !/^[0-9a-f]{32}$/u.test(d.nonce ?? '') ||
+        !HEX.test(d.device?.publicKey ?? '') || !HEX.test(d.device?.wrapKey ?? '') ||
+        (d.device.pqWrapKey !== undefined && !/^[0-9a-f]{2432}$/u.test(d.device.pqWrapKey)) || !event.source) return;
+    if (!await isAllowedOrigin(event.origin, d.logId) || !HEX.test(await getPageSecret(event.origin, d.logId) ?? '') || closed) return;
+    const key = event.origin + ':' + d.nonce;
+    const existing = peers.get(key);
+    if (existing) {
+      if (existing.window === event.source && !existing.pending) await send(existing, true);
+      return;
+    }
+    for (const [id, old] of peers) if (old.window.closed || old.window === event.source) peers.delete(id);
+    if (peers.size >= 64) return;
+    // Reserve before awaiting: repeated requests while Home boots cannot issue duplicate grants.
+    const peer = { window: event.source, origin: event.origin, nonce: d.nonce, logId: d.logId, pending: true };
+    peers.set(key, peer);
+    try {
+      // Explicit fields: a child must never override the allowlisted target or reducer action.
+      const device = { publicKey: d.device.publicKey, wrapKey: d.device.wrapKey, ...(d.device.pqWrapKey ? { pqWrapKey: d.device.pqWrapKey } : {}) };
+      const state = (await session.query('$devices').catch(error => {
+        if (String(error?.message).includes('APPLICATION_QUERY_UNKNOWN')) return { value: null };
+        throw error;
+      })).value;
+      const match = Object.entries(state?.grants ?? {}).find(([, g]) => g.target === d.logId && g.publicKey === device.publicKey && g.wrapKey === device.wrapKey && g.pqWrapKey === device.pqWrapKey);
+      const live = match && (await session.query('$devices', { generation: match[0] })).value;
+      const grant = live ? { source: (await session.extensions.call('admission.state', [])).logId, generation: match[0] }
+        : await session.observations.authorizeDevice({ ...device, target: d.logId });
+      const custody = await prepareHomeCustody(session, d.logId);
+      Object.assign(peer, { source: grant.source, generation: grant.generation, custodyExportName: custody.exportName, pending: false });
+      await send(peer, true);
+    } catch (error) {
+      peers.delete(key);
+      if (!closed) event.source.postMessage({ channel: CHANNEL, type: 'error', nonce: d.nonce, logId: d.logId, message: error?.message || 'Home could not authorize this device.' }, event.origin);
+    }
+  }
+  const listener = event => { void onMessage(event).catch(() => {}); };
+  targetWindow.addEventListener('message', listener);
+  let sending = false, again = false;
+  const publish = async () => {
+    again = true;
+    if (sending) return;
+    sending = true;
+    try {
+      while (again && !closed) {
+        again = false;
+        for (const [key, peer] of peers) {
+          if (peer.window.closed) { peers.delete(key); continue; }
+          if (!peer.pending) await send(peer, false).catch(() => {
+            if (!retryTimer && !closed) retryTimer = setTimeout(() => { retryTimer = undefined; void publish(); }, 5000);
+          });
+        }
+      }
+    } finally { sending = false; }
+  };
+  const stop = session.onChange(() => { sourceRevision++; void publish(); });
+  const close = () => { closed = true; stop(); clearTimeout(retryTimer); peers.clear(); targetWindow.removeEventListener('message', listener); session.signal?.removeEventListener('abort', close); };
+  session.signal?.addEventListener('abort', close, { once: true });
+  return { close };
+}
+
+/** Called in a click handler; opens Home before awaiting Worker identity so popup policy works. */
+export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis, homeWindow, timeoutMs = 30000, onError } = {}) {
+  const origin = secureOrigin(homeUrl), peer = homeWindow ?? targetWindow.open(homeUrl, '_blank');
+  if (!peer) throw new Error('Allow a Home window to authorize this device.');
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+  let closed = false, stop;
+  const close = () => { closed = true; stop?.(); };
+  const ready = (async () => {
+    const identity = await session.extensions.call('admission.sharing.identity', []);
+    if (closed || session.signal?.aborted) throw new Error('Home authorization cancelled.');
+    const { logId, publicKey, wrapKey, pqWrapKey } = identity;
+    const device = { publicKey, wrapKey, ...(pqWrapKey ? { pqWrapKey } : {}) };
+    return new Promise((resolve, reject) => {
+      let admitted = false, working = false, retryWork;
+      const queue = [];
+      const cleanup = () => {
+        clearInterval(retry); clearTimeout(timer); clearTimeout(retryWork);
+        targetWindow.removeEventListener('message', onMessage);
+        session.signal?.removeEventListener('abort', close);
+      };
+      const fail = error => { if (!admitted) { closed = true; cleanup(); reject(error); } else onError?.(error); };
+      const drain = async () => {
+        if (working || closed) return;
+        working = true;
+        try {
+          while (!closed && queue.length) {
+            // Evidence can overtake admission. Retain every packet and establish membership first.
+            const index = admitted ? 0 : queue.findIndex(d => d.type === 'admission');
+            if (index < 0) break;
+            const d = queue[index];
+            try {
+              if (admitted) await session.extensions.call('admission.sharing.receive', [d.packet, d.custodyPacket]);
+              else await session.extensions.call('admission.sharing.unlock', [{ secret: d.secret, source: d.source, generation: d.generation, packet: d.packet, custodyPacket: d.custodyPacket }]);
+            } catch (error) {
+              onError?.(error);
+              // Missing dependencies and transient Worker failures must not lose final revocations.
+              retryWork = setTimeout(() => { retryWork = undefined; void drain(); }, 1000);
+              break;
+            }
+            queue.splice(index, 1);
+            if (!admitted && !closed) {
+              admitted = true; clearTimeout(timer); clearInterval(retry); resolve({ received: true });
+            }
+          }
+        } finally { working = false; }
+      };
+      const onMessage = event => {
+        const d = event.data;
+        if (closed || event.source !== peer || event.origin !== origin || d?.channel !== CHANNEL || d.nonce !== nonce || d.logId !== logId) return;
+        if (d.type === 'error') { fail(new Error(d.message || 'Home authorization failed.')); return; }
+        if (!['admission', 'evidence'].includes(d.type) || !d.packet) return;
+        queue.push(d);
+        void drain();
+      };
+      const request = () => { try { peer.postMessage({ channel: CHANNEL, type: 'request', logId, device, nonce }, origin); } catch {} };
+      const retry = setInterval(request, 1000), timer = setTimeout(() => fail(new Error('Home authorization timed out.')), timeoutMs);
+      stop = () => { cleanup(); queue.length = 0; if (!admitted) reject(new Error('Home authorization cancelled.')); };
+      targetWindow.addEventListener('message', onMessage);
+      session.signal?.addEventListener('abort', close, { once: true });
+      request();
+    });
+  })();
+  return { ready, close };
+}
