@@ -36,7 +36,7 @@ test('one ML-DSA-65 identity and ML-KEM-768 key pair are shared by every page de
   const path = join(root, 'agent', 'wrap-key.json');
   const saved = await openAgentWrapKeys(path, { create: true });
   assert.match(saved.publicKey, /^[0-9a-f]{2368}$/u);
-  assert.match(saved.privateKey, /^[0-9a-f]{64}$/u);
+  assert.match(saved.privateKey, /^[0-9a-f]{128}$/u);
   assert.deepEqual(await openAgentWrapKeys(path), saved, 'the bundle is created once and reread unchanged');
   const { importWrapPrivateKey } = await import('@chronolog/peer-session');
   const wrapKey = { publicKey: saved.publicKey, privateKey: await importWrapPrivateKey(Uint8Array.from(Buffer.from(saved.privateKey, 'hex'))) };
