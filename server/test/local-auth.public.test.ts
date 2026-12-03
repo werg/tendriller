@@ -125,9 +125,11 @@ describe("local dev and self-hosted password sign-in", () => {
 
   it("supports plain-HTTP loopback page URLs and cookies without weakening HTTPS pages", async () => {
     const localEnv: Env = { ...env, PUBLIC_BASE: "http://localhost:8787", PAGE_BASE_DOMAIN: "pages.localhost" };
+    const httpsLocalEnv: Env = { ...env, PUBLIC_BASE: "https://service.localhost:8791", PAGE_BASE_DOMAIN: "pages.localhost" };
     const prodEnv: Env = { ...env, PUBLIC_BASE: "https://tendriller.dev", PAGE_BASE_DOMAIN: "pages.tendriller.dev" };
 
     expect(pageUrl(localEnv, "aaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbb")).toBe("http://aaaaaaaaaaaa.pages.localhost:8787/s/bbbbbbbbbbbbbbbbbbbbbbbbbb/");
+    expect(pageUrl(httpsLocalEnv, "aaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbb")).toBe("https://aaaaaaaaaaaa.pages.localhost/s/bbbbbbbbbbbbbbbbbbbbbbbbbb/");
     expect(pageUrl(prodEnv, "aaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbb")).toBe("https://aaaaaaaaaaaa.pages.tendriller.dev/s/bbbbbbbbbbbbbbbbbbbbbbbbbb/");
 
     const localCookie = pageSessionCookieHeader("tok123", localEnv);
@@ -150,6 +152,8 @@ describe("local dev and self-hosted password sign-in", () => {
 
     // Auth page CSP form-action allows redirects to the configured page subdomain, and never prefills masked emails.
     expect(authFormAction(localEnv)).toBe("'self' http://*.pages.localhost:8787");
+    expect(authFormAction(httpsLocalEnv)).toBe("'self' https://*.pages.localhost");
+    expect(authFormAction(httpsLocalEnv, "https://verified.example:8443")).toBe("'self' https://*.pages.localhost https://verified.example:8443");
     expect(authFormAction(prodEnv)).toBe("'self' https://*.pages.tendriller.dev");
     const controls = renderAuthControls({ ...localEnv, LOCAL_DEV_AUTH: "1" }, "/auth/page", { expectedEmail: "d***@local.dev" });
     expect(controls).toContain('value="dev@local.dev"');

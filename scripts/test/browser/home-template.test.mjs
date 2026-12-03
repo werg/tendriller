@@ -122,25 +122,32 @@ async function buildMockedHomeBundle() {
 
 test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with Steward exit, merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
   const bundleJs = await buildMockedHomeBundle();
-  const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home');
+  const pagePath = '/s/home-owner/', publicationPath = `${pagePath}_publications/7/`;
+  const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home')
+    .replace('<head>', `<head><base href="${publicationPath}">`);
   let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
   let stewardExited = false;
+  const apiRequests = [];
 
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname === '/' || url.pathname === '/index.html') {
+    if (url.pathname.includes('/_tendril/')) apiRequests.push({ path: url.pathname, method: req.method });
+    // Published assets resolve through <base>; live account/participant APIs must not.
+    if (url.pathname.startsWith(`${pagePath}_tendril/`)) url.pathname = '/' + url.pathname.slice(pagePath.length);
+    if (url.pathname === pagePath || url.pathname === `${pagePath}index.html`) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(indexHtml);
       return;
     }
-    if (url.pathname === '/page.mjs') {
+    if (url.pathname === `${publicationPath}page.mjs`) {
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
       res.end(bundleJs);
       return;
     }
-    if (url.pathname === '/configuration.json') {
+    if (url.pathname === `${publicationPath}configuration.json`) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), params: { title: 'My Home', scope: 'account' } }));
+      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), page_url: `http://127.0.0.1:${server.address().port}${pagePath}`,
+        params: { title: 'My Home', scope: 'account' } }));
       return;
     }
     if (url.pathname === '/_tendril/participants/steward') {
@@ -202,7 +209,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
-  const baseUrl = `http://127.0.0.1:${server.address().port}/`;
+  const baseUrl = `http://127.0.0.1:${server.address().port}${pagePath}`;
 
   for (const [label, viewport, colorScheme] of [
     ['desktop-light', { width: 1280, height: 900 }, 'light'],
@@ -216,7 +223,10 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     // Fail loudly if window.confirm/alert/prompt is ever called!
     page.on('dialog', dialog => { errors.push(`Unexpected browser dialog: ${dialog.message()}`); void dialog.dismiss(); });
 
+    const overview = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/_tendril/account/overview'));
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    assert.equal((await overview).status(), 200, 'Home reads its live account API outside the immutable publication');
+    assert.equal(await page.evaluate(() => new URL(document.baseURI).pathname), publicationPath);
     await page.waitForSelector('text=Project Roadmap');
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
@@ -287,4 +297,6 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);
     await context.close();
   }
+  assert(apiRequests.every(({ path }) => path.startsWith(`${pagePath}_tendril/`)), 'every Home API uses the opened page link');
+  assert(apiRequests.some(({ path, method }) => path === `${pagePath}_tendril/participants/steward/exit` && method === 'POST'));
 });

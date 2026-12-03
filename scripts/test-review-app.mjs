@@ -25,7 +25,8 @@ try {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto(access.loginUrl); await page.locator('input[name=token]').fill(access.code); await page.getByRole('button', { name: 'Open test account' }).click();
-  await page.waitForURL(origin + '/dashboard');
+  // The account landing route opens Home on its page origin.
+  await page.getByRole('tab', { name: 'Pages', exact: true }).waitFor();
   const discovery = await context.request.get(origin + '/.well-known/oauth-protected-resource/mcp');
   assert.equal(discovery.status(), 200);
   const metadata = await discovery.json();

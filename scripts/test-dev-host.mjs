@@ -15,7 +15,7 @@ const artifacts = resolve(values.artifacts), execute = promisify(execFile);
 const manifest = JSON.parse(await readFile(join(artifacts, 'manifest.json'), 'utf8'));
 const state = await mkdtemp(join(tmpdir(), 'tendriller-dev-host-smoke-'));
 const lifetime = new AbortController();
-let running, stage = 'start verified host', forcedExit;
+let running, servicePage, stage = 'start verified host', forcedExit;
 // Leave five seconds for normal browser/runtime disposal before the hard bound.
 const deadline = setTimeout(() => {
   process.exitCode = 1; lifetime.abort(Error('DEV_HOST_SMOKE_TIMEOUT'));
@@ -29,7 +29,12 @@ async function start() {
     openBrowser: true, headless: true, signal: lifetime.signal });
   lifetime.signal.throwIfAborted();
   running.browser.setDefaultTimeout(8000); running.browser.setDefaultNavigationTimeout(8000);
-  return running.browser.pages()[0];
+  const page = running.browser.pages()[0];
+  // /dashboard opens the account's Home on its own page origin. Keep a separate
+  // service document for same-origin cookie/readiness checks through Chromium.
+  servicePage = await running.browser.newPage();
+  await servicePage.goto(running.serviceOrigin + '/auth/test');
+  return page;
 }
 
 // The preload stays in the native subprocess: its local-only dispatcher must
@@ -103,11 +108,14 @@ async function claimAndCheck(page, handle, accountId) {
   await page.goto(running.serviceOrigin + '/dashboard');
   const openLink = page.locator(`a[href="${handle.open_url}"]`).first();
   await openLink.waitFor({ state: 'visible', timeout: 15_000 });
-  // Dashboard links enter through the service's first-open sign-in route. Verify
-  // that actual link takes the owner back to the exact claimed page.
-  stage = 'dashboard page open after owner claim';
-  await Promise.all([page.waitForURL(handle.page_url), openLink.click()]);
-  await page.goto(running.serviceOrigin + '/dashboard');
+  // Home opens page links in another tab through the service's first-open route.
+  // Verify the real link reaches the exact claimed page, leaving Home open.
+  stage = 'Home page open after owner claim';
+  const [opened] = await Promise.all([running.browser.waitForEvent('page'), openLink.click()]);
+  try {
+    await opened.waitForURL(handle.page_url);
+    assert.equal(opened.url(), handle.page_url, 'The Home link ends on the claimed page URL.');
+  } finally { await opened.close(); }
 }
 
 try {
@@ -117,12 +125,12 @@ try {
     page.waitForURL(u => u.href.startsWith(running.serviceOrigin + '/dashboard') || u.hostname !== new URL(running.serviceOrigin).hostname),
     page.getByRole('button', { name: 'Open test account', exact: true }).click(),
   ]);
-  const accountId = await service(page);
+  const accountId = await service(servicePage);
   stage = 'packed SDK creation and browser owner claim';
   const { handle } = await sdk();
   await claimAndCheck(page, handle, accountId);
   stage = 'public release documentation and assets';
-  const served = await page.evaluate(async runtime => Promise.all([
+  const served = await servicePage.evaluate(async runtime => Promise.all([
     '/docs/BUILD_AN_APP.md', `/_tendril/runtime/${runtime}/kernel.mjs`,
   ].map(async path => {
     const response = await fetch(path, { redirect: 'error', signal: AbortSignal.timeout(5000) });
@@ -134,7 +142,7 @@ try {
   page = await start();
   // Before using the freshly printed login token, prove the original session
   // cookie, account and page survived both browser and host process restarts.
-  assert.equal(await service(page), accountId);
+  assert.equal(await service(servicePage), accountId);
   await claimAndCheck(page, handle, accountId);
   console.log('Local release host smoke passed: verified source/composition, synthetic owner login, packed SDK creation, browser claim, public assets, and retained account/page/browser state.');
   console.log('Pairing and signed publication are qualified separately by the exact first-app kit tests.');
