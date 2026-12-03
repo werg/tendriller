@@ -102,6 +102,9 @@ test('knowledge template declared key groups (agents: false): owner personal mem
     await collabPage.goto(collabPageUrl);
     await expect(collabPage.locator('#results')).toContainText('Architecture Handbook', { timeout: 90_000 });
 
+    // The automatic enrollment sheet must release the app once admission finishes.
+    await expect(collabPage.locator('dialog[open] #devices')).toHaveCount(0, { timeout: 15_000 });
+
     // Collaborator searches shared memories via FTS5 keyword search.
     await collabPage.locator('label', { has: collabPage.locator('input[name="kn-mode"][value="keyword"]') }).click();
     await collabPage.getByLabel('Search memories', { exact: true }).fill('guidelines');
