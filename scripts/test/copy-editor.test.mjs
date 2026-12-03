@@ -49,8 +49,6 @@ test('copy-editor renders all site pages with valid site-copy.json keys and zero
     '/auth',
     '/agents',
     '/agents/claude-code',
-    '/dashboard',
-    '/dashboard/empty',
     '/dashboard/billing',
     '/dashboard/domains',
     '/dashboard/domains/upsell',

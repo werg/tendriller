@@ -13,12 +13,6 @@ async function serviceCookie(id: string): Promise<string> {
 
 it('Dashboard → Your agents issues a paste-ready one-time join code and lists, grants and revokes account agents', async () => {
   const h = await create({ name: 'Kitchen helper' });
-  const html = await (await dashboard(h, '/dashboard')).text();
-  expect(html).toContain('id="agents"');
-  expect(html).toContain('Add agent');
-  expect(html).toContain(h.agent.handle);
-  expect(html).toContain(`value="${h.agent.id}" data-grant`);
-  expect(html).toContain(`data-agents="${h.agent.id}"`);
 
   expect((await req('/dashboard/agents/join', { method: 'POST', anonymous: true, headers: { Cookie: h.session!, Origin: 'https://evil.example' } })).status).toBe(403);
   const issued = await dashboard(h, '/dashboard/agents/join', { method: 'POST' });
@@ -42,14 +36,10 @@ it('Dashboard → Your agents issues a paste-ready one-time join code and lists,
 
   const asReviewer = { ...h, token: reviewer.token, agent: { ...h.agent, id: reviewer.agent.id } };
   expect((await api(asReviewer, 'GET', '')).status).toBe(404);
-  const listed = await (await dashboard(h, '/dashboard')).text();
-  expect(listed).toContain('reviewer');
-  expect(listed).toContain(`value="${reviewer.agent.id}" data-grant`);
   const grant = (granted: boolean, page = h.id) => dashboard(h, `/dashboard/t/${page}/agents`, { method: 'POST',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: reviewer.agent.id, granted }) });
   expect((await grant(true)).status).toBe(200);
   expect((await api(asReviewer, 'GET', '')).status).toBe(200);
-  expect(await (await dashboard(h, '/dashboard')).text()).toContain(`data-agents="${[h.agent.id, reviewer.agent.id].sort().join(' ')}"`);
   const other = await create();
   expect((await grant(true, other.id)).status).toBe(404);
   expect((await grant(false)).status).toBe(200);
@@ -58,29 +48,13 @@ it('Dashboard → Your agents issues a paste-ready one-time join code and lists,
   const revoked = await dashboard(h, `/dashboard/agents/${reviewer.agent.id}/revoke`, { method: 'POST' });
   expect(revoked.status).toBe(303);
   expect((await agentReq(reviewer.token, 'GET', '/api/agent')).status).toBe(401);
-  const afterRevoke = await (await dashboard(h, '/dashboard')).text();
-  expect(afterRevoke).not.toContain(reviewer.agent.id);
-  expect(afterRevoke).not.toContain('Revoke @reviewer');
 });
 
 it('the dashboard adds people and devices for owned pages only', async () => {
   const h = await create({ name: 'Garden log' });
   const cookie = await serviceCookie(h.id);
-  const page = await req('/dashboard', { headers: { Cookie: cookie } });
-  expect(page.status).toBe(200);
-  const html = await page.text();
-  expect(html).toContain('Add people &amp; devices');
-  expect(html).toContain(`data-add="${h.id}"`);
-  // Pages without an authored icon or theme color get colorful initials.
-  expect(html).toContain('<span class="avatar" style="--av1:');
   await api(h, 'PATCH', '', { icon: '🥕' });
-  const withEmoji = await (await req('/dashboard', { headers: { Cookie: cookie } })).text();
-  expect(withEmoji).toContain('class="avatar favicon emoji"');
-  expect(withEmoji).toContain('🥕');
   await api(h, 'PATCH', '', { icon: 'https://cdn.example/icon.png' });
-  const remote = await req('/dashboard', { headers: { Cookie: cookie } });
-  expect(remote.headers.get('content-security-policy')).toContain("img-src 'self' https:");
-  expect(await remote.text()).toContain('src="https://cdn.example/icon.png"');
 
   const qr = await req(`/dashboard/t/${h.id}/qr.svg`, { headers: { Cookie: cookie } });
   expect(qr.status).toBe(200);
@@ -110,16 +84,13 @@ it('owners can delete a resident page from the dashboard or page settings, freei
     .bind(crypto.randomUUID(), owner, Date.now()).run();
   await expect(env.ACCOUNTS!.prepare("INSERT INTO tendrils(id,owner_account,created_at,lifetime) VALUES(?,?,?,'resident')")
     .bind(crypto.randomUUID(), owner, Date.now()).run()).rejects.toThrow('account_tendrils_full');
-  const html = await (await req('/dashboard', { headers: { Cookie: cookie } })).text();
-  expect(html).toContain(`data-delete="${h.id}"`);
-  expect(html).toContain('All 20 active pages on Free are in use');
 
   const form = { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded', Origin: BASE };
   expect((await req(`/dashboard/t/${h.id}/delete`, { method: 'POST', headers: form, body: 'confirm=wrong' })).status).toBe(400);
   expect((await req(`/dashboard/t/${h.id}/delete`, { method: 'POST', headers: { ...form, Origin: 'https://evil.example' }, body: `confirm=${h.id}` })).status).toBe(403);
   const deleted = await req(`/dashboard/t/${h.id}/delete`, { method: 'POST', headers: form, body: `confirm=${h.id}`, redirect: 'manual' });
   expect(deleted.status).toBe(303);
-  expect(deleted.headers.get('Location')).toBe('/dashboard?deleted=1');
+  expect(deleted.headers.get('Location')).toBe('/dashboard');
   expect(await env.ACCOUNTS!.prepare('SELECT 1 FROM tendrils WHERE id = ?').bind(h.id).first()).toBeNull();
   await env.ACCOUNTS!.prepare("INSERT INTO tendrils(id,owner_account,created_at,lifetime) VALUES(?,?,?,'resident')").bind(crypto.randomUUID(), owner, Date.now()).run();
 

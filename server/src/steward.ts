@@ -26,7 +26,7 @@ import { admissionPolicy, GENESIS_KEY, isParanoid, readStoredGenesisBytes, roste
 import { notifyDiscoveryWatchers } from './discovery';
 import type { Env } from './env';
 import { createVersion, storeContent, type VersionFile } from './files';
-import { setHomeTendril, type AccountHomes } from './home-tendrils';
+import { getAccountHomes, setHomeTendril, type AccountHomes } from './home-tendrils';
 import { hostAttestationKey, requireHostAttestationIdentity } from './host-attestation';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { generateWrapKeyPair } from './mcp-crypto';
@@ -388,13 +388,25 @@ async function readAssetBytes(env: Env, origin: string, path: string): Promise<U
   return new Uint8Array(await res.arrayBuffer());
 }
 
+const provisionInFlight = new Map<string, Promise<{
+  id: string;
+  name: string;
+  page_url: string;
+  open_url: string;
+  bare_url: string;
+  mode: StewardMode;
+  stewardPublicKey: string;
+  home: AccountHomes;
+}>>();
+
 /**
  * Allocate, bootstrap, publish, and designate a Personal or Organization Home Tendril
  * backed by the Cloudflare-hosted Steward — zero CLI required.
+ * Single-flight per `(accountId, org)` prevents double-click / concurrent-tab duplicate Homes.
  */
 export async function provisionHomeWithSteward(
   env: Env,
-  options: { accountId: string; name?: string; org?: string | null; mode?: StewardMode },
+  options: { accountId: string; name?: string; org?: string | null; mode?: StewardMode; replaceExisting?: boolean },
 ): Promise<{
   id: string;
   name: string;
@@ -406,7 +418,53 @@ export async function provisionHomeWithSteward(
   home: AccountHomes;
 }> {
   const org = options.org?.trim() || null;
+  const key = `${options.accountId}:${org ?? 'account'}`;
+  const active = provisionInFlight.get(key);
+  if (active) return active;
+
+  const task = provisionHomeWithStewardInner(env, { ...options, org }).finally(() => {
+    if (provisionInFlight.get(key) === task) provisionInFlight.delete(key);
+  });
+  provisionInFlight.set(key, task);
+  return task;
+}
+
+async function provisionHomeWithStewardInner(
+  env: Env,
+  options: { accountId: string; name?: string; org: string | null; mode?: StewardMode; replaceExisting?: boolean },
+): Promise<{
+  id: string;
+  name: string;
+  page_url: string;
+  open_url: string;
+  bare_url: string;
+  mode: StewardMode;
+  stewardPublicKey: string;
+  home: AccountHomes;
+}> {
+  const org = options.org;
   const mode: StewardMode = options.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
+
+  if (!options.replaceExisting && !org) {
+    const existingHomes = await getAccountHomes(env, options.accountId).catch(() => ({ account: null, orgs: [] }));
+    if (existingHomes.account) {
+      const h = existingHomes.account;
+      const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(h.id)).fetch(new Request('https://tendril.internal/account/summary', {
+        headers: { 'x-account-id': options.accountId },
+      })).catch(() => null);
+      const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string } : null;
+      return {
+        id: h.id,
+        name: h.name || 'My Home',
+        page_url: summary?.bare_url ?? h.bare_url,
+        open_url: summary?.open_url ?? h.bare_url,
+        bare_url: summary?.bare_url ?? h.bare_url,
+        mode,
+        stewardPublicKey: '',
+        home: existingHomes,
+      };
+    }
+  }
 
   if (org) {
     const { resolveOrgScope } = await import('./home-tendrils');
@@ -457,4 +515,31 @@ export async function provisionHomeWithSteward(
     stewardPublicKey: boot.stewardPublicKey,
     home,
   };
+}
+
+/**
+ * Resolve a signed-in account's Personal Home destination, auto-provisioning a fresh Personal Home
+ * with Cloud Steward on first visit when the account has none yet.
+ */
+export async function resolveOrProvisionPersonalHome(env: Env, accountId: string): Promise<string> {
+  const homes = await getAccountHomes(env, accountId).catch(() => ({ account: null, orgs: [] }));
+  if (homes.account) {
+    const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(homes.account.id)).fetch(new Request('https://tendril.internal/account/summary', {
+      headers: { 'x-account-id': accountId },
+      signal: AbortSignal.timeout(2500),
+    })).catch(() => null);
+    const summary = summaryRes?.ok
+      ? await summaryRes.json() as { open_url?: string; bare_url?: string; held?: boolean; lifecycle?: string }
+      : null;
+    if (!summary) return '/dashboard/recovery?reason=unavailable';
+    if (summary.held) return '/dashboard/recovery?reason=held';
+    if (summary.lifecycle === 'archived' || summary.lifecycle === 'host_data_deleted') return '/dashboard/recovery?reason=archived';
+    return summary.open_url || homes.account.bare_url;
+  }
+  try {
+    const created = await provisionHomeWithSteward(env, { accountId, mode: 'stay', replaceExisting: false });
+    return created.open_url || created.bare_url;
+  } catch {
+    return '/dashboard/recovery?reason=provision_failed';
+  }
 }

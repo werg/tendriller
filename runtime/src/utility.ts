@@ -268,12 +268,23 @@ export function mountUtility(api: RuntimeApi): () => void {
   // Footer with clean links + compact visual mini-screen 4-corner dock picker
   const popFoot = el("div", undefined, "pop-foot");
   const links = el("div", undefined, "links pop-links");
+  const homeLink = el("a", "My Home", "pop-link");
+  homeLink.href = shared.dashboardUrl || "/dashboard";
+  homeLink.title = "Return to your Personal Home";
+  const syncHomeLink = () => {
+    if (shared.dashboardUrl && shared.dashboardUrl.startsWith("http")) {
+      try { homeLink.href = new URL("/", shared.dashboardUrl).href; } catch { homeLink.href = shared.dashboardUrl; }
+    }
+  };
+  syncHomeLink();
+  optionsBtn.addEventListener("click", syncHomeLink);
   const latest = el("a", "Open latest version", "pop-link"); latest.href = api.identity?.base || "/";
   latest.title = "Open the currently selected publication";
   const manage = el("a", "Manage page", "pop-link"); manage.href = api.identity?.managementUrl || "_tendril/manage";
   manage.title = "Page recovery and device management"; manage.target = "_blank"; manage.rel = "noopener";
   if ((api.identity?.version ?? 0) > 0) links.append(latest);
   links.append(manage);
+  if (api.identity?.role !== "display") links.append(homeLink);
   // Display links are not signed in. Everyone else may end this browser's page session.
   if (api.local && api.identity?.role !== "display") {
     const signOutLink = btn("Sign out", "pop-link");
@@ -514,16 +525,17 @@ export function mountUtility(api: RuntimeApi): () => void {
   };
 
   // Sign out: two plain choices. Keeping the copy leaves it usable offline ("Sign in to sync");
-  // removing it is for shared computers.
+  // removing it is for shared computers (and reminds/helps the user also sign out of Tendriller).
   const signOutBody = el("div", undefined, "modal-body");
-  const signOutKeep = btn("Sign out", "btn primary full");
+  const signOutKeep = btn("Sign out of this page", "btn primary full");
   const signOutRemove = btn("Sign out and remove this page's data from this device", "btn danger full");
+  const signOutAccountNote = el("p", "Using a shared computer? After removing this page's data, also sign out of your Tendriller account on the confirmation screen.", "muted");
   const signOutStatus = el("p", "", "muted"); signOutStatus.setAttribute("role", "status");
   signOutBody.append(
     el("p", "Sign out keeps this device's copy of the page, so it still opens here, including offline."),
     signOutKeep,
     el("p", "On a shared computer, also remove this page's local copy, keys and saved app files."),
-    signOutRemove, signOutStatus);
+    signOutRemove, signOutAccountNote, signOutStatus);
   const runSignOut = (removeData: boolean) => {
     signOutKeep.disabled = signOutRemove.disabled = true;
     signOutStatus.textContent = removeData ? "Signing out and removing this page's data…" : "Signing out…";

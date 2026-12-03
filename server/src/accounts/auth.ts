@@ -10,7 +10,7 @@ import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from "../groups/org-
 import { handleOutboundCallback } from "../oauth-outbound/routes";
 
 type Provider = "github" | "google";
-export interface AccountSession { accountId: string; email: string | null; createdAt: number; suspendedAt: number | null }
+export interface AccountSession { accountId: string; email: string | null; createdAt: number; suspendedAt: number | null; deletingAt?: number | null }
 
 function randomUrlToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -45,10 +45,10 @@ export async function serviceSession(req: Request, env: Env, includeSuspended = 
   if (!cookie) return null;
   const hash = await sha256Hex(cookie);
   const sql = includeDeleting
-    ? `SELECT a.id AS accountId, a.email, a.created_at AS createdAt, a.suspended_at AS suspendedAt
+    ? `SELECT a.id AS accountId, a.email, a.created_at AS createdAt, a.suspended_at AS suspendedAt, a.deleting_at AS deletingAt
       FROM sessions s JOIN accounts a ON a.id = s.account_id
       WHERE s.hash = ? AND s.expires_at > ?`
-    : `SELECT a.id AS accountId, a.email, a.created_at AS createdAt, a.suspended_at AS suspendedAt
+    : `SELECT a.id AS accountId, a.email, a.created_at AS createdAt, a.suspended_at AS suspendedAt, a.deleting_at AS deletingAt
       FROM sessions s JOIN accounts a ON a.id = s.account_id
       WHERE s.hash = ? AND s.expires_at > ? AND a.deleting_at IS NULL`;
   const row = await env.ACCOUNTS.prepare(sql).bind(hash, Date.now()).first<AccountSession>();
@@ -156,6 +156,19 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     const provider = callback[1] as Provider;
     const c = client(env, provider);
     const state = url.searchParams.get("state");
+    const oauthError = url.searchParams.get("error");
+    if (oauthError) {
+      let back = "/dashboard";
+      if (state) {
+        const browserState = /(?:^|;\s*)__Host-tendriller-oauth=([^;]+)/.exec(req.headers.get("Cookie") ?? "")?.[1];
+        if (browserState === state) {
+          const row = await db.prepare("DELETE FROM oauth_states WHERE hash = ? AND provider = ? RETURNING return_to")
+            .bind(await sha256Hex(state), provider).first<{ return_to: string }>().catch(() => null);
+          if (row?.return_to) back = safeReturn(row.return_to);
+        }
+      }
+      return redirect(`/auth?error=cancelled&return_to=${encodeURIComponent(back)}`, "__Host-tendriller-oauth=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
+    }
     const code = url.searchParams.get("code");
     if (!c || !state || !code) return errorResponse(400, "bad_request", "Missing OAuth callback fields");
     const browserState = /(?:^|;\s*)__Host-tendriller-oauth=([^;]+)/.exec(req.headers.get("Cookie") ?? "")?.[1];

@@ -202,6 +202,12 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
     const returnTo = `/auth/page?tendril=${id}&bare=1${verifiedHost ? `&host=${encodeURIComponent(verifiedHost)}` : ""}`;
     if (!session) {
       if (req.method !== "GET") return errorResponse(401, "unauthorized", "Sign in first");
+      const last = readLastProvider(req, env);
+      if (last && configuredAuthProviders(env)[last] && url.searchParams.get("choose") !== "1") {
+        return new Response(null, { status: 302, headers: {
+          Location: `/auth/${last}?return_to=${encodeURIComponent(returnTo)}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        } });
+      }
       return html(
         renderPageAuthPromptBody({
           role: "owner",
@@ -220,7 +226,7 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
     }
     if (info.open_readers) return issuePageCode(env, id, "", session.accountId, "guest", verifiedHost, true);
     const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
-    return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your dashboard.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(returnTo)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to dashboard</a></div></section>`, 403);
+    return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your Home.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(`${returnTo}&choose=1`)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to My Home</a></div></section>`, 403);
   }
 
   if (!infoRes.ok) {
@@ -379,7 +385,7 @@ export async function routeInvite(req: Request, env: Env, url: URL): Promise<Res
 <span hidden id="invite-context" data-tendril="${id}" data-invite="${inviteId}" data-signed-in="${session ? "1" : "0"}"></span></section>`;
   const script = `<script>(()=>{const c=document.getElementById('invite-context').dataset,s=document.getElementById('invite-status'),sw=document.getElementById('invite-switch'),k='tendril-invite:'+c.invite;
 let f=location.hash.slice(1);const ok=v=>/^invite=[0-9a-f]{32}\\.[0-9a-f]{64}$/.test(v||'')&&v.slice(7,39)===c.invite;
-if(ok(f)){try{sessionStorage.setItem(k,f)}catch{}history.replaceState(null,'',location.pathname)}else{try{f=sessionStorage.getItem(k)||''}catch{f=''}}
+if(ok(f)){try{sessionStorage.setItem(k,f)}catch{}if(c.signedIn==='1')history.replaceState(null,'',location.pathname)}else{try{f=sessionStorage.getItem(k)||''}catch{f=''}}
 if(!ok(f)){s.textContent='This invitation link is incomplete. Ask the person who invited you for a new link.';if(sw)sw.hidden=false;return}
 if(c.signedIn!=='1')return;
 const fail=m=>{s.textContent=m;if(sw)sw.hidden=false};

@@ -194,15 +194,15 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
       const data = await loadSelection();
       const value = await session.previewBranchMerge({ operations: data.operations }, { operationId: exact().operationId });
       resultText.textContent = value.simulation.ok
-        ? `All ${data.rows.length} selected changes can apply atomically. Changed topics: ${value.simulation.changedTopics.join(', ') || 'none'}. Preview at ${short(value.before.digest)}.`
-        : `The complete selection would be rejected: ${value.simulation.rejectionCode}. No application change was committed.`;
+        ? `All ${data.rows.length} selected changes can be merged cleanly (${value.simulation.changedTopics.join(', ') || 'no topic changes'}).`
+        : `The selection could not be merged: ${value.simulation.rejectionCode}. No changes were applied.`;
       return value;
     };
-    const approve = button('Approve selected hashes', () => void run(async () => {
+    const approve = button('Approve selected changes', () => void run(async () => {
       const request = exact();
       await outcome(await session.setBranchStatus({ action: 'select', logId: row.logId, opIds: request.opIds },
         { operationId: `${request.operationId}-select` }));
-      resultText.textContent = 'These exact hashes are approved. Preview them against the current page before merging.';
+      resultText.textContent = 'Selected changes approved. Preview them against the current page before merging.';
       await refresh();
     }));
     const previewButton = button('Preview selected changes', () => void run(simulate));
@@ -212,8 +212,8 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
       const op = await session.includeHistory({ historyRef: value.historyRef }, { operationId: exact().operationId });
       const result = await op.materialized();
       resultText.textContent = result.outcome === 'accepted'
-        ? 'The complete selection was accepted as one atomic history inclusion.'
-        : `The complete selection was rejected: ${result.rejectionCode}. None of its application changes were committed.`;
+        ? 'Merged your selected changes cleanly.'
+        : `Could not merge the selection: ${result.rejectionCode}. No changes were applied.`;
       await refresh();
     }));
     review.hidden = false;

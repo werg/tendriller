@@ -101,12 +101,11 @@ async function claimAndCheck(page, handle, accountId) {
   assert.equal(info.application.id, handle.application.id);
   assert.equal(info.id, handle.id); assert.equal(info.owner_account_id, accountId);
   await page.goto(running.serviceOrigin + '/dashboard');
-  assert.equal(await page.locator(`a[href="${handle.open_url}"]`).count() > 0, true,
-    'The dashboard lists the page with its first-open link.');
+  const openLink = page.locator(`a[href="${handle.open_url}"]`).first();
+  await openLink.waitFor({ state: 'visible', timeout: 15_000 });
   // Dashboard links enter through the service's first-open sign-in route. Verify
   // that actual link takes the owner back to the exact claimed page.
   stage = 'dashboard page open after owner claim';
-  const openLink = page.locator(`a[href="${info.open_url ?? info.page_url}"]`).first();
   await Promise.all([page.waitForURL(handle.page_url), openLink.click()]);
   await page.goto(running.serviceOrigin + '/dashboard');
 }
@@ -114,8 +113,10 @@ async function claimAndCheck(page, handle, accountId) {
 try {
   let page = await start();
   stage = 'owner login';
-  await Promise.all([page.waitForURL(running.serviceOrigin + '/dashboard'),
-    page.getByRole('button', { name: 'Open test account', exact: true }).click()]);
+  await Promise.all([
+    page.waitForURL(u => u.href.startsWith(running.serviceOrigin + '/dashboard') || u.hostname !== new URL(running.serviceOrigin).hostname),
+    page.getByRole('button', { name: 'Open test account', exact: true }).click(),
+  ]);
   const accountId = await service(page);
   stage = 'packed SDK creation and browser owner claim';
   const { handle } = await sdk();

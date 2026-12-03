@@ -9,7 +9,7 @@ import { isAdministrator, rosterMembers, servedRelease } from '../src/control-st
 import { sha256Hex } from '../src/ids';
 import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { createOwnerPage } from '../src/owner-pages';
-import { BASE, inDO, req } from './helpers';
+import { BASE, agentReq, inDO, req, testPublicKey, testWrapKey } from './helpers';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
   const accountId = crypto.randomUUID();
@@ -104,11 +104,14 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
 
     const recoveryRes = await req('/dashboard/recovery', { headers: { Cookie: owner.cookie } });
     expect(recoveryRes.status).toBe(200);
-    expect(await recoveryRes.text()).toContain('Recover or replace your Home Tendril');
+    const recoveryHtml = await recoveryRes.text();
+    expect(recoveryHtml).toContain('Recover or replace your Home Tendril');
+    expect(recoveryHtml).not.toContain('classic=1');
 
-    const classicRes = await req('/dashboard?classic=1', { headers: { Cookie: owner.cookie } });
-    expect(classicRes.status).toBe(200);
-    expect(await classicRes.text()).toContain('Open My Cloud Home');
+    // ?classic=1 is deleted: /dashboard?classic=1 routes straight to Personal Home too.
+    const classicRes = await req('/dashboard?classic=1', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
+    expect(classicRes.status).toBe(302);
+    expect(classicRes.headers.get('Location')).toContain(provisioned.id);
 
     // Verify signed on-log `$publications` release exists immediately after Steward bootstrap,
     // references shared runtime WASM (zero duplicated .wasm files), and Cloud Steward itself
@@ -225,10 +228,29 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
       headers: { Cookie: pageCookie },
     });
     expect(overviewRes.status).toBe(200);
-    const overview = await overviewRes.json() as { account: { id: string }; pages: Array<{ id: string }>; homes: { account: { id: string } } };
+    const overview = await overviewRes.json() as {
+      starterPrompt: string;
+      account: { id: string; limits: { activePages: number | null }; usage: { active_pages: number } };
+      pages: Array<{ id: string }>;
+      homes: { account: { id: string } };
+    };
     expect(overview.account.id).toBe(owner.accountId);
     expect(overview.homes.account.id).toBe(provisioned.id);
     expect(overview.pages.some(p => p.id === provisioned.id)).toBe(true);
+    expect(overview.starterPrompt).toContain('/agent.md');
+
+    // Canonical Home also serves Billing, Domains, and Connections JSON APIs directly.
+    const [billRes, domRes, connRes] = await Promise.all([
+      req(`${pageOrigin}/_tendril/account/billing`, { headers: { Cookie: pageCookie } }),
+      req(`${pageOrigin}/_tendril/account/domains`, { headers: { Cookie: pageCookie } }),
+      req(`${pageOrigin}/_tendril/account/connections`, { headers: { Cookie: pageCookie } }),
+    ]);
+    expect(billRes.status).toBe(200);
+    expect((await billRes.json() as { plan: string }).plan).toBe('free');
+    expect(domRes.status).toBe(200);
+    expect(Array.isArray((await domRes.json() as { domains: unknown[] }).domains)).toBe(true);
+    expect(connRes.status).toBe(200);
+    expect(Array.isArray((await connRes.json() as { oauthClients: unknown[] }).oauthClients)).toBe(true);
 
     // Create a second non-Home page owned by the same account and verify `/_tendril/account/overview` is 403 there!
     const otherPage = await createOwnerPage(env, owner.accountId, { name: 'Ordinary Note' });
@@ -298,5 +320,63 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
 
     const archivedRecoveryHtml = await (await req('/dashboard/recovery?reason=archived', { headers: { Cookie: owner.cookie } })).text();
     expect(archivedRecoveryHtml).toContain('Your Personal Home Tendril is currently archived');
+    expect(archivedRecoveryHtml).toContain('Restore my archived Home');
+  });
+
+  it('auto-provisions Personal Home on first /dashboard visit, exposes safe account APIs to Home-granted agents, and redirects OAuth cancel cleanly', async () => {
+    const owner = await createAccountSession('autoprovision@example.test');
+
+    // First GET /dashboard auto-provisions Personal Home and redirects straight into it.
+    const firstVisit = await req('/dashboard', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
+    expect(firstVisit.status).toBe(302);
+    const firstDest = firstVisit.headers.get('Location') ?? '';
+    expect(firstDest).toContain('/auth/page?tendril=');
+
+    const homeInfo = await (await req('/dashboard/home', { headers: { Cookie: owner.cookie } })).json() as {
+      home: { account: { id: string } | null };
+    };
+    expect(homeInfo.home.account?.id).toMatch(/^[a-z2-7]{12}$/);
+    const homeId = homeInfo.home.account!.id;
+
+    // Join an account agent and grant it access to Personal Home.
+    const joinIssued = await (await req('/dashboard/agents/join', {
+      method: 'POST',
+      headers: { Cookie: owner.cookie, Origin: BASE },
+    })).json() as { code: string };
+    const joined = await (await req('/api/agents/join', {
+      method: 'POST',
+      anonymous: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: joinIssued.code, handle: 'home-ops', publicKey: testPublicKey(), wrapKey: testWrapKey() }),
+    })).json() as { token: string; agent: { id: string } };
+    const grantRes = await req(`/dashboard/t/${homeId}/agents`, {
+      method: 'POST',
+      headers: { Cookie: owner.cookie, Origin: BASE, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent: joined.agent.id, granted: true }),
+    });
+    expect(grantRes.status).toBe(200);
+
+    // Granted Home agent can READ billing/quotas and domains through Home.
+    const agentBill = await agentReq(joined.token, 'GET', `/api/agent/pages/${homeId}/account/billing`);
+    expect(agentBill.status).toBe(200);
+    expect((await agentBill.json() as { plan: string }).plan).toBe('free');
+
+    const agentDoms = await agentReq(joined.token, 'GET', `/api/agent/pages/${homeId}/account/domains`);
+    expect(agentDoms.status).toBe(200);
+    expect(Array.isArray((await agentDoms.json() as { domains: unknown[] }).domains)).toBe(true);
+
+    // Financial & account-destructive endpoints stay strictly owner-browser-only!
+    const agentCheckout = await agentReq(joined.token, 'POST', `/api/agent/pages/${homeId}/account/billing/checkout`, { plan: 'pro', interval: 'month' });
+    expect(agentCheckout.status).toBe(403);
+    expect((await agentCheckout.json() as { error: { code: string } }).error.code).toBe('owner_browser_required');
+
+    const agentDelete = await agentReq(joined.token, 'POST', `/api/agent/pages/${homeId}/account/delete`, { confirm: 'DELETE' });
+    expect(agentDelete.status).toBe(403);
+    expect((await agentDelete.json() as { error: { code: string } }).error.code).toBe('owner_browser_required');
+
+    // Canceling OAuth redirects smoothly to /auth?error=cancelled instead of a raw 400 error.
+    const cancelRes = await req('/auth/callback/github?error=access_denied', { anonymous: true, redirect: 'manual' });
+    expect(cancelRes.status).toBe(302);
+    expect(cancelRes.headers.get('Location')).toContain('/auth?error=cancelled');
   });
 });

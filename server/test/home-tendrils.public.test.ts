@@ -106,12 +106,11 @@ describe('canonical Personal & Org Home Tendrils (/api/agent/home)', () => {
     expect(orgBody.home.orgs[0].scope).toBe('github-org:acme');
     expect(orgBody.home.orgs[0].display_name).toBe('Acme Corp');
 
-    // Teammate automatically sees the Org Home Tendril launcher on /dashboard!
-    const dashRes = await req('/dashboard', { headers: { Cookie: teammate.cookie } });
-    expect(dashRes.status).toBe(200);
-    const dashHtml = await dashRes.text();
-    expect(dashHtml).toContain('Acme Corp Home');
-    expect(dashHtml).toContain(page.bare_url);
+    // Teammate automatically sees the Org Home Tendril via /dashboard/home!
+    const dashHomeRes = await req('/dashboard/home', { headers: { Cookie: teammate.cookie } });
+    expect(dashHomeRes.status).toBe(200);
+    const dashHome = await dashHomeRes.json() as { home: { orgs: Array<{ display_name: string; bare_url: string }> } };
+    expect(dashHome.home.orgs.some(o => o.display_name === 'Acme Corp' && o.bare_url === page.bare_url)).toBe(true);
 
     // Clear Personal Home pointer
     const cleared = await req('/api/agent/home', { method: 'DELETE', headers });

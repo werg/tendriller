@@ -49,6 +49,11 @@ export function topicConflicts(session: unknown, id: string, decl: GroupDeclarat
 export function groupRequests(session: unknown): Record<string, { readonly box: unknown; readonly author: string }>;
 export function declareGroup(session: unknown, decl: GroupDeclaration, options?: GroupDeclareOptions): Promise<GroupDeclareResult>;
 export function declareLabeledGroup(session: unknown, store: unknown, decl: GroupDeclaration, options?: Omit<GroupDeclareOptions, 'id'>): Promise<GroupDeclareResult>;
+export function ensureDeclaredGroups(session: unknown, store: unknown, options?: {
+  readonly groups?: Readonly<Record<string, unknown>> | null;
+  readonly topics?: Readonly<Record<string, { readonly module: string; readonly export?: string; readonly config?: unknown }>>;
+  readonly imports?: Readonly<Record<string, string>>;
+}): Promise<GroupDeclareResult[]>;
 export function removeMemberRotating(session: unknown, publicKey: string, options?: { readonly rotateEpoch?: boolean }): Promise<{ readonly removed: boolean; readonly pending?: boolean; readonly groups?: readonly string[]; readonly note?: string }>;
 export function groupDuties(session: unknown): Promise<number>;
 export function readGroupLabels(store: unknown, applicationId: string): Promise<Record<string, string>>;

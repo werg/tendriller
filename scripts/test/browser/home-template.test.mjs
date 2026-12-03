@@ -160,13 +160,38 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       res.end(JSON.stringify({
         serviceOrigin: 'https://tendriller.dev',
         pageBaseDomain: 'tendriller.site',
-        account: { id: 'acct_1', email: 'owner@example.test', planName: 'Pro', planId: 'pro', defaultParanoid: false, autoDeleteArchived: true },
+        starterPrompt: 'Read https://tendriller.dev/agent.md and build me an app.',
+        account: {
+          id: 'acct_1', email: 'owner@example.test', planName: 'Pro', planId: 'pro',
+          defaultParanoid: false, autoDeleteArchived: true,
+          subdomainAllowed: true, subdomainUsed: 1, subdomainLimit: 10,
+          linkedProviders: ['github'], providersConfigured: { github: true, google: true },
+          limits: { activePages: 25, agents: 10, storageBytes: 1073741824, mcpCallsPerMonth: 10000, relayMsPerMonth: 36000000 },
+          usage: { active_pages: 2, agents: 1, storageBytes: 204800, mcpCalls: 42, relayMs: 60000 },
+        },
+        billing: { plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } },
         homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}/` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
-        pages: [{ id: 'note00000001', name: 'Project Roadmap', pinned: true, last_active_at: Date.now(), summary: { name: 'Project Roadmap', log_id: 'd'.repeat(64), version: 3, agents: 1, bytes: 204800, bare_url: 'https://roadmap-1234.tendriller.site/', open_url: 'https://tendriller.dev/auth/page?tendril=note00000001' } }],
+        pages: [{ id: 'note00000001', name: 'Project Roadmap', pinned: true, last_active_at: Date.now(), grants: ['ag_1'], summary: { name: 'Project Roadmap', log_id: 'd'.repeat(64), version: 3, agents: 1, bytes: 204800, subdomain: 'roadmap', bare_url: 'https://roadmap.tendriller.site/', open_url: 'https://tendriller.dev/auth/page?tendril=note00000001' } }],
         archived: [{ id: 'arch00000001', name: 'Old Draft' }],
-        shared: [],
+        shared: [{ id: 'shrd00000001', name: 'Shared Board', open_url: 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1' }],
         agents: [{ id: 'ag_1', handle: 'review-pilot', bio: 'Reviews PRs', grants: 2 }],
+        grants: { note00000001: ['ag_1'] },
       }));
+      return;
+    }
+    if (url.pathname === '/_tendril/account/billing') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } }));
+      return;
+    }
+    if (url.pathname === '/_tendril/account/domains') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ domains: [], custom_domain_allowed: false, subdomains: [{ subdomain: 'roadmap', tendril_id: 'note00000001', bare_url: 'https://roadmap.tendriller.site/' }], subdomain_quota: { allowed: true, used: 1, limit: 10 }, fallback_origin: 'fallback.tendriller.site' }));
+      return;
+    }
+    if (url.pathname === '/_tendril/account/connections') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ mcpPages: [], external: { connections: [], providers: [] }, oauthClients: [] }));
       return;
     }
     res.writeHead(404);
@@ -209,14 +234,22 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       const removed = await page.evaluate(() => window.__TEST_HOME__.removedKeys);
       assert.deepEqual(removed, ['c'.repeat(64)], 'browser removed Steward publicKey from $admission');
 
-      // 1b. Click Project Roadmap card -> opens pageSheet with 1-click browser-to-browser "Enable instant unlock" CTA
-      await page.click('text=Project Roadmap');
-      await page.waitForSelector('button:has-text("Enable instant unlock")');
+      // 1a. Verify 1-click open href on Project Roadmap card and working Shared with you link!
+      const cardHref = await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'href');
+      assert.equal(cardHref, 'https://tendriller.dev/auth/page?tendril=note00000001', 'clicking card opens page directly in 1 click');
+      const sharedHref = await page.getAttribute('a:has-text("Open")', 'href');
+      assert.equal(sharedHref, 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1', 'Shared with you link is real, not #');
+
+      // 1b. Click ⋯ manage button on Project Roadmap card -> opens pageSheet with Instant unlock, Agent grants, Subdomain editor
+      await page.click('[data-action="manage-page"]');
+      await page.waitForSelector('dialog[open] button:has-text("Enable instant unlock")');
+      await page.waitForSelector('dialog[open] :text("Connected agents for this page")');
+      await page.waitForSelector('dialog[open] input[aria-label="Named subdomain"]');
       await page.keyboard.press('Escape');
 
-      // 2. Verify + Link page sheet has NO raw 64-hex logId input and saves cleanly
-      await page.click('button:has-text("Link page")');
-      await page.waitForSelector('text=Link a Tendril page');
+      // 2. Verify + Build or link sheet has starter prompt, NO raw 64-hex logId input, and saves cleanly
+      await page.click('button:has-text("Build or link")');
+      await page.waitForSelector('text=Build a new app with an AI agent');
       const hasLogIdField = await page.getByLabel(/log\s*id/i).count();
       assert.equal(hasLogIdField, 0, 'no raw logId field in human form');
       await page.getByLabel('Page title', { exact: true }).fill('Design Notes');
@@ -228,33 +261,27 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.click('button[role="tab"]:has-text("Templates")');
       await page.waitForSelector('text=Notes Pro');
 
-      // 4. Switch to Unlock & Steward tab -> badge reflects Peer-only E2EE after removal
-      await page.click('button[role="tab"]:has-text("Unlock & Steward")');
+      // 4. Switch to Device access tab -> badge reflects Peer-only E2EE after removal + re-attach CTA
+      await page.click('button[role="tab"]:has-text("Device access")');
       await page.waitForSelector('text=Peer-only E2EE');
+      await page.waitForSelector('[data-action="reattach-steward"]');
 
-      // 5. Switch to Agents & Account tab -> shows connected agent @review-pilot, Org Home, and /dashboard/recovery link
-      await page.click('button[role="tab"]:has-text("Agents & Account")');
+      // 5. Switch to Account & billing tab -> Usage meters, Billing, Domains, @review-pilot, Acme Home, Sign out, /dashboard/recovery
+      await page.click('button[role="tab"]:has-text("Account & billing")');
+      await page.waitForSelector('text=Usage & Quotas');
+      await page.waitForSelector('text=Plan & Billing');
+      await page.waitForSelector('text=Domains & Subdomains');
       await page.waitForSelector('text=@review-pilot');
       await page.waitForSelector('text=Acme Home');
-      assert.equal(await page.locator('a[href$="/dashboard/recovery"]').count(), 1, 'links to /dashboard/recovery');
+      await page.waitForSelector('[data-action="account-sign-out"]');
+      assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');
 
-      // 6. Test in-place #home-admit= bounce confirmation (zero window.confirm!)
-      const payload = Buffer.from(JSON.stringify({
-        logId: 'b'.repeat(64),
-        nonce: '1234567890abcdef',
-        returnUrl: 'https://unlisted-app.tendriller.site/',
-      })).toString('base64url');
-      await page.evaluate(hash => { location.hash = hash; }, `#home-admit=${payload}`);
-      await page.waitForSelector('text=Unlock https://unlisted-app.tendriller.site with your Home Keyring?');
-      await page.click('[data-action="deny-bounce"]');
-      await page.waitForSelector('text=Unlock request cancelled.');
-
-      // 7. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
-      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission' }));
-      await page.waitForSelector('text=Waiting for admission to your Home Tendril');
+      // 6. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
+      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [] }));
+      await page.waitForSelector('text=Waiting for access to your Home');
       const recHref = await page.getAttribute('[data-action="home-recovery-link"]', 'href');
       assert.ok(recHref?.includes('/dashboard/recovery?reason=locked'), `expected recovery link, got ${recHref}`);
-      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted' }));
+      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
     }
 
     assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);

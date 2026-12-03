@@ -22,7 +22,7 @@
     .home-nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; margin: 0 0 1.25rem; }
     .home-card-stack { display: grid; gap: 1rem; }
     .home-code-row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .75rem .9rem; border-radius: var(--ds-r-sm, 12px); background: var(--ds-surface-2); border: 1px solid var(--ds-line); }
-    .home-code-row code { flex: 1 1 14rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .84rem; overflow-wrap: anywhere; }
+    .home-code-row code, .home-code-row pre { flex: 1 1 14rem; margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .84rem; overflow-wrap: anywhere; white-space: pre-wrap; }
     .sheet-stack { display: grid; gap: 1rem; }
     .sheet-kv { display: grid; gap: .45rem; padding: .85rem 1rem; border-radius: var(--ds-r-sm, 12px); background: var(--ds-surface-2); border: 1px solid var(--ds-line); }
     .sheet-kv small { display: block; font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; color: var(--ds-muted); }
@@ -32,12 +32,25 @@
     .home-disclosure { font-size: .88rem; }
     .home-disclosure summary { cursor: pointer; color: var(--ds-muted); font-weight: 600; }
     .home-disclosure[open] summary { margin-bottom: .5rem; }
+    .home-meter-list { display: grid; gap: .7rem; }
+    .home-meter { display: grid; gap: .25rem; }
+    .home-meter-head { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; font-size: .88rem; }
+    .home-meter-bar { height: .42rem; border-radius: 999px; background: var(--ds-surface-2); overflow: hidden; border: 1px solid var(--ds-line); }
+    .home-meter-fill { height: 100%; background: var(--ds-accent); border-radius: 999px; }
+    .home-meter-fill.warn { background: #d97706; }
+    .home-meter-fill.danger { background: #dc2626; }
+    .home-inline-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+    .home-inline-form input, .home-inline-form select { flex: 1 1 11rem; min-width: 0; }
+    .home-plan-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .75rem; }
+    .home-plan-card { display: grid; gap: .6rem; padding: .95rem; border-radius: var(--ds-r-sm, 12px); border: 1px solid var(--ds-line); background: var(--ds-surface-2); }
+    .home-check-grid { display: grid; gap: .45rem; }
+    .home-check-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .5rem .7rem; border-radius: 10px; background: var(--ds-surface); border: 1px solid var(--ds-line); }
   </style>
 </head>
 <body>
   <div id="boot" class="boot">
     <i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i>
-    <div class="boot-fallback" role="status">Taking longer than expected to load your Home Tendril? Try reloading, or open <a href="/_tendril/recovery?reason=boot">Home &amp; Account recovery</a>.</div>
+    <div class="boot-fallback" role="status">Taking longer than expected to load your Home? Try reloading, or open <a href="./_tendril/recovery?reason=boot">Home &amp; Account recovery</a>.</div>
   </div>
   <script type="module" src="./page.mjs"></script>
 </body>

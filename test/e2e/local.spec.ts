@@ -364,7 +364,8 @@ test('browser forms join guest invites directly, report a page, and sign out', a
     await page.getByRole('button', { name: 'Send report' }).click();
     await expect(page.locator('body')).toContainText('Report received. Thank you.');
     await page.goto(`${SERVICE}/dashboard`);
-    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('tab', { name: 'Account & billing' }).click();
+    await page.locator('[data-action="account-sign-out"]').click();
     await expect(page).toHaveURL(`${SERVICE}/`);
     expect((await context.cookies()).some(cookie => cookie.name === '__Host-tendriller')).toBe(false);
   } finally {

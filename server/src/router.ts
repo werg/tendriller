@@ -11,6 +11,7 @@ import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
 import { getAccountHomes } from "./home-tendrils";
+import { resolveOrProvisionPersonalHome } from "./steward";
 import { routeAccountPagesApi } from "./accounts/pages-api";
 import { allocateFork, forkLifetime, forkSourceName, type ForkLifetime } from "./owner-pages";
 import { requireWritesOpen } from "./service-state";
@@ -297,7 +298,7 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
     if (res.status === 101) return new Response(null, { status: 101, headers, webSocket: res.webSocket });
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   }
-  if (res.status >= 400 && req.method === "GET" && req.headers.get("Sec-Fetch-Dest") === "document" &&
+  if (res.status >= 400 && (req.method === "GET" || req.method === "POST") && req.headers.get("Sec-Fetch-Dest") === "document" &&
       (res.headers.get("Content-Type") ?? "").includes("application/json")) {
     res = await friendlyErrorPage(res);
   }
@@ -652,26 +653,17 @@ async function routeInner(
 
   if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
     const explicitHome = url.searchParams.has("home");
-    const session = env.ACCOUNTS ? await serviceSession(req, env, true).catch(() => null) : null;
-    const homes = session ? await getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] })) : null;
+    const session = env.ACCOUNTS ? await serviceSession(req, env, true, true).catch(() => null) : null;
     if (session && !explicitHome) {
-      let destination = "/dashboard";
-      if (homes?.account) {
-        const summaryRes = await stub(env, homes.account.id).fetch(new Request("https://tendril.internal/account/summary", {
-          headers: { "x-account-id": session.accountId },
-          signal: AbortSignal.timeout(2500),
-        })).catch(() => null);
-        const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string; held?: boolean; lifecycle?: string } : null;
-        if (!summary) destination = "/dashboard/recovery?reason=unavailable";
-        else if (summary.held) destination = "/dashboard/recovery?reason=held";
-        else if (summary.lifecycle === "archived" || summary.lifecycle === "host_data_deleted") destination = "/dashboard/recovery?reason=archived";
-        else destination = summary.open_url || homes.account.bare_url;
-      }
+      const destination = (session.suspendedAt || session.deletingAt)
+        ? "/dashboard"
+        : await resolveOrProvisionPersonalHome(env, session.accountId);
       return new Response(null, {
         status: 302,
         headers: { Location: destination, "Cache-Control": "private, no-store", Vary: "Cookie" },
       });
     }
+    const homes = session ? await getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] })) : null;
     return new Response(req.method === "HEAD" ? null : landingPage(publicBase(env), { signedIn: Boolean(session), homeUrl: homes?.account?.bare_url ?? null }), {
       headers: {
         "Content-Type": "text/html; charset=utf-8",

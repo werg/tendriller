@@ -447,6 +447,136 @@ async function renderDomainsPage(env: Env, url: URL, accountId: string): Promise
   });
 }
 
+export async function listAccountDomainsData(env: Env, accountId: string) {
+  const [ent, rows, subdomains] = await Promise.all([
+    getAccountEntitlements(env, accountId),
+    env.ACCOUNTS.prepare(
+      "SELECT hostname, tendril_id, status, verification_txt_name, verification_txt_value, ssl_status, last_error, created_at, verified_at FROM custom_domains WHERE account_id = ? ORDER BY created_at DESC",
+    ).bind(accountId).all(),
+    listAccountSubdomains(env, accountId),
+  ]);
+  return {
+    domains: rows.results,
+    custom_domain_allowed: ent.unlimitedHost || ent.quotas.customDomain,
+    subdomains: subdomains.map((s) => ({
+      subdomain: s.subdomain,
+      tendril_id: s.tendril_id,
+      bare_url: barePageUrl(env, s.tendril_id, s.subdomain),
+      created_at: s.created_at,
+      updated_at: s.updated_at,
+    })),
+    subdomain_quota: {
+      allowed: subdomainPlanAllowed(ent),
+      used: subdomains.length,
+      limit: ent.unlimitedHost ? null : ent.quotas.customSubdomains,
+    },
+    fallback_origin: fallbackOriginHost(env),
+  };
+}
+
+export async function connectAccountCustomDomain(env: Env, accountId: string, tendrilId: string, rawHost: string) {
+  const ent = await getAccountEntitlements(env, accountId);
+  if (!ent.unlimitedHost && !ent.quotas.customDomain) {
+    throw new HttpError(402, "plan_required", "Custom page domains require the Team plan or a self-hosted deployment.");
+  }
+  if (!TENDRIL_ID_RE.test(tendrilId)) {
+    throw new HttpError(400, "invalid_page", "Select a valid page.");
+  }
+  const hostname = normalizeCustomHostname(rawHost, env);
+  if (!hostname) {
+    throw new HttpError(400, "invalid_hostname", "Enter a valid domain name (for example, app.yourteam.com).");
+  }
+  const page = await env.ACCOUNTS.prepare(
+    "SELECT id FROM tendrils WHERE id = ? AND owner_account = ? AND state = 'active'",
+  ).bind(tendrilId, accountId).first<{ id: string }>();
+  if (!page) throw new HttpError(404, "not_found", "Page not found in your account.");
+  const existingHost = await env.ACCOUNTS.prepare("SELECT hostname FROM custom_domains WHERE hostname = ?")
+    .bind(hostname).first();
+  if (existingHost) throw new HttpError(409, "hostname_in_use", "That domain is already connected.");
+  const existingPage = await env.ACCOUNTS.prepare("SELECT hostname FROM custom_domains WHERE tendril_id = ?")
+    .bind(tendrilId).first<{ hostname: string }>();
+  if (existingPage) {
+    throw new HttpError(409, "page_already_bound", `That page is already bound to ${existingPage.hostname}. Remove it first.`);
+  }
+  const now = Date.now();
+  let status: "pending" | "active" | "error" = "pending";
+  let cfHostnameId: string | null = null;
+  let txtName: string | null = `_tendriller-verify.${hostname}`;
+  let txtValue: string | null = `tendriller-verify=${randomHex(16)}`;
+  let sslStatus: string | null = null;
+  let lastError: string | null = null;
+  if (cfSaasConfigured(env)) {
+    const created = await createCfSaasHostname(env, hostname);
+    cfHostnameId = created.cfHostnameId;
+    status = created.status;
+    sslStatus = created.sslStatus;
+    txtName = created.txtName ?? txtName;
+    txtValue = created.txtValue ?? txtValue;
+    lastError = created.lastError;
+  }
+  await env.ACCOUNTS.prepare(`INSERT INTO custom_domains
+    (hostname, account_id, tendril_id, status, cf_hostname_id, verification_txt_name, verification_txt_value, ssl_status, last_error, created_at, verified_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(hostname, accountId, tendrilId, status, cfHostnameId, txtName, txtValue, sslStatus, lastError, now, status === "active" ? now : null, now).run();
+  customDomainRows.delete(hostname);
+  return {
+    hostname,
+    tendril_id: tendrilId,
+    status,
+    cname_target: fallbackOriginHost(env),
+    verification_txt_name: txtName,
+    verification_txt_value: txtValue,
+    ssl_status: sslStatus,
+  };
+}
+
+export async function verifyAccountCustomDomain(env: Env, accountId: string, rawHost: string) {
+  const hostname = normalizeCustomHostname(rawHost, env);
+  if (!hostname) throw new HttpError(400, "invalid_hostname", "Invalid hostname.");
+  const row = await env.ACCOUNTS.prepare(
+    "SELECT hostname, account_id, tendril_id, status, cf_hostname_id, verification_txt_name, verification_txt_value, ssl_status, last_error, created_at, verified_at, updated_at FROM custom_domains WHERE hostname = ? AND account_id = ?",
+  ).bind(hostname, accountId).first<CustomDomainRow>();
+  if (!row) throw new HttpError(404, "not_found", "Custom domain not found.");
+  const now = Date.now();
+  let status: "pending" | "active" | "error" = row.status;
+  let sslStatus = row.ssl_status;
+  let txtName = row.verification_txt_name;
+  let txtValue = row.verification_txt_value;
+  let lastError: string | null = null;
+  if (row.cf_hostname_id && cfSaasConfigured(env)) {
+    const refreshed = await refreshCfSaasHostname(env, row.cf_hostname_id);
+    status = refreshed.status;
+    sslStatus = refreshed.sslStatus;
+    txtName = refreshed.txtName ?? txtName;
+    txtValue = refreshed.txtValue ?? txtValue;
+    lastError = refreshed.lastError;
+  } else if (txtName && txtValue) {
+    const ok = await verifyDnsTxtRecord(env, txtName, txtValue);
+    status = ok ? "active" : "pending";
+    lastError = ok ? null : "Matching TXT record not found yet.";
+  }
+  await env.ACCOUNTS.prepare(`UPDATE custom_domains
+    SET status = ?, ssl_status = ?, verification_txt_name = ?, verification_txt_value = ?,
+        last_error = ?, verified_at = COALESCE(verified_at, ?), updated_at = ?
+    WHERE hostname = ? AND account_id = ?`)
+    .bind(status, sslStatus, txtName, txtValue, lastError, status === "active" ? now : null, now, hostname, accountId).run();
+  customDomainRows.delete(hostname);
+  return { hostname, status, ssl_status: sslStatus, last_error: lastError };
+}
+
+export async function deleteAccountCustomDomain(env: Env, accountId: string, rawHost: string) {
+  const hostname = String(rawHost ?? "").trim().toLowerCase();
+  const row = await env.ACCOUNTS.prepare(
+    "SELECT cf_hostname_id FROM custom_domains WHERE hostname = ? AND account_id = ?",
+  ).bind(hostname, accountId).first<{ cf_hostname_id: string | null }>();
+  if (!row) throw new HttpError(404, "not_found", "Custom domain not found.");
+  if (row.cf_hostname_id) await deleteCfSaasHostname(env, row.cf_hostname_id);
+  await env.ACCOUNTS.prepare("DELETE FROM custom_domains WHERE hostname = ? AND account_id = ?")
+    .bind(hostname, accountId).run();
+  customDomainRows.delete(hostname);
+  return { ok: true, hostname };
+}
+
 /** Route `/dashboard/domains*` for signed-in accounts. */
 export async function routeCustomDomains(req: Request, env: Env, url: URL): Promise<Response> {
   const session = await serviceSession(req, env, true);
@@ -462,31 +592,7 @@ export async function routeCustomDomains(req: Request, env: Env, url: URL): Prom
 
   try {
     if (url.pathname === "/dashboard/domains" && req.method === "GET") {
-      if (wantsJson) {
-        const [ent, rows, subdomains] = await Promise.all([
-          getAccountEntitlements(env, session.accountId),
-          env.ACCOUNTS.prepare(
-            "SELECT hostname, tendril_id, status, verification_txt_name, verification_txt_value, ssl_status, last_error, created_at, verified_at FROM custom_domains WHERE account_id = ? ORDER BY created_at DESC",
-          ).bind(session.accountId).all(),
-          listAccountSubdomains(env, session.accountId),
-        ]);
-        return json({
-          domains: rows.results,
-          subdomains: subdomains.map((s) => ({
-            subdomain: s.subdomain,
-            tendril_id: s.tendril_id,
-            bare_url: barePageUrl(env, s.tendril_id, s.subdomain),
-            created_at: s.created_at,
-            updated_at: s.updated_at,
-          })),
-          subdomain_quota: {
-            allowed: subdomainPlanAllowed(ent),
-            used: subdomains.length,
-            limit: ent.unlimitedHost ? null : ent.quotas.customSubdomains,
-          },
-          fallback_origin: fallbackOriginHost(env),
-        });
-      }
+      if (wantsJson) return json(await listAccountDomainsData(env, session.accountId));
       return await renderDomainsPage(env, url, session.accountId);
     }
 
@@ -531,76 +637,11 @@ export async function routeCustomDomains(req: Request, env: Env, url: URL): Prom
     if (url.pathname === "/dashboard/domains" && req.method === "POST") {
       sameOrigin(req, env);
       await requireWritesOpen(env);
-      const ent = await getAccountEntitlements(env, session.accountId);
-      if (!ent.unlimitedHost && !ent.quotas.customDomain) {
-        throw new HttpError(402, "plan_required", "Custom page domains require the Team plan or a self-hosted deployment.");
-      }
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { params } = parseFormOrJson(req, raw);
-      const tendrilId = String(params.tendril_id ?? "").trim();
-      const rawHost = String(params.hostname ?? "");
-      if (!TENDRIL_ID_RE.test(tendrilId)) {
-        throw new HttpError(400, "invalid_page", "Select a valid page.");
-      }
-      const hostname = normalizeCustomHostname(rawHost, env);
-      if (!hostname) {
-        throw new HttpError(400, "invalid_hostname", "Enter a valid domain name (for example, app.yourteam.com).");
-      }
-
-      const page = await env.ACCOUNTS.prepare(
-        "SELECT id FROM tendrils WHERE id = ? AND owner_account = ? AND state = 'active'",
-      ).bind(tendrilId, session.accountId).first<{ id: string }>();
-      if (!page) throw new HttpError(404, "not_found", "Page not found in your account.");
-
-      const existingHost = await env.ACCOUNTS.prepare("SELECT hostname FROM custom_domains WHERE hostname = ?")
-        .bind(hostname).first();
-      if (existingHost) throw new HttpError(409, "hostname_in_use", "That domain is already connected.");
-
-      const existingPage = await env.ACCOUNTS.prepare("SELECT hostname FROM custom_domains WHERE tendril_id = ?")
-        .bind(tendrilId).first<{ hostname: string }>();
-      if (existingPage) {
-        throw new HttpError(409, "page_already_bound", `That page is already bound to ${existingPage.hostname}. Remove it first.`);
-      }
-
-      const now = Date.now();
-      let status: "pending" | "active" | "error" = "pending";
-      let cfHostnameId: string | null = null;
-      let txtName: string | null = `_tendriller-verify.${hostname}`;
-      let txtValue: string | null = `tendriller-verify=${randomHex(16)}`;
-      let sslStatus: string | null = null;
-      let lastError: string | null = null;
-
-      if (cfSaasConfigured(env)) {
-        const created = await createCfSaasHostname(env, hostname);
-        cfHostnameId = created.cfHostnameId;
-        status = created.status;
-        sslStatus = created.sslStatus;
-        txtName = created.txtName ?? txtName;
-        txtValue = created.txtValue ?? txtValue;
-        lastError = created.lastError;
-      }
-
-      await env.ACCOUNTS.prepare(`INSERT INTO custom_domains
-        (hostname, account_id, tendril_id, status, cf_hostname_id, verification_txt_name, verification_txt_value, ssl_status, last_error, created_at, verified_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(
-          hostname, session.accountId, tendrilId, status, cfHostnameId,
-          txtName, txtValue, sslStatus, lastError, now, status === "active" ? now : null, now,
-        ).run();
-      customDomainRows.delete(hostname);
-
-      if (wantsJson) {
-        return json({
-          hostname,
-          tendril_id: tendrilId,
-          status,
-          cname_target: fallbackOriginHost(env),
-          verification_txt_name: txtName,
-          verification_txt_value: txtValue,
-          ssl_status: sslStatus,
-        }, 201);
-      }
-      return redirect(`/dashboard/domains?status=${status === "active" ? "verified" : "added"}`, 303);
+      const created = await connectAccountCustomDomain(env, session.accountId, String(params.tendril_id ?? "").trim(), String(params.hostname ?? ""));
+      if (wantsJson) return json(created, 201);
+      return redirect(`/dashboard/domains?status=${created.status === "active" ? "verified" : "added"}`, 303);
     }
 
     if (url.pathname === "/dashboard/domains/verify" && req.method === "POST") {
@@ -608,62 +649,17 @@ export async function routeCustomDomains(req: Request, env: Env, url: URL): Prom
       await requireWritesOpen(env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { params } = parseFormOrJson(req, raw);
-      const hostname = normalizeCustomHostname(String(params.hostname ?? ""), env);
-      if (!hostname) throw new HttpError(400, "invalid_hostname", "Invalid hostname.");
-
-      const row = await env.ACCOUNTS.prepare(
-        "SELECT hostname, account_id, tendril_id, status, cf_hostname_id, verification_txt_name, verification_txt_value, ssl_status, last_error, created_at, verified_at, updated_at FROM custom_domains WHERE hostname = ? AND account_id = ?",
-      ).bind(hostname, session.accountId).first<CustomDomainRow>();
-      if (!row) throw new HttpError(404, "not_found", "Custom domain not found.");
-
-      const now = Date.now();
-      let status: "pending" | "active" | "error" = row.status;
-      let sslStatus = row.ssl_status;
-      let txtName = row.verification_txt_name;
-      let txtValue = row.verification_txt_value;
-      let lastError: string | null = null;
-
-      if (row.cf_hostname_id && cfSaasConfigured(env)) {
-        const refreshed = await refreshCfSaasHostname(env, row.cf_hostname_id);
-        status = refreshed.status;
-        sslStatus = refreshed.sslStatus;
-        txtName = refreshed.txtName ?? txtName;
-        txtValue = refreshed.txtValue ?? txtValue;
-        lastError = refreshed.lastError;
-      } else if (txtName && txtValue) {
-        const ok = await verifyDnsTxtRecord(env, txtName, txtValue);
-        status = ok ? "active" : "pending";
-        lastError = ok ? null : "Matching TXT record not found yet.";
-      }
-
-      await env.ACCOUNTS.prepare(`UPDATE custom_domains
-        SET status = ?, ssl_status = ?, verification_txt_name = ?, verification_txt_value = ?,
-            last_error = ?, verified_at = COALESCE(verified_at, ?), updated_at = ?
-        WHERE hostname = ? AND account_id = ?`)
-        .bind(status, sslStatus, txtName, txtValue, lastError, status === "active" ? now : null, now, hostname, session.accountId)
-        .run();
-      customDomainRows.delete(hostname);
-
-      if (wantsJson) {
-        return json({ hostname, status, ssl_status: sslStatus, last_error: lastError });
-      }
-      return redirect(`/dashboard/domains?status=${status === "active" ? "verified" : "pending"}`, 303);
+      const verified = await verifyAccountCustomDomain(env, session.accountId, String(params.hostname ?? ""));
+      if (wantsJson) return json(verified);
+      return redirect(`/dashboard/domains?status=${verified.status === "active" ? "verified" : "pending"}`, 303);
     }
 
     if (url.pathname === "/dashboard/domains/delete" && req.method === "POST") {
       sameOrigin(req, env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { params } = parseFormOrJson(req, raw);
-      const hostname = String(params.hostname ?? "").trim().toLowerCase();
-      const row = await env.ACCOUNTS.prepare(
-        "SELECT cf_hostname_id FROM custom_domains WHERE hostname = ? AND account_id = ?",
-      ).bind(hostname, session.accountId).first<{ cf_hostname_id: string | null }>();
-      if (!row) throw new HttpError(404, "not_found", "Custom domain not found.");
-      if (row.cf_hostname_id) await deleteCfSaasHostname(env, row.cf_hostname_id);
-      await env.ACCOUNTS.prepare("DELETE FROM custom_domains WHERE hostname = ? AND account_id = ?")
-        .bind(hostname, session.accountId).run();
-      customDomainRows.delete(hostname);
-      if (wantsJson) return json({ ok: true, hostname });
+      const deleted = await deleteAccountCustomDomain(env, session.accountId, String(params.hostname ?? ""));
+      if (wantsJson) return json(deleted);
       return redirect("/dashboard/domains?status=removed", 303);
     }
 

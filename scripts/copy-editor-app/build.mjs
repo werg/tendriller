@@ -31,7 +31,7 @@ export const SITE_PREVIEW_ENTRY_SOURCE = `
   export { signInBody } from "./server/src/accounts/auth.ts";
   export { renderShell } from "./server/src/accounts/ui.ts";
   export { renderPageAuthPromptHtml, renderMissingPageHtml, renderQuotaLimitHtml } from "./server/src/accounts/page.ts";
-  export { renderDashboardHtml, renderPageActivityHtml } from "./server/src/accounts/keys.ts";
+  export { renderPageActivityHtml } from "./server/src/accounts/keys.ts";
   export { renderOAuthConnectionsHtml } from "./server/src/accounts/oauth-connections.ts";
   export { renderPricingPageHtml, renderSelfHostPageHtml, renderBillingDashboardHtml } from "./server/src/billing/routes.ts";
   export { PLANS, currentUsagePeriod } from "./server/src/billing/plans.ts";
@@ -219,27 +219,7 @@ export async function renderEditableSitePages({ repoRoot, displayOrigin, bundle 
       html: rewriteBrand(mod.agentPlatformHtml(p.slug, cleanOrigin, { editable: true })),
     })),
 
-    // Account & Dashboard
-    {
-      group: 'Account & Dashboard',
-      path: '/dashboard',
-      label: 'Dashboard',
-      vars: { ...baseVars, plan: 'Free', name: sampleFirstName, who: sampleEmail },
-      html: rewriteBrand(mod.renderDashboardHtml(sampleDashboard)),
-    },
-    {
-      group: 'Account & Dashboard',
-      path: '/dashboard/empty',
-      label: 'Dashboard (empty state)',
-      vars: { ...baseVars, plan: 'Free', name: sampleFirstName, who: sampleEmail },
-      html: rewriteBrand(mod.renderDashboardHtml({
-        ...sampleDashboard,
-        tendrils: [],
-        summaries: [],
-        agents: [],
-        grants: new Map(),
-      })),
-    },
+    // Account & Billing
     {
       group: 'Account & Dashboard',
       path: '/dashboard/billing',

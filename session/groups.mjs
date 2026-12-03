@@ -412,6 +412,39 @@ export async function declareLabeledGroup(session, store, decl, options = {}) {
 }
 
 /**
+ * Materialize any declared key groups (`configuration.groups`) that are not yet created on the log
+ * when this replica is an administrator selected by the group's policy (for example, an owner's
+ * browser visiting a Cloud-Steward-provisioned Home Tendril whose `recovery` group has
+ * `agents: false` and could not be created by Steward at genesis). Idempotent.
+ */
+export async function ensureDeclaredGroups(session, store, { groups, topics = {}, imports = {} } = {}) {
+  if (!session?.genesis?.privateLog || !groups || typeof groups !== 'object') return [];
+  const self = selfKey(session);
+  if (!session.isAdministrator?.(self)) return [];
+  const declarations = declaredGroups({ groups });
+  const entries = Object.values(declarations);
+  if (!entries.length) return [];
+  const need = [];
+  for (const decl of entries) {
+    if (!actsFor(session, decl)) continue;
+    const known = await groupIdForLabel(session, store, decl.label);
+    const exists = known && Boolean(session.groups.get(known));
+    const allBound = exists && decl.topics.every(topic => {
+      try { return session.resolveTopic(topic) === `g.${known}.${topic}`; } catch { return false; }
+    });
+    if (!allBound) need.push(decl);
+  }
+  if (!need.length) return [];
+  const partition = await partitionGroupReducers({ imports, topics, groups: declarations });
+  const results = [];
+  for (const decl of need) {
+    const slice = partition.groupReducers[decl.label] ?? { bindings: {}, imports: {} };
+    results.push(await declareLabeledGroup(session, store, decl, slice));
+  }
+  return results;
+}
+
+/**
  * What this device knows about each labeled group: id, whether it holds the key, the policy
  * (holders only), the pending request, and the plan (`grant`, `remove`).
  */

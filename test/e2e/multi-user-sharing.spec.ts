@@ -33,21 +33,18 @@ test('multi-user host invites: email lock, wrong-account recovery, pending appro
     await signInFixture(otherCtx, GUEST2_TOKEN);
     await publish(handle, '<main><h1>Shared Kitchen</h1><p>Welcome collaborators</p></main>');
 
-    // Owner claims page and opens dashboard Add people & devices modal.
+    // Owner claims page and creates display + email-locked guest links via _tendril/manage.
     const ownerPage = await ownerCtx.newPage();
     await openClaimed(ownerPage, handle);
-    await ownerPage.goto(`${SERVICE}/dashboard`);
-    await ownerPage.locator(`button[data-add="${handle.id}"]`).click();
-    await expect(ownerPage.locator('#add-dialog')).toBeVisible();
+    const manageUrl = new URL('_tendril/manage', localPageUrl(handle)).href;
+    await ownerPage.goto(manageUrl);
     await ownerPage.locator('label[for="tab-person"]').click();
 
-    // Selecting Page-only (display) disables the email field (prevents avoidable 400 error).
-    await ownerPage.locator('#person-role').selectOption('display');
-    await expect(ownerPage.locator('#person-email')).toBeDisabled();
-    await ownerPage.locator('#person-label').fill('Wall display');
-    await ownerPage.locator('#person-form button[type="submit"]').click();
-    await expect(ownerPage.locator('#person-result')).toBeVisible();
-    const rawDisplayUrl = await ownerPage.locator('#person-link').inputValue();
+    // Selecting Page-only (display) creates an anonymous kiosk link.
+    await ownerPage.locator('#link-role').selectOption('display');
+    await ownerPage.locator('#link-label').fill('Wall display');
+    await ownerPage.locator('#panel-person form button').click();
+    const rawDisplayUrl = await ownerPage.locator('#created-link').inputValue();
     const displayUrl = localPageUrl({ page_url: rawDisplayUrl });
 
     // Anonymous browser opens page-only display link with ZERO sign-in!
@@ -56,13 +53,13 @@ test('multi-user host invites: email lock, wrong-account recovery, pending appro
     await expect(anonPage.getByRole('heading', { name: 'Shared Kitchen' })).toBeVisible();
 
     // Owner creates an email-locked guest invite for other@example.test.
-    await ownerPage.locator('#person-role').selectOption('guest');
-    await expect(ownerPage.locator('#person-email')).toBeEnabled();
-    await ownerPage.locator('#person-email').fill(OTHER_OWNER);
-    await ownerPage.locator('#person-label').fill('Sous chef');
-    await ownerPage.locator('#person-form button[type="submit"]').click();
-    await expect.poll(() => ownerPage.locator('#person-link').inputValue()).not.toBe(rawDisplayUrl);
-    const guestLinkUrl = localPageUrl({ page_url: await ownerPage.locator('#person-link').inputValue() });
+    await ownerPage.goto(manageUrl);
+    await ownerPage.locator('label[for="tab-person"]').click();
+    await ownerPage.locator('#link-role').selectOption('guest');
+    await ownerPage.locator('#link-email').fill(OTHER_OWNER);
+    await ownerPage.locator('#link-label').fill('Sous chef');
+    await ownerPage.locator('#panel-person form button').click();
+    const guestLinkUrl = localPageUrl({ page_url: await ownerPage.locator('#created-link').inputValue() });
 
     // Wrong-email user (guest2@example.test) gets a clear 403 explanation with masked email hint.
     const wrongPage = await otherCtx.newPage();
@@ -70,12 +67,12 @@ test('multi-user host invites: email lock, wrong-account recovery, pending appro
     await expect(wrongPage.getByRole('heading', { name: 'This invitation is for another email address' })).toBeVisible();
     await expect(wrongPage.locator('body')).toContainText('o***@example.test');
 
-    // Wrong-account user opening the owner's private page link sees helpful Switch Account + Dashboard recovery (no dead end!).
+    // Wrong-account user opening the owner's private page link sees helpful Switch Account + Home recovery (no dead end!).
     await wrongPage.goto(localPageUrl(handle));
     await expect(wrongPage.getByRole('heading', { name: 'This page belongs to another account' })).toBeVisible();
     await expect(wrongPage.locator('body')).toContainText(GUEST2_OWNER);
     await expect(wrongPage.getByRole('button', { name: /Sign out & switch account/ })).toBeVisible();
-    await expect(wrongPage.getByRole('link', { name: 'Go to dashboard' })).toBeVisible();
+    await expect(wrongPage.getByRole('link', { name: /Go to (My Home|dashboard)/ })).toBeVisible();
 
     // Invited collaborator (other@example.test) joins via the guest link.
     const guestPage = await guestCtx.newPage();
@@ -84,7 +81,6 @@ test('multi-user host invites: email lock, wrong-account recovery, pending appro
     await expect(guestPage.getByRole('heading', { name: 'Shared Kitchen' })).toBeVisible();
 
     // Owner creates an open (non-email-locked) guest link, guest2 opens it -> creates a pending guest request!
-    const manageUrl = new URL('_tendril/manage', localPageUrl(handle)).href;
     await ownerPage.goto(manageUrl);
     await ownerPage.locator('label[for="tab-person"]').click();
     await ownerPage.locator('#link-label').fill('Open guest link');
@@ -104,11 +100,12 @@ test('multi-user host invites: email lock, wrong-account recovery, pending appro
       await expect(ownerPage.locator('body')).toContainText('Guest access approved.');
     }
 
-    // Collaborator sees the page under "Shared with you" on /dashboard WITH a working Open link!
+    // Collaborator sees the page under "Shared with you" inside Home Tendril WITH a real working Open link!
     await guestPage.goto(`${SERVICE}/dashboard`);
-    const shared = guestPage.locator('#shared');
-    if (await shared.count()) {
-      await expect(shared.getByRole('link', { name: 'Open' }).first()).toBeVisible();
+    const sharedSection = guestPage.locator('section.ds-card', { hasText: 'Shared with you' });
+    if (await sharedSection.count()) {
+      const openHref = await sharedSection.getByRole('link', { name: 'Open' }).first().getAttribute('href');
+      expect(openHref).toContain('/auth/page?tendril=');
     }
 
     // Owner revokes the Sous chef share link in _tendril/manage -> guest loses access.
@@ -169,14 +166,15 @@ test('public starter /fork: unauthenticated redirect preserves fork intent, styl
     expect(res.status()).toBe(303);
     await forkPage.unroute('**/auth/page**');
 
-    // Verify tryout appears on user's dashboard with "Keep this page", click Keep -> becomes Resident!
+    // Verify tryout appears in Home Tendril with "24h Tryout", open ⋯ manage sheet and click "Keep this page"!
     await forkPage.goto(`${SERVICE}/dashboard`);
-    const card = forkPage.locator('article.page-card', { hasText: 'My 24h Tryout' });
-    await expect(card).toBeVisible();
-    await expect(card).toContainText('Tryout');
-    forkedId = await card.locator('button[data-delete]').getAttribute('data-delete');
-    await card.getByRole('button', { name: 'Keep this page' }).click();
-    await expect(forkPage.locator('article.page-card', { hasText: 'My 24h Tryout' })).toContainText('Resident');
+    const cardRow = forkPage.locator('li.has-action', { hasText: 'My 24h Tryout' });
+    await expect(cardRow).toBeVisible({ timeout: 15_000 });
+    await expect(cardRow).toContainText('24h Tryout');
+    forkedId = await cardRow.locator('a.ds-item').getAttribute('data-ds-item');
+    await cardRow.locator('[data-action="manage-page"]').click();
+    await forkPage.getByRole('button', { name: 'Keep this page' }).click();
+    await expect(forkPage.locator('li.has-action', { hasText: 'My 24h Tryout' })).not.toContainText('24h Tryout');
   } finally {
     if (forkedId) {
       await forkCtx.request.post(`${SERVICE}/dashboard/t/${forkedId}/delete`, {

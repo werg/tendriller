@@ -175,13 +175,42 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     removalShown = { reason, head, body };
     const meta = document.createElement("meta"); meta.name = "viewport"; meta.content = "width=device-width, initial-scale=1";
     const titleEl = document.createElement("title"); titleEl.textContent = title;
-    head.append(meta, titleEl);
+    const style = document.createElement("style");
+    style.textContent = `
+      html{color-scheme:light dark;background:#f6f1e7;color:#1b2621;font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+      @media(prefers-color-scheme:dark){html{background:#101814;color:#edf2ef}}
+      body{margin:0;padding:2.5rem 1.25rem}
+      main{max-width:34rem;margin:0 auto;padding:1.75rem;border-radius:18px;border:1px solid color-mix(in srgb,currentColor 14%,transparent);background:color-mix(in srgb,currentColor 3%,transparent)}
+      h1{margin:0 0 .65rem;font-size:1.35rem;line-height:1.25}
+      p{margin:0 0 1.15rem;opacity:.85}
+      .actions{display:flex;flex-wrap:wrap;gap:.65rem;align-items:center}
+      a.btn,button.btn{display:inline-flex;align-items:center;padding:.6rem 1.05rem;border-radius:10px;font:600 .95rem/1.2 inherit;text-decoration:none;cursor:pointer;border:1px solid color-mix(in srgb,currentColor 20%,transparent);background:transparent;color:inherit}
+      a.btn.primary{background:#165c43;border-color:#165c43;color:#fff}
+    `;
+    head.append(meta, titleEl, style);
     const main = document.createElement("main");
-    main.style.cssText = "font:1.05rem/1.5 system-ui,sans-serif;max-width:36rem;margin:0 auto;padding:2rem 1rem";
     const h1 = document.createElement("h1"); h1.textContent = title;
     const p = document.createElement("p"); p.textContent = detail;
-    const link = document.createElement("a"); link.href = signInUrl; link.textContent = "Open this page again";
-    main.append(h1, p, link);
+    const actions = document.createElement("div"); actions.className = "actions";
+    const link = document.createElement("a"); link.className = "btn primary"; link.href = signInUrl; link.textContent = "Open this page again";
+    actions.append(link);
+    if (reason === "signed-out") {
+      try {
+        const serviceOrigin = new URL(signInUrl, location.href).origin;
+        if (serviceOrigin && serviceOrigin !== location.origin) {
+          const form = document.createElement("form");
+          form.method = "post";
+          form.action = `${serviceOrigin}/auth/logout`;
+          const acctOut = document.createElement("button");
+          acctOut.type = "submit";
+          acctOut.className = "btn";
+          acctOut.textContent = "Sign out of Tendriller account too";
+          form.append(acctOut);
+          actions.append(form);
+        }
+      } catch { /* ignore */ }
+    }
+    main.append(h1, p, actions);
     body.append(main);
     root.replaceChildren(head, body);
     h1.tabIndex = -1; h1.focus?.();

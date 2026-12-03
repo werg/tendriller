@@ -2,69 +2,124 @@
  * Same-origin account management API served ONLY on an account's canonical Personal Home Tendril
  * (`/_tendril/account/*`). Lets the Home Tendril act as the user's complete E2EE Dashboard
  * without third-party cookies, CORS loopholes, or exposing account controls to arbitrary pages.
+ *
+ * Authorization model:
+ * - Owner browser (`principal.kind === 'page' && principal.role === 'owner'`): full access.
+ * - Granted account agent (`principal.kind === 'agent'` granted to this canonical Personal Home
+ *   and owned by the same account): read access (`host:read`) to overview, billing/quotas,
+ *   domains, connections, and page activity; non-financial host management (`host:manage`) for
+ *   domains, subdomains, page lifecycle, forks, blueprints, and settings. Financial actions
+ *   (checkout, portal, PAYG), agent credential management, Home pointer reassignment, OAuth/MCP
+ *   revocation, and account deletion remain strictly owner-browser-only.
  */
-import type { Principal } from './access';
-import { accountGrants, createJoinCode, listAccountAgents, revokeAgent, setAgentGrant } from './agents';
+import { hasAgentScope, type Principal } from './access';
+import { deleteAccountWithChecks } from './accounts/data';
 import { removeOwnedPage, setAutoDeleteArchived, setDefaultParanoid } from './accounts/pages-api';
-import { getAccountEntitlements } from './billing/entitlements';
-import { planSpec } from './billing/plans';
+import { accountGrants, createJoinCode, listAccountAgents, revokeAgent, setAgentGrant } from './agents';
+import { getAccountBillingData, startAccountCheckout, startAccountPortal, updateAccountPayg } from './billing/routes';
+import { listActiveBroadcasts } from './broadcasts';
+import {
+  connectAccountCustomDomain, deleteAccountCustomDomain, listAccountDomainsData, verifyAccountCustomDomain,
+} from './custom-domains';
 import { clearHomeTendril, getAccountHomes, isCanonicalPersonalHome, listVerifiedOrgs, setHomeTendril } from './home-tendrils';
 import { HttpError, isPlainObject, json, readJson } from './http';
-import { allocateFork, forkLifetime } from './owner-pages';
-import { bulkLifecycle, lifecycleUsage, listAccountPages, listSharedPages, runQuotaCheck } from './page-lifecycle';
+import { mcpListExternalConnections, revokeOutboundConnection } from './oauth-outbound/routes';
+import { allocateFork, createPageFromBlueprint, forkLifetime } from './owner-pages';
+import {
+  bulkLifecycle, lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_MAX, runQuotaCheck,
+} from './page-lifecycle';
 import { accountLimits, requireWritesOpen } from './service-state';
 import { provisionHomeWithSteward, type StewardMode } from './steward';
-import { setPageSubdomain, subdomainPlanAllowed } from './subdomains';
+import { checkSubdomainAvailability, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
 import type { Tendril } from './tendril';
 import { publicBase } from './urls';
 
 const HEADERS = { 'Cache-Control': 'private, no-store' };
+const TENDRIL_ID_RE = /^[a-z2-7]{12}$/u;
+
+function starterAgentPrompt(origin: string): string {
+  return `Read ${origin}/agent.md and build me an app on Tendriller (service: ${origin}). Ask me what I want to build, verify readiness, set up the workspace if needed, and deliver the ready page URL.`;
+}
 
 export async function handleHomeAccountRequest(
   t: Tendril,
   req: Request,
-  _url: URL,
+  url: URL,
   sub: string,
   principal: Principal,
 ): Promise<Response> {
-  if (principal.kind !== 'page' || principal.role !== 'owner' || !principal.accountId) {
-    throw new HttpError(403, 'owner_required', 'Sign in as the owner of your Personal Home Tendril.');
-  }
   const ownerAccount = t.db.get<string | null>('owner_account', null);
-  if (!ownerAccount || principal.accountId !== ownerAccount) {
+  if (!ownerAccount) {
     throw new HttpError(403, 'owner_required', 'Sign in as the owner of your Personal Home Tendril.');
   }
-  const accountId = principal.accountId;
+
+  const isOwnerBrowser = principal.kind === 'page' && principal.role === 'owner' && principal.accountId === ownerAccount;
+  let isGrantedAgent = false;
+  if (!isOwnerBrowser && principal.kind === 'agent') {
+    const ownedAgent = await t.env.ACCOUNTS.prepare(
+      'SELECT 1 AS ok FROM agents WHERE id = ? AND account_id = ? AND revoked_at IS NULL',
+    ).bind(principal.agentId, ownerAccount).first<{ ok: number }>().catch(() => null);
+    isGrantedAgent = Boolean(ownedAgent);
+  }
+  if (!isOwnerBrowser && !isGrantedAgent) {
+    throw new HttpError(403, 'owner_required', 'Sign in as the owner (or a granted Home agent) of your Personal Home Tendril.');
+  }
+
+  const accountId = ownerAccount;
   const canonical = await isCanonicalPersonalHome(t.env, accountId, t.tid);
   if (!canonical) {
     throw new HttpError(403, 'personal_home_required', 'Account management APIs are available only on your canonical Personal Home Tendril.');
   }
 
   const m = req.method;
+  if (isGrantedAgent) {
+    const needed = m === 'GET' || m === 'HEAD' ? 'host:read' : 'host:manage';
+    if (!hasAgentScope(principal as Extract<Principal, { kind: 'agent' }>, needed)) {
+      throw new HttpError(403, 'agent_scope_required', `This Home agent grant requires ${needed}.`);
+    }
+  }
   if (m !== 'GET' && m !== 'HEAD') {
-    const served = req.headers.get('x-tendril-origin');
-    if (!served || req.headers.get('Origin') !== served) {
-      throw new HttpError(403, 'origin_forbidden', 'Invalid page origin.');
+    if (isOwnerBrowser) {
+      const served = req.headers.get('x-tendril-origin');
+      if (!served || req.headers.get('Origin') !== served) {
+        throw new HttpError(403, 'origin_forbidden', 'Invalid page origin.');
+      }
     }
     await requireWritesOpen(t.env);
   }
 
+  const requireOwnerBrowser = (message = 'This action requires a signed-in owner browser session.') => {
+    if (!isOwnerBrowser) throw new HttpError(403, 'owner_browser_required', message);
+  };
+  const actor = isOwnerBrowser ? `owner:${accountId}` : `agent:${(principal as Extract<Principal, { kind: 'agent' }>).agentId}`;
+  const origin = publicBase(t.env);
+
   if (sub === 'account/overview' && m === 'GET') {
-    const [active, archived, shared, usage, agents, grantsMap, limits, ent, homes, verifiedOrgs, acctRow, subCount] = await Promise.all([
-      listAccountPages(t.env, accountId, { state: 'active', sort: 'last_active', limit: 200 }),
-      listAccountPages(t.env, accountId, { state: 'archived', sort: 'last_active', limit: 100 }),
+    const limitParam = Number(url.searchParams.get('limit') || PAGE_LIST_MAX);
+    const limit = Number.isFinite(limitParam) ? Math.max(1, Math.min(PAGE_LIST_MAX, Math.floor(limitParam))) : PAGE_LIST_MAX;
+    const cursor = url.searchParams.get('cursor') || null;
+    const archivedCursor = url.searchParams.get('acursor') || null;
+    const [
+      active, archived, sharedRaw, usage, agents, grantsMap, limits, billing, homes, verifiedOrgs,
+      acctRow, linkedRows, noticesRes, broadcastFeed,
+    ] = await Promise.all([
+      listAccountPages(t.env, accountId, { state: 'active', sort: 'last_active', limit, cursor }),
+      listAccountPages(t.env, accountId, { state: 'archived', sort: 'last_active', limit: 100, cursor: archivedCursor }),
       listSharedPages(t.env, accountId).catch(() => []),
       lifecycleUsage(t.env, accountId),
       listAccountAgents(t.env, accountId),
       accountGrants(t.env, accountId),
       accountLimits(t.env, accountId),
-      getAccountEntitlements(t.env, accountId).catch(() => null),
+      getAccountBillingData(t.env, accountId, null).catch(() => null),
       getAccountHomes(t.env, accountId),
       listVerifiedOrgs(t.env, accountId).catch(() => []),
       t.env.ACCOUNTS.prepare('SELECT email, default_paranoid, auto_delete_archived FROM accounts WHERE id = ?')
         .bind(accountId).first<{ email: string | null; default_paranoid: number; auto_delete_archived: number }>().catch(() => null),
-      t.env.ACCOUNTS.prepare('SELECT COUNT(*) AS n FROM page_subdomains WHERE account_id = ?')
-        .bind(accountId).first<{ n: number }>().catch(() => null),
+      t.env.ACCOUNTS.prepare('SELECT DISTINCT provider FROM identities WHERE account_id = ?')
+        .bind(accountId).all<{ provider: string }>().catch(() => ({ results: [] })),
+      t.env.ACCOUNTS.prepare('SELECT kind, tendril_id, reason, created_at FROM account_notices WHERE account_id = ? ORDER BY created_at DESC LIMIT 25')
+        .bind(accountId).all<{ kind: string; tendril_id: string | null; reason: string; created_at: number }>().catch(() => ({ results: [] })),
+      listActiveBroadcasts(t.env, { audiences: ['dashboard', 'page_owners'] }).catch(() => ({ broadcasts: [] })),
     ]);
 
     const pages = await Promise.all(active.pages.map(async p => {
@@ -83,46 +138,208 @@ export async function handleHomeAccountRequest(
       };
     }));
 
+    const shared = sharedRaw.map(p => ({
+      ...p,
+      open_url: `${origin}/auth/page?tendril=${encodeURIComponent(p.id)}&bare=1`,
+    }));
+
     const grants: Record<string, string[]> = {};
     for (const [pageId, set] of grantsMap.entries()) grants[pageId] = [...set].sort();
+    const ent = billing?.ent ?? null;
 
     return json({
-      serviceOrigin: publicBase(t.env),
+      serviceOrigin: origin,
       pageBaseDomain: t.env.PAGE_BASE_DOMAIN || 'tendriller.dev',
+      starterPrompt: starterAgentPrompt(origin),
       account: {
         id: accountId,
         email: acctRow?.email ?? null,
-        planName: ent ? planSpec(ent.plan).name : 'Free',
-        planId: ent?.plan ?? 'free',
-        unlimitedHost: Boolean(ent?.unlimitedHost),
+        planName: billing?.planName ?? 'Free',
+        planId: billing?.plan ?? 'free',
+        unlimitedHost: Boolean(billing?.unlimitedHost),
+        inGracePeriod: Boolean(billing?.inGracePeriod),
+        graceUntil: billing?.subscription?.graceUntil ?? null,
         defaultParanoid: Boolean(acctRow?.default_paranoid),
         autoDeleteArchived: Boolean(acctRow?.auto_delete_archived),
         subdomainAllowed: Boolean(ent && subdomainPlanAllowed(ent)),
-        subdomainUsed: subCount?.n ?? 0,
+        subdomainUsed: billing?.usage.subdomains ?? 0,
         subdomainLimit: ent ? (ent.unlimitedHost ? null : ent.quotas.customSubdomains) : 0,
+        customDomainAllowed: Boolean(ent && (ent.unlimitedHost || ent.quotas.customDomain)),
+        linkedProviders: (linkedRows.results ?? []).map(r => r.provider).sort(),
+        providersConfigured: {
+          github: Boolean(t.env.GITHUB_CLIENT_ID && t.env.GITHUB_CLIENT_SECRET),
+          google: Boolean(t.env.GOOGLE_CLIENT_ID && t.env.GOOGLE_CLIENT_SECRET),
+        },
         limits: {
           activePages: limits.activePages,
           residents: limits.residents,
           agents: ent?.quotas.agents ?? null,
+          storageBytes: ent?.quotas.storageBytes ?? null,
+          mcpPages: ent?.quotas.mcpPages ?? null,
+          mcpCallsPerMonth: ent?.quotas.mcpCallsPerMonth ?? null,
+          relayMsPerMonth: ent?.quotas.relayMsPerMonth ?? null,
+          mediaBytesPerMonth: ent?.quotas.mediaBytesPerMonth ?? null,
         },
-        usage,
+        usage: {
+          ...usage,
+          agents: billing?.usage.agents ?? agents.length,
+          mcpPages: billing?.usage.mcpPages ?? 0,
+          mcpCalls: billing?.usage.mcpCalls ?? 0,
+          relayMs: billing?.usage.relayMs ?? 0,
+          mediaBytes: billing?.usage.mediaBytes ?? 0,
+          storageBytes: billing?.usage.storageBytes ?? 0,
+          resetsAt: billing?.usage.resetsAt ?? null,
+        },
       },
+      billing: billing ? {
+        plan: billing.plan,
+        billingPlan: billing.billingPlan,
+        planName: billing.planName,
+        tagline: billing.tagline,
+        unlimitedHost: billing.unlimitedHost,
+        inGracePeriod: billing.inGracePeriod,
+        premiumGrant: billing.premiumGrant,
+        subscription: billing.subscription,
+        payg: billing.payg,
+        checkoutLive: billing.checkoutLive,
+        portalLive: billing.portalLive,
+      } : null,
+      broadcasts: (broadcastFeed.broadcasts ?? []).map(b => b.payload),
+      notices: noticesRes.results ?? [],
       homes,
       verifiedOrgs,
       pages,
+      pagesTotal: active.total,
+      pagesNextCursor: active.next_cursor,
       archived: archived.pages,
+      archivedTotal: archived.total,
+      archivedNextCursor: archived.next_cursor,
       shared,
       agents,
       grants,
     }, 200, HEADERS);
   }
 
+  // ---- Billing & Plan (read: owner + host:read agent; mutations: owner browser only) ----
+  if (sub === 'account/billing' && m === 'GET') {
+    const acctRow = await t.env.ACCOUNTS.prepare('SELECT email FROM accounts WHERE id = ?').bind(accountId).first<{ email: string | null }>().catch(() => null);
+    const data = await getAccountBillingData(t.env, accountId, acctRow?.email ?? null);
+    const { ent: _ent, ...safe } = data;
+    return json(safe, 200, HEADERS);
+  }
+  if (sub === 'account/billing/checkout' && m === 'POST') {
+    requireOwnerBrowser('Starting a subscription checkout requires your browser session.');
+    const body = await readJson(req, 4096);
+    const acctRow = await t.env.ACCOUNTS.prepare('SELECT email FROM accounts WHERE id = ?').bind(accountId).first<{ email: string | null }>().catch(() => null);
+    const checkout = await startAccountCheckout(t.env, {
+      accountId,
+      email: acctRow?.email ?? null,
+      plan: body.plan,
+      interval: body.interval,
+      customerIp: req.headers.get('CF-Connecting-IP'),
+      returnPath: '/',
+    });
+    return json({ id: checkout.id, url: checkout.url }, 200, HEADERS);
+  }
+  if (sub === 'account/billing/portal' && m === 'POST') {
+    requireOwnerBrowser('Opening the billing portal requires your browser session.');
+    const portal = await startAccountPortal(t.env, accountId, '/');
+    return json({ url: portal.customer_portal_url }, 200, HEADERS);
+  }
+  if (sub === 'account/billing/payg' && m === 'POST') {
+    requireOwnerBrowser('Changing pay-as-you-go spend settings requires your browser session.');
+    const body = await readJson(req, 4096);
+    const updated = await updateAccountPayg(t.env, accountId, body);
+    return json({ ok: true, ...updated }, 200, HEADERS);
+  }
+
+  // ---- Custom Domains & Subdomains (read + non-financial manage allowed for granted Home agents) ----
+  if (sub === 'account/domains' && m === 'GET') {
+    return json(await listAccountDomainsData(t.env, accountId), 200, HEADERS);
+  }
+  if (sub === 'account/domains/subdomains/check' && m === 'GET') {
+    const name = url.searchParams.get('name') ?? '';
+    const tendrilId = url.searchParams.get('tendril_id');
+    return json(await checkSubdomainAvailability(t.env, name, tendrilId && TENDRIL_ID_RE.test(tendrilId) ? tendrilId : null), 200, HEADERS);
+  }
+  if (sub === 'account/domains' && m === 'POST') {
+    const body = await readJson(req, 4096);
+    const created = await connectAccountCustomDomain(t.env, accountId, String(body.tendril_id ?? '').trim(), String(body.hostname ?? ''));
+    return json(created, 201, HEADERS);
+  }
+  if (sub === 'account/domains/verify' && m === 'POST') {
+    const body = await readJson(req, 4096);
+    const verified = await verifyAccountCustomDomain(t.env, accountId, String(body.hostname ?? ''));
+    return json(verified, 200, HEADERS);
+  }
+  if (sub === 'account/domains/delete' && m === 'POST') {
+    const body = await readJson(req, 4096);
+    const deleted = await deleteAccountCustomDomain(t.env, accountId, String(body.hostname ?? ''));
+    return json(deleted, 200, HEADERS);
+  }
+
+  // ---- Connections (Hosted MCP, External OAuth, OAuth Clients) ----
+  if (sub === 'account/connections' && m === 'GET') {
+    const now = Date.now();
+    const [mcpRows, oauthRows, external] = await Promise.all([
+      t.env.ACCOUNTS.prepare(`SELECT c.page_id, c.grant_id, c.handle, c.label, g.client_id
+        FROM mcp_connections c
+        JOIN integration_oauth_grants g ON g.id = c.grant_id
+        JOIN tendrils t ON t.id = c.page_id
+        WHERE c.account_id = ? AND t.owner_account = c.account_id AND t.state = 'active' AND g.revoked_at IS NULL AND g.expires_at > ?
+        ORDER BY c.page_id LIMIT 50`).bind(accountId, now)
+        .all<{ page_id: string; grant_id: string; handle: string; label: string; client_id: string }>().catch(() => ({ results: [] })),
+      t.env.ACCOUNTS.prepare(
+        'SELECT id, client_id, resource, scope, expires_at, revoked_at, created_at FROM integration_oauth_grants WHERE account_id = ? ORDER BY created_at DESC LIMIT 100',
+      ).bind(accountId)
+        .all<{ id: string; client_id: string; resource: string; scope: string; expires_at: number; revoked_at: number | null; created_at: number }>().catch(() => ({ results: [] })),
+      mcpListExternalConnections(t.env, accountId).catch(() => ({ connections: [], providers: [] })),
+    ]);
+    return json({
+      mcpPages: mcpRows.results ?? [],
+      external,
+      oauthClients: (oauthRows.results ?? []).map(g => ({
+        id: g.id,
+        clientId: g.client_id,
+        resource: g.resource,
+        scope: g.scope,
+        expiresAt: g.expires_at,
+        active: g.revoked_at === null && g.expires_at > now,
+      })),
+    }, 200, HEADERS);
+  }
+  const revokeOAuthMatch = /^account\/oauth-clients\/([^/]+)\/revoke$/.exec(sub);
+  if (revokeOAuthMatch && m === 'POST') {
+    requireOwnerBrowser('Revoking OAuth clients requires your browser session.');
+    await t.env.ACCOUNTS.prepare(
+      'UPDATE integration_oauth_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND account_id = ?',
+    ).bind(Date.now(), decodeURIComponent(revokeOAuthMatch[1]), accountId).run();
+    return json({ revoked: true, id: revokeOAuthMatch[1] }, 200, HEADERS);
+  }
+  const revokeExternalMatch = /^account\/connections\/external\/(oc_[a-z2-7]{26})\/revoke$/.exec(sub);
+  if (revokeExternalMatch && m === 'POST') {
+    requireOwnerBrowser('Revoking external connections requires your browser session.');
+    await revokeOutboundConnection(t.env, accountId, revokeExternalMatch[1]);
+    return json({ revoked: true, id: revokeExternalMatch[1] }, 200, HEADERS);
+  }
+
+  // ---- Pages Lifecycle, Blueprints, Activity, Subdomains, Forks, Agents ----
   if (sub === 'account/pages/bulk' && m === 'POST') {
     const body = await readJson(req, 16 * 1024);
     const action = typeof body.action === 'string' ? body.action : '';
-    const results = await bulkLifecycle(t.env, accountId, action, body.ids, `owner:${accountId}`,
+    const results = await bulkLifecycle(t.env, accountId, action, body.ids, actor,
       id => removeOwnedPage(t.env, accountId, id));
     return json({ action, results, usage: await lifecycleUsage(t.env, accountId) }, 200, HEADERS);
+  }
+
+  if (sub === 'account/pages/from-blueprint' && m === 'POST') {
+    const body = await readJson(req, 512 * 1024);
+    const blueprint = body.blueprint ?? body;
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
+    const sourcePageId = typeof body.sourcePageId === 'string' && body.sourcePageId.trim() ? body.sourcePageId.trim() : undefined;
+    const visibility = typeof body.visibility === 'string' ? body.visibility as 'private' | 'public-read' | 'public-write' : undefined;
+    const created = await createPageFromBlueprint(t.env, accountId, { blueprint, sourcePageId, name, visibility });
+    return json(created, 201, HEADERS);
   }
 
   if (sub === 'account/settings' && (m === 'PATCH' || m === 'POST')) {
@@ -143,13 +360,28 @@ export async function handleHomeAccountRequest(
   }
 
   if (sub === 'account/agents/join' && m === 'POST') {
+    requireOwnerBrowser('Creating an agent join code requires your browser session.');
     return json(await createJoinCode(t.env, accountId), 201, HEADERS);
   }
 
   const revokeMatch = /^account\/agents\/(ag_[a-z2-7]{26})\/revoke$/.exec(sub);
   if (revokeMatch && m === 'POST') {
+    requireOwnerBrowser('Revoking an agent requires your browser session.');
     if (!await revokeAgent(t.env, revokeMatch[1], accountId)) throw new HttpError(404, 'not_found', 'No such agent');
     return json({ revoked: true, agent_id: revokeMatch[1] }, 200, HEADERS);
+  }
+
+  const activityMatch = /^account\/t\/([a-z2-7]{12})\/activity$/.exec(sub);
+  if (activityMatch && m === 'GET') {
+    const owned = await t.env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id = ? AND owner_account = ?')
+      .bind(activityMatch[1], accountId).first<{ id: string }>();
+    if (!owned) throw new HttpError(404, 'not_found', 'Page not found in your account.');
+    const res = await t.env.TENDRIL.get(t.env.TENDRIL.idFromName(activityMatch[1])).fetch(new Request('https://tendril.internal/account/activity', {
+      headers: { 'x-account-id': accountId },
+      signal: AbortSignal.timeout(3000),
+    }));
+    if (!res.ok) throw new HttpError(res.status, 'activity_unavailable', 'Could not read page activity.');
+    return json(await res.json(), 200, HEADERS);
   }
 
   const grantMatch = /^account\/t\/([a-z2-7]{12})\/agents$/.exec(sub);
@@ -166,7 +398,7 @@ export async function handleHomeAccountRequest(
   if (subMatch && m === 'POST') {
     const body = await readJson(req, 4096);
     const rawSub = body.subdomain === undefined || body.subdomain === null ? null : typeof body.subdomain === 'string' ? body.subdomain : null;
-    const result = await setPageSubdomain(t.env, accountId, subMatch[1], rawSub, `owner:${accountId}`, {
+    const result = await setPageSubdomain(t.env, accountId, subMatch[1], rawSub, actor, {
       reassign: body.reassign === true,
       swap: body.swap === true,
     });
@@ -189,6 +421,7 @@ export async function handleHomeAccountRequest(
   }
 
   if (sub === 'account/home' && m === 'POST') {
+    requireOwnerBrowser('Changing Home Tendril pointers requires your browser session.');
     const body = await readJson(req, 4096);
     const action = typeof body.action === 'string' ? body.action : 'set';
     const pageId = typeof body.page_id === 'string' ? body.page_id.trim() : typeof body.pageId === 'string' ? body.pageId.trim() : '';
@@ -200,12 +433,20 @@ export async function handleHomeAccountRequest(
   }
 
   if (sub === 'account/home/provision' && m === 'POST') {
+    requireOwnerBrowser('Provisioning a Home Tendril requires your browser session.');
     const body = await readJson(req, 4096).catch(() => ({}));
     const name = isPlainObject(body) && typeof body.name === 'string' ? body.name.trim() : undefined;
     const org = isPlainObject(body) && typeof body.org === 'string' && body.org.trim() ? body.org.trim() : null;
     const mode: StewardMode = isPlainObject(body) && body.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
     const created = await provisionHomeWithSteward(t.env, { accountId, name, org, mode });
     return json(created, 201, HEADERS);
+  }
+
+  if (sub === 'account/delete' && m === 'POST') {
+    requireOwnerBrowser('Deleting your account requires your browser session.');
+    const body = await readJson(req, 4096);
+    await deleteAccountWithChecks(t.env, accountId, typeof body.confirm === 'string' ? body.confirm : '');
+    return json({ deleted: true }, 200, HEADERS);
   }
 
   throw new HttpError(404, 'not_found');

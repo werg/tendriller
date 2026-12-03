@@ -1,7 +1,7 @@
 import type { Env } from "../env";
 import { serviceSession } from "./auth";
 import { sessionCookieHeader } from "./local-auth";
-import { errorResponse, readBody } from "../http";
+import { errorResponse, HttpError, readBody } from "../http";
 import { publicBase } from "../urls";
 
 type FileRow = { hash: string; size: number };
@@ -16,6 +16,27 @@ function base64(bytes: Uint8Array): string {
 function stub(env: Env, id: string): DurableObjectStub { return env.TENDRIL.get(env.TENDRIL.idFromName(id)); }
 function accountRequest(account: string, path: string, method = "GET"): Request {
   return new Request(`https://tendril.internal/account/${path}`, { method, headers: { "x-account-id": account } });
+}
+
+export async function deleteAccountWithChecks(env: Env, account: string, confirm: string): Promise<void> {
+  if (confirm !== "DELETE") throw new HttpError(400, "bad_request", "Type DELETE to confirm.");
+  const activeSub = await env.ACCOUNTS.prepare(
+    "SELECT status, cancel_at_period_end FROM subscriptions WHERE account_id = ? AND status IN ('active', 'trialing', 'past_due') AND COALESCE(cancel_at_period_end, 0) = 0",
+  ).bind(account).first<{ status: string; cancel_at_period_end: number }>().catch(() => null);
+  if (activeSub) {
+    throw new HttpError(409, "active_subscription", "Cancel your active subscription in Billing before deleting your account so you are not billed again.");
+  }
+  await env.ACCOUNTS.prepare("UPDATE accounts SET deleting_at = COALESCE(deleting_at, ?) WHERE id = ?")
+    .bind(Date.now(), account).run();
+  const rows = await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE owner_account = ?").bind(account).all<{ id: string }>();
+  const results = await Promise.allSettled(rows.results.map(async row => {
+    const response = await stub(env, row.id).fetch(accountRequest(account, "delete", "POST"));
+    if (!response.ok) throw new Error(`Deletion failed for ${row.id}`);
+  }));
+  if (results.some(result => result.status === "rejected")) {
+    throw new HttpError(503, "retry", "Some tendrils could not be deleted. Retry account deletion.");
+  }
+  await env.ACCOUNTS.prepare("DELETE FROM accounts WHERE id = ?").bind(account).run();
 }
 
 export async function accountData(req: Request, env: Env, url: URL): Promise<Response> {
@@ -64,16 +85,12 @@ export async function accountData(req: Request, env: Env, url: URL): Promise<Res
   if (url.pathname === "/dashboard/delete" && req.method === "POST") {
     if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) return errorResponse(403, "bad_origin");
     const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
-    if (form.get("confirm") !== "DELETE") return errorResponse(400, "bad_request", "Type DELETE to confirm");
-    await env.ACCOUNTS.prepare("UPDATE accounts SET deleting_at = COALESCE(deleting_at, ?) WHERE id = ?")
-      .bind(Date.now(), account).run();
-    const rows = await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE owner_account = ?").bind(account).all<{ id: string }>();
-    const results = await Promise.allSettled(rows.results.map(async row => {
-      const response = await stub(env, row.id).fetch(accountRequest(account, "delete", "POST"));
-      if (!response.ok) throw new Error(`Deletion failed for ${row.id}`);
-    }));
-    if (results.some(result => result.status === "rejected")) return errorResponse(503, "retry", "Some tendrils could not be deleted. Retry account deletion.");
-    await env.ACCOUNTS.prepare("DELETE FROM accounts WHERE id = ?").bind(account).run();
+    try {
+      await deleteAccountWithChecks(env, account, form.get("confirm") ?? "");
+    } catch (err) {
+      if (err instanceof HttpError) return errorResponse(err.status, err.code, err.message);
+      throw err;
+    }
     return new Response(null, { status: 303, headers: { Location: "/", "Set-Cookie": sessionCookieHeader("", 0, env) } });
   }
   return errorResponse(404, "not_found");
