@@ -1,3 +1,4 @@
+import { isSigningPublicKeyHex } from '@chronolog/peer-session/browser';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve, relative, isAbsolute } from 'node:path';
 import { hash } from './evidence.mjs';
@@ -66,7 +67,7 @@ export function loadObserverConfig(path, request) {
   } else if (descriptor) same(descriptor.payload?.applicationId, applicationId, 'descriptor-application');
   if (config.native) {
     deviceId = typeof config.native.deviceId === 'string' ? config.native.deviceId : recordFile(project, config.native.deviceId).value;
-    if (!/^[a-f0-9]{64}$/.test(need(deviceId, 'native-device-id'))) throw new MeasurementError('native-device-id-format', 'failed');
+    if (!isSigningPublicKeyHex(need(deviceId, 'native-device-id'))) throw new MeasurementError('native-device-id-format', 'failed');
     if (config.native.module !== undefined || config.native.export !== undefined || config.native.profile !== undefined)
       throw new MeasurementError('native-workspace-attachment-required', 'failed');
   }
@@ -103,6 +104,7 @@ export function processMeasurement(project, config) {
 
 /** A desired transport or stale file is not an observed live connection. */
 export function relayTransportMeasurement(record, { process, pageId, deviceId, remoteDeviceId, at = Date.now() }) {
+  if (![deviceId, remoteDeviceId].every(isSigningPublicKeyHex) || deviceId === remoteDeviceId) throw new MeasurementError('relay-device-format', 'failed');
   if (!record || typeof record !== 'object') throw new MeasurementError('relay-transport-evidence');
   same(record.protocol, 'tendriller-relay-observation-v1', 'relay-observation-protocol');
   for (const [key, value] of Object.entries({ pid: process.pid, birth: process.birth, pageId, deviceId, remoteDeviceId }))

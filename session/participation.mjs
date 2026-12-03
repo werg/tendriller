@@ -938,7 +938,7 @@ export function participateApplication(session, {
     async call(name, args = []) {
       // A tab's call room links the other joined call members directly (`preferPeers`); `[]` clears.
       if (name === 'participation.preferPeers') {
-        const ids = Array.isArray(args?.[0]) ? args[0].filter(id => typeof id === 'string' && /^[0-9a-f]{64}$/u.test(id)) : [];
+        const ids = Array.isArray(args?.[0]) ? args[0].filter(id => typeof id === 'string' && /^[0-9a-f]{3904}$/u.test(id)) : [];
         preferPeers(ids);
         return { preferred: [...preferred] };
       }

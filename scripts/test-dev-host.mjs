@@ -44,7 +44,7 @@ let handle = input.handle;
 if (!handle) {
   const { generateKeyPairSync } = await import('node:crypto');
   const publicKey = Buffer.from(signingPublicKey(crypto.getRandomValues(new Uint8Array(32)))).toString('base64url');
-  // Agents register their X25519 key-wrap key with their signing key; members wrap page keys to it.
+  // Agents register their X-Wing key-wrap key with their signing key; members wrap page keys to it.
   const wrapKey = generateWrapKeys().publicKey;
   const agent = await registerAgent(input.serviceOrigin, { owner: input.owner, handle: 'local-host-smoke', publicKey, wrapKey });
   const created = await createAgentClient({ service: input.serviceOrigin, token: agent.token }).pages.create({ name: 'Local host smoke' });

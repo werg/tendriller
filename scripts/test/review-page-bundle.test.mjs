@@ -9,7 +9,7 @@ import { installReviewFixtureSources } from '../review/fixture.mjs';
 // The signed page and its Worker must bundle for the browser from the enumerated public fixture sources, with
 // every named import present in the current public contract. This checks composition, not browser behavior.
 const root = resolve(import.meta.dirname, '../..');
-const core = { 'home-unlock': 'session/home-unlock.mjs', 'browser-owner': 'session/browser.mjs', 'worker-owner': 'session/worker.mjs', participation: 'session/participation.mjs',
+const core = { 'home-sharing': 'session/home-sharing.mjs', 'home-unlock': 'session/home-unlock.mjs', 'browser-owner': 'session/browser.mjs', 'worker-owner': 'session/worker.mjs', participation: 'session/participation.mjs',
   authority: 'contract/authority.mjs', peers: 'contract/peers.mjs', admission: 'session/admission.mjs', setup: 'contract/setup.mjs',
   branches: 'session/branches.mjs', 'browser-branches': 'session/browser-branches.mjs', publication: 'session/publication.mjs', '': 'contract/index.mjs' };
 test('the review page and Worker bundle from copied fixture sources using only current public imports', async t => {

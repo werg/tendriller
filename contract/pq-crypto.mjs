@@ -9,8 +9,9 @@ export const SIGNATURE_BYTES = 3309;
 export const WRAP_PUBLIC_KEY_BYTES = 1216;
 export const WRAP_ENCAPSULATED_KEY_BYTES = 1120;
 export const WRAP_ALGORITHM = 'XWing-HKDF-SHA256-A256GCM';
-const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', { fatal: true });
+// Package imports remain inert in browser-less tool/inspection contexts.
+const encodeUtf8 = value => new TextEncoder().encode(value);
+const decodeUtf8 = bytes => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 const source = value => Uint8Array.from(value).buffer;
 export const bytesToHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 export function hexToBytes(hex) {
@@ -33,16 +34,23 @@ export function signingPublicKey(seed) {
   const pair = ml_dsa65.keygen(seed);
   try { return Uint8Array.from(pair.publicKey); } finally { pair.secretKey.fill(0); }
 }
+function signingContext(context) {
+  if (typeof context !== 'string' || !context) throw new TypeError('A signing context is required');
+  const bytes = encodeUtf8(context);
+  if (bytes.length > 255) throw new TypeError('Signing context exceeds 255 bytes');
+  return bytes;
+}
 export function signBytes(seed, message, context) {
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new TypeError('ML-DSA-65 seed must be 32 bytes');
+  const domain = signingContext(context);
   const pair = ml_dsa65.keygen(seed);
-  try { return ml_dsa65.sign(message, pair.secretKey, { context: encoder.encode(context) }); }
+  try { return ml_dsa65.sign(message, pair.secretKey, { context: domain }); }
   finally { pair.secretKey.fill(0); }
 }
 export function verifyBytes(publicKey, message, signature, context) {
   if (!(publicKey instanceof Uint8Array) || !(signature instanceof Uint8Array) ||
       publicKey.length !== SIGNING_PUBLIC_KEY_BYTES || signature.length !== SIGNATURE_BYTES) return false;
-  try { return ml_dsa65.verify(signature, message, publicKey, { context: encoder.encode(context) }); }
+  try { return ml_dsa65.verify(signature, message, publicKey, { context: signingContext(context) }); }
   catch { return false; }
 }
 export function generateWrapKeys(seed) {
@@ -67,14 +75,15 @@ async function wrappingKey(sharedSecret, encapsulation, publicKey, aad, usage) {
 }
 function contextBytes(context) {
   if (typeof context !== 'string' || !context || context.length > 8192) throw new TypeError('Invalid wrapping context');
-  return encoder.encode(`tendriller/xwing-wrap/v1\0${context}`);
+  return encodeUtf8(`tendriller/xwing-wrap/v1\0${context}`);
 }
 export async function sealWrapBytes(publicKeyHex, bytes, context) {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected wrapping bytes');
+  const aad = contextBytes(context);
   const publicKey = hexToBytes(publicKeyHex);
   if (publicKey.length !== WRAP_PUBLIC_KEY_BYTES) throw new TypeError('X-Wing public key must be 1216 bytes');
   const { cipherText: encapsulation, sharedSecret } = ml_kem768_x25519.encapsulate(publicKey);
-  const aad = contextBytes(context), iv = crypto.getRandomValues(new Uint8Array(12));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
   const plaintext = Uint8Array.from(bytes);
   try {
     const key = await wrappingKey(sharedSecret, encapsulation, publicKey, aad, 'encrypt');
@@ -84,6 +93,7 @@ export async function sealWrapBytes(publicKeyHex, bytes, context) {
 }
 export async function openWrapBytes(privateKey, publicKeyHex, envelope, context) {
   if (!(privateKey instanceof Uint8Array) || privateKey.length !== 32) throw new TypeError('X-Wing seed must be 32 bytes');
+  const aad = contextBytes(context);
   const env = typeof envelope === 'string' ? JSON.parse(envelope) : envelope;
   if (!env || env.v !== 1 || env.alg !== WRAP_ALGORITHM || typeof env.enc !== 'string' || env.enc.length !== WRAP_ENCAPSULATED_KEY_BYTES * 2 ||
       typeof env.iv !== 'string' || typeof env.ct !== 'string' || env.ct.length > 2 * 1024 * 1024 || Object.keys(env).sort().join() !== 'alg,ct,enc,iv,v') throw new TypeError('Invalid X-Wing envelope');
@@ -92,7 +102,7 @@ export async function openWrapBytes(privateKey, publicKeyHex, envelope, context)
   const pair = ml_kem768_x25519.keygen(privateKey);
   try { if (bytesToHex(pair.publicKey) !== publicKeyHex) throw new TypeError('X-Wing key pair mismatch'); }
   finally { pair.secretKey.fill(0); }
-  const sharedSecret = ml_kem768_x25519.decapsulate(encapsulation, privateKey), aad = contextBytes(context);
+  const sharedSecret = ml_kem768_x25519.decapsulate(encapsulation, privateKey);
   let plaintext;
   try {
     const key = await wrappingKey(sharedSecret, encapsulation, publicKey, aad, 'decrypt');
@@ -102,12 +112,12 @@ export async function openWrapBytes(privateKey, publicKeyHex, envelope, context)
 }
 
 export async function sealWrapPayload(publicKeyHex, payload, context) {
-  const bytes = encoder.encode(JSON.stringify(payload));
+  const bytes = encodeUtf8(JSON.stringify(payload));
   try { return await sealWrapBytes(publicKeyHex, bytes, context); }
   finally { bytes.fill(0); }
 }
 export async function openWrapPayload(privateKey, publicKeyHex, envelope, context) {
   const bytes = await openWrapBytes(privateKey, publicKeyHex, envelope, context);
-  try { return JSON.parse(decoder.decode(bytes)); }
+  try { return JSON.parse(decodeUtf8(bytes)); }
   finally { bytes.fill(0); }
 }

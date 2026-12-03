@@ -14,7 +14,7 @@ test('relay probe requires both actual paired lanes and binary traffic, and forg
     message(data) { this.dispatchEvent(new MessageEvent('message', { data })); }
     close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
   }
-  const deviceId = 'aa'.repeat(32), remoteDeviceId = 'bb'.repeat(32), records = [];
+  const deviceId = 'aa'.repeat(1952), remoteDeviceId = deviceId.slice(0, -2) + 'bb', records = [];
   const api = 'https://staging.example/api/agent/pages/' + 'a'.repeat(12);
   const Observed = observeRelaySockets(Socket, { api, deviceId, remoteDeviceId, record: value => records.push(value) });
   const route = lane => api.replace('https:', 'wss:') + '/peers/relay?channel=private-channel&peerId=' + deviceId + '&remotePeerId=' + remoteDeviceId + '&lane=' + lane + '&token=NEVER_RECORD';
@@ -33,7 +33,7 @@ test('relay probe requires both actual paired lanes and binary traffic, and forg
 
 test('relay construction, wrong application, or mismatched session never establishes a measured transport', () => {
   class Socket extends EventTarget { readyState = 1; send() {} }
-  const deviceId = 'aa'.repeat(32), remoteDeviceId = 'bb'.repeat(32), records = [];
+  const deviceId = 'aa'.repeat(1952), remoteDeviceId = 'bb'.repeat(1952), records = [];
   const Observed = observeRelaySockets(Socket, { api: 'https://staging.example/api/agent/pages/' + 'a'.repeat(12), deviceId, remoteDeviceId, record: value => records.push(value) });
   new Observed('wss://other.example/api/agent/pages/' + 'a'.repeat(12) + '/peers/relay'); assert.equal(records.length, 0);
   const route = lane => 'wss://staging.example/api/agent/pages/' + 'a'.repeat(12) + '/peers/relay?channel=x&peerId=' + deviceId + '&remotePeerId=' + remoteDeviceId + '&lane=' + lane;
@@ -46,7 +46,7 @@ test('relay construction, wrong application, or mismatched session never establi
 });
 
 test('observer validates protocol, live process binding, peer identities, freshness and actual paired traffic', () => {
-  const expected = { process: { pid: 42, birth: '123' }, pageId: 'a'.repeat(12), deviceId: 'aa'.repeat(32), remoteDeviceId: 'bb'.repeat(32), at: Date.now() };
+  const expected = { process: { pid: 42, birth: '123' }, pageId: 'a'.repeat(12), deviceId: 'aa'.repeat(1952), remoteDeviceId: 'bb'.repeat(1952), at: Date.now() };
   const record = { protocol: 'tendriller-relay-observation-v1', pid: 42, birth: '123', pageId: expected.pageId,
     deviceId: expected.deviceId, remoteDeviceId: expected.remoteDeviceId, observedAt: new Date(expected.at).toISOString(), transport: 'websocket-relay',
     pairs: [[{ lane: 'reliable', open: true, paired: true, closed: false, session: 'a'.repeat(36), sent: 1, received: 1 },
@@ -70,7 +70,7 @@ test('failed close invalidation terminates the instrumented process so a stale p
     import { writeFileSync } from 'node:fs';
     class Socket extends EventTarget { readyState = 1; send() {} }
     let fail = false;
-    const deviceId = 'aa'.repeat(32), remoteDeviceId = 'bb'.repeat(32);
+    const deviceId = 'aa'.repeat(1952), remoteDeviceId = 'bb'.repeat(1952);
     const Observed = observeRelaySockets(Socket, { api: 'https://staging.example/api/agent/pages/aaaaaaaaaaaa', deviceId, remoteDeviceId,
       onFailure: () => process.exit(74), record: value => { if (fail) throw Error('write failed'); writeFileSync(${JSON.stringify(output)}, JSON.stringify(value)); } });
     const route = lane => 'wss://staging.example/api/agent/pages/aaaaaaaaaaaa/peers/relay?channel=x&peerId=' + deviceId + '&remotePeerId=' + remoteDeviceId + '&lane=' + lane;
@@ -83,4 +83,17 @@ test('failed close invalidation terminates the instrumented process so a stale p
   assert.equal(child.status, 74); assert.equal(child.stdout, ''); assert.equal(child.stderr, '');
   assert.equal(JSON.parse(readFileSync(output)).transport, 'websocket-relay');
   assert.equal(existsSync('/proc/' + child.pid), false, 'observer process measurement rejects the stale file because its owner is gone');
+});
+
+
+test('relay instrumentation and evidence reject classical-sized and noncanonical signing identities', () => {
+  class Socket extends EventTarget { readyState = 1; send() {} }
+  const deviceId = 'aa'.repeat(1952), remoteDeviceId = deviceId.slice(0, -2) + 'bb';
+  const options = { api: 'https://staging.example/api/agent/pages/aaaaaaaaaaaa', deviceId, remoteDeviceId, record() {} };
+  for (const invalid of [deviceId.slice(0, 64), deviceId.toUpperCase(), 'zz' + deviceId.slice(2)]) {
+    assert.throws(() => observeRelaySockets(Socket, { ...options, deviceId: invalid }), /measured signing identities/);
+    assert.throws(() => observeRelaySockets(Socket, { ...options, remoteDeviceId: invalid }), /measured signing identities/);
+    assert.throws(() => relayTransportMeasurement({}, { deviceId: invalid, remoteDeviceId }), /relay-device-format/);
+  }
+  assert.throws(() => observeRelaySockets(Socket, { ...options, remoteDeviceId: deviceId }), /measured signing identities/);
 });

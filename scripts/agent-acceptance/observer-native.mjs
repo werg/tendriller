@@ -10,7 +10,7 @@ import { hash } from './evidence.mjs';
 export function requireAuthoredProofSDK(sdk) {
   if (['decodeLogGenesis', 'genesisLogId', 'decodeEncryptedEnvelope', 'encryptedEnvelopeDigest',
     'decodeSignedOperation', 'verifySignedOperation', 'verifyRecord', 'recordDigest', 'encodeRecord', 'decodeRecord',
-    'bytesToHex', 'hexToBytes'].some(name => typeof sdk?.[name] !== 'function')) {
+    'bytesToHex', 'hexToBytes', 'isSigningPublicKeyHex'].some(name => typeof sdk?.[name] !== 'function')) {
     throw new MeasurementError('authored-public-proof-sdk-unavailable');
   }
 }
@@ -46,17 +46,17 @@ export async function verifiedAuthority(genesisRecord, pinned, sdk, permissionsO
 }
 
 /**
- * Verify a Chronolog v2 signed encrypted outer envelope against verified genesis/permissions.
- * Does not decrypt the inner core; binds logId, opId, author, epoch, and writer grant.
+ * Validate an exported encrypted envelope against selected genesis/permissions.
+ * Checks logId, opId, author, epoch and writer grant; does not decrypt or verify the inner signature.
  */
-export async function verifySignedOperation(rawEnvelope, authority, sdk) {
+export async function verifyEnvelopeScope(rawEnvelope, authority, sdk) {
   const raw = toBytes(rawEnvelope, sdk);
   const env = sdk.decodeEncryptedEnvelope(raw);
   same(env.version, 1, 'operation-envelope-version');
   same(sdk.bytesToHex(env.logId), authority.logId, 'operation-authority-application');
   const opId = sdk.bytesToHex(env.opId);
   const author = sdk.bytesToHex(env.author);
-  if (!/^[a-f0-9]{64}$/.test(opId) || !/^[a-f0-9]{64}$/.test(author) || !Number.isSafeInteger(env.epoch) || env.epoch < 0) {
+  if (!/^[a-f0-9]{64}$/.test(opId) || !sdk.isSigningPublicKeyHex(author) || !Number.isSafeInteger(env.epoch) || env.epoch < 0) {
     throw new MeasurementError('operation-envelope-scope', 'failed');
   }
   const grant = authority.grant(author);
@@ -99,7 +99,7 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
     const stateOpId = state.opId;
     same(stateOpId, handle.id, 'operation-proposal-id');
     if (operationId !== stateOpId) same(state.operationId, operationId, 'requested-operation-id');
-    if (typeof session.exportFacts !== 'function') throw new MeasurementError('signed-operation-evidence-unsupported');
+    if (typeof session.exportFacts !== 'function') throw new MeasurementError('encrypted-envelope-evidence-unsupported');
     const facts = await session.exportFacts();
     const envelopes = facts.encryptedEnvelopes ?? [];
     const parsed = [];
@@ -114,9 +114,9 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
     }
     const chosen = need(
       parsed.find(item => !expectedProofHash || hash(item.bytes) === expectedProofHash),
-      'original-signed-operation-envelope',
+      'original-encrypted-operation-envelope',
     );
-    await verifySignedOperation(chosen.bytes, authority, sdk);
+    await verifyEnvelopeScope(chosen.bytes, authority, sdk);
     for (const evidence of state.retained) {
       await sdk.verifyRecord('operation-retention', evidence, evidence.payload.peer);
       same(evidence.payload.applicationId, config.applicationId, 'retention-application');
@@ -130,9 +130,9 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
       state,
       envelope: { record: Buffer.from(chosen.bytes).toString('hex') },
       proofHash: hash(chosen.bytes),
-      signatureVerified: true,
+      envelopeScopeVerified: true,
       inspectionSource: 'authorized-public-exportFacts',
-      proofScope: 'Encrypted v2 operation envelope, proposal digest and writer grant; operation ID, reducer execution and revisable outcome are local session observations, not independent decrypted-core verification',
+      proofScope: 'Encrypted operation envelope scope, proposal digest and writer grant; inner ML-DSA signature, operation ID, reducer execution and revisable outcome remain session observations, not independent decrypted-core verification',
     };
     if (config.query.operationId === null) {
       const view = await session.readView(), events = [];
@@ -177,7 +177,7 @@ export async function probe(config, options, { packages = importReviewPackages, 
     await sessionMeasurement(session, config, sdk);
     let operationId = options.operationId, author = options.author, waiterInterrupted = false;
     if (options.action === 'submit' || options.action === 'submit-lost') {
-      if (typeof session.exportFacts !== 'function') throw new MeasurementError('signed-operation-evidence-unsupported');
+      if (typeof session.exportFacts !== 'function') throw new MeasurementError('encrypted-envelope-evidence-unsupported');
       const operation = await session.command(options.command, options.input, { operationId });
       const saved = await operation.inspect();
       same(saved.stored, true, 'submission-not-stored');

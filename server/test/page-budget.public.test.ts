@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../src/ids';
 import type { Tendril } from '../src/tendril';
-import { create, inDO, ownerHeaders, req, type Handle } from './helpers';
+import { testWrapKey, create, inDO, ownerHeaders, req, type Handle } from './helpers';
 import { bytesToHex, createLogGenesis, createSigningIdentity } from '@chronolog/peer-session';
 import { encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
@@ -125,7 +125,7 @@ describe('page request budgets follow admission', () => {
 
   it('passes a pending device\'s control sync on the control lane while the page budget is exhausted, within a strict per-principal allowance', async () => {
     const h = await create(), signer = await createSigningIdentity();
-    const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: '07'.repeat(32) } });
+    const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: testWrapKey() } });
     const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(h.page_url).origin },
       body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes), casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),

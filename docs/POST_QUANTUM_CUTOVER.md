@@ -23,11 +23,16 @@ legacy verifier, algorithm negotiation, or upgrade path.
 - Qualify actual Node, browser and Worker consumers against the exact clean
   archive bytes and update source-linked contributor guidance.
 
+Implementation details, exact key formats and remaining external boundaries are
+recorded in [Post-quantum security](POST_QUANTUM_SECURITY.md). The optional
+classical device-registry proof profile is disabled; verified full replay remains
+the supported sharing path.
+
 ## Implementation checklist
 
-- [ ] Replace workspace/device and host signing interfaces and validators.
-- [ ] Replace OAuth hosted-key and connection handoff encryption.
-- [ ] Update broadcasts, SDK types, generated contracts and examples.
+- [x] Replace workspace/device and host signing interfaces and validators.
+- [x] Replace OAuth hosted-key and connection handoff encryption.
+- [x] Update broadcasts, SDK types, generated contracts and examples.
 - [ ] Pin clean Chronolog archives and package-lock integrity values.
 - [ ] Run required build, declaration, boundary and consumer gates.
 - [ ] Record focused and full test results in the draft PR.

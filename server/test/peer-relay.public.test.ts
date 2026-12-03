@@ -6,7 +6,7 @@ import { advance, api, create, inDO, req, runAlarm, stub, type Handle } from './
 import { closeRelay, handleRelayMessage, nextRelayDeadline } from '../src/peer-relay';
 import { createTestPage } from './public-fixture';
 
-const left = 'ab'.repeat(32), right = 'cd'.repeat(32), other = 'ef'.repeat(32);
+const left = 'ab'.repeat(1952), right = 'cd'.repeat(1952), other = 'ef'.repeat(1952);
 const headers = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RELAY_PROTOCOL };
 const path = (channel: string, peerId = left, remotePeerId = right, lane = 'reliable') =>
   `peers/relay?${new URLSearchParams({ channel, peerId, remotePeerId, lane })}`;

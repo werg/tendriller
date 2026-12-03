@@ -1,6 +1,9 @@
+import { isSigningPublicKeyHex } from '@chronolog/peer-session';
 import { canonicalJson, CollaborationError, identifier, signerId } from './protocol.mjs';
 
 const CURSOR_PROTOCOL = 'tendriller.collaboration.page.v1';
+// A task cursor binds two complete ML-DSA-65 key filters plus its captured revision.
+export const COLLABORATION_CURSOR_BYTES = 16 * 1024;
 const RECORD_BATCH = 8;
 // The facade counts primitive values and array-index keys as well as UTF-8
 // strings. These budgets compose below 1 MiB / 65,536 nodes even in snapshot(),
@@ -41,7 +44,7 @@ function source(encoded, author) {
 }
 function verified(row, view) {
   const [id, sequence, type, taskId, slotId, author, body, opId, operationId] = row;
-  if (typeof operationId !== 'string' || !operationId ||
+  if (typeof operationId !== 'string' || !operationId || !isSigningPublicKeyHex(author) ||
       !/^[0-9a-f]{64}$/u.test(opId) || !/^[0-9a-f]{64}$/u.test(view.applicationId))
     throw new CollaborationError('PROVENANCE_UNAVAILABLE', 'The selected domain record does not match authenticated proposal/actor evidence');
   return { id, sequence: integer(sequence), type, taskId, slotId, author, body: JSON.parse(body),
@@ -105,9 +108,9 @@ function pageScope(view, query, filter, options, defaultLimit, maximum) {
   const scope = { protocol: CURSOR_PROTOCOL, query, filter, revision }; let after = 0;
   if (options.cursor !== undefined) {
     try {
-      if (typeof options.cursor !== 'string' || encoder.encode(options.cursor).length > 8192) throw Error();
+      if (typeof options.cursor !== 'string' || encoder.encode(options.cursor).length > COLLABORATION_CURSOR_BYTES) throw Error();
       const cursor = JSON.parse(options.cursor), { after: position, ...previous } = cursor;
-      if (!Number.isSafeInteger(position) || position < 0 || canonicalJson(previous, 8192) !== canonicalJson(scope, 8192)) throw Error();
+      if (!Number.isSafeInteger(position) || position < 0 || canonicalJson(previous, COLLABORATION_CURSOR_BYTES) !== canonicalJson(scope, COLLABORATION_CURSOR_BYTES)) throw Error();
       after = position;
     } catch { throw new CollaborationError('CURSOR_RESET_REQUIRED', 'Capture a new reader and explicitly restart this query after its history, revision or filters change', { query }); }
   }

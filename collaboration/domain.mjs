@@ -1,9 +1,9 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
-import { canonicalJson, COLLABORATION_LIMITS, CollaborationError, identifier, signerId, validateTarget } from './protocol.mjs';
-import { readCollaborationTasks, readCollaborationResults, readCollaborationMessages, readCollaborationThread, readCollaborationTask, readCollaborationSnapshot } from './paging-read.mjs';
+import { canonicalJson, COLLABORATION_LIMITS, CollaborationError, identifier, signerId, hashId, validateTarget } from './protocol.mjs';
+import { COLLABORATION_CURSOR_BYTES, readCollaborationTasks, readCollaborationResults, readCollaborationMessages, readCollaborationThread, readCollaborationTask, readCollaborationSnapshot } from './paging-read.mjs';
 
 const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
-const id = text(160), signer = { type: 'string', pattern: '^[0-9a-f]{3904}$', minLength: 3904, maxLength: 3904 }, hash = { type: 'string', pattern: '^[0-9a-f]{64}$', minLength: 64, maxLength: 64 }, json = text(8192);
+const id = text(160), signer = { type: 'string', minLength: 3904, maxLength: 3904 }, hash = { type: 'string', minLength: 64, maxLength: 64 }, json = text(8192);
 const integer = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required });
 const parse = (value, limit = 8192) => canonicalJson(JSON.parse(value), limit);
@@ -320,7 +320,7 @@ export function createCollaborationDefinition({
     taskId: id, slotId: id, resultId: id, claimEpoch: integer, taskVersion: { type: 'integer', minimum: 1, maximum: 1 },
     claimOpId: hash, runId: id, endpointIncarnation: text(200), outcome: { type: 'string', enum: ['succeeded', 'failed'] }, content: json,
   });
-  const pageOptions = { limit: { type: 'integer', minimum: 1, maximum: 64 }, cursor: text(8192) };
+  const pageOptions = { limit: { type: 'integer', minimum: 1, maximum: 64 }, cursor: text(COLLABORATION_CURSOR_BYTES) };
 
   const queries = {
     'collab.snapshot': defineQuery({
@@ -400,14 +400,19 @@ export function createCollaborationDefinition({
           return update('handoff', `handoff:${actionId}`, taskId, slotId, { ...value, epoch: expectedEpoch + 1 });
         }),
       'collab.result': event('result', 'Retain a result under its original complete claim fence; current derived disposition may revise after late earlier operations',
-        resultInput, ({ taskId, slotId, ...value }) =>
-          update('result', compositeRecordId('result', taskId, value.resultId), taskId, slotId, { ...value, content: parse(value.content, limits.payloadBytes) })),
+        resultInput, ({ taskId, slotId, ...value }) => {
+          hashId(value.claimOpId);
+          return update('result', compositeRecordId('result', taskId, value.resultId), taskId, slotId, { ...value, content: parse(value.content, limits.payloadBytes) });
+        }),
       'collab.cancel': event('cancel', 'Request cancellation durably; existing external effects remain inspectable',
         object({ taskId: id, actionId: id, expectedVersion: integer, reason: text(1000) }),
         ({ taskId, actionId, ...value }) => update('cancel', `cancel:${actionId}`, taskId, '', value)),
       'collab.acknowledgeCancel': event('ackCancel', 'Acknowledge stopping this current claim without claiming an external effect was undone',
         object({ taskId: id, slotId: id, actionId: id, claimEpoch: integer, claimOpId: hash, runId: id, endpointIncarnation: text(200) }),
-        ({ taskId, slotId, actionId, ...value }) => update('ackCancel', `ack:${actionId}`, taskId, slotId, value)),
+        ({ taskId, slotId, actionId, ...value }) => {
+          hashId(value.claimOpId);
+          return update('ackCancel', `ack:${actionId}`, taskId, slotId, value);
+        }),
       'collab.finalize': event('finalize', 'Accept an attributed aggregate against the exact reviewed parent version and contribution set',
         object({ taskId: id, actionId: id, expectedVersion: integer, resultIds: { type: 'array', items: id, minItems: 1, maxItems: limits.slots }, content: json, allowPartial: { type: 'boolean' } }),
         ({ taskId, actionId, ...value }) => update('finalize', `finalize:${actionId}`, taskId, '', { ...value, content: parse(value.content, limits.payloadBytes) })),

@@ -1,5 +1,5 @@
 /** Optional collaboration contracts. Routing is never a grant or a privacy boundary. */
-import { SessionError, canonicalJson } from '@chronolog/peer-session';
+import { SessionError, canonicalJson, isSigningPublicKeyHex } from '@chronolog/peer-session';
 import { specificNextAction } from '../session/diagnostic-actions.mjs';
 export { canonicalJson };
 export function identifier(value, name = 'identity') {
@@ -7,7 +7,7 @@ export function identifier(value, name = 'identity') {
   return value;
 }
 export function signerId(value) {
-  if (typeof value !== 'string' || !/^[a-f0-9]{3904}$/u.test(value)) throw new CollaborationError('INVALID_SIGNER');
+  if (!isSigningPublicKeyHex(value)) throw new CollaborationError('INVALID_SIGNER');
   return value;
 }
 export function hashId(value) {

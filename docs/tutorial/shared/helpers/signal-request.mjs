@@ -204,6 +204,7 @@ export async function serveSignalRequests(session, { handle, requestTopic = 'app
       const g = crypto.randomUUID(), entry = { bytes: 0, pending: true, active: null, until: Infinity };
       recent.set(key, entry);
       entry.parts = (async () => {
+        const address = await recipientId(request.authorId);
         const scope = deadline(lifetime, 30_000, 'REQUEST_TIMEOUT'); let parts;
         try {
           if (executions.size >= MAX_CACHE) throw fail('REQUEST_BUSY');
@@ -211,9 +212,9 @@ export async function serveSignalRequests(session, { handle, requestTopic = 'app
           executions.add(execution);
           // A deadline releases its waiter, not the underlying provider slot.
           void execution.then(() => executions.delete(execution), () => executions.delete(execution));
-          parts = splitReply(id, g, await recipientId(request.authorId), await owned(execution, scope.signal));
+          parts = splitReply(id, g, address, await owned(execution, scope.signal));
         }
-        catch (error) { parts = errorPart(id, g, await recipientId(request.authorId), error); }
+        catch (error) { parts = errorPart(id, g, address, error); }
         finally { scope.close(); }
         lifetime.throwIfAborted();
         let size = parts.reduce((sum, part) => sum + bytes(part), 0);
@@ -221,7 +222,7 @@ export async function serveSignalRequests(session, { handle, requestTopic = 'app
         // replies are active and therefore cannot be evicted.
         const limit = typeof parts[0]?.error === 'string' ? MAX_CACHE_BYTES : MAX_CACHE_BYTES - MAX_CACHE * MAX_FRAME;
         while (cachedBytes + size > limit && evict()) { /* retain active replies */ }
-        if (cachedBytes + size > limit) { parts = errorPart(id, g, await recipientId(request.authorId), fail('REQUEST_BUSY')); size = parts.reduce((sum, part) => sum + bytes(part), 0); }
+        if (cachedBytes + size > limit) { parts = errorPart(id, g, address, fail('REQUEST_BUSY')); size = parts.reduce((sum, part) => sum + bytes(part), 0); }
         entry.bytes = size; cachedBytes += size; entry.pending = false; entry.until = Date.now() + cacheMs;
         return parts;
       })();
@@ -276,9 +277,9 @@ export function createAgentRpc(session, { requestTopic = 'agent/rpc/req', replyT
     async call(targetPublicKey, method, input = null, { signal, timeoutMs = 30_000 } = {}) {
       if (typeof targetPublicKey !== 'string' || !/^[a-f0-9]{3904}$/u.test(targetPublicKey)) throw fail('REQUEST_TARGET_INVALID');
       const base = combine(lifetime, signal); base.throwIfAborted();
-      if (waiting.size >= MAX_WAITING) throw fail('REQUEST_BUSY');
       const id = crypto.randomUUID(), payload = { id, to: await recipientId(targetPublicKey), q: method, input };
       base.throwIfAborted();
+      if (waiting.size >= MAX_WAITING) throw fail('REQUEST_BUSY');
       if (typeof method !== 'string' || bytes(payload) > PAYLOAD_BUDGET) throw fail('REQUEST_TOO_LARGE');
       const scope = deadline(base, timeoutMs, 'REQUEST_TIMEOUT');
       const entry = { target: targetPublicKey, assemblies: new Map(), total: 0, done: false, progressAt: 0 };

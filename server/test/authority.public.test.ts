@@ -352,7 +352,7 @@ describe('agent attestation', () => {
     expect(dec<SignedHostAttestationV2>(attestation).payload).toMatchObject({ accountId: `pending:${handle.id}`, email: expect.stringMatching(/^h1:[0-9a-f]{64}$/) });
     const response = await req('/api/agents', {
       method: 'POST', anonymous: true, headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.18.40.1' },
-      body: JSON.stringify({ owner: 'wrap-owner@example.com', handle: 'nowrap', publicKey: base64urlKey('ab'.repeat(32)) }),
+      body: JSON.stringify({ owner: 'wrap-owner@example.com', handle: 'nowrap', publicKey: base64urlKey('ab'.repeat(1952)) }),
     });
     expect(await failure(response)).toEqual({ status: 400, code: 'invalid_wrap_key' });
   });
@@ -951,7 +951,8 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const first = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }));
     const evidence = dec<AdmissionEvidence>(first.checkpoint);
     expect(first.includedCount).toBe(count);
-    expect(authorityRecordBytes(first.checkpoint).byteLength).toBeLessThan(2048);
+    // The signed record has one hex ML-DSA public key and signature, independent of coverage size.
+    expect(authorityRecordBytes(first.checkpoint).byteLength).toBeLessThan(2048 + 2 * (1952 + 3309));
     expect(evidence.payload).toMatchObject({ coverageRef: expect.stringMatching(/^cas:sha256-/) });
     const payload = evidence.payload as AdmissionCheckpointPayload;
     const rows = await inDO(id, t => t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas'));

@@ -19,7 +19,7 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 |---|---|
 | `--runs N` | repetitions per load scenario (default 5) |
 | `--ops N` | operations per convergence scenario (default 10) |
-| `--scenarios LIST` | `cold,warm,converge,fresh-large,large,agent,cold-agent` (default all but `large`) |
+| `--scenarios LIST` | `cold,warm,converge,fresh-large,large,navigation,agent,cold-agent` (default all but `large`) |
 | `--items N` / `--small-items N` | existing notes on the large (200) / small (10) page |
 | `--rate-limit N` | raise the host's rate-limit bindings to at least N per minute (default 100000; `0` keeps production values such as PAGE_RATE 600/min) |
 | `--shape email` | seed the small page like a mail dashboard: every other note a 5-16 KB body (use with `--small-items 80`) |
@@ -41,7 +41,7 @@ paint, and the cost of a first `readView()` plus a full `readEvents` loop (`read
 
 Results are written as JSON to `test-results/bench/` (gitignored) after every
 scenario, so a failing scenario is recorded (`scenarios.<name>.error`, `failures`)
-without losing the others. The console report has the metric table, boot phases,
+without losing the others. Convergence observes unique note titles independently of card metadata; missing local or remote rendering fails after a bounded wait. Any failed scenario makes the benchmark and budget gate exit unsuccessfully, including scenarios without timing budgets and load/readiness timeouts. The console report has the metric table, boot phases,
 the representative cold and warm waterfalls, and the busiest host endpoints.
 `environment.loadAverageAtStart/AtEnd` record machine load; the run warns when
 the load average exceeds half the CPU count, because then absolute numbers are
@@ -72,6 +72,7 @@ not comparable with a quiet run.
      run records when the agent reported the device admitted (`agentReportsAdmitted`, from its
      timestamped stdout), the browser's attestation request, the snapshot fetch status and the
      agent's host requests in between (`agentActivity`).
+   - `navigation`: open a real note card and close its sheet repeatedly, recording `openMs`, `closeMs`, and document requests. Every sample requires the same document, restored URL, and preserved unsent draft; any document request fails the scenario.
    - `converge`: the owner tab authors a note through the real form; times until
      its own list shows it (`localMs`) and until the warm profile renders it
      (`remoteMs`). Both clocks are the same machine's `Date.now()`.

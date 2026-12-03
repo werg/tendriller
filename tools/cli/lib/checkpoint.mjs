@@ -315,7 +315,7 @@ export async function restoreWorkspaceCheckpoint({ root, inputPath, secret }) {
   const staging = mkdtempSync(join(target, '.checkpoint-restore-'));
   const staged = workspacePaths(staging);
   const open = [];
-  let result, failure, published = false;
+  let result, failure, signer, published = false;
   const restoreDevice = async (path, bytes, expected) => {
     const store = await native.NativeBytesStore.open(path);
     open.push(store);
@@ -330,14 +330,19 @@ export async function restoreWorkspaceCheckpoint({ root, inputPath, secret }) {
     const device = await native.openNativeDevice(options);
     try {
       if (device.identity.publicKey !== manifest.publicKey) throw fail('agent_signer_mismatch', 'A restored device does not use the registered agent key.');
-      return device.identity;
+      if (options.managedSigner) return options.managedSigner;
+      // This device owns and destroys its imported signing handle on close.
+      // The page checks below borrow an independent handle for this restore only.
+      const seed = await kernel.exportSigningPrivateKey(device.identity.privateKey);
+      try { return { publicKey: device.identity.publicKey, privateKey: await kernel.importSigningPrivateKey(seed) }; }
+      finally { seed.fill(0); }
     } finally { await device.close(); }
   };
   try {
     mkdirSync(staged.agent, { recursive: true, mode: 0o700 });
     mkdirSync(staged.pages, { recursive: true, mode: 0o700 });
     await restoreDevice(staged.identity, values.get(IDENTITY_KEY), manifest.identity.manifestSha256);
-    const signer = await verify({ path: staged.identity });
+    signer = await verify({ path: staged.identity });
     writeNewPrivate(staged.credential, values.get(CREDENTIAL_KEY));
     writeNewPrivate(staged.wrapKey, values.get(WRAP_KEY));
     const pages = [];
@@ -373,6 +378,7 @@ export async function restoreWorkspaceCheckpoint({ root, inputPath, secret }) {
     failure = error;
   } finally {
     failure = await cleanup(failure, [
+      () => { if (signer) kernel.destroySigningPrivateKey(signer.privateKey); innerKey.fill(0); },
       ...open.map(store => () => store.close()),
       () => { if (!published) rmSync(staging, { recursive: true, force: true }); },
       () => { if (!published && createdTarget && !readdirSync(target).length) rmSync(target, { recursive: true }); },

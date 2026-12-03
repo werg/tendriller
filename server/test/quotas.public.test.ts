@@ -99,8 +99,8 @@ describe("Per-tier quotas, cost guardrails, and coalesced metering", () => {
     const ownerAccount = await inDO(id, t => t.db.get<string | null>("owner_account", null));
     expect(ownerAccount).toBeTruthy();
 
-    const left = "11".repeat(32);
-    const right = "22".repeat(32);
+    const left = "11".repeat(1952);
+    const right = "22".repeat(1952);
     const a = createPeerRelay({
       reliable: page.relaySocket("meter-chan", left, right, "reliable"),
       live: page.relaySocket("meter-chan", left, right, "live"),

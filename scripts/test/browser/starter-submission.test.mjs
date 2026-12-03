@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
+import { measureDetailNavigation } from '../../harness/detail-navigation.mjs';
 
 // The actual docs/tutorial page, helpers and DOM in Chromium. Deterministic session boundary: the browser owner is a
 // fixture implementing the current public session surface (identity, status/onStatus, readView/onChange,
@@ -22,7 +23,7 @@ async function bundles() {
     } }] });
   const page = await build({ entryPoints: [root + 'docs/tutorial/templates/notes/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
     plugins: [{ name: 'current-contract-fixture', setup(builder) {
-      builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches|home-unlock)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches|home-unlock|home-sharing)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/kit(\/.*)?$/ }, args => {
         const sub = args.path.slice('@tendriller/kit'.length);
         const mapped = !sub ? 'index.mjs' : sub === '/starter-bar' ? 'ui/public-starter-bar.mjs' : `${sub.slice(1)}.mjs`;
@@ -127,6 +128,7 @@ async function bundles() {
             peers(count) { status.connectedPeers = count; emitStatus(); },
             history(value) { status.extensions = { history: value }; emitStatus(); },
             holdRead(value) { mode.hold = value; if (value) gate(); else releaseRead(); }, failRead(value) { mode.failRead = value; changed(); },
+            admission(state) { for (const fn of admissionListeners) fn({ topic: 'admission', state }); },
             loseReply(value) { mode.loseReply = value; }, beforeSave(value) { mode.beforeSave = value; }, rejectOnRetry(value) { mode.rejectOnRetry = value; },
             fact(operationId, patch) { Object.assign(find(operationId), patch); store.version++; persist(); changed(); },
             peerNote(noteId, text) { store.events.push({ id: 'peer-' + noteId, opId: 'q'.repeat(64), operationId: 'peer-op-' + noteId, author: other, authorTimestampMs: '2000', topic: 'note.put', payload: { noteId, text } }); store.version++; persist(); changed(); },
@@ -592,5 +594,48 @@ test('two consecutive creates use distinct note IDs', { timeout: 30000 }, async 
   const inputs = await page.evaluate(() => fixture.calls.map(call => call.input));
   assert.deepEqual(inputs.map(i => i.text), ['First note', 'Second note']);
   assert.notEqual(inputs[0].noteId, inputs[1].noteId);
+  assert.deepEqual(errors, []);
+});
+
+
+test('more than sixteen unresolved saves survive new saves and reload', { timeout: 60000 }, async t => {
+  const { page, errors } = await open(t);
+  await settled(page); await page.evaluate(() => fixture.beforeSave(true));
+  for (let i = 0; i < 20; i++) {
+    await page.locator('#note').fill(`Unsent note ${i}`);
+    await page.locator('#submit').click();
+    await page.locator(`#outbox li`).filter({ hasText: `Unsent note ${i}` }).waitFor();
+  }
+  assert.equal(await page.locator('#outbox li').count(), 20);
+  await page.reload(); await settled(page);
+  await page.waitForFunction(() => document.querySelectorAll('#outbox li').length === 20);
+  assert.deepEqual(errors, []);
+});
+
+test('finishing a pending device request preserves a manually reopened devices sheet', async t => {
+  const { page, errors } = await open(t); await settled(page);
+  await page.evaluate(async () => {
+    const state = await fixture.session.extensions.call('admission.state');
+    fixture.admission({ ...state, pending: [{ publicKey: 'e'.repeat(64), label: 'New browser' }] });
+  });
+  await page.locator('dialog[open] #devices').waitFor();
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+  await page.waitForFunction(() => !location.hash.includes('/system/devices'));
+  await page.evaluate(() => { location.hash = '#/system/devices'; });
+  await page.locator('dialog[open] #devices').waitFor();
+  await page.evaluate(async () => fixture.admission(await fixture.session.extensions.call('admission.state')));
+  assert.equal(await page.locator('dialog[open] #devices').isVisible(), true);
+  assert.deepEqual(errors, []);
+});
+
+
+test('published-page navigation harness measures a card without discarding the draft', async t => {
+  const { page, errors } = await open(t); await settled(page);
+  await page.evaluate(() => fixture.peerNote('navigation-note', 'A detail worth opening'));
+  await page.locator('#notes a.ds-item').first().waitFor();
+  await page.locator('#note').fill('Keep this draft');
+  const sample = await measureDetailNavigation(page);
+  assert.equal(sample.documentRequests, 0); assert.ok(sample.openMs >= 0); assert.ok(sample.closeMs >= 0);
   assert.deepEqual(errors, []);
 });

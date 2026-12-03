@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
+import { isAllowedPageHost } from "../src/hostnames";
 import { route } from "../src/router";
 import { applyPlanToAccount } from "../src/billing/entitlements";
 import { normalizePageSubdomain, reconcileSubdomainMirrors, setPageSubdomain } from "../src/subdomains";
@@ -530,6 +531,9 @@ describe("Named page subdomains & bare-domain routing", () => {
     const bareInfo = await route(new Request(`https://${created.subdomain}.${baseDomain}/_tendril/info`), env);
     expect(bareInfo.status).toBe(200);
     expect((await bareInfo.json() as any).id).toBe(created.id);
+
+    expect(await isAllowedPageHost(env, `${created.subdomain}.${baseDomain}`, created.id)).toBe(`${created.subdomain}.${baseDomain}`);
+    expect(await isAllowedPageHost(env, `${created.subdomain}.${baseDomain}`, h.id)).toBeNull();
 
     // Assigning a clean vanity name without -<id4> is still gated on Free tier (402)
     const vanityAttempt = await route(new Request(`${BASE}/api/agent/pages/${created.id}/subdomain`, {

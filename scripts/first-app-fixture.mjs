@@ -179,7 +179,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
   const signingInput = jwtPart({ alg: 'RS256', typ: 'JWT', kid: oauthJwk.kid }) + '.' + jwtPart({
     iss: SERVICE, aud: SERVICE + '/mcp', sub: 'e2e-owner', client_id: 'first-app-test', sid: oauthGrant,
     jti: oauthJti, scope: 'tendrils:create tendrils:list', exp: Math.floor((now + 86_400_000) / 1000) });
-  const oauthToken = fixture.oauthToken = signingInput + '.' + Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
+  const oauthToken = fixture.oauthToken = signingInput + '.' + Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',
     oauthKey.privateKey, new TextEncoder().encode(signingInput))).toString('base64url');
   await accounts.batch([
     accounts.prepare("UPDATE service_state SET mode = 'open' WHERE id = 1"),
@@ -191,7 +191,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
     accounts.prepare('INSERT INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)').bind('github', 'e2e-subject', 'owner@example.test'),
     accounts.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
       .bind(sha256(ownerToken), 'e2e-owner', now, now + 86_400_000),
-    // Each grant carries an X25519 wrap public key for opt-in hosted participants;
+    // Each grant carries an X-Wing wrap public key for opt-in hosted participants;
     // this synthetic grant never connects one, so a fresh valid key suffices.
     accounts.prepare('INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)')
       .bind(oauthGrant, 'e2e-owner', 'first-app-test', SERVICE + '/mcp', 'tendrils:create tendrils:list', await syntheticWrapPublicKey(), now, now + 86_400_000),
