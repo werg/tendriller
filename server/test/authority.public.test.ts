@@ -966,14 +966,20 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(await readCheckpointCoverage(cas, payload, fixture.logId)).toEqual(ops.map(op => op.opId).sort());
     expect((await readReplayCheckpoint(cas, payload.derivation.outputRef, 'public')).topics.count).toBe(count);
 
-    // Raw bytes are no longer necessary to notarize the sealed prefix.
-    await inDO(id, t => t.db.run("UPDATE mailbox_ops SET raw = X''"));
+    // Advancing the frontier keeps coverage compact while independently replaying the originals.
     await advance(id, 1_000);
     const next = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }));
     expect(next.includedCount).toBe(count);
+    expect(authorityRecordBytes(next.checkpoint).byteLength).toBeLessThan(16 * 1024);
     expect(dec<AdmissionEvidence>(next.checkpoint).payload).toMatchObject({
       includedSetDigest: payload.includedSetDigest, stateRoot: payload.stateRoot,
     });
+
+    // Neither the signed coverage root nor the previous state output replaces missing originals.
+    await inDO(id, t => t.db.run("UPDATE mailbox_ops SET raw = X''"));
+    await advance(id, 1_000);
+    expect(await failure(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' })))
+      .toEqual({ status: 409, code: 'public_history_incomplete' });
   }, 90_000);
 
 });
