@@ -505,9 +505,77 @@ export function mountUpstreamUpdateBanner(container, {
         changelogEl,
         el('div.home-bounce-actions',
           askBtn,
-          copyButton({ text: cliCmd, label: 'Copy merge command', className: 'ds-btn secondary sm' }),
+          copyButton(cliCmd, { label: 'Copy merge command' }),
           dismissBtn,
         ),
+      );
+      return;
+    }
+
+    if (inspection.blockedReason === 'artifact_pin_required') {
+      const pinInput = el('input.ds-input', {
+        type: 'text',
+        placeholder: 'Paste 64-char manifest SHA-256…',
+        maxlength: 64,
+        'aria-label': 'Release manifest SHA-256',
+        style: 'font-family:monospace;font-size:.82rem;min-width:16rem;flex:1',
+      });
+      const pinStatus = el('span.ds-muted', { style: 'font-size:.84rem' });
+      const verifyBtn = el('button.ds-btn.sm', {
+        type: 'button',
+        dataset: { action: 'verify-pin-upgrade' },
+        onclick: async () => {
+          const pin = pinInput.value.trim().toLowerCase();
+          if (!/^[0-9a-f]{64}$/u.test(pin)) {
+            pinStatus.textContent = 'Enter a valid 64-character lowercase SHA-256 hex digest.';
+            return;
+          }
+          verifyBtn.disabled = true;
+          pinStatus.textContent = 'Verifying release manifest hash…';
+          try {
+            const pinnedUpstream = { ...inspection.upstream, manifestHash: pin };
+            const verifiedWatcher = createUpstreamWatcher(session, {
+              upstream: pinnedUpstream,
+              configuration,
+              serviceOrigin: currentServiceOrigin,
+              pageBaseUrl: baseUrl,
+              paranoid: true,
+              fetcher,
+            });
+            const verified = await verifiedWatcher.checkNow();
+            verifiedWatcher.stop();
+            if (!verified?.fastForwardEligible) {
+              throw new Error(verified?.blockedReason || 'Manifest did not verify for fast-forward.');
+            }
+            const result = await applyFastForwardUpgrade(session, verified, {
+              fetcher,
+              configuration,
+              pageBaseUrl: baseUrl,
+              encrypted,
+              group,
+              branch,
+              onProgress: p => { pinStatus.textContent = p.message; },
+            });
+            toast(`Verified & upgraded to ${versionLabel} — reloading…`);
+            if (typeof onUpgraded === 'function') await onUpgraded(result, verified);
+            else setTimeout(() => location.reload(), 600);
+          } catch (err) {
+            pinStatus.textContent = err?.message || 'Verification failed.';
+            toast(err?.message || 'Manifest verification failed', { tone: 'danger' });
+            verifyBtn.disabled = false;
+          }
+        },
+      }, icon('shield'), el('span', 'Verify & upgrade'));
+      slot.replaceChildren(
+        el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
+          badge('Verify release', 'warn'),
+          el('strong', `Update available: ${versionLabel}${commitTag ? ` (${commitTag})` : ''}`),
+        ),
+        el('p.ds-muted', { style: 'margin:0;font-size:.88rem' },
+          'Paste the release manifest SHA-256 from Tendriller’s release notes or CLI to verify this update cryptographically before applying it.'),
+        changelogEl,
+        el('div.home-inline-form', pinInput, verifyBtn, dismissBtn),
+        pinStatus,
       );
       return;
     }

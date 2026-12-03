@@ -10,6 +10,8 @@ export interface UpstreamSpec {
   readonly baseReleaseRev: number | null;
   readonly baseTreeRoot: string | null;
   readonly bundleHash: string | null;
+  /** SHA-256 of exact official manifest bytes, obtained independently of the download. */
+  readonly manifestHash?: string | null;
   readonly version: string | null;
   readonly sourceCommit: string | null;
   readonly policy: 'prompt' | 'auto-ff' | 'manual';

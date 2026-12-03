@@ -33,6 +33,7 @@ export interface PageManifest {
     readonly name?: string;
     readonly url: string;
     readonly logId?: string;
+    readonly manifestHash?: string;
     readonly branch?: string;
     readonly baseCommitSha?: string | null;
     readonly baseReleaseRev?: number | null;
@@ -198,6 +199,7 @@ export interface SourceRepo {
     readonly name: string;
     readonly url: string;
     readonly logId?: string;
+    readonly manifestHash?: string;
     readonly branch: string;
     readonly baseCommitSha: string | null;
     readonly baseReleaseRev: number | null;

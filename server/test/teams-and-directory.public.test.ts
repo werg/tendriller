@@ -8,7 +8,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { bytesToHex, createLogGenesis, createSigningIdentity, encodeRecord, exportSigningIdentity, signRecord } from '@chronolog/peer-session';
+import { bytesToHex, hexToBytes, createLogGenesis, createSigningIdentity, encodeRecord, exportSigningIdentity, signRecord } from '@chronolog/peer-session';
+import { encodeSignedOperation, signOperationCore, verifySignedOperation } from '@chronolog/peer-session/kernel';
+import { blob } from '../src/bytes';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, type HomeSetup } from '../../contract/home-setup.mjs';
 import { sha256Hex } from '../src/ids';
@@ -46,13 +48,22 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
       privateLog: false,
       admission: { mode: 'open', openRead: true, openWrite: false } as any,
     });
+    const signed = await signOperationCore({ version: 1, logId: hexToBytes(created.logId), author: hexToBytes(signer.publicKey),
+      authorTimestampMs: 1n, operationId: 'published-upstream', nonce: new Uint8Array(16), visibility: 'public',
+      updates: [{ topic: '$publications', input: { action: 'publish', branch: 'main', entry: 'index.html',
+        treeRoot: 'cas:sha256-' + '3'.repeat(64), files: [{ path: 'index.html', hash: '4'.repeat(64), size: 10, type: 'text/html' }] } }],
+    }, signer.privateKey);
+    const verified = await verifySignedOperation(signed), raw = encodeSignedOperation(signed);
     await inDO(pubPage.id, async t => {
       const { GENESIS_KEY } = await import('../src/control-state');
       const { replayBlindHostControl, commitControlState } = await import('../src/control-replay');
       t.db.set('open_readers', true);
       t.db.set('current', 2);
       t.db.set(GENESIS_KEY, authorityRecord(created.genesisBytes));
-      const replayed = await replayBlindHostControl({ genesisBytes: created.genesisBytes, publicCas: created.casNodes, publicOps: [], checkpoints: [] });
+      for (const node of created.casNodes) t.db.run('INSERT OR IGNORE INTO control_cas(hash,bytes) VALUES(?,?)', node.hash, blob(node.bytes));
+      t.db.run('INSERT INTO control_ops(op_id,author,author_ts,raw) VALUES(?,?,?,?)', bytesToHex(verified.opId), signer.publicKey, 1, blob(raw));
+      const replayed = await replayBlindHostControl({ genesisBytes: created.genesisBytes, publicCas: created.casNodes, publicOps: [verified], checkpoints: [] });
+      expect(replayed.control.outcomes[0]?.outcome).toBe('accepted');
       commitControlState(t, replayed);
     });
 
@@ -64,11 +75,13 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     const relRes = await req(`${pubOrigin}/_tendril/upstream/release?branch=main`, { anonymous: true });
     expect(relRes.status).toBe(200);
     expect(relRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
-    const relJson = await relRes.json() as { format: string; logId: string; genesis?: unknown; servedVersion: number };
+    const relJson = await relRes.json() as { format: string; logId: string; genesis?: unknown; servedVersion: number; witness: { format: string; operations: unknown[] } };
     expect(relJson.format).toBe('tendriller-upstream-release/v1');
     expect(relJson.logId).toBe(created.logId);
     expect(relJson.servedVersion).toBe(2);
     expect(relJson.genesis).toBeTruthy();
+    expect(relJson.witness.format).toBe('tendriller-publication-witness/v1');
+    expect(relJson.witness.operations).toEqual([authorityRecord(raw)]);
 
     // Private page MUST NOT expose _tendril/upstream/release or wildcard CORS!
     const privOrigin = new URL(privPage.page_url).origin;
@@ -199,10 +212,9 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     expect(openTplRes.headers.get('Location')).toContain(tplPage.id);
 
     const proxyRelRes = await req('/templates/hub-starter/_tendril/upstream/release');
-    expect(proxyRelRes.status).toBe(200);
+    expect(proxyRelRes.status).toBe(409);
     expect(proxyRelRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
-    const proxyRel = await proxyRelRes.json() as { format: string; servedVersion: number };
-    expect(proxyRel.format).toBe('tendriller-upstream-release/v1');
-    expect(proxyRel.servedVersion).toBe(1);
+    expect(await proxyRelRes.json()).toMatchObject({ error: 'upstream_public_history_required' });
+
   });
 });

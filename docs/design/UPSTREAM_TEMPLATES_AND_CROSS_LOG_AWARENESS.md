@@ -13,7 +13,7 @@ In Tendriller's architecture, **every template should itself be a Tendril**:
 
 1. **Canonical official templates are public `openRead` Tendrils** governed by the Tendriller team's `$admission`, `$builders`, `$publications`, and `chronolog/source`. Development and releases push directly to those template Tendrils (`git push -o publish origin main`), with GitHub kept as a bit-identical SHA mirror (`tendril source mirror --github --all`).
 2. **Team/org templates and personal pages fork from upstream Tendrils** (`Official Template → Org/Team Template → Personal/Project Page`), recording their direct upstream in `chronolog/source`.
-3. **Unmodified downstream pages upgrade in-place in the browser — agent-free and bundler-free — by reusing upstream's attested `chronolog-drv/v2` build output.** When a user opens their Home (or any unmodified template fork) and upstream has published a newer signed release, the UI prompts with a changelog summary and an **Upgrade now** button.
+3. **Unmodified downstream pages upgrade in-place in the browser — agent-free and bundler-free — by reusing files named by an independently replayed upstream publication.** When a user opens their Home (or any unmodified template fork) and upstream has published a newer signed release, the UI prompts with a changelog summary and an **Upgrade now** button.
 4. **Diverged forks (local commits exist) hand off cleanly to an agent** (or CLI) for a real 3-way Git merge published to a preview branch (`P~upgrade-upstream/`) so the human can inspect the merged UI over live state before landing on `main`.
 5. **Awareness generalizes into a two-layer cross-log follower system** built on Chronolog's verified sharing (`session.observations`), strictly separating **cryptographic truth** (Layer 1) from **untrusted delivery hints vs. Paranoid direct polling** (Layer 2) across public→public, public→private, and private→private logs.
 
@@ -70,13 +70,14 @@ Every page tracking an upstream records an additive `upstream` object in `chrono
 
 When a page is **`fast-forward`** eligible, the browser upgrades it in-place with **zero bundler and zero agent**:
 
-1. **Fetch & Verify Upstream:**
-   - Fetch upstream's public bootstrap/control state (`GET <upstreamUrl>_tendril/application?bootstrap=1` or verified `session.observations` packet) plus its `$publications` release (`treeRoot`, `derivation`, `claim`), `chronolog-tree/v1` manifest, changed `chronolog-pkg/v1` reducer packages, and `source` commit metadata from upstream's CAS mirror (`/_tendril/cas/...`) or P2P peers.
-   - Verify:
-     - Upstream `logId` matches the recorded `upstream.logId` (when pinned — prevents origin-swap attacks!).
-     - Upstream's `$publications` release operation carries a valid ML-DSA-65 signature from an authorized upstream publisher (and matches `trustedSigners` if configured).
-     - If `derivation` (`chronolog-drv/v2`) is present, verify its `publication` claim against upstream's `$builders` (refusing distrusted/sanctioned signers; in cautious/`full` mode, verify audits or re-derive).
-     - Verify runtime compatibility (`$reducers.runtime` matches local supported QuickJS manifest).
+1. **Fetch & independently replay the source:**
+   - Pin `upstream.logId` independently of the fetched descriptor. The public release endpoint supplies original signed operations (including archived originals), canonical genesis, public CAS dependencies, and observation references. An unsigned bootstrap state or standalone publication signature is insufficient.
+   - The generic operation-sequence verifier replays the source and derives `$publications`, `$reducers`, and `$builders`. The exact branch, revision, release tree, entry, files, and optional derivation must match this result. A signature is provenance; it does not prove execution or publisher authorization.
+   - Before applying, the target retains and reconciles the source observations with its already-known history. A changed or unresolved result blocks application, including an independently valid older release superseded by retained evidence. Public sources can update public or private targets; private-source publication export is not provided by this endpoint.
+   - HTTP witness transfers are bounded to 4,096 operations, 8,192 CAS nodes, and 16 MiB decoded bytes; larger histories need ordinary source synchronization. Missing history, unsupported replay dependencies, or excess resource budgets fail closed. These limits affect this transport, not native authority lifetime history.
+   - The result is provisional relative to unknown remote facts: evidence cannot prove that a disconnected source has no undisclosed later operation. Any participant can relay further evidence.
+   - Official `home-bundle` manifests are a separate artifact adapter. Application requires an independently obtained `manifestHash` (SHA-256 of exact manifest bytes), then mandatory hashes for every downloaded file. A URL, self-reported `bundleHash`, or old installed baseline is not that pin. Without it, the UI shows the update but blocks automatic application.
+   - Verify runtime compatibility (`$reducers.runtime` matches the local supported QuickJS manifest).
 2. **Dry-Run Reducer Upgrade Locally:**
    - Compute `planReducerSync({ current, seals, ...upstreamReducers })`.
    - For every changed reducer module, run `dryRunReducerUpgrade` inside the browser Worker's QuickJS-NG sandbox. Abort cleanly on any failure or seal block.
@@ -114,7 +115,7 @@ Cryptographic verification (Layer 1) is identical for all pages. **How a page le
 A small, composable watcher built directly on `session.observations` and `followObservation` (no heavy ZK proving stack required):
 
 - Watches one or more foreign log sources (`{ sourceLogId, kind: 'observation' | 'release-head', fetchHead, exportName?, target? }`).
-- Enforces **monotonic knowledge** per source (stale/downgraded hints never overwrite newer verified state).
+- Schedules checks and filters numeric revision hints. Actual monotonic source knowledge belongs to verified observation coverage and target reconciliation; counters alone do not prove it.
 - Accepts untrusted external hints (`watcher.notifyHint(hint)`) to wake up an immediate verification pass without trusting the hint's payload.
 - Supports `mode: 'hint-driven' | 'poll' | 'manual'`, exponential backoff on network faults, clean abort/disposal, and reactive `subscribe(listener)` state (`idle | checking | update-available | up-to-date | error`).
 
@@ -122,8 +123,8 @@ A small, composable watcher built directly on `session.observations` and `follow
 
 ## 4. Security Invariants & Threat Model
 
-1. **Untrusted hints:** A malicious or compromised host forging a hint (`latestRev: 999`, spoofed `treeRoot`) cannot trigger an install; Layer 1 verification checks upstream `logId`, ML-DSA-65 release signatures, `$builders` claims/sanctions, and Git ancestry before any prompt or write.
-2. **No silent downgrade / origin swap:** Once `upstream.logId` is pinned, `inspectUpstream` rejects any response whose genesis/logId differs or whose `releaseRev < baseReleaseRev`.
+1. **Untrusted hints:** A malicious or compromised host forging a hint (`latestRev: 999`, spoofed `treeRoot`) cannot trigger an install; Layer 1 independently replays the pinned source history, binds exact publication fields, reconciles known evidence, and checks runtime compatibility before application.
+2. **No silent downgrade / origin swap:** A Tendril upstream requires independently pinned `upstream.logId`; `inspectUpstream` rejects any response whose genesis/logId differs or whose `releaseRev < baseReleaseRev`.
 3. **Seals always win:** Sealed topics in `$seals` are never bypassed; `planReducerSync` reports `blockedBySeals` and blocks FF upgrade rather than failing half-way.
 4. **Paranoid silence:** When `paranoid: true` on a Tendril, `POST _tendril/upstream/watch` returns `403 paranoid_mode_no_host_watches`, and `bootstrap=1` / `_tendril/upstream/hints` never query or emit upstream hints.
 5. **Explicit human consent by default:** Default policy is `'prompt'` (shows changelog, signer, and diff summary). Only an explicit administrator action applies the upgrade.
@@ -137,7 +138,7 @@ A small, composable watcher built directly on `session.observations` and `follow
 - `session/source.mjs`: structured `upstream` metadata helpers (`repo.upstream()`, `repo.setUpstream(...)`, `repo.isAncestor(ancestorSha, descendantSha)`).
 - `session/upstream.mjs`: `inspectUpstream()`, `applyFastForwardUpgrade()` (supports both Tendril-hosted `openRead` upstreams and host-seeded bundle manifests for bootstrapping Home on fresh/self-hosted hosts, handles both `public` and `encrypted` releases, verifies signatures/derivations/seals/dry-run).
 - `docs/tutorial/shared/helpers/upstream-upgrade.mjs` (`@tendriller/kit/helpers/upstream-upgrade`): `mountUpstreamUpdateBanner()` with changelog disclosure, 1-click **Upgrade now**, and agent handoff for diverged forks.
-- `server/src/steward.ts` & `server/src/router.ts`: record canonical Home upstream pointer on provisioned Homes; expose verified `/_tendril/home-bundle/manifest.json` with version/commit/files for zero-friction self-hosted & hosted upgrades.
+- `server/src/steward.ts` & `server/src/router.ts`: record canonical Home upstream pointer on provisioned Homes; expose `/_tendril/home-bundle/manifest.json` with version/commit/files; automatic application also requires an independently obtained exact manifest hash.
 - `docs/tutorial/templates/home/page.mjs` & `docs/tutorial/templates/project-hub/page.mjs`: mount `mountUpstreamUpdateBanner()` cleanly.
 - `tools/cli/lib/templates-upstream.mjs`: `tendril template publish-remote` & `tendril source upstream` CLI commands.
 
