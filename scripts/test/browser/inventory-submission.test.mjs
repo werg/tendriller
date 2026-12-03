@@ -16,6 +16,11 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const session = root + 'node_modules/@chronolog/peer-session/index.mjs';
 
 async function bundles() {
+  const updates = await build({ entryPoints: [root + 'runtime/src/updates.ts'], bundle: true, write: false, format: 'iife', globalName: 'FixtureUpdates',
+    plugins: [{ name: 'publication-notices', setup(builder) {
+      builder.onResolve({ filter: /contract\/publication-watch\.mjs$/ }, () => ({ path: 'watch', namespace: 'fixture-watch' }));
+      builder.onLoad({ filter: /.*/, namespace: 'fixture-watch' }, () => ({ contents: `export function watchPublicationUpdates({onCurrent}) { window.fixturePublicationNotice = onCurrent; return {close(){}}; }` }));
+    } }] });
   const transport = await build({ entryPoints: [root + 'runtime/src/transport.ts'], bundle: true, write: false, format: 'iife', globalName: 'FixtureTransport',
     plugins: [{ name: 'public-transport', setup(builder) {
       builder.onResolve({ filter: /session\/transport-diagnostics\.mjs$/ }, () => ({ path: root + 'dist/sdk/session/transport-diagnostics.mjs' }));
@@ -56,6 +61,7 @@ async function bundles() {
           // A tiny deterministic domain: only the commands the page issues in these scenarios.
           const run = op => {
             if (op.name === 'initialize') { store.initialized = true; store.stock = { destination: 0, source: 10 }; op.materialized = { outcome: 'accepted', rejectionCode: null }; }
+            else if (op.name === 'addBin') { store.stock[op.input.id] = op.input.units; op.materialized = { outcome: 'accepted', rejectionCode: null }; }
             else if (op.name === 'transfer') {
               const { from, to, units, expectedSource, expectedDestination, transferId } = op.input;
               const ok = store.initialized && store.stock[from] === expectedSource && store.stock[to] === expectedDestination && store.stock[from] >= units;
@@ -124,7 +130,7 @@ async function bundles() {
         }
       ` }));
     } }] });
-  return { transport: transport.outputFiles[0].text, page: page.outputFiles[0].text, html: await readFile(root + 'test/fixtures/templates/inventory/index.html') };
+  return { updates: updates.outputFiles[0].text, transport: transport.outputFiles[0].text, page: page.outputFiles[0].text, html: await readFile(root + 'test/fixtures/templates/inventory/index.html') };
 }
 
 const built = await bundles();
@@ -146,12 +152,15 @@ async function open(t, context) {
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
   const runtimeFixture = () => {
+    window.fixtureReloads = 0;
+    window.fixtureUpdates = FixtureUpdates.watchPublicationUpdates({ base: '/', version: 1, publication: {} },
+      { pinned: false, watch: true, reload: () => { window.fixtureReloads++; } });
     window.tendril = { transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
       host: { peers: { application: async () => ({ authority: null }), challenge: async () => { throw Error('not used'); } } },
       publication: { saveOffline: async () => ({ id: 'fixture-publication' }) }, ready() { window.tendrilReady = true; },
       sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {} } };
   };
-  await page.addInitScript({ content: built.transport + ';(' + runtimeFixture.toString() + ')();' });
+  await page.addInitScript({ content: built.updates + ';' + built.transport + ';(' + runtimeFixture.toString() + ')();' });
   await page.goto(url);
   return { page, errors, context };
 }
@@ -278,5 +287,25 @@ test('an intent retained before any stored acknowledgment waits in Needs attenti
   assert.equal(await page.locator('#receipts li').count(), 1);
   await developer(page);
   await page.waitForFunction(id => document.querySelector('#result').textContent.includes('Operation ' + id) && document.querySelector('#result').textContent.includes('Materialized locally: accepted'), operationId);
+  assert.deepEqual(errors, []);
+});
+
+
+test('saving a count clears the actual runtime draft guard and releases a deferred publication update', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t);
+  await ready(page); await initialize(page);
+  await page.locator('#bin-id').fill('new-shelf');
+  await page.locator('#bin-units').fill('7');
+  await page.evaluate(() => window.fixturePublicationNotice({ current: 2 }));
+  assert.equal(await page.evaluate(() => window.fixtureUpdates.phase), 'deferred');
+  assert.equal(await page.evaluate(() => window.fixtureReloads), 0);
+  await page.locator('#bin-form button[value=add]').click();
+  await page.waitForFunction(() => window.fixtureReloads === 1).catch(async error => {
+    t.diagnostic(JSON.stringify(await page.evaluate(() => ({ phase: window.fixtureUpdates.phase, reasons: window.fixtureUpdates.reasons, controls: [...document.querySelectorAll('#bin-form input')].map(e => ({ id: e.id, value: e.value, defaultValue: e.defaultValue })), result: document.querySelector('#result')?.textContent }))));
+    throw error;
+  });
+  assert.match(await units(page, 'new-shelf'), /7 units/);
+  assert.equal(await page.locator('#bin-id').inputValue(), '');
+  assert.equal(await page.locator('#bin-units').inputValue(), '0');
   assert.deepEqual(errors, []);
 });
