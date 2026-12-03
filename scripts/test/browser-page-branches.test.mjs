@@ -7,11 +7,11 @@ import { decodePageFork } from '../../session/branches.mjs';
 import { browserBranchExtensions, createBrowserPageForkProvider, openForkHandoffReceiver, receiveBrowserPageFork } from '../../session/browser-branches.mjs';
 
 const protocol = 'tendriller/page-fork/v1';
-const hostKey = 'bb'.repeat(32), targetId = 'cc'.repeat(32), accounts = ['owner-account'];
+const hostKey = 'bb'.repeat(1952), targetId = 'cc'.repeat(32), accounts = ['owner-account'];
 
 async function sourceFixture() {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey.publicKey,
+  const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
     hostKey, accounts, topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } } });
   const session = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes,
     epochKeys: new Map([[0, genesis.epoch0Key]]) });
@@ -91,7 +91,7 @@ test('document receiver binds encrypted package relay to the exact source window
     await view.emit(message, source, 'https://source.example');
     await new Promise(resolve => { channel.onmessage = ({ data }) => { relayed.push(data); resolve(); }; });
     assert.deepEqual(relayed, [message]);
-    channel.postMessage({ type: 'keys', publicKey: 'a'.repeat(64) });
+    channel.postMessage({ type: 'keys', publicKey: 'a'.repeat(3904) });
     await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(source.sent[0].data.requestId, requestId);
     assert.equal(source.sent[0].origin, 'https://source.example');
@@ -126,7 +126,7 @@ test('browser provider validates the returned page and ignores messages from oth
     const finished = provider(request);
     await tick();
     const keys = { protocol, type: 'keys', requestId, applicationId: targetId, parentLogId: parent,
-      publicKey: '11'.repeat(32), wrapKey: '22'.repeat(32), hostKey, accounts, name: 'untrusted name', mode: 'open' };
+      publicKey: '11'.repeat(1952), wrapKey: '22'.repeat(1216), hostKey, accounts, name: 'untrusted name', mode: 'open' };
     await view.emit(keys, {}, 'https://target.example');
     await view.emit(keys, popup, 'https://attacker.example');
     assert.equal(calls.length, 0);

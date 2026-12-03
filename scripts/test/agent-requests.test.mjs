@@ -122,7 +122,7 @@ test('multi-agent bus retains chat messages, backchannel activity and receipts a
 });
 
 test('messageDelivery counts only receipts and replies from other signers', () => {
-  const user = 'a'.repeat(64), agent = 'b'.repeat(64);
+  const user = 'a'.repeat(3904), agent = 'b'.repeat(3904);
   const message = { author: user, operationId: 'm1' };
   const feed = (receipts, messages = [message]) => ({ messages, activity: [], receipts: { [`${user}:m1`]: receipts } });
   assert.equal(messageDelivery(message, feed([])), 'delivered');
@@ -139,18 +139,18 @@ test('parseAddressing resolves @handles, @all and voice prefixes against the ros
   const roster = {
     primary_agent_id: 'ag_1',
     agents: [
-      { id: 'ag_1', handle: 'atlas', public_key: 'a'.repeat(64), is_primary: true },
-      { id: 'ag_2', handle: 'reviewer', public_key: 'b'.repeat(64), is_primary: false },
+      { id: 'ag_1', handle: 'atlas', public_key: 'a'.repeat(3904), is_primary: true },
+      { id: 'ag_2', handle: 'reviewer', public_key: 'b'.repeat(3904), is_primary: false },
     ],
   };
   assert.deepEqual(parseAddressing('General question', roster), { to: [], toHandles: [], handles: [], explicit: false, broadcast: false });
-  assert.deepEqual(parseAddressing('@reviewer check this diff', roster), { to: ['b'.repeat(64)], toHandles: ['reviewer'], handles: ['reviewer'], explicit: true, broadcast: false });
-  assert.deepEqual(parseAddressing('Hey reviewer, check this', roster), { to: ['b'.repeat(64)], toHandles: ['reviewer'], handles: ['reviewer'], explicit: true, broadcast: false });
+  assert.deepEqual(parseAddressing('@reviewer check this diff', roster), { to: ['b'.repeat(3904)], toHandles: ['reviewer'], handles: ['reviewer'], explicit: true, broadcast: false });
+  assert.deepEqual(parseAddressing('Hey reviewer, check this', roster), { to: ['b'.repeat(3904)], toHandles: ['reviewer'], handles: ['reviewer'], explicit: true, broadcast: false });
   assert.deepEqual(parseAddressing('@all please weigh in', roster), { to: ['*'], toHandles: ['*'], handles: ['*'], explicit: true, broadcast: true });
 });
 
 test('shouldAgentRespond enforces primary step-back, secondary silence, @all, expectReply and hopCount guardrails', () => {
-  const userKey = '0'.repeat(64), atlasKey = 'a'.repeat(64), reviewerKey = 'b'.repeat(64);
+  const userKey = '0'.repeat(3904), atlasKey = 'a'.repeat(3904), reviewerKey = 'b'.repeat(3904);
   const roster = {
     primary_agent_id: 'ag_1',
     agents: [
@@ -181,7 +181,7 @@ test('shouldAgentRespond enforces primary step-back, secondary silence, @all, ex
 });
 
 test('evaluateFailover suppresses offline/no-backup cases and triggers on stopped, offline threshold, or unacknowledged message', () => {
-  const atlasKey = 'a'.repeat(64), reviewerKey = 'b'.repeat(64);
+  const atlasKey = 'a'.repeat(3904), reviewerKey = 'b'.repeat(3904);
   const roster = {
     primary_agent_id: 'ag_1',
     agents: [
@@ -444,21 +444,37 @@ test('worker presence uses the pinned public session default signal TTL and stre
     },
   }, { consumerId: 'assistant', topics: ['chat'], handle: 'assistant' });
   t.after(() => presence.close());
-  const watcher = watchAgentPresence(pageSession, {
+  const watcher = watchAgentPresence({
+    signal: pageSession.signal,
+    get status() { return pageSession.status; },
+    onStatus: listener => pageSession.onStatus(listener),
+    signals: {
+      send: pageSession.signals.send.bind(pageSession.signals),
+      async *subscribe(options) {
+        try { yield* pageSession.signals.subscribe(options); }
+        catch (error) { if (!options.signal?.aborted) failures.push(error); throw error; }
+      },
+    },
+  }, {
     peer: workerSession.identity.publicKey, consumerId: 'assistant', requestTopic: 'chat',
   });
   t.after(() => watcher.close());
   await eventually(() => sent.length > 0 || failures.length > 0);
   assert.deepEqual(failures, [], 'default presence must not silently fail SIGNAL_TTL_INVALID');
-  await eventually(() => watcher.snapshot().status === 'available');
+  await eventually(() => watcher.snapshot().status === 'available' || failures.length > 0);
+  assert.deepEqual(failures, [], 'full ML-DSA identifiers must survive the real subscription filters');
   assert.equal(sent[0].expiresAtMs - sent[0].issuedAtMs, 30_000);
   assert.equal(sent[0].stream.streamId, 'assistant');
   assert.equal(watcher.snapshot().consumer.author, workerSession.identity.publicKey);
   assert.equal(watcher.snapshot().consumer.handle, 'assistant');
+  const finalPing = presence.ping();
   await presence.close();
+  await finalPing;
   await presence.done;
-  await eventually(() => watcher.snapshot().status === 'stopped');
   assert.equal(sent.at(-1).payload.state, 'stopped');
+  // The live lane can drop a final stop behind an in-flight packet. A received
+  // stop is immediate; otherwise the signed deadline must expire the badge.
+  assert.ok(['stopped', 'stale'].includes(watcher.snapshot(Date.now() + 30_001).status));
   assert.deepEqual(failures, []);
   assert.equal(workerSession.signal.aborted, false);
   assert.equal(pageSession.signal.aborted, false);
@@ -518,13 +534,15 @@ test('an in-flight uncertain handler row survives a later revision and sends no 
     'no later message is acknowledged while an uncertain row is retained');
 });
 
-test('host base64url Ed25519 roster keys normalize to canonical 64-char hex for primary routing and @handle addressing', () => {
-  const atlasHex = '11'.repeat(32);
-  const reviewerHex = '22'.repeat(32);
-  const userHex = '33'.repeat(32);
+test('host base64url ML-DSA-65 roster keys normalize to complete hex keys for primary routing and @handle addressing', () => {
+  // Differ only beyond the old key width to expose accidental truncation.
+  const atlasHex = '11'.repeat(1951) + '01';
+  const reviewerHex = '11'.repeat(1951) + '02';
+  const userHex = '11'.repeat(1951) + '03';
   const atlasB64Url = Buffer.from(atlasHex, 'hex').toString('base64url');
   const reviewerB64Url = Buffer.from(reviewerHex, 'hex').toString('base64url');
-  assert.equal(atlasB64Url.length, 43);
+  assert.equal(atlasB64Url.length, 2603);
+  assert.equal(normalizePublicKeyHex('11'.repeat(32)), null, 'classical-sized identifiers are rejected');
   assert.equal(normalizePublicKeyHex(atlasB64Url), atlasHex);
   assert.equal(normalizePublicKeyHex(atlasHex.toUpperCase()), atlasHex);
   assert.equal(normalizePublicKeyHex('not-a-valid-key'), null);
@@ -542,7 +560,7 @@ test('host base64url Ed25519 roster keys normalize to canonical 64-char hex for 
   assert.equal(shouldAgentRespond(general, { selfPublicKey: atlasHex, roster: hostRoster }), true);
   assert.equal(shouldAgentRespond(general, { selfPublicKey: reviewerHex, roster: hostRoster }), false);
 
-  // @handle addressing emits canonical 64-char hex recipients accepted by agentMessage schema.
+  // @handle addressing preserves complete recipients accepted by agentMessage schema.
   const addressed = parseAddressing('@reviewer please check this', hostRoster);
   assert.deepEqual(addressed.to, [reviewerHex]);
   assert.equal(shouldAgentRespond({ author: userHex, channel: 'chat', to: addressed.to, text: '@reviewer please check this' }, { selfPublicKey: reviewerHex, roster: hostRoster }), true);

@@ -193,7 +193,7 @@ export function attachHomeUnlockResponder({
           child.postMessage({ source: HOME_UNLOCK_SOURCE, type: 'enroll-evidence', logId, nonce, custody }, parsed.origin);
           return;
         }
-        if (data.type === 'enrolled' && HEX32.test(data.keyring ?? '')) {
+        if (data.type === 'enrolled' && /^[0-9a-f]{3904}$/u.test(data.keyring ?? '')) {
           cleanup();
           resolve({ keyring: data.keyring });
         } else if (data.type === 'enroll-error') {

@@ -182,12 +182,17 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sharedDevice = await p.openApplicationDevice({ store: (await import('../../collaboration/test/physical-fixture.mjs')).memoryStore(), create: true });
   const seed = await (await import('../../collaboration/test/physical-fixture.mjs')).genesisForDevices([sharedDevice], reducerOpts);
+  const signingSeed = await p.exportSigningPrivateKey(sharedDevice.identity.privateKey);
+  t.after(() => signingSeed.fill(0));
   await sharedDevice.close();
   const appId = seed.logId;
   let opened = 0;
   const openOwner = async () => {
     opened++;
-    const device = await p.openApplicationDevice({ store: (await import('../../collaboration/test/physical-fixture.mjs')).memoryStore(), create: true, managedSigner: sharedDevice.identity });
+    // Each owner gets a fresh handle; the original seed device is already closed.
+    const managedSigner = { publicKey: sharedDevice.identity.publicKey, privateKey: await p.importSigningPrivateKey(signingSeed) };
+    t.after(() => p.destroySigningPrivateKey(managedSigner.privateKey));
+    const device = await p.openApplicationDevice({ store: (await import('../../collaboration/test/physical-fixture.mjs')).memoryStore(), create: true, managedSigner });
     const session = await p.createApplicationSession({ device, definition, genesis: seed.genesisBytes, casNodes: seed.casNodes, epochKeys: new Map([[0, seed.key]]) });
     return worker.createApplicationOwner(session);
   };
@@ -263,7 +268,7 @@ test('ServerlessHostAdapter acknowledges stored operations with independent fact
   const ops = new Map(), id = '33'.repeat(32);
   const inspection = (operationId, input) => ({ applicationId: id, author: 'author', opId: 'p'.repeat(64), operationId, stored: true, pending: 'materializer', materialized: null, retained: [], finalized: false, excluded: false, input });
   const fakeSession = {
-    applicationId: id, identity: { publicKey: '44'.repeat(32) }, status: { canAuthor: true },
+    applicationId: id, identity: { publicKey: '44'.repeat(1952) }, status: { canAuthor: true },
     async query() { return { applicationId: id, revision: { digest: 'a'.repeat(64) }, value: { count: ops.size } }; },
     async command(_name, input, { operationId }) { const state = inspection(operationId, input); ops.set(operationId, state); return { inspect: () => state }; },
     operations: { get: async operationId => ops.has(operationId) ? { inspect: () => ops.get(operationId) } : null },

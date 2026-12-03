@@ -1,3 +1,4 @@
+import { testPeerId } from './helpers';
 /**
  * The host's kept control replica (`control-replay.ts`): committed states are
  * adopted at once and persisted after the response, rejected and refused ops
@@ -177,7 +178,7 @@ it('rebuilds the replica once from the stored inputs on a cold Durable Object', 
 it('admits members sequentially; reports host time per control push and for a control read sent behind it', async () => {
   const { page, admitOp } = await rootedPage();
   // The browser reads control state as soon as the host signals a control change.
-  const watch = page.ownerDiscoverySocket('observer');
+  const watch = page.ownerDiscoverySocket(testPeerId('observer'));
   await new Promise<void>((resolve, reject) => { watch.addEventListener('message', () => resolve(), { once: true }); watch.addEventListener('error', reject, { once: true }); });
   let onChanged: ((controlRevision: number) => void) | null = null;
   watch.addEventListener('message', event => {

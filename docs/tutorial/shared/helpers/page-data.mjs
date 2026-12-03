@@ -28,7 +28,6 @@ export async function initializePageData(context, { imports, topics, groups = nu
         store: device.store,
         identity: device.identity,
         wrapKey: context.wrapKey,
-        ...(device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
         peers: context.host.peers,
         applicationId: context.page.applicationId,
         imports: partition?.defaultImports ?? imports,

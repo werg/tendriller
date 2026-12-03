@@ -33,7 +33,7 @@ test('cleanup of an uncertain creation deletes only the page with the exact reta
   const project = mkdtempSync(join(tmpdir(), 'review-uncertain-')); t.after(() => rmSync(project, { recursive: true, force: true }));
   mkdirSync(join(project, '.tendriller/agent'), { recursive: true });
   const token = 'ta_' + 'a'.repeat(32), applicationId = '12'.repeat(32);
-  writeFileSync(join(project, '.tendriller/agent/credential.json'), JSON.stringify({ service, token, publicKey: 'ab'.repeat(32), agent }));
+  writeFileSync(join(project, '.tendriller/agent/credential.json'), JSON.stringify({ service, token, publicKey: 'ab'.repeat(1952), agent }));
   writeFileSync(join(project, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service, pages: {} }));
   mkdirSync(join(project, '.tendriller/page-intents/review'), { recursive: true });
   writeFileSync(join(project, '.tendriller/page-intents/review/intent.json'), JSON.stringify({ schemaVersion: 1, service, agentId: agent.id, applicationId, name: 'Review checklist' }));

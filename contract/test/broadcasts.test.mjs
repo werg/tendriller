@@ -6,15 +6,18 @@ import {
   evaluateBroadcastMatch,
   generateBroadcastKeyPair,
   matchesBroadcast,
+  publicBroadcastKeyFromPrivate,
   satisfiesVersionConstraint,
   signBroadcastPayload,
   validateBroadcastInput,
+  validateBroadcastKey,
   validateClientVersions,
   verifyBroadcastSignature,
 } from '../broadcasts.mjs';
+import { hexToBytes, signBytes } from '../signatures.mjs';
 
-test('Ed25519 broadcast signing and verification succeeds and rejects tampering, wrong issuer, or unknown key', async () => {
-  const { kid, publicJwk, privateJwk } = await generateBroadcastKeyPair();
+test('ML-DSA-65 broadcast signing and verification succeeds and rejects tampering, wrong issuer, or unknown key', async () => {
+  const { kid, publicKey, privateKey } = await generateBroadcastKeyPair();
   const payload = {
     schema_version: 1,
     id: 'bc_' + 'a'.repeat(26),
@@ -34,34 +37,81 @@ test('Ed25519 broadcast signing and verification succeeds and rejects tampering,
     expires_at: null,
     superseded_by: null,
   };
-  const signed = await signBroadcastPayload(payload, privateJwk);
-  assert.equal(signed.signature.alg, 'Ed25519');
+  const signed = await signBroadcastPayload(payload, privateKey);
+  assert.equal(signed.signature.alg, 'ML-DSA-65');
   assert.equal(signed.signature.kid, kid);
+  assert.equal(publicKey.publicKey.length, 1952 * 2);
+  assert.equal(privateKey.seed.length, 32 * 2);
+  assert.equal(Buffer.from(signed.signature.sig, 'base64url').byteLength, 3309);
+  assert.deepEqual(Object.keys(publicKey).sort(), ['alg', 'kid', 'publicKey']);
+  assert.deepEqual(publicBroadcastKeyFromPrivate(privateKey), publicKey);
 
-  const ok = await verifyBroadcastSignature(signed, [publicJwk], { issuer: 'https://tendriller.dev' });
+  const ok = await verifyBroadcastSignature(signed, [publicKey], { issuer: 'https://tendriller.dev' });
   assert.deepEqual(ok, { valid: true, kid });
 
   // Key order inside payload must not matter because canonicalization sorts keys.
   const reordered = { payload: { ...payload, title: payload.title }, signature: signed.signature };
   assert.equal(canonicalizeBroadcastPayload(payload), canonicalizeBroadcastPayload(reordered.payload));
-  assert.equal((await verifyBroadcastSignature(reordered, [publicJwk], { issuer: 'https://tendriller.dev' })).valid, true);
+  assert.equal((await verifyBroadcastSignature(reordered, [publicKey], { issuer: 'https://tendriller.dev' })).valid, true);
 
   // Tampered payload fails verification.
   const tampered = { payload: { ...payload, title: 'Tampered' }, signature: signed.signature };
-  const bad = await verifyBroadcastSignature(tampered, [publicJwk], { issuer: 'https://tendriller.dev' });
+  const bad = await verifyBroadcastSignature(tampered, [publicKey], { issuer: 'https://tendriller.dev' });
   assert.equal(bad.valid, false);
   assert.equal(bad.reason, 'signature_mismatch');
 
   // Wrong issuer fails verification.
-  const wrongIssuer = await verifyBroadcastSignature(signed, [publicJwk], { issuer: 'https://staging.tendriller.dev' });
+  const wrongIssuer = await verifyBroadcastSignature(signed, [publicKey], { issuer: 'https://staging.tendriller.dev' });
   assert.equal(wrongIssuer.valid, false);
   assert.equal(wrongIssuer.reason, 'issuer_mismatch');
 
   // Unknown key fails verification.
   const other = await generateBroadcastKeyPair();
-  const wrongKey = await verifyBroadcastSignature(signed, [other.publicJwk], { issuer: 'https://tendriller.dev' });
+  const wrongKey = await verifyBroadcastSignature(signed, [other.publicKey], { issuer: 'https://tendriller.dev' });
   assert.equal(wrongKey.valid, false);
   assert.equal(wrongKey.reason, 'unknown_key_id');
+
+  // Reusing a trusted key id does not make another key's signatures valid.
+  const substitutedKey = { ...other.publicKey, kid };
+  assert.equal((await verifyBroadcastSignature(signed, [substitutedKey])).valid, false);
+
+  // Only the fixed signing scheme and exact encodings are admitted.
+  assert.equal((await verifyBroadcastSignature({ ...signed, signature: { ...signed.signature, alg: 'ML-DSA-44' } }, [publicKey])).reason, 'unsupported_signature_alg');
+  for (const sig of [signed.signature.sig.slice(0, -4), signed.signature.sig + 'AAAA']) {
+    assert.equal((await verifyBroadcastSignature({ ...signed, signature: { ...signed.signature, sig } }, [publicKey])).reason, 'invalid_signature_length');
+  }
+  assert.equal((await verifyBroadcastSignature({ ...signed, signature: { ...signed.signature, sig: '!'.repeat(signed.signature.sig.length) } }, [publicKey])).reason, 'invalid_signature_encoding');
+  assert.equal(validateBroadcastKey({ ...publicKey, publicKey: publicKey.publicKey.slice(2) }), false);
+  assert.equal(validateBroadcastKey({ ...publicKey, publicKey: publicKey.publicKey.toUpperCase() }), false);
+
+  // Keys with inconsistent public/private material fail before publishing a notice.
+  const mismatchedPrivateKey = { ...privateKey, publicKey: other.publicKey.publicKey };
+  assert.throws(() => publicBroadcastKeyFromPrivate(mismatchedPrivateKey), /does not match/);
+  await assert.rejects(signBroadcastPayload(payload, mismatchedPrivateKey), /does not match/);
+  for (const seed of [privateKey.seed.slice(2), privateKey.seed + '00', 'z'.repeat(64)]) {
+    assert.throws(() => publicBroadcastKeyFromPrivate({ ...privateKey, seed }), /Invalid ML-DSA-65/);
+  }
+
+  // A fresh signing attempt remains valid while using fresh signing randomness.
+  const resigned = await signBroadcastPayload(payload, privateKey);
+  assert.notEqual(resigned.signature.sig, signed.signature.sig);
+  assert.equal((await verifyBroadcastSignature(resigned, [publicKey])).valid, true);
+});
+
+test('broadcast signatures bind their purpose and retain the payload that was signed', async () => {
+  const { publicKey, privateKey } = await generateBroadcastKeyPair();
+  const payload = { schema_version: 1, id: 'bc_' + 'b'.repeat(26), seq: 1, issuer: 'https://tendriller.dev', title: 'Signed title' };
+  const signed = await signBroadcastPayload(payload, privateKey);
+  payload.title = 'Later mutation';
+  assert.equal(signed.payload.title, 'Signed title');
+  assert.equal((await verifyBroadcastSignature(signed, [publicKey])).valid, true);
+  const seed = hexToBytes(privateKey.seed);
+  try {
+    for (const prefix of ['', 'tendriller.other.v1\n']) {
+      const signature = signBytes(seed, new TextEncoder().encode(prefix + canonicalizeBroadcastPayload(signed.payload)));
+      assert.equal((await verifyBroadcastSignature({ ...signed, signature: { ...signed.signature, sig: Buffer.from(signature).toString('base64url') } }, [publicKey])).valid, false);
+    }
+  } finally { seed.fill(0); }
 });
 
 test('semver comparisons and version constraints handle prereleases and compound ranges', () => {

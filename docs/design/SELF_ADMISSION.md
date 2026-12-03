@@ -11,7 +11,7 @@ Status: v1 implemented (2026-11-29): the keyring member, the account-wide broker
 
 ## Executive summary
 
-- **Yes, with one tap.** A new device of the owner's account can be admitted and get the page keys with no other member online. The design is a per-page **keyring principal**: an ordinary reader-only member whose Ed25519, X25519 and X-Wing keys are derived from a synced passkey's WebAuthn PRF output. Admins seal every epoch to it as they would to any member.
+- **Yes, with one tap.** A new device of the owner's account can be admitted and get the page keys with no other member online. The design is a per-page **keyring principal**: an ordinary reader-only member whose ML-DSA-65 and X-Wing keys are derived from a synced passkey's WebAuthn PRF output. Admins seal every epoch to it as they would to any member.
 - **It needs no Chronolog change for v1.** The keyring is a reader, and the `attestedAdmission` reducer already lets any reader admit a host-attested owner device with exactly the owner grant. The new device unlocks the keyring and signs one op as the keyring: `setMember` plus `grantGroupBoxes` to itself.
 - **Self-admission from the attestation alone is not worth doing on its own.** It gives membership but no keys, so the device still waits for a key holder. It also gives up the clock bound an honest admitter provides.
 - **Rotation needs no PRF.** Sealing to the keyring uses only its public keys. `rotateOnRemove` therefore keeps working with nobody unlocking the passkey. The boxes are X-Wing, so they are post-quantum.
@@ -21,7 +21,7 @@ Status: v1 implemented (2026-11-29): the keyring member, the account-wide broker
 
 ## 1. Background: what happens today
 
-1. The new device signs a fresh `EnrollmentRequest` with a single-use `nonce` and `issuedAt` within the host's proof window. The host consumes the nonce (`consumeEnrollmentNonce`) and returns a `chronolog/host-attestation/v2`: `{ logId, publicKey, wrapKey, pqWrapKey, accountId, email digest, subject, issuedAt, expiresAtMs = issuedAt + 10 min, nonce }`.
+1. The new device signs a fresh `EnrollmentRequest` with a single-use `nonce` and `issuedAt` within the host's proof window. The host consumes the nonce (`consumeEnrollmentNonce`) and returns a `chronolog/host-attestation/v2`: `{ logId, publicKey, wrapKey, accountId, email digest, subject, issuedAt, expiresAtMs = issuedAt + 10 min, nonce }`.
 2. The host stores the attestation as pending and pushes the `admissions` revision to the members.
 3. An online member, usually the agent, runs `classify` and `adminDuties` (`session/admission.mjs`). It checks the signature, expiry, `removed`, paranoid mode and whether the account is in `accounts`. Then `session.admitMember` writes one public op: `$admission setMember{attestation}` plus `$keys grantGroupBoxes` for every retained epoch.
 4. The member uploads the op. The host replays it blind and pushes it to the device. The device syncs, unseals its box and fetches the mailbox.
@@ -51,7 +51,7 @@ The reducer change would be small. Today `setMember` by a non-admin requires `en
 
 **Revocation.** The `removed` list blocks the removed key from being admitted again, and the attestation must name the signing key. But neither M1 nor today's flow stops a stolen OAuth session from minting a *new* key and being admitted again. Today the agent does that within seconds. The fix is the same in both cases: a device removal should also revoke the host sessions that enrolled that key (the host knows key→account through `member_accounts`). An owner who suspects compromise can also switch to paranoid mode or to `ownerAdmitters: 'keyring'` (§5).
 
-**Replay.** An attestation is bound to `publicKey`, `wrapKey`, `pqWrapKey`, `logId` and its expiry. A replayed attestation is useless without the device's private signing key. Proofs are single-use at the host, and the reducer counts invite uses in canonical order. Replay is not a new issue.
+**Replay.** An attestation is bound to `publicKey`, `wrapKey`, `logId` and its expiry. A replayed attestation is useless without the device's private signing key. Proofs are single-use at the host, and the reducer counts invite uses in canonical order. Replay is not a new issue.
 
 **A stolen OAuth session (without a device).** Today this means full compromise: the agent auto-admits the attacker's key as an administrator (default owner grant) and seals every epoch. Under M1 the attacker becomes an admin member without keys. An admin can still do damage: it can change `$reducers`, publish a release, or `removeMember` the real devices after rotating to a key of its own, which wipes them. And any admin device that later comes online heals the attacker's missing boxes (`backfillMissingEpochBoxes`). So M1 is no worse than today and no better.
 
@@ -89,7 +89,7 @@ If many pages shared a parent RP ID, a hostile agent's page on the same base dom
 
 **(c) Epoch keys sealed in advance to a PRF-derived keypair, the keyring as a group member (recommended).**
 
-- Derivation: `prf = PRF(credential, salt = SHA-256("tendriller/keyring/v1" ‖ logId))`, then `seed = HKDF(prf, salt = logId, info = "tendriller/keyring/v1")`. Separate `info` values derive an Ed25519 signing key, an X25519 `wrapKey`, and an X-Wing `pqWrapKey` from a 32-byte seed, as `xwingPublicKeyFromSeed` does. No PRF salt or credential id needs storing:
+- Derivation: `prf = PRF(credential, salt = SHA-256("tendriller/keyring/v1" ‖ logId))`, then `seed = HKDF(prf, salt = logId, info = "tendriller/keyring/v1")`. Separate `info` values derive an ML-DSA-65 signing key and an X-Wing `wrapKey` from a 32-byte seed, as `xwingPublicKeyFromSeed` does. No PRF salt or credential id needs storing:
   - the salt is a function of the `logId`;
   - the credential is discoverable on a per-page RP ID;
   - the device checks the derived `publicKey` against a keyring member, so a wrong passkey only fails to match.
@@ -116,7 +116,7 @@ If many pages shared a parent RP ID, a hostile agent's page on the same base dom
 
 ```js
 $admission.members[pkKeyring] = {
-  publicKey: pkKeyring, wrapKey, pqWrapKey,
+  publicKey: pkKeyring, wrapKey,
   reader: true, writer: false, administrator: false, publisher: false,
   subject: 'keyring', label: 'Passkey unlock',
   admittedBy: <owner admin device>,

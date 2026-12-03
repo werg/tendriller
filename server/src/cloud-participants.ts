@@ -7,7 +7,7 @@
  * archivers, cloud bridges, etc.).
  *
  * Core security & sovereignty invariants enforced uniformly across ALL cloud participant roles:
- * 1. Zero plaintext keys in DO SQLite: each participant's Ed25519 signing key, X25519 wrap key,
+ * 1. Zero plaintext keys in DO SQLite: each participant's ML-DSA-65 signing key, X-Wing wrap key,
  *    and optional creator epoch-0 key are AES-256-GCM wrapped under an HKDF key derived from the
  *    host secret and bound via AAD to `(tid, participantId, publicKey)`.
  * 2. Strict on-log revocability: every cloud participant is an ordinary visible `$admission`
@@ -22,7 +22,7 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, createSigningIdentity, decodeRecord, exportSigningIdentity,
+  bytesToHex, createSigningIdentity, decodeRecord, destroySigningPrivateKey, exportSigningIdentity,
   hexToBytes, importSigningIdentity, type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
@@ -37,7 +37,7 @@ import {
 import type { Env } from './env';
 import { envelopeHistory, loadControlCasRows, loadControlOpRows } from './history-archive';
 import { HttpError, isPlainObject, json, readJson } from './http';
-import { generateWrapKeyPair, x25519Pkcs8 } from './mcp-crypto';
+import { generateWrapKeyPair } from './mcp-crypto';
 import { storeSyncFacts, type SyncWriter } from './sync-store';
 import type { Tendril } from './tendril';
 
@@ -285,7 +285,7 @@ export async function saveCloudParticipantRecord<Config = Record<string, unknown
   return record;
 }
 
-/** Generate fresh revocable Ed25519 + X25519 keys and attach a cloud participant to this Tendril. */
+/** Generate fresh revocable ML-DSA-65 + X-Wing keys and attach a cloud participant to this Tendril. */
 export async function attachCloudParticipant<Config = Record<string, unknown>>(
   t: Tendril,
   input: {
@@ -303,9 +303,10 @@ export async function attachCloudParticipant<Config = Record<string, unknown>>(
   const label = typeof input.label === 'string' && input.label.trim() ? input.label.trim().slice(0, 80) : role.defaultLabel;
 
   const identity = await createSigningIdentity();
-  const exported = await exportSigningIdentity(identity);
-  const wrap = await generateWrapKeyPair();
+  let wrap: Awaited<ReturnType<typeof generateWrapKeyPair>> | undefined;
   try {
+    const exported = await exportSigningIdentity(identity);
+    wrap = await generateWrapKeyPair();
     const sealed = await sealSecrets(t.env, t.tid, input.id, exported.publicKey, {
       signingPrivateKeyHex: exported.privateKey,
       wrapPrivateKeyHex: bytesToHex(wrap.privateKeyBytes),
@@ -334,7 +335,8 @@ export async function attachCloudParticipant<Config = Record<string, unknown>>(
     });
     return record;
   } finally {
-    wrap.privateKeyBytes.fill(0);
+    wrap?.privateKeyBytes.fill(0);
+    destroySigningPrivateKey(identity.privateKey);
   }
 }
 
@@ -451,8 +453,10 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
 
   const wrapPrivateBytes = hexToBytes(secrets.wrapPrivateKeyHex);
   const epoch0Bytes = secrets.epoch0KeyHex ? hexToBytes(secrets.epoch0KeyHex) : null;
+  const wrapKey = { publicKey: participant.wrapPublicKey, privateKey: wrapPrivateBytes.slice() };
+  let signer: Awaited<ReturnType<typeof importSigningIdentity>> | undefined;
   try {
-    const signer = await importSigningIdentity({ publicKey: participant.publicKey, privateKey: secrets.signingPrivateKeyHex });
+    signer = await importSigningIdentity({ publicKey: participant.publicKey, privateKey: secrets.signingPrivateKeyHex });
     const [publicOpRows, publicCasRows] = await Promise.all([
       loadControlOpRows(t),
       loadControlCasRows(t),
@@ -462,7 +466,6 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
     if (options.includeAppHistory ?? role.needsAppHistory ?? false) {
       for await (const row of envelopeHistory(t, state.logId)) encryptedEnvelopes.push(row.raw);
     }
-    const wrapKey = { publicKey: participant.wrapPublicKey, privateKey: x25519Pkcs8(wrapPrivateBytes) };
     const { value, delta } = await runEphemeralHostedSession(
       {
         genesisBytes,
@@ -495,6 +498,8 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
     }
     return { value, controlOpsAdded: delta.newPublicOps.length, envelopesAdded: delta.newEnvelopes.length };
   } finally {
+    if (signer) destroySigningPrivateKey(signer.privateKey);
+    wrapKey.privateKey.fill(0);
     wrapPrivateBytes.fill(0);
     epoch0Bytes?.fill(0);
   }

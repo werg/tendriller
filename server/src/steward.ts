@@ -136,7 +136,6 @@ export async function admitAttestedDeviceViaSteward(
     await session.admitMember({
       publicKey: p.publicKey,
       wrapKey: p.wrapKey,
-      ...(typeof p.pqWrapKey === 'string' ? { pqWrapKey: p.pqWrapKey } : {}),
       label: p.label || 'Browser device',
       subject: p.subject,
       ...roleGrant,

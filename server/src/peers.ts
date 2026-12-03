@@ -1,3 +1,4 @@
+import { validatePeerId } from '../../contract/discovery.mjs';
 import { PEER_RENDEZVOUS_LIMITS as LIMITS, PEER_RENDEZVOUS_PROTOCOL, validatePeerBootstrap, validatePeerDescription, validatePeerIceCandidate } from '../../contract/peers.mjs';
 import { participantIdentity, requireAgentScope, pageAccessAllowed, accountActive, freshPrincipal } from './access';
 import type { Principal } from './access';
@@ -8,6 +9,7 @@ import {
   type HubStreamDataResult, type HubStreamOpenResult, type HubStreamRef, type HubSubscriber,
 } from './hub-streams';
 import type { Tendril } from './tendril';
+import { readSocketAttachment, writeSocketAttachment, deleteSocketAttachment } from './socket-state';
 import { handleDiscoveryWatch, exchangeDiscovery } from './discovery';
 import { handleInvitations, sendPeerInvitation } from './peer-invitations';
 import { handleRelay } from './peer-relay';
@@ -35,11 +37,11 @@ function sameEndpoint(a: PeerEndpoint, b: PeerEndpoint): boolean {
   if (a.kind !== b.kind) return false;
   return a.kind === 'ws' ? a.ws === (b as { kind: 'ws'; ws: WebSocket }).ws : a.sub.key === (b as { kind: 'hub'; sub: HubSubscriber<PeerState> }).sub.key;
 }
-function attachment(ws: WebSocket): PeerAttachment | null {
-  const value = ws.deserializeAttachment() as PeerAttachment | null;
+function attachment(t: Tendril, ws: WebSocket): PeerAttachment | null {
+  const value = readSocketAttachment<PeerAttachment>(t, ws);
   return value?.kind === 'rendezvous' ? value : null;
 }
-export const isPeerSocket = (ws: WebSocket): boolean => attachment(ws) !== null;
+export const isPeerSocket = (ws: WebSocket): boolean => ws.deserializeAttachment()?.kind === 'rendezvous';
 function authorized(t: Tendril, principal: Principal): boolean {
   try { participantIdentity(t, principal); return true; }
   catch { return false; }
@@ -48,11 +50,17 @@ const identifier = (value: string | null): string => {
   if (!value || !/^[A-Za-z0-9_.:-]{1,160}$/.test(value)) throw new HttpError(400, 'bad_request', 'A bounded channel and peerId are required');
   return value;
 };
+function peerIdentity(value: string | null): string {
+  try { return validatePeerId(value); }
+  catch { throw new HttpError(400, 'bad_request', 'A full ML-DSA-65 peer identity is required'); }
+}
 function peers(t: Tendril, channel?: string): PeerEndpoint[] {
   const result: PeerEndpoint[] = [];
   for (const ws of t.ctx.getWebSockets('rendezvous')) {
-    const value = attachment(ws);
-    if (ws.readyState !== WebSocket.READY_STATE_OPEN || !value || value.complete) continue;
+    const value = attachment(t, ws);
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+    if (!value) { ws.close(4003, 'Peer state unavailable'); continue; }
+    if (value.complete) continue;
     if (value.expiresAt <= t.now()) { ws.close(1008, 'Rendezvous expired'); continue; }
     if (!authorized(t, value.principal)) { ws.close(4003, 'Peer host access revoked'); continue; }
     if (channel === undefined || value.channel === channel) result.push({ kind: 'ws', ws, value });
@@ -69,7 +77,7 @@ function peers(t: Tendril, channel?: string): PeerEndpoint[] {
 export function nextPeerDeadline(t: Tendril): number | null {
   const times: number[] = [];
   for (const ws of t.ctx.getWebSockets('rendezvous')) {
-    const value = attachment(ws);
+    const value = attachment(t, ws);
     if (value && !value.complete && ws.readyState === WebSocket.READY_STATE_OPEN) times.push(value.expiresAt);
   }
   for (const sub of listHubSubscribers<PeerState>(t, 'rendezvous')) {
@@ -80,12 +88,12 @@ export function nextPeerDeadline(t: Tendril): number | null {
 export function expirePeers(t: Tendril): void { peers(t); }
 
 function saveEndpoint(t: Tendril, ep: PeerEndpoint, next: PeerState): void {
-  if (ep.kind === 'ws') ep.ws.serializeAttachment({ kind: 'rendezvous', ...next } satisfies PeerAttachment);
+  if (ep.kind === 'ws') writeSocketAttachment(t, ep.ws, { kind: 'rendezvous', ...next } satisfies PeerAttachment);
   else putHubSubscriber<PeerState>(t, { ...ep.sub, state: next });
 }
 function refreshEndpoint(t: Tendril, ep: PeerEndpoint): PeerEndpoint | null {
   if (ep.kind === 'ws') {
-    const value = ep.ws.readyState === WebSocket.READY_STATE_OPEN ? attachment(ep.ws) : null;
+    const value = ep.ws.readyState === WebSocket.READY_STATE_OPEN ? attachment(t, ep.ws) : null;
     return value ? { kind: 'ws', ws: ep.ws, value } : null;
   }
   const sub = getHubSubscriber<PeerState>(t, ep.sub.key);
@@ -156,7 +164,7 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
   if (req.method !== 'GET' || req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required');
   if (!(req.headers.get('Sec-WebSocket-Protocol') ?? '').split(',').map(value => value.trim()).includes(PEER_RENDEZVOUS_PROTOCOL))
     throw new HttpError(400, 'bad_request', `Rendezvous requires ${PEER_RENDEZVOUS_PROTOCOL}`);
-  const channel = identifier(url.searchParams.get('channel')), peerId = identifier(url.searchParams.get('peerId'));
+  const channel = identifier(url.searchParams.get('channel')), peerId = peerIdentity(url.searchParams.get('peerId'));
   const existing = peers(t, channel);
   if (existing.length >= 2 || existing.some(p => p.value.ready || p.value.peerId === peerId))
     throw new HttpError(409, 'peer_channel_full', 'A rendezvous has exactly two distinct endpoints');
@@ -170,7 +178,7 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
     ready: !!first, sent: false, candidates: 0, complete: false,
   };
   t.ctx.acceptWebSocket(server, ['rendezvous']);
-  server.serializeAttachment(value);
+  writeSocketAttachment(t, server, value);
   if (first) {
     saveEndpoint(t, first, { ...first.value, ready: true });
     const readyFirst = JSON.stringify({ t: 'ready', version: 2, session: value.session, role: first.value.role });
@@ -198,7 +206,7 @@ export async function openRendezvousHubStream(
     throw new HttpError(403, 'forbidden', 'Rendezvous requires an authorized page or agent identity');
   if (!protocols.includes(PEER_RENDEZVOUS_PROTOCOL))
     throw new HttpError(400, 'bad_request', `Rendezvous requires ${PEER_RENDEZVOUS_PROTOCOL}`);
-  const channel = identifier(url.searchParams.get('channel')), peerId = identifier(url.searchParams.get('peerId'));
+  const channel = identifier(url.searchParams.get('channel')), peerId = peerIdentity(url.searchParams.get('peerId'));
   const existing = peers(t, channel);
   if (existing.length >= 2 || existing.some(p => p.value.ready || p.value.peerId === peerId))
     throw new HttpError(409, 'peer_channel_full', 'A rendezvous has exactly two distinct endpoints');
@@ -239,7 +247,7 @@ export async function handlePeerMessage(t: Tendril, ws: WebSocket, message: stri
     ws.close(1009, 'Rendezvous accepts bounded SDP/ICE signaling only'); return;
   }
   let state = queues.get(ws);
-  if (!state) queues.set(ws, state = { pending: [], running: false, sawDescription: attachment(ws)?.sent === true });
+  if (!state) queues.set(ws, state = { pending: [], running: false, sawDescription: attachment(t, ws)?.sent === true });
   try {
     const peek = JSON.parse(message);
     if (peek && typeof peek === 'object' && peek.t === 'description') {
@@ -260,8 +268,8 @@ export async function handlePeerMessage(t: Tendril, ws: WebSocket, message: stri
   try {
     while (state.pending.length && ws.readyState === WebSocket.READY_STATE_OPEN) {
       const next = state.pending.shift()!;
-      const value = attachment(ws);
-      if (!value) break;
+      const value = attachment(t, ws);
+      if (!value) { ws.close(4003, 'Peer state unavailable'); break; }
       await forwardSignaling(t, { kind: 'ws', ws, value }, next);
     }
   } catch {
@@ -409,9 +417,9 @@ function notifyPartnerDisconnected(t: Tendril, ep: PeerEndpoint): void {
 }
 
 export function closePeer(t: Tendril, ws: WebSocket): void {
-  const value = attachment(ws);
-  if (!value) return;
-  notifyPartnerDisconnected(t, { kind: 'ws', ws, value });
+  const value = attachment(t, ws);
+  if (value) notifyPartnerDisconnected(t, { kind: 'ws', ws, value });
+  deleteSocketAttachment(t, ws);
 }
 
 export function closePeerHubStream(t: Tendril, sub: HubSubscriber<PeerState>): void {

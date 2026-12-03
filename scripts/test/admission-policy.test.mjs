@@ -1,6 +1,7 @@
 // Admission policy flows (paranoid mode, invites, an account's devices, grants, snapshot trust,
 // fuel) over the admission wire contract, with real Chronolog sessions, Ed25519 signatures, HPKE lockboxes, and a blind TopicKernel host.
 // The host double never holds data keys and never signs membership.
+import './helpers/public-sdk.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -260,7 +261,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
         topic: '$admission',
         input: {
           action: 'setMember',
-          member: { publicKey: intruder.publicKey, wrapKey: 'ab'.repeat(32), reader: true, writer: true, administrator: true, publisher: false },
+          member: { publicKey: intruder.publicKey, wrapKey: 'ab'.repeat(1216), reader: true, writer: true, administrator: true, publisher: false },
         },
       }],
     }, w.host.host.privateKey);
@@ -273,7 +274,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
     assert.equal(keyedMapGet(w.host.state.control.permissions.members, intruder.publicKey), undefined);
 
     // A host-signed attestation without the owner account stays pending in attested mode.
-    await w.host.forge({ subject: 'device', accountId: 'acct_stranger', email: 'stranger@example.test', publicKey: intruder.publicKey, wrapKey: 'cd'.repeat(32), label: 'stranger' });
+    await w.host.forge({ subject: 'device', accountId: 'acct_stranger', email: 'stranger@example.test', publicKey: intruder.publicKey, wrapKey: 'cd'.repeat(1216), label: 'stranger' });
     await admin.admission.refresh();
     assert.equal(admin.session.member(intruder.publicKey), null);
     assert.equal(admin.admission.state.pending.find(entry => entry.publicKey === intruder.publicKey)?.reason, 'account_not_authorized');
@@ -281,7 +282,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
     // Strict mode: not even an owner-account attestation admits without approval.
     await admin.admission.call('admission.paranoid', true);
     const other = await createSigningIdentity();
-    await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: await w.host.emailDigest('owner@example.test'), publicKey: other.publicKey, wrapKey: 'ef'.repeat(32), label: 'owner?' });
+    await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: await w.host.emailDigest('owner@example.test'), publicKey: other.publicKey, wrapKey: 'ef'.repeat(1216), label: 'owner?' });
     await admin.admission.refresh();
     assert.equal(admin.session.member(other.publicKey), null);
   } finally { await w.close(); }
@@ -399,7 +400,7 @@ test('admission surfaces a rejected notice when a pending attestation fails host
       accountId: 'acct_owner',
       email: 'owner@example.test',
       publicKey: rogue.publicKey,
-      wrapKey: 'ab'.repeat(32),
+      wrapKey: 'ab'.repeat(1216),
       label: 'Bad-host device',
       inviteId: null,
       issuedAt: Date.now(),
@@ -443,56 +444,56 @@ test('an agent admitted while two administrator devices are online unseals its e
   } finally { await w.close(); }
 });
 
-test('a member without a PQ wrap key can open the lockbox sealed for it in an X-Wing epoch', async () => {
-  // Chronolog serializes X25519 lockboxes without `suite`; the $keys reducer must not label such a
-  // box with the epoch's (X-Wing) suite, or no device can ever open it (keyState 'pending-unseal').
+test('every admitted member opens its mandatory X-Wing lockbox', async () => {
   const chronolog = await import('@chronolog/peer-session');
   const w = await world();
   try {
-    const first = await w.participant({ principal: owner, pq: true });
+    const first = await w.participant({ principal: owner });
     // A PQ-capable second device is admitted first, so the epoch's lockboxes (and suite) are X-Wing.
-    const second = await w.participant({ principal: owner, pq: true });
-    await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'PQ device admitted');
+    const second = await w.participant({ principal: owner });
+    await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'X-Wing device admitted');
     const epoch = first.session.currentEpoch();
     const member = await openApplicationDevice({ store: new MemoryStore(), create: true });
     await first.session.admitMember({ publicKey: member.identity.publicKey, wrapKey: member.wrapKey.publicKey,
-      label: 'classical-only member', subject: 'agent', reader: true, writer: true, administrator: false });
+      label: 'X-Wing member', subject: 'agent', reader: true, writer: true, administrator: false });
     const keys = first.session.keysState();
     const entry = keys.epochs?.[String(epoch)] ?? Object.values(keys.groups ?? {})[0]?.epochs?.[String(epoch)];
     assert.ok(entry, `epoch ${epoch} in keysState: ${JSON.stringify(Object.keys(keys))}`);
     const box = keyedMapGet(entry.boxes, member.identity.publicKey);
     assert.ok(box, 'a lockbox was sealed for the member');
-    const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, first.session.logId, epoch, member.pqWrapKey?.secretKey)
+    assert.equal(box.suite, 'hpke-xwing-aes256gcm');
+    const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, first.session.logId, epoch)
       .catch(error => error);
-    assert.ok(opened instanceof Uint8Array, `the member opens its lockbox (epoch suite ${entry.suite ?? 'x25519'}, box suite ${box.suite ?? 'x25519'}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
+    assert.ok(opened instanceof Uint8Array, `the member opens its lockbox (epoch suite ${entry.suite}, box suite ${box.suite}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
     if (typeof chronolog.epochKeyCommitmentV2 === 'function') assert.equal(chronolog.epochKeyCommitmentV2(opened), entry.keyCommitment);
     await member.close();
   } finally { await w.close(); }
 });
 
-test('a classical X25519 lockbox granted into an X-Wing epoch (grantBoxes, as backfill does) still opens', async () => {
-  // Every lockbox names its suite: a classical box granted into an X-Wing epoch keeps its own
-  // suite (never relabeled from the epoch) and opens, as long as the group's minSuite allows it.
+test('backfilled X-Wing lockboxes preserve their suite and reject downgrade attempts', async () => {
   const chronolog = await import('@chronolog/peer-session');
   const w = await world();
   try {
-    const first = await w.participant({ principal: owner, pq: true });
-    const second = await w.participant({ principal: owner, pq: true });
-    await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'PQ device admitted');
+    const first = await w.participant({ principal: owner });
+    const second = await w.participant({ principal: owner });
+    await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'X-Wing device admitted');
     const epoch = first.session.currentEpoch(), logId = first.session.logId;
     const ownBox = keyedMapGet(first.session.keysState().groups.default.epochs[String(epoch)].boxes, first.device.identity.publicKey);
-    const epochKey = await chronolog.hpkeOpenEpochKey(first.device.wrapKey.privateKey, first.device.wrapKey.publicKey, ownBox, logId, epoch, first.device.pqWrapKey?.secretKey);
+    const epochKey = await chronolog.hpkeOpenEpochKey(first.device.wrapKey.privateKey, first.device.wrapKey.publicKey, ownBox, logId, epoch);
     const member = await openApplicationDevice({ store: new MemoryStore(), create: true });
     await first.session.admitMember({ publicKey: member.identity.publicKey, wrapKey: member.wrapKey.publicKey,
-      label: 'classical-only member', subject: 'agent', reader: true, writer: true, administrator: false });
-    const classical = await chronolog.hpkeSealEpochKey(member.wrapKey.publicKey, epochKey, logId, epoch);
+      label: 'X-Wing member', subject: 'agent', reader: true, writer: true, administrator: false });
+    const sealed = await chronolog.hpkeSealEpochKey(member.wrapKey.publicKey, epochKey, logId, epoch);
+    await assert.rejects(chronolog.hpkeSealEpochKey(member.wrapKey.publicKey, epochKey, logId, epoch, 'hpke-x25519-aes256gcm'));
+    await assert.rejects(chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, { ...sealed, suite: 'hpke-x25519-aes256gcm' }, logId, epoch));
     await first.session.submit({ awaitMaterialized: true, updates: [{ topic: '$keys',
-      input: { action: 'grantGroupBoxes', member: member.identity.publicKey, epochBoxes: { [String(epoch)]: classical }, replace: true } }] });
+      input: { action: 'grantGroupBoxes', member: member.identity.publicKey, epochBoxes: { [String(epoch)]: sealed }, replace: true } }] });
     const entry = first.session.keysState().groups.default.epochs[String(epoch)];
     const box = keyedMapGet(entry.boxes, member.identity.publicKey);
-    const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, logId, epoch, member.pqWrapKey?.secretKey)
+    assert.equal(box.suite, 'hpke-xwing-aes256gcm');
+    const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, logId, epoch)
       .catch(error => error);
-    assert.ok(opened instanceof Uint8Array, `the member opens its granted lockbox (epoch suite ${entry.suite ?? 'x25519'}, stored box suite ${box.suite ?? 'x25519'}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
+    assert.ok(opened instanceof Uint8Array, `the member opens its granted lockbox (epoch suite ${entry.suite}, stored box suite ${box.suite}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
     await member.close();
   } finally { await w.close(); }
 });
@@ -692,7 +693,7 @@ test('hosted MCP: the assistant keeps reading after a rotation; disconnecting re
   const w = await world();
   try {
     const admin = await w.participant({ principal: owner });
-    const grantWrap = await createWrapKeyPair(); // the OAuth grant's X25519 key pair
+    const grantWrap = await createWrapKeyPair(); // the OAuth grant's X-Wing key pair
     const hosted = hostedMcpExtensions({ session: admin.session, admission: admin.admission });
     const { publicKey } = await hosted.call('hosted.seal', [{ wrapPublicKey: grantWrap.publicKey, aad: 'test', handle: 'helper' }]);
     const record = admin.session.member(publicKey);
@@ -755,15 +756,15 @@ test('snapshot trust is pinned for open and multisig authority modes too, defaul
   assert.equal(open.genesis.initialTopics.$admission.openWrite, true, 'the authority state is kept');
   const multisig = await createPageGenesisWith({ authority: { mode: 'multisig', threshold: 1 }, snapshotTrust: 'none' });
   assert.equal(multisig.genesis.initialTopics.$admission.snapshotTrust, 'none');
-  const attested = await createPageGenesisWith({ hostKey: 'f'.repeat(64) });
+  const attested = await createPageGenesisWith({ hostKey: 'f'.repeat(3904) });
   assert.equal(attested.genesis.initialTopics.$admission.snapshotTrust, 'administrators', 'new pages trust administrators\' checkpoints');
-  const verify = await createPageGenesisWith({ hostKey: 'f'.repeat(64), snapshotTrust: 'verify' });
+  const verify = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), snapshotTrust: 'verify' });
   assert.equal(verify.genesis.initialTopics.$admission.snapshotTrust, 'verify');
-  const paranoid = await createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true });
+  const paranoid = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), paranoid: true });
   assert.equal(paranoid.genesis.initialTopics.$admission.snapshotTrust, 'none', 'paranoid trusts no snapshot');
   assert.equal(paranoid.genesis.initialTopics.$admission.admission.mode, 'paranoid');
-  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true, snapshotTrust: 'administrators' }), { code: 'GENESIS_INPUT_INVALID' });
-  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true, fuel: 'trusted' }), { code: 'GENESIS_INPUT_INVALID' });
+  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(3904), paranoid: true, snapshotTrust: 'administrators' }), { code: 'GENESIS_INPUT_INVALID' });
+  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(3904), paranoid: true, fuel: 'trusted' }), { code: 'GENESIS_INPUT_INVALID' });
 });
 
 test('a forged snapshot bundle a member sealed is rejected by a fresh device in verify mode, with one notice naming the sealer', async () => {
@@ -861,7 +862,7 @@ test('a multi-member genesis names no creator: keyed $admission.members order is
 });
 
 test("fuel: 'trusted' opts a page in: std control unmetered, the page's own reducers allowlisted", async () => {
-  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(64), imports, topics, fuel: 'trusted' });
+  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), imports, topics, fuel: 'trusted' });
   const reducers = created.genesis.initialTopics.$reducers;
   assert.equal(reducers.fuelPolicy, 1);
   assert.deepEqual(reducers.unmetered, [reducers.imports['app/messages']], 'only the page\'s own pinned module');
@@ -872,18 +873,18 @@ test("fuel: 'trusted' opts a page in: std control unmetered, the page's own redu
 });
 
 test("a new page's genesis is metered by default: no fuel policy, every binding at genesis maxFuel", async () => {
-  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(64), imports, topics });
+  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), imports, topics });
   const reducers = created.genesis.initialTopics.$reducers;
   assert.equal(reducers.fuelPolicy, undefined);
   assert.equal(reducers.unmetered, undefined);
   for (const binding of Object.values(reducers.topics)) assert.equal(binding.fuel, undefined);
-  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), fuel: 'free' }), { code: 'GENESIS_INPUT_INVALID' });
+  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(3904), fuel: 'free' }), { code: 'GENESIS_INPUT_INVALID' });
 });
 
 test('every page is metered by default (page code and control bindings); trusted is an explicit opt-in', async () => {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const genesisOf = async (options) => decodeLogGenesis((await createPageGenesis({
-    identity: device.identity, wrapKey: device.wrapKey.publicKey, hostKey: 'ab'.repeat(32), ...options,
+    identity: device.identity, wrapKey: device.wrapKey.publicKey, hostKey: 'ab'.repeat(1952), ...options,
   })).genesisBytes);
   const imports = { 'app/x': 'export default { reduce: (s) => ({ ok: true, state: s }) }' };
   const unmeteredBindings = (g) => Object.entries(g.initialTopics.$reducers?.topics ?? {}).filter(([, b]) => b?.fuel === 'unmetered').map(([t]) => t);

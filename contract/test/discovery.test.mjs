@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPeersClient, validatePeerAdvertisement, PEER_DIRECTORY_LIMITS, validatePeerAdvertisementPresence, validatePeerDirectory } from '../peers.mjs';
-const advertisement = () => ({ peerId: 'peer-a', instance: 'tab-aaaaaaaa', storageId: 'device-a',
+const advertisement = () => ({ peerId: 'ab'.repeat(1952), instance: 'tab-aaaaaaaa', storageId: 'device-a',
   routes: [{ kind: 'rendezvous', channel: 'introductions-a' }] });
 
 test('discovery hints are bounded, copied, immutable, and contain no credential or application data', () => {
@@ -21,13 +21,13 @@ test('directory SDK performs only explicit requests and validates server hints',
   const client = createPeersClient({ base: 'https://host.test/api', applicationId: 'ab'.repeat(32), request: async (path, options) => {
     calls.push({ path, options });
     const action = options.body.action;
-    return action === 'advertise' ? presence : action === 'withdraw' ? { withdrawn: 'peer-a' } : { applicationId: 'ab'.repeat(32), peers: [presence] };
+    return action === 'advertise' ? presence : action === 'withdraw' ? { withdrawn: 'ab'.repeat(1952) } : { applicationId: 'ab'.repeat(32), peers: [presence] };
   } });
   assert.equal(calls.length, 0);
   assert.deepEqual(await client.advertise(ad), presence);
   assert.deepEqual(calls[0].options.body, { action: 'advertise', advertisement: ad });
   assert.deepEqual((await client.discover()).peers, [presence]);
-  await client.withdraw('peer-a', { instance: 'tab-aaaaaaaa' });
+  await client.withdraw('ab'.repeat(1952), { instance: 'tab-aaaaaaaa' });
   assert.deepEqual(calls.map(call => [call.path, call.options.body.action]), [
     ['peers/discovery', 'advertise'], ['peers/discovery', 'read'], ['peers/discovery', 'withdraw'],
   ]);

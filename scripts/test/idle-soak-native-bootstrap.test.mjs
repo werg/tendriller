@@ -42,7 +42,7 @@ test('native-only readiness needs the hub, the running page, local authoring abi
  f.report({page:PAGE,canAuthor:false,database:'ready'});assert.equal(readiness(f).length,0);
  f.report({page:PAGE,canAuthor:true,database:'ready'});
  assert.deepEqual(readiness(f),[{idleSoakCoverage:1,bootstrapScope:'native-only',wakeups:true,modelTurns:false},{idleSoakReady:1}]);
- const before=f.wakeups.length;f.report({page:PAGE,revision:{},change:'materialized'});f.report({page:PAGE,admission:'new-device',publicKey:'ab'.repeat(32),label:'Browser device'});
+ const before=f.wakeups.length;f.report({page:PAGE,revision:{},change:'materialized'});f.report({page:PAGE,admission:'new-device',publicKey:'ab'.repeat(1952),label:'Browser device'});
  assert.equal(f.wakeups.length,before+2);assert(f.wakeups.every(x=>x==='wakeups'));
  f.relay({idleSoak:1,source:'native',kind:'requests',count:1,category:'agent-hub'});
  assert.deepEqual(f.messages.at(-1),{idleSoak:1,source:'native',kind:'requests',count:1,category:'agent-hub'},'Observer counters from the agent program reach the runner.');

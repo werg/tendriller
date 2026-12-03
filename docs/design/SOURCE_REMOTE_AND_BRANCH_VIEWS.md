@@ -212,7 +212,7 @@ Accordingly:
 - **Branch name (`^[a-z0-9][a-z0-9_-]{0,47}$`):** A human-readable URL & Git slug (`supervisor`, `alice`, `mobile`)—never a raw email address. (When creating a personal branch for a participant, the UI/CLI can suggest their page-local sanitized slug from `GET _tendril/agents`—e.g. `alice` from `alice@acme.com`—as a friendly default name.)
 - **Steady-state participant association (`accountId`):** Personal branch ownership, default routing, and read ACLs bind to the opaque, stable **`accountId`**. Because `accountId` is present in `page_sessions`, `guest_accounts`, `owner_account`, `member_accounts`, and `chronolog/host-attestation/v2`, a participant gets their personal branch automatically across **all of their devices** (desktop, phone, new browser) with zero PII in public control ops.
 - **Pre-invite association (`linkId` + optional `expected_email`):** Before an invitee signs in (or even creates a Tendriller account), their `accountId` isn't known yet. Pre-bind `default_branch` on the invite `linkId`—optionally paired with Tendriller’s existing `expected_email` check (`tendril page invite tracker --branch supervisor --email boss@acme.com`). Upon sign-in and email verification, the Page DO automatically records their resolved `accountId` → `supervisor` in `guest_accounts.default_branch` (and optionally in `$publications.routes`).
-- **Write / Publish association (`publicKey`, `scope`, or attested `accountId`):** On-log reducers verify `tx.author` by Ed25519 public key, so branch write ACLs check explicit `publicKey`s, `$admission` capability scopes (e.g. `scope:branch:alice`, granted to Alice’s devices and Alice’s agent), and/or any key host-attested for `ownerAccountId`.
+- **Write / Publish association (`publicKey`, `scope`, or attested `accountId`):** On-log reducers verify `tx.author` by ML-DSA-65 public key, so branch write ACLs check explicit `publicKey`s, `$admission` capability scopes (e.g. `scope:branch:alice`, granted to Alice’s devices and Alice’s agent), and/or any key host-attested for `ownerAccountId`.
 
 #### URL forms
 
@@ -231,7 +231,7 @@ Why `~<branch>/`:
 
 #### Default branch resolution priority (when requesting `P` without `~<branch>`)
 
-1. **Explicit participant route by `accountId` (or member `publicKey`):** `$publications.routes['account:<accountId>']` / `routes['pk:<64-hex>']`, or host-side `guest_accounts.default_branch` for this `accountId`.
+1. **Explicit participant route by `accountId` (or member `publicKey`):** `$publications.routes['account:<accountId>']` / `routes['pk:<3904-hex>']`, or host-side `guest_accounts.default_branch` for this `accountId`.
 2. **Invite link binding by `linkId`:** `links.default_branch` for the invite link being opened (covers first-visit sign-in before `accountId` routing is recorded).
 3. **Personal branch owned by `accountId`:** If a published `kind: 'personal'` branch has `owner.accountId === principal.accountId` and permits them to read it.
 4. **Global default branch:** `$publications.defaultBranch` (typically `main`).
@@ -254,7 +254,7 @@ export interface BranchWritePolicy {
    * 'restricted' -> admins plus explicitly listed keys / scopes (default for personal branches)
    */
   mode: 'admins' | 'publishers' | 'restricted';
-  /** Additional Ed25519 public keys (hex) allowed to push source & publish this branch. */
+  /** Additional ML-DSA-65 public keys (hex) allowed to push source & publish this branch. */
   keys?: string[];
   /** Additional $admission capability scopes (e.g. 'scope:branch:alice') allowed to write/publish. */
   scopes?: string[];
@@ -267,7 +267,7 @@ export interface BranchReadPolicy {
    * 'restricted' -> owner/admins plus explicitly listed principals/links/groups
    */
   mode: 'all' | 'members' | 'restricted';
-  /** Allowed member public keys (64-hex), account IDs, link IDs, or org group IDs. */
+  /** Allowed ML-DSA-65 member public keys (3904-hex), account IDs, link IDs, or org group IDs. */
   keys?: string[];
   accounts?: string[];
   links?: string[];
@@ -321,7 +321,7 @@ interface PublicationsStateV2 {
     history: Release[];                          // bounded (e.g. max 32/branch, max 64 branches)
     policy: BranchPolicy;
   }>;
-  /** Deterministic default-branch routing rules: 'account:<accountId>' | 'pk:<64-hex>' -> branchName (PII-free). */
+  /** Deterministic default-branch routing rules: 'account:<accountId>' | 'pk:<3904-hex>' -> branchName (PII-free). */
   routes: Record<string, string>;
 }
 ```

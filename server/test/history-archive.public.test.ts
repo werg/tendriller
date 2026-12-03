@@ -1,3 +1,4 @@
+import { MLDSA65_SIGNATURE_BYTES } from '@chronolog/authority';
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
@@ -391,7 +392,7 @@ describe('history archive: control tier', () => {
     expect(verifiedSealClaim({ ...header, derivation: null, claim: null })).toBeNull();
     const refused = (h: Parameters<typeof verifiedSealClaim>[0]) => { try { verifiedSealClaim(h); return null; } catch (e) { return (e as { code?: string }).code; } };
     expect(refused({ ...header, scope: 'state' })).toBe('invalid_snapshot');
-    expect(refused({ ...header, claim: { ...claim, signature: '00'.repeat(64) } })).toBe('invalid_snapshot');
+    expect(refused({ ...header, claim: { ...claim, signature: '00'.repeat(MLDSA65_SIGNATURE_BYTES) } })).toBe('invalid_snapshot');
     expect(refused({ ...header, claim: await signClaim({ kind: 'control', ...derivation }, other.publicKey, other.privateKey) })).toBe('invalid_snapshot');
     expect(refused({ ...header, derivation: { ...derivation, drvRef: `cas:sha256-${'cc'.repeat(32)}` } })).toBe('invalid_snapshot');
     expect(refused({ ...header, claim: null })).toBe('invalid_snapshot');
@@ -402,7 +403,7 @@ describe('history archive: control tier', () => {
     const aliceDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const metadata = await (await req(`${h.page_url}_tendril/application`, { headers: { Origin: origin(h) } })).json() as { admissionAccounts: string[] };
     const created = await createPageGenesis({
-      identity: aliceDev.identity, wrapKey: aliceDev.wrapKey.publicKey, pqWrapKey: aliceDev.pqWrapKey!.publicKey,
+      identity: aliceDev.identity, wrapKey: aliceDev.wrapKey.publicKey,
       hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey, accounts: metadata.admissionAccounts,
       privateLog: true, snapshotTrust: 'administrators', topics: {},
     } as any);
@@ -416,7 +417,7 @@ describe('history archive: control tier', () => {
       epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
     const member = async () => {
       const m = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-      const op = await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey, pqWrapKey: m.pqWrapKey!.publicKey, reader: true, writer: false });
+      const op = await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey, reader: true, writer: false });
       await m.close();
       return op.materialized();
     };

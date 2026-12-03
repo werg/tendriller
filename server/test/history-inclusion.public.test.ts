@@ -6,12 +6,13 @@ import { createPageGenesis } from '../../session/admission.mjs';
 import { authorityRecord, authorityRecordBytes, type HostApplication } from '../../contract/authority.mjs';
 import { createTestPage } from './public-fixture';
 import { syncPullAll, syncRequest } from './sync-v3';
+import { testPeerId } from './helpers';
 
 async function fixture(privateLog: boolean) {
   const page = await createTestPage();
   const metadata = await (await page.ownerApi('GET', 'application')).json<HostApplication>();
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey!.publicKey,
+  const created = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
     hostKey: metadata.hostAttestationKey!, accounts: metadata.admissionAccounts, privateLog,
     topics: { data: { module: 'chronolog/crdt', export: 'lwwMap' } } });
   const parent = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm,
@@ -21,7 +22,7 @@ async function fixture(privateLog: boolean) {
   expect(response.status).toBe(200);
   const branch = await parent.fork();
   const childDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
-    managedSigner: device.identity, managedWrapKey: device.wrapKey, managedPqWrapKey: device.pqWrapKey! });
+    managedSigner: device.identity, managedWrapKey: device.wrapKey });
   const child = await createApplicationSession({ device: childDevice, genesis: branch.genesisBytes, casNodes: branch.casNodes,
     groupEpochKeys: branch.groupEpochKeys, wasmModule: quickJsWasm });
   await (await parent.setLogTargets({ sources: [{ logId: child.logId, topics: ['$admission', 'data'], importsOnly: true }] })).materialized();
@@ -44,7 +45,7 @@ for (const privateLog of [true, false]) {
     const f = await fixture(privateLog);
     let observer: ApplicationSession | undefined;
     try {
-      const admitted = 'be'.repeat(32);
+      const admitted = testPeerId('included-reader');
       const op = await f.child.submit({ visibility: 'public', updates: [{ topic: '$admission', input: {
         action: 'setMember', member: { publicKey: admitted, reader: true, writer: false, administrator: false },
       } }], awaitMaterialized: true });
@@ -98,7 +99,7 @@ it('relays application-only public history without treating it as control, and r
     expect(ids).not.toContain(selected.inclusion.id);
 
     const control = await f.child.submit({ visibility: 'public', updates: [
-      { topic: '$admission', input: { action: 'setMember', member: { publicKey: 'ad'.repeat(32), reader: true, writer: false, administrator: false } } },
+      { topic: '$admission', input: { action: 'setMember', member: { publicKey: 'ad'.repeat(1952), reader: true, writer: false, administrator: false } } },
     ], awaitMaterialized: true });
     expect((await control.materialized()).outcome).toBe('accepted');
     const history = await f.child.exportBranchHistory({ opIds: [app.id, control.id], includeControl: true });

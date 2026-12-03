@@ -59,7 +59,8 @@ test('lazy-media putMedia/getMediaBytes transfers encrypted private and public b
     assert.equal(peerB.hasEpochKey(0), true);
 
     // Connect Peer B's content source directly to Peer A's local content store (lazy P2P pull!)
-    const detach = peerB.content.attachSource(devA.identity.publicKey, peerA.content.source());
+    const sourceId = createHash('sha256').update(Buffer.from(devA.identity.publicKey, 'hex')).digest('hex');
+    const detach = peerB.content.attachSource(sourceId, peerA.content.source());
     try {
       const payload = new Uint8Array(96 * 1024);
       for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff;

@@ -40,8 +40,8 @@ export type InjectConfig = {
   branch?: BranchRuntimeInfo;
   /** Asks the owner's page to draw missing home-screen PNG icons (owner only). */
   iconRaster?: { key: string };
-  /** Trusted Ed25519 public keys for verifying system-wide signed broadcasts. */
-  broadcastKeys?: import("../../contract/broadcasts.mjs").BroadcastPublicJwk[];
+  /** Trusted ML-DSA-65 public keys for verifying system-wide signed broadcasts. */
+  broadcastKeys?: import("../../contract/broadcasts.mjs").BroadcastPublicKey[];
   /** Nonzero when at least one active system broadcast exists on the service. */
   broadcastLatestSeq?: number;
   /** Authenticated access role of this page load ("owner" | "guest" | "display"). */

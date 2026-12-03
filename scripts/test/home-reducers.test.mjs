@@ -305,12 +305,12 @@ test('Home custom $admission, $publications, home, and homeRecovery reducers enf
     const actOp = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeRecovery', input: { action: 'activate', logId: HEX_A, expected: pending2.version, keyring: HEX_C } }],
+      updates: [{ topic: 'homeRecovery', input: { action: 'activate', logId: HEX_A, expected: pending2.version, keyring: 'c'.repeat(3904) } }],
     });
     assert.equal((await actOp.materialized()).outcome, 'accepted');
     const activeRow = (await admin.query('homeRecovery', { logId: HEX_A })).value;
     assert.equal(activeRow.pending, false);
-    assert.equal(activeRow.keyring, HEX_C);
+    assert.equal(activeRow.keyring, 'c'.repeat(3904));
 
     // 10. Steward exit succeeds cleanly since human device admin is admitted!
     const removeSteward = await admin.submit({

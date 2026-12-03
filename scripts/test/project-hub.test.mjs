@@ -2,14 +2,15 @@
 // (`agent-requests.mjs`), and branch-safe intra-SPA router (`router.mjs`).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as p from '@chronolog/peer-session';
 import { openNativeDevice } from '@chronolog/peer-session/native';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
-import { parseAddressing, shouldAgentRespond } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
-import { createProjectHub, projectHubCommands, projectHubImports, projectHubQueries, projectHubTopics } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
+import { parseAddressing, shouldAgentRespond, verifiedAgentHandle } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { createProjectHub, hubAgentAliases, projectHubCommands, projectHubImports, projectHubQueries, projectHubTopics, resolveHubIdentity, shapeHubView } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
 import { branchRouteUrl, formatRouteHash, parseRouteHash } from '../../docs/tutorial/shared/helpers/router.mjs';
 
 const pipe = agentPipe({ module: 'app/hub-events' });
@@ -93,6 +94,8 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   const fullPlan = await hub.plans.get('auth-rfc');
   assert.match(fullPlan.contentMd, /Per-Page Agent Handles/);
   assert.equal(view.widgets[0].id, 'soak-latency');
+  assert.equal(view.events[0].authorFingerprint, createHash('sha256').update(session.identity.publicKey).digest('hex'), 'activity summaries hash the complete authenticated ML-DSA identity');
+  assert.equal(Object.hasOwn(view.events[0], 'author'), false, 'a display fingerprint is never presented as an authentication key');
   const audit = await hub.audit();
   assert.equal(audit.ftsCount, audit.ftsMapCount);
 
@@ -134,10 +137,66 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   assert.equal((await agentHub.view()).hostActions.find(item => item.id === agentReview.id).status, 'awaiting_approval');
 });
 
+test('signed hub snapshots intern complete identities and preserve paginated agent attribution', { timeout: 60_000 }, async t => {
+  const { session, settle } = await fixture(t, { agentMember: true });
+  const hub = createProjectHub(session), publicKey = session.identity.publicKey;
+  assert.equal(publicKey.length, 3904);
+  await settle(await hub.project({ name: 'Compact identities' }));
+  for (let i = 0; i < 4; i++) await settle(await hub.sessions.upsert(`session-${i}`, {
+    handle: `worker-${i}`, state: i < 2 ? 'active' : 'ended', title: `Work ${i}`,
+  }));
+  for (let i = 0; i < 12; i++) await settle(await hub.event(`Event ${i}`));
+  await settle((await hub.decisions.approval('Review complete?')).op);
+  await settle((await hub.actions.request('scan_worktrees')).op);
+
+  const snapshot = JSON.parse(JSON.stringify(await hub.view()));
+  assert.deepEqual(snapshot.identities, [publicKey]);
+  assert.equal(JSON.stringify(snapshot).split(publicKey).length - 1, 1, 'full key occurs once on the serialized boundary');
+  assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 15_000, 'repeated identity rows remain compact');
+  assert.equal(resolveHubIdentity(snapshot, snapshot.project.authorRef), publicKey);
+  assert.ok(snapshot.events.every(row => resolveHubIdentity(snapshot, row.authorRef) === publicKey));
+  assert.ok(snapshot.events.every(row => row.authorFingerprint === createHash('sha256').update(publicKey).digest('hex')));
+  assert.equal(resolveHubIdentity(snapshot, snapshot.decisions[0].requestedByRef), publicKey);
+  assert.equal(resolveHubIdentity(snapshot, snapshot.hostActions[0].requestedByRef), publicKey);
+  assert.equal(snapshot.decisions[0].decidedByRef, null);
+  assert.equal(hubAgentAliases(snapshot).length, 4);
+  assert.ok(hubAgentAliases(snapshot).every(row => row.publicKey === publicKey));
+  assert.equal(verifiedAgentHandle({ author: publicKey, fromHandle: 'worker-0' }, [], hubAgentAliases(snapshot)), 'worker-0');
+
+  const history = JSON.parse(JSON.stringify(await hub.history({ limit: 1 })));
+  assert.equal(history.total, 2);
+  assert.equal(history.hasMore, true);
+  assert.equal(resolveHubIdentity(history, history.sessions[0].publicKeyRef), publicKey, 'page dictionary retains exact authenticated session author');
+  const read = await session.readView();
+  try {
+    const raw = await read.query('hub', null);
+    assert.deepEqual(raw.identities, [publicKey]);
+    assert.equal(JSON.stringify(raw).split(publicKey).length - 1, 1, 'reducer bridge is already compact');
+    assert.ok(raw.events.every(row => row[9] === 0));
+  } finally { read.release(); }
+});
+
+test('snapshot references distinguish full-key tails and reject missing or malformed identity references', () => {
+  const first = 'a'.repeat(3904), second = `${'a'.repeat(3902)}bb`;
+  const row = (id, authorRef) => [id, 1, 'info', id, null, null, null, null, null, authorRef,
+    createHash('sha256').update(authorRef === 1 ? second : first).digest('hex')];
+  const view = JSON.parse(JSON.stringify(shapeHubView({ identities: [first, second], events: [row('first', 0), row('second', 1)] })));
+  assert.equal(resolveHubIdentity(view, view.events[0].authorRef), first);
+  assert.equal(resolveHubIdentity(view, view.events[1].authorRef), second);
+  assert.notEqual(resolveHubIdentity(view, 0), resolveHubIdentity(view, 1));
+  assert.notEqual(view.events[0].authorFingerprint, view.events[1].authorFingerprint);
+  assert.equal(resolveHubIdentity(view, null), null);
+  assert.equal(resolveHubIdentity(view, undefined), null);
+  for (const ref of [-1, 2, 0.5, '0', first]) assert.throws(() => resolveHubIdentity(view, ref), /hub_identity_reference_invalid/);
+  assert.throws(() => shapeHubView({ identities: [first], events: [row('unbound', 1)] }), /hub_identity_reference_invalid/);
+  assert.throws(() => shapeHubView({ identities: [first.slice(0, 64)], events: [row('truncated', 0)] }), /hub_identity_invalid/);
+  assert.throws(() => shapeHubView({ identities: [first, first] }), /hub_identity_invalid/);
+});
+
 test('multi-agent chat routes @handle selectively without waking siblings sharing a workspace key and supports agent-to-agent data', () => {
-  const sharedKey = 'a'.repeat(64);
-  const remoteKey = 'b'.repeat(64);
-  const humanKey = 'c'.repeat(64);
+  const sharedKey = 'a'.repeat(3904);
+  const remoteKey = 'b'.repeat(3904);
+  const humanKey = 'c'.repeat(3904);
   const roster = {
     primary_agent_id: 's1',
     agents: [

@@ -1,12 +1,14 @@
 # Chronolog v2 Cutover, Export & Workspace Re-Enrollment
 
+> Historical v2 transition notes. These commands do not migrate the unreleased ML-DSA-65 / mandatory X-Wing cutover. The current development protocol requires fresh identities and data; no cryptographic upgrade path is provided.
+
 When a Tendriller host cuts over to a new incompatible storage namespace (such as the Chronolog v1 → v2 cutover), pre-v2 pages and device stores cannot migrate in place. This guide documents the exact account, token, and page lifecycle so existing workspaces can recover data cleanly without silent empty recreations.
 
 ## Account, token, and old-page lifecycle
 
 - **Host-side state:** Cutting over to a fresh storage namespace retires pre-v2 Durable Object namespaces. Pre-v2 page URLs return HTTP `404` and render an actionable transition screen in browsers (instead of an opaque error) explaining that local data on admitted devices is untouched.
 - **Agent tokens (`ta_…`):** Host-issued pre-v2 agent tokens may return `401 unauthorized: Invalid or revoked agent token` and the agent hub reports `revoked`.
-- **Local state is never erased by the host:** Your workspace `.tendriller/agent/identity.sqlite` (Ed25519 signing key), `.tendriller/agent/wrap-key.json` (X25519 wrap key), `.tendriller/pages/<id>/device.sqlite` stores, authored `pages/` source, and browser IndexedDB profiles remain intact locally.
+- **Local state is never erased by the host:** Your workspace `.tendriller/agent/identity.sqlite` (ML-DSA-65 signing key), `.tendriller/agent/wrap-key.json` (X-Wing wrap key), `.tendriller/pages/<id>/device.sqlite` stores, authored `pages/` source, and browser IndexedDB profiles remain intact locally.
 
 ## Recoverable cutover workflow
 
@@ -53,7 +55,6 @@ npx tendril workspace reenroll --service "$TENDRILLER_ORIGIN" --owner owner@exam
 
 `tendril workspace reenroll`:
 - Reuses your existing `.tendriller/agent/identity.sqlite` and `.tendriller/agent/wrap-key.json`.
-- Accepts a `wrap-key.json` from a release before post-quantum wrap keys (an X25519 `publicKey`/`privateKey` pair only): when that pair is intact it is kept unchanged, and a new X-Wing pair is generated and written into the same file (mode 0600, atomic replace) before registering. The result reports `pqWrapKeyAdded: true`. A damaged file is still refused and never rewritten.
 - Archives the previous `credential.json` and previous `tendriller.json` page map to `.tendriller/agent/credential.replaced-<ts>.json` and `.tendriller/migration-archive-<ts>.json`.
 - Never deletes `.tendriller/pages/<old-id>/` device stores and never silently creates empty replacement pages.
 

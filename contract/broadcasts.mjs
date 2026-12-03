@@ -1,7 +1,9 @@
 /**
- * System-wide Ed25519-signed broadcasts, version predicates, and client version reporting.
- * Pure Web Crypto + standard JS: runs identically in Cloudflare Workers, browsers, and Node 22+.
+ * System-wide ML-DSA-65-signed broadcasts, version predicates, and client version reporting.
+ * Uses the fixed Chronolog ML-DSA context with an inert primitive in Workers, browsers, and Node.
  */
+import { SIGNING_ALGORITHM, SIGNING_PUBLIC_KEY_BYTES, SIGNATURE_BYTES, bytesToHex, hexToBytes, signingPublicKey, signBytes, verifyBytes } from './signatures.mjs';
+
 export const BROADCAST_SCHEMA_VERSION = 1;
 export const BROADCAST_SIGNING_DOMAIN = 'tendriller.broadcast.v1';
 
@@ -18,6 +20,7 @@ const VERSION_VALUE_RE = /^[A-Za-z0-9.+_-]{1,64}$/;
 const CONSTRAINT_RE = /^(?:(?:<=|>=|<|>|=|!=)?[A-Za-z0-9.+_-]{1,64})(?:[\s,]+(?:<=|>=|<|>|=|!=)?[A-Za-z0-9.+_-]{1,64}){0,3}$/;
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
+const PRIVATE_SEED_RE = new RegExp(`^[0-9a-f]{${32 * 2}}$`, 'u');
 
 export const BROADCAST_LIMITS = Object.freeze({
   title: 160,
@@ -66,56 +69,45 @@ export function broadcastSigningBytes(payload) {
   return utf8Encode(`${BROADCAST_SIGNING_DOMAIN}\n${canonicalizeBroadcastPayload(payload)}`);
 }
 
-export function validateBroadcastKey(jwk) {
-  if (!isPlainObject(jwk)) return false;
-  if (jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519') return false;
-  if (typeof jwk.kid !== 'string' || !BROADCAST_KEY_ID_RE.test(jwk.kid)) return false;
-  if (typeof jwk.x !== 'string' || !B64URL_RE.test(jwk.x)) return false;
-  try {
-    return fromBase64Url(jwk.x).byteLength === 32;
-  } catch {
-    return false;
-  }
+export function validateBroadcastKey(key) {
+  return isPlainObject(key) && key.alg === SIGNING_ALGORITHM &&
+    typeof key.kid === 'string' && BROADCAST_KEY_ID_RE.test(key.kid) &&
+    typeof key.publicKey === 'string' && new RegExp(`^[0-9a-f]{${SIGNING_PUBLIC_KEY_BYTES * 2}}$`, 'u').test(key.publicKey);
 }
 
-export function publicJwkFromPrivate(privateJwk) {
-  if (!validateBroadcastKey(privateJwk) || typeof privateJwk.d !== 'string' || !B64URL_RE.test(privateJwk.d)) {
-    throw new TypeError('Invalid Ed25519 private JWK for broadcast signing');
+export function publicBroadcastKeyFromPrivate(privateKey) {
+  if (!validateBroadcastKey(privateKey) || typeof privateKey.seed !== 'string' || !PRIVATE_SEED_RE.test(privateKey.seed)) {
+    throw new TypeError('Invalid ML-DSA-65 private key for broadcast signing');
   }
-  return { kid: privateJwk.kid, kty: 'OKP', crv: 'Ed25519', x: privateJwk.x };
+  const seed = hexToBytes(privateKey.seed);
+  try {
+    if (bytesToHex(signingPublicKey(seed)) !== privateKey.publicKey) {
+      throw new TypeError('Broadcast public key does not match the private seed');
+    }
+  } finally {
+    seed.fill(0);
+  }
+  return { kid: privateKey.kid, alg: SIGNING_ALGORITHM, publicKey: privateKey.publicKey };
 }
 
 export async function generateBroadcastKeyPair({ kid } = {}) {
-  const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
-  const priv = await crypto.subtle.exportKey('jwk', pair.privateKey);
-  const pub = await crypto.subtle.exportKey('jwk', pair.publicKey);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', fromBase64Url(pub.x)));
-  const resolvedKid = kid ?? ('bk_' + toBase64Url(digest.subarray(0, 12)));
-  if (!BROADCAST_KEY_ID_RE.test(resolvedKid)) throw new TypeError('Invalid broadcast key id');
-  const publicJwk = { kid: resolvedKid, kty: 'OKP', crv: 'Ed25519', x: pub.x };
-  const privateJwk = { kid: resolvedKid, kty: 'OKP', crv: 'Ed25519', x: priv.x, d: priv.d };
-  return { kid: resolvedKid, publicJwk, privateJwk };
+  if (kid !== undefined && (typeof kid !== 'string' || !BROADCAST_KEY_ID_RE.test(kid))) throw new TypeError('Invalid broadcast key id');
+  const seed = crypto.getRandomValues(new Uint8Array(32));
+  try {
+    const pub = signingPublicKey(seed), digest = new Uint8Array(await crypto.subtle.digest('SHA-256', pub));
+    const resolvedKid = kid ?? ('bk_' + toBase64Url(digest.subarray(0, 12)));
+    const publicKey = { kid: resolvedKid, alg: SIGNING_ALGORITHM, publicKey: bytesToHex(pub) };
+    return { kid: resolvedKid, publicKey, privateKey: { ...publicKey, seed: bytesToHex(seed) } };
+  } finally { seed.fill(0); }
 }
 
-export async function signBroadcastPayload(payload, privateJwk) {
-  const pub = publicJwkFromPrivate(privateJwk);
-  const key = await crypto.subtle.importKey(
-    'jwk',
-    { kty: 'OKP', crv: 'Ed25519', x: privateJwk.x, d: privateJwk.d },
-    { name: 'Ed25519' },
-    false,
-    ['sign'],
-  );
-  const bytes = broadcastSigningBytes(payload);
-  const sigBytes = new Uint8Array(await crypto.subtle.sign('Ed25519', key, bytes));
-  return {
-    payload,
-    signature: {
-      alg: 'Ed25519',
-      kid: pub.kid,
-      sig: toBase64Url(sigBytes),
-    },
-  };
+export async function signBroadcastPayload(payload, privateKey) {
+  const pub = publicBroadcastKeyFromPrivate(privateKey), seed = hexToBytes(privateKey.seed);
+  try {
+    const capturedPayload = structuredClone(payload);
+    const sig = signBytes(seed, broadcastSigningBytes(capturedPayload));
+    return { payload: capturedPayload, signature: { alg: SIGNING_ALGORITHM, kid: pub.kid, sig: toBase64Url(sig) } };
+  } finally { seed.fill(0); }
 }
 
 export async function verifyBroadcastSignature(signed, publicKeys, { issuer } = {}) {
@@ -135,11 +127,14 @@ export async function verifyBroadcastSignature(signed, publicKeys, { issuer } = 
   if (issuer !== undefined && payload.issuer !== issuer) {
     return { valid: false, reason: 'issuer_mismatch' };
   }
-  if (signature.alg !== 'Ed25519' || typeof signature.kid !== 'string' || !BROADCAST_KEY_ID_RE.test(signature.kid)) {
+  if (signature.alg !== SIGNING_ALGORITHM || typeof signature.kid !== 'string' || !BROADCAST_KEY_ID_RE.test(signature.kid)) {
     return { valid: false, reason: 'unsupported_signature_alg' };
   }
   if (typeof signature.sig !== 'string' || !B64URL_RE.test(signature.sig)) {
     return { valid: false, reason: 'invalid_signature_encoding' };
+  }
+  if (signature.sig.length !== Math.ceil(SIGNATURE_BYTES * 4 / 3)) {
+    return { valid: false, reason: 'invalid_signature_length', kid: signature.kid };
   }
   const keys = Array.isArray(publicKeys) ? publicKeys : [];
   const matchingKey = keys.find(key => validateBroadcastKey(key) && key.kid === signature.kid);
@@ -149,20 +144,14 @@ export async function verifyBroadcastSignature(signed, publicKeys, { issuer } = 
   let sigBytes;
   try {
     sigBytes = fromBase64Url(signature.sig);
-    if (sigBytes.byteLength !== 64) return { valid: false, reason: 'invalid_signature_length', kid: signature.kid };
+    if (sigBytes.byteLength !== SIGNATURE_BYTES) return { valid: false, reason: 'invalid_signature_length', kid: signature.kid };
   } catch {
     return { valid: false, reason: 'invalid_signature_encoding', kid: signature.kid };
   }
   try {
-    const cryptoKey = await crypto.subtle.importKey(
-      'jwk',
-      { kty: 'OKP', crv: 'Ed25519', x: matchingKey.x },
-      { name: 'Ed25519' },
-      false,
-      ['verify'],
-    );
     const bytes = broadcastSigningBytes(payload);
-    const ok = await crypto.subtle.verify('Ed25519', cryptoKey, sigBytes, bytes);
+    if (toBase64Url(sigBytes) !== signature.sig) return { valid: false, reason: 'invalid_signature_encoding', kid: signature.kid };
+    const ok = verifyBytes(hexToBytes(matchingKey.publicKey), bytes, sigBytes);
     return ok ? { valid: true, kid: signature.kid } : { valid: false, reason: 'signature_mismatch', kid: signature.kid };
   } catch {
     return { valid: false, reason: 'verification_error', kid: signature.kid };

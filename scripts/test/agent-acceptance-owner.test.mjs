@@ -18,7 +18,7 @@ test('bounded local Chromium owner: login, exact review, checklist interaction, 
   <p>Fingerprint ABCD</p><p>Rights: checklist write</p><p>Retained prefix: 12</p><a href="/review">Review exact request</a>
   <label><input type="checkbox">Allow checklist</label><button onclick="document.querySelector('output').textContent='Approved'">Approve</button><output></output>
   <label>New item<input id="new"></label><button onclick="localStorage.item=document.querySelector('#new').value;document.querySelector('#list').textContent=localStorage.item">Add</button>
-  <div id="list"></div><input id="measured-device" value="${'11'.repeat(32)}"><ul id="measured-rows"><li><label><input data-item-id="row-1">Measured marker</label></li></ul>
+  <div id="list"></div><input id="measured-device" value="${'11'.repeat(1952)}"><ul id="measured-rows"><li><label><input data-item-id="row-1">Measured marker</label></li></ul>
   <details><summary>Owned recovery</summary><button>Explicit recovery action</button></details>
   <script>document.querySelector('#list').textContent=localStorage.item||'';window.tendril={identity:{page:'fixture',publication:'pub',version:1}}</script>`;
   const server = createServer((req, res) => res.end(fixture));

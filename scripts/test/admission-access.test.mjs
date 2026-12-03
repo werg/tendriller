@@ -35,7 +35,6 @@ test('existing admission distinguishes unavailable access from verified removal 
       const identity = await child.admission.call('admission.sharing.identity');
       const grant = await home.observations.authorizeDevice({ target: logId,
         publicKey: identity.publicKey, wrapKey: identity.wrapKey,
-        ...(identity.pqWrapKey ? { pqWrapKey: identity.pqWrapKey } : {}),
       });
       await child.admission.call('admission.sharing.unlock', {
         secret, ...grant, custodyPacket: (await prepareHomeCustody(home, logId)).packet,

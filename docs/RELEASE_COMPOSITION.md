@@ -117,7 +117,10 @@ Chronolog `tools/test-browser-storage.ts` Chromium Worker qualification and
 the independent `webrtc.yml` packed-session consumer composition with the
 **exact** Tendriller candidate commit. The first creates fresh OPFS and
 IndexedDB records, confirms same-signer reopen, detects missing/corrupt records,
-checks exclusive lock contention and preserves legacy OPFS identities.
+checks exclusive lock contention and preserves retained OPFS identity bytes
+within the supported cryptographic suite. Backend selection does not import
+Ed25519 identities into the ML-DSA-65 format; unsupported identity records must
+remain unchanged and fail explicitly instead of creating replacement keys.
 Keep the independent cookbook commit pinned and record each artifact hash.
 
 Only fresh devices may select IndexedDB automatically. Existing devices

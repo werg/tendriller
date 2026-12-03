@@ -10,6 +10,8 @@ import { createPeerRelay, PEER_RELAY_LIMITS, PEER_RELAY_PROTOCOL } from './relay
 export * from './relay.mjs';
 /** Bounded introduction only. Application framing belongs to the chosen peer transport. */
 const MAX_BOOTSTRAP_ENDPOINTS = 8;
+// Content references remain SHA-256 digests, independently of signing-key size.
+const CONTENT_HASH_RE = /^[0-9a-f]{64}$/u;
 export class PeerConnectionError extends Error {
   constructor(code, message) { super(message); this.name = 'PeerConnectionError'; this.code = code; }
 }
@@ -241,7 +243,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       };
     },
     async fetchSnapshotByHash(hash, options = {}) {
-      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || !/^[0-9a-f]{64}$/.test(String(hash))) return null;
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || typeof hash !== 'string' || !CONTENT_HASH_RE.test(hash)) return null;
       const res = await transport(`${prefix}/peers/snapshot/${hash}`, {
         method: 'GET',
         credentials: 'same-origin',
@@ -274,7 +276,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
     },
     /** One history segment the current manifest lists, by SHA-256 (verify the hash before use). */
     async fetchHistorySegment(hash, options = {}) {
-      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || !/^[0-9a-f]{64}$/.test(String(hash))) return null;
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || typeof hash !== 'string' || !CONTENT_HASH_RE.test(hash)) return null;
       const res = await transport(`${prefix}/history/segment/${hash}`, {
         method: 'GET',
         credentials: 'same-origin',
@@ -326,7 +328,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       if (!result || result.withdrawn !== peerId) fail('invalid_response', 'Invalid withdrawal response');
     },
     watchDiscovery(peerId, options = {}) {
-      if (typeof peerId !== 'string' || !/^[0-9a-f]{64}$/.test(peerId)) fail('invalid_discovery_watch', 'Discovery requires a signing peer identity');
+      if (typeof peerId !== 'string' || !/^[0-9a-f]{3904}$/.test(peerId)) fail('invalid_discovery_watch', 'Discovery requires a signing peer identity');
       validatePeerDiscoveryWatchOptions(options);
       if (options.signal?.aborted) throw options.signal.reason || new DOMException('Aborted', 'AbortError');
       let url;
@@ -357,7 +359,8 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       if (!result || result.invited !== peerId || result.channel !== invitation.channel) fail('invalid_response', 'Invalid invitation response');
     },
     rendezvous(channel, peerId, options = {}) {
-      if (![channel, peerId].every(value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value)))
+      if (typeof channel !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(channel) ||
+          typeof peerId !== 'string' || !/^[A-Za-z0-9_.:-]{1,3904}$/.test(peerId))
         fail('invalid_rendezvous', 'Expected bounded channel and endpoint identities');
       const timeoutMs = options.timeoutMs ?? PEER_RENDEZVOUS_LIMITS.lifetimeMs;
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > PEER_RENDEZVOUS_LIMITS.lifetimeMs)
@@ -369,7 +372,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
     },
     relay(channel, peerId, options = {}) {
       if (typeof channel !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(channel) ||
-          ![peerId, options.remotePeerId].every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)) || peerId === options.remotePeerId)
+          ![peerId, options.remotePeerId].every(value => typeof value === 'string' && /^[0-9a-f]{3904}$/.test(value)) || peerId === options.remotePeerId)
         fail('invalid_relay', 'Expected a bounded relay channel and two distinct signing identities');
       if (options.signal?.aborted) throw options.signal.reason || new DOMException('Aborted', 'AbortError');
       const url = socketUrl('peers/relay', 'invalid_relay');

@@ -10,7 +10,7 @@ import { checkCodexQueueSupport, consumeCodexRequests, runCodexQueueBridge } fro
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
-const deviceId = '11'.repeat(32), author = '22'.repeat(32);
+const deviceId = '11'.repeat(1952), author = '22'.repeat(1952);
 const roster = async () => ({ primary_agent_id: null, is_primary: false, agents: [] });
 const options = { threadId, cwd: '/workspace/project', requestTopics: ['chat'], remote: 'unix://',
   connect: async () => rpcFor().client };
@@ -92,8 +92,8 @@ const consume = (session, checkpoint, extra = {}) => consumeCodexRequests({ ...o
 test('bridge sends only addressed selected requests to one exact UUID without shell evaluation, receipt or presence', async t => {
   const state = await durable(t), calls = [], notices = [];
   const dangerousId = '$(touch /tmp/never) `echo never`';
-  const events = [request(dangerousId), request('other-author', { author: '33'.repeat(32), operationId: dangerousId }),
-    request('foreign-recipient', { payload: { channel: 'chat', to: ['44'.repeat(32)], text: 'x' } }),
+  const events = [request(dangerousId), request('other-author', { author: '33'.repeat(1952), operationId: dangerousId }),
+    request('foreign-recipient', { payload: { channel: 'chat', to: ['44'.repeat(1952)], text: 'x' } }),
     request('own-message', { author: deviceId }),
     request('other-channel', { payload: { channel: 'agents', to: [deviceId], text: 'x' } }), request('answered')];
   const f = sessionFor(events, { answers: [replied('answered')] });

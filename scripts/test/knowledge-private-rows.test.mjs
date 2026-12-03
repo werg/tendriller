@@ -15,7 +15,7 @@ import { MemoryBytesStore as MemoryStore } from '@chronolog/peer-session/kernel'
 test('knowledge: a memory sealed to a private group opens only for its members', async () => {
   assert.equal(topics[PRIVATE_GROUPS_TOPIC].export, 'privateGroups');
   const [owner, friend, other, later] = await Promise.all([0, 1, 2, 3].map(() => openApplicationDevice({ store: new MemoryStore(), create: true })));
-  const genesis = await createPageGenesis({ identity: owner.identity, wrapKey: owner.wrapKey.publicKey, hostKey: 'cd'.repeat(32), imports, topics });
+  const genesis = await createPageGenesis({ identity: owner.identity, wrapKey: owner.wrapKey.publicKey, hostKey: 'cd'.repeat(1952), imports, topics });
   const open = (device, own = false) => createApplicationSession({ device, definition, genesis: genesis.genesisBytes, casNodes: genesis.casNodes,
     ...(own ? { epochKeys: new Map([[0, genesis.epoch0Key]]) } : {}) });
   const [O, F, X, L] = [await open(owner, true), await open(friend), await open(other), await open(later)];

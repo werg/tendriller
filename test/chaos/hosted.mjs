@@ -1,9 +1,11 @@
+import { createSigningIdentity, createWrapKeyPair, exportSigningIdentity } from '@chronolog/peer-session';
+import { sealKeyEnvelope } from '../../contract/key-envelope.mjs';
 // Executors and heal check of the hosted MCP actions (hosted-actions.mjs). The harness mints its own
 // OAuth grant and access token in the isolated host (the synthetic client is configured with the
 // application scopes by openWorld), with the grant's X25519 wrap key sealed into the token's `wk`
 // claim exactly as the host's token endpoint does, then connects a fresh hosted identity to the
 // open page from an owner tab, as the page owner would.
-import { createHash, generateKeyPairSync, randomUUID, webcrypto } from 'node:crypto';
+import { createHash, randomUUID, webcrypto } from 'node:crypto';
 import { EXECUTORS, gotoLikeAPerson, poll, readAgentRows, sample, watchPage } from './driver.mjs';
 import { launchProfile, OWNER_PROFILE } from './environment.mjs';
 import { checkCpuBudgetReply, checkMcpRead } from './hosted-actions.mjs';
@@ -26,35 +28,23 @@ async function sealTokenWrapKey(secretMaterial, context, raw32) {
   return b64u(Buffer.concat([iv, ct]));
 }
 
-/** sealHostedKeys (server/src/mcp-crypto.ts): X25519 + HKDF + AES-GCM of the hosted signing seed to the grant's wrap key. */
+/** Seal the revocable hosted signing seed to the grant's X-Wing key. */
 async function sealHostedKeys(wrapPublicKeyHex, material, aadContext) {
-  const recipient = Buffer.from(wrapPublicKeyHex, 'hex');
-  const recipientKey = await subtle.importKey('raw', recipient, { name: 'X25519' }, false, []);
-  const ephemeral = await subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
-  const ephemeralPublic = new Uint8Array(await subtle.exportKey('raw', ephemeral.publicKey));
-  const shared = await subtle.deriveBits({ name: 'X25519', public: recipientKey }, ephemeral.privateKey, 256);
-  const salt = new Uint8Array(64); salt.set(ephemeralPublic, 0); salt.set(recipient, 32);
-  const aad = encoder.encode(`tendriller-mcp-keys-v1:${aadContext}`);
-  const base = await subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
-  const aesKey = await subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: aad }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
-  const iv = webcrypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, aesKey, encoder.encode(JSON.stringify(material))));
-  return encoder.encode(JSON.stringify({ v: 1, epk: hex(ephemeralPublic), iv: b64u(iv), ct: b64u(ct) }));
+  return encoder.encode(JSON.stringify(await sealKeyEnvelope(wrapPublicKeyHex, material, 'tendriller-mcp-keys/v1', aadContext)));
 }
 
 /** A fresh grant (with a wrap key pair) and an access token whose `wk` claim carries the sealed wrap private key. */
 async function mintGrant(world) {
   const host = world.host, now = Date.now(), service = host.service;
   const grantId = randomUUID(), jti = randomUUID();
-  const wrap = await subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
-  const wrapPublic = hex(new Uint8Array(await subtle.exportKey('raw', wrap.publicKey)));
-  const wrapPrivate = Buffer.from((await subtle.exportKey('jwk', wrap.privateKey)).d, 'base64url');
+  const wrap = await createWrapKeyPair();
+  const wrapPublic = wrap.publicKey, wrapPrivate = wrap.privateKey;
   const wk = await sealTokenWrapKey(JSON.stringify(host.oauthJwk), grantId, wrapPrivate);
   const part = value => b64u(Buffer.from(JSON.stringify(value)));
-  const input = part({ alg: 'ES256', typ: 'JWT', kid: host.oauthJwk.kid }) + '.' + part({ iss: service, aud: service + '/mcp', sub: ACCOUNT, client_id: CLIENT, sid: grantId, jti,
+  const input = part({ alg: 'RS256', typ: 'JWT', kid: host.oauthJwk.kid }) + '.' + part({ iss: service, aud: service + '/mcp', sub: ACCOUNT, client_id: CLIENT, sid: grantId, jti,
     scope: SCOPE, wk, exp: Math.floor((now + 86_400_000) / 1000) });
-  const signingKey = await subtle.importKey('jwk', host.oauthJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-  const token = input + '.' + b64u(new Uint8Array(await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signingKey, encoder.encode(input))));
+  const signingKey = await subtle.importKey('jwk', host.oauthJwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const token = input + '.' + b64u(new Uint8Array(await subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, signingKey, encoder.encode(input))));
   const accounts = host.accounts;
   await accounts.batch([
     accounts.prepare('INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)')
@@ -88,9 +78,9 @@ export const HOSTED_EXECUTORS = {
     const { grantId, token, wrapPublic } = await mintGrant(world);
     const page = world.golden.open[params.slug];
     // A fresh hosted Ed25519 identity, its seed sealed to the grant's wrap key.
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    const seed = Buffer.from(privateKey.export({ format: 'jwk' }).d, 'base64url');
-    const pk = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url');
+    const identity = await createSigningIdentity();
+    const exported = await exportSigningIdentity(identity);
+    const seed = Buffer.from(exported.privateKey, 'hex'), pk = Buffer.from(exported.publicKey, 'hex');
     const owner = await launchProfile(world, OWNER_PROFILE, { trace: false });
     try {
       const tab = owner.pages()[0] ?? await owner.newPage();

@@ -11,6 +11,7 @@ import {
   type HubStreamOpenResult, type HubStreamRef, type HubSubscriber,
 } from './hub-streams';
 import type { Tendril } from './tendril';
+import { readSocketAttachment, writeSocketAttachment, deleteSocketAttachment } from './socket-state';
 
 const TAG = 'peer-discovery', key = 'peer_directory';
 // A listener is one connection of a device (`peerId` + `instance`): several tabs of one device are
@@ -22,11 +23,11 @@ type DiscoveryListener =
   | { kind: 'ws'; ws: WebSocket; value: Attachment }
   | { kind: 'hub'; sub: HubSubscriber<DiscoveryState>; value: DiscoveryState };
 
-const attachment = (ws: WebSocket): Attachment | null => {
-  const value = ws.deserializeAttachment() as Attachment | null;
+const attachment = (t: Tendril, ws: WebSocket): Attachment | null => {
+  const value = readSocketAttachment<Attachment>(t, ws);
   return value?.kind === TAG ? value : null;
 };
-export const isDiscoverySocket = (ws: WebSocket) => attachment(ws) !== null;
+export const isDiscoverySocket = (ws: WebSocket) => ws.deserializeAttachment()?.kind === TAG;
 function identity(t: Tendril, principal: Principal): string { return participantIdentity(t, principal).route; }
 async function fresh(t: Tendril, principal: Principal) {
   identity(t, principal);
@@ -34,22 +35,23 @@ async function fresh(t: Tendril, principal: Principal) {
     throw new HttpError(403, 'forbidden', 'Peer discovery access is no longer active');
   identity(t, principal);
 }
-function retireWs(ws: WebSocket, code: number, reason: string): void {
-  try { ws.serializeAttachment(null); } catch {}
+function retireWs(t: Tendril, ws: WebSocket, code: number, reason: string): void {
+  deleteSocketAttachment(t, ws);
   try { ws.close(code, reason); } catch {}
 }
 function retireListener(t: Tendril, listener: DiscoveryListener, code: number, reason: string): void {
-  if (listener.kind === 'ws') retireWs(listener.ws, code, reason);
+  if (listener.kind === 'ws') retireWs(t, listener.ws, code, reason);
   else closeHubSubscriber(t, listener.sub, code, reason);
 }
 function listeners(t: Tendril): DiscoveryListener[] {
   const result: DiscoveryListener[] = [];
   for (const ws of t.ctx.getWebSockets(TAG)) {
-    const value = attachment(ws);
-    if (!value || ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+    const value = attachment(t, ws);
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+    if (!value) { retireWs(t, ws, 4003, 'Peer state unavailable'); continue; }
     // A socket from before per-connection instances: its client reconnects with one.
-    if (typeof value.instance !== 'string') { retireWs(ws, 1012, 'Discovery listener upgraded'); continue; }
-    if (!currentPrincipal(t, value.principal)) { retireWs(ws, 4003, 'Peer host access revoked'); continue; }
+    if (typeof value.instance !== 'string') { retireWs(t, ws, 1012, 'Discovery listener upgraded'); continue; }
+    if (!currentPrincipal(t, value.principal)) { retireWs(t, ws, 4003, 'Peer host access revoked'); continue; }
     result.push({ kind: 'ws', ws, value });
   }
   for (const sub of listHubSubscribers<DiscoveryState>(t, TAG)) {
@@ -236,7 +238,7 @@ export async function handleDiscoveryWatch(t: Tendril, req: Request, url: URL, p
   const [client, server] = Object.values(new WebSocketPair());
   t.ctx.acceptWebSocket(server, [TAG]);
   const connection = crypto.randomUUID();
-  server.serializeAttachment({ kind: TAG, peerId, instance, owner, principal, connection } satisfies Attachment);
+  writeSocketAttachment(t, server, { kind: TAG, peerId, instance, owner, principal, connection } satisfies Attachment);
   server.send(readyFrame(t));
   // Replacing a presence withdraws its former hint synchronously until it re-advertises.
   if (staleConnections.size) {
@@ -283,8 +285,9 @@ export async function openDiscoveryHubStream(
 }
 
 export function closeDiscoverySocket(t: Tendril, ws: WebSocket): void {
-  const value = attachment(ws); if (!value) return;
-  removeDiscoveryConnection(t, value.connection);
+  const value = attachment(t, ws);
+  deleteSocketAttachment(t, ws);
+  if (value) removeDiscoveryConnection(t, value.connection);
 }
 
 export function closeDiscoveryHubStream(t: Tendril, sub: HubSubscriber<DiscoveryState>): void {

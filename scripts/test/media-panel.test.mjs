@@ -42,8 +42,8 @@ function panel(t, { prepareCommit, commit, capabilities = async () => ({ capabil
   const runtime = { capabilities, on(name, callback) { callbacks.set(name, callback); return () => callbacks.delete(name); }, sensors: {
     status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {},
   } };
-  const controls = mountReviewedMedia({ container: { querySelector: $ }, runtime, session: {},
-    inferenceParticipantKey: 'a'.repeat(64), getContext: () => ({ revision: { sequence: 1 } }),
+  const controls = mountReviewedMedia({ container: { querySelector: $ }, runtime, session: { identity: { publicKey: 'a'.repeat(3902) + '01' } },
+    inferenceParticipantKey: 'a'.repeat(3902) + '02', getContext: () => ({ revision: { sequence: 1 } }),
     prepareCommit, commit, onVoiceDraft() {},
   });
   t.after(() => {

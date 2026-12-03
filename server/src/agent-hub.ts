@@ -17,7 +17,7 @@ import { AGENT_ID_RE, AGENT_TOKEN_RE, TENDRIL_ID_RE } from './ids';
 
 /** Page socket endpoints reachable through the hub. `peers/relay` stays a direct per-page socket. */
 export const HUB_PATHS = new Set(['setup/watch', 'peers/discovery/watch', 'peers/invitations', 'peers/rendezvous']);
-export const HUB_LIMITS = Object.freeze({ streams: 64, frameBytes: 1024 * 1024, protocols: 8, queuedFrames: 256 });
+export const HUB_LIMITS = Object.freeze({ streams: 64, pathBytes: 8192, frameBytes: 1024 * 1024, protocols: 8, queuedFrames: 256 });
 const AGENT_TAG = 'agent';
 const PROTOCOL_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,256}$/;
 
@@ -336,7 +336,7 @@ export class AgentHub extends DurableObject<Env> {
     const page = frame.page, rawPath = frame.path, protocols = frame.protocols ?? [];
     const [path, query = ''] = typeof rawPath === 'string' ? rawPath.split(/\?(.*)/s, 2) : [''];
     const refuse = (status: number, code: string) => this.send({ t: 'closed', s, code: 4000 + status, reason: code }, ws);
-    if (typeof page !== 'string' || !TENDRIL_ID_RE.test(page) || !HUB_PATHS.has(path) || !Array.isArray(protocols) ||
+    if (typeof page !== 'string' || !TENDRIL_ID_RE.test(page) || typeof rawPath !== 'string' || new TextEncoder().encode(rawPath).byteLength > HUB_LIMITS.pathBytes || !HUB_PATHS.has(path) || !Array.isArray(protocols) ||
         protocols.length > HUB_LIMITS.protocols || protocols.some(value => typeof value !== 'string' || !PROTOCOL_RE.test(value) || AGENT_TOKEN_RE.test(value))) {
       refuse(400, 'invalid_stream'); return;
     }

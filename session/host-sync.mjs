@@ -34,12 +34,12 @@ import { createHttpSyncClient, decodeHttpSyncPayload, encodeHttpSyncPayload, Fac
 import { measure, now as timelineNow } from './timeline.mjs';
 import { readinessOf, reads } from './readiness.mjs';
 
-/** Pushed CAS stays below the host's 4 MiB sync request bound. */
+/** Proactive CAS leaves room beneath the host's complete 8 MiB request bound. */
 const REQUEST_BUDGET = 3.5 * 1024 * 1024;
 const MAX_CAS_PER_REQUEST = 256;
-const CAS_REF = /cas:sha256-([0-9a-f]{64})|[0-9a-f]{64}/gu;
+const CAS_REF = /cas:sha256-([0-9a-f]{64})(?![0-9a-f])|(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/gu;
 // Only explicit `cas:sha256-` refs are pulled (a bare 64-hex string in an op is usually a key, not CAS).
-const PULL_REF = /cas:sha256-([0-9a-f]{64})/gu;
+const PULL_REF = /cas:sha256-([0-9a-f]{64})(?![0-9a-f])/gu;
 const latin1 = new TextDecoder('latin1');
 
 const links = new WeakMap();
@@ -316,16 +316,17 @@ function createEntry(session, peers) {
   const counter = roundsOf(session);
   const sent = scope => { counter.requests++; if (scope) entry.requests[scope] = counter.requests; };
 
-  async function casFor(push, bodyBytes) {
+  async function casFor(push, bodyBytes, attached, capacity) {
+    if (capacity <= 0 || bodyBytes >= REQUEST_BUDGET) return [];
     const roots = new Set();
-    for (const item of push) for (const hash of namedHashes(item.bytes)) if (!offered.has(hash)) roots.add(hash);
+    for (const item of push) for (const hash of namedHashes(item.bytes)) if (!offered.has(hash) && !attached.has(hash)) roots.add(hash);
     if (!roots.size || typeof session.exportCasNodes !== 'function') return [];
     const nodes = await session.exportCasNodes([...roots], false, { subgraph: true, maxNodes: MAX_CAS_PER_REQUEST * 2 }).catch(() => []);
     const out = [];
     let bytes = bodyBytes;
     for (const node of nodes) {
-      if (offered.has(node.hash) || node.partition === 'private' || out.some(n => n.hash === node.hash)) continue;
-      if (out.length >= MAX_CAS_PER_REQUEST || bytes + node.bytes.byteLength > REQUEST_BUDGET) break;
+      if (offered.has(node.hash) || attached.has(node.hash) || node.partition === 'private' || out.some(n => n.hash === node.hash)) continue;
+      if (out.length >= capacity || bytes + node.bytes.byteLength + 80 > REQUEST_BUDGET) break;
       out.push({ hash: node.hash, bytes: node.bytes });
       bytes += node.bytes.byteLength + 80;
     }
@@ -363,7 +364,7 @@ function createEntry(session, peers) {
     if (!(init.body instanceof Uint8Array)) return transport(url, init);
     const request = decodeHttpSyncPayload(init.body);
     const attached = new Set((request.casPush ?? []).map(node => node.hash));
-    const cas = (await casFor(request.push, init.body.byteLength)).filter(node => !attached.has(node.hash));
+    const cas = await casFor(request.push, init.body.byteLength, attached, MAX_CAS_PER_REQUEST - (request.casPush?.length ?? 0));
     const body = cas.length ? encodeHttpSyncPayload({ ...request, casPush: [...(request.casPush ?? []), ...cas] }).slice() : init.body;
     const response = await transport(url, { ...init, body });
     if (!response.ok) return response;
@@ -401,15 +402,26 @@ function createEntry(session, peers) {
     for (const hash of want) askedCas.add(hash);
     const list = [...want];
     for (let index = 0; index < list.length; index += MAX_CAS_PER_REQUEST) {
-      const casWant = list.slice(index, index + MAX_CAS_PER_REQUEST);
-      const body = encodeHttpSyncPayload({ format: 'chronolog-http-sync/v3', ranges: [], push: [], want: [], casWant }).slice();
-      const response = await transport(url, { ...init, body });
-      if (!response.ok) return;
-      const nodes = decodeHttpSyncPayload(new Uint8Array(await response.arrayBuffer())).casPush ?? [];
-      if (!nodes.length) continue;
-      for (const node of nodes) offered.add(node.hash);
-      await session.mergeFacts({ publicOps: [], evidence: [], retentions: [], encryptedEnvelopes: [],
-        casNodes: nodes.map(node => ({ hash: node.hash, bytes: node.bytes, partition: 'public' })) }, { source: HTTP_SYNC_SOURCE });
+      let casWant = list.slice(index, index + MAX_CAS_PER_REQUEST);
+      while (casWant.length) {
+        const body = encodeHttpSyncPayload({ format: 'chronolog-http-sync/v3', ranges: [], push: [], want: [], casWant }).slice();
+        const response = await transport(url, { ...init, body });
+        if (!response.ok) { for (const hash of casWant) askedCas.delete(hash); return; }
+        const reply = decodeHttpSyncPayload(new Uint8Array(await response.arrayBuffer()));
+        const nodes = reply.casPush ?? [];
+        if (nodes.length) {
+          for (const node of nodes) offered.add(node.hash);
+          await session.mergeFacts({ publicOps: [], evidence: [], retentions: [], encryptedEnvelopes: [],
+            casNodes: nodes.map(node => ({ hash: node.hash, bytes: node.bytes, partition: 'public' })) }, { source: HTTP_SYNC_SOURCE });
+        }
+        if (reply.casMore !== true) break;
+        const received = new Set(nodes.map(node => node.hash));
+        const pending = casWant.filter(hash => !received.has(hash));
+        // A conforming continuation serves at least one requested node per page. Do not
+        // loop on a dishonest or stalled reply; leave those hashes available for a later pull.
+        if (pending.length === casWant.length) { for (const hash of pending) askedCas.delete(hash); break; }
+        casWant = pending;
+      }
     }
   }
 

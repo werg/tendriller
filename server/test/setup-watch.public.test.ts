@@ -18,7 +18,7 @@ it('retains a receive-only setup subscription through hibernation without an idl
     t.transaction(() => {
       t.db.run(
         'INSERT INTO mcp_connections(grant_id,handle,bio,public_key,wrapped_keys,label,capabilities,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
-        'grant-1', 'chatgpt', '', 'a'.repeat(64), new Uint8Array([1]).buffer, 'Notes', '{}', now, now,
+        'grant-1', 'chatgpt', '', 'a'.repeat(3904), new Uint8Array([1]).buffer, 'Notes', '{}', now, now,
       );
       notifySetupChanged(t);
     });
@@ -49,7 +49,7 @@ it('publishes no notification for rolled-back writes and fences revoked credenti
       t.transaction(() => {
         t.db.run(
           'INSERT INTO mcp_connections(grant_id,handle,bio,public_key,wrapped_keys,label,capabilities,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
-          'grant-rb', 'chatgpt', '', 'b'.repeat(64), new Uint8Array([1]).buffer, 'Notes', '{}', now, now,
+          'grant-rb', 'chatgpt', '', 'b'.repeat(3904), new Uint8Array([1]).buffer, 'Notes', '{}', now, now,
         );
         notifySetupChanged(t);
         throw Error('rollback');

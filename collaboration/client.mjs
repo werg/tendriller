@@ -1,4 +1,4 @@
-import { canonicalJson, CollaborationError, identifier, operationReference, signerId } from './protocol.mjs';
+import { canonicalJson, CollaborationError, identifier, operationReference, signerId, hashId } from './protocol.mjs';
 import { captureCollaborationReader } from './paging.mjs';
 
 function immutableJson(value) {
@@ -70,7 +70,7 @@ export function createCollaborationClient({ session, endpoint = session?.endpoin
     if (!reference || reference.applicationId !== session.applicationId) throw new CollaborationError('OPERATION_SCOPE_MISMATCH');
     if (typeof reference.operationId !== 'string' || !reference.operationId || reference.operationId.length > 512 || /[\u0000-\u001f\u007f]/u.test(reference.operationId)) throw new CollaborationError('OPERATION_SCOPE_MISMATCH');
     signerId(reference.author);
-    if (reference.opId !== undefined) signerId(reference.opId);
+    if (reference.opId !== undefined) hashId(reference.opId);
   }
   async function inspectOperation(reference) {
     operationScope(reference);
@@ -86,8 +86,8 @@ export function createCollaborationClient({ session, endpoint = session?.endpoin
   return Object.freeze({ session, endpoint, runId: currentRun, source: Object.freeze(source),
     request(input, options) {
       return submit('collab.request', { ...input, interactionId: input.interactionId ?? crypto.randomUUID(),
-        input: canonicalJson(input.input ?? null), target: canonicalJson(input.target, 2048),
-        context: canonicalJson(input.context ?? {}, 2048), source: canonicalJson(source, 2048),
+        input: canonicalJson(input.input ?? null), target: canonicalJson(input.target, 8192),
+        context: canonicalJson(input.context ?? {}, 2048), source: canonicalJson(source, 8192),
         responsePolicy: input.responsePolicy ?? 'one' }, options);
     },
     claim(input, options) { return submit('collab.claim', fence({ ...input, claimId: input.claimId ?? crypto.randomUUID(), taskVersion: input.taskVersion ?? 1, expectedEpoch: input.expectedEpoch ?? 0 }), options); },
@@ -98,7 +98,7 @@ export function createCollaborationClient({ session, endpoint = session?.endpoin
     acknowledgeCancel(input, options) { return submit('collab.acknowledgeCancel', fence({ ...input, actionId: input.actionId ?? crypto.randomUUID() }), options); },
     finalize(input, options) { return submit('collab.finalize', { ...input, actionId: input.actionId ?? crypto.randomUUID(),
       allowPartial: input.allowPartial ?? false, content: canonicalJson(input.content) }, options); },
-    message(input, options) { return submit('collab.message', { ...input, messageId: input.messageId ?? crypto.randomUUID(), source: canonicalJson(source, 2048) }, options); },
+    message(input, options) { return submit('collab.message', { ...input, messageId: input.messageId ?? crypto.randomUUID(), source: canonicalJson(source, 8192) }, options); },
     inspect,
     snapshot() { active(); return session.query('collab.snapshot', null); },
     tasks(options = {}) { active(); return session.query('collab.tasks', options); },
