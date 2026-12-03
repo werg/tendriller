@@ -18,6 +18,7 @@ const session = root + 'node_modules/@chronolog/peer-session/index.mjs';
 async function bundles() {
   const page = await build({ entryPoints: [root + 'docs/tutorial/templates/session/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
     plugins: [{ name: 'session-fixture', setup(builder) {
+      builder.onResolve({ filter: /^@tendriller\/core\/key-envelope$/ }, () => ({ path: root + 'dist/sdk/key-envelope.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches|home-unlock|home-sharing)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/kit(\/.*)?$/ }, args => {
         const sub = args.path.slice('@tendriller/kit'.length);
@@ -31,7 +32,7 @@ async function bundles() {
          export { createIndexedDbSnapshotStorage, persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};` }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ resolveDir: root, contents: `
         export async function openBrowserOwner() {
-          const me = 'b'.repeat(64), agent = 'a'.repeat(64), applicationId = 'c'.repeat(64), now = Date.now();
+          const me = 'b'.repeat(3904), agent = 'a'.repeat(3904), applicationId = 'c'.repeat(64), now = Date.now();
           const raw = window.fixtureRaw ?? {
             meta: [['session', JSON.stringify({ title: 'Fix login', goal: 'Users can sign in', state: 'active' }), agent, now - 60000],
                    ['status', JSON.stringify({ text: 'Running the auth tests', phase: 'working', detail: 'Suite 3 of 4', progress: 0.5 }), agent, now - 30000]],

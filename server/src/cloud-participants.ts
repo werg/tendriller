@@ -473,6 +473,7 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
         wrapKey,
         ...(epoch0Bytes ? { epochKeys: new Map([[0, epoch0Bytes]]) } : {}),
         publicOps: publicOpRows.map(r => r.raw),
+        evidence: listCheckpointRows(t).map(row => decodeRecord<AdmissionEvidence>(row.raw)),
         encryptedEnvelopes,
         publicCasNodes: publicCasRows,
         evidence,

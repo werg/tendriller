@@ -13,7 +13,7 @@ import { waitForDirectEvidence } from './wait-direct.mjs';
 export function currentOperationApplied(priorOperation, operationId, receipt) {
   return typeof operationId === 'string' && operationId.length > 0 && operationId !== priorOperation &&
     receipt?.operationId === operationId && receipt.stored === 'true' && receipt.outcome === 'accepted' &&
-    String(receipt.retainedBy ?? '').split(' ').some(signer => /^[a-f0-9]{64}$/u.test(signer));
+    String(receipt.retainedBy ?? '').split(' ').some(signer => /^[a-f0-9]{3904}$/u.test(signer));
 }
 /** Read a note's receipt where a person finds it: open the note, read, close. */
 export async function readNoteReceipt(page, expect, text) {

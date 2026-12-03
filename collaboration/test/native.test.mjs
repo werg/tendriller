@@ -675,9 +675,14 @@ test('raw authenticated publication uploads bound fragments, files and aggregate
 
 test('one workspace socket attaches to pages that share one managed signer but keep separate device stores', async t => {
   const root = await mkdtemp(join(tmpdir(), 'native-workspace-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const signerDevice = await native.openNativeDevice({ path: join(root, 'identity.sqlite'), create: true });
-  const signer = signerDevice.identity; await signerDevice.close();
+  // The workspace owns this opaque key independently of every page device.
+  // Closing a device which owns a key deliberately destroys its private handle.
+  const signer = await p.createSigningIdentity();
+  let supervisor;
+  t.after(async () => {
+    try { await supervisor?.close(); }
+    finally { p.destroySigningPrivateKey(signer.privateKey); await rm(root, { recursive: true, force: true }); }
+  });
   const openPage = async (applicationId, create) => {
     await mkdir(join(root, applicationId.slice(0, 4)), { recursive: true });
     return native.openNativeDevice({ path: join(root, applicationId.slice(0, 4), 'device.sqlite'), managedSigner: signer, ...(create ? { create: true } : {}) });
@@ -691,8 +696,7 @@ test('one workspace socket attaches to pages that share one managed signer but k
     pages[page] = { dirName, applicationId: logId, genesisBytes, casNodes, key };
   }
   const token = createNativeAttachmentKey(), directory = join(root, 'owner');
-  const supervisor = await createNativeWorkspaceSupervisor({ directory, workspaceId: 'workspace', bindings: [{ id: 'terminal', token }] });
-  t.after(() => supervisor.close());
+  supervisor = await createNativeWorkspaceSupervisor({ directory, workspaceId: 'workspace', bindings: [{ id: 'terminal', token }] });
   for (const [page, { dirName, genesisBytes, casNodes, key }] of Object.entries(pages)) {
     const session = await p.createApplicationSession({ device: await openPage(dirName), definition, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, key]]) });
     const profile = await supervisor.addPage(page, worker.createApplicationOwner(session));
@@ -709,7 +713,30 @@ test('one workspace socket attaches to pages that share one managed signer but k
   await second.detach();
   assert.equal(await supervisor.removePage('bbbbbbbbbbbb'), true);
   assert.deepEqual(supervisor.pages().map(entry => entry.page), ['aaaaaaaaaaaa']);
+  await (await first.session.command('add', 'workspace key still active', { operationId: 'after-page-close' })).materialized();
+  assert.deepEqual((await first.session.query('notes', null)).value, [{ text: 'first page' }, { text: 'workspace key still active' }],
+    'closing another managed page never destroys the workspace-owned signer');
   await first.detach();
+});
+
+test('native profiles retain the complete signing identity with a maximum-length profile ID through reopen', async t => {
+  const f = await fixture(t), token = createNativeAttachmentKey(), profileId = 'p'.repeat(128);
+  const open = () => createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId,
+    preferredTransport: 'loopback-tcp', openOwner: f.openOwner, bindings: [{ id: 'terminal', token }] });
+  let supervisor = await open();
+  t.after(() => supervisor.close());
+  const first = await f.attach(token);
+  await (await first.session.command('add', 'retained with full identity', { operationId: 'before-reopen' })).materialized();
+  await first.detach(); await supervisor.close();
+  const profileBytes = await readFile(join(f.ownerDirectory, 'profile.json'));
+  assert.ok(profileBytes.byteLength > 4096, 'the full key and maximum profile ID exceed the previous bound');
+  assert.equal(JSON.parse(profileBytes).publicKey, f.deviceId);
+  supervisor = await open();
+  const returning = await f.attach(token);
+  t.after(() => returning.detach());
+  assert.equal(returning.session.identity.publicKey, f.deviceId);
+  assert.deepEqual((await returning.session.query('notes', null)).value, [{ text: 'retained with full identity' }]);
+  assert.equal((await (await returning.session.operations.get('before-reopen')).inspect()).materialized.outcome, 'accepted');
 });
 
 test('an attached read larger than one frame streams under flow control instead of closing the connection (chaos history seed 5)', { timeout: 60_000 }, async t => {

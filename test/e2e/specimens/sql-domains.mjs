@@ -137,7 +137,7 @@ export function checklist(log) {
 }
 
 export function intake(log, respondent) {
-  const safeRespondent = typeof respondent === 'string' && /^[0-9a-f]{64}$/i.test(respondent) ? respondent : null;
+  const safeRespondent = typeof respondent === 'string' && /^[0-9a-f]{3904}$/i.test(respondent) ? respondent : null;
   const ownerCheck = safeRespondent ? `actor() = '${safeRespondent}'` : '1 = 1';
   return log.defineApplication({
     id: 'staging-private-intake',

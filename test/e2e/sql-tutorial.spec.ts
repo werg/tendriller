@@ -65,7 +65,7 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
     await publishedGraph(page, app);
     await expect(page.locator('#initialize')).toBeEnabled({ timeout: 60_000 });
     const browserKey = await page.locator('#public-key').inputValue();
-    expect(browserKey).toMatch(/^[a-f0-9]{64}$/);
+    expect(browserKey).toMatch(/^[a-f0-9]{3904}$/);
     expect(app.nativePublicKey).not.toBe(browserKey);
     await expect(page.locator('#summary')).not.toContainText('Loading', { timeout: 30_000 });
 

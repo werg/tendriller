@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { nativeDirectConnectionOpener } from '../../session/native-rtc.mjs';
 import { createPeerIntroductions } from '../../contract/introductions.mjs';
 import { PEER_TRANSPORT_POLICY } from '../../contract/transport-policy.mjs';
@@ -8,7 +9,9 @@ function inbox() {
     close() { closed = true; for (const waiter of waiters.splice(0)) waiter({ done: true }); },
     [Symbol.asyncIterator]() { return { next: () => values.length ? Promise.resolve({ value: values.shift(), done: false }) : closed ? Promise.resolve({ done: true }) : new Promise(resolve => waiters.push(resolve)) }; } };
 }
-const ids = ['ab'.repeat(32), 'cd'.repeat(32)], queues = [inbox(), inbox()];
+// Transport identities retain the complete ML-DSA public key. Differ only at
+// the tail so a shortened identity cannot accidentally pass this fixture.
+const ids = ['ab'.repeat(1951) + '01', 'ab'.repeat(1951) + '02'], queues = [inbox(), inbox()];
 const observations = [], sent = [], stop = new AbortController(); let relayCalls = 0;
 const unused = () => { throw Error('Discovery is owned by the session, outside this platform fixture'); };
 const peers = {
@@ -22,7 +25,8 @@ const peers = {
 };
 // The same introductions and direct-first policy participateNativeApplication wires
 // into an owned session, driven here at the transport boundary it uses.
-const introductions = (identity, peerClient, onTransport) => createPeerIntroductions({ peers: peerClient, identity, instance: identity.slice(0, 16),
+const introductions = (identity, peerClient, onTransport) => createPeerIntroductions({ peers: peerClient, identity,
+  instance: createHash('sha256').update(identity, 'hex').digest('hex').slice(0, 32),
   directTimeoutMs: PEER_TRANSPORT_POLICY.directTimeoutMs, onTransport,
   openDirectConnection: options => nativeDirectConnectionOpener(policy.native)({ ...options,
     configuration: PEER_TRANSPORT_POLICY.configuration, timeoutMs: PEER_TRANSPORT_POLICY.directTimeoutMs }),
@@ -39,6 +43,7 @@ try {
   assert.deepEqual((await readers[0].next()).value, new Uint8Array([4, 5]));
   assert.deepEqual(sent.sort(), ['answer', 'offer']); assert.equal(relayCalls, 0);
   assert.equal(observations.length, 2); assert.ok(observations.every(value => value.kind === 'direct'));
+  assert.deepEqual(observations.map(value => value.peerId).sort(), [...ids].sort());
   await Promise.all(pair.map(connection => connection.close()));
   await Promise.all(readers.map(reader => reader.return?.()));
   assert.ok(pair.every(connection => connection.signal.aborted));

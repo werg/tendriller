@@ -5,11 +5,15 @@ import { encodeRecord, evidenceDigest } from '@chronolog/authority';
 import { bytesToHex, createApplicationSession, createLogGenesis, openApplicationDevice } from '@chronolog/peer-session';
 import { computeCasHash, encodeCasNode, MemoryBytesStore, type ObservationCertificate } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
+import {
+  attachCloudParticipant, readStoredCloudParticipant, registerCloudParticipantRole,
+  runCloudParticipantSession,
+} from '../src/cloud-participants';
 import { createTestPage } from './public-fixture';
 import { inDO } from './helpers';
 import { syncRequest } from './sync-v3';
 
-it('retains verified sharing facts in hosted sessions through revocation, bootstrap and host restart', async () => {
+it('retains independently verified sharing facts through cloud execution, revocation, bootstrap and host restart', async () => {
   const page = await createTestPage();
   const device = await openApplicationDevice({store:new MemoryBytesStore(),create:true});
   const sourceDevice = await openApplicationDevice({store:new MemoryBytesStore(),create:true});
@@ -23,10 +27,9 @@ it('retains verified sharing facts in hosted sessions through revocation, bootst
   const target=await createApplicationSession({device,genesis:created.genesisBytes,casNodes:created.casNodes,epochKeys:new Map([[0,created.epoch0Key!]]),wasmModule:quickJsWasm});
   const source=await createApplicationSession({device:sourceDevice,genesis:sourceCreated.genesisBytes,casNodes:sourceCreated.casNodes,wasmModule:quickJsWasm});
   const newcomer=await inDO(id,async t=>{
-    const {registerCloudParticipantRole,attachCloudParticipant}=await import('../src/cloud-participants');
-    registerCloudParticipantRole({kind:'observation-check',defaultLabel:'Observed reader',description:'Test maintained source authority',
-      requiredRole:'reader',needsAppHistory:false,defaultConfig:{}});
-    const participant=await attachCloudParticipant(t,{id:'observed-reader',kind:'observation-check',accountId:crypto.randomUUID()});
+    registerCloudParticipantRole({kind:'sharing-test',defaultLabel:'Sharing test',description:'Verifies observation-derived cloud authority',
+      requiredRole:'writer',needsAppHistory:false,defaultConfig:{}});
+    const participant=await attachCloudParticipant(t,{id:'sharing-test',kind:'sharing-test',accountId:crypto.randomUUID()});
     return {identity:{publicKey:participant.publicKey},wrapKey:{publicKey:participant.wrapPublicKey}};
   });
   const upload=async()=>{
@@ -45,20 +48,29 @@ it('retains verified sharing facts in hosted sessions through revocation, bootst
     await target.observations.admitDevice({...grant,publicKey:newcomer.identity.publicKey,wrapKey:newcomer.wrapKey.publicKey});
     await upload();
     expect((await host()).readers).toContain(newcomer.identity.publicKey);
-    expect(await inDO(id,async t=>{
-      const {runCloudParticipantSession}=await import('../src/cloud-participants');
-      return (await runCloudParticipantSession(t,'observed-reader',async session=>session.isReader(newcomer.identity.publicKey))).value;
-    })).toBe(true);
+    await inDO(id, async t => {
+      const hosted = await runCloudParticipantSession(t, 'sharing-test', async session => {
+        const facts = await session.exportFacts({ includePrivateCas: false });
+        return { writer: session.isWriter(newcomer.identity.publicKey),
+          observations: facts.evidence.filter(e => e.kind === 'observation').length };
+      });
+      expect(hosted.value).toEqual({ writer: true, observations: 1 });
+      expect(hosted.controlOpsAdded).toBe(0);
+      expect(hosted.envelopesAdded).toBe(0);
+    });
     await source.observations.revokeDevice(grant.generation);
     await target.observations.receive(await source.observations.share('grant-'+grant.generation,target.logId));
     await upload();
     const before=await host();
     expect(before.readers).not.toContain(newcomer.identity.publicKey);
     expect(before.evidence.filter(e=>e.kind==='observation')).toHaveLength(2);
-    await expect(inDO(id,async t=>{
-      const {runCloudParticipantSession}=await import('../src/cloud-participants');
-      return runCloudParticipantSession(t,'observed-reader',async()=>{throw new Error('Revoked participant callback ran');});
-    })).rejects.toMatchObject({code:'participant_not_active'});
+    await inDO(id, async t => {
+      let called = false;
+      await expect(runCloudParticipantSession(t, 'sharing-test', async () => { called = true; }))
+        .rejects.toMatchObject({ status: 403, code: 'participant_not_active' });
+      expect(called).toBe(false);
+      expect(readStoredCloudParticipant(t, 'sharing-test')).toBeNull();
+    });
     await page.restart();
     expect(await host()).toEqual(before);
     const bootstrap=await page.ownerApi('GET','application?bootstrap=1');

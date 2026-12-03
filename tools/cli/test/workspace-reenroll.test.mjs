@@ -56,8 +56,8 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
   });
 
   assert.equal(result.reenrolled, true);
-  assert.equal(result.publicKey, signer.publicKey, 'Ed25519 signing key must be preserved');
-  assert.equal(result.wrapKey, wrap.publicKey, 'X25519 wrap key must be preserved');
+  assert.equal(result.publicKey, signer.publicKey, 'ML-DSA-65 signing key must be preserved');
+  assert.equal(result.wrapKey, wrap.publicKey, 'X-Wing wrap key must be preserved');
   assert.deepEqual(result.releasedPageSlugs, ['notes']);
   assert.ok(result.archivedCredential);
   assert.equal(result.archivedPagesFile, undefined, 'no migration archive is written');

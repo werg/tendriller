@@ -15,6 +15,8 @@ import { retainPublicationBlobs } from './publication-blobs.mjs';
 
 const PROTOCOL = 'tendriller.native-owner.v1';
 const KEY = /^td_n_[a-f0-9]{64}$/u;
+// The retained profile includes a complete ML-DSA public key and a bounded ID.
+const PROFILE_METADATA_BYTES = 8 * 1024;
 const PUBLICATION_SLICE = 512 * 1024;
 // A whole release staged in the owner process (the contract's publish then pages it to the host).
 const PUBLICATION_STAGE_BYTES = RESOURCE_LIMITS.page_bytes;
@@ -230,7 +232,7 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
       owner.session.signal?.throwIfAborted();
       const profile = { version: 1, profileId: multi ? key : profileId, applicationId: owner.session.applicationId, publicKey: owner.session.identity.publicKey };
       const file = multi ? `profile-${key}.json` : 'profile.json';
-      const previous = await retainedJSON(root, file, 4096);
+      const previous = await retainedJSON(root, file, PROFILE_METADATA_BYTES);
       if (previous && JSON.stringify(previous) !== JSON.stringify(profile)) throw failure('SUPERVISOR_PROFILE_CHANGED', 'Resume the original signing profile; enroll another device explicitly.');
       if (!previous) await writePrivateJsonAtomic(root, file, profile);
       // Profile IO must not admit a late owner after shutdown or caller cleanup.
