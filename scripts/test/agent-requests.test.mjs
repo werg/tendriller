@@ -457,8 +457,10 @@ test('worker presence uses the pinned public session default signal TTL and stre
   assert.equal(watcher.snapshot().consumer.handle, 'assistant');
   await presence.close();
   await presence.done;
-  await eventually(() => watcher.snapshot().status === 'stopped');
   assert.equal(sent.at(-1).payload.state, 'stopped');
+  // The live lane can drop a final stop behind an in-flight packet. A received
+  // stop is immediate; otherwise the signed deadline must expire the badge.
+  assert.ok(['stopped', 'stale'].includes(watcher.snapshot(Date.now() + 30_001).status));
   assert.deepEqual(failures, []);
   assert.equal(workerSession.signal.aborted, false);
   assert.equal(pageSession.signal.aborted, false);
@@ -518,13 +520,14 @@ test('an in-flight uncertain handler row survives a later revision and sends no 
     'no later message is acknowledged while an uncertain row is retained');
 });
 
-test('host base64url ML-DSA-65 roster keys normalize to canonical 64-char hex for primary routing and @handle addressing', () => {
-  const atlasHex = '11'.repeat(32);
-  const reviewerHex = '22'.repeat(32);
-  const userHex = '33'.repeat(32);
+test('host base64url ML-DSA-65 roster keys normalize to complete hex keys for primary routing and @handle addressing', () => {
+  // Differ only beyond the old key width to expose accidental truncation.
+  const atlasHex = '11'.repeat(1951) + '01';
+  const reviewerHex = '11'.repeat(1951) + '02';
+  const userHex = '11'.repeat(1951) + '03';
   const atlasB64Url = Buffer.from(atlasHex, 'hex').toString('base64url');
   const reviewerB64Url = Buffer.from(reviewerHex, 'hex').toString('base64url');
-  assert.equal(atlasB64Url.length, 43);
+  assert.equal(atlasB64Url.length, 2603);
   assert.equal(normalizePublicKeyHex(atlasB64Url), atlasHex);
   assert.equal(normalizePublicKeyHex(atlasHex.toUpperCase()), atlasHex);
   assert.equal(normalizePublicKeyHex('not-a-valid-key'), null);
@@ -542,7 +545,7 @@ test('host base64url ML-DSA-65 roster keys normalize to canonical 64-char hex fo
   assert.equal(shouldAgentRespond(general, { selfPublicKey: atlasHex, roster: hostRoster }), true);
   assert.equal(shouldAgentRespond(general, { selfPublicKey: reviewerHex, roster: hostRoster }), false);
 
-  // @handle addressing emits canonical 64-char hex recipients accepted by agentMessage schema.
+  // @handle addressing preserves complete recipients accepted by agentMessage schema.
   const addressed = parseAddressing('@reviewer please check this', hostRoster);
   assert.deepEqual(addressed.to, [reviewerHex]);
   assert.equal(shouldAgentRespond({ author: userHex, channel: 'chat', to: addressed.to, text: '@reviewer please check this' }, { selfPublicKey: reviewerHex, roster: hostRoster }), true);

@@ -377,7 +377,9 @@ const positiveMs = value => Number.isSafeInteger(value) && value > 0;
  * Announcements are sent only while at least one peer is connected.
  */
 export function announceAgentPresence(session, {
-  consumerId = session?.identity?.publicKey,
+  // Streams are already scoped by the full authenticated signer. Keep the
+  // default worker name within the stream-id bound independently of key size.
+  consumerId = 'agent',
   runId = crypto.randomUUID(),
   role = 'agent',
   topics = ['chat'],
@@ -415,20 +417,30 @@ export function announceAgentPresence(session, {
   const stop = new AbortController();
   const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
   const startedAtMs = Date.now();
-  let currentState = state, active = !lifetime.aborted, timer, closing;
+  let currentState = state, active = !lifetime.aborted, timer, closing, publishing;
+  let publishPending = false;
   let offStatus = () => {};
 
   const hasPeer = () => (session.status?.connectedPeers ?? 0) > 0;
   const payload = next => ({ consumerId, runId, role, topics: selectedTopics, ...card,
     capabilities: [...card.capabilities], state: next, startedAtMs, atMs: Math.max(startedAtMs, Date.now()) });
-  const publish = async () => {
-    if (!active || lifetime.aborted || !hasPeer()) return;
-    try { await session.signals.send(topic, payload(currentState), { ttlMs, signal: lifetime, stream: { streamId: consumerId } }); }
-    catch { /* Signals are disposable; they do not acknowledge any message. */ }
+  const publish = () => {
+    if (!active || lifetime.aborted || !hasPeer()) return Promise.resolve();
+    publishPending = true;
+    if (publishing) return publishing;
+    publishing = (async () => {
+      while (publishPending && active && !lifetime.aborted && hasPeer()) {
+        publishPending = false;
+        try { await session.signals.send(topic, payload(currentState), { ttlMs, signal: lifetime, stream: { streamId: consumerId } }); }
+        catch { /* Signals are disposable; they do not acknowledge any message. */ }
+      }
+    })().finally(() => { publishing = undefined; });
+    return publishing;
   };
   const close = () => {
     if (closing) return closing;
     active = false;
+    publishPending = false;
     clearInterval(timer);
     offStatus();
     lifetime.removeEventListener('abort', onAbort);
@@ -437,12 +449,23 @@ export function announceAgentPresence(session, {
     stop.abort();
     closing = (async () => {
       if (session.signal?.aborted) return;
+      const finalSignal = AbortSignal.any([AbortSignal.timeout(1000), session.signal].filter(Boolean));
+      let abort;
       try {
+        // Stop owned announcements before the final state. This shares the
+        // existing one-second shutdown budget and cannot wait on a stuck sender.
+        if (publishing) await Promise.race([publishing, new Promise(resolve => {
+          abort = resolve;
+          finalSignal.addEventListener('abort', abort, { once: true });
+          if (finalSignal.aborted) resolve();
+        })]);
+        finalSignal.throwIfAborted();
         await session.signals.send(topic, payload('stopped'), {
-          ttlMs, signal: AbortSignal.any([AbortSignal.timeout(1000), session.signal].filter(Boolean)),
+          ttlMs, signal: finalSignal,
           stream: { streamId: consumerId },
         });
       } catch { /* Abrupt loss is represented by expiry on observers. */ }
+      finally { if (abort) finalSignal.removeEventListener('abort', abort); }
     })();
     return closing;
   };
@@ -711,9 +734,10 @@ export async function streamAgentReply(session, {
   signal,
 }) {
   if (!session?.signals) throw Error('AGENT_STREAM_SESSION_REQUIRED');
-  if (!presenceText(messageAuthor) || !presenceText(messageOperationId, 512)) throw Error('AGENT_STREAM_REFERENCE_INVALID');
+  const author = normalizePublicKeyHex(messageAuthor);
+  if (!author || !presenceText(messageOperationId, 512)) throw Error('AGENT_STREAM_REFERENCE_INVALID');
   const payload = {
-    messageAuthor,
+    messageAuthor: author,
     messageOperationId,
     handle,
     text: String(text ?? '').slice(0, 8000),
@@ -721,7 +745,9 @@ export async function streamAgentReply(session, {
     atMs: Date.now(),
   };
   const encoder = new TextEncoder();
-  while (encoder.encode(JSON.stringify(payload)).length > 12 * 1024) {
+  // Leave room inside the 16KiB signed frame for the full public key,
+  // ML-DSA-65 signature, and bounded protocol metadata.
+  while (encoder.encode(JSON.stringify(payload)).length > 9 * 1024) {
     if (!payload.text.length) throw Error('AGENT_STREAM_TOO_LARGE');
     payload.text = Array.from(payload.text).slice(0, Math.floor(Array.from(payload.text).length * 0.8)).join('');
   }

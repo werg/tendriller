@@ -18,7 +18,7 @@ import { generateBroadcastKeyPair, signBroadcastPayload } from '../../contract/b
 const root = resolve(import.meta.dirname, '../..');
 const bridge = join(root, 'docs/tutorial/consumers/codex-queue.mjs');
 const threadId = '0f1e2d3c-4b5a-4697-8877-665544332211';
-const deviceId = '11'.repeat(32), author = '22'.repeat(32);
+const deviceId = '11'.repeat(1952), author = '22'.repeat(1952);
 
 const FAKE_CODEX = `#!/usr/bin/env node
 const { appendFileSync } = require('node:fs');

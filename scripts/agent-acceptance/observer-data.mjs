@@ -66,7 +66,7 @@ export function loadObserverConfig(path, request) {
   } else if (descriptor) same(descriptor.payload?.applicationId, applicationId, 'descriptor-application');
   if (config.native) {
     deviceId = typeof config.native.deviceId === 'string' ? config.native.deviceId : recordFile(project, config.native.deviceId).value;
-    if (!/^[a-f0-9]{64}$/.test(need(deviceId, 'native-device-id'))) throw new MeasurementError('native-device-id-format', 'failed');
+    if (!/^[a-f0-9]{3904}$/.test(need(deviceId, 'native-device-id'))) throw new MeasurementError('native-device-id-format', 'failed');
     if (config.native.module !== undefined || config.native.export !== undefined || config.native.profile !== undefined)
       throw new MeasurementError('native-workspace-attachment-required', 'failed');
   }

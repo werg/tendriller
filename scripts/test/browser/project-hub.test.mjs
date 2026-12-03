@@ -91,7 +91,7 @@ p{margin:0;color:#4f5954;font-size:17px}
               const meLaptop = '1'.repeat(64);
               const mePhone = '2'.repeat(64);
               const teammate = '3'.repeat(64);
-              const agentKey = 'a'.repeat(64);
+              const agentKey = 'a'.repeat(3904);
               const runnerId = 'runner-' + agentKey + '-' + '1'.repeat(32);
               const applicationId = 'c'.repeat(64);
               const now = Date.now();

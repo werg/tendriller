@@ -56,7 +56,7 @@ export async function verifySignedOperation(rawEnvelope, authority, sdk) {
   same(sdk.bytesToHex(env.logId), authority.logId, 'operation-authority-application');
   const opId = sdk.bytesToHex(env.opId);
   const author = sdk.bytesToHex(env.author);
-  if (!/^[a-f0-9]{64}$/.test(opId) || !/^[a-f0-9]{64}$/.test(author) || !Number.isSafeInteger(env.epoch) || env.epoch < 0) {
+  if (!/^[a-f0-9]{64}$/.test(opId) || !/^[a-f0-9]{3904}$/.test(author) || !Number.isSafeInteger(env.epoch) || env.epoch < 0) {
     throw new MeasurementError('operation-envelope-scope', 'failed');
   }
   const grant = authority.grant(author);

@@ -1,6 +1,6 @@
 # Verifiable information sharing between Chronologs
 
-Status: reviewed design and qualified implementation of the bounded profiles below, including replayable exports, proof-backed projections and the Home migration. Sections describing broader composition and additional use modes remain a roadmap, not a claim that those profiles are supported.
+Status: reviewed design with bounded signed-history replay exports and Home enrollment implemented. The post-quantum cutover disables private-witness device-registry proof verification: both v1 and v2 packets fail closed until the ML-DSA-65 receipt and verifier pipeline is qualified. Proof-backed projections, broader composition and additional use modes below describe the intended design, not currently supported profiles.
 
 Chronologs should share limited observations without trusting an individual publisher, host, prover, or verifier quorum to report correct state. Receivers verify the source computation themselves, either by replaying the necessary history or by checking a cryptographic proof of that computation. Observations remain provisional with respect to undiscovered history, and later evidence can revise dependent outcomes across logs.
 

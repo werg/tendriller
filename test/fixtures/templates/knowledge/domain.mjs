@@ -104,9 +104,9 @@ export const definition = defineApplication({
     }),
     grantMemoryWrites: defineCommand({
       description: 'Grant another peer update/delete rights over memories via memory_grants RLS table.',
-      input: { type: 'object', properties: { topic: topicSchema, publicKey: { type: 'string', minLength: 64, maxLength: 64 } }, required: ['publicKey'], additionalProperties: false },
+      input: { type: 'object', properties: { topic: topicSchema, publicKey: { type: 'string', minLength: 3904, maxLength: 3904 } }, required: ['publicKey'], additionalProperties: false },
       prepare: ({ topic, publicKey }) => {
-        if (!/^[0-9a-f]{64}$/.test(publicKey)) throw Error('Invalid recipient public key');
+        if (!/^[0-9a-f]{3904}$/.test(publicKey)) throw Error('Invalid recipient public key');
         return [{
           topic: resolveTopic({ topic }),
           input: { action: 'grantMemoryWrites', publicKey },

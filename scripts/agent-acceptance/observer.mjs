@@ -124,7 +124,7 @@ export async function browserMeasurement(owner, config) {
   const identity = await browserIdentity(owner, config), page = owner.page;
   const spec = need(config.browser, 'browser-selectors');
   const deviceId = need(await field(page, spec.device, 'browser-device-selector'), 'browser-device-id');
-  if (!/^[a-f0-9]{64}$/.test(deviceId)) throw new MeasurementError('browser-device-format', 'failed');
+  if (!/^[a-f0-9]{3904}$/.test(deviceId)) throw new MeasurementError('browser-device-format', 'failed');
   const rows = await page.locator(need(spec.rows, 'browser-rows-selector')).allInnerTexts();
   const rowIds = spec.rowIdentityAttribute ? await page.locator(spec.rows).evaluateAll((nodes, { attribute, selector }) =>
     nodes.map(node => (selector ? node.querySelector(selector) : node)?.getAttribute(attribute) ?? null),
