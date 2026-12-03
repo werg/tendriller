@@ -2,6 +2,7 @@
 // (`agent-requests.mjs`), and branch-safe intra-SPA router (`router.mjs`).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -93,6 +94,8 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   const fullPlan = await hub.plans.get('auth-rfc');
   assert.match(fullPlan.contentMd, /Per-Page Agent Handles/);
   assert.equal(view.widgets[0].id, 'soak-latency');
+  assert.equal(view.events[0].authorFingerprint, createHash('sha256').update(session.identity.publicKey).digest('hex'), 'activity summaries hash the complete authenticated ML-DSA identity');
+  assert.equal(Object.hasOwn(view.events[0], 'author'), false, 'a display fingerprint is never presented as an authentication key');
   const audit = await hub.audit();
   assert.equal(audit.ftsCount, audit.ftsMapCount);
 
