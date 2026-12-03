@@ -355,18 +355,22 @@ function settled(id) {
   const intent = intents[id], inspection = watchers.get(id)?.inspection;
   if (!intent || !inspection?.stored) return;
   watchers.get(id).failure = null;
-  if (!clearOnStore.delete(id)) return;
-  save('clear-on-store', [...clearOnStore]);
-  if (intent.command === 'putNote' && editor.id === intent.input.noteId) {
-    const unchanged = noteInput.value.trim() === intent.input.text;
-    if (unchanged) note.setValue('');
-    if (editor.isNew || unchanged) {
-      delete drafts[editor.id];
-      editor = { id: crypto.randomUUID(), isNew: true };
+  if (clearOnStore.delete(id)) {
+    save('clear-on-store', [...clearOnStore]);
+    if (intent.command === 'putNote' && editor.id === intent.input.noteId) {
+      const unchanged = noteInput.value.trim() === intent.input.text;
+      if (unchanged) note.setValue('');
+      if (editor.isNew || unchanged) {
+        delete drafts[editor.id];
+        editor = { id: crypto.randomUUID(), isNew: true };
+      }
+      retainEditor();
+      renderComposer();
     }
-    retainEditor();
-    renderComposer();
   }
+  // Once durably stored and accepted locally, drop the Needs-attention watcher so settled saves
+  // never pile up concurrent OperationView RPCs on reload or change notices.
+  if (!inspection.excluded && inspection.materialized?.outcome === 'accepted') forgetIntent(id);
 }
 function outboxReason(watch) {
   const inspection = watch.inspection;
@@ -607,6 +611,7 @@ async function commitEvidence({ candidate, reviewed, operationId, signal }) {
   try {
     const previous = await session.operations.get(operationId), operation = previous ? await session.operations.retry(operationId) : await session.command(intent.command, intent.input, { operationId });
     const inspection = await operation.inspect(); if (watch) watch.inspection = inspection;
+    settled(operationId);
     diagnostics.update({ lastStoredOperationId: operationId }); toast('Photo note saved');
     return { stored: true, operationId, materialized: inspection.materialized };
   } catch (error) { if (watch) watch.failure = friendlyError(error); throw error; }
