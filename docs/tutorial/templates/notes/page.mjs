@@ -46,11 +46,13 @@ let clearOnStore = new Set(read('clear-on-store', []));
 let attachment, session, live, devices, pageBranches, historyAdmission, stopAdmission, agent, media, mediaUrls, me = null;
 let notes = [], more = false, stale = false, hasSnapshot = false, lastSnapshot = null, admissionState = null, lastStatus = null, openError = null, retryNotice = '';
 // `session.status.extensions.history`: only `current` may show the empty state (joining, syncing, unknown say why it is empty).
-let history = null, syncStatus = null;
+// Keep showing syncing until a non-stale snapshot has rendered after `history` reached `current`.
+let history = null, syncStatus = null, awaitingCurrentSnapshot = true, autoOpenedDevices = false;
 // How many of the newest notes the list shows; "Show older notes" grows it a page at a time.
 const NOTES_PAGE = 200;
 let shown = NOTES_PAGE;
-const MAX_INTENTS = 50;
+// Keep recent settled intents bounded; unresolved saves remain until explicitly dismissed.
+const MAX_INTENTS = 8;
 
 // ───────────────────────────────────────── shell
 $('#boot')?.remove();
@@ -253,6 +255,7 @@ const SYSTEM = {
 };
 const system = mountSheet({
   path: '/system', title: id => SYSTEM[id]?.[0] ?? 'Not found',
+  onClose(id) { if (id === 'devices') autoOpenedDevices = false; },
   render(id, body, sheet) {
     const node = parked(id);
     if (!node) { body.append(emptyState({ icon: 'search', title: 'Nothing here', body: 'This link points to a part of the app that doesn’t exist.' })); return; }
@@ -335,7 +338,15 @@ note.setValue(drafts[editor.id] ?? ''); renderComposer();
 const watchers = new Map();
 function rememberIntent(intent) {
   intents[intent.operationId] = intent;
-  const ids = Object.keys(intents); for (const id of ids.slice(0, Math.max(0, ids.length - MAX_INTENTS))) { delete intents[id]; watchers.get(id)?.view.close(); watchers.delete(id); }
+  const ids = Object.keys(intents);
+  if (ids.length > MAX_INTENTS) {
+    // Evict oldest already-settled intents first so unresolved Needs-attention entries stay visible.
+    const evictable = ids.filter(id => id !== intent.operationId && watchers.get(id)?.inspection?.stored &&
+      watchers.get(id)?.inspection?.materialized?.outcome === 'accepted' && !outboxReason(watchers.get(id)));
+    for (const id of evictable.slice(0, Math.max(0, ids.length - MAX_INTENTS))) {
+      delete intents[id]; watchers.get(id)?.view.close(); watchers.delete(id);
+    }
+  }
   save('intents', intents);
 }
 function forgetIntent(id) { clearOnStore.delete(id); save('clear-on-store', [...clearOnStore]); delete intents[id]; save('intents', intents); watchers.get(id)?.view.close(); watchers.delete(id); renderOutbox(); }
@@ -343,7 +354,7 @@ function watchIntent(id) {
   if (!session || watchers.has(id) || !intents[id]) return watchers.get(id);
   const watch = { inspection: undefined, error: null, failure: null, view: null };
   watchers.set(id, watch);
-  watch.view = createOperationView(session, { operationId: id,
+  watch.view = createOperationView(session, { operationId: id, observeSessionChanges: true,
     onChange({ inspection, error }) { if (error) return; watch.inspection = inspection; settled(id); renderOutbox(); },
     onError(error) { watch.error = error; renderOutbox(); } });
   return watch;
@@ -436,6 +447,7 @@ form.addEventListener('submit', event => {
 function renderNotes(snapshot) {
   more = snapshot.value.length > shown; notes = more ? snapshot.value.slice(-shown) : snapshot.value;
   hasSnapshot = true; stale = snapshot.stale === true; lastSnapshot = snapshot; if (!stale) viewError.hidden = true;
+  if (history === 'current' && !stale) awaitingCurrentSnapshot = false;
   collection.setItems(notes);
   renderCount(); renderEmpty(); detail.refresh();
 }
@@ -449,7 +461,8 @@ function renderCount() {
   Object.assign($('#count').dataset, { sync: sync.kind, snapshot: lastSnapshot.revision?.digest?.slice(0, 12) ?? '', current: String(!stale) });
 }
 function renderEmpty() {
-  const zero = zeroRecordState(history, { empty: 'Your notebook is empty' });
+  const effectiveHistory = history === 'current' && awaitingCurrentSnapshot ? 'catching-up' : history;
+  const zero = zeroRecordState(effectiveHistory, { empty: 'Your notebook is empty' });
   const none = hasSnapshot && notes.length === 0;
   notesBox.hidden = none; emptyBox.hidden = !none; emptyBox.dataset.state = zero.kind;
   if (!none) return;
@@ -515,7 +528,21 @@ async function connect() {
     session.onStatus(status => {
       lastStatus = status; submission.application(status);
       const syncChanged = syncState(status).kind !== syncState(syncStatus).kind; syncStatus = status;
-      if ((status.extensions?.history ?? null) !== history) { history = status.extensions?.history ?? null; renderEmpty(); }
+      const nextHistory = status.extensions?.history ?? null;
+      if (nextHistory !== history) {
+        history = nextHistory;
+        if (history === 'current') {
+          if (notes.length === 0) {
+            awaitingCurrentSnapshot = true;
+            void live?.refresh?.().catch(() => {});
+          } else {
+            awaitingCurrentSnapshot = false;
+          }
+        } else {
+          awaitingCurrentSnapshot = true;
+        }
+        renderEmpty();
+      }
       if (syncChanged && !stale) renderCount();
       diagnostics.update({ localOwnerStatus: 'open', sessionStatus: { phase: status.phase, canAuthor: status.canAuthor, connectedPeers: status.connectedPeers, history: status.extensions?.history ?? null, snapshotRejections: status.snapshotRejections?.length ?? 0 } });
       renderConnection();
@@ -529,7 +556,11 @@ async function connect() {
     window.tendril.transport.install(session);
     telemetry = mountDevTelemetry({ session, runtime: window.tendril });
     unregisterFlush = registerLifecycleFlush(() => telemetry.sendSnapshot());
-    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) system.open('devices'); } });
+    devices = mountDevices({
+      root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration,
+      onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
+      onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
+    });
     pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
     historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
     mediaUrls = createMediaUrlCache(session);
@@ -585,6 +616,7 @@ async function commitEvidence({ candidate, reviewed, operationId, signal }) {
   try {
     const previous = await session.operations.get(operationId), operation = previous ? await session.operations.retry(operationId) : await session.command(intent.command, intent.input, { operationId });
     const inspection = await operation.inspect(); if (watch) watch.inspection = inspection;
+    settled(operationId);
     diagnostics.update({ lastStoredOperationId: operationId }); toast('Photo note saved');
     return { stored: true, operationId, materialized: inspection.materialized };
   } catch (error) { if (watch) watch.failure = friendlyError(error); throw error; }

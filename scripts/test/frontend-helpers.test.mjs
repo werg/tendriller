@@ -177,3 +177,33 @@ for (const failure of [Error('query unavailable'), null, undefined, 0]) test(`ex
   const view = createLiveView(f.session, captured => captured.query(), { onError: value => errors.push(value) });
   await assert.rejects(view.ready({ timeoutMs: 100 }), error => Object.is(error, failure)); assert.equal(view.snapshot, null); assert.equal(f.session.status.canAuthor, true); assert.ok(errors.some(error => Object.is(error, failure))); view.close();
 });
+
+
+test('many retained operation views bound Worker reads and keep unresolved intents observable', async () => {
+  const f = fixture(); let active = 0, maximum = 0;
+  f.session.operations.get = async id => {
+    maximum = Math.max(maximum, ++active); await tick(); active--;
+    return { inspect: async () => ({ applicationId: 'app', operationId: id, stored: true, materialized: { outcome: 'rejected' } }) };
+  };
+  const views = Array.from({ length: 60 }, (_, i) => createOperationView(f.session, { operationId: String(i), observeSessionChanges: true }));
+  try {
+    await Promise.all(views.map(view => view.refresh()));
+    f.change(); f.status({});
+    await Promise.all(views.map(view => view.refresh()));
+    assert.ok(maximum <= 4, `at most four concurrent inspection reads, saw ${maximum}`);
+    assert.equal(views.filter(view => view.snapshot.inspection.materialized.outcome === 'rejected').length, 60);
+  } finally { views.forEach(view => view.close()); }
+  await tick(); assert.equal(f.observers, 0);
+});
+
+
+test('closing queued operation views cancels their observers without late error callbacks', async () => {
+  const f = fixture(), gate = deferred(), errors = [];
+  f.session.operations.get = async () => { await gate.promise; return null; };
+  const views = Array.from({ length: 20 }, (_, i) => createOperationView(f.session, {
+    operationId: String(i), observeSessionChanges: true, onError: error => errors.push(error),
+  }));
+  await tick(); views.forEach(view => view.close()); gate.resolve();
+  await tick(); await tick();
+  assert.deepEqual(errors, []); assert.equal(f.observers, 0);
+});

@@ -287,7 +287,7 @@ const editor = mountSheet({
         writeDraft(draftKey, null);
         const previous = existing ? { title: existing.title, body: existing.body, tags: existing.tags } : null;
         toast(existing ? 'Saved' : 'Remembered', { undo: () => void (previous ? run('upsertMemory', { topic, id: memoryId, ...previous }) : run('deleteMemory', { topic, id: memoryId })) });
-        location.hash = detail.href(memoryId);
+        location.replace(detail.href(memoryId));
       },
     });
     form.element?.setAttribute?.('id', 'mem-form');

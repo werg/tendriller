@@ -21,7 +21,7 @@ async function bundle() {
     plugins: [{
       name: 'tendriller-core',
       setup(b) {
-        b.onResolve({ filter: /^@tendriller\/core\/home-unlock$/ }, () => ({ path: root + 'session/home-unlock.mjs' }));
+        b.onResolve({ filter: /^@tendriller\/core\/(home-unlock|home-sharing)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
       },
     }],
   });

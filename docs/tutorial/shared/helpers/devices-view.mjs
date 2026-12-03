@@ -149,13 +149,23 @@ const STYLE = `
  * Mount into `root` (an empty section). Returns { close }.
  * `onAttention()` is called when the view needs the person's eyes even if it is tucked away in a sheet:
  * an opened "admit this device" code, an invite being presented, or a device waiting for approval.
+ * `onAttentionEnd()` reports completion; the page decides whether its sheet should close.
  */
-export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null }) {
+export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null, onAttentionEnd = null }) {
   adoptDesign(document, { page: false });
   if (!document.getElementById('dv-style')) document.head.append(element('style', { id: 'dv-style', textContent: STYLE }));
   const prefix = root.id || 'devices';
   const ids = { mode: `${prefix}-paranoid`, kind: `${prefix}-invite-kind`, role: `${prefix}-invite-role`, days: `${prefix}-invite-days`, owner: `${prefix}-owner-grant` };
+  const PENDING_ATTENTION_KEY = `tendril:devices-pending-attention:${session.applicationId ?? pageUrl}:${prefix}`;
+  const readPendingAttention = () => { try { return sessionStorage.getItem(PENDING_ATTENTION_KEY) === '1'; } catch { return false; } };
+  const writePendingAttention = value => { try { if (value) sessionStorage.setItem(PENDING_ATTENTION_KEY, '1'); else sessionStorage.removeItem(PENDING_ATTENTION_KEY); } catch {} };
   const attention = () => { try { onAttention?.(); } catch { /* the page's own concern */ } };
+  const dismissAttention = () => {
+    try {
+      onAttentionEnd?.();
+    } catch { /* the page's own concern */ }
+  };
+  let inviteAttention = false, pendingAttention = readPendingAttention();
   const banner = element('div', { role: 'status', className: 'admission-banner' });
   const setBanner = (text, ...extra) => { banner.replaceChildren(element('span', { textContent: text }), ...extra); banner.hidden = !text; };
   const status = element('p', { role: 'status', className: 'dv-status' });
@@ -270,6 +280,10 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       setBanner(waitingText(value));
       if (value.error && value.phase !== 'admitted' && banner.textContent) banner.firstChild.textContent += ` (Last attempt: ${value.error}.)`;
     }
+    if (inviteAttention && value.phase === 'admitted' && !banner.dataset.busy) {
+      inviteAttention = false;
+      dismissAttention();
+    }
     renderLink(value);
     renderHomeUnlock(value);
     renderPasskey(value);
@@ -322,7 +336,14 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     });
     // A new device waiting for this administrator: bring the view forward once per new request.
     const pendingKeys = value.administrator ? value.pending.map(item => item.publicKey).sort().join() : '';
-    if (pendingKeys && pendingKeys !== pendingSeen && !pendingKeys.split(',').every(key => pendingSeen.includes(key))) attention();
+    if (pendingKeys && pendingKeys !== pendingSeen && !pendingKeys.split(',').every(key => pendingSeen.includes(key))) {
+      if (!root.closest('dialog[open].ds-sheet')) { pendingAttention = true; writePendingAttention(true); }
+      attention();
+    } else if (!pendingKeys && pendingAttention && !banner.dataset.busy) {
+      pendingAttention = false;
+      writePendingAttention(false);
+      dismissAttention();
+    }
     pendingSeen = pendingKeys;
     adminTools.hidden = !value.administrator;
     mode.checked = value.paranoid === true; mode.disabled = !value.administrator;
@@ -541,6 +562,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const fragment = location.hash.slice(1);
   if (/^invite=[0-9a-f]{32}\.[0-9a-f]{64}$/u.test(fragment)) {
     history.replaceState(history.state, '', location.pathname + location.search);
+    inviteAttention = !root.closest('dialog[open].ds-sheet');
     setBanner('Presenting your invite…'); attention();
     void call('admission.redeem', fragment).then(render).catch(() => {});
   }

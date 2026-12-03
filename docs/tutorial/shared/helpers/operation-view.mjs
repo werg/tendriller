@@ -1,8 +1,25 @@
+// Share a small read budget across views so a retained outbox cannot exhaust Worker RPCs.
+const readQueues = new WeakMap();
+function boundedRead(session, read) {
+  let queue = readQueues.get(session);
+  if (!queue) { queue = { active: 0, pending: [] }; readQueues.set(session, queue); }
+  return new Promise((resolve, reject) => {
+    const run = () => {
+      queue.active++;
+      Promise.resolve().then(read).then(resolve, reject).finally(() => {
+        queue.active--; queue.pending.shift()?.();
+      });
+    };
+    if (queue.active < 4) run(); else queue.pending.push(run);
+  });
+}
+
 // Observation only: the owned session remains the sole signed journal and replication owner.
-export function createOperationView(session, { operationId, onChange = () => {}, onError = () => {}, signal } = {}) {
+export function createOperationView(session, { operationId, onChange = () => {}, onError = () => {}, signal, observeSessionChanges = false } = {}) {
   if (typeof operationId !== 'string' || !operationId) throw TypeError('A stable original operation ID is required');
   const stop = new AbortController(), lifetime = AbortSignal.any([stop.signal, ...[session.signal, signal].filter(Boolean)]);
   let closed = false, running, dirty = false, token = 0, iterator, waitingFor = null;
+  const subscriptions = [];
   let snapshot = Object.freeze({ operationId, inspection: null, waitingFor: null, error: null });
   const waiters = new Set();
   const emit = patch => { if (closed) return; snapshot = Object.freeze({ ...snapshot, ...patch }); try { onChange(snapshot); } catch (error) { try { onError(error); } catch {} } };
@@ -14,11 +31,15 @@ export function createOperationView(session, { operationId, onChange = () => {},
       while (dirty && !closed) {
         dirty = false; const current = ++token;
         try {
-          const operation = await session.operations.get(operationId), inspection = operation === null ? null : await operation.inspect();
+          const inspection = await boundedRead(session, async () => {
+            lifetime.throwIfAborted();
+            const operation = await session.operations.get(operationId);
+            return operation === null ? null : await operation.inspect();
+          });
           if (closed || current !== token || dirty) continue;
           if (inspection && (inspection.applicationId !== session.applicationId || inspection.operationId !== operationId)) throw Error('Authenticated operation scope mismatch');
           emit({ inspection, error: null }); for (const waiter of waiters) waiter.resolve(snapshot); waiters.clear();
-        } catch (error) { emit({ error }); for (const waiter of waiters) waiter.reject(error); waiters.clear(); try { onError(error); } catch {} }
+        } catch (error) { emit({ error }); for (const waiter of waiters) waiter.reject(error); waiters.clear(); if (!closed) try { onError(error); } catch {} }
       }
     })().finally(() => { running = undefined; if (dirty && !closed) void refresh().catch(() => {}); });
     return result;
@@ -35,11 +56,18 @@ export function createOperationView(session, { operationId, onChange = () => {},
   function close() {
     if (closed) return; closed = true; lifetime.removeEventListener('abort', close); stop.abort(Error('Operation observation closed'));
     for (const waiter of waiters) waiter.reject(lifetime.reason); waiters.clear();
+    for (const unsubscribe of subscriptions) unsubscribe();
     void iterator?.return?.().catch(() => {});
   }
   lifetime.addEventListener('abort', close, { once: true });
   if (lifetime.aborted) close();
-  else {
+  else if (observeSessionChanges) {
+    // Worker operation subscriptions perform their own reads. For a collection of
+    // views, observe the same status/change notices through this shared read budget.
+    const changed = () => { void refresh().catch(() => {}); };
+    subscriptions.push(session.onChange(changed), session.onStatus(changed));
+    changed();
+  } else {
     iterator = session.operations.subscribe({ operationId, signal: lifetime })[Symbol.asyncIterator]();
     void (async () => {
       try {
