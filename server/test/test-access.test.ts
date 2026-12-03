@@ -22,6 +22,14 @@ it('test links create ordinary isolated sessions and revoke on disable or expiry
   expect(loginPage.headers.get('Referrer-Policy')).toBe('no-referrer');
   expect(loginPage.headers.get('Cache-Control')).toBe('no-store');
   expect(await loginPage.text()).not.toContain(token);
+  // The actual test-account form can follow its authenticated redirect to Home.
+  // HTTPS page origins do not inherit the local service's HTTPS listening port.
+  const localSettings: Env = { ...settings, PUBLIC_BASE: 'https://service.localhost:8791', PAGE_BASE_DOMAIN: 'pages.localhost' };
+  const localPage = await route(new Request('https://service.localhost:8791/auth/test'), localSettings);
+  const csp = localPage.headers.get('Content-Security-Policy') ?? '';
+  expect(csp.split('; ').find(directive => directive.startsWith('form-action '))).toBe("form-action 'self' https://*.pages.localhost");
+  expect(csp).toContain("default-src 'none'");
+  expect(localPage.headers.get('Referrer-Policy')).toBe('no-referrer');
   expect((await post()).status).toBe(403);
   await env.ACCOUNTS.batch([
     env.ACCOUNTS.prepare('INSERT INTO accounts(id,created_at,email) VALUES(?,?,?)').bind(account, now, 'review@example.invalid'),

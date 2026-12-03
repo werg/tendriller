@@ -17,6 +17,22 @@ const postForm = (url: string, body: Record<string, string>, target: Env, header
   }), target);
 
 describe("local dev and self-hosted password sign-in", () => {
+  it.each([
+    ["http://localhost:8787", "http://*.pages.localhost:8787", "http://aaaaaaaaaaaa.pages.localhost:8787"],
+    ["https://service.localhost:8791", "https://*.pages.localhost", "https://aaaaaaaaaaaa.pages.localhost"],
+    ["https://service.example:8443", "https://*.pages.localhost", "https://aaaaaaaaaaaa.pages.localhost"],
+  ])("matches the real page origin in sign-in policy for %s", async (serviceOrigin, pageSource, pageOrigin) => {
+    const settings: Env = { ...env, PUBLIC_BASE: serviceOrigin, PAGE_BASE_DOMAIN: "pages.localhost" };
+    expect(new URL(pageUrl(settings, "aaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbb")).origin).toBe(pageOrigin);
+    expect(authFormAction(settings)).toBe(`'self' ${pageSource}`);
+    // A verified custom domain is an exact additional origin, including its own port.
+    expect(authFormAction(settings, "https://verified.example:9443")).toBe(`'self' ${pageSource} https://verified.example:9443`);
+    const response = await route(new Request(`${serviceOrigin}/auth`), settings);
+    const csp = response.headers.get("Content-Security-Policy") ?? "";
+    expect(csp.split("; ").find(directive => directive.startsWith("form-action "))).toBe(`form-action 'self' ${pageSource}`);
+    expect(csp).toContain("default-src 'none'");
+  });
+
   it("allows no-password local dev sign-in on localhost and fails closed on non-loopback origins", async () => {
     const localOrigin = "http://localhost:8787";
     const localEnv: Env = { ...env, PUBLIC_BASE: localOrigin, LOCAL_DEV_AUTH: "1", GITHUB_CLIENT_ID: undefined, GITHUB_CLIENT_SECRET: undefined, GOOGLE_CLIENT_ID: undefined, GOOGLE_CLIENT_SECRET: undefined };
