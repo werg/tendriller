@@ -81,6 +81,7 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
     await test.step('explicit SQL grant for the native key through the starter\'s ordinary permission transaction', async () => {
       const previous = await proposalOf(page);
       await page.locator('#sql-grantee').fill(app.nativePublicKey);
+      await expect(page.locator('#sql-grantee')).toHaveValue(app.nativePublicKey);
       await page.locator('#sql-grant').click();
       await expect.poll(() => proposalOf(page), { timeout: 30_000 }).not.toBe(previous);
       await expect(page.locator('#result')).toContainText('Stored locally: true', { timeout: 30_000 });

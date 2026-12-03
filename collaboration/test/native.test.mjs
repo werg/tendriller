@@ -675,9 +675,17 @@ test('raw authenticated publication uploads bound fragments, files and aggregate
 
 test('one workspace socket attaches to pages that share one managed signer but keep separate device stores', async t => {
   const root = await mkdtemp(join(tmpdir(), 'native-workspace-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const signerDevice = await native.openNativeDevice({ path: join(root, 'identity.sqlite'), create: true });
-  const signer = signerDevice.identity; await signerDevice.close();
+  let signerDevice, supervisor;
+  t.after(async () => {
+    try { await supervisor?.close(); }
+    finally {
+      try { await signerDevice?.close(); }
+      finally { await rm(root, { recursive: true, force: true }); }
+    }
+  });
+  signerDevice = await native.openNativeDevice({ path: join(root, 'identity.sqlite'), create: true });
+  // Its opaque signing key is borrowed by every page and stays alive until they close.
+  const signer = signerDevice.identity;
   const openPage = async (applicationId, create) => {
     await mkdir(join(root, applicationId.slice(0, 4)), { recursive: true });
     return native.openNativeDevice({ path: join(root, applicationId.slice(0, 4), 'device.sqlite'), managedSigner: signer, ...(create ? { create: true } : {}) });
@@ -691,8 +699,7 @@ test('one workspace socket attaches to pages that share one managed signer but k
     pages[page] = { dirName, applicationId: logId, genesisBytes, casNodes, key };
   }
   const token = createNativeAttachmentKey(), directory = join(root, 'owner');
-  const supervisor = await createNativeWorkspaceSupervisor({ directory, workspaceId: 'workspace', bindings: [{ id: 'terminal', token }] });
-  t.after(() => supervisor.close());
+  supervisor = await createNativeWorkspaceSupervisor({ directory, workspaceId: 'workspace', bindings: [{ id: 'terminal', token }] });
   for (const [page, { dirName, genesisBytes, casNodes, key }] of Object.entries(pages)) {
     const session = await p.createApplicationSession({ device: await openPage(dirName), definition, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, key]]) });
     const profile = await supervisor.addPage(page, worker.createApplicationOwner(session));
@@ -709,6 +716,9 @@ test('one workspace socket attaches to pages that share one managed signer but k
   await second.detach();
   assert.equal(await supervisor.removePage('bbbbbbbbbbbb'), true);
   assert.deepEqual(supervisor.pages().map(entry => entry.page), ['aaaaaaaaaaaa']);
+  assert.equal((await (await first.session.command('add', 'after sibling close')).materialized()).outcome, 'accepted',
+    'closing a page does not destroy its borrowed workspace signer');
+  assert.deepEqual((await first.session.query('notes', null)).value, [{ text: 'first page' }, { text: 'after sibling close' }]);
   await first.detach();
 });
 
