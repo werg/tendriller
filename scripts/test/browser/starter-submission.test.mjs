@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
+import { measureDetailNavigation } from '../../harness/detail-navigation.mjs';
 
 // The actual docs/tutorial page, helpers and DOM in Chromium. Deterministic session boundary: the browser owner is a
 // fixture implementing the current public session surface (identity, status/onStatus, readView/onChange,
@@ -625,5 +626,16 @@ test('finishing a pending device request preserves a manually reopened devices s
   await page.locator('dialog[open] #devices').waitFor();
   await page.evaluate(async () => fixture.admission(await fixture.session.extensions.call('admission.state')));
   assert.equal(await page.locator('dialog[open] #devices').isVisible(), true);
+  assert.deepEqual(errors, []);
+});
+
+
+test('published-page navigation harness measures a card without discarding the draft', async t => {
+  const { page, errors } = await open(t); await settled(page);
+  await page.evaluate(() => fixture.peerNote('navigation-note', 'A detail worth opening'));
+  await page.locator('#notes a.ds-item').first().waitFor();
+  await page.locator('#note').fill('Keep this draft');
+  const sample = await measureDetailNavigation(page);
+  assert.equal(sample.documentRequests, 0); assert.ok(sample.openMs >= 0); assert.ok(sample.closeMs >= 0);
   assert.deepEqual(errors, []);
 });

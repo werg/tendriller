@@ -2,6 +2,7 @@
 // opened world (environment.mjs). Executors return a JSON-serializable result
 // that feeds the action's model effect, and may return `violations` they observe
 // directly (for example a draft lost across reload).
+import { measureDetailNavigation } from '../../scripts/harness/detail-navigation.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expectedRetainedText } from './text.mjs';
@@ -691,6 +692,13 @@ async function addNoteIn(world, page, params) {
 }
 
 Object.assign(EXECUTORS, {
+  async 'browser.detailNavigation'(world, runtime, params) {
+    const page = tabPage(runtime, params.profile, params.tab);
+    const result = await measureDetailNavigation(page, { selector: isSqlWorld(world) ? '#stock a.ds-item' : '#notes a.ds-item' });
+    sample(runtime, 'detail.open', result.openMs); sample(runtime, 'detail.close', result.closeMs);
+    return result;
+  },
+
   async 'browser.draftReload'(world, runtime, params) {
     const page = tabPage(runtime, params.profile, params.tab);
     const field = isSqlWorld(world) ? '#bin-id' : '#note';

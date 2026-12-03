@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { setGlobalDispatcher } from 'undici';
 import { createLocalDispatcher, localCertificatePin, startAgentProgram } from '../first-app-fixture.mjs';
 import { hostLog as createHostLog } from './host.mjs';
+import { measureDetailNavigation } from '../harness/detail-navigation.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { launchBrowser, measureLoad, MILESTONES, newProfile, throttlePage } from './browser.mjs';
 import { backgroundAfterFirstData, importPeerSession, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, seedLargePage, watchHistory } from './large-page.mjs';
@@ -18,7 +19,7 @@ import { aggregateRoutes, flattenPerf, medianRun, parseServerTiming, perfCounter
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
-const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'large', 'agent', 'cold-agent'];
+const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'large', 'navigation', 'agent', 'cold-agent'];
 // `large` (a long-lived page: thousands of ops, ~100 members, key rotations) is opt-in.
 const DEFAULT_SCENARIOS = ALL.filter(name => name !== 'large');
 const LARGE_FLAGS = LARGE_FLAG_NAMES.map(name => largeFlagName(name, 'large-'));
@@ -260,7 +261,7 @@ setInterval(() => {
     }
     loadScenario('cold', loads);
   });
-  if (scenarios.includes('warm') || scenarios.includes('converge') || scenarios.includes('agent')) await runScenario('warm', async () => {
+  if (scenarios.includes('warm') || scenarios.includes('converge') || scenarios.includes('agent') || scenarios.includes('navigation')) await runScenario('warm', async () => {
     log('bench: warm profile first visit (untimed admission)');
     warm = await coldLoad('small', smallItems, 'warm');
     if (scenarios.includes('warm')) {
@@ -272,6 +273,15 @@ setInterval(() => {
       }
       loadScenario('warm', loads);
     }
+  });
+
+  if (scenarios.includes('navigation')) await runScenario('navigation', async () => {
+    if (!warm) throw Error('warm profile unavailable');
+    const samples = [];
+    await warm.page.locator('#note').fill('Unsent navigation benchmark draft');
+    for (let index = 0; index < runs; index++) samples.push(await measureDetailNavigation(warm.page));
+    result.scenarios.navigation = { samples, summary: summarizeRuns(samples) };
+    await warm.page.locator('#note').fill('');
   });
 
   // A authors through the real form; B is the admitted warm profile on the same page.
@@ -525,6 +535,7 @@ setInterval(() => {
   if (result.environment.buildChangedDuringRun) log('bench: WARNING the measured checkout was rebuilt during the run; use --root with a private build for stable numbers');
   await checkpoint();
   printReport(result);
+  if (result.failures?.length) process.exitCode = 1;
   console.log(`\nbench: wrote ${outPath}`);
 } finally {
   for (const value of profiles) await value.context.close().catch(() => {});
@@ -544,7 +555,7 @@ function printReport(result) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
     for (const key of [...loadKeys, ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : [])]) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }
-  for (const [name, keys] of [['converge', ['localMs', 'remoteMs']], ['agent', ['cliMs', 'remoteMs', 'afterCliMs']]]) {
+  for (const [name, keys] of [['navigation', ['openMs', 'closeMs', 'documentRequests']], ['converge', ['localMs', 'remoteMs']], ['agent', ['cliMs', 'remoteMs', 'afterCliMs']]]) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
     for (const key of keys) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }

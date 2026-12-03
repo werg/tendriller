@@ -475,3 +475,20 @@ test('a run whose key action never did its work fails action-exercised (slow see
   assert.deepEqual(checkExercised([slow('skipped'), { name: 'browser.addNote', status: 'ok' }]), [], 'not run: nothing to exercise');
   assert.equal(checkExercised([slow('ok', { installed: true, submitted: false, error: 'tab closed' })]).length, 1);
 });
+
+
+test('detail navigation is eligible only with an online admitted tab and saved note', () => {
+  const model = createModel({ pages: ['notes'], browsers: 1 });
+  const action = ACTIONS['browser.detailNavigation'];
+  assert.equal(action.pre(model), false);
+  applyEntry(model, { name: 'browser.enroll', params: { profile: 'b0', tab: 't0', slug: 'notes' } });
+  assert.equal(action.pre(model), false);
+  applyEntry(model, { name: 'browser.addNote', params: { profile: 'b0', tab: 't0', slug: 'notes', n: 0, token: 'chaos-navigation-0', text: 'A note' } },
+    { operationId: 'original', saved: true, retained: 'A note' });
+  assert.equal(action.pre(model), true);
+  const params = action.plan(createRng(7), model);
+  assert.equal(paramsStillValid(model, { name: 'browser.detailNavigation', params }), true);
+  model.profiles[0].online = false;
+  assert.equal(action.pre(model), false);
+  assert.equal(paramsStillValid(model, { name: 'browser.detailNavigation', params }), false);
+});
