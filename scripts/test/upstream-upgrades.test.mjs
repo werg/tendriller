@@ -31,6 +31,7 @@ import {
 import { buildOfficialTemplateManifest, listOfficialTemplates } from '../publish-official-templates.mjs';
 import { publicationFileHash } from '../../session/publication.mjs';
 import { analyzeTemplatePropagation, mergeUpstreamInGit } from '../../tools/cli/lib/upstream-merge.mjs';
+import { upstreamProofWorld } from './helpers/upstream-proof-world.mjs';
 
 const enc = s => new TextEncoder().encode(s);
 const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -222,6 +223,10 @@ test('Phase 3: mergeUpstreamInGit handles clean 3-way merge to upgrade-upstream 
 });
 
 test('Phase 3: analyzeTemplatePropagation discovers multi-hop Official -> Org Template -> Team Page graph', async t => {
+  const official = await upstreamProofWorld(t);
+  const organization = await upstreamProofWorld(t);
+  const officialRelease = await official.publish('<title>Official template v2</title>');
+  const organizationRelease = await organization.publish('<title>Organization template v2</title>');
   const wsDir = mkdtempSync(join(tmpdir(), 'tendril-phase3-prop-'));
   t.after(() => rmSync(wsDir, { recursive: true, force: true }));
 
@@ -237,18 +242,17 @@ test('Phase 3: analyzeTemplatePropagation discovers multi-hop Official -> Org Te
   writeFileSync(join(wsDir, 'pages/official-hub/tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'official-hub', title: 'Official Hub' }));
   writeFileSync(join(wsDir, 'pages/acme-hub-template/tendril.json'), JSON.stringify({
     format: 'tendriller-page/v1', name: 'acme-hub-template', title: 'Acme Hub Template',
-    upstream: { name: 'official-hub', url: 'https://official-hub.tendriller.site/', baseReleaseRev: 1 },
+    upstream: { name: 'official-hub', url: 'https://official-hub.tendriller.site/', logId: official.session.logId, baseReleaseRev: 1 },
   }));
   writeFileSync(join(wsDir, 'pages/acme-app-1/tendril.json'), JSON.stringify({
     format: 'tendriller-page/v1', name: 'acme-app-1', title: 'Acme App 1',
-    upstream: { name: 'acme-hub-template', url: 'https://acme-template.tendriller.site/', baseReleaseRev: 2 },
+    upstream: { name: 'acme-hub-template', url: 'https://acme-template.tendriller.site/', logId: organization.session.logId, baseReleaseRev: 2 },
   }));
 
+  const descriptorFor = url => new URL(url).hostname === 'official-hub.tendriller.site'
+    ? officialRelease.descriptor : organizationRelease.descriptor;
   const prop = await analyzeTemplatePropagation({ dir: wsDir }, 'official-hub', {
-    fetcher: async () => jsonRes({
-      logId: 'a'.repeat(64),
-      control: { publications: { defaultBranch: 'main', revision: 2, current: { files: [], opId: '1'.repeat(64) } } },
-    }),
+    fetcher: async url => jsonRes(descriptorFor(url)),
   });
   assert.equal(prop.downstreamCount, 2);
   assert.equal(prop.downstream[0].slug, 'acme-hub-template');
@@ -257,6 +261,18 @@ test('Phase 3: analyzeTemplatePropagation discovers multi-hop Official -> Org Te
   assert.equal(prop.downstream[1].slug, 'acme-app-1');
   assert.equal(prop.downstream[1].hop, 2);
   assert.equal(prop.downstream[1].status, 'up-to-date');
+
+  // Discovery remains useful, but neither an upstream URL nor an asserted revision
+  // can authorize propagation when its independently replayable history is omitted.
+  const withheld = await analyzeTemplatePropagation({ dir: wsDir }, 'official-hub', {
+    fetcher: async url => jsonRes({ ...descriptorFor(url), witness: undefined }),
+  });
+  assert.equal(withheld.downstreamCount, 2);
+  for (const child of withheld.downstream) {
+    assert.equal(child.status, 'error');
+    assert.equal(child.fastForwardEligible, false);
+    assert.equal(child.recommendedAction, 'inspect');
+  }
 });
 
 test('Item 1: official template catalog enumerates canonical templates and builds pinned manifests', () => {
