@@ -1540,11 +1540,9 @@ function renderAccountTab() {
     );
   }
 
-  // Real service-origin account sign out form
-  const signOutForm = origin
-    ? el('form', { method: 'post', action: `${origin}/auth/logout`, style: 'display:inline' },
-      el('button.ds-btn.secondary.sm', { type: 'submit', dataset: { action: 'account-sign-out' } }, 'Sign out of Tendriller account'),
-    )
+  // The account confirmation must run on the service origin before its POST.
+  const signOutLink = origin
+    ? el('a.ds-btn.secondary.sm', { href: `${origin}/auth/logout`, dataset: { action: 'account-sign-out' } }, 'Sign out of Tendriller account')
     : null;
 
   // Delete account (Danger zone)
@@ -1583,7 +1581,7 @@ function renderAccountTab() {
       autoDelToggle,
     ),
     el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
-      signOutForm,
+      signOutLink,
       origin ? el('a.ds-btn.ghost.sm', { href: `${origin}/dashboard/export`, target: '_blank', rel: 'noopener', title: 'Downloads host metadata and encrypted blobs. Export decrypted app data from an admitted device or CLI.' }, 'Export host archive') : null,
       el('a.ds-btn.ghost.sm', { href: recoveryHref('locked'), target: '_blank', rel: 'noopener' }, 'Home recovery'),
     ),

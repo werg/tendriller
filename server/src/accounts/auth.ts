@@ -273,6 +273,11 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     const session = await serviceSession(req, env);
     return session ? json(session) : errorResponse(401, "unauthorized", "Sign in first");
   }
+  if (path === "/auth/logout" && req.method === "GET") {
+    // Home runs on a separate page origin. Navigate here before the explicit
+    // confirmation so logout still requires a genuine service-origin POST.
+    return servicePage("Sign out", `<section class="card"><span class="eyebrow">Account</span><h1>Sign out of Tendriller?</h1><p class="lead">Your account session in this browser will end.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><button type="submit">Sign out</button></form><a class="button secondary" href="/dashboard">Cancel</a></div></section>`);
+  }
   if (path === "/auth/logout" && req.method === "POST") {
     if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) return errorResponse(403, "bad_origin", "Invalid logout origin");
     const raw = readSessionCookie(req, env);
