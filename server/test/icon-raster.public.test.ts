@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { create, apiJson, inDO, req } from './helpers';
-import { appleTouchIcon, imageSize } from '../src/icon-raster';
+import { appleTouchIcon, iconRasterKey, imageSize } from '../src/icon-raster';
 
 function png(width: number, height: number): string {
   const bytes = new Uint8Array(33);
@@ -20,7 +20,7 @@ it('owner pages draw emoji icons into sized PNGs that the manifest offers to And
   const manifest = async () => (await (await req(h.page_url + '_tendril/manifest.webmanifest')).json() as { icons: Icon[] }).icons;
   expect((await manifest()).some(icon => icon.src.includes('_tendril/icon-512.png'))).toBe(false);
   expect((await manifest()).some(icon => icon.src === '/_tendril/brand/icon-192.png' && icon.sizes === '192x192')).toBe(true);
-  const iconKey = key ? JSON.parse(key[1]!) as string : JSON.stringify([1, '🌱', '#2d6a4f']);
+  const iconKey = key ? JSON.parse(key[1]!) as string : await inDO(h.id, t => iconRasterKey(t));
   const origin = new URL(h.page_url).origin, json = { 'Content-Type': 'application/json', Origin: origin };
   expect((await req(h.page_url + '_tendril/icon-raster', { method: 'POST', headers: json, body: JSON.stringify({ key: iconKey, any: png(64, 64), maskable: png(512, 512) }) })).status).toBe(400);
   expect((await req(h.page_url + '_tendril/icon-raster', { method: 'POST', headers: json, body: JSON.stringify({ key: 'stale', any: png(512, 512), maskable: png(512, 512) }) })).status).toBe(409);
@@ -65,7 +65,7 @@ it('reads real pixel sizes from PNG, GIF, WebP and JPEG headers', () => {
 
 it('default letter pages also rasterize into page-specific 512px PNGs for mobile favicons and manifests', async () => {
   const h = await create({ name: 'Daily Anchor' });
-  const iconKey = JSON.stringify([2, 'D', '#2d6a4f']);
+  const iconKey = await inDO(h.id, t => iconRasterKey(t));
   const origin = new URL(h.page_url).origin;
   const res = await req(h.page_url + '_tendril/icon-raster', {
     method: 'POST',

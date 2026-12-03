@@ -42,7 +42,7 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
-import { dashboardIconUrl, serveIconBlob } from './page-icon';
+import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
 import { agentPageApi, barePageUrl, openPageUrl, pageUrl, publicBase } from './urls';
@@ -281,7 +281,7 @@ export class Tendril extends DurableObject<Env> {
       }
       if (kind === "account" && req.headers.get("x-account-id") && req.headers.get("x-account-id") === this.db.get<string | null>("owner_account", null)) {
         if (url.pathname === "/account/summary" && req.method === "GET") {
-          const iconUrl = await dashboardIconUrl(this);
+          const iconUrl = await pageIconUrl(this);
           return json({
             name: this.db.get("name", "Tendril"),
             application: selectedApplication(this),
@@ -292,7 +292,6 @@ export class Tendril extends DurableObject<Env> {
             fallback_page_url: this.mainPageUrl({ fallback: true }),
             fallback_bare_url: this.barePageUrl({ fallback: true }),
             subdomain: this.activeSubdomain(),
-            icon: this.db.get<string | null>("icon", null),
             icon_url: iconUrl,
             theme_color: this.db.get<string | null>("theme_color", null) ?? this.db.get<string | null>("authored_theme_color", null),
             version: this.db.get("current", 0), held: this.db.get("disabled", false),

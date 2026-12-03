@@ -126,6 +126,16 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
   let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
   let stewardExited = false;
 
+  // Home and the capability-image service deliberately use different origins.
+  const iconServer = createServer((req, res) => {
+    if (req.url !== '/_tendril/icon-blob/roadmap/authored') { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+    res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><path fill="#d54" d="M10 4h4v56h-4zM14 4l40 16-40 16z"/></svg>');
+  });
+  await new Promise(resolve => iconServer.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { iconServer.closeAllConnections(); await new Promise(resolve => iconServer.close(resolve)); });
+  const iconServiceOrigin = `http://127.0.0.1:${iconServer.address().port}`;
+
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname === '/' || url.pathname === '/index.html') {
@@ -158,7 +168,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     if (url.pathname === '/_tendril/account/overview') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
-        serviceOrigin: 'https://tendriller.dev',
+        serviceOrigin: iconServiceOrigin,
         pageBaseDomain: 'tendriller.site',
         starterPrompt: 'Read https://tendriller.dev/agent.md and build me an app.',
         account: {
@@ -171,7 +181,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
         },
         billing: { plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } },
         homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}/` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
-        pages: [{ id: 'note00000001', name: 'Project Roadmap', pinned: true, last_active_at: Date.now(), grants: ['ag_1'], summary: { name: 'Project Roadmap', log_id: 'd'.repeat(64), version: 3, agents: 1, bytes: 204800, subdomain: 'roadmap', bare_url: 'https://roadmap.tendriller.site/', open_url: 'https://tendriller.dev/auth/page?tendril=note00000001' } }],
+        pages: [{ id: 'note00000001', name: 'Project Roadmap', pinned: true, last_active_at: Date.now(), grants: ['ag_1'], summary: { name: 'Project Roadmap', icon_url: '/_tendril/icon-blob/roadmap/authored', log_id: 'd'.repeat(64), version: 3, agents: 1, bytes: 204800, subdomain: 'roadmap', bare_url: 'https://roadmap.tendriller.site/', open_url: 'https://tendriller.dev/auth/page?tendril=note00000001' } }],
         archived: [{ id: 'arch00000001', name: 'Old Draft' }],
         shared: [{ id: 'shrd00000001', name: 'Shared Board', open_url: 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1' }],
         agents: [{ id: 'ag_1', handle: 'review-pilot', bio: 'Reviews PRs', grants: 2 }],
@@ -218,6 +228,14 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.waitForSelector('text=Project Roadmap');
+
+    const pageIcon = page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon img');
+    assert.equal(await pageIcon.getAttribute('src'), new URL('/_tendril/icon-blob/roadmap/authored', iconServiceOrigin).href, `${label}: icon uses service origin, not Home path`);
+    await pageIcon.evaluate(img => img.decode());
+    assert.equal(await pageIcon.evaluate(img => img.naturalWidth), 64, `${label}: published image renders`);
+    await page.reload({ waitUntil: 'networkidle' });
+    await pageIcon.evaluate(img => img.decode());
+    assert.equal(await pageIcon.evaluate(img => img.naturalWidth), 64, `${label}: image survives reload`);
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     assert.equal(overflow, false, `${label}: no horizontal overflow`);
@@ -284,6 +302,9 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
     }
 
+    // A failed image keeps the card usable and displays the ordinary page fallback.
+    await pageIcon.dispatchEvent('error');
+    assert.equal(await page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon').innerText(), '📄');
     assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);
     await context.close();
   }

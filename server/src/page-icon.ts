@@ -179,29 +179,12 @@ export function extractAuthoredBranding(
   return { icon: bestIcon?.rec ?? null, themeColor };
 }
 
-/** Resolve the single canonical icon for a page (explicit meta.icon -> authored HTML icon -> generated initial). */
+/** Resolve the single canonical icon for a page (published HTML icon -> configured fallback -> generated initial). */
 export function resolvePageIcon(t: Tendril): ResolvedPageIcon {
-  const metaIcon = t.db.get<string | null>("icon", null);
+  const fallbackIcon = t.db.get<string | null>("icon", null);
   const authoredTheme = t.db.get<string | null>("authored_theme_color", null);
   const themeColor = t.db.get<string | null>("theme_color", null) ?? authoredTheme ?? DEFAULT_THEME_COLOR;
   const name = t.db.get("name", "Tendril");
-
-  if (metaIcon) {
-    if (isEmojiIcon(metaIcon)) {
-      return { kind: "emoji", emoji: metaIcon, themeColor, tag: `e-${shortTag(`${metaIcon}|${themeColor}`)}` };
-    }
-    if (/^https:\/\//i.test(metaIcon)) {
-      const samePath = resolveSamePagePath(metaIcon, allPageBases(t));
-      const version = t.db.get<number>("current", 0);
-      const file = samePath && version > 0
-        ? t.db.one<{ path: string; hash: string; type: string }>("SELECT path,hash,type FROM version_files WHERE version=? AND path=?", version, samePath)
-        : null;
-      if (file) {
-        return { kind: "published", path: file.path, hash: file.hash, type: file.type, themeColor, tag: `p-${file.hash.slice(0, 16)}` };
-      }
-      return { kind: "external", url: metaIcon, type: iconMediaType(metaIcon) ?? null, themeColor, tag: `x-${shortTag(metaIcon)}` };
-    }
-  }
 
   const authored = t.db.get<AuthoredIconRecord | null>("authored_icon", null);
   if (authored) {
@@ -212,7 +195,7 @@ export function resolvePageIcon(t: Tendril): ResolvedPageIcon {
         hash: authored.hash,
         type: authored.type ?? iconMediaType(`https://x/${authored.path}`) ?? "image/svg+xml",
         themeColor,
-        tag: `a-${authored.hash.slice(0, 16)}`,
+        tag: `a-${authored.hash.slice(0, 16)}-${shortTag(themeColor)}`,
       };
     }
     if (authored.dataUri) {
@@ -221,11 +204,28 @@ export function resolvePageIcon(t: Tendril): ResolvedPageIcon {
         dataUri: authored.dataUri,
         type: authored.type ?? "image/svg+xml",
         themeColor,
-        tag: `d-${shortTag(authored.dataUri)}`,
+        tag: `d-${shortTag(authored.dataUri)}-${shortTag(themeColor)}`,
       };
     }
     if (/^https:\/\//i.test(authored.href)) {
       return { kind: "external", url: authored.href, type: authored.type, themeColor, tag: `x-${shortTag(authored.href)}` };
+    }
+  }
+
+  if (fallbackIcon) {
+    if (isEmojiIcon(fallbackIcon)) {
+      return { kind: "emoji", emoji: fallbackIcon, themeColor, tag: `e-${shortTag(`${fallbackIcon}|${themeColor}`)}` };
+    }
+    if (/^https:\/\//i.test(fallbackIcon)) {
+      const samePath = resolveSamePagePath(fallbackIcon, allPageBases(t));
+      const version = t.db.get<number>("current", 0);
+      const file = samePath && version > 0
+        ? t.db.one<{ path: string; hash: string; type: string }>("SELECT path,hash,type FROM version_files WHERE version=? AND path=?", version, samePath)
+        : null;
+      if (file) {
+        return { kind: "published", path: file.path, hash: file.hash, type: file.type, themeColor, tag: `p-${file.hash.slice(0, 16)}-${shortTag(themeColor)}` };
+      }
+      return { kind: "external", url: fallbackIcon, type: iconMediaType(fallbackIcon) ?? null, themeColor, tag: `x-${shortTag(fallbackIcon)}` };
     }
   }
 
@@ -252,8 +252,8 @@ export function decodeDataUri(dataUri: string): { type: string; bytes: Uint8Arra
   }
 }
 
-/** Build a cookieless capability URL for the dashboard / management avatar when the resolved icon is an image asset. */
-export async function dashboardIconUrl(t: Tendril): Promise<string | null> {
+/** One cookieless image URL for Home and management, including emoji and generated icons. */
+export async function pageIconUrl(t: Tendril): Promise<string> {
   const resolved = resolvePageIcon(t);
   if (resolved.kind === "published" || resolved.kind === "data") {
     return iconBlobUrl(t.env, t.tid, resolved.tag, "authored");
@@ -266,7 +266,7 @@ export async function dashboardIconUrl(t: Tendril): Promise<string | null> {
     const rTag = `r-${iconRasterTag(raster.key)}`;
     return iconBlobUrl(t.env, t.tid, rTag, "any-192.png");
   }
-  return null;
+  return iconBlobUrl(t.env, t.tid, resolved.tag, "icon.svg");
 }
 
 /** Build cookieless manifest icons (with 192x192 + 512x512 any + 512x512 maskable PNGs + SVG) for PWA installers. */
@@ -341,7 +341,7 @@ export async function buildManifestIcons(
 export async function serveIconBlob(t: Tendril, tag: string, file: string, head: boolean): Promise<Response> {
   const baseHeaders = {
     "Cache-Control": "public, max-age=31536000, immutable",
-    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Content-Security-Policy": "default-src 'none'; img-src data:; sandbox",
     "Cross-Origin-Resource-Policy": "cross-origin",
     "X-Content-Type-Options": "nosniff",
   };
@@ -385,20 +385,24 @@ export async function serveIconBlob(t: Tendril, tag: string, file: string, head:
     let svg: string;
     if (resolved.kind === "emoji") svg = maskable ? maskableEmojiIconSvg(resolved.emoji, resolved.themeColor) : emojiIconSvg(resolved.emoji);
     else if (resolved.kind === "generated") svg = maskable ? maskableIconSvg(resolved.name, resolved.themeColor) : iconSvg(resolved.name, resolved.themeColor);
-    else if (!maskable && resolved.kind === "published" && resolved.type === "image/svg+xml") {
-      const obj = await immutableObject(t.env, fileKey(t, resolved.hash), { head, context: t.ctx });
-      if (!obj) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
-      return new Response(head ? null : obj.body, {
-        status: 200,
-        headers: { ...baseHeaders, "Content-Type": "image/svg+xml", ...(obj.headers.get("Content-Length") ? { "Content-Length": obj.headers.get("Content-Length")! } : {}) },
+    else if ((resolved.kind === "published" || resolved.kind === "data") && resolved.type === "image/svg+xml") {
+      let bytes: Uint8Array;
+      if (resolved.kind === "published") {
+        const obj = await immutableObject(t.env, fileKey(t, resolved.hash), { context: t.ctx });
+        if (!obj) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+        bytes = new Uint8Array(await obj.arrayBuffer());
+      } else {
+        const decoded = decodeDataUri(resolved.dataUri);
+        if (!decoded) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+        bytes = decoded.bytes;
+      }
+      if (!maskable) return new Response(head ? null : bytes, {
+        headers: { ...baseHeaders, "Content-Type": "image/svg+xml", "Content-Length": String(bytes.byteLength) },
       });
-    } else if (!maskable && resolved.kind === "data" && resolved.type === "image/svg+xml") {
-      const decoded = decodeDataUri(resolved.dataUri);
-      if (!decoded) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
-      return new Response(head ? null : decoded.bytes, {
-        status: 200,
-        headers: { ...baseHeaders, "Content-Type": "image/svg+xml", "Content-Length": String(decoded.bytes.byteLength) },
-      });
+      // Keep the actual artwork inside the maskable safe area, on an opaque background.
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="${resolved.themeColor}"/><image x="76.8" y="76.8" width="358.4" height="358.4" href="data:image/svg+xml;base64,${btoa(binary)}"/></svg>`;
     } else {
       svg = maskable ? maskableIconSvg(t.db.get("name", "Tendril"), resolved.themeColor) : iconSvg(t.db.get("name", "Tendril"), resolved.themeColor);
     }
@@ -415,26 +419,7 @@ export async function serveIconBlob(t: Tendril, tag: string, file: string, head:
 /** Render the resolved SVG (or maskable SVG) for `_tendril/icon.svg` & `_tendril/icon-maskable.svg`. */
 export async function resolvedSvgResponse(t: Tendril, maskable: boolean, head: boolean): Promise<Response> {
   const resolved = resolvePageIcon(t);
-  const headers = {
-    "Content-Type": "image/svg+xml",
-    "Cache-Control": "private, no-cache",
-    "Content-Security-Policy": "default-src 'none'; sandbox",
-    "X-Content-Type-Options": "nosniff",
-  };
-  if (resolved.kind === "published" && resolved.type === "image/svg+xml" && !maskable) {
-    const obj = await immutableObject(t.env, fileKey(t, resolved.hash), { head, context: t.ctx });
-    if (obj) return new Response(head ? null : obj.body, { headers });
-  }
-  if (resolved.kind === "data" && resolved.type === "image/svg+xml" && !maskable) {
-    const decoded = decodeDataUri(resolved.dataUri);
-    if (decoded) return new Response(head ? null : decoded.bytes, { headers });
-  }
-  if (resolved.kind === "emoji") {
-    const svg = maskable ? maskableEmojiIconSvg(resolved.emoji, resolved.themeColor) : emojiIconSvg(resolved.emoji);
-    return new Response(head ? null : svg, { headers });
-  }
-  const svg = maskable
-    ? maskableIconSvg(t.db.get("name", "Tendril"), resolved.themeColor)
-    : iconSvg(t.db.get("name", "Tendril"), resolved.themeColor);
-  return new Response(head ? null : svg, { headers });
+  const response = await serveIconBlob(t, resolved.tag, maskable ? "icon-maskable.svg" : "icon.svg", head);
+  response.headers.set("Cache-Control", "private, no-cache");
+  return response;
 }
