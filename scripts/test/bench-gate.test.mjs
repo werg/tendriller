@@ -9,3 +9,12 @@ test('a failed optional or unbudgeted benchmark scenario cannot pass the gate', 
   assert.ok(rows.some(row => row.scenario === 'navigation' && row.enforced && !row.ok));
   assert.deepEqual(check({ scenarios: {}, failures: [] }, budgets), []);
 });
+
+
+test('timeouts and recorded errors fail without depending on an optional failures index', () => {
+  const budgets = { scenarios: {}, newCounterAllowance: 200 };
+  for (const scenario of [{ error: 'failed' }, { runs: [{ timedOut: 'dataRendered' }] }]) {
+    const rows = check({ scenarios: { cold: scenario } }, budgets);
+    assert.ok(rows.some(row => row.scenario === 'cold' && row.enforced && !row.ok));
+  }
+});
