@@ -86,17 +86,23 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
     expect(provisioned.stewardPublicKey).toMatch(/^[0-9a-f]{3904}$/);
     expect(provisioned.home.account?.id).toBe(provisioned.id);
 
-    // 2. GET / and GET /dashboard redirect straight into Personal Home; /?home=1 links "My Home";
-    //    /dashboard/recovery provides emergency escape hatch; ?classic=1 still renders fallback.
-    const rootRedirect = await req('/', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
-    expect(rootRedirect.status).toBe(302);
-    expect(rootRedirect.headers.get('Location')).toContain(provisioned.id);
+    // 2. GET / renders landing page with a prominent /home CTA (no cross-domain auto-redirect);
+    //    GET /home and GET /dashboard redirect straight into Personal Home; /dashboard/recovery provides escape hatch.
+    const rootLanding = await req('/', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
+    expect(rootLanding.status).toBe(200);
+    const rootLandingHtml = await rootLanding.text();
+    expect(rootLandingHtml).toContain('Open my Home');
+    expect(rootLandingHtml).toContain('href="/home"');
+
+    const homeRedirect = await req('/home', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
+    expect(homeRedirect.status).toBe(302);
+    expect(homeRedirect.headers.get('Location')).toContain(provisioned.id);
 
     const landingRes = await req('/?home=1', { headers: { Cookie: owner.cookie } });
     expect(landingRes.status).toBe(200);
     const landingHtml = await landingRes.text();
-    expect(landingHtml).toContain(`href="${provisioned.bare_url}"`);
-    expect(landingHtml).toContain('My Home');
+    expect(landingHtml).toContain('href="/home"');
+    expect(landingHtml).toContain('Open my Home');
 
     const dashRedirect = await req('/dashboard', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
     expect(dashRedirect.status).toBe(302);
@@ -310,9 +316,9 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
       redirect: 'manual',
     });
     expect(archRes.status).toBe(303);
-    const archivedRoot = await req('/', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
-    expect(archivedRoot.status).toBe(302);
-    expect(archivedRoot.headers.get('Location')).toBe('/dashboard/recovery?reason=archived');
+    const archivedHome = await req('/home', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
+    expect(archivedHome.status).toBe(302);
+    expect(archivedHome.headers.get('Location')).toBe('/dashboard/recovery?reason=archived');
 
     const archivedDash = await req('/dashboard', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
     expect(archivedDash.status).toBe(302);

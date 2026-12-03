@@ -651,20 +651,31 @@ async function routeInner(
   if (path === "/dashboard/export" || path === "/dashboard/delete") return accountData(req, env, url);
   if (path === "/dashboard" || path.startsWith("/dashboard/")) return dashboard(req, env, url);
 
-  if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
-    const explicitHome = url.searchParams.has("home");
+  if (path === "/home" && (req.method === "GET" || req.method === "HEAD")) {
     const session = env.ACCOUNTS ? await serviceSession(req, env, true, true).catch(() => null) : null;
-    if (session && !explicitHome) {
-      const destination = (session.suspendedAt || session.deletingAt)
-        ? "/dashboard"
-        : await resolveOrProvisionPersonalHome(env, session.accountId);
+    if (!session) {
       return new Response(null, {
         status: 302,
-        headers: { Location: destination, "Cache-Control": "private, no-store", Vary: "Cookie" },
+        headers: { Location: "/auth?return_to=%2Fhome", "Cache-Control": "private, no-store", Vary: "Cookie" },
       });
     }
+    const destination = (session.suspendedAt || session.deletingAt)
+      ? "/dashboard"
+      : await resolveOrProvisionPersonalHome(env, session.accountId);
+    return new Response(null, {
+      status: 302,
+      headers: { Location: destination, "Cache-Control": "private, no-store", Vary: "Cookie" },
+    });
+  }
+
+  if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
+    const session = env.ACCOUNTS ? await serviceSession(req, env, true, true).catch(() => null) : null;
     const homes = session ? await getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] })) : null;
-    return new Response(req.method === "HEAD" ? null : landingPage(publicBase(env), { signedIn: Boolean(session), homeUrl: homes?.account?.bare_url ?? null }), {
+    return new Response(req.method === "HEAD" ? null : landingPage(publicBase(env), {
+      signedIn: Boolean(session),
+      email: session?.email ?? null,
+      homeUrl: homes?.account?.bare_url ?? null,
+    }), {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": session ? "private, no-store" : "public, max-age=60",

@@ -201,12 +201,29 @@
     .home-avatar-img {
       display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 12px;
     }
-    /* Softer, warmer empty state card */
+    /* Softer, warmer empty state card + clearer card manage button */
     .ds-empty {
       border: 1px solid var(--ds-line);
       background: var(--ds-surface);
       box-shadow: var(--ds-shadow-sm);
     }
+    .ds-item-action {
+      border: 1px solid var(--ds-line) !important;
+      background: var(--ds-surface-2) !important;
+      color: var(--ds-ink) !important;
+    }
+    .ds-item-action:hover {
+      border-color: var(--ds-accent) !important;
+      background: var(--ds-accent-soft) !important;
+      color: var(--ds-accent) !important;
+    }
+    .home-bulk-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: .6rem; padding: .75rem 1rem;
+      border-radius: 14px; border: 1px solid var(--ds-line);
+      background: var(--ds-surface); box-shadow: var(--ds-shadow-sm);
+    }
+    .home-bulk-list { display: grid; gap: .4rem; margin-top: .5rem; }
 
     /* Cards, grids, disclosures, meters */
     .home-card-stack { display: grid; gap: 1rem; min-width: 0; }
