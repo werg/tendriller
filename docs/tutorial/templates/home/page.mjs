@@ -151,8 +151,15 @@ const systemSheet = mountSheet({
   },
 });
 
+function pageApiUrl(path) {
+  const rawBase = window.tendril?.identity?.base
+    || `${location.pathname.replace(/\/_publications\/[^/]+\/.*$/u, '/').replace(/\/?$/u, '/')}`;
+  const base = new URL(rawBase, location.origin);
+  return new URL(String(path).replace(/^\.?\//u, ''), base).href;
+}
+
 async function accountPost(path, body, method = 'POST') {
-  const res = await fetch(path, {
+  const res = await fetch(pageApiUrl(path), {
     method,
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     credentials: 'same-origin',
@@ -164,7 +171,7 @@ async function accountPost(path, body, method = 'POST') {
 }
 
 async function accountGet(path) {
-  const res = await fetch(path, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+  const res = await fetch(pageApiUrl(path), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.error?.message || `Request failed (${res.status})`);
   return data;
@@ -1044,7 +1051,7 @@ function renderStewardUi() {
 
 async function refreshStewardStatus() {
   try {
-    const res = await fetch('./_tendril/participants/steward', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    const res = await fetch(pageApiUrl('./_tendril/participants/steward'), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
     const raw = await res.json();
     stewardState = { ...raw, mode: raw?.config?.mode ?? raw?.mode ?? 'stay' };
@@ -1774,7 +1781,7 @@ function rebuildMergedPages() {
 async function refreshAccountOverview() {
   if (scopeParam !== 'account') return;
   try {
-    const res = await fetch('./_tendril/account/overview', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    const res = await fetch(pageApiUrl('./_tendril/account/overview'), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
     accountOverview = await res.json();
     activePagesCursor = accountOverview.pagesNextCursor || null;
@@ -1843,7 +1850,7 @@ async function renderTemplates() {
 
 function recoveryHref(reason = 'locked') {
   const origin = String(accountOverview?.serviceOrigin || configuration?.serviceOrigin || '').replace(/\/+$/u, '');
-  if (!origin) return `./_tendril/recovery?reason=${encodeURIComponent(reason)}`;
+  if (!origin) return pageApiUrl(`./_tendril/recovery?reason=${encodeURIComponent(reason)}`);
   return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
 }
 
