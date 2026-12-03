@@ -326,12 +326,7 @@ await runGitRemoteHelper({
 }
 
 async function initPersistedState(stateDir, { privateLog = false } = {}) {
-  const rawStore = new Map();
-  const store = {
-    async get(k) { return rawStore.get(k) ?? null; },
-    async put(k, v) { rawStore.set(k, new Uint8Array(v)); },
-    async delete(k) { rawStore.delete(k); },
-  };
+  const store = new MemoryBytesStore();
   const device = await openApplicationDevice({ store, create: true });
   const created = await createLogGenesis({
     creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
@@ -354,8 +349,10 @@ async function initPersistedState(stateDir, { privateLog = false } = {}) {
   await session.close();
 
   const deviceStore = {};
-  for (const [key, val] of rawStore.entries()) {
-    deviceStore[key] = Buffer.from(val).toString('base64');
+  // Persist the same atomic backend contract that the helper restores,
+  // including the CAS retention catalogue and its durable owners.
+  for (const { key, value } of await store.entries()) {
+    deviceStore[key] = Buffer.from(value).toString('base64');
   }
   const toB64 = u => Buffer.from(u).toString('base64');
   writeFileSync(join(stateDir, 'state.json'), JSON.stringify({
