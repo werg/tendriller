@@ -46,6 +46,8 @@ async function buildMockedHomeBundle() {
     };
     export async function openBrowserOwner() {
       const session = {
+        logId: 'd'.repeat(64),
+        authority: { query: async input => input.kind === 'controllers' ? {epoch:'root',controllers:['a'.repeat(3904)],threshold:1} : null },
         onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         onStatus(fn) { fn({ extensions: { history: 'current' }, pendingOperations: 0 }); return () => {}; },
         groups: {
@@ -69,6 +71,7 @@ async function buildMockedHomeBundle() {
           return { ok: true };
         },
         async query(topic, args) {
+          if (topic === '$authority') return {value:{votes:{},grants:{}}};
           if (topic === 'directory') {
             const arr = [...links.values()];
             const folders = [...new Set(arr.map(l => l.folder || 'General'))];
@@ -327,6 +330,17 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     assert.equal(overflow, false, `${label}: no horizontal overflow`);
 
+    await page.evaluate(()=>{location.hash='#/system/devices';});
+    await page.getByRole('heading',{name:'Access to connected pages',exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Open authority',exact:true}).count(),0,'membership and connected access share one screen');
+    assert.equal(await page.getByLabel('Import an access request').isVisible(),false,'routine access does not require JSON');
+    await page.locator('dialog[open]').evaluate(async node=>{await Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{})));});
+    if(process.env.UX_SCREENSHOT_DIR) await page.screenshot({path:join(process.env.UX_SCREENSHOT_DIR,`home-access-${label}.png`)});
+    await page.getByRole('heading',{name:'Access to connected pages',exact:true}).scrollIntoViewIfNeeded();
+    if(process.env.UX_SCREENSHOT_DIR) await page.screenshot({path:join(process.env.UX_SCREENSHOT_DIR,`home-requests-${label}.png`)});
+    await page.evaluate(()=>{location.hash='';});
+    await page.getByRole('heading',{name:'Access to connected pages',exact:true}).waitFor({state:'hidden'});
+
     if (label === 'desktop-light') {
       // 1. Verify Cloud Steward exit-after-first banner & sovereign removal flow
       await page.waitForSelector('text=Cloud Steward admitted this browser');
@@ -394,6 +408,8 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=Domains & Subdomains');
       await page.waitForSelector('text=@review-pilot');
       await page.waitForSelector('[data-teams-card="1"] [data-team-slug="acme-studio"]');
+      const leakedAuthorityCount = await page.locator('body > section[aria-label="Connected page access"]').count();
+      assert.equal(leakedAuthorityCount, 0, 'native authority panel stays neatly inside systemSheet, never dumped onto document.body');
       await page.waitForSelector('text=Acme Home');
       await page.waitForSelector('[data-action="account-sign-out"]');
       assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');

@@ -11,122 +11,141 @@ export function homeAuthorityProposal(source, raw) {
   return { source, generation, command };
 }
 
-/** All Home governance uses the same native command review and endorsement path. */
-export async function mountHomeAuthority(session, configuration, {document:doc=globalThis.document, fetch:fetcher=globalThis.fetch, initialProposal}={}) {
-  const el = (tag, text) => { const node=doc.createElement(tag); if(text)node.textContent=text; return node; };
-  const section=el('section');section.className='card';section.setAttribute('aria-label','Home native authority');
-  section.style.cssText='max-width:100%;overflow-wrap:anywhere;box-sizing:border-box';
-  const heading=el('h2','Home device authority');
-  const explanation=el('p','Controllers authorize devices independently of Home membership. Revoke a native grant here to retract its target permissions. Removing ordinary Home membership is a separate action.');
+/** One review path for ordinary actions and advanced imported requests. */
+export async function mountHomeAuthority(session, configuration, {document:doc=globalThis.document, fetch:fetcher=globalThis.fetch, initialProposal, root, pageName}={}) {
+  const { accessFeedback } = await import('./access-feedback.mjs');
+  const el=(tag,text)=>{const n=doc.createElement(tag);if(text)n.textContent=text;return n;};
+  const button=(text,action)=>{const n=el('button',text);n.type='button';n.className='ds-btn secondary sm';n.addEventListener('click',action);return n;};
+  const section=el('section');section.className='card ds-card';section.setAttribute('aria-label','Connected page access');
+  section.style.cssText='max-width:100%;overflow-wrap:anywhere;box-sizing:border-box;display:grid;gap:.75rem';
   const status=el('p');status.setAttribute('role','status');
-  const controllers=el('details');controllers.append(el('summary','Current controllers'));
-  const controllerText=el('pre');controllerText.style.whiteSpace='pre-wrap';controllers.append(controllerText);
-  const grants=el('ul'), pending=el('ul');
-  const inputLabel=el('label','Exact proposal to review');const input=el('textarea');input.rows=7;input.maxLength=65536;input.style.width='100%';inputLabel.append(input);
-  const review=el('button','Review exact proposal');review.type='button';
-  const preview=el('pre');preview.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';
-  const endorse=el('button','Endorse reviewed proposal');endorse.type='button';endorse.disabled=true;
   const feedback=el('p');feedback.setAttribute('role','alert');
-  const rotation=el('details');rotation.append(el('summary','Propose controller rotation'));
-  const keysLabel=el('label','New controller public signing keys (one per line)');const keys=el('textarea');keys.rows=4;keys.maxLength=16*3905;keysLabel.append(keys);
-  const thresholdLabel=el('label','New required signatures');const threshold=el('input');threshold.type='number';threshold.min='1';threshold.max='16';thresholdLabel.append(threshold);
-  const carryLabel=el('label','Device generation IDs to carry forward (one per line; empty retires every current grant)');const carry=el('textarea');carry.rows=3;carry.maxLength=512*65;carryLabel.append(carry);
-  const draftRotation=el('button','Draft controller rotation');draftRotation.type='button';
-  rotation.append(el('p','Review the full replacement policy and carried grants. Conflicting completed successors make authority unavailable. A removed controller cannot regain authority through ordinary sign-in.'),keysLabel,thresholdLabel,carryLabel,draftRotation);
-  section.append(heading,explanation,status,controllers,el('h3','Device grants'),grants,el('h3','Controller proposals'),pending,inputLabel,review,preview,endorse,feedback,rotation);
-  for(const label of [inputLabel,keysLabel,thresholdLabel,carryLabel])label.style.display='block';
-  for(const field of [input,keys,carry]){field.style.width='100%';field.style.boxSizing='border-box';}
-  for(const button of [review,endorse,draftRotation])button.className='ds-btn secondary';
-  doc.body.append(section);
-  let closed=false, policy=null, local=null, reviewed=null, view=null, revision=0, stop, submitting=false;
-  const showError=error=>{feedback.textContent=error?.message || String(error);};
-  const clearReview=()=>{reviewed=null;endorse.disabled=true;preview.textContent='';};
-  const canEndorse=proposal=>Boolean(policy && local && policy.controllers.includes(local) && proposal.command.epoch===policy.epoch &&
-    !(view?.votes?.[proposal.generation]??[]).includes(local) && (view?.votes?.[proposal.generation]?.length??0)<policy.threshold);
-  function stage(value) {
-    clearReview();
-    const proposal=homeAuthorityProposal(session.logId,value);
-    input.value=JSON.stringify(proposal,null,2);feedback.textContent='Review the exact command, keys, audience and digest before endorsing.';
-  }
-  input.addEventListener('input',clearReview);
-  review.addEventListener('click',()=>{
-    clearReview();
-    try {
-      const proposal=homeAuthorityProposal(session.logId,input.value);
-      if(!policy || proposal.command.epoch!==policy.epoch)throw new Error('Proposal does not name the current controller epoch.');
-      reviewed=proposal;preview.textContent=JSON.stringify(proposal,null,2);endorse.disabled=submitting || !canEndorse(proposal);
-      feedback.textContent=endorse.disabled?'This controller has already endorsed, the proposal is complete, or this device is not a current controller.':'Review complete. Endorsing signs exactly the proposal shown above.';
-    } catch(error){showError(error);}
-  });
-  draftRotation.addEventListener('click',()=>{
-    try {
-      if(!policy)throw new Error('Current authority is unavailable.');
+  const grants=el('ul'),pending=el('ul');
+  for(const list of [grants,pending])list.style.cssText='list-style:none;padding:0;margin:0;display:grid;gap:.5rem';
+  const reviewBox=el('section');reviewBox.hidden=true;reviewBox.setAttribute('aria-label','Review access change');
+  const description=el('p');
+  const technical=el('details');technical.append(el('summary','Technical details'));
+  const exact=el('pre');exact.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem';technical.append(exact);
+  const approve=button('Approve change',()=>void submit());
+  const cancel=button('Cancel',()=>{reviewed=null;reviewBox.hidden=true;feedback.textContent='';});
+  reviewBox.append(el('h3','Review change'),description,technical,approve,cancel);
+  const advanced=el('details');advanced.append(el('summary','Advanced access settings'));
+  const inputLabel=el('label','Import an access request');const input=el('textarea');input.className='ds-input';input.rows=4;input.maxLength=65536;inputLabel.append(input);
+  const review=button('Review imported request',()=>{try{stage(homeAuthorityProposal(session.logId,input.value));}catch(e){showError(e);}});
+  const keysLabel=el('label','Manager device keys (one per line)');const keys=el('textarea');keys.className='ds-input';keys.rows=3;keys.maxLength=16*3905;keysLabel.append(keys);
+  const thresholdLabel=el('label','Approvals needed for access changes');const threshold=el('input');threshold.type='number';threshold.min='1';threshold.max='16';threshold.className='ds-input';thresholdLabel.append(threshold);
+  const rotation=el('details');rotation.append(el('summary','Change who can approve access'));
+  const managerChoices=el('fieldset');managerChoices.append(el('legend','Manager devices'));
+  const manualKeys=el('details');manualKeys.append(el('summary','Advanced: enter device keys'),keysLabel);
+  let selectionEpoch=null,selectionDirty=false;
+  keys.addEventListener('input',()=>{selectionDirty=true;});
+  const carryLabel=el('label');const keep=el('input');keep.type='checkbox';keep.checked=true;carryLabel.append(keep,doc.createTextNode(' Keep existing device and team access'));
+  const draft=button('Review manager changes',()=>{
+    try{
+      if(!policy)throw Error('CONTROLLER_UNAVAILABLE');
+      if(selectionEpoch!==policy.epoch)throw Error('CONTROLLER_CHANGED');
       const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-      stage({source:session.logId,command:{action:'rotate',epoch:policy.epoch,nonce,
-        policy:{controllers:keys.value.split(/\s+/u).filter(Boolean).sort(),threshold:Number(threshold.value)},
-        carry:carry.value.split(/\s+/u).filter(Boolean).sort()}});
-    }catch(error){showError(error);}
+      stage({source:session.logId,command:{action:'rotate',epoch:policy.epoch,nonce,policy:{controllers:keys.value.split(/\s+/u).filter(Boolean).sort(),threshold:Number(threshold.value)},carry:keep.checked?[...activeGenerations].sort():[]}});
+    }catch(e){showError(e);}
   });
-  async function update() {
-    const seq=++revision;
-    const [nextPolicy,{value:nextView},state]=await Promise.all([
-      session.authority.query({kind:'controllers'}),session.query('$authority',null),session.extensions.call('admission.state',[]),
-    ]);
-    if(closed || seq!==revision)return;
-    policy=nextPolicy;view=nextView;local=state.publicKey;
-    status.textContent=policy?`Controller epoch ${policy.epoch}; ${policy.threshold} of ${policy.controllers.length} signatures required.`:'Authority unavailable: incomplete history or conflicting controller successors. No proposal can be endorsed here.';
-    controllerText.textContent=policy?.controllers.join('\n')??'';
-    draftRotation.disabled=!policy?.controllers.includes(local);
-    grants.replaceChildren();pending.replaceChildren();
-    for(const [generation,row]of Object.entries(view?.grants??{}).sort()){
-      const active=await session.authority.query({kind:'grant',generation});
-      if(closed || seq!==revision)return;
-      const item=el('li');item.append(el('p',`${active?'Active':'Inactive'} generation ${generation}`),el('p',`Device ${row.grant.publicKey.slice(0,20)}…; capabilities: ${row.grant.capabilities.join(', ')}; audiences: ${JSON.stringify(row.grant.audiences)}; outbox: ${JSON.stringify(row.grant.outbox)}`));
-      const details=el('details');details.append(el('summary','Full device grant'));const full=el('pre',JSON.stringify(row.grant,null,2));full.style.whiteSpace='pre-wrap';details.append(full);item.append(details);
-      if(active && policy?.controllers.includes(local)){
-        const revoke=el('button','Draft revoke '+generation.slice(0,12));revoke.type='button';
-        revoke.addEventListener('click',()=>{try{stage({source:session.logId,command:{action:'revoke',epoch:policy.epoch,generation}});}catch(error){showError(error);}});item.append(revoke);
-      }
-      grants.append(item);
-    }
-    if(!grants.children.length)grants.append(el('li','No completed device grants.'));
-    for(const [id,votes]of Object.entries(view?.votes??{}).sort())pending.append(el('li',`Proposal ${id}: ${votes.length} recorded controller signature${votes.length===1?'':'s'}. Paste its exact command to inspect or endorse it; historical proposals may belong to older epochs.`));
-    if(!pending.children.length)pending.append(el('li','No controller endorsements recorded.'));
-    if(reviewed)endorse.disabled=submitting || !canEndorse(reviewed);
+  rotation.append(el('p','Manager devices approve new access. Keep at least one device you can use. Existing access is kept unless you explicitly turn it off below.'),managerChoices,manualKeys,thresholdLabel,carryLabel,draft,button('Reload manager list',()=>{selectionDirty=false;selectionEpoch=null;void update().catch(showError);}));
+  advanced.append(inputLabel,review);
+  for(const label of [inputLabel,keysLabel,thresholdLabel])label.style.cssText='display:grid;gap:.3rem;margin:.5rem 0';
+  for(const field of [input,keys])field.style.cssText='width:100%;box-sizing:border-box';
+  const retry=button('Check again',()=>void update().catch(showError));
+  section.append(el('h2','Access to connected pages'),el('p','Manage browsers that can open pages connected to this Home. A device can have a separate browser entry for each page. Removing access here takes effect on those pages when they next connect. Previously downloaded content cannot be recalled.'),status,retry,el('h3','Devices and teams'),grants,el('h3','Requests needing approval'),pending,reviewBox,feedback,rotation,advanced);
+  (root??doc.body).append(section);
+  let closed=false,policy=null,local=null,view=null,reviewed=null,submitting=false,revision=0,stop,activeGenerations=[],members=[];
+  const name=key=>members.find(m=>m.publicKey===key)?.label || (key===local?'This device':`Browser ${key.slice(-4).toUpperCase()}`);
+  const pages=audiences=>audiences==='any'?'all pages connected to this Home':audiences.map(id=>pageName?.(id)||'a connected page').join(', ');
+  const showError=e=>{feedback.textContent=accessFeedback(e);};
+  const canApprove=p=>Boolean(policy?.controllers.includes(local)&&p.command.epoch===policy.epoch&&!(view?.votes?.[p.generation]??[]).includes(local)&&(view?.votes?.[p.generation]?.length??0)<policy.threshold);
+  const permissions = values => values.map(value => ({member:'the access configured for Home members', 'team:reader':'read-only team access', 'team:member':'read and edit team access', 'team:admin':'team administrator access'}[value] ?? `permission “${value}”`)).join(', ');
+  function summary(p){const c=p.command;
+    if(c.action==='revoke'){const row=view?.grants?.[c.generation];return `Remove ${row?name(row.grant.publicKey):'this team or device'}’s access to connected pages? Access to Home itself is managed in the device list. This needs ${policy?.threshold??1} approval(s).`;}
+    if(c.action==='issue')return `Allow ${name(c.grant.publicKey)} to open ${pages(c.grant.audiences)} with ${permissions(c.grant.capabilities)}? Only approve a device you recognize.`;
+    if(c.action==='delegate')return `Allow devices approved by another Home to use ${c.delegation.audiences==='any'?'all connected pages':c.delegation.audiences.length+' selected page(s)'} with ${permissions(c.delegation.capabilities)}? Only approve a Home you recognize; check its reference in Technical details.`;
+    return `Require ${c.policy.threshold} approval(s) from ${c.policy.controllers.length} manager device(s). ${c.carry.length?'Keep '+c.carry.length+' existing access permission(s).':'Remove ALL existing connected-page access.'}`;
   }
-  endorse.addEventListener('click',async()=>{
-    const proposal=reviewed;if(!proposal || submitting)return;submitting=true;endorse.disabled=true;
-    try {
-      // Query again after review: source state may have changed while the dialog was open.
-      await update();
-      if(closed || reviewed!==proposal || !canEndorse(proposal))throw new Error('Controller state changed; review the proposal again.');
-      const result=await session.authority.endorse({operationId:'home-authority-'+proposal.generation,command:proposal.command});
-      const outcome=await result.operation.materialized();
-      if(outcome.outcome!=='accepted')throw new Error(outcome.rejectionCode || 'Controller endorsement rejected.');
-      await update();
-      const count=view?.votes?.[proposal.generation]?.length??0;
-      feedback.textContent=`Endorsement recorded for ${proposal.generation}. ${count} signature${count===1?'':'s'} recorded; effective grants and controller policy above determine the result.`;
-    }catch(error){showError(error);}
-    finally{submitting=false;if(reviewed)endorse.disabled=!canEndorse(reviewed);}
-  });
+  function stage(value){
+    const p=homeAuthorityProposal(session.logId,value);
+    if(!policy||p.command.epoch!==policy.epoch)throw Error('CONTROLLER_CHANGED');
+    reviewed=p;input.value=JSON.stringify(p,null,2);exact.textContent=input.value;description.textContent=summary(p);
+    approve.textContent=p.command.action==='revoke'?'Remove access':'Approve change';approve.disabled=submitting||!canApprove(p);reviewBox.hidden=false;
+    feedback.textContent=canApprove(p)?'Review the change, then confirm.':'This request is already approved, or needs approval from another manager device.';
+    reviewBox.scrollIntoView?.({block:'nearest'});approve.focus();
+  }
+  input.addEventListener('input',()=>{reviewed=null;reviewBox.hidden=true;});
+  async function submit(){
+    const p=reviewed;if(!p||submitting)return;submitting=true;approve.disabled=true;
+    try{
+      await update();if(closed||reviewed!==p||!canApprove(p))throw Error('CONTROLLER_CHANGED');
+      const required=policy.threshold;
+      const result=await session.authority.endorse({operationId:'home-authority-'+p.generation,command:p.command});
+      if((await result.operation.materialized()).outcome!=='accepted')throw Error('AUTHORITY_REJECTED');
+      await update();const count=view?.votes?.[p.generation]?.length??0;
+      feedback.textContent=count>=required?'Change approved. Connected pages will pick it up when they connect.':`Your approval is saved. ${count} of ${required} approvals received. Other managers can approve this request here in Home.`;
+      reviewBox.hidden=true;reviewed=null;
+    }catch(e){showError(e);approve.textContent='Try again';}
+    finally{submitting=false;if(reviewed)approve.disabled=!canApprove(reviewed);}
+  }
+  async function update(){
+    const seq=++revision;
+    const focused=doc.activeElement?.closest?.('li[data-request]')?.dataset.request;
+    const restoreFocus=()=>{if(focused&&doc.activeElement===doc.body)section.querySelector(`li[data-request="${focused}"] button`)?.focus();};
+    const [nextPolicy,{value:nextView},state]=await Promise.all([session.authority.query({kind:'controllers'}),session.query('$authority',null),session.extensions.call('admission.state',[])]);
+    if(closed||seq!==revision)return;
+    policy=nextPolicy;view=nextView;local=state.publicKey;members=Array.isArray(state.members)?state.members:[];
+    status.textContent=policy?`${policy.threshold} of ${policy.controllers.length} manager approvals needed.${policy.controllers.includes(local)?' This device can approve requests.':' Use a manager device to approve requests.'}`:'Access changes are not ready. Check your connection and try again. Your saved pages are still here.';
+    retry.hidden=Boolean(policy);draft.disabled=!policy?.controllers.includes(local);
+    if(policy&&!selectionDirty&&(selectionEpoch!==policy.epoch||!keys.value)){
+      keys.value=policy.controllers.join('\n');threshold.value=String(policy.threshold);selectionEpoch=policy.epoch;
+      managerChoices.replaceChildren(el('legend','Manager devices'));
+      const available=[...new Set([...policy.controllers,...members.filter(m=>m.subject!=='agent').map(m=>m.publicKey)])];
+      for(const key of available){
+        const label=el('label');label.style.cssText='display:block;margin:.5rem 0';
+        const check=el('input');check.type='checkbox';check.checked=policy.controllers.includes(key);check.value=key;
+        label.append(check,doc.createTextNode(' '+name(key)));managerChoices.append(label);
+        check.addEventListener('change',()=>{selectionDirty=true;keys.value=[...managerChoices.querySelectorAll('input:checked')].map(n=>n.value).sort().join('\n');});
+      }
+    }
+    const items=[],active=[];
+    for(const [generation,row]of Object.entries({...view?.grants,...view?.delegations}).sort()){
+      const grant=row.grant??row.delegation;
+      const available=await session.authority.query({kind:row.grant?'grant':'delegation',generation});
+      if(closed||seq!==revision)return;if(available)active.push(generation);
+      const item=el('li');item.dataset.request=generation;item.style.cssText='padding:.7rem;border:1px solid var(--ds-line,#ddd);border-radius:10px';
+      item.append(el('strong',row.grant?name(grant.publicKey):'Connected Home'),el('p',`${available?'Access enabled':'Access removed'} · ${pages(grant.audiences)}`));
+      const details=el('details');details.append(el('summary','Permission details'));
+      const code=el('pre',JSON.stringify({generation,...grant},null,2));code.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem';details.append(code);item.append(details);
+      if(available&&policy?.controllers.includes(local))item.append(button('Remove access',()=>{try{stage({source:session.logId,command:{action:'revoke',epoch:policy.epoch,generation}});}catch(e){showError(e);}}));
+      items.push(item);
+    }
+    activeGenerations=active;grants.replaceChildren(...(items.length?items:[el('li','No connected-page access yet. Open a page from Home to connect it.')]));
+    restoreFocus();
+    try{
+      const requests=await session.extensions.call('admission.authority.proposals',[]);
+      if(closed||seq!==revision)return;
+      pending.replaceChildren(...(Array.isArray(requests)&&requests.length?requests.map(p=>{const row=el('li');row.dataset.request=p.generation;row.append(el('p',summary(p)),button('Review request',()=>{try{stage(p);}catch(e){showError(e);}}));return row;}):[el('li','No requests waiting for approval.')]));
+    }catch{pending.replaceChildren(el('li','Requests could not be loaded. Check your connection, then choose Check again.'));retry.hidden=false;}
+    restoreFocus();
+    if(reviewed)approve.disabled=submitting||!canApprove(reviewed);
+  }
   const close=()=>{closed=true;revision++;stop?.();session.signal?.removeEventListener('abort',close);section.remove();};
-  try {
-    await update();
-    // Recover the immutable initial proposal in the same editor used for all later governance.
-    try { if(!initialProposal && configuration?.homeSetup && configuration.page_url){
-      const [{authorityRecordBytes},{decodeLogGenesis,genesisLogId,bytesToHex},{homeInitialDeviceCommand}]=await Promise.all([
-        import('@tendriller/core/authority'),import('@chronolog/peer-session'),import('@tendriller/core/admission'),
-      ]);
-      const base=new URL(configuration.page_url);if(!base.pathname.endsWith('/'))base.pathname+='/';
-      const response=await fetcher(new URL('_tendril/application?bootstrap=1',base),{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(5000)});
-      if(!response.ok)throw new Error('Could not read the initial Home controller proposal.');
-      const bytes=authorityRecordBytes((await response.json()).genesis);
-      if(bytesToHex(genesisLogId(bytes))!==session.logId)throw new Error('Initial proposal belongs to another Home root.');
-      initialProposal={source:session.logId,command:homeInitialDeviceCommand(decodeLogGenesis(bytes))};
-    }}catch(error){showError(new Error('Initial proposal could not be loaded; current local authority remains available. '+error.message));}
-    if(initialProposal)stage(initialProposal);
-    stop=session.onChange(()=>{void update().catch(error=>{policy=null;endorse.disabled=true;draftRotation.disabled=true;showError(error);});});
-    session.signal?.addEventListener('abort',close,{once:true});
-    return close;
-  }catch(error){close();throw error;}
+  try{
+    await update().catch(e=>{retry.hidden=false;showError(e);});
+    if(!initialProposal&&configuration?.homeSetup&&configuration.page_url){
+      try{
+        const [{authorityRecordBytes},{decodeLogGenesis,genesisLogId,bytesToHex},{homeInitialDeviceCommand}]=await Promise.all([import('@tendriller/core/authority'),import('@chronolog/peer-session'),import('@tendriller/core/admission')]);
+        const base=new URL(configuration.page_url);if(!base.pathname.endsWith('/'))base.pathname+='/';
+        const r=await fetcher(new URL('_tendril/application?bootstrap=1',base),{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(5000)});
+        if(!r.ok)throw Error('HISTORY_UNAVAILABLE');const bytes=authorityRecordBytes((await r.json()).genesis);
+        if(bytesToHex(genesisLogId(bytes))!==session.logId)throw Error('ROOT_MISMATCH');
+        initialProposal={source:session.logId,command:homeInitialDeviceCommand(decodeLogGenesis(bytes))};
+      }catch{ /* The current verified request list remains usable offline. */ }
+    }
+    if(initialProposal&&policy){const p=homeAuthorityProposal(session.logId,initialProposal);if(canApprove(p))stage(p);}
+    stop=session.onChange(()=>void update().catch(e=>{policy=null;approve.disabled=true;draft.disabled=true;retry.hidden=false;showError(e);}));
+    session.signal?.addEventListener('abort',close,{once:true});return close;
+  }catch(e){close();throw e;}
 }

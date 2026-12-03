@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {build} from 'esbuild';
 const helperBundle=()=>build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/home-setup.mjs',import.meta.url).pathname],bundle:true,format:'esm',platform:'browser',write:false}).then(result=>result.outputFiles[0].text);
 
-test('organization Home requires explicit controller threshold at desktop and phone widths',async()=>{
+test('team Home has a one-action default and validates optional shared approval at desktop and phone widths',async()=>{
   const module=await helperBundle();
   const setup={format:'tendriller-home-setup/v1',kind:'organization',scope:'org:test',applicationId:'app',pageId:'page'};
   const server=createServer((req,res)=>{
@@ -19,14 +19,18 @@ test('organization Home requires explicit controller threshold at desktop and ph
     for(const viewport of [{width:1280,height:900},{width:390,height:844}]){
       const page=await browser.newPage({viewport});
       await page.goto(`http://127.0.0.1:${server.address().port}`);
-      await page.getByRole('heading',{name:'Choose your organization’s controllers'}).waitFor();
-      await page.getByRole('button',{name:'Create organization Home'}).click();
-      assert.equal(await page.evaluate(()=>window.result),undefined);
-      await page.getByLabel('Required signatures',{exact:false}).fill('2');
-      await page.getByRole('button',{name:'Create organization Home'}).click();
-      await page.getByRole('alert').filter({hasText:'distinct full ML-DSA-65'}).waitFor();
-      await page.getByLabel('Required signatures',{exact:false}).fill('1');
-      await page.getByRole('button',{name:'Create organization Home'}).click();
+      await page.getByRole('heading',{name:'Set up your team Home'}).waitFor();
+      assert.equal(await page.getByLabel('Approvals needed for access changes').inputValue(), '1');
+      assert.equal(await page.getByLabel('Approvals needed for access changes').isVisible(), false);
+      await page.getByRole('button',{name:'Create team Home'}).click();
+      await page.waitForFunction(()=>window.result?.threshold===1);
+      await page.reload();
+      await page.getByText('Require approval from more than one device', {exact:true}).click();
+      await page.getByLabel('Approvals needed for access changes',{exact:false}).fill('2');
+      await page.getByRole('button',{name:'Create team Home'}).click();
+      await page.getByRole('alert').filter({hasText:'approval'}).waitFor();
+      await page.getByLabel('Approvals needed for access changes',{exact:false}).fill('1');
+      await page.getByRole('button',{name:'Create team Home'}).click();
       await page.waitForFunction(()=>window.result?.threshold===1);
       assert.deepEqual(await page.evaluate(()=>window.result),{controllers:[],threshold:1});
       await page.close();
@@ -54,7 +58,7 @@ test('child device authority requires explicit Home approval and remains scoped 
         window.start=()=>{window.requests.push(approveHomeDevice(session,request).then(generation=>({generation}),error=>({error:error.message})));};
         window.start();
       });
-      await page.getByRole('dialog',{name:'Authorize a device through Home'}).waitFor();
+      await page.getByRole('dialog',{name:'Allow this browser to open the page?'}).waitFor();
       assert.equal(await page.evaluate(()=>window.endorsements.length),0);
       await page.getByRole('button',{name:'Decline',exact:true}).click();
       assert.match((await page.evaluate(()=>window.requests[0])).error,/not approved/);

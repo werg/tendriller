@@ -1,3 +1,4 @@
+import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { mountHomeAuthority } from '@tendriller/kit/helpers/home-authority';
 import { configureHomeAuthority, approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
 import { attachHomeSharingResponder, prepareHomeBridge } from '@tendriller/core/home-sharing';
@@ -44,6 +45,7 @@ let rollbackControl = null;
 // Eagerly mounted Devices & Access host so #invite=, #admit=, and Paranoid Mode
 // onAttention fire immediately on page load, then attach cleanly inside systemSheet.
 const eagerDevicesHost = el('div');
+const eagerAuthorityHost = el('div');
 let eagerDevicesHandle = null;
 let latestDiagnosticsStatus = null;
 let activeDiagnosticsHandle = null;
@@ -232,7 +234,7 @@ const shell = mountAppShell(document.body, {
   menu: buildShellMenu(''),
 });
 
-const systemTitles = { devices: 'Devices & access', branches: 'Page forks & lineage', diagnostics: 'Diagnostics' };
+const systemTitles = { devices: 'Devices & access', authority: 'Access to connected pages', branches: 'Page forks & lineage', diagnostics: 'Diagnostics' };
 const systemSheet = mountSheet({
   path: '/system',
   title: id => systemTitles[id] || 'Home settings',
@@ -242,10 +244,15 @@ const systemSheet = mountSheet({
       return;
     }
     if (id === 'devices') {
-      body.append(eagerDevicesHost);
+      body.append(eagerAuthorityHost, eagerDevicesHost);
       return () => {
         if (eagerDevicesHost.parentNode === body) body.removeChild(eagerDevicesHost);
+        if (eagerAuthorityHost.parentNode === body) body.removeChild(eagerAuthorityHost);
       };
+    }
+    if (id === 'authority') {
+      body.append(eagerAuthorityHost);
+      return () => { if (eagerAuthorityHost.parentNode === body) body.removeChild(eagerAuthorityHost); };
     }
     if (id === 'branches') {
       const handle = mountPageBranches({ root: body, session, pageUrl: configuration?.page_url || location.href, configuration });
@@ -2517,7 +2524,7 @@ try {
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
   session = attachment.session;
-  const closeAuthorityStatus = await mountHomeAuthority(session, configuration).catch(error => {
+  const closeAuthorityStatus = await mountHomeAuthority(session, configuration, { root: eagerAuthorityHost, pageName: id => cachedLinks.find(page => page.log_id === id)?.name }).catch(error => {
     toast(`Controller status unavailable: ${error.message}`); return () => {};
   });
   window.addEventListener('pagehide', event => { if (!event.persisted) closeAuthorityStatus(); });
@@ -2528,7 +2535,7 @@ try {
   refreshSiteChrome();
   renderHero();
   if (scopeParam !== 'account' && configuration?.serviceOrigin) {
-    personalHomeLink.href = `${String(configuration.serviceOrigin).replace(/\/+$/u, '')}/`;
+    personalHomeLink.href = `${String(configuration.serviceOrigin).replace(/\/+$/u, '')}/home`;
     personalHomeLink.hidden = false;
   }
   shell.bindSession(session);
@@ -2589,7 +2596,8 @@ try {
   document.getElementById('boot')?.remove();
   recoveryBannerSlot.replaceChildren(
     el('strong', 'Could not start your Home'),
-    el('p.ds-muted', { style: 'margin:0' }, String(err?.message || err || 'Startup failed.')),
+    el('p.ds-muted', { style: 'margin:0' }, accessFeedback(err, 'Home could not finish opening. Try again. If it still will not open, use Home recovery to reconnect an existing device.')),
+    el('details', el('summary', 'Technical details'), el('pre', {style:'white-space:pre-wrap;overflow-wrap:anywhere'}, String(err?.message || err || 'Startup failed.'))),
     el('div.home-bounce-actions',
       el('button.ds-btn.sm', { type: 'button', onclick: () => location.reload() }, 'Reload'),
       el('a.ds-btn.secondary.sm', { href: recoveryHref('boot'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Open Home recovery')),

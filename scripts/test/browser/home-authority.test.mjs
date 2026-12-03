@@ -18,38 +18,53 @@ test('Home native authority reviews revoke and rotation, rejects another root, a
         const source='a'.repeat(64),generation='b'.repeat(64),publicKey='11'.repeat(1952),wrapKey='22'.repeat(1184);
         window.endorsements=[];window.networkUncertain=true;
         const listeners=new Set(),view={votes:{},grants:{[generation]:{epoch:'root',grant:{publicKey,wrapKey,nonce:'33'.repeat(16),capabilities:['member'],audiences:['c'.repeat(64)],outbox:[]}}}};
-        const session={logId:source,extensions:{call:async()=>({publicKey})},query:async()=>({value:view}),onChange(fn){listeners.add(fn);return()=>listeners.delete(fn);},authority:{
+        const session={logId:source,extensions:{call:async()=>({publicKey,members:[{publicKey,label:'My laptop'},{publicKey:'44'.repeat(1952),label:'My phone'}]})},query:async()=>({value:view}),onChange(fn){listeners.add(fn);return()=>listeners.delete(fn);},authority:{
           query:async q=>q.kind==='controllers'?{epoch:'root',controllers:[publicKey],threshold:1}:q.kind==='grant'?view.grants[q.generation]?.grant:null,
           endorse:async input=>{window.endorsements.push(input);if(window.networkUncertain){window.networkUncertain=false;throw Error('Reply uncertain; retry this exact proposal');}const id=homeAuthorityProposal(source,{source,command:input.command}).generation;view.votes[id]=[publicKey];if(input.command.action==='revoke')delete view.grants[input.command.generation];return{id,operation:{materialized:async()=>({outcome:'accepted'})}};},
         }};
+        window.refreshPanel=()=>{for(const fn of listeners)fn();};
         window.closePanel=await mountHomeAuthority(session,null);
       });
-      await page.getByRole('heading',{name:'Home device authority'}).waitFor();
-      await page.getByRole('button',{name:'Draft revoke '+ 'b'.repeat(12)}).click();
+      await page.getByRole('heading',{name:'Access to connected pages'}).waitFor();
+      assert.equal(await page.getByLabel('Import an access request').isVisible(),false);
+      await page.getByText('Change who can approve access',{exact:true}).click();
+      await page.getByLabel('My phone',{exact:true}).check();
+      await page.getByRole('button',{name:'Review manager changes'}).click();
+      const managerDraft=JSON.parse(await page.getByLabel('Import an access request').inputValue());
+      assert.deepEqual(managerDraft.command.carry,['b'.repeat(64)],'existing access is kept by default');
+      assert.equal(managerDraft.command.policy.controllers.length,2,'a known device can be selected without a key');
+      await page.getByRole('region',{name:'Review access change'}).getByRole('button',{name:'Cancel',exact:true}).click();
+      await page.getByText('Change who can approve access',{exact:true}).click();
+      await page.getByRole('button',{name:'Remove access',exact:true}).focus();
+      await page.evaluate(()=>window.refreshPanel());
+      await page.waitForFunction(()=>document.activeElement?.textContent==='Remove access');
+      await page.getByRole('button',{name:'Remove access',exact:true}).click();
       assert.equal(await page.evaluate(()=>window.endorsements.length),0);
-      const draft=JSON.parse(await page.getByLabel('Exact proposal to review').inputValue());
+      const draft=JSON.parse(await page.getByLabel('Import an access request').inputValue());
       assert.deepEqual(draft.command,{action:'revoke',epoch:'root',generation:'b'.repeat(64)});
-      await page.getByLabel('Exact proposal to review').fill(JSON.stringify({...draft,source:'c'.repeat(64)}));
-      await page.getByRole('button',{name:'Review exact proposal',exact:true}).click();
-      await page.getByRole('alert').filter({hasText:'another Home root'}).waitFor();
-      assert.equal(await page.getByRole('button',{name:'Endorse reviewed proposal'}).isDisabled(),true);
-      await page.getByLabel('Exact proposal to review').fill(JSON.stringify(draft));
-      await page.getByRole('button',{name:'Review exact proposal',exact:true}).click();
-      await page.getByRole('button',{name:'Endorse reviewed proposal'}).click();
-      await page.getByRole('alert').filter({hasText:'Reply uncertain'}).waitFor();
-      await page.getByRole('button',{name:'Endorse reviewed proposal'}).click();
-      await page.getByRole('alert').filter({hasText:'Endorsement recorded'}).waitFor();
+      const reviewBox=page.getByRole('region',{name:'Review access change'});
+      await reviewBox.getByRole('button',{name:'Remove access',exact:true}).click();
+      await page.getByRole('alert').filter({hasText:'Try again'}).waitFor();
+      await page.getByRole('button',{name:'Try again',exact:true}).click();
+      await page.getByRole('alert').filter({hasText:'Change approved'}).waitFor();
       const attempts=await page.evaluate(()=>window.endorsements);assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);
       assert.equal(attempts[0].operationId,'home-authority-'+draft.generation);
-      await page.getByText('Propose controller rotation',{exact:true}).click();
-      await page.getByLabel('New controller public signing keys',{exact:false}).fill('44'.repeat(1952));
-      await page.getByLabel('New required signatures').fill('1');
-      await page.getByRole('button',{name:'Draft controller rotation'}).click();
-      const rotation=JSON.parse(await page.getByLabel('Exact proposal to review').inputValue());
+      await page.getByText('Advanced access settings',{exact:true}).click();
+      await page.getByLabel('Import an access request').fill(JSON.stringify({...draft,source:'c'.repeat(64)}));
+      await page.getByRole('button',{name:'Review imported request',exact:true}).click();
+      await page.getByRole('alert').filter({hasText:'could not be verified'}).waitFor();
+      assert.equal(await reviewBox.isVisible(),false);
+      await page.getByText('Change who can approve access',{exact:true}).click();
+      await page.getByText('Advanced: enter device keys',{exact:true}).click();
+      await page.getByLabel('Manager device keys',{exact:false}).fill('44'.repeat(1952));
+      await page.getByLabel('Approvals needed for access changes').fill('1');
+      assert.equal(await page.getByLabel('Keep existing device and team access').isChecked(),true);
+      await page.getByRole('button',{name:'Review manager changes'}).click();
+      const rotation=JSON.parse(await page.getByLabel('Import an access request').inputValue());
       assert.equal(rotation.command.action,'rotate');assert.deepEqual(rotation.command.carry,[]);assert.deepEqual(rotation.command.policy,{controllers:['44'.repeat(1952)],threshold:1});
-      assert.equal(await page.evaluate(()=>window.endorsements.length),2,'drafting a controller replacement never signs it');
+      assert.equal(await page.evaluate(()=>window.endorsements.length),2,'reviewing a manager replacement never signs it');
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'authority controls fit the viewport');
-      await page.evaluate(()=>window.closePanel());assert.equal(await page.getByRole('region',{name:'Home native authority'}).count(),0);
+      await page.evaluate(()=>window.closePanel());assert.equal(await page.getByRole('region',{name:'Connected page access'}).count(),0);
       await page.close();
     }
   }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

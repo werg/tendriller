@@ -1,9 +1,10 @@
+import { accessFeedback } from './access-feedback.mjs';
 import { authorityCommandId, normalizeAuthorityCommand } from '@chronolog/peer-session';
 
 /** Explicit organization controller selection; OAuth groups do not choose cryptographic controllers. */
 export async function configureHomeAuthority(configuration, {document: doc=globalThis.document, fetch: fetcher=globalThis.fetch}={}) {
   const setup=configuration?.homeSetup;
-  if (!setup || setup.format !== 'tendriller-home-setup/v1') throw Object.assign(new Error('This Home predates owner-controlled authority. Create a new Home from Home recovery, then explicitly relink its targets; its existing immutable root cannot be upgraded in place.'), {code:'HOME_NATIVE_ROOT_REQUIRED'});
+  if (!setup || setup.format !== 'tendriller-home-setup/v1') throw Object.assign(new Error('This Home needs to be set up again. Open Home recovery to create its replacement and reconnect your pages. Your existing pages are not deleted.'), {code:'HOME_NATIVE_ROOT_REQUIRED'});
   if (setup.kind!=='organization') return;
   const base=new URL(configuration.page_url ?? globalThis.location.href);
   if (!base.pathname.endsWith('/')) base.pathname+='/';
@@ -12,28 +13,86 @@ export async function configureHomeAuthority(configuration, {document: doc=globa
   const metadata=await response.json();
   if (metadata.homeSetup?.scope!==setup.scope || metadata.homeSetup?.applicationId!==setup.applicationId) throw new Error('Organization Home setup scope changed.');
   if (metadata.genesis!==null) return;
-  configuration.homeAuthority=await new Promise(resolve=>{
-    const form=doc.createElement('form');form.className='card';form.setAttribute('aria-label','Organization Home controller setup');
-    const heading=doc.createElement('h2');heading.textContent='Choose your organization’s controllers';
-    const explanation=doc.createElement('p');explanation.textContent='Controllers govern device authority. This browser is included as one controller. Add the public signing keys of any other controllers and choose how many signatures changes require. Organization sign-in alone never grants controller authority.';
-    const custody=doc.createElement('p');custody.textContent='Home administrators, excluding agents, hold the access-group key and can decrypt keys shared by connected pages. This is separate from controller voting: requiring several signatures does not make decryption require several administrators. Organization writers and readers do not receive that key automatically.';
-    const keysLabel=doc.createElement('label');keysLabel.textContent='Other controller public signing keys (one per line; this browser is included automatically)';
-    const keys=doc.createElement('textarea');keys.rows=5;keys.maxLength=16*3905;keysLabel.append(keys);
-    const thresholdLabel=doc.createElement('label');thresholdLabel.textContent='Required signatures (choose 1 explicitly for this browser alone)';
-    const threshold=doc.createElement('input');threshold.type='number';threshold.min='1';threshold.max='16';threshold.required=true;thresholdLabel.append(threshold);
-    const error=doc.createElement('p');error.setAttribute('role','alert');
-    const submit=doc.createElement('button');submit.type='submit';submit.className='ds-btn';submit.textContent='Create organization Home';
-    form.append(heading,explanation,custody,keysLabel,thresholdLabel,error,submit);
-    form.addEventListener('submit',event=>{
-      event.preventDefault();
-      const controllers=keys.value.split(/\s+/u).filter(Boolean), count=Number(threshold.value);
-      if (controllers.some(key=>!/^[0-9a-f]{3904}$/u.test(key)) || new Set(controllers).size!==controllers.length || controllers.length>=16 || !Number.isInteger(count) || count<1 || count>controllers.length+1) {
-        error.textContent='Use distinct full ML-DSA-65 public keys and a signature count between one and the number of controllers.';return;
+  const bootEl = doc.getElementById?.('boot');
+  const prevBootDisplay = bootEl?.style?.display;
+  if (bootEl?.style) bootEl.style.display = 'none';
+  try {
+    configuration.homeAuthority = await new Promise(resolve => {
+      const isTeam = typeof setup.scope === 'string' && setup.scope.startsWith('team:');
+      const teamLabel = isTeam ? `@${setup.scope.slice(5)}` : setup.scope;
+      const form = doc.createElement('form');
+      form.className = 'card ds-card';
+      form.setAttribute('aria-label', 'Set up team Home');
+      if (form.style) {
+        form.style.cssText = 'max-width:36rem;margin:2rem auto;padding:1.5rem;display:grid;gap:.85rem;box-sizing:border-box;overflow-wrap:anywhere';
       }
-      form.remove();resolve({controllers,threshold:count});
+      const heading = doc.createElement('h2');
+      heading.textContent = 'Set up your team Home';
+      if (heading.style) heading.style.margin = '0';
+      const intro = doc.createElement('p');
+      intro.textContent = `You will manage ${isTeam ? teamLabel : 'your organization'} from this device. You can connect another device and invite teammates after setup. Signing in to an account alone does not give it permission to approve access.`;
+      if (intro.style) intro.style.margin = '0';
+      const custody = doc.createElement('p');
+      custody.textContent = 'Managers with access to Home can read pages shared with it. Requiring several approvals protects access changes; it does not require several people to read a page.';
+      if (custody.style) custody.style.cssText = 'margin:0;font-size:.86rem;opacity:.8';
+      const keysLabel = doc.createElement('label');
+      keysLabel.textContent = 'Additional manager device keys (one per line)';
+      if (keysLabel.style) keysLabel.style.cssText = 'display:grid;gap:.35rem;font-size:.9rem;font-weight:500';
+      const keys = doc.createElement('textarea');
+      keys.className = 'ds-input';
+      keys.rows = 4;
+      keys.maxLength = 16 * 3905;
+      keys.placeholder = 'For an existing shared-management setup. This device is already included.';
+      if (keys.style) keys.style.cssText = 'width:100%;box-sizing:border-box;font-family:monospace;font-size:.82rem';
+      keysLabel.append(keys);
+      const thresholdLabel = doc.createElement('label');
+      thresholdLabel.textContent = 'Approvals needed for access changes';
+      if (thresholdLabel.style) thresholdLabel.style.cssText = 'display:grid;gap:.35rem;font-size:.9rem;font-weight:500';
+      const threshold = doc.createElement('input');
+      threshold.className = 'ds-input';
+      threshold.type = 'number';
+      threshold.min = '1';
+      threshold.max = '16';
+      threshold.required = true;
+      threshold.value = '1';
+      thresholdLabel.append(threshold);
+      const quickSolo = doc.createElement('button');
+      quickSolo.type = 'button';
+      quickSolo.className = 'ds-btn secondary sm';
+      quickSolo.textContent = 'Use only this device for now';
+      quickSolo.addEventListener('click', () => {
+        keys.value = '';
+        threshold.value = '1';
+        error.textContent = '';
+        submit.focus?.();
+      });
+      const error = doc.createElement('p');
+      error.setAttribute('role', 'alert');
+      if (error.style) error.style.cssText = 'margin:0;color:var(--ds-danger,#c62828);font-size:.88rem';
+      const submit = doc.createElement('button');
+      submit.type = 'submit';
+      submit.className = 'ds-btn';
+      submit.textContent = 'Create team Home';
+      const advanced = doc.createElement('details');
+      const summary = doc.createElement('summary'); summary.textContent = 'Require approval from more than one device';
+      advanced.append(summary, custody, keysLabel, thresholdLabel, quickSolo);
+      form.append(heading, intro, advanced, error, submit);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const controllers = keys.value.split(/\s+/u).filter(Boolean), count = Number(threshold.value);
+        if (controllers.some(key => !/^[0-9a-f]{3904}$/u.test(key)) || new Set(controllers).size !== controllers.length || controllers.length >= 16 || !Number.isInteger(count) || count < 1 || count > controllers.length + 1) {
+          error.textContent = 'Check the additional device keys. Each device must be listed once, and the number of approvals cannot exceed the number of devices, including this one.';
+          return;
+        }
+        form.remove();
+        resolve({ controllers, threshold: count });
+      });
+      doc.body.append(form);
+      submit.focus();
     });
-    doc.body.append(form);threshold.focus();
-  });
+  } finally {
+    if (bootEl?.style) bootEl.style.display = prevBootDisplay ?? '';
+  }
 }
 
 let deviceApprovalOpen=false;
@@ -50,21 +109,39 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
   try {
     const policy=await session.authority.query({kind:'controllers'});
     const local=(await session.extensions.call('admission.state',[])).publicKey;
-    if(!policy?.controllers?.includes(local))throw new Error('Open Home on a controller device to approve this browser.');
+    if(!policy?.controllers?.includes(local))throw new Error('Open Home on a device you already use to manage access to approve this browser.');
     const command=normalizeAuthorityCommand({action:'issue',epoch:policy.epoch,grant:{nonce,publicKey,wrapKey,capabilities:['member'],audiences:[logId],outbox:[]}});
     const generation=authorityCommandId(session.logId,command);
-    dialog=doc.createElement('dialog');dialog.setAttribute('aria-label','Authorize a device through Home');
-    dialog.style.cssText='max-width:34rem;width:calc(100% - 2rem);box-sizing:border-box;border:1px solid #888;border-radius:12px;padding:1.25rem;overflow-wrap:anywhere';
-    const heading=doc.createElement('h2');heading.textContent='Authorize this browser?';
-    const explanation=doc.createElement('p');explanation.textContent=`${origin} requests authorization for this browser. Approve only a request you just started. It can use the access this page grants to Home members; this approval does not grant access to other pages.`;
-    const target=doc.createElement('p');target.textContent=`Target Chronolog: ${logId}`;
-    const details=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='Review exact public keys and controller proposal';
-    const proposal=doc.createElement('textarea');proposal.readOnly=true;proposal.rows=8;proposal.style.width='100%';proposal.setAttribute('aria-label','Exact device authorization proposal');
-    proposal.value=JSON.stringify({source:session.logId,command},null,2);details.append(summary,proposal);
-    const status=doc.createElement('p');status.setAttribute('role','status');
-    const reject=doc.createElement('button');reject.type='button';reject.textContent='Decline';
-    const approve=doc.createElement('button');approve.type='button';approve.textContent='Approve for this page';
-    dialog.append(heading,explanation,target,details,status,reject,approve);doc.body.append(dialog);dialog.showModal();
+    dialog = doc.createElement('dialog');
+    dialog.setAttribute('aria-label', 'Allow this browser to open the page?');
+    dialog.style.cssText = 'max-width:34rem;width:calc(100% - 2rem);box-sizing:border-box;background:var(--ds-surface,#fff);color:var(--ds-ink,#111);border:1px solid var(--ds-line,#d4d4d8);border-radius:16px;padding:1.35rem;box-shadow:0 20px 56px rgba(0,0,0,.22);overflow-wrap:anywhere';
+    const heading = doc.createElement('h2');
+    heading.textContent = 'Allow this browser to open the page?';
+    heading.style.margin = '0 0 .5rem';
+    const explanation = doc.createElement('p');
+    explanation.textContent = `${origin} requests authorization for this browser. Approve only a request you just started. It can use the access this page grants to Home members; this approval does not grant access to other pages.`;
+    explanation.style.margin = '0 0 .6rem';
+    const target = doc.createElement('p');
+    target.textContent = `Page reference: ${logId.slice(0, 12)}…${logId.slice(-6)}`;
+    target.title = logId;
+    target.style.cssText = 'margin:0 0 .75rem;font-size:.84rem;opacity:.75;font-family:monospace';
+    const details = doc.createElement('details'), summary = doc.createElement('summary');
+    summary.textContent = 'Technical details';
+    summary.style.cssText = 'cursor:pointer;font-size:.88rem;margin-bottom:.35rem';
+    const proposal = doc.createElement('textarea');
+    proposal.readOnly = true; proposal.rows = 8; proposal.style.cssText = 'width:100%;box-sizing:border-box;font-family:monospace;font-size:.78rem';
+    proposal.setAttribute('aria-label', 'Exact device authorization proposal');
+    proposal.value = JSON.stringify({ source: session.logId, command }, null, 2);
+    details.append(summary, proposal);
+    const status = doc.createElement('p'); status.setAttribute('role', 'status'); status.style.cssText = 'margin:.65rem 0;font-size:.88rem';
+    const actions = doc.createElement('div');
+    actions.style.cssText = 'display:flex;gap:.55rem;flex-wrap:wrap;justify-content:flex-end;margin-top:.85rem';
+    const reject = doc.createElement('button'); reject.type = 'button'; reject.className = 'ds-btn secondary'; reject.textContent = 'Decline';
+    const approve = doc.createElement('button'); approve.type = 'button'; approve.className = 'ds-btn'; approve.textContent = 'Approve for this page';
+    actions.append(reject, approve);
+    details.append(target);
+    dialog.append(heading, explanation, details, status, actions);
+    doc.body.append(dialog); dialog.showModal();
     return await new Promise((resolve,rejectPromise)=>{
       let settled=false,stop;
       const finish=(error,generation)=>{if(settled)return;settled=true;stop?.();session.signal?.removeEventListener('abort',cancel);error?rejectPromise(error):resolve(generation);};
@@ -80,12 +157,12 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
           const update=async()=>{
             if(settled)return;
             if(await session.authority.query({kind:'authorized',generation:issued.id,publicKey,wrapKey,target:logId,capability:'member'})===true){finish(null,issued.id);return;}
-            status.textContent=`Your endorsement is recorded. This Home requires ${policy.threshold} controller signatures. Share the exact proposal with the other controllers; access remains pending.`;
-            details.open=true;reject.textContent='Close pending request';
+            status.textContent=`Your approval is saved. This Home needs ${policy.threshold} approvals. Ask another manager to open Devices & access in Home and review this request. Access will open here automatically when approved.`;
+            reject.textContent='Close for now';
           };
-          stop=session.onChange(()=>{void update().catch(error=>{status.textContent=error.message;});});
+          stop=session.onChange(()=>{void update().catch(error=>{status.textContent=accessFeedback(error);});});
           await update();
-        } catch(error) {status.textContent=error.message;approve.disabled=false;}
+        } catch(error) {status.textContent=accessFeedback(error);approve.disabled=false;}
       });
     });
   } finally {dialog?.remove();deviceApprovalOpen=false;}
