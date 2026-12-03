@@ -18,8 +18,6 @@ import { tunnelCommand } from './tunnel.mjs';
 import { homeCommand, templateLibraryCommand } from './home.mjs';
 import { createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
-import { analyzeTemplatePropagation, mergeUpstreamInGit, updateLocalManifestUpstream } from './upstream-merge.mjs';
-import { inspectUpstream } from '@tendriller/core/upstream';
 
 export const usage = `Usage: tendril <command> [options]
 
@@ -812,6 +810,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         });
       }
       if (action === 'upstream') {
+        const { updateLocalManifestUpstream } = await import('./upstream-merge.mjs');
         const pageDir = join(workspace.dir, 'pages', slug);
         if (typeof flags.set === 'string' && flags.set.trim()) {
           const updated = updateLocalManifestUpstream(pageDir, {
@@ -823,11 +822,13 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           return { slug, upstream: updated, updated: true };
         }
         if (flags.check) {
+          const { inspectUpstream } = await import('@tendriller/core/upstream');
           return { slug, ...(await inspectUpstream(session)) };
         }
         return { slug, upstream: await repo.upstream() };
       }
       if (action === 'merge-upstream') {
+        const { mergeUpstreamInGit } = await import('./upstream-merge.mjs');
         const currentUp = await repo.upstream();
         const rawUpUrl = (typeof flags.upstream === 'string' && flags.upstream.trim()) || currentUp?.url;
         if (!rawUpUrl) throw invalid('source merge-upstream requires an upstream URL in tendril.json or --upstream <url>');
@@ -858,6 +859,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         return { slug, ...result };
       }
       if (action === 'propagate') {
+        const { analyzeTemplatePropagation } = await import('./upstream-merge.mjs');
         return analyzeTemplatePropagation(workspace, slug);
       }
       throw invalid(usageText);
