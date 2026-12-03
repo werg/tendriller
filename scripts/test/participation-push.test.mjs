@@ -7,7 +7,7 @@ const NONCE = 'a1b2c3d4e5f6';
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
 
 function harness() {
-  const selfKey = '11'.repeat(32), sessionAbort = new AbortController();
+  const selfKey = '11'.repeat(1952), sessionAbort = new AbortController();
   const host = { c: 3, a: 0, d: 5, m: 0 };
   const calls = { sync: 0, discover: 0, advertise: 0 };
   const changes = new Set();

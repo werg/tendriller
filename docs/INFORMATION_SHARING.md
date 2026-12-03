@@ -1,6 +1,6 @@
 # Verified sharing between Tendrils
 
-A Tendril can use a limited result from another Chronolog without trusting a publisher, host or prover to compute it correctly. Each participant verifies a replay from genesis or a supported cryptographic proof. Source governance decides what facts and exports exist; the receiving Tendril decides what they permit locally.
+A Tendril can use a limited result from another Chronolog without trusting a publisher or host to compute it correctly. Each participant verifies signed history from genesis. Source governance decides what facts and exports exist; the receiving Tendril decides what they permit locally. Private-witness proof verification is unavailable in this post-quantum cutover until its new cryptographic pipeline is qualified.
 
 ## General sharing
 
@@ -38,18 +38,18 @@ After Home's recovery epoch changes, renew Home unlock from a currently authoriz
 
 Use the Home page's enrollment/renewal action or relink through `tendril home link <slug>`. Existing links expose renewal even when they already have a log ID. Browser enrollment and renewal require approval on the target page: a public source proof alone cannot authenticate an opener's supplied recovery secret. The custody projection is then verified over a nonce- and origin-bound browser exchange; proof/CAS material is not placed in the URL. Device and custody evidence continue flowing to open child windows, including updates arriving during admission.
 
-The target account mapping comes from the current administrator's verified account or an explicitly selected owner account. It is not inferred from the first account in a multi-account policy. Migration explicitly replaces the selected legacy device grants; unrelated target administrators, agents, and independently granted account/page keyrings remain separately governed. Home revocation does not revoke those separate grants. Waiting devices governed by Home are not offered a host-attested passkey admission path that the target policy would reject.
+The target account mapping comes from the current administrator's verified account or an explicitly selected owner account. It is not inferred from the first account in a multi-account policy. Target administrators, agents, and independently granted account/page keyrings remain separately governed. Home revocation does not revoke those separate grants. Waiting devices governed by Home are not offered a host-attested passkey admission path that the target policy would reject.
 
 ## Proof-backed projections
 
-The optional `risc0-device-registry/v2` profile is a real transparent ZK-STARK proof of a fixed device registry. Its pinned program verifies source signatures and exact history, then publishes a target/device/X-Wing-wrap-key predicate. It hides the remaining witness while revealing the source, query, operation IDs and boolean result. It supports at most 128 operations and immutable source governance; arbitrary QuickJS/SQL proving is outside this profile.
+The experimental `risc0-device-registry/v2` program is being converted to verify ML-DSA-65 source signatures and exact history before proving a target/device/X-Wing-wrap-key predicate. The new receipt and portable verifier pipeline is not qualified. The shipped host and session packages therefore register no device-registry proof verifier and reject both v1 and v2 packets with `DEVICE_PROOF_PROFILE_UNSUPPORTED`. Old proof fixtures cannot authorize a new identity.
 
-Replay and proof certificates enter the same observation context. Qualification includes a real target device admission, its accepted signed write, equivalent replay verification, source revocation and rejection of an old proof's attempted resurrection. Browser verification is subsecond for the small measured fixture; CPU proof production takes several minutes. Home therefore uses replay exports initially.
+Home uses signed-history replay exports. Its admission, accepted writes, source revocation and rejection of stale evidence remain separate positive tests. Full replay discloses its verification witness; it does not offer private-witness confidentiality. Enabling the optional proof path requires real ML-DSA-65 receipts, a pinned verifier, equivalent replay results, malformed-proof rejection and measured browser/Worker verification.
 
-The blind host imports the fixed metered verifier as a static WASM module. It retains verified observation and key-exposure facts independently of membership operations, including across restart, checkpointing and bootstrap. Host operational quotas still bound retained data and do not establish global completeness.
+The blind host retains verified replay observation and key-exposure facts independently of membership operations, including across restart, checkpointing and bootstrap. Host operational quotas still bound retained data and do not establish global completeness.
 
 ## Prerelease runtime boundary
 
-The deterministic context changes are pinned by `quickjs-ng@0.32.0-chronolog.2`. Existing `.1` logs must stay on their pinned runtime or be explicitly recreated/migrated into a new `.2` root. A new client never silently reinterprets old history. A recreated root is an authorized initial state, not independent proof of the old history. This change does not deploy a service or migrate stored pages automatically.
+The deterministic context is pinned by `quickjs-ng@0.32.0-chronolog.2`. This unpublished application changes its signing and wrapping formats directly and creates fresh roots. It provides no compatibility decoder or migration path for prior development data.
 
 See the [reviewed design and implementation ledger](design/VERIFIABLE_INFORMATION_SHARING.md) for the precise contract, trade-offs and roadmap for broader proof programs and composition.

@@ -13,7 +13,7 @@ import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
 
 const executeFile = promisify(execFile);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
-const DEVICE = /^[a-f0-9]{64}$/u;
+const DEVICE = /^[a-f0-9]{3904}$/u;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = (code, message) => Object.assign(Error(message), { code });

@@ -91,6 +91,12 @@ artifacts must use the current source and a clean, matching Chronolog archive.
 
 ## External dependencies and remaining qualification
 
+The optional private-witness device-registry proof path is disabled. Neither the
+classical v1 receipts nor unqualified ML-DSA-65 v2 receipts can authorize a device;
+both return `DEVICE_PROOF_PROFILE_UNSUPPORTED`. Home and information sharing use
+verified signed-history replay. Qualifying real v2 receipts and a pinned portable
+verifier remains necessary before restoring private-witness support.
+
 This change does not make every surrounding authentication or transport standard
 post-quantum:
 

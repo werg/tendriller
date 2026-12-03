@@ -12,7 +12,7 @@ test('control record hex round trips without JSON number narrowing', () => {
 });
 test('browser-first host prepare is independent of data authority and native participation', async () => {
   const calls = [], client = createAuthorityClient(async (path, options) => { calls.push({ path, options }); return { authority: null }; });
-  const configuration = { executionManifestDigest: 'cd'.repeat(32), executionProfile: 'events', publisherKeys: ['ef'.repeat(32)] };
+  const configuration = { executionManifestDigest: 'cd'.repeat(32), executionProfile: 'events', publisherKeys: ['ef'.repeat(1952)] };
   await client.prepare(configuration);
   assert.deepEqual(calls, [{ path: 'application', options: { method: 'POST', body: configuration } }]);
   assert.equal(client.challenge, undefined);

@@ -357,7 +357,7 @@ test('peer retention verifies its signature and batched operation IDs independen
   assert.equal(measured.operation.state.retained.length, 1); assert.equal(measured.operation.state.finalized, false);
   f.state.retained = [await p.signRecord('operation-retention', { ...payload, items: ['00'.repeat(32)] }, f.browserSigner)];
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /retention-operation/);
-  f.state.retained = [await p.signRecord('operation-retention', payload, f.browserSigner)]; f.state.retained[0].signature = '00'.repeat(64);
+  f.state.retained = [await p.signRecord('operation-retention', payload, f.browserSigner)]; f.state.retained[0].signature = '00'.repeat(p.MLDSA65_SIGNATURE_BYTES);
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options));
 });
 

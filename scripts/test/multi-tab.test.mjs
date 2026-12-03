@@ -8,7 +8,7 @@ import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
 // docs/MULTI_TAB.md: every tab of a device networks for itself, under the shared device key, as
 // its own connection instance. No leader, no follower, no paused state.
 
-const DEVICE = '11'.repeat(32), REMOTE = '22'.repeat(32);
+const DEVICE = '11'.repeat(1952), REMOTE = '22'.repeat(1952);
 const tick = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check, message, ms = 4000) {
   const deadline = Date.now() + ms;
@@ -92,7 +92,7 @@ test('two tabs of one device each open their own sockets and link the remote dev
 test('the overlay counts connections, spreads one device\'s tabs over the ring and never picks a connection of its own device', () => {
   const session = { ...noFacts, identity: { publicKey: DEVICE }, isReader: () => true, onChange: () => () => {} };
   const peers = [];
-  for (let d = 0; d < 6; d++) for (let t = 0; t < 3; t++) peers.push({ identity: String(d + 2).padStart(2, '0').repeat(32), instance: `tab-${d}-${t}-xxxx` });
+  for (let d = 0; d < 6; d++) for (let t = 0; t < 3; t++) peers.push({ identity: String(d + 2).padStart(2, '0').repeat(1952), instance: `tab-${d}-${t}-xxxx` });
   peers.push({ identity: DEVICE, instance: 'sibling-tab-1' }, { identity: DEVICE, instance: 'sibling-tab-2' });
   const wanted = neighboursOf(session, peers, { instance: 'this-tab-0000' });
   assert.ok(wanted.size > 0, 'a peer links neighbours');

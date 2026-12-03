@@ -1,5 +1,5 @@
 // One Node peer of the scale harness, run as a child process (`fork`) of scripts/bench/scale/run.mjs.
-// It is a real device of the page's owner account: its own Ed25519 signer, X25519 and X-Wing wrap
+// It is a real device of the page's owner account: its own ML-DSA-65 signer and X-Wing wrap
 // keys in a native SQLite device store, a Chronolog ApplicationSession opened from the host's
 // genesis bootstrap exactly as the agent program opens a page (docs/tutorial/shared/native-page.mjs),
 // and the workspace's own installed @tendriller/core + @chronolog/peer-session (the code the page

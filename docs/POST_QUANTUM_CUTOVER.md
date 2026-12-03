@@ -31,6 +31,7 @@ legacy verifier, algorithm negotiation, or upgrade path.
 - [x] Replace workspace/device and host signing interfaces and validators.
 - [x] Replace OAuth hosted-key and connection handoff encryption.
 - [x] Update broadcasts, SDK types, generated contracts and examples.
+- [x] Disable unqualified private-witness proof profiles and retain signed-history replay.
 - [ ] Pin clean Chronolog archives and package-lock integrity values.
 - [ ] Run required build, declaration, boundary and consumer gates.
 - [ ] Record focused and full test results in the draft PR.

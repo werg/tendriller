@@ -20,8 +20,8 @@ import {
 } from '../../contract/broadcasts.mjs';
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
-const deviceId = '11'.repeat(32);
-const author = '22'.repeat(32);
+const deviceId = '11'.repeat(1952);
+const author = '22'.repeat(1952);
 const baseOptions = { threadId, cwd: '/workspace/project', requestTopics: ['chat'], remote: 'unix://' };
 const ack = id => ({ stdout: `Queued message ${id} for thread ${threadId}.\n`, stderr: '' });
 const rpcError = message => Object.assign(Error('Rejected'), { code: 'CODEX_RPC_REJECTED', rpcCode: -32600, rpcMessage: message });
@@ -62,7 +62,7 @@ function createMockSignalPair(agentPublicKey = deviceId) {
     const other = side === 'native' ? 'browser' : 'native';
     const stop = new AbortController();
     return {
-      identity: { publicKey: side === 'native' ? agentPublicKey : '99'.repeat(32) },
+      identity: { publicKey: side === 'native' ? agentPublicKey : '99'.repeat(1952) },
       signal: stop.signal,
       get status() { return { connectedPeers: peers[side], connectionRevision: 1 }; },
       onStatus(fn) { statusListeners[side].add(fn); return () => statusListeners[side].delete(fn); },
@@ -70,7 +70,7 @@ function createMockSignalPair(agentPublicKey = deviceId) {
       signals: {
         async send(topic, payload, options = {}) {
           const frame = {
-            authorId: side === 'native' ? agentPublicKey : '99'.repeat(32),
+            authorId: side === 'native' ? agentPublicKey : '99'.repeat(1952),
             sessionId: `${side}-session`,
             sequence: ++seq,
             topic,

@@ -48,8 +48,6 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
       (['contract/broadcasts.mjs', 'server/src/broadcasts.ts'].includes(rel) && match[1] === '@chronolog/authority') ||
       // Explicit key handoffs load the portable HPKE owner only when used.
       (['contract/key-envelope.mjs', 'server/src/mcp-crypto.ts'].includes(rel) && match[1] === '@chronolog/peer-session') ||
-      // Fixed, locally pinned proof verification is a kernel capability, with no witness execution on the host.
-      (rel === 'server/src/observation-proof.ts' && match[1] === '@chronolog/peer-session/device-registry-verifier-metered.wasm') ||
       (rel === 'server/src/authority.ts' && match[1] === '@chronolog/peer-session/sqlite-cas.wasm') ||
       (hostedMcpImports.has(rel) && portablePeerSession.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);

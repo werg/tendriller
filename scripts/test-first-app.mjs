@@ -295,7 +295,7 @@ try {
   const devTools = async target => { await target.evaluate(() => { location.hash = '#/system/developer'; }); await expect(target.locator('#result')).toBeVisible({ timeout: 30_000 }); };
   const closeSheet = async target => { await target.keyboard.press('Escape'); await expect(target.locator('dialog[open]')).toHaveCount(0); };
   await expect(saveButton(page)).toBeEnabled({ timeout: 60_000 });
-  const firstKey = await page.locator('#public-key').inputValue(); assert.match(firstKey, /^[a-f0-9]{64}$/);
+  const firstKey = await page.locator('#public-key').inputValue(); assert.match(firstKey, /^[a-f0-9]{3904}$/);
   report.owner_route = process.env.FIRST_APP_NO_SHARED_WORKER === '1' || sqlBrowser ? 'elected' : 'shared-or-elected';
   const screenshot = async (target, label) => { const file = `first-app-${sqlBrowser ? 'sql-' : ''}${label}.png`; await target.screenshot({ path: join(dirname(reportPath), file), fullPage: true }); report.screenshots[label] = file; };
   await screenshot(page, 'desktop-before');
@@ -416,7 +416,7 @@ try {
 
   checkpoint('second profile signs in and is admitted automatically by the first browser');
   const second = await profile({ width: 320, height: 800 });
-  await expect(second.page.locator('#public-key')).toHaveValue(/^[a-f0-9]{64}$/, { timeout: 60_000 });
+  await expect(second.page.locator('#public-key')).toHaveValue(/^[a-f0-9]{3904}$/, { timeout: 60_000 });
   const secondKey = await second.page.locator('#public-key').inputValue(); assert.notEqual(secondKey, firstKey);
   await screenshot(second.page, 'phone-before-admission');
   // Plain sign-in only: the online first browser verifies the host attestation against the pinned key

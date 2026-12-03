@@ -5,7 +5,7 @@ import { mountObservations } from '../../docs/tutorial/shared/observation/panel.
 import { serveObservations } from '../../docs/tutorial/shared/observation/receiver.mjs';
 import { TOPICS, fresh } from '../../docs/tutorial/shared/observation/protocol.mjs';
 
-const app = 'a'.repeat(64), browser = 'b'.repeat(64), native = 'c'.repeat(64);
+const app = 'a'.repeat(64), browser = 'b'.repeat(3904), native = 'c'.repeat(3904);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(predicate) { const end = Date.now() + 1500; while (!predicate()) { assert(Date.now() < end); await sleep(5); } }
 function network() {
@@ -45,7 +45,7 @@ test('receiver validates authenticated identity, exact sample schema and sample 
   t.after(() => receiver.close());
   const payload = sample(clock);
   for (const envelope of [
-    { authorId: 'd'.repeat(64), payload }, { scope: 'e'.repeat(64), payload },
+    { authorId: 'd'.repeat(3904), payload }, { scope: 'e'.repeat(64), payload },
     { payload: { ...payload, fix: { ...payload.fix, accuracyM: 101 } } },
     { payload: { ...payload, fix: { ...payload.fix, sampledAtMs: clock - 1000 } } },
     { payload: { ...payload, fix: { ...payload.fix, sampledAtMs: clock + 2000 } } },
@@ -302,7 +302,7 @@ test('peer retention and finality update the pending operation without a materia
   await until(() => /Retained by peers: 0\. Finalized: false/.test($('#observation-result').textContent));
   assert.equal(inspections, 1);
   // Signed<RetentionStatement>: the authenticated retaining peer is payload.peer (== signer). Own retention is not peer evidence.
-  const row = peer => ({ payload: { applicationId: app, opId, author: browser, envelopeDigest: 'e'.repeat(64), peer, storageId: `storage-${peer.slice(0, 1)}` }, signer: peer, signature: 's'.repeat(128) });
+  const row = peer => ({ payload: { applicationId: app, opId, author: browser, envelopeDigest: 'e'.repeat(64), peer, storageId: `storage-${peer.slice(0, 1)}` }, signer: peer, signature: '0'.repeat(6618) });
   hub.publish(operationId, { ...facts(operationId), retained: [row(browser), row(native)], finalized: true });
   await until(() => /Retained by peers: 1\. Finalized: true\./.test($('#observation-result').textContent));
   assert.equal(inspections, 1, 'The update came from the authenticated notification, not another explicit read.');
