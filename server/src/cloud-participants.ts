@@ -23,7 +23,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, createSigningIdentity, exportSigningIdentity, destroySigningPrivateKey,
-  hexToBytes, importSigningIdentity, type ApplicationSession,
+  decodeRecord, hexToBytes, importSigningIdentity, type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import type { Principal } from './access';
@@ -32,7 +32,7 @@ import type { SignedHostAttestationV2 } from './admissions';
 import { withAuthorityMutation } from './authority';
 import { readControlState } from './control-replay';
 import {
-  canWrite, isAdministrator, isReader, readStoredGenesisBytes, type ControlState,
+  canWrite, isAdministrator, isReader, listCheckpointRows, readStoredGenesisBytes, type ControlState,
 } from './control-state';
 import type { Env } from './env';
 import { envelopeHistory, loadControlCasRows, loadControlOpRows } from './history-archive';
@@ -458,6 +458,7 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
         publicOps: publicOpRows.map(r => r.raw),
         encryptedEnvelopes,
         publicCasNodes: publicCasRows,
+        evidence: listCheckpointRows(t).map(row => decodeRecord<AdmissionEvidence>(row.raw)),
         wasmModule: quickJsWasm,
         sqliteWasmModule: sqliteCasWasm,
         maxSnapshotBytes: 0,
