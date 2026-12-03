@@ -5,7 +5,7 @@
  *   - GET/HEAD /_tendril/cas/sha256-<hash>        public control CAS, public-log mailbox CAS and
  *                                                 published files (owner review applies)
  *   - PUT /_tendril/cas/…, POST /_tendril/cas/batch  owner or `$publications` publishers only
- *   - GET/PUT /_tendril/derivations|audits/…      Ed25519-verified attestations (writers may add)
+ *   - GET/PUT /_tendril/derivations|audits/…      ML-DSA-65-verified attestations (writers may add)
  *   - GET/HEAD /_tendril/trees/sha256-<hash>/*    the served release's `treeRoot` as web content
  *                                                 (upstream `isServableTree`); other trees inert
  *   - POST /_tendril/sync/control                 sync-v3 public facts (`sync-store.ts`)

@@ -113,7 +113,7 @@ test('two pages start (and restart) under one agent program without a busy share
   const agent = { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' };
   await writeFile(join(root, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example', agent, pages: {} }));
   await writeFile(join(agentDir, 'credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example', agent,
-    token: 'ta_' + 'a'.repeat(32), publicKey: signer.publicKey, wrapKey: wrap.publicKey, pqWrapKey: wrap.pqPublicKey }));
+    token: 'ta_' + 'a'.repeat(32), publicKey: signer.publicKey, wrapKey: wrap.publicKey }));
   const ids = ['bbbbbbbbbbbb', 'cccccccccccc'];
 
   const start = async () => {
@@ -130,7 +130,7 @@ test('two pages start (and restart) under one agent program without a busy share
       async pageContext(slug) {
         const [shared, keys] = await Promise.all([ws.signer(), ws.wrapKeys()]);
         const device = await openPageDevice({ path: join(root, '.tendriller/pages', slug, 'device.sqlite'), signer: shared,
-          wrapKey: keys.wrapKey, pqWrapKey: keys.pqWrapKey, create: true });
+          wrapKey: keys.wrapKey,  create: true });
         devices.push(device);
         return { device };
       },

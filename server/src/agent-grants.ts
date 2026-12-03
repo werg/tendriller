@@ -11,11 +11,9 @@ import { closePeerHubStream, type PeerState } from './peers';
 import type { Tendril } from './tendril';
 
 export type AgentEventKind = 'grant' | 'revoked' | 'page-deleted' | 'page-lifecycle' | 'publication' | 'agents-changed';
-export const AGENT_PUBLIC_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
-/** X25519 key-wrap public key, 64 lowercase hex (Chronolog encoding). */
-export const AGENT_WRAP_KEY_RE = /^[0-9a-f]{64}$/;
-/** Hybrid post-quantum X-Wing key-wrap public key: 1216 bytes as lowercase hex. */
-export const AGENT_PQ_WRAP_KEY_RE = /^[0-9a-f]{2432}$/;
+export const AGENT_PUBLIC_KEY_RE = /^[A-Za-z0-9_-]{2602}[AEIMQUYcgkosw048]$/;
+/** X-Wing key-wrap public key, 2432 lowercase hex (Chronolog encoding). */
+export const AGENT_WRAP_KEY_RE = /^[0-9a-f]{2432}$/;
 export const AGENT_HANDLE_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 export const AGENT_BIO_MAX = 160;
 /** Placeholder/unnamed handles that cannot be used by connected agents. */
@@ -210,15 +208,15 @@ export function writeLocalGrant(
   bio: string,
   publicKey: string,
   wrapKey: string,
-  pqWrapKey: string | null,
+
   scopes: AgentScope[],
   grantedBy: 'creator' | 'owner',
 ): LocalAgentGrant {
   const revision = nextRevision(t);
-  t.db.run(`INSERT INTO agent_grants(agent_id,handle,bio,public_key,wrap_key,pq_wrap_key,scopes,revision,granted_by,granted_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+  t.db.run(`INSERT INTO agent_grants(agent_id,handle,bio,public_key,wrap_key,scopes,revision,granted_by,granted_at) VALUES(?,?,?,?,?,?,?,?,?)
     ON CONFLICT(agent_id) DO UPDATE SET handle=excluded.handle,bio=excluded.bio,public_key=excluded.public_key,wrap_key=excluded.wrap_key,
-      pq_wrap_key=excluded.pq_wrap_key,scopes=excluded.scopes,revision=excluded.revision,granted_by=excluded.granted_by,granted_at=excluded.granted_at`,
-    agentId, handle, bio, publicKey, wrapKey, pqWrapKey, JSON.stringify(scopes), revision, grantedBy, t.now());
+      scopes=excluded.scopes,revision=excluded.revision,granted_by=excluded.granted_by,granted_at=excluded.granted_at`,
+    agentId, handle, bio, publicKey, wrapKey,  JSON.stringify(scopes), revision, grantedBy, t.now());
   if (!t.db.get<string | null>('primary_agent_id', null)) {
     t.db.set('primary_agent_id', agentId);
   }
@@ -257,14 +255,13 @@ export async function putAgentGrant(
   bio: string,
   publicKey: string,
   wrapKey: string,
-  pqWrapKey: string | null,
+
   scopes: AgentScope[],
 ): Promise<LocalAgentGrant> {
   if (account !== t.db.get<string | null>('owner_account', null)) throw new HttpError(403, 'forbidden', 'Only the page owner can grant agents');
   if (!AGENT_ID_RE.test(agentId)) throw new HttpError(400, 'invalid_agent');
   if (!AGENT_PUBLIC_KEY_RE.test(publicKey)) throw new HttpError(400, 'invalid_public_key');
   if (!AGENT_WRAP_KEY_RE.test(wrapKey)) throw new HttpError(400, 'invalid_wrap_key');
-  if (pqWrapKey !== null && !AGENT_PQ_WRAP_KEY_RE.test(pqWrapKey)) throw new HttpError(400, 'invalid_pq_wrap_key');
   const cleanHandle = validAgentHandle(handle);
   const cleanBio = validAgentBio(bio);
   const previous = localAgentGrant(t, agentId);
@@ -275,7 +272,7 @@ export async function putAgentGrant(
     const pageHandle = retainProfile ? previous.handle : cleanHandle;
     const pageBio = retainProfile ? previous.bio : cleanBio;
     assertUniquePageHandle(t, pageHandle, agentId);
-    const next = writeLocalGrant(t, agentId, pageHandle, pageBio, publicKey, wrapKey, pqWrapKey, scopes, previous?.granted_by === 'creator' ? 'creator' : 'owner');
+    const next = writeLocalGrant(t, agentId, pageHandle, pageBio, publicKey, wrapKey,  scopes, previous?.granted_by === 'creator' ? 'creator' : 'owner');
     if (!previous) addActivity(t, { kind: 'agent_grant', summary: `The owner granted @${cleanHandle} access`, by: `owner:${account}` });
     return next;
   });
@@ -286,7 +283,7 @@ export async function putAgentGrant(
   } catch (error) {
     t.transaction(() => {
       if (localAgentGrant(t, agentId)?.revision !== grant.revision) return;
-      if (previous) writeLocalGrant(t, agentId, previous.handle, previous.bio, previous.public_key, previous.wrap_key, previous.pq_wrap_key, previous.scopes, previous.granted_by as 'creator' | 'owner');
+      if (previous) writeLocalGrant(t, agentId, previous.handle, previous.bio, previous.public_key, previous.wrap_key,  previous.scopes, previous.granted_by as 'creator' | 'owner');
       else t.db.run('DELETE FROM agent_grants WHERE agent_id=?', agentId);
       if (previousPrimary) t.db.set('primary_agent_id', previousPrimary);
       else t.db.del('primary_agent_id');
@@ -381,8 +378,7 @@ export async function handleAgentGrants(t: Tendril, req: Request, url: URL): Pro
     if (!account) throw new HttpError(403, 'forbidden', 'Only the page owner can grant agents');
     if (typeof body.publicKey !== 'string') throw new HttpError(400, 'invalid_public_key');
     if (typeof body.wrapKey !== 'string') throw new HttpError(400, 'invalid_wrap_key');
-    if (body.pqWrapKey !== undefined && body.pqWrapKey !== null && typeof body.pqWrapKey !== 'string') throw new HttpError(400, 'invalid_pq_wrap_key');
-    const grant = await putAgentGrant(t, account, body.agentId, body.handle, body.bio, body.publicKey, body.wrapKey, body.pqWrapKey ?? null, agentScopes(body.scopes));
+      const grant = await putAgentGrant(t, account, body.agentId, body.handle, body.bio, body.publicKey, body.wrapKey,  agentScopes(body.scopes));
     return json({ agentId: body.agentId, handle: grant.handle, bio: grant.bio, page: t.tid, scopes: grant.scopes, revision: grant.revision, granted_by: grant.granted_by });
   }
   if (url.pathname === '/agent-grant/profile') {

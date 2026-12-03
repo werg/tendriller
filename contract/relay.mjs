@@ -10,7 +10,7 @@ export const PEER_RELAY_LIMITS = Object.freeze({ packetBytes: 64 * 1024, pending
   sessions: 16, sessionsPerParticipant: 4, maxSessions: 512, sessionsPerPrincipal: 8, sessionsPerDevice: 16,
   pairingMs: 30_000, progressMs: 30_000, authorizationMs: 30_000, lifetimeMs: 3_600_000,
   reliablePacketsPerSecond: 2048, livePacketsPerSecond: 128 });
-const identity = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const identity = value => typeof value === 'string' && /^[0-9a-f]{3904}$/.test(value);
 const failure = (code, message) => Object.assign(new Error(message), { name: 'PeerConnectionError', code });
 const assert = (value, message) => { if (!value) throw failure('invalid_relay', message); };
 const hex = bytes => Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
@@ -76,7 +76,7 @@ export function createPeerRelay(sockets, { peerId, remotePeerId, signal, timeout
       pendingPackets: this.#pending.length, queuedPackets: this.#queue.length, bufferedAmount: this.bufferedAmount }); }
     #message(data) {
       if (typeof data === 'string') {
-        assert(byteLength(data) <= 512, 'Relay control exceeds its bound');
+        assert(byteLength(data) <= 16 * 1024, 'Relay control exceeds its bound');
         const value = JSON.parse(data);
         assert(value && typeof value === 'object' && !Array.isArray(value), 'Invalid relay control');
         if (value.t === 'ready') {

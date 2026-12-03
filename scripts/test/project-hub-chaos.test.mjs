@@ -9,6 +9,7 @@
 // Custom seed: HUB_CHAOS_SEED=12345 node --test scripts/test/project-hub-chaos.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import * as p from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createRng, parseSeed } from '../../test/chaos/prng.mjs';
@@ -209,7 +210,7 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
   const widgetIds = ['w-cpu', 'w-lat', 'w-cov', 'w-diff'];
   const decisionIds = [];
   const actionIds = [];
-  const runnerId = `runner-${keys.machineA}-${'1'.repeat(32)}`;
+  const runnerId = `runner-${createHash('sha256').update(keys.machineA).digest('hex')}-${'1'.repeat(32)}`;
   const rooms = ['main', 'agents', 'session-auth', 'review-42'];
   const peerNames = ['laptop', 'phone', 'teammate', 'machineA', 'machineB'];
 

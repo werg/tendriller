@@ -1,7 +1,7 @@
 // Passkey self-admission: the page keyring.
 //
-// A keyring is an ordinary reader-only `$admission` member (`subject: 'keyring'`) whose Ed25519
-// signing key, X25519 wrap key and X-Wing wrap key all derive from one 32-byte secret that only
+// A keyring is an ordinary reader-only `$admission` member (`subject: 'keyring'`) whose ML-DSA-65
+// signing key and X-Wing wrap key derive from one 32-byte secret that only
 // a passkey's WebAuthn PRF output can reproduce. Administrators admit it once and from then on seal
 // every epoch to its public keys like to any member, so rotation needs no passkey prompt.
 //
@@ -19,7 +19,7 @@
 // - `page`: a passkey whose RP ID is the page origin; the secret is its PRF output.
 import {
   bytesToHex, encodeSignedOperation, hexToBytes, hpkeOpenEpochKey, hpkeSealEpochKey, importSigningIdentity,
-  createPqWrapKeyPair, KEY_BOX_SUITE_X25519, KEY_BOX_SUITE_XWING, keyedMapGet, normalizeJsonValue, readLockboxFromSet,
+    createWrapKeyPair, mldsa65PublicKeyFromSeedSync, destroySigningPrivateKey, KEY_BOX_SUITE_XWING, keyedMapGet, normalizeJsonValue, readLockboxFromSet,
   resolveGrantedBox, signOperationCore,
 } from '@chronolog/peer-session';
 
@@ -33,29 +33,9 @@ const DEFAULT_GROUP = 'default';
 const HEX32 = /^[0-9a-f]{64}$/u;
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
 const utf8 = value => new TextEncoder().encode(value);
-const b64urlToHex = value => {
-  const binary = atob(value.replace(/-/gu, '+').replace(/_/gu, '/'));
-  return bytesToHex(Uint8Array.from(binary, char => char.charCodeAt(0)));
-};
-
 async function hkdf(ikm, salt, info, length = 32) {
   const key = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
   return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info: utf8(info) }, key, length * 8));
-}
-
-/** The PKCS#8 wrapping of a raw 32-byte Ed25519 or X25519 private key (RFC 8410). */
-const pkcs8 = (oid, seed) => {
-  const prefix = hexToBytes(`302e020100300506032b65${oid}04220420`);
-  const out = new Uint8Array(prefix.length + 32);
-  out.set(prefix); out.set(seed, prefix.length);
-  return out;
-};
-
-/** A raw private key's public half, from an extractable import. */
-async function publicHex(algorithm, usage, der) {
-  const key = await crypto.subtle.importKey('pkcs8', der, { name: algorithm }, true, usage);
-  const jwk = await crypto.subtle.exportKey('jwk', key);
-  return b64urlToHex(jwk.x);
 }
 
 /**
@@ -70,30 +50,22 @@ export async function keyringPrfSalt(logId) {
 /**
  * Derive a keyring's keys from its 32-byte secret and the page's log id. The same secret on
  * another log yields unrelated keys. Callers zero `secret` afterwards; the returned private keys
- * are non-extractable CryptoKeys except the X-Wing seed, which `wipe()` zeroes.
+ * are owned only by the returned keyring; `wipe()` destroys both private keys.
  */
 export async function deriveKeyringKeys(secret, logId) {
   if (!(secret instanceof Uint8Array) || secret.byteLength < 32) throw failure('KEYRING_SECRET_INVALID', 'The passkey returned no usable secret.');
   if (!HEX32.test(logId ?? '')) throw failure('KEYRING_LOG_ID_INVALID');
   const seed = await hkdf(secret, hexToBytes(logId), 'tendriller/keyring/v1');
-  const edSeed = await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/ed25519');
-  const xSeed = await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/x25519');
-  const pqSeed = await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/xwing');
+  const signingSeed = await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/mldsa65');
+  const wrapSeed = await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/xwing');
   try {
-    const edDer = pkcs8('70', edSeed), xDer = pkcs8('6e', xSeed);
-    const publicKey = await publicHex('Ed25519', ['sign'], edDer);
-    const identity = await importSigningIdentity({ publicKey, privateKey: bytesToHex(edDer) });
-    const wrapPublicKey = await publicHex('X25519', ['deriveBits'], xDer);
-    const wrapPrivateKey = await crypto.subtle.importKey('pkcs8', xDer, { name: 'X25519' }, false, ['deriveBits']);
-    const pq = createPqWrapKeyPair(pqSeed.slice());
-    edDer.fill(0); xDer.fill(0);
-    return Object.freeze({
-      publicKey, identity,
-      wrapKey: Object.freeze({ publicKey: wrapPublicKey, privateKey: wrapPrivateKey }),
-      pqWrapKey: Object.freeze({ publicKey: pq.publicKey, secretKey: pq.secretKey }),
-      wipe() { pq.secretKey.fill(0); },
+    const publicKey = bytesToHex(mldsa65PublicKeyFromSeedSync(signingSeed));
+    const identity = await importSigningIdentity({ publicKey, privateKey: bytesToHex(signingSeed) });
+    const wrapKey = await createWrapKeyPair(wrapSeed);
+    return Object.freeze({ publicKey, identity, wrapKey: Object.freeze(wrapKey),
+      wipe() { wrapKey.privateKey.fill(0); destroySigningPrivateKey(identity.privateKey); },
     });
-  } finally { seed.fill(0); edSeed.fill(0); xSeed.fill(0); pqSeed.fill(0); }
+  } finally { seed.fill(0); signingSeed.fill(0); wrapSeed.fill(0); }
 }
 
 /** Whether an `$admission` member record is a keyring. */
@@ -118,7 +90,7 @@ export function keyringMemberRecord(keys, scope = 'account') {
   return {
     publicKey: keys.publicKey,
     wrapKey: keys.wrapKey.publicKey,
-    pqWrapKey: keys.pqWrapKey.publicKey,
+
     subject: KEYRING_SUBJECT,
     label: checked === 'home' ? HOME_KEYRING_LABEL : KEYRING_LABEL,
     scopes: [`${SCOPE_PREFIX}${checked}`],
@@ -166,7 +138,7 @@ export async function openKeyringBoxes(keysState, keys, logId, getCas) {
       if (!box) continue;
       let key;
       try {
-        key = await hpkeOpenEpochKey(keys.wrapKey.privateKey, keys.wrapKey.publicKey, box, groupScope(logId, group), Number(epoch), keys.pqWrapKey.secretKey);
+        key = await hpkeOpenEpochKey(keys.wrapKey.privateKey, keys.wrapKey.publicKey, box, groupScope(logId, group), Number(epoch));
       } catch { continue; }
       if (typeof entry.keyCommitment === 'string' && entry.keyCommitment !== await commitment(key)) { key.fill(0); continue; }
       out.push({ group, epoch: Number(epoch), key });
@@ -175,12 +147,9 @@ export async function openKeyringBoxes(keysState, keys, logId, getCas) {
   return out.sort((a, b) => a.group.localeCompare(b.group) || a.epoch - b.epoch);
 }
 
-/** One lockbox of `key` for a device, by the rule `chronolog/groups` applies (X-Wing when it can or must). */
-async function sealFor(device, key, scope, epoch, minSuite) {
-  if (device.pqWrapKey) return hpkeSealEpochKey(device.pqWrapKey, key, scope, epoch, KEY_BOX_SUITE_XWING);
-  if (minSuite === KEY_BOX_SUITE_XWING) return null;
-  if (device.wrapKey) return hpkeSealEpochKey(device.wrapKey, key, scope, epoch, KEY_BOX_SUITE_X25519);
-  return null;
+/** One X-Wing lockbox; no classical-only recipients are accepted. */
+async function sealFor(device, key, scope, epoch) {
+  return device.wrapKey ? hpkeSealEpochKey(device.wrapKey, key, scope, epoch, KEY_BOX_SUITE_XWING) : null;
 }
 
 /**
@@ -198,7 +167,7 @@ export async function signKeyringAdmission({ logId, keys, keysState, getCas, att
   const member = {
     publicKey: device.publicKey,
     ...(device.wrapKey ? { wrapKey: device.wrapKey } : {}),
-    ...(device.pqWrapKey ? { pqWrapKey: device.pqWrapKey } : {}),
+
     ...(device.label ? { label: device.label } : {}),
     ...(device.subject ? { subject: device.subject } : {}),
     reader: grant.reader, writer: grant.writer, administrator: grant.administrator, publisher: grant.publisher,

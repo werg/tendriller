@@ -6,8 +6,7 @@ import type { OwnerGrant, SignalPolicyPreset, SnapshotTrustMode } from './admiss
 export interface PageForkOptions {
   /** A destination device may own the fork while the source device signs its origin. */
   readonly creatorPublicKey?: string;
-  readonly wrapKey: string;
-  readonly pqWrapKey?: string;
+  readonly wrapKey: string
   readonly hostKey: string;
   readonly accounts?: readonly string[];
   readonly mode?: 'closed' | 'open';
@@ -34,8 +33,7 @@ export interface PageForkOptions {
 /** The destination's public identity, gathered by a fork transport. */
 export interface PageForkTarget {
   readonly publicKey: string;
-  readonly wrapKey: string;
-  readonly pqWrapKey?: string;
+  readonly wrapKey: string
   readonly hostKey: string;
   readonly accounts?: readonly string[];
   readonly paranoidRequired?: boolean;

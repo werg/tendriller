@@ -293,7 +293,7 @@ sync-v3 CBOR by `readHistoryManifest`).
   recorded).
 - `--preset hosted`: the open page plus hosted MCP. `mcp.connect` mints an OAuth grant and token in the
   isolated host (the synthetic client is configured with `applications:read applications:write`; the
-  grant's X25519 wrap key travels sealed in the token's `wk` claim, as the token endpoint does), seals a
+  grant's X-Wing wrap key travels sealed in the token's `wk` claim, as the token endpoint does), seals a
   fresh hosted identity to it and calls `_tendril/mcp/connect` from an owner tab. `mcp.write` (sometimes at
   the same moment as a visitor's Save), `mcp.read` (sometimes with event history) and `open.fill` (64 agent
   notes, toward the host's 256-op archive segments). Invariants: `mcp-reads-consistent`,

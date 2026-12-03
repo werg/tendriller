@@ -44,8 +44,8 @@ function authorized(t: Tendril, principal: Principal): boolean {
   try { participantIdentity(t, principal); return true; }
   catch { return false; }
 }
-const identifier = (value: string | null): string => {
-  if (!value || !/^[A-Za-z0-9_.:-]{1,160}$/.test(value)) throw new HttpError(400, 'bad_request', 'A bounded channel and peerId are required');
+const identifier = (value: string | null, maximum = 160): string => {
+  if (!value || value.length > maximum || !/^[A-Za-z0-9_.:-]+$/.test(value)) throw new HttpError(400, 'bad_request', 'A bounded channel and peerId are required');
   return value;
 };
 function peers(t: Tendril, channel?: string): PeerEndpoint[] {
@@ -156,7 +156,7 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
   if (req.method !== 'GET' || req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required');
   if (!(req.headers.get('Sec-WebSocket-Protocol') ?? '').split(',').map(value => value.trim()).includes(PEER_RENDEZVOUS_PROTOCOL))
     throw new HttpError(400, 'bad_request', `Rendezvous requires ${PEER_RENDEZVOUS_PROTOCOL}`);
-  const channel = identifier(url.searchParams.get('channel')), peerId = identifier(url.searchParams.get('peerId'));
+  const channel = identifier(url.searchParams.get('channel')), peerId = identifier(url.searchParams.get('peerId'), 3904);
   const existing = peers(t, channel);
   if (existing.length >= 2 || existing.some(p => p.value.ready || p.value.peerId === peerId))
     throw new HttpError(409, 'peer_channel_full', 'A rendezvous has exactly two distinct endpoints');
@@ -198,7 +198,7 @@ export async function openRendezvousHubStream(
     throw new HttpError(403, 'forbidden', 'Rendezvous requires an authorized page or agent identity');
   if (!protocols.includes(PEER_RENDEZVOUS_PROTOCOL))
     throw new HttpError(400, 'bad_request', `Rendezvous requires ${PEER_RENDEZVOUS_PROTOCOL}`);
-  const channel = identifier(url.searchParams.get('channel')), peerId = identifier(url.searchParams.get('peerId'));
+  const channel = identifier(url.searchParams.get('channel')), peerId = identifier(url.searchParams.get('peerId'), 3904);
   const existing = peers(t, channel);
   if (existing.length >= 2 || existing.some(p => p.value.ready || p.value.peerId === peerId))
     throw new HttpError(409, 'peer_channel_full', 'A rendezvous has exactly two distinct endpoints');

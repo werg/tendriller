@@ -5,7 +5,11 @@ import { createAgentClient, describeService, requireService } from '../client.mj
 const application = { id: '12'.repeat(32) };
 const credential = { service: 'https://host.test', token: 'ta_' + 'a'.repeat(32) };
 test('agent registration and page creation schemas reject unknown or malformed fields', () => {
-  assertValid('agentRegistration', { owner: 'owner@example.test', handle: 'laptop', bio: 'Dev agent', publicKey: 'A'.repeat(43), wrapKey: 'ab'.repeat(32) });
+  assertValid('agentRegistration', { owner: 'owner@example.test', handle: 'laptop', bio: 'Dev agent', publicKey: 'A'.repeat(2603), wrapKey: 'ab'.repeat(1216) });
+  for (const publicKey of ['A'.repeat(43), 'A'.repeat(2602), 'A'.repeat(2604), 'A'.repeat(2602) + 'B'])
+    assert.ok(validate('agentRegistration', { owner: 'owner@example.test', handle: 'laptop', publicKey, wrapKey: 'ab'.repeat(1216) }).length, 'reject wrong or noncanonical signing key lengths');
+  for (const wrapKey of ['ab'.repeat(32), 'ab'.repeat(1215), 'AB'.repeat(1216)])
+    assert.ok(validate('agentRegistration', { owner: 'owner@example.test', handle: 'laptop', publicKey: 'A'.repeat(2603), wrapKey }).length);
   assertValid('agentPageCreate', { name: 'Notes' }); assertValid('agentPageCreate', {});
   assertValid('agentPageCreate', { name: 'Board', mode: 'dashboard', application: { id: 'ab'.repeat(32) }, icon: '📋', theme_color: '#165c43' });
   for (const body of [{ mode: 'hosted' }, { application: { id: 'AB'.repeat(32) } }, { application: { id: 'ab'.repeat(32), extra: true } }, { icon: '' }, { theme_color: 'not a color!' }])

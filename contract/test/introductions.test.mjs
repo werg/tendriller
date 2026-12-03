@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPeerIntroductions, createPeersClient } from '../peers.mjs';
 
-const local = 'ab'.repeat(32), remote = 'cd'.repeat(32), other = 'ef'.repeat(32);
+const local = 'ab'.repeat(1952), remote = 'cd'.repeat(1952), other = 'ef'.repeat(1952);
 // Each connection (tab) of a device has its own instance: docs/MULTI_TAB.md.
 const tab = 'tab-aaaaaaaa', remoteTab = 'tab-bbbbbbbb', otherTab = 'tab-cccccccc';
 const instances = { [local]: tab, [remote]: remoteTab, [other]: otherTab };

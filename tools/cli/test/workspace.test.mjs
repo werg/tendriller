@@ -32,7 +32,7 @@ async function host(t, { mode = 'open' } = {}) {
     const json = (status, value) => { response.statusCode = status; response.end(JSON.stringify(value)); };
     const authorized = request.headers.authorization === 'Bearer ' + TOKEN;
     if (request.url === '/api/readiness') return json(200, readiness(origin, mode));
-    if (request.url === '/api/service') return json(200, { contract: 3, core_release: 'test', limits: {}, attestationKey: 'ab'.repeat(32) });
+    if (request.url === '/api/service') return json(200, { contract: 3, core_release: 'test', limits: {}, attestationKey: 'ab'.repeat(1952) });
     if (request.url === '/api/agents' && request.method === 'POST') {
       const value = JSON.parse(body); registered.push(value);
       return json(201, { id: AGENT, handle: value.handle, bio: value.bio ?? '', token: TOKEN, account_state: 'unclaimed' });
@@ -393,7 +393,7 @@ test('account-linked MCP route: workspace key prints register_agent arguments an
   const server = serve((request, response) => {
     seen.push([request.url, request.headers.authorization]);
     response.setHeader('Content-Type', 'application/json');
-    if (request.url === '/api/service') return response.end(JSON.stringify({ contract: 3, core_release: 'test', limits: {}, attestationKey: 'ab'.repeat(32) }));
+    if (request.url === '/api/service') return response.end(JSON.stringify({ contract: 3, core_release: 'test', limits: {}, attestationKey: 'ab'.repeat(1952) }));
     if (request.url === '/api/agent' && request.headers.authorization === 'Bearer ' + token)
       return response.end(JSON.stringify({ id: 'ag_' + 'e'.repeat(26), handle: 'assistant', bio: '', account_state: 'claimed', grants: 0 }));
     response.statusCode = 401; response.end(JSON.stringify({ error: { code: 'unauthorized', message: 'No' } }));

@@ -187,7 +187,7 @@ export function attachHomeUnlockResponder({
         if (event.origin !== parsed.origin || event.source !== child) return;
         const data = event.data;
         if (data?.source !== HOME_UNLOCK_SOURCE || data.logId !== logId || data.nonce !== nonce) return;
-        if (data.type === 'enrolled' && HEX32.test(data.keyring ?? '')) {
+        if (data.type === 'enrolled' && /^[0-9a-f]{3904}$/u.test(data.keyring ?? '')) {
           cleanup();
           resolve({ keyring: data.keyring });
         } else if (data.type === 'enroll-error') {

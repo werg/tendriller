@@ -4,7 +4,7 @@ import { createViewStore, createEffectDispatcher } from '../local.mjs';
 import { canonicalJson, prepareCollaborationCommand, resolveRecipient, consumerCursor, validateConsumerCursor, operationReference } from '../protocol.mjs';
 
 function storage(){const data=new Map();return{get length(){return data.size;},key:i=>[...data.keys()][i]??null,getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)};}
-const signer='a'.repeat(64),app='b'.repeat(64),opId='c'.repeat(64);
+const signer='a'.repeat(3904),app='b'.repeat(64),opId='c'.repeat(64);
 const reference={applicationId:app,author:signer,operationId:'operation',opId};
 test('local drafts and exact proposal references remain independent in two views',()=>{
   const shared=storage(),scope={storage:shared,applicationId:app,profileId:'profile'};
@@ -31,7 +31,7 @@ test('only the authenticated inspection can complete a proposal reference and it
   const session={applicationId:app,identity:{publicKey:signer}},pending=operationReference(session,'operation');
   assert.equal(pending.opId,undefined);assert.equal(pending.author,signer);assert.ok(Object.isFrozen(pending));
   assert.deepEqual(operationReference(session,'operation',reference),reference);
-  for(const changed of [{...reference,applicationId:'d'.repeat(64)},{...reference,author:'e'.repeat(64)},{...reference,operationId:'changed'}])
+  for(const changed of [{...reference,applicationId:'d'.repeat(64)},{...reference,author:'e'.repeat(3904)},{...reference,operationId:'changed'}])
     assert.throws(()=>operationReference(session,'operation',changed),{code:'OPERATION_REFERENCE_CONFLICT'});
   const store=createViewStore({storage:storage(),applicationId:app,profileId:'profile',viewId:'view'});
   assert.throws(()=>store.retainOperation(pending),{code:'OPERATION_SCOPE_MISMATCH'});
@@ -46,7 +46,7 @@ test('owner attribution replaces caller source and endpoint incarnation fences i
 test('recipient selection rejects ambiguity and presence cannot confer authority',()=>{
   const target={kind:'agent',agentBindingId:'reviewer'};
   assert.throws(()=>resolveRecipient(target,[{agentBindingId:'reviewer',deviceId:signer,available:true}]),{code:'RECIPIENT_UNAVAILABLE'});
-  assert.throws(()=>resolveRecipient(target,[{agentBindingId:'reviewer',deviceId:signer,authorized:true},{agentBindingId:'reviewer',deviceId:'b'.repeat(64),authorized:true}]),{code:'RECIPIENT_AMBIGUOUS'});
+  assert.throws(()=>resolveRecipient(target,[{agentBindingId:'reviewer',deviceId:signer,authorized:true},{agentBindingId:'reviewer',deviceId:'b'.repeat(3904),authorized:true}]),{code:'RECIPIENT_AMBIGUOUS'});
 });
 test('consumer cursors bind consumer, filter and exact projection digest, not application ordering',()=>{
   const scope={applicationId:app,consumerId:'worker-a',filterVersion:'filter-v1',revisionDigest:'1'.repeat(64)},cursor=consumerCursor(scope,12);

@@ -29,7 +29,7 @@ Root causes (file references in chronolog `packages/`):
 ## 2. Instrumentation
 
 - Chronolog: `perfCount`/`perfTime`/`perfCounters` in `@chronolog/canonical` (process-wide counters:
-  sha256 bytes, CBOR, Ed25519, VM contexts and calls, kernel and session timings, wire bytes by message type).
+  sha256 bytes, CBOR, ML-DSA-65, VM contexts and calls, kernel and session timings, wire bytes by message type).
 - Chronolog bench: `bench/sync.bench.ts` (`pnpm bench`), JSON results in `bench/results/`.
 - Tendriller server: `Server-Timing` on page, asset, API and control paths, plus an opt-in timing log.
 - Tendriller browser: `performance.mark`/`measure` across the boot path (`tendril:*`), exposed via

@@ -5,7 +5,7 @@ import { PEER_DISCOVERY_PROTOCOL } from '../peers.mjs';
 import { fakeHub, PAGE, TOKEN } from './support/fake-hub.mjs';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const peerId = 'ab'.repeat(32);
+const peerId = 'ab'.repeat(1952);
 
 function fixture(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });

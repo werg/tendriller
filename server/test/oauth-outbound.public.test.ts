@@ -9,14 +9,6 @@ import { applyPlanToAccount } from '../src/billing/entitlements';
 import { route } from '../src/router';
 import { invokeWrappedConnection, mcpConnectExternalProvider, mcpInvokeExternalConnection, mcpListExternalConnections, rekeyWrappedConnection, type OutboundConnectionRow } from '../src/oauth-outbound/routes';
 
-async function importX25519Priv(raw32: Uint8Array): Promise<CryptoKey> {
-  const prefix = new Uint8Array([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22, 0x04, 0x20]);
-  const pkcs8 = new Uint8Array(prefix.length + 32);
-  pkcs8.set(prefix, 0);
-  pkcs8.set(raw32, prefix.length);
-  return crypto.subtle.importKey('pkcs8', pkcs8, { name: 'X25519' }, false, ['deriveBits']);
-}
-
 async function hmacHex(secret: string, body: string): Promise<string> {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body)));
@@ -130,7 +122,7 @@ it('lists the expanded built-in provider catalog and supports BYO custom OAuth 2
   expect(gAuthUrl.searchParams.get('scope')).toBe('https://www.googleapis.com/auth/tasks.readonly');
 });
 
-it('Tier A (agent-held): X25519-seals tokens to agent wrapKey with zero plaintext in D1, wipes on ack, and supports stateless refresh', async () => {
+it('Tier A (agent-held): X-Wing-seals tokens to agent wrapKey with zero plaintext in D1, wipes on ack, and supports stateless refresh', async () => {
   const wrapPair = await generateWrapKeyPair();
   const h = await create({ name: 'Zero-trust sync', agentKeys: { wrapKey: wrapPair.publicKeyHex } });
   const headers = { Cookie: h.session!, 'Content-Type': 'application/json', Origin: BASE };
@@ -189,14 +181,14 @@ it('Tier A (agent-held): X25519-seals tokens to agent wrapKey with zero plaintex
     expect(dbRow?.sealed_handoff).not.toContain('SECRET_TIER_A_ACCESS');
     expect(dbRow?.sealed_handoff).not.toContain('SECRET_TIER_A_REFRESH');
 
-    // Agent fetches & unseals with its private X25519 wrapKey
+    // Agent fetches & unseals with its private X-Wing wrapKey
     const listRes = await agentReq(h.token, 'GET', '/api/agent/connections');
     expect(listRes.status).toBe(200);
     const { connections } = await listRes.json() as { connections: Array<{ id: string; sealed_handoff?: any }> };
     const found = connections.find(c => c.id === started.connection_id);
     expect(found?.sealed_handoff).toBeTruthy();
 
-    const privKey = await importX25519Priv(wrapPair.privateKeyBytes);
+    const privKey = wrapPair.privateKeyBytes;
     const unsealed = await unsealAgentTokens(privKey, wrapPair.publicKeyHex, found!.sealed_handoff, `${started.connection_id}:${h.agent.id}:custom:acme`);
     expect(unsealed.access_token).toBe('SECRET_TIER_A_ACCESS');
     expect(unsealed.refresh_token).toBe('SECRET_TIER_A_REFRESH');
@@ -483,7 +475,7 @@ it('Tier B agent auto-handoff and Hosted MCP tools invoke external connections w
   });
 
   try {
-    // 1. Workspace agent initiates Tier B -> callback X25519-seals K_conn to agent wrapKey -> agent unseals, acks, invokes!
+    // 1. Workspace agent initiates Tier B -> callback X-Wing-seals K_conn to agent wrapKey -> agent unseals, acks, invokes!
     const agStart = await (await agentReq(h.token, 'POST', '/api/agent/connections/connect', {
       provider: 'custom:calapi', tier: 'host-brokered', custody: 'personal', actions: ['http:request'],
     })).json() as { connection_id: string; state: string };
@@ -498,7 +490,7 @@ it('Tier B agent auto-handoff and Hosted MCP tools invoke external connections w
     const agConn = agList.connections.find(c => c.id === agStart.connection_id);
     expect(agConn?.tier).toBe('host-brokered');
     expect(agConn?.sealed_handoff).toBeTruthy();
-    const agPriv = await importX25519Priv(agentWrap.privateKeyBytes);
+    const agPriv = agentWrap.privateKeyBytes;
     const unsealedAg = await unsealAgentTokens(agPriv, agentWrap.publicKeyHex, agConn!.sealed_handoff, `${agStart.connection_id}:${h.agent.id}:custom:calapi`) as unknown as { connection_key: string };
     expect(unsealedAg.connection_key).toBeTruthy();
 

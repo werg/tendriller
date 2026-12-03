@@ -284,7 +284,7 @@ const JOIN_REQUEST_DOMAIN = 'tendriller-join-request-v1';
 /**
  * Deterministic 6-digit out-of-band confirmation code (`482-917`) binding a candidate
  * device's `(logId, publicKey, wrapKey)` so signers can verify identity by voice/QR
- * without comparing 64-hex keys.
+ * without comparing full signing public keys.
  */
 export async function verificationCode(logId, publicKey, wrapKey) {
   const bytes = new TextEncoder().encode(`tendriller-verify:${logId}:${publicKey}:${wrapKey}`);
@@ -294,7 +294,7 @@ export async function verificationCode(logId, publicKey, wrapKey) {
   return `${s.slice(0, 3)}-${s.slice(3)}`;
 }
 
-/** Create and submit an Ed25519-signed peer join request to the blind enrollment relay. */
+/** Create and submit an ML-DSA-65-signed peer join request to the blind enrollment relay. */
 export async function submitJoinRequest({ peers, identity, wrapKey, applicationId, label = 'New device', signal }) {
   const { signRecord, encodeRecord } = await import('@chronolog/peer-session');
   const { authorityRecord } = await import('@tendriller/core/authority');

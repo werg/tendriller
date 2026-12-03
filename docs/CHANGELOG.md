@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-03-post-quantum-application-crypto"></a>
+
+### 2026-12-03 · [Security] Mandatory ML-DSA-65 authentication and X-Wing application encryption
+
+Core `0.3.0-rc.17` · Slug `2026-12-03-post-quantum-application-crypto` · Changelog only
+
+Unreleased hard cutover: application signatures use ML-DSA-65, every recipient wrap key uses X-Wing, and hosted key/token handoffs, broadcasts and tunnels use fixed post-quantum suites. Fresh development identities and databases are required; there is no migration or compatibility mode.
+
+The application identity is one 1952-byte ML-DSA-65 public key with a 32-byte private seed and one 1216-byte X-Wing public key with a 32-byte private seed. Secondary pqWrapKey fields, classical-only lockboxes and Ed25519 JWK broadcasts are removed. Enrollment, relay, discovery, collaboration and helper bounds account for full-size keys and 3309-byte signatures. Tunnels send every payload in a recipient-specific X-Wing envelope inside signed Chronolog signals and retain the 16 KiB frame cap. Verification covers context/key substitution, malformed signatures and envelopes, tampering, owned key lifetime and full serialized wire sizes. OAuth/JOSE, WebAuthn, Web Push and platform TLS remain explicit external boundaries; the JOSE issuer requires RS256 with RSA >=3072 bits. Exact-artifact release and physical-browser qualification remain required.
+
+Reference: [/docs/POST_QUANTUM_SECURITY.md](https://tendriller.dev/docs/POST_QUANTUM_SECURITY.md)
+
 <a id="2026-12-02-per-page-handles-and-repo-templates"></a>
 
 ### 2026-12-02 · [Feature] Project Command Center, Composable Repo Tools, E2EE Live Local Webapp Tunnels, per-page handles & repo templates

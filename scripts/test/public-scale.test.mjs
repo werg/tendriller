@@ -244,7 +244,7 @@ async function coveredPublicSnapshot(snapshotTrust, { withPeers = false } = {}) 
   const readerDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   // An attested public page (Chronolog's open admission does not keep `snapshotTrust` yet).
   const created = await createPageGenesis({
-    identity: writerDev.identity, wrapKey: writerDev.wrapKey.publicKey, hostKey: 'ab'.repeat(32), privateLog: false, snapshotTrust,
+    identity: writerDev.identity, wrapKey: writerDev.wrapKey.publicKey, hostKey: 'ab'.repeat(1952), privateLog: false, snapshotTrust,
     imports: {
       'app/notes': `export default {
         reduce(state, tx) {
@@ -338,7 +338,7 @@ test('coverControl: a trusted snapshot sends no backfill request; an explicit au
 test('after a reload, a device whose adopted frontier settled never downloads the history it covers (covered reconcile, segment skip)', async () => {
   const writerDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createPageGenesis({
-    identity: writerDev.identity, wrapKey: writerDev.wrapKey.publicKey, hostKey: 'ab'.repeat(32), privateLog: false,
+    identity: writerDev.identity, wrapKey: writerDev.wrapKey.publicKey, hostKey: 'ab'.repeat(1952), privateLog: false,
     imports: { 'app/notes': `export default { reduce(state, tx) { return { ok: true, state: { ...(state ?? {}), [tx.payload.key]: tx.payload.value }, events: [] }; } };` },
     topics: { notes: { module: 'app/notes' } },
   });

@@ -626,7 +626,7 @@ export function principalKeys(t: Tendril, principal: Principal): string[] {
     const grant = localAgentGrant(t, current.agentId);
     if (!grant) return [];
     const binary = atob(grant.public_key.replace(/-/g, '+').replace(/_/g, '/'));
-    return binary.length === 32 ? [bytesToHex(Uint8Array.from(binary, char => char.charCodeAt(0)))] : [];
+    return binary.length === 1952 ? [bytesToHex(Uint8Array.from(binary, char => char.charCodeAt(0)))] : [];
   }
   if (!current.accountId) return [];
   return t.db.all<{ public_key: string }>('SELECT public_key FROM member_accounts WHERE account_id = ?', current.accountId).map(row => row.public_key);

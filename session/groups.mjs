@@ -23,15 +23,17 @@ import { keyedMapKeys, matchesPolicy, ownerAccountsOf, policyHolders, privateRed
 export const GROUP_REQUESTS_TOPIC = 'groups.requests';
 export const GROUP_REQUESTS_BINDING = Object.freeze({ module: 'chronolog/groups', export: 'groupRequests' });
 const LABEL = /^[a-z][a-z0-9-]{0,63}$/u;
-const SELECTOR = /^(?:owner|agents|role:(?:admin|writer|reader)|account:[A-Za-z0-9._:@+-]{1,128}|pk:[0-9a-f]{64})$/u;
+const SELECTOR = /^(?:owner|agents|role:(?:admin|writer|reader)|account:[A-Za-z0-9._:@+-]{1,128}|pk:[0-9a-f]{3904})$/u;
 const HEX = /^[0-9a-f]{64}$/u;
+const SIGNING_KEY = /^[0-9a-f]{3904}$/u;
+const WRAP_KEY = /^[0-9a-f]{2432}$/u;
 const failure = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const ROLE_ALIASES = Object.freeze({ admin: 'role:admin', writer: 'role:writer', reader: 'role:reader', administrator: 'role:admin' });
 
 /** One member selector: `owner`, `agents`, `role:admin|writer|reader` (or `admin`...), `account:<id>`, `pk:<hex>` (or a bare key). */
 export function normalizeSelector(value) {
   const raw = typeof value === 'string' ? value.trim() : '';
-  const selector = HEX.test(raw) ? `pk:${raw}` : ROLE_ALIASES[raw] ?? raw.replace(/^role:administrator$/u, 'role:admin');
+  const selector = SIGNING_KEY.test(raw) ? `pk:${raw}` : ROLE_ALIASES[raw] ?? raw.replace(/^role:administrator$/u, 'role:admin');
   if (!SELECTOR.test(selector)) throw failure('group_member_invalid', `Group member "${raw}" is not owner, agents, role:admin|writer|reader, account:<id> or a public key.`);
   return selector;
 }
@@ -176,7 +178,7 @@ export const groupRequests = session => session.topic(GROUP_REQUESTS_TOPIC)?.req
 
 async function putRequest(session, id, payload, recipients) {
   await ensureRequestsTopic(session);
-  const to = [...new Set([selfKey(session), ...recipients])].filter(pk => pk === selfKey(session) || session.member(pk)?.wrapKey || session.member(pk)?.pqWrapKey);
+  const to = [...new Set([selfKey(session), ...recipients])].filter(pk => pk === selfKey(session) || session.member(pk)?.wrapKey);
   const box = await session.sealFor(to, payload);
   const op = await session.submit({ awaitMaterialized: true, updates: [{ topic: GROUP_REQUESTS_TOPIC, input: { action: 'put', id, box } }] });
   const outcome = await op.materialized();
@@ -342,7 +344,7 @@ export async function groupDuties(session) {
           const have = Object.keys(entry.box?.boxes ?? {});
           if (want.some(pk => !have.includes(pk))) { await putRequest(session, id, payload, want); changes++; }
         }
-      } else if (payload.kind === 'remove' && HEX.test(payload.publicKey ?? '')) {
+      } else if (payload.kind === 'remove' && SIGNING_KEY.test(payload.publicKey ?? '')) {
         if (!session.member(payload.publicKey)) { await resolveRequest(session, id); changes++; continue; }
         try {
           await session.removeMember(payload.publicKey, { rotateEpoch: true });

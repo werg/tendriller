@@ -402,7 +402,7 @@ describe('history archive: control tier', () => {
     const aliceDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const metadata = await (await req(`${h.page_url}_tendril/application`, { headers: { Origin: origin(h) } })).json() as { admissionAccounts: string[] };
     const created = await createPageGenesis({
-      identity: aliceDev.identity, wrapKey: aliceDev.wrapKey.publicKey, pqWrapKey: aliceDev.pqWrapKey!.publicKey,
+      identity: aliceDev.identity, wrapKey: aliceDev.wrapKey.publicKey,
       hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey, accounts: metadata.admissionAccounts,
       privateLog: true, snapshotTrust: 'administrators', topics: {},
     } as any);
@@ -416,7 +416,7 @@ describe('history archive: control tier', () => {
       epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
     const member = async () => {
       const m = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-      const op = await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey, pqWrapKey: m.pqWrapKey!.publicKey, reader: true, writer: false });
+      const op = await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey,  reader: true, writer: false });
       await m.close();
       return op.materialized();
     };

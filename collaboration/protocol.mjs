@@ -7,17 +7,21 @@ export function identifier(value, name = 'identity') {
   return value;
 }
 export function signerId(value) {
-  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/u.test(value)) throw new CollaborationError('INVALID_SIGNER');
+  if (typeof value !== 'string' || !/^[a-f0-9]{3904}$/u.test(value)) throw new CollaborationError('INVALID_SIGNER');
+  return value;
+}
+export function hashId(value) {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/u.test(value)) throw new CollaborationError('INVALID_HASH');
   return value;
 }
 /** Only an authenticated journal inspection may supply an authored proposal identity. */
 export function operationReference(session, operationId, inspection) {
-  const applicationId = signerId(session.applicationId), author = signerId(session.identity?.publicKey);
+  const applicationId = hashId(session.applicationId), author = signerId(session.identity?.publicKey);
   if (typeof operationId !== 'string' || !operationId || operationId.length > 512 || /[\u0000-\u001f\u007f]/u.test(operationId)) throw new CollaborationError('INVALID_IDENTITY');
   operationId = typeof session.scopeOperationId === 'function' ? session.scopeOperationId(operationId) : operationId;
   if (inspection && (inspection.applicationId !== applicationId || inspection.author !== author || inspection.operationId !== operationId))
     throw new CollaborationError('OPERATION_REFERENCE_CONFLICT');
-  return Object.freeze({ applicationId, author, operationId, ...(inspection ? { opId: signerId(inspection.opId) } : {}) });
+  return Object.freeze({ applicationId, author, operationId, ...(inspection ? { opId: hashId(inspection.opId) } : {}) });
 }
 
 export const COLLABORATION_PROTOCOL = 'tendriller.collaboration.v1';
@@ -86,7 +90,7 @@ export function prepareCollaborationCommand(endpoint, name, input, deviceId) {
     evidence: 'owner-bound', contextEvidence: 'same-origin-assertion',
     ...Object.fromEntries(['viewId', 'documentPath', 'publicationId', 'runId'].filter(key => context[key] !== undefined)
       .map(key => [key, context[key]])) };
-  if (name === 'collab.request' || name === 'collab.message') return { ...input, source: canonicalJson(source, 2048) };
+  if (name === 'collab.request' || name === 'collab.message') return { ...input, source: canonicalJson(source, 8192) };
   // Result/acknowledgement fences name the original claim, possibly delivered
   // later by another attachment of the same signer. They are checked in SQL.
   if (name === 'collab.claim')

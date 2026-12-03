@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+const nativeKey = 'a'.repeat(3904), browserKey = 'b'.repeat(3904);
+const nativeSession = 'c'.repeat(64), browserSession = 'd'.repeat(64);
 import { serveDataFeeds, useDataFeed } from '../../docs/tutorial/shared/helpers/data-feed.mjs';
 import { mountDevTelemetry, collectDevTelemetry } from '../../docs/tutorial/shared/helpers/dev-telemetry.mjs';
 import {
@@ -43,7 +45,7 @@ function createMockSignalPair() {
       async send(topic, payload, { ttlMs = 45_000, stream } = {}) {
         const issuedAtMs = Date.now();
         const frame = { scope: 'presence-test', topic, authorId: deviceId,
-          sessionId: deviceId + '-session', sequence: ++sequence, issuedAtMs,
+          sessionId: deviceId === nativeKey ? nativeSession : browserSession, sequence: ++sequence, issuedAtMs,
           expiresAtMs: issuedAtMs + ttlMs, payload, ...(stream ? { stream } : {}) };
         deliver(frame);
         return frame;
@@ -108,9 +110,9 @@ function createMockSignalPair() {
   });
 
   return {
-    native: makeSession('native-peer', 'browser-peer'),
-    browser: makeSession('browser-peer', 'native-peer'),
-    link: { native: link('native-peer'), browser: link('browser-peer') },
+    native: makeSession(nativeKey, browserKey),
+    browser: makeSession(browserKey, nativeKey),
+    link: { native: link(nativeKey), browser: link(browserKey) },
     deliver,
   };
 }
@@ -187,9 +189,9 @@ test('streaming preview truncation respects encoded frame bytes for Unicode and 
   const sent = [];
   const session = { signals: { async send(_topic, payload) { sent.push(payload); } } };
   for (const text of ['😀'.repeat(8000), '"\\'.repeat(8000)]) {
-    await streamAgentReply(session, { messageAuthor: 'a'.repeat(64), messageOperationId: 'id', handle: 'atlas', text });
+    await streamAgentReply(session, { messageAuthor: 'a'.repeat(3904), messageOperationId: 'id', handle: 'atlas', text });
     const payload = sent.at(-1);
-    assert.ok(new TextEncoder().encode(JSON.stringify(payload)).length <= 12 * 1024);
+    assert.ok(new TextEncoder().encode(JSON.stringify(payload)).length <= 9 * 1024);
     assert.ok(text.startsWith(payload.text));
     assert.doesNotMatch(payload.text, /[\uD800-\uDBFF]$/u);
   }
@@ -246,7 +248,7 @@ test('mountDevTelemetry streams buffered and live runtime errors to collectDevTe
   t.after(() => { telemetry.close(); collector.close(); native.close(); browser.close(); });
 
   await waitUntil(() => collector.entries().some(e => e.payload?.kind === 'error' && e.payload.entry?.id === 'boot-1'));
-  await waitUntil(() => Boolean(collector.health()['browser-peer']));
+  await waitUntil(() => Boolean(collector.health()[browserKey]));
 
   // Emit a live error after mount.
   const liveErr = { id: 'live-2', at: 2000, kind: 'report', message: 'Chart error' };
@@ -441,14 +443,14 @@ for (const scenario of ['same worker run', 'earlier attachment', 'prior signal s
     const now = Date.now(), changedRun = scenario !== 'same worker run';
     const earlier = {
       scope: 'presence-test', topic: 'agent/presence', authorId: native.identity.publicKey,
-      sessionId: scenario === 'prior signal session' ? 'old-session' : 'native-peer-session',
+      sessionId: scenario === 'prior signal session' ? 'e'.repeat(64) : nativeSession,
       sequence: scenario === 'prior signal session' ? 90 : 1,
       issuedAtMs: now - 1000, expiresAtMs: now + 44_000,
       stream: { streamId: 'assistant', endpointId: 'worker-view', endpointIncarnation: 'old-attachment' },
       payload: { consumerId: 'assistant', runId: 'old-run', role: 'assistant', topics: ['chat'],
         startedAtMs: now - 1000, atMs: now - 1000, state: 'listening' },
     };
-    const stopped = { ...earlier, sessionId: 'native-peer-session', sequence: 2,
+    const stopped = { ...earlier, sessionId: nativeSession, sequence: 2,
       issuedAtMs: now, expiresAtMs: now + 45_000,
       stream: { ...earlier.stream, endpointIncarnation: changedRun ? 'new-attachment' : 'old-attachment' },
       payload: { ...earlier.payload, runId: changedRun ? 'new-run' : 'old-run',

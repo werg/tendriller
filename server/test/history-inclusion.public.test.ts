@@ -11,7 +11,7 @@ async function fixture(privateLog: boolean) {
   const page = await createTestPage();
   const metadata = await (await page.ownerApi('GET', 'application')).json<HostApplication>();
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey!.publicKey,
+  const created = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
     hostKey: metadata.hostAttestationKey!, accounts: metadata.admissionAccounts, privateLog,
     topics: { data: { module: 'chronolog/crdt', export: 'lwwMap' } } });
   const parent = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm,
@@ -21,7 +21,7 @@ async function fixture(privateLog: boolean) {
   expect(response.status).toBe(200);
   const branch = await parent.fork();
   const childDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
-    managedSigner: device.identity, managedWrapKey: device.wrapKey, managedPqWrapKey: device.pqWrapKey! });
+    managedSigner: device.identity, managedWrapKey: device.wrapKey });
   const child = await createApplicationSession({ device: childDevice, genesis: branch.genesisBytes, casNodes: branch.casNodes,
     groupEpochKeys: branch.groupEpochKeys, wasmModule: quickJsWasm });
   await (await parent.setLogTargets({ sources: [{ logId: child.logId, topics: ['$admission', 'data'], importsOnly: true }] })).materialized();

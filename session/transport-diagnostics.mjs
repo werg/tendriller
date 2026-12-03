@@ -4,7 +4,7 @@ export const TRANSPORT_DIAGNOSTIC_LIMIT = 64;
 const phases = new Set(['connecting','connected','disconnected','unavailable','closed']);
 const kinds = new Set(['direct','relay','unknown']);
 const reasons = new Set(['direct_failed','direct_timeout']);
-const peer = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const peer = value => typeof value === 'string' && /^[0-9a-f]{3904}$/.test(value);
 const counter = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const handle = value => typeof value === 'string' && /^[a-z][a-z0-9_-]{1,31}$/.test(value) ? value : null;
 const label = value => typeof value === 'string' && value.length <= 64 && /^[^\u0000-\u001f\u007f]+$/u.test(value.trim()) ? value.trim() : null;

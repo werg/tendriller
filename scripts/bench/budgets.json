@@ -10,9 +10,8 @@
       "counters": {
         "cbor.decode": 164,
         "cbor.encode": 2444,
-        "ed25519.sign": 53,
-        "ed25519.verify": 80,
-        "ed25519.verify.platform": 80,
+        "mldsa65.sign": 53,
+        "mldsa65.verify": 80,
         "kernel.materialize": 68,
         "kernel.publicEvaluation.shared": 65,
         "reducer.metered.attestedAdmission.calls": 107,
@@ -37,7 +36,7 @@
         "vm.query": 56,
         "vm.reduce": 77,
         "vm.verify": 53,
-        "ed25519.memo": 62,
+        "mldsa65.memo": 62,
         "reducer.metered.keyGroups.calls": 62,
         "reducer.metered.keyGroups.fuel": 128
       }
@@ -76,9 +75,8 @@
       "counters": {
         "cbor.decode": 170,
         "cbor.encode": 2456,
-        "ed25519.sign": 53,
-        "ed25519.verify": 83,
-        "ed25519.verify.platform": 83,
+        "mldsa65.sign": 53,
+        "mldsa65.verify": 83,
         "kernel.materialize": 68,
         "kernel.publicEvaluation.shared": 65,
         "reducer.metered.attestedAdmission.calls": 107,
@@ -103,7 +101,7 @@
         "vm.query": 56,
         "vm.reduce": 77,
         "vm.verify": 53,
-        "ed25519.memo": 62,
+        "mldsa65.memo": 62,
         "reducer.metered.keyGroups.calls": 62,
         "reducer.metered.keyGroups.fuel": 128
       }
@@ -116,10 +114,9 @@
       "counters": {
         "cbor.decode": 248,
         "cbor.encode": 3368,
-        "ed25519.memo": 83,
-        "ed25519.sign": 53,
-        "ed25519.verify": 122,
-        "ed25519.verify.platform": 122,
+        "mldsa65.memo": 83,
+        "mldsa65.sign": 53,
+        "mldsa65.verify": 122,
         "kernel.materialize": 68,
         "kernel.publicEvaluation.shared": 86,
         "reducer.metered.attestedAdmission.calls": 170,

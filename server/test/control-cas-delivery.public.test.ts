@@ -10,7 +10,7 @@ import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, createApplicationSession, createPqWrapKeyPair, createSigningIdentity, createWrapKeyPair, openApplicationDevice,
+  bytesToHex, createApplicationSession,  createSigningIdentity, createWrapKeyPair, openApplicationDevice,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
@@ -30,7 +30,7 @@ describe('control CAS delivery', () => {
     const metadata = await (await req(`${h.page_url}_tendril/application`, { headers: { Origin: origin(h) } })).json() as { admissionAccounts?: string[] };
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const created = await createPageGenesis({
-      identity: device.identity, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey?.publicKey,
+      identity: device.identity, wrapKey: device.wrapKey.publicKey,
       hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey, accounts: metadata.admissionAccounts ?? [], privateLog: true, topics: { db: { module: 'chronolog/sql' } },
     } as any);
     const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
@@ -51,7 +51,7 @@ describe('control CAS delivery', () => {
       // Past 64 holders an admission grants through a CAS grant node its op names (`epochBoxesRef`).
       for (let i = 0; i < 80; i++) {
         const identity = await createSigningIdentity(), wrap = await createWrapKeyPair();
-        const member = { publicKey: identity.publicKey, wrapKey: wrap.publicKey, pqWrapKey: createPqWrapKeyPair().publicKey };
+        const member = { publicKey: identity.publicKey, wrapKey: wrap.publicKey };
         expect((await (await admin.admitMember({ ...member, reader: true, writer: true })).materialized()).outcome).toBe('accepted');
         members.push(member);
       }

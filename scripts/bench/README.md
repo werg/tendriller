@@ -91,8 +91,8 @@ waves; 4 of them removed, one key rotation each). Plan and text are deterministi
 
 - **Operations**: the owner tab submits `putNote`/`deleteNote` through
   `window.tendril.application.backend.submit` in batches of 16; any rejection fails the setup.
-- **Members**: each is a synthetic device of the owner account with its own Ed25519 signing key,
-  X25519 wrap key and X-Wing (post-quantum) wrap key. Its signed enrollment proof is POSTed to
+- **Members**: each is a synthetic device of the owner account with its own ML-DSA-65 signing key,
+  X-Wing (post-quantum) wrap key. Its signed enrollment proof is POSTed to
   `_tendril/peers/enrollment` from the owner's page origin, so the host attests it as it attests a
   browser, and the online owner admits it (`session.admitMember`, attested owner-account
   auto-admission). They join as writers (`--large-member-role writer`, set once through the

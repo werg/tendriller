@@ -155,7 +155,7 @@ try {
   async function syntheticMember() {
     const identity = await peerSession.createSigningIdentity();
     const wrap = await peerSession.createWrapKeyPair();
-    return { publicKey: identity.publicKey, wrapKey: wrap.publicKey, ...(pqMembers ? { pqWrapKey: peerSession.createPqWrapKeyPair().publicKey } : {}) };
+    return { publicKey: identity.publicKey, wrapKey: wrap.publicKey };
   }
   const saveState = async () => { state.streams = streams.map(stream => stream.state.emitted); await writeFile(statePath, JSON.stringify(state)); };
 

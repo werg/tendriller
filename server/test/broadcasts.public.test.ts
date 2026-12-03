@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { agentReq, BASE, create, createAgent, inDO, req } from "./helpers";
 import { HUB_PROTOCOL } from "../src/agents";
 import { sha256Hex } from "../src/ids";
-import { verifyBroadcastSignature, type BroadcastPublicJwk, type SignedBroadcast } from "../../contract/broadcasts.mjs";
+import { verifyBroadcastSignature, type BroadcastPublicKey, type SignedBroadcast } from "../../contract/broadcasts.mjs";
 
 async function adminCookie(provider = "github", subject = "broadcast-admin-1"): Promise<string> {
   const accountId = crypto.randomUUID();
@@ -20,8 +20,8 @@ async function adminCookie(provider = "github", subject = "broadcast-admin-1"): 
   return `__Host-tendriller=${token}`;
 }
 
-describe("System-wide Ed25519-signed broadcasts and version inventory", () => {
-  it("signs broadcasts with Ed25519, publishes public keys, serves ETag-cached /api/broadcasts, and revokes cleanly", async () => {
+describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => {
+  it("signs broadcasts with ML-DSA-65, publishes public keys, serves ETag-cached /api/broadcasts, and revokes cleanly", async () => {
     const cookie = await adminCookie("github", "bc-admin-a");
 
     // Publish an agent + dashboard + page_owners broadcast via /api/admin/broadcasts.
@@ -44,12 +44,12 @@ describe("System-wide Ed25519-signed broadcasts and version inventory", () => {
     expect(createdRes.status).toBe(201);
     const created = await createdRes.json() as SignedBroadcast;
     expect(created.payload.id).toMatch(/^bc_[a-z2-7]{26}$/);
-    expect(created.signature.alg).toBe("Ed25519");
+    expect(created.signature.alg).toBe("ML-DSA-65");
 
     // Verify public signing keys at /.well-known/tendriller-broadcast-keys.json and /.well-known/tendriller.json.
     const keysRes = await req("/.well-known/tendriller-broadcast-keys.json", { anonymous: true });
     expect(keysRes.status).toBe(200);
-    const keysDoc = await keysRes.json() as { issuer: string; keys: BroadcastPublicJwk[] };
+    const keysDoc = await keysRes.json() as { issuer: string; keys: BroadcastPublicKey[] };
     expect(keysDoc.issuer).toBe(BASE);
     expect(keysDoc.keys.length).toBeGreaterThanOrEqual(1);
     expect((keysDoc.keys[0] as unknown as Record<string, unknown>).d).toBeUndefined();
@@ -59,7 +59,7 @@ describe("System-wide Ed25519-signed broadcasts and version inventory", () => {
 
     const wellKnown = await (await req("/.well-known/tendriller.json", { anonymous: true })).json() as {
       interfaces: { broadcasts: string; broadcast_keys: string };
-      broadcast_keys: BroadcastPublicJwk[];
+      broadcast_keys: BroadcastPublicKey[];
     };
     expect(wellKnown.interfaces.broadcasts).toBe(`${BASE}/api/broadcasts`);
     expect(wellKnown.interfaces.broadcast_keys).toBe(`${BASE}/.well-known/tendriller-broadcast-keys.json`);
@@ -155,7 +155,7 @@ describe("System-wide Ed25519-signed broadcasts and version inventory", () => {
     }));
     const frame = await received;
     const broadcasts = frame.broadcasts as SignedBroadcast[];
-    const keys = frame.keys as BroadcastPublicJwk[];
+    const keys = frame.keys as BroadcastPublicKey[];
     expect(broadcasts.some(b => b.payload.id === created.payload.id)).toBe(true);
     expect((await verifyBroadcastSignature(broadcasts.find(b => b.payload.id === created.payload.id)!, keys, { issuer: BASE })).valid).toBe(true);
     socket.close(1000, "done");
@@ -170,7 +170,7 @@ describe("System-wide Ed25519-signed broadcasts and version inventory", () => {
 
     // /admin HTML page renders Fleet versions and System broadcasts.
     const adminHtml = await (await req("/admin", { anonymous: true, headers: { Cookie: cookie } })).text();
-    expect(adminHtml).toContain("System broadcasts (Ed25519 signed)");
+    expect(adminHtml).toContain("System broadcasts (ML-DSA-65 signed)");
     expect(adminHtml).toContain("Fleet versions");
     expect(adminHtml).toContain("0.4.3");
 
@@ -210,7 +210,7 @@ describe("System-wide Ed25519-signed broadcasts and version inventory", () => {
     expect(ownerRes.status).toBe(200);
     const ownerFeed = await ownerRes.json() as {
       issuer: string;
-      keys: BroadcastPublicJwk[];
+      keys: BroadcastPublicKey[];
       page: { role: string; agent_count: number };
       broadcasts: SignedBroadcast[];
     };
@@ -270,10 +270,10 @@ describe("System-wide Ed25519-signed broadcasts and version inventory", () => {
     const badSince = await req("/api/changelog?since=not-a-date", { anonymous: true });
     expect(badSince.status).toBe(400);
 
-    // Bundled release broadcasts are automatically Ed25519-signed and present for agents (not dashboard!).
+    // Bundled release broadcasts are automatically ML-DSA-65-signed and present for agents (not dashboard!).
     const agentFeedRes = await req("/api/broadcasts?audience=agents", { anonymous: true });
     expect(agentFeedRes.status).toBe(200);
-    const agentFeed = await agentFeedRes.json() as { keys: BroadcastPublicJwk[]; broadcasts: SignedBroadcast[] };
+    const agentFeed = await agentFeedRes.json() as { keys: BroadcastPublicKey[]; broadcasts: SignedBroadcast[] };
     // A release entry may opt out of the broadcast (`broadcast: false`); take the newest feature that broadcasts.
     const releaseId = cl.entries.find(e => e.broadcast_id !== null)?.broadcast_id ?? null;
     expect(releaseId).toMatch(/^bc_[a-z2-7]{26}$/);

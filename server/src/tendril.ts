@@ -34,7 +34,7 @@ import { Transactions, type CommitEffect } from './transactions';
 import { copyContent, createVersion, deleteUnreferencedContent, fileKey, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
-import { AGENT_PQ_WRAP_KEY_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
+import {  AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
 import { AGENT_ID_RE, newLinkId, newPageKey, sha256Hex, safeEqual } from './ids';
 import type { Features } from './inject';
 import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
@@ -552,9 +552,8 @@ export class Tendril extends DurableObject<Env> {
     const id = req.headers.get("x-tendril-id")!;
     const agentId = req.headers.get(AGENT_HEADER) ?? "", publicKey = req.headers.get("x-tendril-agent-key") ?? "";
     const wrapKey = req.headers.get("x-tendril-agent-wrap-key") ?? "";
-    const pqWrapKey = req.headers.get("x-tendril-agent-pq-wrap-key");
-    if (!AGENT_ID_RE.test(agentId) || !AGENT_PUBLIC_KEY_RE.test(publicKey) || !AGENT_WRAP_KEY_RE.test(wrapKey) ||
-      (pqWrapKey !== null && !AGENT_PQ_WRAP_KEY_RE.test(pqWrapKey))) throw new HttpError(400, "invalid_agent");
+
+    if (!AGENT_ID_RE.test(agentId) || !AGENT_PUBLIC_KEY_RE.test(publicKey) || !AGENT_WRAP_KEY_RE.test(wrapKey)) throw new HttpError(400, "invalid_agent");
     const handle = validAgentHandle(req.headers.get("x-tendril-agent-handle") ?? "");
     const rawBio = req.headers.get("x-tendril-agent-bio") ?? "";
     let decodedBio = rawBio;
@@ -606,7 +605,7 @@ export class Tendril extends DurableObject<Env> {
       if (req.headers.get("x-tendril-agent-custom-profile") === "1") {
         markCustomAgentProfile(this, agentId, true);
       }
-      return writeLocalGrant(this, agentId, handle, bio, publicKey, wrapKey, pqWrapKey, [...AGENT_SCOPES], "creator");
+      return writeLocalGrant(this, agentId, handle, bio, publicKey, wrapKey,  [...AGENT_SCOPES], "creator");
     });
     // The creator grant carries host evidence for the agent's keys from the start.
     await attestGrantedAgent(this, agentId);

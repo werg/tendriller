@@ -13,8 +13,8 @@ import {
   verifyBroadcastSignature,
 } from '../broadcasts.mjs';
 
-test('Ed25519 broadcast signing and verification succeeds and rejects tampering, wrong issuer, or unknown key', async () => {
-  const { kid, publicJwk, privateJwk } = await generateBroadcastKeyPair();
+test('ML-DSA-65 broadcast signing and verification succeeds and rejects tampering, wrong issuer, or unknown key', async () => {
+  const { kid, publicKey, privateKey } = await generateBroadcastKeyPair();
   const payload = {
     schema_version: 1,
     id: 'bc_' + 'a'.repeat(26),
@@ -34,32 +34,32 @@ test('Ed25519 broadcast signing and verification succeeds and rejects tampering,
     expires_at: null,
     superseded_by: null,
   };
-  const signed = await signBroadcastPayload(payload, privateJwk);
-  assert.equal(signed.signature.alg, 'Ed25519');
+  const signed = await signBroadcastPayload(payload, privateKey);
+  assert.equal(signed.signature.alg, 'ML-DSA-65');
   assert.equal(signed.signature.kid, kid);
 
-  const ok = await verifyBroadcastSignature(signed, [publicJwk], { issuer: 'https://tendriller.dev' });
+  const ok = await verifyBroadcastSignature(signed, [publicKey], { issuer: 'https://tendriller.dev' });
   assert.deepEqual(ok, { valid: true, kid });
 
   // Key order inside payload must not matter because canonicalization sorts keys.
   const reordered = { payload: { ...payload, title: payload.title }, signature: signed.signature };
   assert.equal(canonicalizeBroadcastPayload(payload), canonicalizeBroadcastPayload(reordered.payload));
-  assert.equal((await verifyBroadcastSignature(reordered, [publicJwk], { issuer: 'https://tendriller.dev' })).valid, true);
+  assert.equal((await verifyBroadcastSignature(reordered, [publicKey], { issuer: 'https://tendriller.dev' })).valid, true);
 
   // Tampered payload fails verification.
   const tampered = { payload: { ...payload, title: 'Tampered' }, signature: signed.signature };
-  const bad = await verifyBroadcastSignature(tampered, [publicJwk], { issuer: 'https://tendriller.dev' });
+  const bad = await verifyBroadcastSignature(tampered, [publicKey], { issuer: 'https://tendriller.dev' });
   assert.equal(bad.valid, false);
   assert.equal(bad.reason, 'signature_mismatch');
 
   // Wrong issuer fails verification.
-  const wrongIssuer = await verifyBroadcastSignature(signed, [publicJwk], { issuer: 'https://staging.tendriller.dev' });
+  const wrongIssuer = await verifyBroadcastSignature(signed, [publicKey], { issuer: 'https://staging.tendriller.dev' });
   assert.equal(wrongIssuer.valid, false);
   assert.equal(wrongIssuer.reason, 'issuer_mismatch');
 
   // Unknown key fails verification.
   const other = await generateBroadcastKeyPair();
-  const wrongKey = await verifyBroadcastSignature(signed, [other.publicJwk], { issuer: 'https://tendriller.dev' });
+  const wrongKey = await verifyBroadcastSignature(signed, [other.publicKey], { issuer: 'https://tendriller.dev' });
   assert.equal(wrongKey.valid, false);
   assert.equal(wrongKey.reason, 'unknown_key_id');
 });

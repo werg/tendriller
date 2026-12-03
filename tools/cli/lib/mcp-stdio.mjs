@@ -39,7 +39,7 @@ const TOOL_SPECS = [
   },
   {
     name: 'system_broadcasts',
-    description: 'Fetch and verify Ed25519-signed system broadcasts (new capabilities, deprecations, dependency upgrades, security advisories, maintenance notices) matched against this workspace, or acknowledge a broadcast by id.',
+    description: 'Fetch and verify ML-DSA-65-signed system broadcasts (new capabilities, deprecations, dependency upgrades, security advisories, maintenance notices) matched against this workspace, or acknowledge a broadcast by id.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -171,13 +171,13 @@ const TOOL_SPECS = [
       type: 'object',
       properties: {
         channel: { type: 'string', enum: ['chat', 'agents'], default: 'chat' },
-        to: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 64 }, maxItems: 32 },
+        to: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 3904 }, maxItems: 32 },
         text: { type: 'string', minLength: 1, maxLength: 8000 },
         data: {},
         operationId: { type: 'string', minLength: 1, maxLength: 512 },
         inReplyTo: {
           type: 'object',
-          properties: { author: { type: 'string', minLength: 64, maxLength: 64 }, operationId: { type: 'string', minLength: 1, maxLength: 512 } },
+          properties: { author: { type: 'string', minLength: 3904, maxLength: 3904 }, operationId: { type: 'string', minLength: 1, maxLength: 512 } },
           required: ['author', 'operationId'],
           additionalProperties: false,
         },
@@ -196,7 +196,7 @@ const TOOL_SPECS = [
     inputSchema: {
       type: 'object',
       properties: {
-        to: { type: 'string', minLength: 1, maxLength: 64 },
+        to: { type: 'string', minLength: 1, maxLength: 3904 },
         method: { type: 'string', minLength: 1, maxLength: 128 },
         input: {},
         timeoutMs: { type: 'integer', minimum: 500, maximum: 60000, default: 20000 },
@@ -213,12 +213,12 @@ const TOOL_SPECS = [
   {
     name: 'device_approve',
     description: 'Approve a pending device (see page_devices). A new device of an account that is already a member joins at that account\'s role; anyone else as a writer unless `role` says otherwise. Administrator only.',
-    inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{64}$' }, role: { type: 'string', enum: ['reader', 'writer', 'admin'] } }, required: ['publicKey'], additionalProperties: false },
+    inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{3904}$' }, role: { type: 'string', enum: ['reader', 'writer', 'admin'] } }, required: ['publicKey'], additionalProperties: false },
   },
   {
     name: 'device_remove',
     description: 'Remove one device or agent (or deny a pending one) and rotate the page key. Administrator only.',
-    inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{64}$' } }, required: ['publicKey'], additionalProperties: false },
+    inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{3904}$' } }, required: ['publicKey'], additionalProperties: false },
   },
   {
     name: 'account_remove',
@@ -325,12 +325,12 @@ function validateArguments(name, args, tools) {
     if (args.to !== undefined && (!Array.isArray(args.to) || args.to.length > 32 || args.to.some(x => typeof x !== 'string' || !x.trim()))) throw invalid('to must be an array of @handles, public keys, or *');
   }
   if (name === 'agent_ask') {
-    if (typeof args.to !== 'string' || !args.to.trim() || args.to.length > 64) throw invalid('to must be an agent @handle or 64-hex public key');
+    if (typeof args.to !== 'string' || !args.to.trim() || args.to.length > 3904) throw invalid('to must be an agent @handle or 3904-hex public key');
     if (typeof args.method !== 'string' || !args.method.trim() || args.method.length > 128) throw invalid('method required');
     if (args.timeoutMs !== undefined && (!Number.isSafeInteger(args.timeoutMs) || args.timeoutMs < 500 || args.timeoutMs > 60_000)) throw invalid('timeoutMs must be 500..60000');
   }
-  if ((name === 'device_approve' || name === 'device_remove') && (typeof args.publicKey !== 'string' || !/^[0-9a-f]{64}$/u.test(args.publicKey)))
-    throw invalid('publicKey must be the device\'s 64-hex public key (see page_devices)');
+  if ((name === 'device_approve' || name === 'device_remove') && (typeof args.publicKey !== 'string' || !/^[0-9a-f]{3904}$/u.test(args.publicKey)))
+    throw invalid('publicKey must be the device\'s 3904-hex public key (see page_devices)');
   if (name === 'device_approve' && args.role !== undefined && !['reader', 'writer', 'admin'].includes(args.role)) throw invalid('role must be reader, writer or admin');
   if (name === 'account_remove' && (typeof args.accountId !== 'string' || !args.accountId.trim() || args.accountId.length > 256)) throw invalid('Supply the account id (see page_devices)');
   if (name === 'seals_spec_set') {
@@ -427,7 +427,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
         : { self: null, primary_agent_id: null, is_primary: false, agents: [] };
       const resolveTarget = (raw, agents) => {
         if (raw === '*') return '*';
-        if (/^[a-f0-9]{64}$/u.test(raw)) return raw;
+        if (/^[a-f0-9]{3904}$/u.test(raw)) return raw;
         const h = raw.replace(/^@+/u, '').toLowerCase();
         const match = (agents ?? []).find(a => String(a.handle ?? '').toLowerCase() === h);
         if (!match) throw Object.assign(new Error(`No agent @${h} on page ${args.page}.`), { code: 'unknown_agent_handle' });

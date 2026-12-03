@@ -2,7 +2,7 @@
  * Blind store-and-forward mailbox.
  *
  * Private logs: opaque AEAD envelopes only (`mailbox_envelopes`). Public logs:
- * Ed25519-verified public application ops (`mailbox_ops`) and their public CAS
+ * ML-DSA-65-verified public application ops (`mailbox_ops`) and their public CAS
  * nodes (`mailbox_cas`). Every writer (sync-v3 through `sync-store.ts`, which
  * hosted MCP shares) stores through the synchronous functions here, so
  * validation, quota and insert happen without an intervening await.
@@ -33,7 +33,7 @@
  */
 import { bytesToHex, hexToBytes } from '@chronolog/authority';
 import {
-  ANONYMOUS_AUTHOR, decodeEncryptedEnvelope, encryptedEnvelopeDigest, envelopeMailboxSigningBytes, verifyEd25519Sync,
+  ANONYMOUS_AUTHOR, decodeEncryptedEnvelope, encryptedEnvelopeDigest, envelopeMailboxSigningBytes, verifyMLDSA65Sync,
 } from '@chronolog/peer-session/kernel';
 import { participantIdentity, type Principal } from './access';
 import { asBytes, blob, type CasNodeInput } from './bytes';
@@ -278,8 +278,8 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
     if (!Number.isSafeInteger(env.epoch) || env.epoch < 0 || env.epoch > reachedEpoch(state, group)) { refuse('epoch'); continue; }
     const verifyKey = state.control.mailboxVerifyKeys?.[group]?.[String(env.epoch)];
     if (foreignTarget || env.mailboxTag !== undefined || author === ANONYMOUS_HEX) {
-      if (!verifyKey || !(env.mailboxTag instanceof Uint8Array) || env.mailboxTag.length !== 64 ||
-        !verifyEd25519Sync(hexToBytes(verifyKey), envelopeMailboxSigningBytes(env), env.mailboxTag)) { refuse('signature'); continue; }
+      if (!verifyKey || !(env.mailboxTag instanceof Uint8Array) || env.mailboxTag.length !== 3309 ||
+        !verifyMLDSA65Sync(hexToBytes(verifyKey), envelopeMailboxSigningBytes(env), env.mailboxTag)) { refuse('signature'); continue; }
     }
     if (!foreignTarget && author !== ANONYMOUS_HEX && !canWrite(state, author)) { refuse('auth'); continue; }
     if (!quota.makeRoom(raw.byteLength)) { refuse('quota'); continue; }

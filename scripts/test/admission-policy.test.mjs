@@ -1,5 +1,5 @@
 // Admission policy flows (paranoid mode, invites, an account's devices, grants, snapshot trust,
-// fuel) over the admission wire contract, with real Chronolog sessions, Ed25519 signatures, HPKE lockboxes, and a blind TopicKernel host.
+// fuel) over the admission wire contract, with real Chronolog sessions, ML-DSA-65 signatures, HPKE lockboxes, and a blind TopicKernel host.
 // The host double never holds data keys and never signs membership.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -443,9 +443,8 @@ test('an agent admitted while two administrator devices are online unseals its e
   } finally { await w.close(); }
 });
 
-test('a member without a PQ wrap key can open the lockbox sealed for it in an X-Wing epoch', async () => {
-  // Chronolog serializes X25519 lockboxes without `suite`; the $keys reducer must not label such a
-  // box with the epoch's (X-Wing) suite, or no device can ever open it (keyState 'pending-unseal').
+test('every admitted member opens an X-Wing lockbox without a secondary wrapping identity', async () => {
+  // The one mandatory wrapping identity works across enrollment and epoch rotation.
   const chronolog = await import('@chronolog/peer-session');
   const w = await world();
   try {
@@ -456,23 +455,22 @@ test('a member without a PQ wrap key can open the lockbox sealed for it in an X-
     const epoch = first.session.currentEpoch();
     const member = await openApplicationDevice({ store: new MemoryStore(), create: true });
     await first.session.admitMember({ publicKey: member.identity.publicKey, wrapKey: member.wrapKey.publicKey,
-      label: 'classical-only member', subject: 'agent', reader: true, writer: true, administrator: false });
+      label: 'X-Wing member', subject: 'agent', reader: true, writer: true, administrator: false });
     const keys = first.session.keysState();
     const entry = keys.epochs?.[String(epoch)] ?? Object.values(keys.groups ?? {})[0]?.epochs?.[String(epoch)];
     assert.ok(entry, `epoch ${epoch} in keysState: ${JSON.stringify(Object.keys(keys))}`);
     const box = keyedMapGet(entry.boxes, member.identity.publicKey);
     assert.ok(box, 'a lockbox was sealed for the member');
-    const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, first.session.logId, epoch, member.pqWrapKey?.secretKey)
+    const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, first.session.logId, epoch)
       .catch(error => error);
-    assert.ok(opened instanceof Uint8Array, `the member opens its lockbox (epoch suite ${entry.suite ?? 'x25519'}, box suite ${box.suite ?? 'x25519'}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
+    assert.ok(opened instanceof Uint8Array, `the member opens its lockbox (epoch suite ${entry.suite ?? 'missing'}, box suite ${box.suite ?? 'missing'}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
     if (typeof chronolog.epochKeyCommitmentV2 === 'function') assert.equal(chronolog.epochKeyCommitmentV2(opened), entry.keyCommitment);
     await member.close();
   } finally { await w.close(); }
 });
 
-test('a classical X25519 lockbox granted into an X-Wing epoch (grantBoxes, as backfill does) still opens', async () => {
-  // Every lockbox names its suite: a classical box granted into an X-Wing epoch keeps its own
-  // suite (never relabeled from the epoch) and opens, as long as the group's minSuite allows it.
+test('backfilled X-Wing lockboxes open and reject a classical suite downgrade', async () => {
+  // Every lockbox names the sole supported suite and authenticates log/epoch context.
   const chronolog = await import('@chronolog/peer-session');
   const w = await world();
   try {
@@ -481,18 +479,21 @@ test('a classical X25519 lockbox granted into an X-Wing epoch (grantBoxes, as ba
     await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'PQ device admitted');
     const epoch = first.session.currentEpoch(), logId = first.session.logId;
     const ownBox = keyedMapGet(first.session.keysState().groups.default.epochs[String(epoch)].boxes, first.device.identity.publicKey);
-    const epochKey = await chronolog.hpkeOpenEpochKey(first.device.wrapKey.privateKey, first.device.wrapKey.publicKey, ownBox, logId, epoch, first.device.pqWrapKey?.secretKey);
+    const epochKey = await chronolog.hpkeOpenEpochKey(first.device.wrapKey.privateKey, first.device.wrapKey.publicKey, ownBox, logId, epoch);
     const member = await openApplicationDevice({ store: new MemoryStore(), create: true });
     await first.session.admitMember({ publicKey: member.identity.publicKey, wrapKey: member.wrapKey.publicKey,
-      label: 'classical-only member', subject: 'agent', reader: true, writer: true, administrator: false });
-    const classical = await chronolog.hpkeSealEpochKey(member.wrapKey.publicKey, epochKey, logId, epoch);
+      label: 'X-Wing member', subject: 'agent', reader: true, writer: true, administrator: false });
+    const lockbox = await chronolog.hpkeSealEpochKey(member.wrapKey.publicKey, epochKey, logId, epoch);
+    await assert.rejects(chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey,
+      { ...lockbox, suite: 'hpke-x25519-aes256gcm' }, logId, epoch));
+    await assert.rejects(chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, lockbox, logId, epoch + 1));
     await first.session.submit({ awaitMaterialized: true, updates: [{ topic: '$keys',
-      input: { action: 'grantGroupBoxes', member: member.identity.publicKey, epochBoxes: { [String(epoch)]: classical }, replace: true } }] });
+      input: { action: 'grantGroupBoxes', member: member.identity.publicKey, epochBoxes: { [String(epoch)]: lockbox }, replace: true } }] });
     const entry = first.session.keysState().groups.default.epochs[String(epoch)];
     const box = keyedMapGet(entry.boxes, member.identity.publicKey);
-    const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, logId, epoch, member.pqWrapKey?.secretKey)
+    const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, logId, epoch)
       .catch(error => error);
-    assert.ok(opened instanceof Uint8Array, `the member opens its granted lockbox (epoch suite ${entry.suite ?? 'x25519'}, stored box suite ${box.suite ?? 'x25519'}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
+    assert.ok(opened instanceof Uint8Array, `the member opens its granted lockbox (epoch suite ${entry.suite ?? 'missing'}, stored box suite ${box.suite ?? 'missing'}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
     await member.close();
   } finally { await w.close(); }
 });
@@ -883,7 +884,7 @@ test("a new page's genesis is metered by default: no fuel policy, every binding 
 test('every page is metered by default (page code and control bindings); trusted is an explicit opt-in', async () => {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const genesisOf = async (options) => decodeLogGenesis((await createPageGenesis({
-    identity: device.identity, wrapKey: device.wrapKey.publicKey, hostKey: 'ab'.repeat(32), ...options,
+    identity: device.identity, wrapKey: device.wrapKey.publicKey, hostKey: 'ab'.repeat(1952), ...options,
   })).genesisBytes);
   const imports = { 'app/x': 'export default { reduce: (s) => ({ ok: true, state: s }) }' };
   const unmeteredBindings = (g) => Object.entries(g.initialTopics.$reducers?.topics ?? {}).filter(([, b]) => b?.fuel === 'unmetered').map(([t]) => t);

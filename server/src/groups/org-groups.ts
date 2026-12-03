@@ -429,7 +429,7 @@ export async function handlePageGroups(t: Tendril, req: Request, sub: string, pr
     }, 200, { 'Cache-Control': 'no-store' });
   }
 
-  const ackMatch = /^groups\/departures\/([a-f0-9]{64})\/ack$/.exec(sub);
+  const ackMatch = /^groups\/departures\/([a-f0-9]{3904})\/ack$/.exec(sub);
   if (ackMatch && m === 'POST') {
     const pk = ackMatch[1]!;
     const state = await readControlState(t);

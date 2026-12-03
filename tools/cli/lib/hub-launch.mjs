@@ -24,10 +24,10 @@ export async function localHubRunner(publicKey, directory = join(homedir(), '.te
     finally { await unlink(temporary); }
     hostId = await readFile(identity, 'utf8');
   }
-  if (!/^[a-f0-9]{32}$/.test(hostId) || !/^[a-f0-9]{64}$/.test(publicKey)) {
+  if (!/^[a-f0-9]{32}$/.test(hostId) || !/^[a-f0-9]{3904}$/.test(publicKey)) {
     throw error('hub_runner_identity_invalid', 'The local Hub runner identity is invalid.');
   }
-  return { id: `runner-${publicKey}-${hostId}`, directory };
+  return { id: `runner-${createHash('sha256').update(publicKey).digest('hex')}-${hostId}`, directory };
 }
 
 /** Filesystem exclusion also covers a restarted or replaying runner on this machine. */

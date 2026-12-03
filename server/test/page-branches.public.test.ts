@@ -72,7 +72,7 @@ it('initializes an open page fork from its signed origin and relays original par
   const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const parentWriter = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const parent = await createLogGenesis({ privateLog: true,
-    creator: { publicKey: owner.identity.publicKey, wrapKey: owner.wrapKey.publicKey, pqWrapKey: owner.pqWrapKey!.publicKey,
+    creator: { publicKey: owner.identity.publicKey, wrapKey: owner.wrapKey.publicKey,
       reader: true, writer: true, administrator: true, publisher: true },
     topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } },
   });
@@ -84,16 +84,16 @@ it('initializes an open page fork from its signed origin and relays original par
   try {
     await source.rotateEpoch({ newEpochKey: parent.epoch0Key!, authorTimestampMs: 50n });
     await source.admitMember({ publicKey: parentWriter.identity.publicKey, wrapKey: parentWriter.wrapKey.publicKey,
-      pqWrapKey: parentWriter.pqWrapKey!.publicKey, reader: true, writer: true, authorTimestampMs: 100n });
+       reader: true, writer: true, authorTimestampMs: 100n });
     await peer.mergeFacts(await source.exportFacts());
     await (await peer.command('notes:set', { key: 'example', value: 'PRIVATE_PARENT_BRANCH_VALUE' },
       { operationId: 'parent-change', authorTimestampMs: 200n })).materialized();
     await source.mergeFacts(await peer.exportFacts());
     const prepared = await createPageFork(source, { mode: 'open', keepParentWriters: true, label: 'Host branch test',
       hostKey: metadata.hostAttestationKey!, accounts: metadata.admissionAccounts,
-      wrapKey: owner.wrapKey.publicKey, pqWrapKey: owner.pqWrapKey!.publicKey });
+      wrapKey: owner.wrapKey.publicKey });
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
-      managedSigner: owner.identity, managedWrapKey: owner.wrapKey, managedPqWrapKey: owner.pqWrapKey! });
+      managedSigner: owner.identity, managedWrapKey: owner.wrapKey });
     child = await createApplicationSession({ device, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
       epochKeys: new Map([[0, prepared.epoch0Key!]]), wasmModule: quickJsWasm });
     await child.initializeBranchKeys(prepared.groupEpochKeys, { operationId: 'child-key' });

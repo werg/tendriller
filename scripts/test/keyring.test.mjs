@@ -1,5 +1,5 @@
 // Passkey self-admission (session/keyring.mjs + the admission controller's keyring actions) with
-// real Chronolog sessions, Ed25519 signatures, X-Wing lockboxes and the blind TopicKernel host
+// real Chronolog sessions, ML-DSA-65 signatures, X-Wing lockboxes and the blind TopicKernel host
 // double. A random 32-byte secret stands in for the passkey's per-page secret.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,8 +17,7 @@ test('keyring keys derive deterministically per log, and the member record is re
   const [one, two, other] = await Promise.all([deriveKeyringKeys(s, logA), deriveKeyringKeys(s, logA), deriveKeyringKeys(s, logB)]);
   assert.equal(one.publicKey, two.publicKey);
   assert.equal(one.wrapKey.publicKey, two.wrapKey.publicKey);
-  assert.equal(one.pqWrapKey.publicKey, two.pqWrapKey.publicKey);
-  assert.equal(one.pqWrapKey.publicKey.length, 2432);
+  assert.equal(one.wrapKey.publicKey.length, 2432);
   assert.notEqual(one.publicKey, other.publicKey, 'another log gets an unrelated keyring');
   assert.notEqual(one.wrapKey.publicKey, other.wrapKey.publicKey);
   const record = keyringMemberRecord(one, 'page');
@@ -29,6 +28,7 @@ test('keyring keys derive deterministically per log, and the member record is re
   assert.notEqual(hex(await keyringPrfSalt(logA)), hex(await keyringPrfSalt(logB)));
   await assert.rejects(deriveKeyringKeys(new Uint8Array(4), logA), { code: 'KEYRING_SECRET_INVALID' });
   one.wipe(); two.wipe(); other.wipe();
+  assert.ok(one.wrapKey.privateKey.every(byte => byte === 0));
 });
 
 test('a new owner device lets itself in with the passkey while no member is online, and reads the page', async () => {

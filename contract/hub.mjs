@@ -19,7 +19,7 @@ const pageId = value => typeof value === 'string' && /^[a-z2-7]{12}$/.test(value
 
 /** Split a stream path into its route and query; only hub-served routes are accepted. */
 export function validateHubPath(path) {
-  if (typeof path !== 'string' || path.length > 2048) fail('invalid_hub_path', 'Expected a bounded hub stream path');
+  if (typeof path !== 'string' || path.length > 8192) fail('invalid_hub_path', 'Expected a bounded hub stream path');
   const [route, query = ''] = path.split('?', 2);
   if (!HUB_PATHS.includes(route) || /[#\s]/.test(query)) fail('invalid_hub_path', `The hub serves only ${HUB_PATHS.join(', ')}`);
   return path;

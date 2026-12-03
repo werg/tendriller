@@ -73,7 +73,7 @@ async function privatePage(members: number, snapshotTrust?: 'verify' | 'administ
   const alice = await open(aliceDev), bob = await open(bobDev);
   for (let i = 0; i < members; i++) {
     const m = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-    await (await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey, pqWrapKey: m.pqWrapKey!.publicKey, reader: true, writer: false })).materialized();
+    await (await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey,  reader: true, writer: false })).materialized();
     await m.close();
   }
   await syncWithHost(h, alice);
@@ -117,7 +117,7 @@ describe('control snapshot bundles on the blind host', () => {
       // One newer control op: the bootstrap carries the bundle and only the ops it does not cover
       // (the covered ones left the page object for history segments); the device folds the newer one.
       const late = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-      await (await alice.admitMember({ publicKey: late.identity.publicKey, wrapKey: late.wrapKey.publicKey, pqWrapKey: late.pqWrapKey!.publicKey, reader: true, writer: true })).materialized();
+      await (await alice.admitMember({ publicKey: late.identity.publicKey, wrapKey: late.wrapKey.publicKey,  reader: true, writer: true })).materialized();
       await syncWithHost(h, alice);
       await inDO(h.id, async t => archiveHistory(t, (await readControlState(t))!));
       await inDO(h.id, t => { t.ctx.abort('Control snapshot cold restart'); }).catch(() => {});

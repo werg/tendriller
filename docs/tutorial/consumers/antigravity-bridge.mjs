@@ -1154,7 +1154,7 @@ export async function consumeAntigravityRequests({
 
 /**
  * Deliver verified, applicable Tendriller platform broadcasts to Antigravity.
- * Re-verifies Ed25519 signatures, matches installed versions/expiry, deduplicates by ID,
+ * Re-verifies ML-DSA-65 signatures, matches installed versions/expiry, deduplicates by ID,
  * and NEVER auto-acknowledges (`broadcastAcknowledged: false`).
  */
 export async function consumeAntigravityBroadcasts({

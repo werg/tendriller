@@ -123,7 +123,7 @@ async function listen(handler) {
 for (const viewport of [{ width: 1100, height: 900 }, { width: 320, height: 760 }]) {
   test(`fork panel transfers private state to a target-owned Worker, announces after initialization and reloads at ${viewport.width}px`, async t => {
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-    const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey.publicKey,
+    const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
       hostKey, accounts, topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } } });
     const source = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes,
       epochKeys: new Map([[0, genesis.epoch0Key]]) });

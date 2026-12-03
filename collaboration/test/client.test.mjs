@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createCollaborationClient } from '../client.mjs';
 import { createEffectDispatcher } from '../local.mjs';
 
-const signer = 'a'.repeat(64), app = 'c'.repeat(64), opId = '1'.repeat(64);
+const signer = 'a'.repeat(3904), app = 'c'.repeat(64), opId = '1'.repeat(64);
 const inspection = (operationId='original',author=signer) => ({applicationId:app,author,operationId,opId:opId,stored:true,pending:'materializer',materialized:null,retained:[],finalized:false,excluded:false});
 test('a client cannot silently select a different run than its owner binding', () => {
   assert.throws(()=>createCollaborationClient({session:{command(){},query(){}},endpoint:{context:{runId:'bound-run'}},runId:'other-run'}),{code:'RUN_SCOPE_MISMATCH'});
@@ -31,7 +31,7 @@ test('generated request identities and submitted input remain immutable across a
   const client=createCollaborationClient({session,store:{writeDraft(value){retained=value;},retainOperation(_reference,value){retained=value;}}});
   const input={kind:'review',title:'Review',input:{proposal:1},target:{kind:'signer',deviceId:signer},slots:[{slotId:'main',eligibleSigners:[signer]}]};
   const promise=client.request(input,{operationId:'original'});await waiting;
-  input.slots[0].eligibleSigners.push('b'.repeat(64));input.input.proposal=2;release();
+  input.slots[0].eligibleSigners.push('b'.repeat(3904));input.input.proposal=2;release();
   const operation=await promise;
   assert.match(operation.identities.interactionId,/^[0-9a-f-]{36}$/u);
   assert.equal(operation.identities.taskId,operation.identities.interactionId);
@@ -40,7 +40,7 @@ test('generated request identities and submitted input remain immutable across a
   assert.deepEqual(submitted.input.slots[0].eligibleSigners,[signer]);assert.equal(submitted.input.input,'{"proposal":1}');
   assert.equal(operation.reference.opId,'1'.repeat(64));assert.ok(Object.isFrozen(operation));
   assert.throws(()=>{operation.identities.interactionId='replacement';},TypeError);
-  assert.throws(()=>{operation.submission.input.slots[0].eligibleSigners.push('c'.repeat(64));},TypeError);
+  assert.throws(()=>{operation.submission.input.slots[0].eligibleSigners.push('c'.repeat(3904));},TypeError);
 });
 
 test('uncertain commands expose every generated identity even when a transport error is frozen', async () => {
@@ -95,7 +95,7 @@ test('a lost command response preserves its exact handle and retry uses only its
 });
 
 test('inspection verifies original authenticated proposal and actor rather than caller-supplied labels', async () => {
-  const other='b'.repeat(64),calls=[],retried=[];let state=inspection('original',other);
+  const other='b'.repeat(3904),calls=[],retried=[];let state=inspection('original',other);
   const session={applicationId:app,identity:{publicKey:signer},command(){},query(){},
     operations:{get:async id=>{calls.push(id);return state?{inspect:()=>state}:null;},async retry(id){retried.push(id);}}};
   const client=createCollaborationClient({session}),reference={applicationId:app,author:other,operationId:'original',opId:opId};
