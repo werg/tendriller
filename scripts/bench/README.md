@@ -41,7 +41,7 @@ paint, and the cost of a first `readView()` plus a full `readEvents` loop (`read
 
 Results are written as JSON to `test-results/bench/` (gitignored) after every
 scenario, so a failing scenario is recorded (`scenarios.<name>.error`, `failures`)
-without losing the others. Any failed scenario makes the benchmark and budget gate exit unsuccessfully, including scenarios without timing budgets. The console report has the metric table, boot phases,
+without losing the others. Convergence observes unique note titles independently of card metadata; missing local or remote rendering fails after a bounded wait. Any failed scenario makes the benchmark and budget gate exit unsuccessfully, including scenarios without timing budgets and load/readiness timeouts. The console report has the metric table, boot phases,
 the representative cold and warm waterfalls, and the busiest host endpoints.
 `environment.loadAverageAtStart/AtEnd` record machine load; the run warns when
 the load average exceeds half the CPU count, because then absolute numbers are

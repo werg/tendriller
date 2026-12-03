@@ -226,6 +226,8 @@ setInterval(() => {
     result.scenarios[name] = { runs: loads.map(({ waterfall, hostItems, ...load }) => ({ ...load, hostRoutes: aggregateRoutes(hostItems) })),
       summary, phases, counters, representative: { run: loads.indexOf(representative), waterfall: representative.waterfall,
         hostRoutes: aggregateRoutes(representative.hostItems) } };
+    const timedOut = loads.filter(load => load.timedOut);
+    if (timedOut.length) throw Error(`${name}: ${timedOut.length} load(s) timed out: ${timedOut[0].timedOut}`);
     log(`bench: ${name}: dataRendered median ${summary.dataRendered?.median} ms p90 ${summary.dataRendered?.p90} ms`);
   };
   const coldLoad = async (slug, expected, label, { viewport, cpu = throttle.cpu, initScript, timeoutMs } = {}) => {
@@ -292,7 +294,8 @@ setInterval(() => {
       const text = `${name} ${index} ${randomUUID()}`;
       const remote = warm.page.evaluate(text => window.__bench.waitForText(text), text).catch(() => null);
       const sample = await author(text, index);
-      const remoteAt = await Promise.race([remote, sleep(60_000).then(() => null)]);
+      const remoteAt = await remote;
+      if (remoteAt === null) throw Error(`${name}: note did not render on the receiving browser`);
       samples.push({ ...sample, remoteMs: remoteAt === null ? null : remoteAt - sample.t0 });
       await sleep(250);
     }
@@ -313,6 +316,7 @@ setInterval(() => {
         const t0 = Date.now(); document.querySelector('#note').value = text; document.querySelector('#form').requestSubmit(); return t0;
       }, text);
       const localAt = await local;
+      if (localAt === null) throw Error('converge: note did not render on the authoring browser');
       return { t0, localMs: localAt === null ? null : localAt - t0 };
     });
     result.scenarios.converge = { ...outcome, summary: { localMs: summarize(outcome.samples.map(s => s.localMs)), remoteMs: summarize(outcome.samples.map(s => s.remoteMs)) },
