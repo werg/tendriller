@@ -151,8 +151,13 @@ async function claimAndCheck(page, handle, account) {
   stage = 'Home page open after owner claim';
   const [opened] = await Promise.all([page.context().waitForEvent('page'), openLink.click()]);
   try {
-    await opened.waitForURL(handle.page_url, { waitUntil: 'domcontentloaded' });
-    assert.equal(opened.url(), handle.page_url, 'The Home link opens the exact claimed page.');
+    // Home supplies its canonical origin as a non-secret hint. A child may
+    // consume it, while this empty created page keeps it in the fragment.
+    const hinted = new URL(handle.page_url);
+    hinted.hash = `home-origin=${encodeURIComponent(account.home.origin)}`;
+    const destinations = new Set([handle.page_url, hinted.href]);
+    await opened.waitForURL(url => destinations.has(url.href), { waitUntil: 'domcontentloaded' });
+    assert(destinations.has(opened.url()), 'The Home link opens the exact claimed page with only its expected Home-origin hint.');
   } finally { await opened.close(); }
   await homeReady(page, account);
 }
