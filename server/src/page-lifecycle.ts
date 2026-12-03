@@ -405,6 +405,7 @@ export async function activeLimitError(env: Env, accountId: string, quota: 'acti
 export async function archiveForHeadroom(env: Env, accountId: string, now = Date.now()): Promise<boolean> {
   const candidates = await env.ACCOUNTS.prepare(`SELECT id FROM tendrils WHERE owner_account = ? AND state = 'active' AND pinned = 0
       AND host_data_deleted_at IS NULL AND COALESCE(last_active_at, created_at) < ?
+      AND NOT EXISTS (SELECT 1 FROM home_tendrils h WHERE h.tendril_id = tendrils.id)
     ORDER BY COALESCE(last_active_at, created_at) ASC, id ASC LIMIT ?`).bind(accountId, now - HEADROOM_IDLE, CHECK_BATCH).all<{ id: string }>();
   for (const { id } of candidates.results) {
     const response = await pageCall(env, id, 'archive', { reason: 'headroom', by: 'automatic', idle_since: now - HEADROOM_IDLE });
@@ -433,7 +434,9 @@ export async function runQuotaCheck(env: Env, accountId: string, { now = Date.no
   const archived: string[] = [];
   const deleted: string[] = [];
   const idle = await env.ACCOUNTS.prepare(`SELECT id FROM tendrils WHERE owner_account = ? AND state = 'active' AND pinned = 0
-      AND COALESCE(last_active_at, created_at) < ? ORDER BY COALESCE(last_active_at, created_at) ASC LIMIT ?`)
+      AND COALESCE(last_active_at, created_at) < ?
+      AND NOT EXISTS (SELECT 1 FROM home_tendrils h WHERE h.tendril_id = tendrils.id)
+    ORDER BY COALESCE(last_active_at, created_at) ASC LIMIT ?`)
     .bind(accountId, now - ARCHIVE_IDLE, CHECK_BATCH).all<{ id: string }>();
   for (const { id } of idle.results) {
     const response = await pageCall(env, id, 'archive', { reason: 'idle', by: 'automatic', idle_since: now - ARCHIVE_IDLE }).catch(() => null);
@@ -447,7 +450,9 @@ export async function runQuotaCheck(env: Env, accountId: string, { now = Date.no
   let used = account?.reserved ?? 0;
   if (limits.storage !== null && account?.auto_delete_archived === 1 && used + needBytes > limits.storage) {
     const oldest = await env.ACCOUNTS.prepare(`SELECT id, reserved FROM tendrils WHERE owner_account = ? AND state = 'archived'
-        AND host_data_deleted_at IS NULL AND pinned = 0 ORDER BY archived_at ASC, id ASC LIMIT ?`)
+        AND host_data_deleted_at IS NULL AND pinned = 0
+        AND NOT EXISTS (SELECT 1 FROM home_tendrils h WHERE h.tendril_id = tendrils.id)
+      ORDER BY archived_at ASC, id ASC LIMIT ?`)
       .bind(accountId, CHECK_BATCH).all<{ id: string; reserved: number }>();
     for (const page of oldest.results) {
       if (used + needBytes <= limits.storage) break;

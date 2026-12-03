@@ -189,6 +189,7 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await first.page.evaluate(()=>window.admission.refresh());
     await waitFor(()=>first.page.evaluate(async pk=>!(await window.member(pk)).reader,keyring),'the first browser learns expired custody through the host',30_000);
+    await waitFor(()=>first.page.evaluate(async()=>(await window.member()).administrator),'the browser retains its independently verified administrator grant',60_000);
     const expired=await first.page.evaluate(()=>window.session.keysNeedsRotation());
     assert.equal(expired.needsRotation,true);
     assert.ok(expired.staleMembers.includes(keyring));

@@ -444,33 +444,37 @@ async function provisionHomeWithStewardInner(
   const org = options.org;
   const mode: StewardMode = options.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
 
-  if (!options.replaceExisting && !org) {
-    const existingHomes = await getAccountHomes(env, options.accountId).catch(() => ({ account: null, orgs: [] }));
-    if (existingHomes.account) {
-      const h = existingHomes.account;
-      const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(h.id)).fetch(new Request('https://tendril.internal/account/summary', {
-        headers: { 'x-account-id': options.accountId },
-      })).catch(() => null);
-      const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string } : null;
-      return {
-        id: h.id,
-        name: h.name || 'My Home',
-        page_url: summary?.bare_url ?? h.bare_url,
-        open_url: summary?.open_url ?? h.bare_url,
-        bare_url: summary?.bare_url ?? h.bare_url,
-        mode,
-        stewardPublicKey: '',
-        home: existingHomes,
-      };
-    }
-  }
-
+  let resolvedOrgScope: string | null = null;
   if (org) {
     const { resolveOrgScope } = await import('./home-tendrils');
     const resolved = await resolveOrgScope(env, options.accountId, org);
     const manager = await env.ACCOUNTS.prepare('SELECT 1 FROM org_home_managers WHERE scope_id = ? AND account_id = ?')
       .bind(resolved.scope, options.accountId).first();
     if (!manager) throw new HttpError(403, 'org_home_manager_required', 'Organization Home management requires delegation.');
+    resolvedOrgScope = resolved.scope;
+  }
+
+  if (!options.replaceExisting) {
+    const existingHomes = await getAccountHomes(env, options.accountId).catch(() => ({ account: null, orgs: [] }));
+    const existing = resolvedOrgScope
+      ? existingHomes.orgs.find(o => o.scope === resolvedOrgScope) ?? null
+      : existingHomes.account;
+    if (existing) {
+      const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(existing.id)).fetch(new Request('https://tendril.internal/account/summary', {
+        headers: { 'x-account-id': options.accountId },
+      })).catch(() => null);
+      const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string } : null;
+      return {
+        id: existing.id,
+        name: existing.name || (resolvedOrgScope ? `${resolvedOrgScope.split(':').pop()} Home` : 'My Home'),
+        page_url: summary?.bare_url ?? existing.bare_url,
+        open_url: summary?.open_url ?? existing.bare_url,
+        bare_url: summary?.bare_url ?? existing.bare_url,
+        mode,
+        stewardPublicKey: '',
+        home: existingHomes,
+      };
+    }
   }
 
   const title = (options.name?.trim() || (org ? `${org.split(':').pop()} Home` : 'My Home')).slice(0, 80);
