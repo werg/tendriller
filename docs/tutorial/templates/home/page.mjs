@@ -742,6 +742,22 @@ function pageCardTags(item) {
   return tags;
 }
 
+// Account icon URLs are service-root capabilities. Resolve them against the service,
+// since Home runs on its own page origin; never interpret an image URL as an emoji.
+function pageCardIcon(item) {
+  const fallback = item.isCurrentHome ? '🏠' : item.log_id ? '🔐' : '📄';
+  const raw = item.accountPage?.summary?.icon_url;
+  if (!raw) return fallback;
+  let url;
+  try { url = new URL(raw, accountOverview.serviceOrigin); } catch { return fallback; }
+  if (!['https:', 'http:'].includes(url.protocol)) return fallback;
+  return el('img', {
+    src: url.href, alt: '', width: 32, height: 32, referrerpolicy: 'no-referrer',
+    style: 'display:block;width:100%;height:100%;object-fit:contain',
+    onerror: event => event.currentTarget.replaceWith(el('span', fallback)),
+  });
+}
+
 const linksCollection = mountCollection(pagesWrap, {
   items: null,
   href: item => item.openUrl || item.url || pageSheet.href(item.id),
@@ -756,7 +772,7 @@ const linksCollection = mountCollection(pagesWrap, {
   toCard: item => ({
     title: item.title,
     subtitle: item.notes || item.url || 'Temporarily unreachable',
-    icon: item.isCurrentHome ? '🏠' : item.accountPage?.summary?.icon || (item.log_id ? '🔐' : '📄'),
+    icon: pageCardIcon(item),
     tags: pageCardTags(item),
     at: item.updated_at ? new Date(item.updated_at) : null,
     badge: pageCardBadge(item),

@@ -4,9 +4,8 @@
 // SVGs once (it has the emoji font) and stores 512px PNGs here.
 import type { Tendril } from "./tendril";
 import { HttpError } from "./http";
-import { DEFAULT_THEME_COLOR, isEmojiIcon } from "./pwa";
 import { fileKey, servedVersion, versionFile } from "./files";
-import { allPageBases, iconBlobUrl, type AuthoredIconRecord } from "./page-icon";
+import { allPageBases, decodeDataUri, iconBlobUrl, resolvePageIcon } from "./page-icon";
 import { assertSafeExternalUrl } from "./oauth-outbound/providers";
 
 export const ICON_RASTER_SIZE = 512;
@@ -18,24 +17,9 @@ export interface StoredRaster { key: string; any: string; any192?: string; maska
 
 /** Identity of the SVG pair the rasters were drawn from (emoji, authored SVG, or default page initial+theme). */
 export function iconRasterKey(t: Tendril): string | null {
-  const icon = t.db.get<string | null>("icon", null);
-  const authoredTheme = t.db.get<string | null>("authored_theme_color", null);
-  const themeColor = t.db.get<string | null>("theme_color", null) ?? authoredTheme ?? DEFAULT_THEME_COLOR;
-  if (icon) {
-    if (!isEmojiIcon(icon)) return null;
-    return JSON.stringify([1, icon, themeColor]);
-  }
-  // Never overwrite an authored raster icon with a generated green-letter PNG!
-  // If the page authored an SVG <link rel="icon">, rasterize THAT SVG (keyed on its content).
-  const authored = t.db.get<AuthoredIconRecord | null>("authored_icon", null);
-  if (authored) {
-    const isSvg = authored.type === "image/svg+xml" || /\.svg(?:$|[?#])/i.test(authored.href);
-    if (!isSvg) return null;
-    const identity = authored.hash ?? authored.dataUri?.slice(0, 256) ?? authored.href;
-    return JSON.stringify([3, identity, themeColor]);
-  }
-  const letter = (t.db.get("name", "Tendril").trim()[0] ?? "T").toUpperCase();
-  return JSON.stringify([2, letter, themeColor]);
+  const icon = resolvePageIcon(t);
+  if (icon.kind === "external" || ((icon.kind === "published" || icon.kind === "data") && icon.type !== "image/svg+xml")) return null;
+  return JSON.stringify([icon.tag, icon.themeColor]);
 }
 
 /** A short cache-busting tag for the icon URLs. */
@@ -88,19 +72,42 @@ export function iconRasterResponse(t: Tendril, which: "any" | "any192" | "maskab
   return new Response(head ? null : bytes, { headers: { "Content-Type": "image/png", "Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff" } });
 }
 
+/** Dimensions of the same canonical icon offered by Home and the manifest. */
+export async function resolvedIconSize(t: Tendril, requestBase: string): Promise<Size | null> {
+  const icon = resolvePageIcon(t);
+  if (icon.kind === "external") return remoteIconSize(t, icon.url, requestBase);
+  if (icon.kind === "data") {
+    const decoded = decodeDataUri(icon.dataUri);
+    return decoded ? imageSize(decoded.bytes) : null;
+  }
+  if (icon.kind !== "published" || icon.type === "image/svg+xml") return null;
+  const cacheKey = "icon_size:" + icon.hash;
+  const cached = t.db.get<Size | null>(cacheKey, null);
+  if (cached) return cached;
+  const object = await t.env.FILES.get(fileKey(t, icon.hash), { range: { offset: 0, length: 65536 } });
+  const size = object ? imageSize(new Uint8Array(await object.arrayBuffer())) : null;
+  if (size) t.db.set(cacheKey, size);
+  return size;
+}
+
 /**
  * iOS home-screen icon. Safari ignores manifest icons and SVG, and turns
  * transparency black, so emoji pages use the opaque full-bleed PNG; custom
  * images are used when they are PNG or JPEG (by extension or measured type).
  */
 export async function appleTouchIcon(t: Tendril, base: string, requestBase: string, { background = false } = {}): Promise<{ href: string; sizes?: string } | null> {
-  const icon = t.db.get<string | null>("icon", null);
-  if (!icon || isEmojiIcon(icon)) {
-    const raster = currentIconRaster(t);
-    if (!raster) return null;
+  const resolved = resolvePageIcon(t);
+  const raster = currentIconRaster(t);
+  if (raster) {
     const href = await iconBlobUrl(t.env, t.tid, `r-${iconRasterTag(raster.key)}`, "maskable-512.png");
     return { href, sizes: "512x512" };
   }
+  if ((resolved.kind === "published" || resolved.kind === "data") && (resolved.type === "image/png" || resolved.type === "image/jpeg")) {
+    const size = await resolvedIconSize(t, requestBase);
+    return { href: await iconBlobUrl(t.env, t.tid, resolved.tag, "authored"), ...(size ? { sizes: `${size.width}x${size.height}` } : {}) };
+  }
+  const icon = resolved.kind === "external" ? resolved.url : null;
+  if (!icon) return null;
   if (!/^https:\/\//.test(icon)) return null;
   if (/\.png(?:$|[?#])/i.test(icon)) return { href: icon };
   if (background) {
