@@ -120,6 +120,12 @@ async function main() {
     "--var", "PAGE_BASE_DOMAIN:pages.localhost",
     "--var", `HOST_ATTESTATION_KEY:${JSON.stringify(createAttestationKey())}`,
     "--var", "ADMIN_IDENTITIES:github:e2e-admin-subject",
+    // The seeded accounts have linked OAuth identities. Inert local app values
+    // expose those provider controls; these browser cases never call OAuth.
+    "--var", "GITHUB_CLIENT_ID:e2e-github-client",
+    "--var", "GITHUB_CLIENT_SECRET:e2e-github-secret",
+    "--var", "GOOGLE_CLIENT_ID:e2e-google-client",
+    "--var", "GOOGLE_CLIENT_SECRET:e2e-google-secret",
     "--var", `TEST_ACCESS_JSON:${testAccessJson}`,
     "--var", `OAUTH_SIGNING_JWK:${JSON.stringify(oauthJwk)}`,
     "--var", `OAUTH_CONFIG_JSON:${JSON.stringify(oauthConfig)}`], { stdio: "inherit" });
