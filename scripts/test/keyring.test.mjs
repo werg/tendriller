@@ -177,7 +177,24 @@ test('Home enrollment settles current device evidence and refuses a revoked admi
     const custody = await prepareHomeCustody(home, owner.session.logId);
     await owner.session.observations.receive(later.packet);
     assert.equal(owner.session.isAdministrator(identity.publicKey), false, 'the old grant cannot be used while its source coverage is reconciling');
-    const enrolled = await owner.admission.call('admission.keyring.enroll', secret(), { scope: 'home', custody });
+    let enrolled;
+    try { enrolled = await owner.admission.call('admission.keyring.enroll', secret(), { scope: 'home', custody }); }
+    catch (error) {
+      // Preserve the original failure while exposing whether an awaited read changes
+      // the authority snapshot. Never retry enrollment or substitute cached rights.
+      const summarize = member => member === null || member === undefined ? null : ({ administrator: member.administrator, generation: member.observation?.expected?.generation });
+      const details = { before: summarize(owner.session.member(identity.publicKey)), revision: owner.session.revision(), status: owner.session.status };
+      try {
+        const roster = (await owner.session.query('$admission', { kind: 'roster' })).value;
+        details.queried = summarize(roster.members.find(member => member.publicKey === identity.publicKey));
+        details.after = summarize(owner.session.member(identity.publicKey));
+        details.afterRevision = owner.session.revision();
+        const source = (await home.query('$devices', { generation: grant.generation })).value;
+        details.sourceGrant = { valid: source?.valid, generation: source?.generation };
+      } catch (inspection) { details.inspectionError = inspection.code ?? inspection.message; }
+      console.error('Home enrollment authority failure', JSON.stringify(details, (_key, value) => typeof value === 'bigint' ? value.toString() : value));
+      throw error;
+    }
     assert.equal(enrolled.created, true);
     assert.equal(owner.session.isAdministrator(identity.publicKey), true);
     assert.equal(owner.session.member(identity.publicKey).observation.expected.generation, grant.generation, 'reconciliation preserves the independent device grant');
