@@ -141,7 +141,8 @@ export declare function installPrivateReducers(
   readonly changedTopics?: readonly string[];
 }>;
 
-export type AdmissionPhase = 'admitted' | 'waiting-admission' | 'waiting-approval' | 'waiting-keys' | 'removed' | 'closed';
+/** `access-unavailable`: previously admitted, with no current effective roles or explicit on-log removal; recovery is not guaranteed. */
+export type AdmissionPhase = 'admitted' | 'waiting-admission' | 'waiting-approval' | 'waiting-keys' | 'access-unavailable' | 'removed' | 'closed';
 export interface AdmissionMember {
   readonly publicKey: string;
   readonly self: boolean;

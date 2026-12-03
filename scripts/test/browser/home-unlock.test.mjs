@@ -139,7 +139,11 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     });
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await first.page.evaluate(()=>window.admission.refresh());
-    await first.page.waitForFunction(pk=>!window.session.isReader(pk),keyring);
+    // New Home coverage can temporarily suspend older grants while replay witnesses reconcile.
+    await first.page.waitForFunction(pk=>{
+      const self=window.session.identity.publicKey;
+      return !window.session.isReader(pk)&&window.session.isAdministrator(self)&&window.session.isWriter(self);
+    },keyring);
     const expired=await first.page.evaluate(()=>window.session.keysNeedsRotation());
     assert.equal(expired.needsRotation,true);
     assert.ok(expired.staleMembers.includes(keyring));
@@ -158,9 +162,12 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     await tabs[1].page.waitForFunction(pk=>!window.session.isReader(pk),revoked.key,{timeout:60_000});
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await first.page.evaluate(()=>window.admission.refresh());
-    await first.page.waitForFunction(()=>window.admission.state.phase==='removed');
+    await first.page.waitForFunction(()=>window.admission.state.phase==='access-unavailable');
     assert.equal(await first.page.evaluate(()=>window.session.isWriter(window.session.identity.publicKey)),false,'source revocation retracts effective writer rights');
-    assert.ok(await first.page.evaluate(()=>window.admission.state.notices.some(n=>n.kind==='removed'&&n.self)),'retained inactive row produces removal notice');
+    assert.equal(await first.page.evaluate(()=>window.session.isAdministrator(window.session.identity.publicKey)),false,'source revocation retracts effective administrator rights');
+    assert.equal(await first.page.evaluate(()=>window.admission.state.canWrite),false,'unavailable source authority cannot enable writing');
+    assert.equal(await first.page.evaluate(()=>window.admission.state.selfRemoved),false,'source denial does not prove target-local removal');
+    assert.equal(await first.page.evaluate(()=>window.admission.state.notices.some(n=>n.kind==='removed'&&n.self)),false,'source denial does not produce a target removal notice');
     for(const {errors}of tabs)assert.deepEqual(errors,[]);
   }finally{stop();for(const context of contexts)await context.close();await browser.close();await w.close();await home.close();}
 });

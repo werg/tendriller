@@ -67,6 +67,7 @@ test('only a confirmed on-log removal of this device qualifies for a wipe', () =
   for (const ambiguous of [
     null, undefined, {}, { phase: 'removed' }, { phase: 'removed', selfRemoved: 'true' }, { phase: 'removed', selfRemoved: false },
     { phase: 'waiting-admission', selfRemoved: true }, { phase: 'closed', selfRemoved: true }, { phase: 'admitted' },
+    { phase: 'access-unavailable', selfRemoved: false }, { phase: 'access-unavailable', selfRemoved: true },
   ]) assert.equal(confirmedRemoval(ambiguous), false, JSON.stringify(ambiguous));
 });
 
@@ -77,6 +78,9 @@ test('an ambiguous removal never wipes; a confirmed one wipes keys, saved releas
   env.controller.attach(source);
   source.push('admission', { phase: 'removed', selfRemoved: false });
   source.push('admission', { phase: 'waiting-admission' });
+  source.push('admission', { phase: 'admitted' });
+  source.push('admission', { phase: 'access-unavailable', selfRemoved: false });
+  source.push('admission', { phase: 'admitted' });
   await settle();
   assert.deepEqual(wiped, []);
   assert.deepEqual(plain(env.calls.swMessages), []);

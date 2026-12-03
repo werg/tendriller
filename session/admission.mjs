@@ -977,7 +977,8 @@ export function createAdmission(session, {
     const hasKey = !isPrivate || epoch < 0 || session.hasEpochKey(epoch);
     const phase = closed ? 'closed'
       : (!isPrivate && canRead) ? 'admitted'
-      : !canRead && !canWrite && !isAdmin ? (wasMember ? 'removed' : paranoidOf(admission) ? 'waiting-approval' : 'waiting-admission')
+      : !canRead && !canWrite && !isAdmin
+        ? (wasMember ? (removedOnLog() ? 'removed' : 'access-unavailable') : paranoidOf(admission) ? 'waiting-approval' : 'waiting-admission')
         : !hasKey ? 'waiting-keys' : 'admitted';
     const invites = (admission.invites ?? []).map(item => Object.freeze({
       ...item,
@@ -1471,13 +1472,17 @@ export function createAdmission(session, {
   function observeMembership() {
     const list = (roster().members ?? []).filter(m => m.reader || m.writer || m.administrator);
     const current = new Set(list.map(m => m.publicKey));
+    if (current.has(identity.publicKey)) wasMember = true;
+    // Effective roles can disappear while observation proofs are reconciled, or after
+    // their source revokes access. Neither is an explicit removal on this page. Keep
+    // tracking our key so a later verified removeMember still produces its notice.
+    else if (known.has(identity.publicKey) && !removedOnLog()) current.add(identity.publicKey);
     for (const m of list) if (!known.has(m.publicKey) && m.publicKey !== identity.publicKey) {
       // A passkey keyring is not a device: its notice says passkey unlock was set up.
       notice(isKeyringMember(m) ? { kind: 'passkey-added', publicKey: m.publicKey } : { kind: 'new-device', publicKey: m.publicKey });
     }
     for (const pk of known) if (!current.has(pk)) notice({ kind: 'removed', publicKey: pk, self: pk === identity.publicKey });
     known = current;
-    if (current.has(identity.publicKey)) wasMember = true;
   }
 
   async function tick(scopes, ctx) {

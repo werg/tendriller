@@ -62,3 +62,37 @@ test('submission state distinguishes waiting-keys, waiting-approval, removed and
   assert.equal(ui.snapshot.readOnly, true);
   assert.match(ui.snapshot.message, /can read this page but not change it/);
 });
+
+test('unavailable access blocks save and retry before authoring status catches up, preserving the original draft intent', () => {
+  const ui = createSubmissionState(); ready(ui);
+  ui.admission({ phase: 'admitted', members: [{ self: true, writer: true }] });
+  const pending = { operationId: 'original', input: { text: 'human draft' } };
+  ui.update({ pending, selected: pending.operationId });
+  assert.equal(ui.snapshot.canSubmit, true);
+  assert.equal(ui.snapshot.canRetry, true);
+
+  ui.admission({ phase: 'access-unavailable', members: [] });
+  assert.equal(ui.snapshot.keyReady, true, 'the previous application status may still report authoring');
+  assert.equal(ui.snapshot.canSubmit, false);
+  assert.equal(ui.snapshot.canRetry, false);
+  assert.equal(ui.snapshot.canInspect, true);
+  assert.match(ui.snapshot.message, /access is unavailable/u);
+  assert.match(ui.snapshot.message, /draft is kept/u);
+  assert.doesNotMatch(ui.snapshot.message, /removed|deleted|reconciling|automatically/u);
+  assert.throws(() => ui.begin());
+  assert.throws(() => ui.begin('retry'));
+  assert.equal(ui.snapshot.pending, pending);
+
+  ui.application({ phase: 'ready', canAuthor: false });
+  ui.admission({ phase: 'admitted', members: [{ self: true, writer: true }] });
+  assert.equal(ui.snapshot.canSubmit, false, 'restored admission still waits for current signing readiness');
+  ui.application({ phase: 'ready', canAuthor: true });
+  assert.equal(ui.snapshot.canSubmit, true);
+  assert.equal(ui.snapshot.canRetry, true);
+  assert.match(ui.snapshot.message, /including offline/u);
+  assert.equal(ui.snapshot.pending, pending);
+
+  ui.admission({ phase: 'removed', members: [] });
+  assert.equal(ui.snapshot.canSubmit, false);
+  assert.match(ui.snapshot.message, /removed from the page/u);
+});

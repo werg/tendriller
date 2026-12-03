@@ -298,6 +298,7 @@ const submission = createSubmissionState(state => {
 function friendlySubmission(s) {
   if (!s.attached) return 'Opening your notebook… you can start typing.';
   if (s.admissionPhase === 'removed') return 'This browser was removed from the notebook.';
+  if (s.admissionPhase === 'access-unavailable') return 'Access is unavailable on this browser. Your draft is kept.';
   if (s.admissionPhase === 'waiting-approval') return 'Waiting for an owner to approve this browser.';
   if (s.admissionPhase === 'waiting-keys') return 'Almost there: waiting for this notebook’s key.';
   if (s.readOnly) return 'You can read this notebook, but not edit it.';
@@ -488,6 +489,9 @@ function renderConnection() {
   let text = 'Ready.', tone = null, needsAccess = false;
   if (openError) { text = `Couldn’t open your notebook: ${openError}. Your draft is safe.`; tone = 'danger'; }
   else if (retryNotice) { text = retryNotice; tone = 'warn'; }
+  else if (admissionState?.phase === 'access-unavailable') {
+    text = 'Access is unavailable on this browser. Your local copy and drafts are kept.'; tone = 'warn'; needsAccess = true;
+  }
   else if (lastStatus && !lastStatus.canAuthor) {
     needsAccess = true; tone = 'warn';
     text = admissionState?.phase === 'removed' ? 'This browser was removed from the notebook.'
@@ -498,7 +502,7 @@ function renderConnection() {
   connectionStatus.textContent = text;
   // Machine-readable for test and chaos harnesses: who may write, peers, database phase.
   Object.assign(connectionStatus.dataset, {
-    ready: openError || !lastStatus ? '' : lastStatus.canAuthor ? 'author' : submission.snapshot.readOnly ? 'read' : '',
+    ready: openError || !lastStatus || admissionState?.phase === 'access-unavailable' ? '' : lastStatus.canAuthor ? 'author' : submission.snapshot.readOnly ? 'read' : '',
     peers: String(lastStatus?.connectedPeers ?? 0), database: String(lastStatus?.database ?? '') });
   connectionBanner.hidden = !tone; connectionBanner.dataset.tone = tone ?? '';
   accessButton.hidden = !needsAccess; reconnect.hidden = !openError;
