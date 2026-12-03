@@ -9,7 +9,10 @@ same device and original operation IDs between requests.
 
 Construct `createServerlessHostAdapter` with all of:
 
-- `applicationId` and durable byte `storage` (`get`, `put`, optional `list`).
+- `applicationId` and durable byte `storage` (`get`, `put`, plus the capabilities
+  required by the session). Private CAS writes and shared-store retention require
+  a real `conditionalBatch` transaction and enumeration through `keys`, `entries`
+  or `list`.
 - `authorize(request)`, returning exactly `true` for permitted requests. Check the
   caller's rights for the requested operation, not only its login. All HTTP routes,
   including health, require authorization; the adapter grants no public writes.
@@ -103,6 +106,31 @@ internal session IO uses the already-held lock. The standalone
 its own owner lock around the entire enumeration, especially for a key-list
 backend. Ordinary eventual-consistency KV alone supplies no such lock or atomic
 snapshot.
+
+Atomic methods are forwarded only when the backend implements them.
+`conditionalBatch({key, expected}, changes, options)` compares the exact current
+bytes (`null` means absent), then applies every `{key, value}` mutation in the same
+backend transaction (`value: null` deletes). It returns `false` without changing
+anything when the comparison fails. The transaction must cover every writer that
+shares the bytes, including another isolate. The owner lock does not replace that
+transaction or its crash-atomic guarantee. An eventual-consistency KV backend
+cannot implement it with separate `get` and `put` calls.
+
+The wrapper also preserves backend `compareAndSwap`, `getMany`, atomic `putMany`,
+`delete` and `deleteMany` capabilities. It exposes sorted `keys(prefix)` and
+`entries()` when `keys`, `entries` or `list` is available; otherwise those methods
+are absent. Write options retain the backend's `strict` or `relaxed` durability
+request. Mutable input bytes are captured before either the public owner-lock
+queue or a backend queue, and returned bytes are copies. Public adapter store
+methods all hold the same owner lock; `openSession` receives the corresponding
+raw methods under the lock already held for that session.
+
+A backend error is propagated unchanged, including a lost acknowledgement after a
+transaction committed. The wrapper never retries a conditional write or turns an
+uncertain storage error into `false`. Recovery must inspect the retained state
+under a new transaction before deciding what to do next. The [storage contract
+regressions](../contract/test/serverless-store.test.mjs) exercise stale comparisons,
+SQL rollback, queued-buffer mutation, and a committed write with a lost reply.
 
 These are generic adapter contracts. Portable unit tests do not qualify a
 particular deployed Durable Object, SQL engine, or post-exit host availability.

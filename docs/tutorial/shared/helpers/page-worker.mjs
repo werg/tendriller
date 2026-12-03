@@ -11,7 +11,7 @@ import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
 import { ensureDeclaredGroups } from '@tendriller/core/groups';
-import { initializePageFork } from '@tendriller/core/branches';
+import { initializePageFork, initializePageForkPublications, initializePageForkSource } from '@tendriller/core/branches';
 import { browserBranchExtensions } from '@tendriller/core/browser-branches';
 import { collectDecryptedPublications, openPrivateRelease } from '@tendriller/core/private-publication';
 import { recoverPublicationAsset, releaseBlobRefs } from '@tendriller/core/publication-blobs';
@@ -161,6 +161,8 @@ export function servePageWorker({
             mark('worker:materialized-cache', { hits: session.materializedCacheHits ?? null });
             if (opened.forkPending) {
               await session.initializeBranchKeys(opened.groupEpochKeys, { operationId: `fork-key-${opened.originHash}` });
+              await initializePageForkSource(session, opened);
+              await initializePageForkPublications(session, opened);
               // Both the exact origin and private data are durable locally
               // before the target host receives only public bootstrap records.
               if (opened.seededVersion?.files?.length && !Object.values(session.topic('$publications')?.branches ?? {}).some(branch => branch?.current)) {

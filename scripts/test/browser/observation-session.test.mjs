@@ -38,8 +38,8 @@ test('real Chromium to native session: consent, coalesced live fixes, correlated
     import { mountObservations } from './docs/tutorial/shared/observation/panel.mjs';
     import { installSensorWrappers } from './runtime/src/sensors.ts';
     import { createTestConnection } from './scripts/observation-fixture/connection.mjs';
-    // Compact fixture BytesStore (current public byte contract: get/put with copied buffers); not durable.
-    const memoryStore = () => { const values = new Map(); return { async get(key) { return values.get(key)?.slice() ?? null; }, async put(key, bytes) { values.set(key, bytes.slice()); } }; };
+    import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+    const memoryStore = () => new MemoryBytesStore();
     const tracker = installSensorWrappers();
     const runtime = { sensors: tracker, on: () => () => {}, capabilities: async () => ({capabilities:{location:{available:true,permission:'granted'}}}) };
     const device = await openApplicationDevice({ store: memoryStore(), create: true });

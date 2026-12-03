@@ -146,6 +146,39 @@ test('a keyring lets in only owner devices, never an agent; only administrators 
   } finally { await w.close(); }
 });
 
+test('Home observation policy keeps host-attested devices pending for verified admission', { timeout: 60_000 }, async () => {
+  const w = await keyringWorld();
+  try {
+    const laptop = await w.participant();
+    const policy = await laptop.session.observations.trustDevices({
+      source: 'a'.repeat(64), policy: { topic: '$devices', accountId: 'acct_owner' },
+    });
+    assert.equal((await policy.materialized()).outcome, 'accepted');
+    await laptop.admission.refresh();
+    const phone = await w.participant();
+    await phone.admission.refresh();
+    await laptop.admission.refresh();
+    await phone.admission.refresh();
+    assert.equal(phone.session.isReader(phone.device.identity.publicKey), false,
+      'an online administrator must not turn a host attestation into an independent grant after Home takes over device admission');
+    assert.equal(laptop.admission.state.pending.find(entry => entry.publicKey === phone.device.identity.publicKey)?.reason, 'observation_required');
+
+    // Agent authorization and an administrator's explicit approval remain independent grants.
+    const { createSigningIdentity } = await import('@chronolog/peer-session');
+    const signer = await createSigningIdentity();
+    const agentDevice = await openApplicationDevice({ store: new MemoryStore(), create: true, managedSigner: signer });
+    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentDevice.wrapKey.publicKey, handle: 'atlas' });
+    await agentDevice.close();
+    await laptop.admission.refresh();
+    assert.equal(laptop.session.isReader(signer.publicKey), true, 'host-attested agent retains its separate authorization');
+    assert.equal(laptop.session.member(signer.publicKey).subject, 'agent');
+    await laptop.admission.call('admission.approve', phone.device.identity.publicKey);
+    await phone.admission.refresh();
+    await until(() => phone.admission.state.phase === 'admitted', 'explicit administrator approval remains available');
+    assert.equal(phone.session.member(phone.device.identity.publicKey).admittedBy, laptop.device.identity.publicKey);
+  } finally { await w.close(); }
+});
+
 test('Home renews interrupted custody, preserves independent device grants, and excludes expired recovery keys', { timeout: 120_000 }, async () => {
   const { homeCommand } = await import('../../tools/cli/lib/home.mjs');
   const { createPhysicalSession } = await import('../../collaboration/test/physical-fixture.mjs');

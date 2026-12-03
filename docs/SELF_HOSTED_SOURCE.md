@@ -286,9 +286,14 @@ browser-only trial.
 
 A signed-in visitor can copy source and application state into a closed,
 encrypted page under their own account. A clean start retains source and
-reducer bindings and starts application state from scratch. Following upstream
+reducer bindings and starts application state from scratch. The fork transfers
+verified reachable Git objects and refs, rebuilds the destination source index
+under its own content keys, and preserves Git SHAs. Retried source initialization
+reuses the retained import operation identities. Larger repositories beyond the
+bounded handoff use a separate Git export/import; see [page forks](PAGE_BRANCHES.md).
+Further source changes use the fork's Git remotes. Following parent application updates
 keeps the destination log unencrypted and requires a peer to deliver future
-source operations. With **Try with agent**, the closed page expires after 24
+parent operations. With **Try with agent**, the closed page expires after 24
 hours unless the owner uses **Keep this Tendril** to make it resident. The
 service's `/fork` confirmation also offers a standalone copy of the published
 app files.

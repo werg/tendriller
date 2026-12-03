@@ -2,6 +2,28 @@ import type { ApplicationSession, ApplicationDevice, CreatedLogBranch, JsonValue
 import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
 import type { AuthorityClient } from '../contract/authority.mjs';
 import type { OwnerGrant, SignalPolicyPreset, SnapshotTrustMode } from './admission.mjs';
+import type { PrivateReleaseInputFile, PublishedPrivateRelease } from './private-publication.mjs';
+
+/** Private transfer material; files are re-encrypted under the child's fresh keys. */
+export interface PageForkPublicationSeed {
+  readonly group: string;
+  readonly branch: string;
+  readonly defaultBranch: string;
+  readonly entry: string;
+  readonly css: readonly string[];
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly retainKey: string;
+  readonly files: readonly PrivateReleaseInputFile[];
+}
+export interface CreatedPageFork extends CreatedLogBranch {
+  readonly privatePublicationSeeds?: readonly PageForkPublicationSeed[];
+  readonly sourceSeeds?: readonly {
+    readonly topic: string;
+    readonly defaultBranch: string;
+    readonly refs: readonly { readonly name: string; readonly sha: string }[];
+    readonly objects: readonly { readonly type: 'commit' | 'tree' | 'blob' | 'tag'; readonly sha: string; readonly bytes: Uint8Array }[];
+  }[];
+}
 
 export interface PageForkOptions {
   /** A destination device may own the fork while the source device signs its origin. */
@@ -18,6 +40,8 @@ export interface PageForkOptions {
   readonly privateLog?: boolean;
   /** Retain reducer bindings and source history while resetting application state. */
   readonly resetApplicationState?: boolean;
+  /** Copy readable private UIs through the encrypted handoff. Default true for all-topic copies, false for explicit subsets. */
+  readonly copyPrivatePublications?: boolean;
   /** Canonical CAS references for selected resources hidden inside opaque application state. */
   readonly resourceRoots?: readonly string[];
   /** Explicitly grant existing source contributors writer-only roles in a following branch (source administrators only). */
@@ -41,7 +65,7 @@ export interface PageForkTarget {
   readonly paranoidRequired?: boolean;
   readonly subject?: 'device' | 'agent';
 }
-export interface ForkPageOptions<T = CreatedLogBranch> {
+export interface ForkPageOptions<T = CreatedPageFork> {
   readonly mode?: 'closed' | 'open';
   /** `state` (default for closed), `clean` (reset application state) or `follow` (exactly `open`). */
   readonly starter?: 'clean' | 'state' | 'follow';
@@ -50,13 +74,14 @@ export interface ForkPageOptions<T = CreatedLogBranch> {
   readonly label?: string;
   readonly topics?: readonly string[];
   readonly resourceRoots?: readonly string[];
+  readonly copyPrivatePublications?: boolean;
   /** Deliver the prepared branch (browser handoff, CLI initialization); its result is returned. */
-  readonly transport?: { deliver(prepared: CreatedLogBranch): Promise<T> };
+  readonly transport?: { deliver(prepared: CreatedPageFork): Promise<T> };
   readonly signal?: AbortSignal;
 }
 /** The one client fork: policy, then the prepared private branch (or the transport's result). */
-export declare function forkPage(source: ApplicationSession | WorkerApplicationSession, target: PageForkTarget, options?: ForkPageOptions): Promise<CreatedLogBranch>;
-export declare function forkPage<T>(source: ApplicationSession | WorkerApplicationSession, target: PageForkTarget, options: ForkPageOptions<T> & { readonly transport: { deliver(prepared: CreatedLogBranch): Promise<T> } }): Promise<T>;
+export declare function forkPage(source: ApplicationSession | WorkerApplicationSession, target: PageForkTarget, options?: ForkPageOptions): Promise<CreatedPageFork>;
+export declare function forkPage<T>(source: ApplicationSession | WorkerApplicationSession, target: PageForkTarget, options: ForkPageOptions<T> & { readonly transport: { deliver(prepared: CreatedPageFork): Promise<T> } }): Promise<T>;
 /** Relay later parent operations to a following fork, dropping authors the parent no longer admits as writers. */
 export declare function followParent(parent: ApplicationSession | WorkerApplicationSession, child: ApplicationSession | WorkerApplicationSession, options?: {
   readonly opIds?: readonly string[]; readonly signal?: AbortSignal;
@@ -78,23 +103,27 @@ export declare function mergePages(source: ApplicationSession | WorkerApplicatio
   readonly result?: Awaited<ReturnType<ApplicationSession['mergeBranch']>>;
 }>;
 /** The lower-level primitive under forkPage. The result contains private CAS and the fresh child key; retain it privately. */
-export declare function createPageFork(source: ApplicationSession | WorkerApplicationSession, options: PageForkOptions): Promise<CreatedLogBranch>;
-export declare function validatePageFork(value: unknown): CreatedLogBranch;
+export declare function createPageFork(source: ApplicationSession | WorkerApplicationSession, options: PageForkOptions): Promise<CreatedPageFork>;
+export declare function validatePageFork(value: unknown): CreatedPageFork;
 /** Contains private application data and child epoch keys. Encrypt before transmission. */
-export declare function encodePageFork(prepared: CreatedLogBranch): Uint8Array;
-export declare function decodePageFork(bytes: Uint8Array): CreatedLogBranch;
+export declare function encodePageFork(prepared: CreatedPageFork): Uint8Array;
+export declare function decodePageFork(bytes: Uint8Array): CreatedPageFork;
+/** After initializeBranchKeys, publish the exact retained private UI using child keys; safe to retry. */
+export declare function initializePageForkPublications(session: ApplicationSession | WorkerApplicationSession, prepared: CreatedPageFork): Promise<PublishedPrivateRelease[]>;
+/** Restore verified source history under destination content keys after initializeBranchKeys. */
+export declare function initializePageForkSource(session: ApplicationSession | WorkerApplicationSession, prepared: CreatedPageFork): Promise<{ topic: string; refs: number; objects: number }[]>;
 export declare function initializePageFork(options: {
   readonly store: ApplicationDevice['store'];
   readonly peers: AuthorityClient;
   readonly applicationId: string;
-  readonly prepared: CreatedLogBranch;
+  readonly prepared: CreatedPageFork;
   readonly publicOps?: readonly Uint8Array[];
   /** Include CAS created by child key initialization and its first publication. */
   readonly casNodes?: readonly SessionCasNode[];
   /** Reuse the compiled QuickJS module on browser/Worker runtimes. */
   readonly wasmModule?: WebAssembly.Module;
   readonly signal?: AbortSignal;
-}): Promise<CreatedLogBranch & { readonly publicOps: readonly Uint8Array[]; readonly created: boolean;
+}): Promise<CreatedPageFork & { readonly publicOps: readonly Uint8Array[]; readonly created: boolean;
   /** Control ops left out of initialization because they wait for history (or a checkpoint excludes them); ordinary sync delivers them. */
   readonly deferredControlOps?: readonly { readonly kind: 'history' | 'excluded'; readonly opId: string }[] }>;
 /** Split control `pendingDependencies` into needed CAS hashes and ops waiting on history or excluded by a checkpoint; an unknown kind throws. */

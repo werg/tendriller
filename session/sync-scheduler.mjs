@@ -87,6 +87,7 @@ export function createSyncScheduler({
   // scope -> { reasons: Set, dueAt }
   const marks = new Map();
   const tasks = new Set();
+  const activeTasks = new Set();
   const fallbacks = new Map();
   const backoff = new Map(); // scope -> { failures, until, retryAfterUntil }
   let lastFailure = null;
@@ -164,10 +165,11 @@ export function createSyncScheduler({
     for (const entry of [...tasks]) {
       if (entry.at > t) continue;
       tasks.delete(entry);
+      activeTasks.add(entry);
       bump(stats.tasks, entry.scope, entry.reason);
       let ran;
       try { ran = Promise.resolve(entry.task()); } catch (error) { ran = Promise.reject(error); }
-      void ran.catch(() => {}).finally(entry.resolve);
+      void ran.catch(() => {}).finally(() => { activeTasks.delete(entry); entry.resolve(); });
     }
     if (isVisible) for (const fallback of fallbacks.values()) if (fallback.armed && fallback.dueAt !== null && fallback.dueAt <= t) fire(fallback);
     startRounds(t);
@@ -369,6 +371,15 @@ export function createSyncScheduler({
       if (active.has(scope)) return true;
       const mark = marks.get(scope);
       return Boolean(mark) && Math.max(mark.dueAt, heldUntil(scope, mark)) <= now() + coalesceMs;
+    },
+    /** Pure work diagnostics, including delayed retries; callers choose which scopes contact the network. */
+    work(scopes = SYNC_SCOPES) {
+      const wanted = new Set(scopes);
+      return Object.freeze({
+        scheduled: [...marks.keys()].some(scope => wanted.has(scope)) || [...tasks].some(entry => wanted.has(entry.scope)) ||
+          (isVisible && [...fallbacks.values()].some(fb => fb.armed && fb.dueAt !== null && [...fb.scopes].some(scope => wanted.has(scope)))),
+        running: [...active.keys()].some(scope => wanted.has(scope)) || [...activeTasks].some(entry => wanted.has(entry.scope)),
+      });
     },
     /** True while a round's critical part or tail runs. */
     get running() { return running.size > 0; },

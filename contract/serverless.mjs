@@ -28,29 +28,92 @@ const bytes = value => {
   return Uint8Array.from(value);
 };
 
-/** Raw byte-store wrapper. Its caller must hold the storage-owner lock for the
- * entire operation; list-of-keys enumeration otherwise cannot be a snapshot. */
-export function createTransactionalBytesStore(backend) {
-  if (!backend || typeof backend.get !== 'function' || typeof backend.put !== 'function')
-    throw fail('SERVERLESS_STORAGE_INVALID','Supply get(key), put(key, bytes) and optional list().');
-  return Object.freeze({
-    async get(key){const value=await backend.get(key);return value==null?null:bytes(value);},
-    async put(key,value){await backend.put(key,bytes(value));},
-    async entries(){
-      if(typeof backend.list!=='function')throw fail('CHECKPOINT_ENUMERATION_UNSUPPORTED','Storage must implement list() for checkpoint export.');
-      const listed=await backend.list();
-      // Durable Object list() already supplies an atomic snapshot of rows.
-      if(listed instanceof Map)return [...listed].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,value])=>{
-        if(typeof key!=='string')throw fail('SERVERLESS_STORAGE_INVALID','Storage keys must be strings.');
-        return {key,value:bytes(value)};
-      });
-      if(!Array.isArray(listed)||listed.some(key=>typeof key!=='string'))throw fail('SERVERLESS_STORAGE_INVALID','list() must return keys or a Map of byte rows.');
-      const out=[];
-      for(const key of [...listed].sort()){const value=await backend.get(key);if(value!=null)out.push({key,value:bytes(value)});}
-      return out;
-    },
-  });
+const storageKey=value=>{
+  if(typeof value!=='string')throw fail('SERVERLESS_STORAGE_INVALID','Storage keys must be strings.');
+  return value;
+};
+const storageOptions=value=>{
+  if(value===undefined)return undefined;
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>key!=='durability')||
+    (value.durability!==undefined&&!['strict','relaxed'].includes(value.durability)))
+    throw fail('SERVERLESS_STORAGE_INVALID','Invalid storage write options.');
+  return value.durability===undefined?{}:{durability:value.durability};
+};
+const storageKeys=value=>{
+  if(!Array.isArray(value))throw fail('SERVERLESS_STORAGE_INVALID','Storage keys must be an array.');
+  return value.map(storageKey);
+};
+const storageEntries=value=>{
+  if(!Array.isArray(value))throw fail('SERVERLESS_STORAGE_INVALID','Storage entries must be an array.');
+  return value.map(entry=>({key:storageKey(entry?.key),value:bytes(entry?.value)}));
+};
+// Capture at invocation, before an owner lock or backend transaction can queue the write.
+function storageArguments(name,args){
+  if(name==='get')return[storageKey(args[0])];
+  if(name==='put')return[storageKey(args[0]),bytes(args[1]),storageOptions(args[2])];
+  if(name==='delete')return[storageKey(args[0]),storageOptions(args[1])];
+  if(name==='getMany')return[storageKeys(args[0])];
+  if(name==='deleteMany')return[storageKeys(args[0]),storageOptions(args[1])];
+  if(name==='putMany')return[storageEntries(args[0]),storageOptions(args[1])];
+  if(name==='compareAndSwap')return[storageKey(args[0]),args[1]===null?null:bytes(args[1]),bytes(args[2]),storageOptions(args[3])];
+  if(name==='conditionalBatch'){
+    const [condition,changes,options]=args;
+    if(!Array.isArray(changes))throw fail('SERVERLESS_STORAGE_INVALID','Conditional mutations must be an array.');
+    return[{key:storageKey(condition?.key),expected:condition?.expected===null?null:bytes(condition?.expected)},
+      changes.map(change=>({key:storageKey(change?.key),value:change?.value===null?null:bytes(change?.value)})),storageOptions(options)];
+  }
+  return name==='keys'?[storageKey(args[0]===undefined?'':args[0])]:[];
 }
+const comparison=async promise=>{
+  const result=await promise;
+  if(typeof result!=='boolean')throw fail('SERVERLESS_STORAGE_INVALID','Atomic storage comparisons must return a boolean.');
+  return result;
+};
+function storageOperations(backend){
+  if(!backend||typeof backend.get!=='function'||typeof backend.put!=='function')
+    throw fail('SERVERLESS_STORAGE_INVALID','Supply get(key), put(key, bytes) and the storage capabilities the session requires.');
+  const operations={
+    async get(key){const value=await backend.get(key);return value==null?null:bytes(value);},
+    async put(key,value,options){await backend.put(key,value,options);},
+  };
+  const lists=typeof backend.list==='function',keys=typeof backend.keys==='function',entries=typeof backend.entries==='function';
+  if(lists||keys||entries){
+    operations.entries=async()=>{
+      if(entries)return storageEntries(await backend.entries()).sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
+      const listed=lists?await backend.list():await backend.keys();
+      // A backend Map already contains one snapshot; never reread its rows.
+      if(listed instanceof Map)return storageEntries([...listed].map(([key,value])=>({key,value}))).sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
+      const out=[];
+      for(const key of storageKeys(listed).sort()){const value=await backend.get(key);if(value!=null)out.push({key,value:bytes(value)});}
+      return out;
+    };
+    operations.keys=async(prefix='')=>{
+      let listed;
+      if(keys)listed=await backend.keys(prefix);
+      else if(lists){const snapshot=await backend.list();listed=snapshot instanceof Map?[...snapshot.keys()]:snapshot;}
+      else listed=(await operations.entries()).map(entry=>entry.key);
+      return storageKeys(listed).filter(key=>key.startsWith(prefix)).sort();
+    };
+  }
+  if(typeof backend.getMany==='function')operations.getMany=async keys=>{
+    const values=await backend.getMany(keys);
+    if(!Array.isArray(values)||values.length!==keys.length)throw fail('SERVERLESS_STORAGE_INVALID','getMany must return one value for each key.');
+    return values.map(value=>value==null?null:bytes(value));
+  };
+  if(typeof backend.putMany==='function')operations.putMany=async(entries,options)=>{await backend.putMany(entries,options);};
+  if(typeof backend.delete==='function')operations.delete=async(key,options)=>{await backend.delete(key,options);};
+  if(typeof backend.deleteMany==='function')operations.deleteMany=async(keys,options)=>{await backend.deleteMany(keys,options);};
+  // Only the backend can provide an atomic boundary across writers and process failure.
+  if(typeof backend.compareAndSwap==='function')operations.compareAndSwap=(key,expected,next,options)=>comparison(backend.compareAndSwap(key,expected,next,options));
+  if(typeof backend.conditionalBatch==='function')operations.conditionalBatch=(condition,changes,options)=>comparison(backend.conditionalBatch(condition,changes,options));
+  return operations;
+}
+const rawBytesStore=operations=>Object.freeze(Object.fromEntries(Object.entries(operations).map(([name,invoke])=>
+  [name,async(...args)=>invoke(...storageArguments(name,args))])));
+
+/** Raw byte-store wrapper. Its caller holds the owner lock for the entire operation.
+ * Atomic methods exist only when the backend implements them; a lock is not a transaction. */
+export function createTransactionalBytesStore(backend){return rawBytesStore(storageOperations(backend));}
 const FACTS = Object.freeze(['stored', 'materialized', 'retained', 'finalized']);
 const WAIT_CODES = new Set(['serverless_deadline', 'OPERATION_WAIT_TIMEOUT']);
 const text = value => typeof value === 'string' ? value : null;
@@ -121,7 +184,7 @@ export function createServerlessHostAdapter({applicationId,storage,withLock,open
   if(typeof retainTask!=='function')throw fail('SERVERLESS_TASK_RETENTION_REQUIRED','Supply an execution-context retainer for physical work through flush and close.');
   if(typeof openSession!=='function')throw fail('SERVERLESS_OPEN_SESSION_REQUIRED','Supply openSession({store,signal}).');
   timeoutMs=bounded(timeoutMs,30_000,120_000);maxBodyBytes=bounded(maxBodyBytes,65_536,1_048_576);
-  const rawStore=createTransactionalBytesStore(storage);
+  const operations=storageOperations(storage),rawStore=rawBytesStore(operations);
   const retain = (scope, work) => {
     const physical=Promise.resolve().then(()=>{scope.signal.throwIfAborted();return work();});
     // Register before starting work, not after the response deadline. Observe
@@ -157,9 +220,9 @@ export function createServerlessHostAdapter({applicationId,storage,withLock,open
   }
   // Public store access takes the same owner lock; internal session IO uses the
   // raw store under its already-held lock, avoiding recursive lock acquisition.
-  const store=Object.freeze(Object.fromEntries(['get','put','entries'].map(name=>[name,async(...args)=>{
-    const scope=boundary(undefined,timeoutMs);
-    const physical=retain(scope,()=>withLock(applicationId,()=>{scope.signal.throwIfAborted();return rawStore[name](...args);},{signal:scope.signal}));
+  const store=Object.freeze(Object.fromEntries(Object.entries(operations).map(([name,invoke])=>[name,async(...args)=>{
+    const captured=storageArguments(name,args),scope=boundary(undefined,timeoutMs);
+    const physical=retain(scope,()=>withLock(applicationId,()=>{scope.signal.throwIfAborted();return invoke(...captured);},{signal:scope.signal}));
     try{return await until(physical,scope.signal);}finally{scope.dispose();}
   }])));
   async function handleRequest(request) {

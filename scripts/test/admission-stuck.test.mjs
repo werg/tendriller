@@ -28,4 +28,3 @@ test('a stuck unmetered reducer surfaces as admission state.stuck; an administra
     await assert.rejects(admin.admission.call('admission.quarantine', 'nope'), { code: 'QUARANTINE_INPUT_INVALID' });
   } finally { await w.close(); }
 });
-

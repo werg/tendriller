@@ -2,6 +2,7 @@
 // exactly the folded (held) envelope ids. Real Chronolog sessions and bundles.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { createApplicationSession, createLogGenesis, defineApplication, defineCommand, openApplicationDevice } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createCheckpointWriter } from '../../session/checkpoint-writer.mjs';
@@ -41,18 +42,24 @@ async function writerFor(t, exportBundle) {
       if (TERMINAL.has(event.type)) settle?.();
     },
   });
-  const writeOnce = async () => {
+  t.after(() => writer.close());
+  const writeOnce = async ({ closedDuringWrite = false } = {}) => {
     const settled = new Promise(resolve => { settle = resolve; });
     writer.observe({ snapshotOps: -1 });
     await writer.evaluate();
     assert.ok(timers.length > 0, `the writer scheduled no write: ${events.join()}`);
     for (const timer of timers.splice(0)) { now = Math.max(now, timer.at); timer.fn(); }
-    // Wait for the write's outcome event, not a fixed delay.
+    // Closing cancels the write without an outcome event. In that case wait for
+    // the in-flight write to finish, so the no-upload assertion observes its end.
+    const completed = closedDuringWrite ? (async () => {
+      while (writer.pendingWork.writing) await setImmediate();
+    })() : settled;
+    // Wait for completion, not a fixed delay.
     let timeout;
-    await Promise.race([settled, new Promise((_, reject) => { timeout = setTimeout(() => reject(Error(`no write outcome: ${events.join()}`)), 60_000); })])
+    await Promise.race([completed, new Promise((_, reject) => { timeout = setTimeout(() => reject(Error(`no write outcome: ${events.join()}`)), 60_000); })])
       .finally(() => clearTimeout(timeout));
   };
-  return { session, own, uploads, events, writeOnce };
+  return { session, own, writer, uploads, events, writeOnce };
 }
 
 test('an export that covers exactly the held envelopes is uploaded', async t => {
@@ -61,7 +68,7 @@ test('an export that covers exactly the held envelopes is uploaded', async t => 
   assert.equal(uploads.length, 1, events.join());
 });
 
-test('an export whose coverage differs from the held envelopes (an older bundle) is not uploaded', async t => {
+test('a stale export does not suppress a corrected export of the same held envelopes', async t => {
   let stale = null;
   const world = await writerFor(t, async own => stale ?? own());
   stale = await world.own();
@@ -69,4 +76,23 @@ test('an export whose coverage differs from the held envelopes (an older bundle)
   await world.writeOnce();
   assert.deepEqual(world.uploads, []);
   assert.ok(world.events.includes('skipped:coverage'), world.events.join());
+  stale = null;
+  await world.writeOnce();
+  assert.equal(world.uploads.length, 1, 'coverage failure does not advance the operation mark or attempt timestamp');
+});
+
+test('closing during coverage inspection prevents an upload', async t => {
+  const world = await writerFor(t, own => own());
+  const factIds = world.session.factIds.bind(world.session);
+  let checked = false;
+  world.session.factIds = scope => {
+    const ids = factIds(scope);
+    return {
+      size: ids.size,
+      has(id) { checked = true; world.writer.close(); return ids.has(id); },
+    };
+  };
+  await world.writeOnce({ closedDuringWrite: true });
+  assert.equal(checked, true, 'the real signed bundle reaches its membership check');
+  assert.deepEqual(world.uploads, [], 'the coverage await cannot outlive the writer');
 });

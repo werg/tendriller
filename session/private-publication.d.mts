@@ -97,6 +97,8 @@ export declare function publishPrivateRelease(session: unknown, options: Release
   readonly branch?: string;
   readonly mirror?: Pick<CasMirrorClient, 'pushSubgraph'>;
   readonly operationId?: string;
+  /** Retain this opaque key with an exact first-publication intent for deterministic retries. */
+  readonly retainKey?: string;
 }): Promise<PublishedPrivateRelease>;
 
 export declare function republishPrivateReleases(session: unknown, options?: {
