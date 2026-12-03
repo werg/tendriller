@@ -280,7 +280,9 @@ const SYSTEM = {
   recovery: ['Backup contacts', 'People who can help you get back in if you lose every device.', '#recovery-mount'],
   developer: ['Developer tools', 'Look up any change by ID, change the table, grant access, replay.', '#developer'],
 };
+let autoOpenedDevices = false;
 const system = mountSheet({
+  onClose(id) { if (id === 'devices') autoOpenedDevices = false; },
   path: '/system', title: id => SYSTEM[id]?.[0] ?? 'Not found',
   render(id, body, sheet) {
     const node = SYSTEM[id] ? $(SYSTEM[id][2]) : null;
@@ -526,7 +528,8 @@ try {
   window.tendril.transport.install(session);
   telemetry = mountDevTelemetry({ session, runtime: window.tendril });
   unregisterFlush = registerLifecycleFlush(() => telemetry.sendSnapshot());
-  devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) system.open('devices'); } });
+  devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
+    onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });
   pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
   historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
   const onViewError = error => {
