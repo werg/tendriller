@@ -68,7 +68,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
   attach,
 } = {}) {
   signal?.throwIfAborted();
-  const { decodePageFork, encodePageFork, forkPage, initializePageFork } = await import('@tendriller/core/branches');
+  const { decodePageFork, encodePageFork, forkPage, initializePageFork, initializePageForkPublications, initializePageForkSource } = await import('@tendriller/core/branches');
   if (!SLUG.test(targetSlug ?? '') || !['closed', 'open'].includes(mode)) throw fail('invalid_fork_request', 'Use page fork SOURCE NEW-SLUG, optionally --follow-parent or --clean.');
   if (starter === 'clean' && mode !== 'closed') throw fail('invalid_fork_request', '--clean starts a closed copy; it cannot follow the parent.');
   if (keepParentWriters && mode !== 'open') throw fail('invalid_fork_request', '--keep-parent-writers requires --follow-parent.');
@@ -99,7 +99,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
         ...(context.pqWrapKey?.publicKey ? { pqWrapKey: context.pqWrapKey.publicKey } : {}),
         hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts, subject: 'agent',
         paranoidRequired: metadata.paranoidRequired === true,
-      }, { mode, starter, label: request.name, keepParentWriters, signal });
+      }, { mode, starter, label: request.name, keepParentWriters, copyPrivatePublications: false, signal });
       saved = { record: Buffer.from(encodePageFork(prepared)).toString('hex') };
       await context.savePrivate('fork-package.json', saved);
     }
@@ -115,6 +115,8 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
           genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
           ...(prepared.epoch0Key ? { epochKeys: new Map([[0, prepared.epoch0Key]]) } : {}) });
         await child.initializeBranchKeys(prepared.groupEpochKeys, { operationId: `fork-key-${prepared.originHash}` });
+        await initializePageForkSource(child, prepared);
+        await initializePageForkPublications(child, prepared);
         const facts = await child.exportFacts();
         await initializePageFork({ store: device.store, peers: context.host.peers, applicationId: page.application.id,
           prepared, publicOps: facts.publicOps, casNodes: facts.casNodes, signal });

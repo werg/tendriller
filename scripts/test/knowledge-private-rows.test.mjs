@@ -10,13 +10,7 @@ import {
   PRIVATE_GROUPS_TOPIC, addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows,
 } from '../../docs/tutorial/shared/helpers/private-rows.mjs';
 
-class MemoryStore {
-  #map = new Map();
-  async get(key) { return this.#map.get(key)?.slice() ?? null; }
-  async put(key, value) { this.#map.set(key, value.slice()); }
-  async delete(key) { this.#map.delete(key); }
-  async initialize(entries) { for (const entry of entries) if (!this.#map.has(entry.key)) this.#map.set(entry.key, entry.value.slice()); }
-}
+import { MemoryBytesStore as MemoryStore } from '@chronolog/peer-session/kernel';
 
 test('knowledge: a memory sealed to a private group opens only for its members', async () => {
   assert.equal(topics[PRIVATE_GROUPS_TOPIC].export, 'privateGroups');

@@ -513,4 +513,3 @@ describe('history archive: control tier', () => {
     expect(wanted).toEqual([hash(1), hash(2), hash(3)]);
   });
 });
-

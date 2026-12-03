@@ -1,9 +1,36 @@
 export type ServerlessBytes = Uint8Array | ArrayBuffer;
+export interface ServerlessStorageWriteOptions {readonly durability?: 'strict' | 'relaxed';}
+export interface ServerlessStorageEntry {readonly key: string; readonly value: Uint8Array;}
+export interface ServerlessStorageCondition {readonly key: string; readonly expected: Uint8Array | null;}
+export interface ServerlessStorageMutation {readonly key: string; readonly value: Uint8Array | null;}
 export interface TransactionalStorageBackend {
   get(key: string): Promise<ServerlessBytes | null | undefined>;
-  put(key: string, bytes: Uint8Array): Promise<void>;
+  put(key: string, bytes: Uint8Array, options?: ServerlessStorageWriteOptions): Promise<void>;
+  /** A genuine backend transaction across every writer. False changes no bytes. No adapter fallback. */
+  conditionalBatch?(condition: ServerlessStorageCondition, changes: readonly ServerlessStorageMutation[], options?: ServerlessStorageWriteOptions): Promise<boolean>;
+  compareAndSwap?(key: string, expected: Uint8Array | null, next: Uint8Array, options?: ServerlessStorageWriteOptions): Promise<boolean>;
+  /** Atomic multi-key publication, when supplied by the backend. */
+  putMany?(entries: readonly ServerlessStorageEntry[], options?: ServerlessStorageWriteOptions): Promise<void>;
+  getMany?(keys: readonly string[]): Promise<readonly (ServerlessBytes | null | undefined)[]>;
+  delete?(key: string, options?: ServerlessStorageWriteOptions): Promise<unknown>;
+  deleteMany?(keys: readonly string[], options?: ServerlessStorageWriteOptions): Promise<unknown>;
+  keys?(prefix?: string): Promise<readonly string[]>;
+  entries?(): Promise<readonly {readonly key: string; readonly value: ServerlessBytes}[]>;
   /** Keys under an externally held owner lock, or a DO-style snapshot of byte rows. */
   list?(): Promise<readonly string[] | ReadonlyMap<string, ServerlessBytes>>;
+}
+/** Capabilities exist only when the backend can provide them. All returned bytes are copies. */
+export interface TransactionalBytesStore {
+  get(key: string): Promise<Uint8Array | null>;
+  put(key: string, bytes: Uint8Array, options?: ServerlessStorageWriteOptions): Promise<void>;
+  conditionalBatch?(condition: ServerlessStorageCondition, changes: readonly ServerlessStorageMutation[], options?: ServerlessStorageWriteOptions): Promise<boolean>;
+  compareAndSwap?(key: string, expected: Uint8Array | null, next: Uint8Array, options?: ServerlessStorageWriteOptions): Promise<boolean>;
+  putMany?(entries: readonly ServerlessStorageEntry[], options?: ServerlessStorageWriteOptions): Promise<void>;
+  getMany?(keys: readonly string[]): Promise<readonly (Uint8Array | null)[]>;
+  delete?(key: string, options?: ServerlessStorageWriteOptions): Promise<void>;
+  deleteMany?(keys: readonly string[], options?: ServerlessStorageWriteOptions): Promise<void>;
+  keys?(prefix?: string): Promise<readonly string[]>;
+  entries?(): Promise<readonly ServerlessStorageEntry[]>;
 }
 export type ServerlessOwnerLock = <T>(applicationId: string, work: () => Promise<T>, options: {readonly signal: AbortSignal}) => Promise<T>;
 /** The four independent operation facts. `stored` is the default and waits for nothing. */
@@ -93,11 +120,7 @@ export interface ServerlessHostAdapterOptions {
   readonly maxBodyBytes?: number;
 }
 /** Raw store; callers hold their storage-owner lock during each complete method. */
-export declare function createTransactionalBytesStore(backend: TransactionalStorageBackend): {
-  get(key: string): Promise<Uint8Array | null>;
-  put(key: string, bytes: Uint8Array): Promise<void>;
-  entries(): Promise<readonly {readonly key: string; readonly value: Uint8Array}[]>;
-};
+export declare function createTransactionalBytesStore(backend: TransactionalStorageBackend): TransactionalBytesStore;
 export declare function createServerlessHostAdapter(options: ServerlessHostAdapterOptions): {
   readonly applicationId: string;
   /** Public IO, including complete enumeration, takes the supplied owner lock. */

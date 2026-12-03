@@ -56,8 +56,10 @@ const outcome = async operation => {
 
 /**
  * Mount a branch panel into an empty root; returns { refresh, close }.
- * `onFork({name,mode,announce,keepParentWriters,requestId})` is an authenticated page allocation
+ * `onFork({name,mode,starter,announce,keepParentWriters,requestId})` is an authenticated page allocation
  * provider. It must retain/retry the exact requestId and return {page_url,logId}.
+ * Only a proven preparation rejection may set error.canStartAnotherCopy; an
+ * uncertain or restored request always remains an exact retry in this panel.
  * `openSource(logId)` returns {session,close()} for a readable source branch.
  * These explicit callbacks let browser-first and agent-owned pages share the UI.
  */
@@ -84,21 +86,32 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
   const parentHelp = element('p', { id: `${prefix}-parent-help`, className: 'hint',
     textContent: 'Later changes are delivered by someone allowed to, when they choose; nothing syncs automatically.' });
   mode.setAttribute('aria-describedby', parentHelp.id);
+  const starter = element('select', { id: `${prefix}-starter`, className: 'ds-input' },
+    element('option', { value: 'state', textContent: 'Copy current data' }),
+    element('option', { value: 'clean', textContent: 'Start clean (keep app and source)' }));
+  const starterHelp = element('p', { id: `${prefix}-starter-help`, className: 'hint',
+    textContent: 'Clean copies keep the app and source but start without current data. Receiving parent changes requires copying current data.' });
+  starter.setAttribute('aria-describedby', starterHelp.id);
   const announce = element('input', { id: `${prefix}-announce`, type: 'checkbox', className: 'ds-switch' });
   const writers = element('input', { id: `${prefix}-writers`, type: 'checkbox', disabled: true, className: 'ds-switch' });
-  writers.dataset.fixed = 'true';
-  mode.addEventListener('change', () => {
-    if (mode.value !== 'open') writers.checked = false;
-    writers.dataset.fixed = String(mode.value !== 'open'); writers.disabled = mode.value !== 'open';
-  });
   const create = element('button', { type: 'submit', className: 'ds-btn' }, icon('branch'), 'Fork this page');
   const created = element('p', { role: 'status', className: 'created' });
+  const retained = element('p', { hidden: true, className: 'hint', textContent: 'This request’s choices are locked. Retry this copy to finish the same page, with the original target browser profile.' });
+  const restart = button('Choose a different copy', () => void run(async () => {
+    if (!request || !restartAllowed) return;
+    storage?.removeItem('page-fork-pending');
+    request = null; retryOnly = false; restartAllowed = false;
+    created.textContent = 'The previously allocated page remains. Choose the options for a new copy.';
+  }));
+  const restartHelp = element('div', { hidden: true }, element('p', { className: 'hint',
+    textContent: 'Preparation was rejected before a package was sent. You can choose a different copy. The allocated page remains; this does not delete it.' }), restart);
   forkForm.append(
     element('div', { className: 'field' }, element('label', { htmlFor: name.id, textContent: 'New page name' }), name, suggest),
     element('div', { className: 'field' }, element('label', { htmlFor: mode.id, textContent: 'Parent changes' }), mode, parentHelp),
+    element('div', { className: 'field' }, element('label', { htmlFor: starter.id, textContent: 'Starting data' }), starter, starterHelp),
     element('label', { htmlFor: writers.id, className: 'toggle' }, element('span', { textContent: 'Allow current parent contributors to write to the fork (no reading or administration)' }), writers),
     element('label', { htmlFor: announce.id, className: 'toggle' }, element('span', { textContent: 'Notify this page’s community' }), announce),
-    element('div', {}, create), created);
+    element('div', {}, create), retained, restartHelp, created);
   if (!onFork) {
     forkForm.hidden = true;
     created.textContent = 'Your workspace can fork this page with tendril page fork SOURCE NEW-SLUG.';
@@ -107,19 +120,31 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
   root.replaceChildren(title, lineage,
     element('section', {}, element('h3', {}, icon('plus'), 'Make your own copy'), forkForm, ...(!onFork ? [created] : [])),
     element('section', {}, element('h3', {}, icon('list'), 'Copies people announced'), branches), review, status);
-  let closed = false, busy = false, request = null, known = null;
+  let closed = false, busy = false, request = null, known = null, retryOnly = false, restartAllowed = false;
   try {
     request = JSON.parse(storage?.getItem('page-fork-pending') ?? 'null');
     if (request) {
-      name.value = request.name; mode.value = request.mode; announce.checked = request.announce; writers.checked = request.keepParentWriters;
-      writers.dataset.fixed = String(mode.value !== 'open'); writers.disabled = mode.value !== 'open';
+      retryOnly = true;
       created.textContent = 'A fork request is retained on this device. Retry to finish that exact page.';
     }
   } catch { status.textContent = 'This browser cannot restore its retained fork request. Check local storage before starting another fork.'; }
   const setBusy = value => {
     busy = value;
+    if (request) {
+      name.value = request.name; mode.value = request.mode; starter.value = request.starter === 'clean' ? 'clean' : 'state';
+      announce.checked = request.announce; writers.checked = request.keepParentWriters;
+    }
+    if (mode.value === 'open') starter.value = 'state'; else writers.checked = false;
+    for (const control of [name, mode, announce, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
+    starter.dataset.fixed = String(Boolean(request) || mode.value === 'open');
+    writers.dataset.fixed = String(Boolean(request) || mode.value !== 'open');
+    create.replaceChildren(icon('branch'), request ? 'Retry this copy' : 'Fork this page');
+    retained.hidden = !request;
+    restartHelp.hidden = !request || !restartAllowed;
     for (const control of root.querySelectorAll('button,input,select')) control.disabled = value || control.dataset.fixed === 'true';
   };
+  mode.addEventListener('change', () => setBusy(busy));
+  setBusy(false);
   const run = async task => {
     if (busy || closed) return;
     setBusy(true); status.textContent = 'Working…';
@@ -129,21 +154,29 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
   };
   forkForm.addEventListener('submit', event => {
     event.preventDefault();
-    if (!onFork || !name.value.trim()) return;
+    if (!onFork || (!request && !name.value.trim())) return;
     void run(async () => {
       // A failed/uncertain reply keeps this request and its original reviewed
       // fields. Retrying cannot mint a second page from changed controls.
-      request ??= { requestId: actionId(), name: name.value.trim(), mode: mode.value, announce: announce.checked, keepParentWriters: mode.value === 'open' && writers.checked };
+      request ??= { requestId: actionId(), name: name.value.trim(), mode: mode.value,
+        starter: mode.value === 'open' ? 'follow' : starter.value, announce: announce.checked, keepParentWriters: mode.value === 'open' && writers.checked };
       storage?.setItem('page-fork-pending', JSON.stringify(request));
-      const result = await onFork(request);
+      const alreadyUncertain = retryOnly;
+      retryOnly = true; restartAllowed = false; setBusy(true);
+      let result;
+      try { result = await onFork(request); }
+      catch (error) {
+        if (!alreadyUncertain && error?.canStartAnotherCopy === true) { retryOnly = false; restartAllowed = true; }
+        throw error;
+      }
       const url = new URL(result.page_url);
       if (!['https:', 'http:'].includes(url.protocol)) throw Error('The page provider returned an invalid page URL.');
       if (closed) return;
       created.replaceChildren('Your copy is ready. ', element('a', { href: url.href, textContent: 'Open your fork' }));
       toast('Your copy is ready');
       if (result.notice && !['not-requested', 'announced'].includes(result.notice.status)) created.append(' The parent notice was not accepted. Enable its branch registry and announce this existing fork when ready.');
-      request = null;
       storage?.removeItem('page-fork-pending');
+      request = null; retryOnly = false; restartAllowed = false;
       await refresh();
     });
   });

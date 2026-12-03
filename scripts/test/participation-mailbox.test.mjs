@@ -338,11 +338,12 @@ test('control bundle: a device whose bootstrap had none seeds the host once afte
   device.close(); await controller.close();
 });
 
-test('control bundle: no upload while within 16 ops of the host bundle, on a warm boot, or while the device\'s own bundle is provisional', async () => {
+test('control bundle: no upload within 16 ops, on a warm boot, or before provisional/trusted control is audited', async () => {
   for (const [ops, options, status] of [
     [40, { controlSnapshotOps: 30 }, {}],
     [500, {}, {}],
     [40, { controlSnapshotOps: 0 }, { controlSnapshot: 'provisional' }],
+    [40, { controlSnapshotOps: 0 }, { controlSnapshot: 'trusted' }],
   ]) {
     const host = syncHost();
     const device = controlSession(ops, status);
@@ -351,6 +352,25 @@ test('control bundle: no upload while within 16 ops of the host bundle, on a war
     await tick(300);
     assert.equal(uploads.length, 0, JSON.stringify({ ops, options, status }));
     assert.equal(device.exports.length, 0);
+    device.close(); await controller.close();
+  }
+});
+
+test('control bundle: an unavailable export can be retried after the next sync without new operations', async () => {
+  const host = syncHost();
+  const device = controlSession(30);
+  const { uploads, peers } = uploadsFor(host);
+  let available = false;
+  const exportControlSnapshot = device.session.exportControlSnapshot;
+  device.session.exportControlSnapshot = options => available ? exportControlSnapshot(options) : Promise.resolve(null);
+  const controller = participateApplication(device.session, { peers, passiveDialDelayMs: 0, controlSnapshotOps: 0, async openDirectConnection() { throw new Error('unused'); } });
+  try {
+    await tick(300);
+    assert.equal(uploads.length, 0);
+    available = true;
+    await controller.resume(); await tick();
+    assert.equal(uploads.length, 1, 'a null export does not advance the control frontier mark');
+  } finally {
     device.close(); await controller.close();
   }
 });

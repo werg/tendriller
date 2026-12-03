@@ -24,13 +24,7 @@ import {
   syncHostedMcpEnvelopes,
 } from '../../docs/tutorial/shared/helpers/hosted-mcp.mjs';
 
-class MemoryStore {
-  #map = new Map();
-  async get(k) { return this.#map.get(k)?.slice() ?? null; }
-  async put(k, v) { this.#map.set(k, v.slice()); }
-  async delete(k) { this.#map.delete(k); }
-  async entries() { return [...this.#map.entries()].map(([key, value]) => ({ key, value: value.slice() })); }
-}
+import { MemoryBytesStore as MemoryStore } from '@chronolog/peer-session/kernel';
 
 function unbase64url(encoded) {
   const padded = encoded.replace(/-/g, '+').replace(/_/g, '/');

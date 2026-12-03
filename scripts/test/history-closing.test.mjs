@@ -101,4 +101,3 @@ test('a device settled on a checkpointed state drops the anonymous ops behind th
     await visitor.close();
   }
 });
-

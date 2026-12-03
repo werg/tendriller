@@ -535,11 +535,23 @@ export function participateApplication(session, {
   // Control bundle (`session.exportControlSnapshot`, no replay: the control kernel holds it) that
   // never-opened devices adopt from the bootstrap. Offered after a host sync only once this device
   // holds CONTROL_SNAPSHOT_STEP more control ops than the host's bundle is known to cover, so a
-  // boot, a reload or an idle page never uploads; any answer (stored, stale, coverage) or failure
-  // moves the mark, so there is no retry loop. The host bounds the rate the same way.
+  // boot, a reload or an idle page never uploads; a real upload attempt moves the mark whether
+  // stored, refused or failed. An unavailable export remains retryable after another sync.
+  // The host bounds the rate the same way.
   const CONTROL_SNAPSHOT_STEP = 16, CONTROL_SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
   let controlSnapshotMark = Number.isSafeInteger(controlSnapshotOps) && controlSnapshotOps >= 0 ? controlSnapshotOps : null;
   let controlUploading = false;
+  function pendingWork() {
+    const checkpoint = checkpoints?.pendingWork ?? { evaluating: false, scheduled: false, deferred: false, writing: false, auditScheduled: false, auditing: false };
+    const scheduled = scheduler.work(['control', 'admissions', 'mailbox', 'directory']);
+    return Object.freeze({
+      // A checkpoint backoff still belongs to preceding activity, even before its next
+      // HTTP request. Deferred work waits for new activity; audits replay held facts locally.
+      network: scheduled.scheduled || scheduled.running || checkpoint.evaluating || checkpoint.scheduled || checkpoint.writing || controlUploading,
+      checkpoint: Object.freeze(checkpoint),
+      controlSnapshot: controlUploading,
+    });
+  }
   function maybeUploadControlSnapshot() {
     if (controlUploading || signal.aborted || session.genesis?.privateLog === false) return;
     // Paranoid mode or snapshot trust none: no device adopts another's bundle, so none is offered.
@@ -555,8 +567,10 @@ export function participateApplication(session, {
       try {
         const bundle = await session.exportControlSnapshot({ includeReachableCas: false, minOps: CONTROL_SNAPSHOT_STEP });
         if (!bundle || bundle.byteLength > CONTROL_SNAPSHOT_MAX_BYTES) return;
+        if (signal.aborted || !activeRun || !reads(readiness.value.access) || readiness.value.control !== 'own') return;
+        controlSnapshotMark = held;
         await span('participation:control-snapshot-upload', () => peers.uploadControlSnapshot(bundle, { signal }).catch(() => null), { bytes: bundle.byteLength });
-      } catch {} finally { controlSnapshotMark = held; }
+      } catch {}
     })().finally(() => { controlUploading = false; });
   }
 
@@ -598,7 +612,7 @@ export function participateApplication(session, {
    * the scope off.
    */
   const hostRound = options => {
-    const link = !signal.aborted ? liveHostSync() : null;
+    const link = activeRun && !signal.aborted ? liveHostSync() : null;
     return link ? span('participation:host-sync', () => link.synchronize(options)) : Promise.resolve(null);
   };
   // A round's shared sync belongs to the network run that started it: a pause and resume
@@ -671,24 +685,27 @@ export function participateApplication(session, {
     try {
       const work = Promise.all([
         (async () => {
+          let result;
           if (scopes.has('mailbox')) {
             await maybeHydrateFromSnapshot();
             const released = mailboxReleased;
             mailboxReleased = false;
             // This round's sync is shared; a mailbox it held (the snapshot check was still
             // pending) gets a round of its own once the hold is released.
-            const result = await synchronizeHost(ctx);
-            if (released && result?.mailboxHeld) await synchronizeHost(null);
+            result = await synchronizeHost(ctx);
+            if (released && result?.mailboxHeld) result = await synchronizeHost(null);
           } else if (scopes.has('control')) {
             // A device with no history checks for the host's snapshot before control facts
             // arrive (on a public log they are the history it would otherwise replay).
             if (!snapshotChecked) await maybeHydrateFromSnapshot();
             const released = mailboxReleased;
             mailboxReleased = false;
-            const result = await synchronizeHost(ctx, { critical: true });
+            result = await synchronizeHost(ctx, { critical: true });
             if (released && result?.mailboxHeld) scheduler.dirty('mailbox', { urgency: 'urgent', reason: 'snapshot-released' });
           }
           else return;
+          // A failed sync throws; a paused or replaced run cannot refresh checkpoint activity.
+          if (!result || runSignal.aborted || signal.aborted || activeRun?.signal !== runSignal) return;
           maybeWriteCheckpoint();
           maybeUploadControlSnapshot();
         })(),
@@ -936,6 +953,7 @@ export function participateApplication(session, {
 
   const deliveryExtension = Object.freeze({
     async call(name, args = []) {
+      if (name === 'participation.pendingWork') return pendingWork();
       // A tab's call room links the other joined call members directly (`preferPeers`); `[]` clears.
       if (name === 'participation.preferPeers') {
         const ids = Array.isArray(args?.[0]) ? args[0].filter(id => typeof id === 'string' && /^[0-9a-f]{64}$/u.test(id)) : [];
@@ -952,6 +970,7 @@ export function participateApplication(session, {
 
   return Object.freeze({
     get status() { return status(); },
+    get pendingWork() { return pendingWork(); },
     extensions: deliveryExtension,
     signal,
     closed,
