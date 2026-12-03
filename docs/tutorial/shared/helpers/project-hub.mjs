@@ -7,7 +7,7 @@
 // task visualizations/widgets, reports machine telemetry, and executes human-authorized host
 // actions (like spawning a new session or kicking off a cross-harness review).
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { agentRequestTopics, parseAddressing, readAgentFeed, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
+import { agentRequestTopics, normalizePublicKeyHex, parseAddressing, readAgentFeed, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
 import { RETAINED_FEED_REDUCER_SOURCE } from './retained-feed.mjs';
 
 export const HUB_TOPIC = 'hub';
@@ -587,6 +587,30 @@ const ROWS = {
   events: 'SELECT op, ts, kind, text, detail, repo_id, session_id, handle, url, author FROM events ORDER BY ts DESC, op DESC LIMIT 100',
 };
 
+// Keys stay complete in SQLite and in this snapshot-local dictionary. Intern
+// before crossing the reducer bridge: repeated ML-DSA identities are 3904 hex
+// characters each, including sessions shared by multiple handles on one device.
+function compactIdentityRows(raw) {
+  const identities = [], refs = new Map(), out = { ...raw };
+  const columns = { meta: [2], activeSessions: [20], archivedSessions: [20], sessions: [20], decisions: [5, 9], hostActions: [5], events: [9] };
+  for (const [name, positions] of Object.entries(columns)) {
+    if (!Array.isArray(raw[name])) continue;
+    out[name] = raw[name].map(row => {
+      const compact = [...row];
+      for (const position of positions) {
+        const key = row[position];
+        if (key === null || key === undefined) { compact[position] = null; continue; }
+        if (typeof key !== 'string') throw Error('hub_identity_invalid');
+        let ref = refs.get(key);
+        if (ref === undefined) { ref = identities.length; identities.push(key); refs.set(key, ref); }
+        compact[position] = ref;
+      }
+      return compact;
+    });
+  }
+  return { ...out, identities };
+}
+
 export default {
   reduce(state, tx, ctx) {
     if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
@@ -641,12 +665,12 @@ export default {
       const limit = Math.min(200, Math.max(1, Number.isFinite(arg.limit) ? Math.trunc(arg.limit) : 50));
       const offset = Math.max(0, Number.isFinite(arg.offset) ? Math.trunc(arg.offset) : 0);
       const onlyEnded = arg.state !== 'all';
-      if (!dbRoot) return { sessions: [], total: 0, hasMore: false };
+      if (!dbRoot) return { identities: [], sessions: [], total: 0, hasMore: false };
       return withDb(dbRoot, db => {
         const where = onlyEnded ? ' WHERE state = \'ended\'' : '';
         const total = count(db, 'SELECT COUNT(*) FROM sessions' + where, []);
-        const rows = db.query('SELECT id, handle, harness, machine_id, repo_id, worktree_path, git_branch, ui_branch, channel, title, goal, phase, status_text, detail, progress, state, started_ts, ended_ts, updated_ts, summary FROM sessions' + where + ' ORDER BY updated_ts DESC LIMIT ? OFFSET ?', [limit, offset]).rows.map(r => r.map(v => v === undefined ? null : v));
-        return { sessions: rows, total, hasMore: offset + rows.length < total };
+        const rows = db.query('SELECT id, handle, harness, machine_id, repo_id, worktree_path, git_branch, ui_branch, channel, title, goal, phase, status_text, detail, progress, state, started_ts, ended_ts, updated_ts, summary, (SELECT author FROM project_meta WHERE key = \'session-author:\' || sessions.id) FROM sessions' + where + ' ORDER BY updated_ts DESC LIMIT ? OFFSET ?', [limit, offset]).rows.map(r => r.map(v => v === undefined ? null : v));
+        return compactIdentityRows({ sessions: rows, total, hasMore: offset + rows.length < total });
       });
     }
     if (arg && typeof arg === 'object' && arg.audit === true) {
@@ -665,7 +689,7 @@ export default {
         },
       }));
     }
-    if (!dbRoot) return { ...Object.fromEntries(Object.keys(ROWS).map(k => [k, []])), counts: { archivedSessions: 0, events: 0 } };
+    if (!dbRoot) return { ...Object.fromEntries(Object.keys(ROWS).map(k => [k, []])), identities: [], counts: { archivedSessions: 0, events: 0 } };
     return withDb(dbRoot, db => {
       const out = {};
       for (const name of Object.keys(ROWS)) {
@@ -677,7 +701,7 @@ export default {
         archivedSessions: count(db, 'SELECT COUNT(*) FROM sessions WHERE state = \'ended\'', []),
         events: count(db, 'SELECT COUNT(*) FROM events', []),
       };
-      return out;
+      return compactIdentityRows(out);
     });
   },
 };
@@ -741,9 +765,37 @@ const parseJsonSafe = (raw, fallback) => {
   try { return JSON.parse(raw); } catch { return fallback; }
 };
 
-const mapSessionRow = ([id, h, harness, machineId, repoId, worktreePath, gitBranch, uiBranch, channel, title, goal, phase, statusText, detail, progress, state, startedTs, endedTs, updatedTs, summary, author]) => ({
+/** Resolve a reference only against the dictionary from the same hub snapshot. */
+export function resolveHubIdentity(snapshot, ref) {
+  if (ref === null || ref === undefined) return null;
+  if (!Number.isSafeInteger(ref) || ref < 0 || !Array.isArray(snapshot?.identities) || ref >= snapshot.identities.length) throw Error('hub_identity_reference_invalid');
+  const key = snapshot.identities[ref];
+  if (typeof key !== 'string' || normalizePublicKeyHex(key) !== key) throw Error('hub_identity_invalid');
+  return key;
+}
+
+function identityTable(raw) {
+  const identities = raw?.identities ?? [];
+  if (!Array.isArray(identities) || new Set(identities).size !== identities.length || identities.some(key => typeof key !== 'string' || normalizePublicKeyHex(key) !== key)) throw Error('hub_identity_invalid');
+  return [...identities];
+}
+
+const checkedIdentityRef = identities => ref => {
+  resolveHubIdentity({ identities }, ref);
+  return ref ?? null;
+};
+
+/** Full authenticated keys for local message routing; do not persist a ref alone. */
+export function hubAgentAliases(snapshot) {
+  return [...(snapshot?.activeSessions ?? []), ...(snapshot?.archivedSessions ?? [])].flatMap(item => {
+    const publicKey = resolveHubIdentity(snapshot, item.publicKeyRef);
+    return publicKey === null ? [] : [{ ...item, publicKey }];
+  });
+}
+
+const mapSessionRow = ([id, h, harness, machineId, repoId, worktreePath, gitBranch, uiBranch, channel, title, goal, phase, statusText, detail, progress, state, startedTs, endedTs, updatedTs, summary, authorRef], identityRef) => ({
   id: String(id), handle: String(h), harness: String(harness),
-  publicKey: typeof author === 'string' ? author : null,
+  publicKeyRef: identityRef(authorRef),
   machineId: machineId ? String(machineId) : null, repoId: repoId ? String(repoId) : null,
   worktreePath: worktreePath ? String(worktreePath) : null, gitBranch: gitBranch ? String(gitBranch) : null,
   uiBranch: uiBranch ? String(uiBranch) : null, channel: String(channel),
@@ -767,8 +819,9 @@ const mapPlanFullRow = row => {
 };
 
 export function shapeHubView(raw = {}) {
+  const identities = identityTable(raw), identityRef = checkedIdentityRef(identities);
   const meta = {};
-  for (const [k, v, author, ts] of raw.meta ?? []) meta[String(k)] = { ...parseJsonSafe(String(v), {}), author: String(author), at: Number(ts) };
+  for (const [k, v, authorRef, ts] of raw.meta ?? []) meta[String(k)] = { ...parseJsonSafe(String(v), {}), authorRef: identityRef(authorRef), at: Number(ts) };
   const milestonesByGoal = new Map();
   for (const [id, goalId, title, done, ownerHandle, sessionId, position, updatedTs] of raw.milestones ?? []) {
     const g = String(goalId);
@@ -790,8 +843,8 @@ export function shapeHubView(raw = {}) {
       progress: items.length ? doneCount / items.length : (status === 'done' ? 1 : 0),
     };
   });
-  const activeSessions = (raw.activeSessions ?? (raw.sessions ?? []).filter(r => r[15] !== 'ended')).map(mapSessionRow);
-  const archivedSessions = (raw.archivedSessions ?? (raw.sessions ?? []).filter(r => r[15] === 'ended')).map(mapSessionRow);
+  const activeSessions = (raw.activeSessions ?? (raw.sessions ?? []).filter(r => r[15] !== 'ended')).map(row => mapSessionRow(row, identityRef));
+  const archivedSessions = (raw.archivedSessions ?? (raw.sessions ?? []).filter(r => r[15] === 'ended')).map(row => mapSessionRow(row, identityRef));
   const sessions = [...activeSessions, ...archivedSessions];
   const worktrees = (raw.worktrees ?? []).map(([id, repoId, machineId, path, branch, headSha, dirty, ahead, behind, ownerSessionId, ownerHandle, orphaned, note, scannedTs]) => ({
     id: String(id), repoId: String(repoId), machineId: machineId ? String(machineId) : null,
@@ -802,6 +855,7 @@ export function shapeHubView(raw = {}) {
     orphaned: Boolean(orphaned), note: note ? String(note) : null, scannedAt: Number(scannedTs),
   }));
   return {
+    identities,
     project: meta.project ?? null,
     counts: {
       archivedSessions: Number(raw.counts?.archivedSessions ?? archivedSessions.length),
@@ -865,21 +919,21 @@ export function shapeHubView(raw = {}) {
     })),
     decisions: (raw.decisions ?? []).map(([id, kind, title, detail, options, by, ts, decision, note, decidedBy, decidedTs]) => ({
       id: String(id), kind: String(kind), title: String(title), detail: detail ? String(detail) : null,
-      options: parseJsonSafe(String(options), []), requestedBy: String(by), requestedAt: Number(ts),
+      options: parseJsonSafe(String(options), []), requestedByRef: identityRef(by), requestedAt: Number(ts),
       decision: decision ? String(decision) : null, note: note ? String(note) : null,
-      decidedBy: decidedBy ? String(decidedBy) : null, decidedAt: decidedTs === null ? null : Number(decidedTs),
+      decidedByRef: identityRef(decidedBy), decidedAt: decidedTs === null ? null : Number(decidedTs),
     })),
     hostActions: (raw.hostActions ?? []).map(([id, kind, targetMachine, payloadJson, status, by, ts, resultJson, updatedTs]) => ({
       id: String(id), kind: String(kind), targetMachine: targetMachine ? String(targetMachine) : null,
       payload: parseJsonSafe(String(payloadJson), {}), status: String(status),
-      requestedBy: String(by), requestedAt: Number(ts),
+      requestedByRef: identityRef(by), requestedAt: Number(ts),
       result: resultJson ? parseJsonSafe(String(resultJson), null) : null, updatedAt: Number(updatedTs),
     })),
     events: (raw.events ?? []).map(([op, ts, kind, text, detail, repoId, sessionId, h, url, author]) => ({
       id: String(op), at: Number(ts), kind: String(kind), text: String(text),
       detail: detail ? String(detail) : null, repoId: repoId ? String(repoId) : null,
       sessionId: sessionId ? String(sessionId) : null, handle: h ? String(h) : null,
-      url: url ? String(url) : null, author: String(author),
+      url: url ? String(url) : null, authorRef: identityRef(author),
     })),
   };
 }
@@ -890,7 +944,7 @@ export async function deriveHubView(view) {
 
 export const projectHubQueries = Object.freeze({
   hubView: defineQuery({
-    description: 'Read the lightweight project command center snapshot (repos, machines, active + latest 50 archived sessions, worktrees, goals, plan headers, channels, widgets, decisions, actions, latest 100 events).',
+    description: 'Read the lightweight project command center snapshot (repos, machines, active + latest 50 archived sessions, worktrees, goals, plan headers, channels, widgets, decisions, actions, latest 100 events); identity *Ref fields index the complete keys in this snapshot\'s identities array.',
     input: { type: 'null' },
     read: deriveHubView,
   }),
@@ -915,8 +969,10 @@ export const projectHubQueries = Object.freeze({
     },
     read: async (view, arg = {}) => {
       const res = await view.query(HUB_TOPIC, { history: true, ...arg });
+      const identities = identityTable(res), identityRef = checkedIdentityRef(identities);
       return {
-        sessions: (res?.sessions ?? []).map(mapSessionRow),
+        identities,
+        sessions: (res?.sessions ?? []).map(row => mapSessionRow(row, identityRef)),
         total: Number(res?.total ?? 0),
         hasMore: Boolean(res?.hasMore),
       };
@@ -1064,7 +1120,7 @@ export function createProjectHub(session) {
       inbox: async ({ selfHandle, roster, rooms = null } = {}) => {
         const [feed, hubView] = await Promise.all([session.query('agentFeed', null).then(result => result.value), view()]);
         const selfKey = session.identity.publicKey;
-        const aliases = [...hubView.activeSessions, ...hubView.archivedSessions].filter(item => item.publicKey);
+        const aliases = hubAgentAliases(hubView);
         const agents = Array.isArray(roster) ? roster : roster?.agents ?? [];
         const verifiedRoster = { ...(Array.isArray(roster) ? {} : roster), agents: [...agents, ...aliases] };
         const answered = new Set();
