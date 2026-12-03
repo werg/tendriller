@@ -13,11 +13,12 @@ import { chromium } from '@playwright/test';
 const root = resolve(import.meta.dirname, '../../..');
 const homeDir = join(root, 'docs/tutorial/templates/home');
 const sdkDir = join(root, 'dist/sdk');
-const kitDir = join(root, 'dist/kit');
+const kitDir = join(root, 'docs/tutorial/shared');
 
 async function buildChaosHomeBundle() {
   const sdkPkg = JSON.parse(await readFile(join(sdkDir, 'package.json'), 'utf8'));
-  const kitPkg = JSON.parse(await readFile(join(kitDir, 'package.json'), 'utf8'));
+  // Keep the public export map while exercising the current template helpers.
+  const kitPkg = JSON.parse(await readFile(join(root, 'dist/kit/package.json'), 'utf8'));
   const resolvePkg = (dir, pkg, subpath) => {
     const key = subpath ? `./${subpath}` : '.';
     const direct = pkg.exports?.[key];

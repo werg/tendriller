@@ -13,11 +13,12 @@ import { chromium } from '@playwright/test';
 const root = resolve(import.meta.dirname, '../../..');
 const homeDir = join(root, 'docs/tutorial/templates/home');
 const sdkDir = join(root, 'dist/sdk');
-const kitDir = join(root, 'dist/kit');
+const kitDir = join(root, 'docs/tutorial/shared');
 
 async function buildMockedHomeBundle() {
   const sdkPkg = JSON.parse(await readFile(join(sdkDir, 'package.json'), 'utf8'));
-  const kitPkg = JSON.parse(await readFile(join(kitDir, 'package.json'), 'utf8'));
+  // Keep the public export map while exercising the current template helpers.
+  const kitPkg = JSON.parse(await readFile(join(root, 'dist/kit/package.json'), 'utf8'));
   const resolvePkg = (dir, pkg, subpath) => {
     const key = subpath ? `./${subpath}` : '.';
     const direct = pkg.exports?.[key];
@@ -230,6 +231,17 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     assert.equal(await page.evaluate(() => new URL(document.baseURI).pathname), publicationPath);
     await page.waitForSelector('text=Project Roadmap');
 
+    const initialTheme = colorScheme === 'dark' ? 'dark' : 'light';
+    const chosenTheme = initialTheme === 'dark' ? 'light' : 'dark';
+    await page.getByRole('button', { name: `Switch to ${chosenTheme} mode`, exact: true }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), chosenTheme);
+    assert.equal(await page.evaluate(() => localStorage.getItem('tendriller-theme')), chosenTheme);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('text=Project Roadmap');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), chosenTheme, 'chosen theme survives a reload');
+    await page.getByRole('button', { name: `Switch to ${initialTheme} mode`, exact: true }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), initialTheme);
+
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     assert.equal(overflow, false, `${label}: no horizontal overflow`);
 
@@ -245,7 +257,9 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       const removed = await page.evaluate(() => window.__TEST_HOME__.removedKeys);
       assert.deepEqual(removed, ['c'.repeat(3904)], 'browser removed Steward publicKey from $admission');
 
-      // 1a. Verify 1-click open href on Project Roadmap card and working Shared with you link!
+      // 1a. Verify restored Dashboard Hero, Tendriller.dev homepage link, and 1-click open hrefs
+      await page.waitForSelector('text=Welcome back, Owner');
+      assert.ok((await page.locator('a[href="https://tendriller.dev/?home=1"]').count()) >= 2, 'links back to Tendriller.dev homepage in nav & footer');
       const cardHref = await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'href');
       assert.equal(cardHref, 'https://tendriller.dev/auth/page?tendril=note00000001', 'clicking card opens page directly in 1 click');
       const sharedHref = await page.getAttribute('a:has-text("Open")', 'href');
