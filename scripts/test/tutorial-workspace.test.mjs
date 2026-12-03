@@ -8,7 +8,6 @@ import { mkdtemp, mkdir, cp, symlink, writeFile, readFile, readdir, access, rm }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const run = promisify(execFile);
@@ -19,13 +18,19 @@ const PAGE = 'abcdefghijkl', TOKEN = 'ta_' + 'b'.repeat(32), AGENT = 'ag_' + 'c'
 async function kit(t) {
   const directory = await mkdtemp(join(tmpdir(), 'kit-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  await cp(join(root, 'docs/tutorial'), directory, { recursive: true });
-  for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session'], ['@chronolog', 'authority', 'node_modules/@chronolog/authority'], ['@jitl', 'quickjs-ng-wasmfile-release-sync', 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync']]) {
+  await cp(join(root, 'docs/tutorial'), directory, { recursive: true, filter: src => !/(?:^|[/\\])shared(?:[/\\]|$)/u.test(src.slice(join(root, 'docs/tutorial').length)) });
+  for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session'], ['@chronolog', 'authority', 'node_modules/@chronolog/authority'], ['@chronolog', 'pack', 'node_modules/@chronolog/pack'], ['@jitl', 'quickjs-ng-wasmfile-release-sync', 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync']]) {
     await mkdir(join(directory, 'node_modules', scope), { recursive: true });
     await symlink(join(root, source), join(directory, 'node_modules', scope, name));
   }
-  // The tools package is copied so its runtime imports resolve inside this workspace's install.
+  // The tools and kit packages are copied so their runtime imports resolve inside this workspace's install.
+  await cp(join(root, 'dist/kit'), join(directory, 'node_modules/@tendriller/kit'), { recursive: true });
   await cp(join(root, 'dist/tools'), join(directory, 'node_modules/@tendriller/tools'), { recursive: true });
+  // `npm install` of the tools package adds its declared dependency (the pinned esbuild-wasm) and its optional one: the
+  // native esbuild of the same version with the platform binary package npm picks for this machine.
+  const tools = JSON.parse(await readFile(join(root, 'dist/tools/package.json'), 'utf8'));
+  assert.deepEqual(Object.keys(tools.optionalDependencies ?? {}), ['esbuild'], 'the tools package installs the native esbuild when the platform has one');
+  for (const name of [...Object.keys(tools.dependencies ?? {}), ...Object.keys(tools.optionalDependencies ?? {}), '@esbuild']) await symlink(join(root, 'node_modules', name), join(directory, 'node_modules', name));
   await mkdir(join(directory, 'node_modules/.bin'), { recursive: true });
   await symlink(join(directory, 'node_modules/@tendriller/tools/bin/tendril.mjs'), join(directory, 'node_modules/.bin/tendril'));
   return directory;
@@ -144,8 +149,12 @@ export const definition = defineApplication({
   await assert.rejects(setup.initializePage(context, { admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'member-quorum', threshold: 1 } }] }), /Retained preparation differs/);
   assert.deepEqual(await context.readPrivate('host-configuration.json'), configuration);
 
-  const { buildPage } = await module('build.mjs');
-  await buildPage(context, { bundle: build });
+  // The one pinned page build, as `npm run build` / `tendril page build` run it.
+  const { buildWorkspacePage } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/templates.mjs')).href);
+  const workspace = { root: directory, pageContext: async () => context };
+  const built = await buildWorkspacePage(workspace, slug, { context });
+  // A real install builds with the native esbuild in seconds; the pinned wasm fallback needs minutes on a page this size.
+  assert.equal(built.build.engine, 'native-esbuild', 'the page build uses the installed native esbuild, not the slow wasm fallback');
   const publicConfiguration = JSON.parse(await readFile(join(page, 'dist/configuration.json'), 'utf8'));
   assert.equal(publicConfiguration.pageId, PAGE);
   assert.equal(publicConfiguration.serviceOrigin, 'https://service.test');
@@ -155,7 +164,7 @@ export const definition = defineApplication({
   // Private records are immutable through the API, so tamper with the file itself to prove the build re-verifies it.
   const preparedPath = context.privatePath('prepared.json'), original = await readFile(preparedPath, 'utf8');
   await writeFile(preparedPath, JSON.stringify({ ...JSON.parse(original), publisherKey: 'f'.repeat(64) }), { mode: 0o600 });
-  await assert.rejects(buildPage(context, { bundle: build }), /no publishable dist/);
+  await assert.rejects(buildWorkspacePage(workspace, slug, { context }), /no publishable dist/);
   await assert.rejects(access(join(page, 'dist')), { code: 'ENOENT' });
   await writeFile(preparedPath, original, { mode: 0o600 });
 
@@ -188,6 +197,31 @@ test('browser-first init prepares publication only: no agent device, data root o
   assert.equal((await peers.application()).genesis, null, 'the host holds no page data before the first browser');
   await assert.rejects(access(context.devicePath), { code: 'ENOENT' }, 'browser-first init creates no agent device or keys');
   assert.equal((await context.readPrivate('initialized.json')).creator, 'browser', 'the agent program opens the page and waits for admission');
+});
+
+test('initializing a page with only grouped topics stores its modules and label in the right partitions', { timeout: 60_000 }, async t => {
+  const directory = await kit(t), slug = 'journal';
+  const { context } = await pageContext(directory, slug);
+  const kitModule = path => import(pathToFileURL(join(directory, 'node_modules/@tendriller/kit', path)).href);
+  const [{ definition }, { prepareHost }, { initializePageData }, { openNativePage }] = await Promise.all([
+    import(pathToFileURL(join(directory, 'templates/notes/domain.mjs')).href),
+    kitModule('helpers/prepare-host.mjs'), kitModule('helpers/page-data.mjs'), kitModule('native-page.mjs'),
+  ]);
+  await prepareHost(context, { definition, executionProfile: 'chronolog-v2-sqlite' });
+  const imports = { 'app/journal': 'export default { query() { return "grouped"; } };' };
+  const topics = { journal: { module: 'app/journal' } };
+  const groups = { declarations: { journal: { label: 'journal', members: ['owner'], topics: ['journal'] } }, imports, bindings: topics };
+  await assert.rejects(initializePageData(context, { imports, topics, groups, browserFirst: true }), { code: 'browser_first_groups_unsupported' });
+  await initializePageData(context, { imports, topics, groups });
+  const page = await openNativePage(context, { definition });
+  try {
+    const status = await page.admission.call('groups.status');
+    const journal = status.find(group => group.label === 'journal');
+    assert.equal(journal?.held, true);
+    assert.ok(page.session.topic(`chronolog.reducers.${journal.id}`).imports['app/journal']);
+    assert.equal(page.session.topic('chronolog.reducers.default')?.imports?.['app/journal'], undefined);
+    assert.equal((await page.session.query('journal')).value, 'grouped');
+  } finally { await page.close(); }
 });
 
 /** A loopback host with the agent routes used by workspace init and page creation. */
@@ -245,7 +279,7 @@ test('page:new requires an empty page folder and open readiness, then copies its
   assert.deepEqual((await readdir(join(directory, 'pages/notes'))).sort(), [...(await readdir(join(directory, 'templates/notes'))).filter(name => name !== 'template.json'), 'origin.json'].sort());
   const origin = JSON.parse(await readFile(join(directory, 'pages/notes/origin.json'), 'utf8'));
   assert.equal(origin.template, 'notes'); assert.equal(origin.params.title, 'Shared notes');
-  assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE } });
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE, handle: 'laptop' } });
   const resumed = JSON.parse((await npm(['page:new', '--', 'notes'])).stdout);
   assert.equal(resumed.resumed, true);
   assert.equal(fresh.calls.filter(([method, path]) => method === 'POST' && path === '/api/agent/pages').length, 1, 'a retry never creates a second page');

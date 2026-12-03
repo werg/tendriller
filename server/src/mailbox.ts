@@ -18,10 +18,17 @@
  * tombstone) and stays listed as held by sync (`sync-store.ts listScopeIds`):
  * deleting it made every full replica, which still holds it, offer it again in
  * the next reconcile, which evicted another, a livelock that starved control
- * sync (and admission) on every large page. A stored checkpoint tombstones the
- * envelopes it covers the same way (`app-snapshot.ts`). The host then holds only
- * recent history; devices get older history from a checkpoint or from peers,
- * and the page reports the trim (`mailboxUsage().trimmed`, `hostStorage`).
+ * sync (and admission) on every large page. A stored checkpoint moves the
+ * envelopes it covers out the same way (`app-snapshot.ts`). The page object then
+ * holds only recent history; devices get older history from a checkpoint, from the
+ * history archive's segments or from peers, and the page reports what was dropped
+ * (`mailboxUsage().trimmed`, `hostStorage`).
+ * Eviction loses no history while the archive works: an evicted envelope or public
+ * op is spilled (`spill = 1`, not counted by the quota) and the history archive
+ * (`history-archive.ts`) writes it to an immutable R2 segment, keeping the row with
+ * its bytes emptied and its segment's hash (`segment`). Only past `SPILL_MAX_BYTES`
+ * (no R2, or a failing archive) does eviction drop bytes (a tombstone). On a public
+ * log, older public ops are also archived proactively.
  * Public CAS nodes are not reconciled by id list and are deleted when evicted.
  */
 import { bytesToHex, hexToBytes } from '@chronolog/authority';
@@ -30,17 +37,24 @@ import {
 } from '@chronolog/peer-session/kernel';
 import { participantIdentity, type Principal } from './access';
 import { asBytes, blob, type CasNodeInput } from './bytes';
+import { MAILBOX_SHARES } from './capacity';
 import { canWrite, reachedEpoch, type ControlState } from './control-state';
 import { notifyDiscoveryWatchers } from './discovery';
 import { notifyMcpSyncWatchers } from './publication-watch';
 import type { Tendril } from './tendril';
 
+/**
+ * The page object's HOT mailbox (DO SQLite rows; older or evicted history spills to the archive's
+ * R2 segments, history-archive.ts). Generous: hot rows cost only object storage, and the quota
+ * ledger reads usage with indexed aggregates, never by loading rows. `itemBytes` admits large
+ * multi-update operations (a sync request carries at most 8 MiB).
+ */
 export const MAILBOX_LIMITS = Object.freeze({
-  items: 4096,
-  itemBytes: 256 * 1024,
-  totalBytes: 16 * 1024 * 1024,
-  casItems: 2048,
-  casBytes: 16 * 1024 * 1024,
+  items: 16_384,
+  itemBytes: 1024 * 1024,
+  totalBytes: 64 * 1024 * 1024,
+  casItems: 8192,
+  casBytes: 64 * 1024 * 1024,
 });
 
 const SEQ_KEY = 'mailbox_seq';
@@ -83,62 +97,127 @@ function nextSeq(t: Tendril): number {
 type Table = 'mailbox_envelopes' | 'mailbox_ops' | 'mailbox_cas';
 const BYTES_COLUMN: Record<Table, string> = { mailbox_envelopes: 'raw', mailbox_ops: 'raw', mailbox_cas: 'bytes' };
 
-/** Live (non-tombstone) rows of `table`: an evicted or checkpoint-covered row keeps its id with zero bytes. */
-const LIVE: Record<Table, string> = { mailbox_envelopes: 'LENGTH(raw) > 0', mailbox_ops: 'LENGTH(raw) > 0', mailbox_cas: '1' };
-/** Rows reconciled by id list are tombstoned when evicted; CAS (fetched by hash on demand) is deleted. */
+/**
+ * Live rows of `table` (what the quota counts): rows with bytes that are not spilled. An evicted
+ * or checkpoint-covered row is spilled (`spill = 1`: bytes kept only until the history archive
+ * writes them to a segment, then emptied) or, past the spill budget, a tombstone (zero bytes).
+ * Either way it keeps its id.
+ */
+const LIVE: Record<Table, string> = { mailbox_envelopes: 'LENGTH(raw) > 0 AND spill = 0', mailbox_ops: 'LENGTH(raw) > 0 AND spill = 0', mailbox_cas: '1' };
+/** Rows reconciled by id list are spilled or tombstoned when evicted; CAS (fetched by hash on demand) is deleted. */
 const TOMBSTONED: Record<Table, boolean> = { mailbox_envelopes: true, mailbox_ops: true, mailbox_cas: false };
+/**
+ * Bytes evicted rows may wait in the page object for the history archive (per table). Past it (no
+ * R2, or the archive keeps failing) an evicted row loses its bytes: the only way history is dropped.
+ */
+export const SPILL_MAX_BYTES = 32 * 1024 * 1024;
 const TRIMMED_KEY = 'mailbox_trimmed';
 
-function usage(t: Tendril, table: Table, uploader?: string): { n: number; bytes: number } {
-  const column = BYTES_COLUMN[table];
-  const row = uploader === undefined
-    ? t.db.one<{ n: number; bytes: number }>(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${column})), 0) AS bytes FROM ${table} WHERE ${LIVE[table]}`)
-    : t.db.one<{ n: number; bytes: number }>(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${column})), 0) AS bytes FROM ${table} WHERE ${LIVE[table]} AND uploader = ?`, uploader);
+function usage(t: Tendril, table: Table): { n: number; bytes: number } {
+  const row = t.db.one<{ n: number; bytes: number }>(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${BYTES_COLUMN[table]})), 0) AS bytes FROM ${table} WHERE ${LIVE[table]}`);
   return { n: row?.n ?? 0, bytes: row?.bytes ?? 0 };
 }
 
 /**
- * One store call's quota ledger: live usage read once (inside the caller's synchronous
- * transaction, so no other write interleaves), then advanced for every row stored or evicted. Exact,
- * and O(1) per item plus one indexed lookup per eviction, instead of a table scan per item.
+ * One nested share of a table's quota: rows whose uploader it `covers`, at most `maxItems` /
+ * `maxBytes` of them live. When over, the oldest live row of `evictFrom` (itself, or a narrower
+ * enclosing pool) is evicted (spilled to the history archive).
+ */
+interface Share {
+  readonly covers: (uploader: string) => boolean;
+  readonly where: string;
+  readonly params: readonly unknown[];
+  readonly maxItems: number;
+  readonly maxBytes: number;
+  usage: { n: number; bytes: number };
+  evictFrom: Share;
+}
+
+function share(t: Tendril, table: Table, covers: Share['covers'], where: string, params: readonly unknown[], maxItems: number, maxBytes: number): Share {
+  const column = BYTES_COLUMN[table];
+  const row = t.db.one<{ n: number; bytes: number }>(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${column})), 0) AS bytes FROM ${table} WHERE ${LIVE[table]} AND ${where}`, ...params);
+  const result = { covers, where, params, maxItems: Math.floor(maxItems), maxBytes: Math.floor(maxBytes), usage: { n: row?.n ?? 0, bytes: row?.bytes ?? 0 } } as Share;
+  result.evictFrom = result;
+  return result;
+}
+
+/**
+ * The nested shares one uploader writes under (narrowest first, the whole table last), from the
+ * capacity split (`MAILBOX_SHARES`): the owner writes under the whole table only; a participant
+ * under its own `member` share; an anonymous author (`public-author:<key>`) under its own
+ * `publicAuthor` share inside the one pooled `publicPool` all anonymous authors share, and evicts
+ * only inside that pool (spilling to the history archive), so minting keys never buys more hot
+ * space and never evicts member ops. The archive behind the pool is bounded by history closing:
+ * open-write pages close history behind a member-signed checkpoint, and anonymous ops behind it
+ * are evicted everywhere (`history-archive.ts`).
+ */
+function sharesOf(t: Tendril, table: Table, writer: MailboxWriter, maxItems: number, maxBytes: number): Share[] {
+  const total = share(t, table, () => true, '1', [], maxItems, maxBytes);
+  if (writer.owner) return [total];
+  if (writer.uploader.startsWith(PUBLIC_AUTHOR)) {
+    const pool = share(t, table, uploader => uploader.startsWith(PUBLIC_AUTHOR), 'uploader >= ? AND uploader < ?', [PUBLIC_AUTHOR, PUBLIC_AUTHOR_END],
+      maxItems * MAILBOX_SHARES.publicPool, maxBytes * MAILBOX_SHARES.publicPool);
+    const own = share(t, table, uploader => uploader === writer.uploader, 'uploader = ?', [writer.uploader],
+      Math.max(64, maxItems * MAILBOX_SHARES.publicAuthor), Math.max(256 * 1024, maxBytes * MAILBOX_SHARES.publicAuthor));
+    total.evictFrom = pool;
+    return [own, pool, total];
+  }
+  return [share(t, table, uploader => uploader === writer.uploader, 'uploader = ?', [writer.uploader], maxItems * MAILBOX_SHARES.member, maxBytes * MAILBOX_SHARES.member), total];
+}
+const PUBLIC_AUTHOR = 'public-author:', PUBLIC_AUTHOR_END = 'public-author;';
+/** Whether a stored public op was uploaded through the anonymous pool. */
+export const anonymousUploader = (uploader: string): boolean => uploader.startsWith(PUBLIC_AUTHOR);
+
+/**
+ * One store call's quota ledger for one uploader: live usage of its nested shares read once
+ * (inside the caller's synchronous transaction, so no other write interleaves), then advanced
+ * for every row stored or evicted. Exact, and O(1) per item plus one indexed lookup per eviction.
  */
 class QuotaLedger {
-  private readonly total: { n: number; bytes: number };
-  private readonly own: { n: number; bytes: number } | null;
   private trimmed = 0;
-  constructor(private readonly t: Tendril, private readonly table: Table, private readonly writer: MailboxWriter,
-    private readonly maxItems: number, private readonly maxBytes: number, private readonly order = 'seq ASC') {
-    this.total = usage(t, table);
-    this.own = writer.owner ? null : usage(t, table, writer.uploader);
+  /** Bytes spilled and waiting for the archive, read on the first eviction. */
+  private spilledBytes: number | null = null;
+  private readonly shares: Share[];
+  constructor(private readonly t: Tendril, private readonly table: Table, writer: MailboxWriter,
+    maxItems: number, maxBytes: number, private readonly order = 'seq ASC') {
+    this.shares = sharesOf(t, table, writer, maxItems, maxBytes);
   }
-  private overShare(size: number): boolean {
-    return this.own !== null && (this.own.n + 1 > Math.floor(this.maxItems / 2) || this.own.bytes + size > Math.floor(this.maxBytes / 2));
-  }
-  private overTotal(size: number): boolean { return this.total.n + 1 > this.maxItems || this.total.bytes + size > this.maxBytes; }
-  /** Evict the oldest live row (of this uploader when `own`) as a tombstone, or delete it (CAS). False when none is left. */
-  private evict(own: boolean): boolean {
+  /** Evict the oldest live row within `from` as a tombstone, or delete it (CAS). False when none is left. */
+  private evict(from: Share): boolean {
     const { t, table } = this, column = BYTES_COLUMN[table];
-    const victim = own
-      ? t.db.one<{ seq: number; size: number; uploader: string }>(`SELECT seq, LENGTH(${column}) AS size, uploader FROM ${table} WHERE ${LIVE[table]} AND uploader = ? ORDER BY seq ASC LIMIT 1`, this.writer.uploader)
-      : t.db.one<{ seq: number; size: number; uploader: string }>(`SELECT seq, LENGTH(${column}) AS size, uploader FROM ${table} WHERE ${LIVE[table]} ORDER BY ${this.order} LIMIT 1`);
+    const victim = t.db.one<{ seq: number; size: number; uploader: string }>(
+      `SELECT seq, LENGTH(${column}) AS size, uploader FROM ${table} WHERE ${LIVE[table]} AND ${from.where} ORDER BY ${from.where === '1' ? this.order : 'seq ASC'} LIMIT 1`, ...from.params);
     if (!victim) return false;
-    if (TOMBSTONED[table]) t.db.run(`UPDATE ${table} SET ${column} = X'' WHERE seq = ?`, victim.seq);
-    else t.db.run(`DELETE FROM ${table} WHERE seq = ?`, victim.seq);
-    this.total.n--; this.total.bytes -= victim.size;
-    if (this.own && victim.uploader === this.writer.uploader) { this.own.n--; this.own.bytes -= victim.size; }
-    this.trimmed++;
+    if (TOMBSTONED[table]) {
+      // The archive keeps evicted history (history-archive.ts): spill it for the next archive pass.
+      this.spilledBytes ??= t.env.FILES
+        ? t.db.one<{ n: number }>(`SELECT COALESCE(SUM(LENGTH(raw)), 0) AS n FROM ${table} WHERE spill = 1 AND LENGTH(raw) > 0`)?.n ?? 0
+        : Infinity;
+      if (this.spilledBytes + victim.size <= SPILL_MAX_BYTES) {
+        t.db.run(`UPDATE ${table} SET spill = 1 WHERE seq = ?`, victim.seq);
+        this.spilledBytes += victim.size;
+      } else {
+        t.db.run(`UPDATE ${table} SET ${column} = X'', spill = 0 WHERE seq = ?`, victim.seq);
+        this.trimmed++;
+      }
+    } else {
+      t.db.run(`DELETE FROM ${table} WHERE seq = ?`, victim.seq);
+      this.trimmed++;
+    }
+    for (const s of this.shares) if (s.covers(victim.uploader)) { s.usage.n--; s.usage.bytes -= victim.size; }
     return true;
   }
-  /** Make room for one `size`-byte row (first within the uploader's share, then the total). False only when it cannot fit at all. */
+  /** Make room for one `size`-byte row in every share, narrowest first. False only when it cannot fit at all. */
   makeRoom(size: number): boolean {
-    if (size > this.maxBytes || (this.own && size > Math.floor(this.maxBytes / 2))) return false;
-    while (this.overShare(size)) if (!this.evict(true)) return false;
-    while (this.overTotal(size)) if (!this.evict(false)) return false;
+    for (const s of this.shares) {
+      if (size > s.maxBytes) return false;
+      while (s.usage.n + 1 > s.maxItems || s.usage.bytes + size > s.maxBytes) if (!this.evict(s.evictFrom)) return false;
+    }
     return true;
   }
   add(size: number): void {
-    this.total.n++; this.total.bytes += size;
-    if (this.own) { this.own.n++; this.own.bytes += size; }
+    for (const s of this.shares) { s.usage.n++; s.usage.bytes += size; }
   }
   /** Record this call's evictions (same transaction). */
   finish(): void {
@@ -214,25 +293,39 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
   return { added, known, rejected: refused.length, refused };
 }
 
-export interface VerifiedMailboxOp { readonly opId: string; readonly author: string; readonly authorTs: number; readonly raw: Uint8Array; readonly logId: string }
+export interface VerifiedMailboxOp {
+  readonly opId: string;
+  readonly author: string;
+  readonly authorTs: number;
+  readonly raw: Uint8Array;
+  readonly logId: string;
+}
 
-/** Store signature-verified public application ops for a public log. Synchronous. */
+/** Store signature-verified public application ops for a public log; the caller authorized each (`storeSyncFacts`). Synchronous. */
 export function storeMailboxOps(t: Tendril, state: ControlState, ops: readonly VerifiedMailboxOp[], writer: MailboxWriter): MailboxStoreResult {
   const added: string[] = [], known: string[] = [], refused: MailboxRefusal[] = [];
   if (state.genesis.privateLog) return { added, known, rejected: ops.length, refused: ops.map(op => ({ id: op.opId, reason: 'policy' as const })) };
   const now = t.now();
-  const quota = new QuotaLedger(t, 'mailbox_ops', writer, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes);
+  // Anonymous contributors write under per-author shares inside one pooled public share.
+  const perAuthorPublic = !writer.owner && writer.uploader.startsWith('public:');
+  const ledgers = new Map<string, QuotaLedger>();
+  const ledgerFor = (uploader: string): QuotaLedger => {
+    let ledger = ledgers.get(uploader);
+    if (!ledger) ledgers.set(uploader, ledger = new QuotaLedger(t, 'mailbox_ops', { uploader, owner: writer.owner }, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes));
+    return ledger;
+  };
   for (const op of ops) {
     if (t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE op_id = ?', op.opId)) { known.push(op.opId); continue; }
-    if (op.logId === state.logId && !canWrite(state, op.author)) { refused.push({ id: op.opId, reason: 'auth' }); continue; }
     if (op.raw.byteLength > MAILBOX_LIMITS.itemBytes) { refused.push({ id: op.opId, reason: 'size' }); continue; }
+    const effectiveUploader = perAuthorPublic ? `${PUBLIC_AUTHOR}${op.author}` : writer.uploader;
+    const quota = ledgerFor(effectiveUploader);
     if (!quota.makeRoom(op.raw.byteLength)) { refused.push({ id: op.opId, reason: 'quota' }); continue; }
     quota.add(op.raw.byteLength);
     t.db.run('INSERT INTO mailbox_ops(seq, op_id, log_id, author, author_ts, uploader, raw, stored_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
-      nextSeq(t), op.opId, op.logId, op.author, op.authorTs, writer.uploader, blob(op.raw), now);
+      nextSeq(t), op.opId, op.logId, op.author, op.authorTs, effectiveUploader, blob(op.raw), now);
     added.push(op.opId);
   }
-  quota.finish();
+  for (const quota of ledgers.values()) quota.finish();
   if (added.length) changed(t, false);
   return { added, known, rejected: refused.length, refused };
 }
@@ -256,17 +349,6 @@ export function storeMailboxCas(t: Tendril, state: ControlState, nodes: readonly
   quota.finish();
   if (added.length) changed(t, false);
   return { added, known, rejected: refused.length, refused };
-}
-
-/** All stored mailbox rows for one replica-side consumer (hosted MCP), in storage order. */
-export function listMailboxEnvelopeRows(t: Tendril): Array<{ digest: string; epoch: number; author: string; raw: Uint8Array }> {
-  return t.db.all<{ digest: string; epoch: number; author: string; raw: ArrayBuffer }>('SELECT digest, epoch, author, raw FROM mailbox_envelopes WHERE LENGTH(raw) > 0 ORDER BY seq')
-    .map(r => ({ digest: r.digest, epoch: r.epoch, author: r.author, raw: asBytes(r.raw) }));
-}
-
-export function listMailboxOpRows(t: Tendril): Array<{ op_id: string; author: string; raw: Uint8Array }> {
-  return t.db.all<{ op_id: string; author: string; raw: ArrayBuffer }>('SELECT op_id, author, raw FROM mailbox_ops WHERE LENGTH(raw) > 0 ORDER BY author_ts, op_id')
-    .map(r => ({ op_id: r.op_id, author: r.author, raw: asBytes(r.raw) }));
 }
 
 export function listMailboxCasRows(t: Tendril): Array<{ hash: string; bytes: Uint8Array }> {

@@ -9,7 +9,8 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
-import { attachNativeSession, createNativeAttachmentKey, createNativeSessionSupervisor, createNativeWorkspaceSupervisor } from '../../session/native.mjs';
+import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
+import { attachNativeSession, createNativeAttachmentKey, createNativeSessionSupervisor, createNativeWorkspaceSupervisor, OWNER_OPERATION_OPTIONS } from '../../session/native.mjs';
 import { createCollaborationClient } from '../client.mjs';
 import { createNativeFrames } from '../../session/native-transport.mjs';
 import { diagnosticFinding, transportCauseSummary } from '../../session/diagnostics.mjs';
@@ -409,7 +410,7 @@ async function publicationHarness(f, { grant = true } = {}) {
         authorTimestampMs: BigInt(Date.now()),
         nonce: crypto.getRandomValues(new Uint8Array(16)),
         visibility: 'public',
-        updates: [{ topic: '$publications', input: { action: 'publish', entry, files } }],
+        updates: [{ topic: '$publications', input: { action: 'publish', entry, files, treeRoot: `cas:sha256-${'7'.repeat(64)}` } }],
       }, signer.privateKey);
       const id = p.bytesToHex(p.operationIdDigest(signedOp.coreBytes));
       const publication = {
@@ -655,7 +656,7 @@ test('raw authenticated publication uploads bound fragments, files and aggregate
   const hash = 'aa'.repeat(32), slice = 'A'.repeat(512 * 1024);
   await assert.rejects(call('publishStage', ['invalid', hash, '', false]), { code: 'SUPERVISOR_PROTOCOL_INVALID' });
   await assert.rejects(call('publishCommit', ['invalid', {}]), { code: 'SUPERVISOR_PROTOCOL_INVALID' });
-  for (let i = 0; i < 256; i++) await call('publishStage', ['files', i.toString(16).padStart(64, '0'), '', true]);
+  for (let i = 0; i < RESOURCE_LIMITS.files_per_publication; i++) await call('publishStage', ['files', i.toString(16).padStart(64, '0'), '', true]);
   await assert.rejects(call('publishStage', ['files', hash, '', true]), { code: 'SUPERVISOR_PROTOCOL_INVALID' });
   await assert.rejects(call('publishCommit', ['files', {}]), { code: 'SUPERVISOR_PROTOCOL_INVALID' });
   await call('publishStage', ['incomplete', hash, slice, false]);
@@ -663,8 +664,9 @@ test('raw authenticated publication uploads bound fragments, files and aggregate
   for (let i = 0; i < 4; i++) await call('publishStage', ['slot-' + i, hash, '', true]);
   await assert.rejects(call('publishStage', ['slot-4', hash, '', true]), { code: 'APPLICATION_ATTACHMENT_REQUEST_LIMIT' });
   for (let i = 0; i < 4; i++) await call('publishAbort', ['slot-' + i]);
-  for (let i = 0; i < 11; i++) await call('publishStage', ['one', hash, slice, false]);
-  for (let i = 0; i < 11; i++) await call('publishStage', ['two', hash, slice, false]);
+  const halfSlices = Math.floor(RESOURCE_LIMITS.page_bytes / (2 * slice.length));
+  for (let i = 0; i < halfSlices; i++) await call('publishStage', ['one', hash, slice, false]);
+  for (let i = 0; i < halfSlices; i++) await call('publishStage', ['two', hash, slice, false]);
   await assert.rejects(call('publishStage', ['two', hash, slice, false]), { code: 'PEER_PUBLICATION_TOO_LARGE' });
   await call('publishAbort', ['one']);
   assert.equal((await session.query('notes', null)).value.length, 0, 'upload rejection leaves the authenticated data facade usable');
@@ -708,4 +710,80 @@ test('one workspace socket attaches to pages that share one managed signer but k
   assert.equal(await supervisor.removePage('bbbbbbbbbbbb'), true);
   assert.deepEqual(supervisor.pages().map(entry => entry.page), ['aaaaaaaaaaaa']);
   await first.detach();
+});
+
+test('an attached read larger than one frame streams under flow control instead of closing the connection (chaos history seed 5)', { timeout: 60_000 }, async t => {
+  const f = await fixture(t), token = createNativeAttachmentKey();
+  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner, bindings: [{ id: 'reader', token }] });
+  t.after(() => supervisor.close());
+  const attached = await f.attach(token); t.after(() => attached.detach());
+  // 130 notes of 16,000 characters: the allNotes reply is ~2 MB, past one 1.1 MB frame.
+  for (let i = 0; i < 130; i++) await (await attached.session.command('add', String(i % 10).repeat(16_000), { operationId: `big-${i}` })).materialized();
+  const result = await attached.session.query('allNotes', null);
+  assert.equal(result.value.length, 128);
+  assert.ok(JSON.stringify(result.value).length > 2_000_000, 'the reply is larger than one frame');
+  assert.deepEqual(result.value.map(note => note.text.length), Array(128).fill(16_000));
+  // The connection is still healthy, a second large read works, and a small read interleaves fine behind it.
+  const [again, small] = await Promise.all([attached.session.query('allNotes', null), attached.session.describe()]);
+  assert.equal(again.value.length, 128); assert.ok(small);
+});
+
+
+test('an attached terminal evaluates a derivation through the owner\'s control port (the runners cannot cross the connection)', async t => {
+  const f = await fixture(t), token = createNativeAttachmentKey(), seen = [], output = 'cas:sha256-' + 'b'.repeat(64);
+  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main',
+    bindings: [{ id: 'publisher', token, policy: { capabilities: ['publish', 'queries'] } }],
+    openOwner: async () => Object.assign(await f.openOwner(), { control: { evaluateDerivation: async target => { seen.push(target); return { outputRef: output, fromCache: false }; } } }) });
+  t.after(() => supervisor.close());
+  const attached = await f.attach(token); t.after(() => attached.detach());
+  const drv = 'cas:sha256-' + 'a'.repeat(64);
+  assert.deepEqual(await attached.control.evaluateDerivation(drv), { outputRef: output, fromCache: false });
+  assert.deepEqual(await attached.control.evaluateDerivation({ fn: 'x' }), { outputRef: output, fromCache: false });
+  await assert.rejects(attached.control.evaluateDerivation(42), { code: 'SUPERVISOR_PROTOCOL_INVALID' });
+  assert.deepEqual(seen, [drv, { fn: 'x' }]);
+  // An owner whose agent program has no builders says so, by name.
+  const g = await fixture(t), bare = createNativeAttachmentKey();
+  const second = await createNativeSessionSupervisor({ directory: g.ownerDirectory, profileId: 'retained-main', bindings: [{ id: 'publisher', token: bare, policy: { capabilities: ['publish', 'queries'] } }],
+    openOwner: async () => Object.assign(await g.openOwner(), { control: { definition: async () => ({}) } }) });
+  t.after(() => second.close());
+  const bareAttached = await g.attach(bare); t.after(() => bareAttached.detach());
+  await assert.rejects(bareAttached.control.evaluateDerivation(drv), { code: 'SUPERVISOR_CONTROL_METHOD_UNKNOWN' });
+});
+
+test('an attached $reducers change keeps a binding-scoped operation ID that its client can wait on and retry (chaos slow seed 2)', { timeout: 20_000 }, async t => {
+  const f = await fixture(t), key = createNativeAttachmentKey(), otherKey = createNativeAttachmentKey();
+  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner,
+    bindings: [{ id: 'agent', token: key }, { id: 'other', token: otherKey }] });
+  t.after(() => supervisor.close());
+  const attached = await f.attach(key); t.after(() => attached.detach());
+  const source = 'export default { reduce(state, tx) { return { ok: true, state: { n: ((state && state.n) || 0) + 1 } }; } };\n';
+  const operation = await attached.session.updateReducers({ imports: { '@check/counter': source }, topics: { counter: { module: '@check/counter' } }, operationId: 'counter-module' });
+  const outcome = await operation.materialized();
+  assert.equal(outcome.outcome, 'accepted');
+  const inspected = await (await attached.session.operations.get('counter-module')).inspect();
+  assert.match(inspected.operationId, /^native_[a-f0-9]{64}_[a-f0-9]{64}$/, 'the owner stored the binding-scoped ID');
+  assert.equal(inspected.opId, (await operation.inspect()).opId);
+  // The same plain ID through the same binding is the same operation; another binding gets its own.
+  const again = await attached.session.updateReducers({ imports: { '@check/counter': source }, topics: { counter: { module: '@check/counter' } }, operationId: 'counter-module' });
+  assert.equal((await again.inspect()).opId, inspected.opId);
+  const other = await f.attach(otherKey); t.after(() => other.detach());
+  assert.notEqual(other.session.scopeOperationId('counter-module'), inspected.operationId);
+});
+
+test('every authoring owner method Chronolog forwards has its operation ID scoped by the supervisor', async () => {
+  // OWNER_FORWARDED_METHODS is internal to @chronolog/peer-session: find the chunk that defines it.
+  const { readdir } = await import('node:fs/promises');
+  const { pathToFileURL } = await import('node:url');
+  const root = join(fileURLToPath(import.meta.resolve('@chronolog/peer-session')), '..', 'chunks');
+  let table = null;
+  for (const name of (await readdir(root)).filter(file => file.endsWith('.mjs'))) {
+    if (!(await readFile(join(root, name), 'utf8')).includes('var OWNER_FORWARDED_METHODS =')) continue;
+    table = (await import(pathToFileURL(join(root, name)).href)).OWNER_FORWARDED_METHODS;
+  }
+  assert.ok(table && Object.keys(table).length > 40, 'found the forwarded owner method table');
+  const authoring = Object.entries(table).filter(([, spec]) => spec.raw === true).map(([name]) => name);
+  assert.ok(authoring.includes('updatePrivateReducers'));
+  assert.deepEqual(authoring.filter(name => !Object.hasOwn(OWNER_OPERATION_OPTIONS, name)), [],
+    'add each new authoring method to OWNER_OPERATION_OPTIONS in session/native.mjs with the index of its options argument');
+  for (const [name, index] of Object.entries(OWNER_OPERATION_OPTIONS)) assert.ok(index === null || (Number.isSafeInteger(index) && index >= 0 && index < 4), name);
 });

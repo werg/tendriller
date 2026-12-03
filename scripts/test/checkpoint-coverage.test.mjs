@@ -26,6 +26,9 @@ async function writerFor(t, exportBundle) {
   const own = session.exportMaterializedSnapshot.bind(session);
   session.exportMaterializedSnapshot = () => exportBundle(own);
   const uploads = [], events = [];
+  // A write ends in exactly one of these; the export it waits for can take a while under load.
+  const TERMINAL = new Set(['stored', 'skipped', 'rejected', 'suppressed', 'due']);
+  let settle = null;
   let now = 0;
   const timers = [];
   const writer = createCheckpointWriter({
@@ -33,17 +36,22 @@ async function writerFor(t, exportBundle) {
     kind: 'agent', random: () => 0, counters: () => ({}), now: () => now,
     setTimer: (fn, ms) => { timers.push({ at: now + ms, fn }); return timers.length; }, clearTimer: () => {},
     upload: async bytes => { uploads.push(bytes.byteLength); return { stored: true, opCount: 20 }; },
-    onEvent: event => events.push(event.type === 'skipped' ? `skipped:${event.reason}` : event.type),
+    onEvent: event => {
+      events.push(event.type === 'skipped' ? `skipped:${event.reason}` : event.type);
+      if (TERMINAL.has(event.type)) settle?.();
+    },
   });
   t.after(() => writer.close());
   const writeOnce = async () => {
+    const settled = new Promise(resolve => { settle = resolve; });
     writer.observe({ snapshotOps: -1 });
     await writer.evaluate();
+    assert.ok(timers.length > 0, `the writer scheduled no write: ${events.join()}`);
     for (const timer of timers.splice(0)) { now = Math.max(now, timer.at); timer.fn(); }
-    while (writer.pendingWork.writing) {
-      t.signal.throwIfAborted();
-      await new Promise(resolve => setImmediate(resolve));
-    }
+    // Wait for the write's outcome event, not a fixed delay.
+    let timeout;
+    await Promise.race([settled, new Promise((_, reject) => { timeout = setTimeout(() => reject(Error(`no write outcome: ${events.join()}`)), 60_000); })])
+      .finally(() => clearTimeout(timeout));
   };
   return { session, own, writer, uploads, events, writeOnce };
 }

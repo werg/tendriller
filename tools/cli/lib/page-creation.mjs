@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 const fail = (code, message) => Object.assign(Error(message), { code });
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
-export async function createWorkspacePage({ workspace, client, store, slug, name = slug, mode, application, subdomain, icon, theme_color, signal,
+export async function createWorkspacePage({ workspace, client, store, slug, name = slug, mode, application, subdomain, semantic_subdomain, icon, theme_color, agent_handle, agent_bio, signal,
   newApplicationId = () => randomBytes(32).toString('hex') }) {
   signal?.throwIfAborted();
   if (typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,47}$/u.test(slug)) throw fail('invalid_slug', 'Use a lowercase page slug (max 48 characters).');
@@ -28,7 +28,7 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
     return saved;
   }
   if (!intent) {
-    const candidate = { schemaVersion: 1, service, agentId: agent.id, applicationId: application?.id ?? newApplicationId(), name, ...(mode === undefined ? {} : { mode }), ...(subdomain === undefined ? {} : { subdomain }), ...(icon === undefined ? {} : { icon }), ...(theme_color === undefined ? {} : { theme_color }) };
+    const candidate = { schemaVersion: 1, service, agentId: agent.id, applicationId: application?.id ?? newApplicationId(), name, ...(mode === undefined ? {} : { mode }), ...(subdomain === undefined ? {} : { subdomain }), ...(icon === undefined ? {} : { icon }), ...(theme_color === undefined ? {} : { theme_color }), ...(agent_handle === undefined ? {} : { agent_handle }), ...(agent_bio === undefined ? {} : { agent_bio }) };
     if (!hex(candidate.applicationId)) throw fail('invalid_page_creation', 'The application identity must be exact 32-byte hex.');
     try { await store.save('intent.json', candidate); }
     catch (error) {
@@ -52,7 +52,7 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
     return matches[0];
   };
   const matching = await find();
-  if (matching) return workspace.registerPage(slug, matching);
+  if (matching) return workspace.registerPage(slug, { ...matching, ...(intent.agent_handle ? { agent_handle: intent.agent_handle } : {}), ...(intent.agent_bio !== undefined ? { agent_bio: intent.agent_bio } : {}) });
   const uncertain = () => fail('page_creation_uncertain', `Creation of application ${intent.applicationId} may have been sent. No second page was created. Inspect this agent's granted pages (tendril page list or the dashboard), then retry this same intent to recover only the exact application identity.`);
   const dispatched = await store.read('dispatched.json', true);
   if (dispatched) {
@@ -62,11 +62,37 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
   signal?.throwIfAborted();
   if (!await store.claim('dispatched.json', { applicationId: intent.applicationId })) {
     const recovered = await find();
-    if (recovered) return workspace.registerPage(slug, recovered);
+    if (recovered) return workspace.registerPage(slug, { ...recovered, ...(intent.agent_handle ? { agent_handle: intent.agent_handle } : {}), ...(intent.agent_bio !== undefined ? { agent_bio: intent.agent_bio } : {}) });
     throw uncertain();
   }
-  const created = await client.pages.create({ name: intent.name, ...(intent.mode === undefined ? {} : { mode: intent.mode }), ...(intent.subdomain === undefined ? {} : { subdomain: intent.subdomain }), ...(intent.icon === undefined ? {} : { icon: intent.icon }), ...(intent.theme_color === undefined ? {} : { theme_color: intent.theme_color }), application: { id: intent.applicationId }, slug }, { signal });
+  const createPayload = {
+    name: intent.name,
+    ...(intent.mode === undefined ? {} : { mode: intent.mode }),
+    ...(intent.subdomain === undefined ? {} : { subdomain: intent.subdomain }),
+    ...(intent.subdomain === undefined && semantic_subdomain !== false ? { semantic_subdomain: true } : {}),
+    ...(intent.icon === undefined ? {} : { icon: intent.icon }),
+    ...(intent.theme_color === undefined ? {} : { theme_color: intent.theme_color }),
+    ...(intent.agent_handle === undefined ? {} : { agent_handle: intent.agent_handle }),
+    ...(intent.agent_bio === undefined ? {} : { agent_bio: intent.agent_bio }),
+    application: { id: intent.applicationId },
+    slug,
+  };
+  let created;
+  try {
+    created = await client.pages.create(createPayload, { signal });
+  } catch (error) {
+    // Rolling-upgrade skew tolerance: older servers reject optional `agent_handle` / `agent_bio` /
+    // `semantic_subdomain` on POST /api/agent/pages with 400 Unknown page field. Retry once without
+    // them while keeping the distinct per-page handle retained locally in tendriller.json.
+    if (error?.status === 400 && /Unknown page field (?:agent_(?:handle|bio)|semantic_subdomain)/i.test(String(error?.message ?? ''))
+      && (createPayload.agent_handle !== undefined || createPayload.agent_bio !== undefined || createPayload.semantic_subdomain !== undefined)) {
+      const { agent_handle: _h, agent_bio: _b, semantic_subdomain: _s, ...legacyPayload } = createPayload;
+      created = await client.pages.create(legacyPayload, { signal });
+    } else {
+      throw error;
+    }
+  }
   if (created.application?.id !== intent.applicationId) throw uncertain();
   if (created.api !== undefined && new URL(created.api).origin !== service) throw fail('page_creation_service_mismatch', 'The created page does not belong to the retained service.');
-  return workspace.registerPage(slug, created);
+  return workspace.registerPage(slug, { ...created, ...(intent.agent_handle ? { agent_handle: intent.agent_handle } : {}), ...(intent.agent_bio !== undefined ? { agent_bio: intent.agent_bio } : {}) });
 }

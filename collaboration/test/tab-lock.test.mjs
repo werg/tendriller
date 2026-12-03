@@ -63,7 +63,7 @@ function createMockBrowserEnv() {
   return { locks, MockBroadcastChannel };
 }
 
-test('multi-tab lock-free browser owners open concurrently over direct MessagePort and elect a stealable network leader', async () => {
+test('multi-tab lock-free browser owners open concurrently over direct MessagePort, each opening (and networking) its own session', async () => {
   const env = createMockBrowserEnv();
   const origNav = globalThis.navigator;
   const origLoc = globalThis.location;
@@ -71,7 +71,7 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
   const origBC = globalThis.BroadcastChannel;
   const origWorker = globalThis.Worker;
 
-  const networkRoles = [];
+  const opened = [];
   const syncCalls = [];
 
   class MockWorker extends EventTarget {
@@ -85,14 +85,15 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
         }
       };
       this._scope = workerScope;
-      const idx = networkRoles.length;
-      networkRoles.push(null);
+      const idx = opened.length;
+      opened.push(null);
       syncCalls.push(0);
       this._server = serveBrowserOwner({
         scope: workerScope,
         profileId: 'profile-multi-1',
         async openSession() {
           const lifetime = new AbortController();
+          opened[idx] = lifetime;
           const fakeSession = {
             applicationId: 'a'.repeat(64),
             definition: testDefinition,
@@ -113,7 +114,6 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
           };
           return {
             session: fakeSession,
-            setNetworkActive(active) { networkRoles[idx] = active; },
             async close() { await fakeSession.close(); },
           };
         },
@@ -154,14 +154,17 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
     assert.equal(typeof tab1.rtc.getPeer, 'function');
     assert.equal(typeof tab2.rtc.getPeer, 'function');
 
-    // Allow microtasks for leader election to settle: tab 1 holds network leadership.
+    // No network role: each tab's Worker opened its own session (whose participation networks
+    // for that tab, docs/MULTI_TAB.md).
     await new Promise(r => setTimeout(r, 40));
-    assert.equal(networkRoles[0], true);
+    assert.equal(opened.length, 2);
+    assert.ok(opened.every(lifetime => lifetime && !lifetime.signal.aborted));
 
-    // Detaching tab 1 promotes tab 2 cleanly.
+    // Detaching tab 1 closes only its own session; tab 2's keeps running.
     await tab1.detach();
     await new Promise(r => setTimeout(r, 40));
-    assert.equal(networkRoles[1], true);
+    assert.equal(opened[0].signal.aborted, true);
+    assert.equal(opened[1].signal.aborted, false);
 
     await tab2.detach();
   } finally {

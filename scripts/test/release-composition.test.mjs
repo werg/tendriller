@@ -1,21 +1,26 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { prepareRelease, REQUIRED_SDK_EXPORTS, sourceIdentity, verifyReleaseArtifacts } from '../release-composition.mjs';
+import { prepareRelease, REQUIRED_KIT_EXPORTS, REQUIRED_SDK_EXPORTS, sourceIdentity, verifyReleaseArtifacts } from '../release-composition.mjs';
 import { runtimeManifest } from '../runtime-manifest.mjs';
 import { TUTORIAL_FILES, tutorialSource, copyTutorialSources } from '../onboarding.mjs';
 import { REVIEW_FIXTURE_FILES } from '../review/fixture.mjs';
+import { packTarGz } from '../../contract/archive.mjs';
+import { addSeaArtifacts } from '../release-sea.mjs';
+import { SEA_PLATFORMS, readSeaNodePin } from '../sea-node-pin.mjs';
+import { SEA_SENTINEL, seaFile, seaRole } from '../sea.mjs';
+import { adhocMachO } from './helpers/macho.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 
 function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, werift = '0.27.0',
-  authoritySource = 'a'.repeat(40), corruptAuthorityBinding = false, sqlProof = {}, sqlFiles = {} } = {}) {
+  authoritySource = 'a'.repeat(40), corruptAuthorityBinding = false, sessionProof = {} } = {}) {
   const scratch = tmpdir();
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, 'composition-test-'));
@@ -43,14 +48,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-czf', destination, '-C', directory, 'package']);
   };
   pack('session', { 'package.json': { name: '@chronolog/peer-session', dependencies: { werift }, exports: Object.fromEntries(['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native', './websocket'].map(key => [key, './index.mjs'])) },
-    'index.mjs': 'export const session = true;', 'provenance.json': { ...chronolog, format: 'chronolog-peer-session-package/v2', dirty: sessionDirty, zeroNativeBuild: sqlEngines.length === 0 && nativeRtc } }, join(root, 'session.tgz'));
-  const browserFiles = { 'package.json': { name: '@chronolog/peer-session', exports: Object.fromEntries(['.', './browser', './worker', './kernel', './websocket'].map(key => [key, './index.mjs'])) },
-    'index.mjs': 'export const browser = true;', ...sqlFiles };
-  const browserProof = { ...chronolog, format: 'chronolog-peer-session-package/v2', zeroNativeBuild: true,
-    sha256: Object.fromEntries(Object.entries(browserFiles).map(([name, value]) => [name, digest(typeof value === 'string' ? value : JSON.stringify(value))])), ...sqlProof };
-  pack('browser-sql', { ...browserFiles, 'provenance.json': browserProof }, join(root, 'browser-sql.tgz'));
-  mkdirSync(join(root, 'scripts'));
-  writeJson(join(root, 'scripts/sql-browser-session.json'), { archive: 'browser-sql.tgz', sha256: digest(readFileSync(join(root, 'browser-sql.tgz'))) });
+    'index.mjs': 'export const session = true;', 'provenance.json': { ...chronolog, format: 'chronolog-peer-session-package/v2', dirty: sessionDirty, zeroNativeBuild: sqlEngines.length === 0 && nativeRtc, ...sessionProof } }, join(root, 'session.tgz'));
   pack('authority', { 'package.json': { name: '@chronolog/authority', version: '0.0.0-gaaaaaaaa',
     exports: { '.': './control.mjs' } },
     'control.mjs': 'authority fixture', 'provenance.json': authorityProof }, join(root, 'authority.tgz'));
@@ -83,6 +81,8 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
       'authority-provenance.json': authorityProof, 'authority-inputs.json': authorityInputs },
     tools: { 'package.json': { ...metadata('@tendriller/tools'), tendriller: { contract, runtime: runtime.id },
       exports: { './pack': './index.mjs', './session': './index.mjs', './preview': './index.mjs' } }, 'index.mjs': 'export const tools = true;' },
+    kit: { 'package.json': { ...metadata('@tendriller/kit'), peerDependencies: { '@tendriller/core': version },
+      exports: Object.fromEntries(REQUIRED_KIT_EXPORTS.map(key => [key, './index.mjs'])) }, 'index.mjs': 'export const kit = true;' },
   };
   const artifact = role => {
     const file = `tendriller-${role}-${version}.tgz`, bytes = readFileSync(join(root, 'dist', file));
@@ -90,7 +90,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
   };
   const packAll = () => {
     for (const [role, content] of Object.entries(files)) pack(role, content, join(root, 'dist', `tendriller-${role}-${version}.tgz`));
-    writeJson(join(root, 'dist/provenance.json'), { ...identity, artifacts: ['sdk', 'runtime', 'engine'].map(artifact) });
+    writeJson(join(root, 'dist/provenance.json'), { ...identity, artifacts: ['sdk', 'runtime', 'engine', 'kit'].map(artifact) });
     writeJson(join(root, 'dist/tools-manifest.json'), { version, contract, runtime: runtime.id,
       source_commit: identity.source, source_tree: identity.sourceTree, dirty: false, artifacts: [artifact('tools')] });
   };
@@ -103,33 +103,34 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     editProof(name, changes) { const path = join(root, 'dist', name); writeJson(path, { ...readJson(path), ...changes }); } };
 }
 
-test('browser SQL kit selects only its portable exact graph', t => {
+test('universal first-app kit selects its single portable exact graph for both events and SQL', t => {
   const f = fixture(t), manifest = f.prepare();
   const composition = readJson(join(f.root, 'dist/composition.json'));
-  assert.deepEqual(composition.profiles.sql, { session: 'session-sql-browser', packages: ['sdk', 'tools', 'authority', 'session-sql-browser'] });
-  const archive = join(f.root, 'dist', manifest.first_apps.sql.file);
+  assert.deepEqual(composition.profiles.sql, { session: 'session', packages: ['sdk', 'kit', 'tools', 'authority', 'session'] });
+  assert.deepEqual(composition.profiles.events, composition.profiles.sql);
+  assert.equal(manifest.first_apps.sql.file, manifest.first_app.file);
+  const archive = join(f.root, 'dist', manifest.first_app.file);
   const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split('\n');
-  assert.deepEqual(JSON.parse(execFileSync('tar', ['-xOf', archive, 'first-app-profile.json'])), { profile: 'sql', ...composition.profiles.sql });
+  assert.deepEqual(JSON.parse(execFileSync('tar', ['-xOf', archive, 'first-app-profile.json'])), { profile: 'universal', ...composition.profiles.events });
   // The kit records what it owns so workspace upgrade never deletes or overwrites application files (#159).
   const kitFiles = JSON.parse(execFileSync('tar', ['-xOf', archive, 'kit-files.json']));
   assert.equal(kitFiles.format, 'tendriller-kit-files-v1');
   assert.equal(kitFiles.compositionId, composition.id);
   assert.deepEqual(Object.keys(kitFiles.files), [...TUTORIAL_FILES].sort());
-  for (const file of ['setup.mjs', 'shared/local.mjs', 'consumers/codex-queue.mjs'])
+  for (const file of ['setup.mjs', 'templates/notes/page.mjs', 'consumers/codex-queue.mjs'])
     assert.equal(kitFiles.files[file], digest(execFileSync('tar', ['-xOf', archive, file])));
-  const selected = composition.components.filter(item => composition.profiles.sql.packages.includes(item.role));
+  const selected = composition.components.filter(item => composition.profiles.events.packages.includes(item.role));
   assert.deepEqual(entries.filter(name => name.startsWith('packages/') && name.endsWith('.tgz')).sort(), selected.map(item => `packages/${item.file}`).sort());
   for (const item of selected) assert.equal(digest(execFileSync('tar', ['-xOf', archive, `packages/${item.file}`])), item.sha256);
-  const defaultEntries = execFileSync('tar', ['-tzf', join(f.root, 'dist', manifest.first_app.file)], { encoding: 'utf8' });
-  assert(!defaultEntries.includes('sql/engine/'));
-  assert.equal(manifest.first_app.profile, 'events');
+  assert(!entries.some(name => name.includes('sql/engine/')));
+  assert.equal(manifest.first_app.profile, 'universal');
   assert.deepEqual(verifyReleaseArtifacts(f.root, manifest), f.identity);
 });
 
-for (const [name, sqlProof] of [['dirty', { dirty: true }], ['source', { source: 'c'.repeat(40) }],
+for (const [name, sessionProof] of [['dirty', { dirty: true }], ['source', { source: 'c'.repeat(40) }],
   ['tree', { sourceTree: 'c'.repeat(40) }], ['native build', { zeroNativeBuild: false }],
   ['v1 profile', { profile: 'chronolog-crdt-v1' }]])
-  test(`release rejects browser SQL ${name} evidence`, t => assert.throws(fixture(t, { sqlProof }).prepare));
+  test(`release rejects session ${name} evidence`, t => assert.throws(fixture(t, { sessionProof }).prepare));
 
 test('release rejects authority compiled from a different clean Chronolog checkpoint', t => {
   const f = fixture(t, { authoritySource: 'c'.repeat(40) });
@@ -147,13 +148,13 @@ test('release identity binds actual package bytes, starter, companion and comple
   const { id, ...body } = composition;
   assert.equal(id, digest(JSON.stringify(body)));
   assert.equal(manifest.composition.id, id);
-  assert.deepEqual(composition.components.map(item => item.role), ['sdk', 'runtime', 'engine', 'tools', 'authority', 'session', 'session-sql-browser', 'starter']);
+  assert.deepEqual(composition.components.map(item => item.role), ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter']);
   assert.equal(composition.core.source, f.identity.source);
   assert.equal(composition.chronolog.session.source, 'a'.repeat(40));
   const archive = join(f.root, 'dist', manifest.first_app.file);
   for (const file of TUTORIAL_FILES)
     assert.equal(execFileSync('tar', ['-xOf', archive, file]).toString(), readFileSync(tutorialSource(f.root, file), 'utf8'));
-  for (const component of composition.components.filter(item => ['sdk', 'tools', 'authority', 'session'].includes(item.role)))
+  for (const component of composition.components.filter(item => ['sdk', 'kit', 'tools', 'authority', 'session'].includes(item.role)))
     assert.equal(digest(execFileSync('tar', ['-xOf', archive, `packages/${component.file}`])), component.sha256);
   const bytes = digest(readFileSync(archive));
   assert.deepEqual(f.prepare(), manifest);
@@ -238,7 +239,7 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.mjs');
   const f = fixture(t);
   f.prepare();
-  for (const path of ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/tools']) {
+  for (const path of ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools']) {
     mkdirSync(join(f.root, path), { recursive: true });
     writeFileSync(join(f.root, path, 'qualified.mjs'), `exact ${path} bytes`);
   }
@@ -290,7 +291,8 @@ test('source-qualified graph carries the current plugin guidance and detects ZIP
       'review/review-worker.mjs', 'review/review-index.html',
       'review/support/participant-lifecycle.mjs', 'review/support/native-page.mjs', 'review/support/prepare-host.mjs',
       'review/support/publish.mjs', 'review/support/page-data.mjs', 'review/support/browser-bootstrap.mjs',
-      'review/support/browser-profile.mjs', 'review/support/devices-view.mjs', 'review/support/passkey.mjs', 'review/support/hosted-mcp.mjs',
+      'review/support/browser-profile.mjs', 'review/support/devices-view.mjs', 'review/ui/design.mjs', 'review/helpers/router.mjs',
+      'review/support/passkey.mjs', 'review/support/hosted-mcp.mjs',
       'plugin.json', 'mcp.json', 'assets/icon.png', skill]);
   assert.deepEqual(execFileSync('unzip', ['-p', join(f.root,'dist',plugin.file), 'review/support/participant-lifecycle.mjs']), readFileSync(join(f.root,'docs/tutorial/shared/participant-lifecycle.mjs')));
   writeFileSync(join(f.root, 'dist', plugin.file), 'stale or altered guidance');
@@ -309,7 +311,7 @@ test('plugin ZIP identity is independent of checkout file permissions', async t 
 test('sealing omits development runtime residue while restored-graph checks reject any extra bytes', async t => {
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.mjs');
   const f=fixture(t);f.prepare();
-  for(const path of ['dist/engine','dist/runtime','dist/sdk','dist/tools']) {mkdirSync(join(f.root,path),{recursive:true});writeFileSync(join(f.root,path,'bytes.mjs'),'qualified');}
+  for(const path of ['dist/engine','dist/runtime','dist/sdk','dist/kit','dist/tools']) {mkdirSync(join(f.root,path),{recursive:true});writeFileSync(join(f.root,path,'bytes.mjs'),'qualified');}
   mkdirSync(join(f.root,'server/src'),{recursive:true});writeFileSync(join(f.root,'server/src/runtime-release.json'),'{}');
   const old='f'.repeat(64), oldPath=join(f.root,'server/public/_tendril/runtime',old);
   mkdirSync(oldPath,{recursive:true});writeFileSync(join(oldPath,'stale.mjs'),'previous immutable runtime');
@@ -328,7 +330,7 @@ test('sealing omits development runtime residue while restored-graph checks reje
 
 test('release requires the native factory and normal exact RTC dependency in the default session', t => {
   assert.throws(fixture(t, { nativeRtc: false }).prepare, /zero-native-build Chronolog v2 session package/);
-  assert.throws(fixture(t, { werift: '^0.27.0' }).prepare, /normal pinned werift@0.27.0 dependency/);
+  assert.throws(fixture(t, { werift: '^0.27.0' }).prepare, /bundled or pinned werift@0.27.0/);
 });
 
 
@@ -340,4 +342,66 @@ test('release rejects a stale deployment launcher in the served starter before s
   }
   execFileSync('tar', ['-czf', join(f.root, 'server/public/downloads/tendriller-first-app.tgz'), '-C', directory, ...TUTORIAL_FILES]);
   assert.throws(f.prepare, /Starter source is stale: deploy\/tendriller\.service/);
+});
+
+/** Stands in for the real executable build: one asset per pinned platform, shaped like the real ones (executable with the SEA fuse and blob, notices). */
+const fakeSea = ({ blob = true, extra = {}, only, darwin } = {}) => async ({ dist, version }) => {
+  const pin = readSeaNodePin(), platforms = [];
+  for (const [platform, spec] of Object.entries(SEA_PLATFORMS)) {
+    if (only && !only.includes(platform)) continue;
+    const text = `${SEA_SENTINEL} ${blob ? 'NODE_SEA_BLOB' : ''} ${platform}`;
+    // A darwin executable carries the ad-hoc signature macOS requires (here built from the format, as the verifier checks it).
+    const executable = platform.startsWith('darwin-') ? adhocMachO({ cpu: platform.endsWith('arm64') ? 'arm64' : 'x64', text, ...(darwin ?? {}) }) : Buffer.from(text);
+    const asset = Buffer.from(packTarGz([{ path: spec.executable, bytes: executable, mode: 0o755 }, { path: 'THIRD_PARTY_NOTICES.txt', bytes: 'notices' }, ...Object.entries(extra).map(([path, bytes]) => ({ path, bytes }))]));
+    const file = seaFile(version, platform);
+    writeFileSync(join(dist, file), asset);
+    platforms.push({ role: seaRole(platform), file, sha256: digest(asset), size: asset.length, platform, executable: spec.executable });
+  }
+  return { node: pin.version, platforms };
+};
+
+test('the release verifies its single-file executables as release roles built on the pinned Node', async t => {
+  const f = fixture(t), manifest = f.prepare();
+  await assert.rejects(async () => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), /must carry the single-file executables/, 'a release without them is refused when they are required');
+  const withSea = await addSeaArtifacts(f.root, { build: fakeSea() });
+  assert.deepEqual(withSea.sea, { node: readSeaNodePin().version, platforms: Object.keys(SEA_PLATFORMS) });
+  const roles = withSea.artifacts.map(item => item.role);
+  for (const platform of Object.keys(SEA_PLATFORMS)) assert.ok(roles.includes(seaRole(platform)), `${platform} is a release role`);
+  const sums = readFileSync(join(f.root, 'dist/SHA256SUMS'), 'utf8');
+  for (const item of withSea.artifacts) assert.ok(sums.includes(`${item.sha256}  ${item.file}`), `${item.file} is in SHA256SUMS`);
+  assert.deepEqual(verifyReleaseArtifacts(f.root, withSea, { requireSea: true }), f.identity);
+  assert.ok(!readdirSync(join(f.root, 'dist')).some(name => name === 'sea-manifest.json'), 'no bespoke manifest');
+});
+
+test('a tampered executable asset, a changed pin, a non-SEA binary or a missing platform fails release verification', async t => {
+  const f = fixture(t); f.prepare();
+  const manifest = await addSeaArtifacts(f.root, { build: fakeSea() });
+  const verify = value => verifyReleaseArtifacts(f.root, value, { requireSea: true });
+  verify(manifest);
+  const item = manifest.artifacts.find(artifact => artifact.role === seaRole('linux-x64')), path = join(f.root, 'dist', item.file), original = readFileSync(path);
+  writeFileSync(path, Buffer.concat([original, Buffer.from([0])]));
+  assert.throws(() => verify(manifest), /does not match manifest/, 'a changed executable asset');
+  writeFileSync(path, original);
+  assert.throws(() => verify({ ...manifest, sea: { ...manifest.sea, node: '22.0.0' } }), /pinned Node/, 'a different Node than the pin');
+  assert.throws(() => verify({ ...manifest, sea: { ...manifest.sea, platforms: manifest.sea.platforms.slice(1) } }), /exactly/, 'a missing platform');
+  assert.throws(() => verify({ ...manifest, artifacts: manifest.artifacts.filter(artifact => artifact.role !== seaRole('win32-x64')) }), /win32-x64|exactly|complete/, 'a missing artifact');
+  assert.throws(() => verify({ ...manifest, artifacts: manifest.artifacts.map(artifact => artifact === item ? { ...artifact, file: 'other.tgz' } : artifact) }), /sea-linux-x64/, 'a renamed asset');
+});
+
+test('an executable asset must hold the executable with the SEA fuse and blob and nothing else', async t => {
+  for (const [name, build, expected] of [['without the injected blob', fakeSea({ blob: false }), /not a Node single-executable/], ['with an extra file', fakeSea({ extra: { 'evil.sh': 'x' } }), /must hold exactly/]]) {
+    const f = fixture(t); f.prepare();
+    const manifest = await addSeaArtifacts(f.root, { build });
+    assert.throws(() => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), expected, name);
+  }
+});
+
+test('every darwin executable must carry a valid ad-hoc code signature that covers its pages', async t => {
+  for (const [name, darwin, expected] of [['unsigned after injection', { mutate: { body: body => body.writeUInt32LE(0x1b, 32 + 72 + 72) } }, /no valid ad-hoc code signature.*exactly one/],
+    ['a page changed after signing', { mutate: { directory: directory => { directory[directory.readUInt32BE(16)] ^= 1; } } }, /does not match its signed hash/],
+    ['not ad hoc', { flags: 0 }, /not ad hoc/]]) {
+    const f = fixture(t); f.prepare();
+    const manifest = await addSeaArtifacts(f.root, { build: fakeSea({ darwin }) });
+    assert.throws(() => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), expected, name);
+  }
 });

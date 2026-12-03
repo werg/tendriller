@@ -1,6 +1,6 @@
-// A full private mailbox evicts its oldest envelopes as tombstones (id kept, bytes gone), and a
-// checkpoint's covered envelopes become tombstones too: full replicas never re-offer what the host
-// dropped. Deleting evicted rows made every reconcile re-offer them and evict others, a livelock that
+// A full private mailbox evicts its oldest envelopes into the history archive (id kept, bytes moved
+// to a ciphertext segment; dropped only past the spill budget), and a checkpoint's covered envelopes
+// go the same way: full replicas never re-offer what the host moved out. Deleting evicted rows made every reconcile re-offer them and evict others, a livelock that
 // starved control sync (and so admission) on large pages: 3,234 evictions and 307 s of mailbox
 // writes in one large-page bench.
 import { describe, expect, it } from 'vitest';
@@ -8,12 +8,15 @@ import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, connectHttpSync, createApplicationSession, genesisLogId, openApplicationDevice, type ApplicationSession,
+  bytesToHex, connectHttpSync, createApplicationSession, decodeRecord, genesisLogId, openApplicationDevice, type ApplicationSession,
 } from '@chronolog/peer-session';
-import { MemoryBytesStore, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
+import { encryptedEnvelopeDigest, MemoryBytesStore, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
+import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { MAILBOX_LIMITS } from '../src/mailbox';
+import { readControlState } from '../src/control-replay';
+import { archiveHistory } from '../src/history-archive';
 import { create, inDO, req, type Handle } from './helpers';
 
 const origin = (h: Handle) => new URL(h.page_url).origin;
@@ -63,23 +66,27 @@ async function author(session: ApplicationSession, n: number, bodyBytes = 16, fr
   }
 }
 
-const rows = (h: Handle) => inDO(h.id, t => t.db.all<{ digest: string; live: number }>('SELECT digest, LENGTH(raw) > 0 AS live FROM mailbox_envelopes ORDER BY digest'));
+const rows = (h: Handle) => inDO(h.id, t => t.db.all<{ digest: string; live: number; segment: string | null }>('SELECT digest, LENGTH(raw) > 0 AS live, segment FROM mailbox_envelopes ORDER BY digest'));
+const archive = (h: Handle) => inDO(h.id, async t => archiveHistory(t, (await readControlState(t))!));
 const liveBytes = (h: Handle) => inDO(h.id, t => t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(raw)), 0) AS n FROM mailbox_envelopes')?.n ?? 0);
 
 describe('a full private mailbox', () => {
-  it('evicts the oldest envelopes as tombstones past its quota, reports the trim, and a re-sync changes nothing (no livelock)', async () => {
+  it('archives the oldest envelopes past its quota into ciphertext segments (nothing trimmed), and a re-sync changes nothing (no livelock)', async () => {
     const { h, session } = await privatePage();
     try {
       // ~70 envelopes of ~240 KB: past the 16 MiB total.
       const count = Math.ceil(MAILBOX_LIMITS.totalBytes / (240 * 1024)) + 4;
       await author(session, count, 240 * 1024);
       const first = await syncWithHost(h, session);
+      await archive(h);
       const stored = await rows(h);
       expect(await liveBytes(h)).toBeLessThanOrEqual(MAILBOX_LIMITS.totalBytes);
       const tombstones = stored.filter(row => !row.live).length;
       expect(tombstones).toBeGreaterThan(0);
+      // Evicted bytes went to the archive, not away.
+      expect(stored.filter(row => !row.live).every(row => row.segment !== null)).toBe(true);
       expect((first.mailbox?.rejected ?? []).length, 'new updates always reach the host').toBe(0);
-      expect(first.mailbox?.meta?.mailboxTrimmed).toBe(tombstones);
+      expect(first.mailbox?.meta?.mailboxTrimmed).toBe(0);
 
       // The replica holds every envelope; the host lists the tombstones as held: a re-sync neither
       // stores nor evicts anything.
@@ -88,10 +95,25 @@ describe('a full private mailbox', () => {
       // The newest envelopes are the live ones: one more note evicts exactly one more old one.
       await author(session, 1, 240 * 1024, count);
       const after = await syncWithHost(h, session);
+      await archive(h);
       const latest = await rows(h);
       expect(latest.length).toBe(stored.length + 1);
       expect(latest.filter(row => !row.live).length).toBeGreaterThanOrEqual(tombstones + 1);
-      expect(after.mailbox?.meta?.mailboxTrimmed).toBe(latest.filter(row => !row.live).length);
+      expect(latest.filter(row => !row.live).every(row => row.segment !== null)).toBe(true);
+      expect(after.mailbox?.meta?.mailboxTrimmed).toBe(0);
+      // The archived ciphertext is served (to readers) from the manifest's envelope segments.
+      const head = await req(`${h.page_url}_tendril/history/head`, { headers: { Origin: origin(h) } });
+      expect(head.status).toBe(200);
+      const manifest = decodeRecord<{ segments: { hash: string; kind: string; count: number }[] }>(
+        decodeHttpSyncPayload(new Uint8Array(await head.arrayBuffer())).meta!.manifest as Uint8Array);
+      const envelopeSegments = manifest.segments.filter(segment => segment.kind === 'envelopes');
+      expect(envelopeSegments.reduce((sum, segment) => sum + segment.count, 0)).toBe(latest.filter(row => !row.live).length);
+      const segment = await req(`${h.page_url}_tendril/history/segment/${envelopeSegments[0]!.hash}`, { headers: { Origin: origin(h) } });
+      expect(segment.status).toBe(200);
+      const digests = new Set(latest.map(row => row.digest));
+      for (const raw of decodeRecord<{ ops: Uint8Array[] }>(new Uint8Array(await segment.arrayBuffer())).ops) {
+        expect(digests.has(bytesToHex(encryptedEnvelopeDigest(raw)))).toBe(true);
+      }
     } finally { await session.close(); }
   }, 180_000);
 

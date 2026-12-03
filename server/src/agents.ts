@@ -6,13 +6,14 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { AGENT_ID_RE, AGENT_TOKEN_RE, newAgentId, newAgentToken, newTendrilId, randomB32, sha256Hex, TENDRIL_ID_RE } from './ids';
 import { AGENT_JOIN_CODE_TTL, AGENT_PAGE_LIST_LIMIT, DAY } from './limits';
 import { checkCreationIp, requireCreationOpen, reserveCreationIp } from './service-state';
-import { archivePage, lifecycleUsage, listAccountPages, listedPage, parseListQuery, quotaCheckOnCreate, reserveActiveSlot, restorePage, setPinned, type PageIndexRow, type PageListQuery } from './page-lifecycle';
+import { archivePage, keepPage, lifecycleUsage, listAccountPages, listedPage, parseListQuery, quotaCheckOnCreate, reserveActiveSlot, restorePage, setPinned, type PageIndexRow, type PageListQuery } from './page-lifecycle';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { broadcastSummary, getAgentVersions, recordAgentVersions } from './broadcasts';
 import { publicBase } from './urls';
 import { joinBlurb } from './sharing';
 import { routeAgentConnectionsApi } from './oauth-outbound/routes';
-import { checkSubdomainAvailability, setPageSubdomain, validateSubdomainForNewPage } from './subdomains';
+import { checkSubdomainAvailability, semanticPageSubdomain, setPageSubdomain, validateSubdomainForNewPage } from './subdomains';
+import { clearHomeTendril, getAccountHomes, setHomeTendril } from './home-tendrils';
 import { isEmojiIcon } from './pwa';
 import { warmAcceptedPublication } from './files';
 import type { CacheContext } from './immutable-cache';
@@ -173,6 +174,28 @@ export async function routeAgentApi(req: Request, env: Env, url: URL, context?: 
     const pageId = url.searchParams.get('page_id');
     return json(await checkSubdomainAvailability(env, name, pageId && TENDRIL_ID_RE.test(pageId) ? pageId : null));
   }
+  if (path === '/api/agent/home') {
+    const agent = await authenticateAgentRequest(env, req);
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const home = agent.account_id ? await getAccountHomes(env, agent.account_id) : { account: null, orgs: [] };
+      return json({ home });
+    }
+    if (!agent.account_id) throw new HttpError(409, 'claim_required', 'Claim this agent before setting a Home Tendril.');
+    if (req.method === 'PUT' || req.method === 'POST') {
+      const input = await body(req);
+      const pageId = typeof input.page_id === 'string' ? input.page_id.trim() : '';
+      const org = typeof input.org === 'string' && input.org.trim() ? input.org.trim() : null;
+      if (!TENDRIL_ID_RE.test(pageId)) throw new HttpError(400, 'invalid_page_id', 'Provide a valid page_id.');
+      const home = await setHomeTendril(env, { accountId: agent.account_id, agentId: agent.id, pageId, org });
+      return json({ home });
+    }
+    if (req.method === 'DELETE') {
+      const org = url.searchParams.get('org')?.trim() || null;
+      const home = await clearHomeTendril(env, { accountId: agent.account_id, agentId: agent.id, org });
+      return json({ home });
+    }
+    throw new HttpError(405, 'method_not_allowed');
+  }
   if (path === '/api/agent/pages') {
     const agent = await authenticateAgentRequest(env, req);
     if (req.method === 'GET' || req.method === 'HEAD') return json(await listAgentPages(env, agent, url));
@@ -197,18 +220,19 @@ export async function routeAgentApi(req: Request, env: Env, url: URL, context?: 
 }
 
 /**
- * `POST /api/agent/pages/<id>/archive`, `POST …/restore`, `PUT|DELETE …/pin` (scope host:manage).
+ * `POST /api/agent/pages/<id>/archive`, `POST …/restore`, `POST …/keep`, `PUT|DELETE …/pin` (scope host:manage).
  * Restoring reports `reseed: 'required'` when the host copy was deleted; the agent program
  * then re-seeds it from its local copy (tendril page restore does both).
  */
 async function agentPageLifecycle(env: Env, req: Request, id: string, rest: string, agent: GrantedAgent): Promise<Response | null> {
-  if (rest !== 'archive' && rest !== 'restore' && rest !== 'pin') return null;
+  if (rest !== 'archive' && rest !== 'restore' && rest !== 'keep' && rest !== 'pin') return null;
   if (!agent.scopes?.includes('host:manage')) throw new HttpError(403, 'scope_required', 'This grant needs host:manage to change the page lifecycle');
   if (!agent.account_id) throw new HttpError(409, 'claim_required', 'The owner must claim this agent before its pages can be archived');
   const by = `agent:${agent.id}`;
   if (rest === 'archive' && req.method === 'POST') return json(await archivePage(env, agent.account_id, id, { reason: 'agent', by }));
   if (rest === 'restore' && req.method === 'POST') return json(await restorePage(env, agent.account_id, id, by));
-  if (rest === 'pin' && (req.method === 'PUT' || req.method === 'DELETE')) return json(await setPinned(env, agent.account_id, id, req.method === 'PUT'));
+  if (rest === 'keep' && req.method === 'POST') return json(await keepPage(env, agent.account_id, id, by));
+  if (rest === 'pin' && (req.method === 'PUT' || req.method === 'DELETE')) return json(await setPinned(env, agent.account_id, id, req.method === 'PUT', by));
   throw new HttpError(405, 'method_not_allowed');
 }
 
@@ -329,13 +353,14 @@ async function updateAgentProfile(req: Request, env: Env, agent: GrantedAgent) {
 
 async function agentSelf(env: Env, agent: GrantedAgent) {
   const origin = publicBase(env);
-  const [row, versions, broadcasts, ent, pageUsage] = await Promise.all([
+  const [row, versions, broadcasts, ent, pageUsage, home] = await Promise.all([
     env.ACCOUNTS.prepare(`SELECT (SELECT COUNT(*) FROM agent_grants WHERE agent_id=?) AS grants,
       (SELECT email FROM accounts WHERE id=?) AS email`).bind(agent.id, agent.account_id).first<{ grants: number; email: string | null }>(),
     getAgentVersions(env, agent.id),
     broadcastSummary(env),
     agent.account_id ? getAccountEntitlements(env, agent.account_id).catch(() => null) : Promise.resolve(null),
     agent.account_id ? lifecycleUsage(env, agent.account_id).catch(() => null) : Promise.resolve(null),
+    agent.account_id ? getAccountHomes(env, agent.account_id).catch(() => ({ account: null, orgs: [] })) : Promise.resolve({ account: null, orgs: [] }),
   ]);
   return {
     agent: agentView(agent),
@@ -346,6 +371,7 @@ async function agentSelf(env: Env, agent: GrantedAgent) {
           email: row?.email ?? null,
           // The owner's defaults for new pages, read-only for agents (docs/design/PARANOID_MODE.md).
           account_defaults: { paranoid: pageUsage?.defaultParanoid ?? false },
+          home,
           ...(ent ? {
             plan: ent.plan,
             unlimitedHost: ent.unlimitedHost,
@@ -401,7 +427,7 @@ async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
   const grants = new Map((await env.ACCOUNTS.prepare('SELECT page_id,scopes,granted_by,granted_at FROM agent_grants WHERE agent_id=?')
     .bind(agent.id).all<{ page_id: string; scopes: string; granted_by: string; granted_at: number }>()).results.map(row => [row.page_id, row]));
   const pages = await Promise.all(rows.pages.map(async row => {
-    let detail: { name?: string; subdomain?: string | null; page_url?: string; open_url?: string; bare_url?: string; fallback_page_url?: string; application?: { id: string }; expires_at?: number | null; claimed?: boolean; primary_agent_id?: string | null; is_primary?: boolean; agents?: unknown[] } = {};
+    let detail: { name?: string; subdomain?: string | null; page_url?: string; open_url?: string; bare_url?: string; fallback_page_url?: string; application?: { id: string }; expires_at?: number | null; claimed?: boolean; agent_handle?: string | null; agent_bio?: string; custom_handle?: boolean; primary_agent_id?: string | null; is_primary?: boolean; agents?: unknown[] } = {};
     try {
       const response = await pageStub(env, row.id).fetch(new Request('https://tendril.internal/agent-summary', { headers: { [AGENT_HEADER]: agent.id } }));
       if (response.ok) detail = await response.json(); else await response.body?.cancel();
@@ -413,6 +439,7 @@ async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
       page_url: detail.page_url ?? null, open_url: detail.open_url ?? null, bare_url: detail.bare_url ?? null, fallback_page_url: detail.fallback_page_url ?? null,
       api: `${publicBase(env)}/api/agent/pages/${row.id}`,
       scopes: grant ? JSON.parse(grant.scopes) as AgentScope[] : [], granted_by: grant?.granted_by ?? null, granted_at: grant?.granted_at ?? null,
+      agent_handle: detail.agent_handle ?? agent.handle, agent_bio: detail.agent_bio ?? agent.bio, custom_handle: detail.custom_handle ?? false,
       application: detail.application ?? (row.application_id ? { id: row.application_id } : null), state: row.lifecycle === 'held' ? 'held' : row.lifecycle === 'archived' || row.lifecycle === 'host_data_deleted' ? 'archived' : 'active',
       claimed: detail.claimed ?? null, expires_at: detail.expires_at ?? null,
       primary_agent_id: detail.primary_agent_id ?? null, is_primary: detail.is_primary ?? false,
@@ -448,10 +475,11 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
   if (env.CREATE_RATE && !(await env.CREATE_RATE.limit({ key: 'agent:' + agent.id })).success)
     throw new HttpError(429, 'rate_limited', 'Creation rate limit reached');
   const input = await body(req, 64 * 1024);
-  for (const key of Object.keys(input)) if (!['name', 'mode', 'application', 'subdomain', 'icon', 'theme_color', 'slug'].includes(key))
+  for (const key of Object.keys(input)) if (!['name', 'mode', 'application', 'subdomain', 'semantic_subdomain', 'icon', 'theme_color', 'slug', 'agent_handle', 'agent_bio'].includes(key))
     throw new HttpError(400, 'bad_request', `Unknown page field ${key}`);
   if (input.name !== undefined && (typeof input.name !== 'string' || input.name.length > 200)) throw new HttpError(400, 'bad_request', 'name must be a string');
   if (input.subdomain !== undefined && typeof input.subdomain !== 'string') throw new HttpError(400, 'invalid_subdomain', 'subdomain must be a string');
+  if (input.semantic_subdomain !== undefined && typeof input.semantic_subdomain !== 'boolean') throw new HttpError(400, 'bad_request', 'semantic_subdomain must be a boolean');
   if (input.icon !== undefined && (typeof input.icon !== 'string' || input.icon.length > 512 || !(/^https:\/\/\S+$/.test(input.icon) || isEmojiIcon(input.icon))))
     throw new HttpError(400, 'bad_request', 'icon must be a single emoji or an https URL');
   if (input.theme_color !== undefined && (typeof input.theme_color !== 'string' || !/^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,30})$/.test(input.theme_color)))
@@ -470,7 +498,11 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
     }
     requestedSubdomain = await validateSubdomainForNewPage(env, claimed, input.subdomain);
   }
-  const { subdomain: _ignoredSubdomain, slug: pageSlug, ...createPayload } = input;
+  const { subdomain: _ignoredSubdomain, semantic_subdomain: wantSemanticSubdomain, slug: pageSlug, agent_handle: rawPageHandle, agent_bio: rawPageBio, ...createPayload } = input;
+  const hasCustomPageHandle = rawPageHandle !== undefined && rawPageHandle !== null && String(rawPageHandle).trim() !== '';
+  const pageAgentHandle = hasCustomPageHandle ? validAgentHandle(rawPageHandle) : validAgentHandle(agent.handle);
+  const pageAgentBio = rawPageBio !== undefined ? validAgentBio(rawPageBio) : agent.bio;
+  const customPageProfile = hasCustomPageHandle || rawPageBio !== undefined;
   const pageName = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 100) : null;
   const applicationId = isPlainObject(input.application) && typeof input.application.id === 'string' ? input.application.id : null;
   const doBody = JSON.stringify({ ...createPayload, ...(claimed ? {} : { owner: agent.owner_email }) });
@@ -505,7 +537,8 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
           method: 'POST',
           headers: {
             'x-tendril-id': id, 'Content-Type': 'application/json', [AGENT_HEADER]: agent.id,
-            'x-tendril-agent-handle': agent.handle, 'x-tendril-agent-bio': encodeURIComponent(agent.bio),
+            'x-tendril-agent-handle': pageAgentHandle, 'x-tendril-agent-bio': encodeURIComponent(pageAgentBio),
+            ...(customPageProfile ? { 'x-tendril-agent-custom-profile': '1' } : {}),
             'x-tendril-agent-key': agent.public_key, 'x-tendril-agent-wrap-key': agent.wrap_key,
             ...(agent.pq_wrap_key ? { 'x-tendril-agent-pq-wrap-key': agent.pq_wrap_key } : {}),
             ...(claimed ? { 'x-account-id': claimed } : {}),
@@ -529,6 +562,7 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
           const bound = await setPageSubdomain(env, claimed, id, requestedSubdomain, `agent:${agent.id}`);
           result.subdomain = bound.subdomain;
           result.page_url = bound.page_url;
+          result.open_url = bound.open_url ?? result.open_url;
           result.bare_url = bound.bare_url;
           result.fallback_page_url = bound.fallback_page_url;
         } catch (err) {
@@ -538,6 +572,23 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
           })).then(r => r.body?.cancel()).catch(() => {});
           await cancel();
           throw err;
+        }
+      } else if (wantSemanticSubdomain === true && claimed) {
+        // Auto-assign a free collision-free semantic `<slug>-<id4>` subdomain unless the account defaults to Paranoid Mode.
+        const acct = await env.ACCOUNTS.prepare('SELECT default_paranoid FROM accounts WHERE id = ?')
+          .bind(claimed).first<{ default_paranoid?: number | null }>().catch(() => null);
+        if (!acct?.default_paranoid) {
+          const autoSub = semanticPageSubdomain(typeof pageSlug === 'string' && pageSlug ? pageSlug : pageName, id, env);
+          if (autoSub) {
+            try {
+              const bound = await setPageSubdomain(env, claimed, id, autoSub, `agent:${agent.id}`);
+              result.subdomain = bound.subdomain;
+              result.page_url = bound.page_url;
+              result.open_url = bound.open_url ?? result.open_url;
+              result.bare_url = bound.bare_url;
+              result.fallback_page_url = bound.fallback_page_url;
+            } catch { /* best-effort: fall back to immutable tendril id on any rare collision */ }
+          }
         }
       }
       created = true;

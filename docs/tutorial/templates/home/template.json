@@ -1,0 +1,30 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "home",
+  "version": "2.0.0",
+  "title": "Personal / Org Home & Template Library",
+  "description": "Canonical E2EE Home Tendril with encrypted page directory, browsable chronolog/source template library, and zero-server Home Keyring device unlock.",
+  "icon": "🏠",
+  "choose": [
+    "personal E2EE workspace home and template library",
+    "organization portal with shared team templates and directory",
+    "zero-server pre-cleared device unlock across linked Tendrils"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "default": "My Home",
+      "description": "Heading shown in the Home Tendril header"
+    },
+    "scope": {
+      "type": "string",
+      "default": "account",
+      "description": "Library scope label: account or org:<slug>"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "🏠",
+    "themeColor": "#165c43"
+  }
+}

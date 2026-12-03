@@ -4,6 +4,34 @@ import { localDataClosed } from './page-storage.mjs';
 // Publishes a machine-readable JSON snapshot in <script type="application/json" id="tendriller-diagnostics">
 // and a lightweight toggleable panel so browser agents without JS injection or DevTools can inspect health.
 
+const STYLE = `
+.dg{display:grid;gap:1rem;min-width:0;font-size:.92rem}
+.dg h3{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted,#5a676b)}
+.dg .dg-head{display:flex;gap:.75rem;align-items:center;padding:.9rem 1rem;border-radius:16px;border:1px solid var(--ds-line,#e2dfd7);background:var(--ds-surface,#fff)}
+.dg .dg-head .dot{width:.8rem;height:.8rem;border-radius:50%;background:var(--ds-ok,#239b47);flex:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--ds-ok,#239b47) 18%,transparent)}
+.dg .dg-head[data-tone=warn] .dot{background:var(--ds-warn,#c98810);box-shadow:0 0 0 4px color-mix(in srgb,var(--ds-warn,#c98810) 18%,transparent)}
+.dg .dg-head[data-tone=bad] .dot{background:var(--ds-danger,#c22d2d);box-shadow:0 0 0 4px color-mix(in srgb,var(--ds-danger,#c22d2d) 18%,transparent)}
+.dg .dg-head b{display:block}.dg .dg-head span{color:var(--ds-muted,#5a676b);font-size:.86rem}
+.dg section{display:grid;gap:.45rem}
+.dg ul{list-style:none;margin:0;padding:0;display:grid;gap:.3rem}
+.dg li{display:grid;grid-template-columns:1.4rem minmax(0,1fr) auto;gap:.6rem;align-items:center;padding:.45rem .7rem;border-radius:10px;background:var(--ds-surface-2,#f3efe6)}
+.dg li .mark{font-weight:800;text-align:center}.dg li[data-ok=true] .mark{color:var(--ds-ok,#239b47)}.dg li[data-ok=false] .mark{color:var(--ds-danger,#c22d2d)}.dg li[data-ok=unknown] .mark{color:var(--ds-muted,#5a676b)}.dg li[data-ok=warn] .mark{color:var(--ds-warn,#c98810)}
+.dg li small{color:var(--ds-muted,#5a676b)}
+.dg .dg-row{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}
+.dg .dg-btn{font:inherit;font-size:.85rem;font-weight:600;padding:.4rem .8rem;border-radius:10px;border:1px solid var(--ds-line-strong,#c4beb2);background:var(--ds-surface,#fff);color:inherit;cursor:pointer}
+.dg details summary{cursor:pointer;color:var(--ds-muted,#5a676b);font-weight:600;font-size:.86rem}
+.dg pre{margin:.5rem 0 0;overflow:auto;max-height:260px;font-size:.74rem;padding:.7rem;border-radius:10px;background:var(--ds-surface-2,#f3efe6)}
+`;
+const CHECKS = [
+  ['indexedDb', 'Keeps your work on this device', 'Saving offline'],
+  ['storagePersisted', 'Protected when space runs low', 'The browser may clear it when space is low. Installing the app or using it offline asks to keep it.'],
+  ['webWorkers', 'Does heavy work in the background', 'Background work'],
+  ['webCrypto', 'Encrypts and signs on this device', 'Encryption'],
+  ['webAssembly', 'Runs the page’s own rules locally', 'Fast local code'],
+  ['webLocks', 'Coordinates tabs, so only one writes at a time', 'Tab coordination'],
+];
+const PHASES = { ready: 'Ready', opening: 'Opening', unknown: 'Starting', closed: 'Closed' };
+
 export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } = {}) {
   let script = document.getElementById('tendriller-diagnostics');
   if (!script) {
@@ -12,18 +40,26 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
     script.type = 'application/json';
     document.head.appendChild(script);
   }
+  if (!document.getElementById('dg-style')) { const style = document.createElement('style'); style.id = 'dg-style'; style.textContent = STYLE; document.head.append(style); }
+  const h = (tag, { dataset, ariaLabel, ...props } = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); Object.assign(n.dataset, dataset ?? {}); if (ariaLabel) n.setAttribute('aria-label', ariaLabel); n.append(...children.filter(c => c != null)); return n; };
 
-  const details = document.createElement('details');
-  details.id = 'tendriller-diagnostics-panel';
-  details.style.cssText = 'margin-top:1rem;border:1px solid #d0d7de;border-radius:8px;padding:0.5rem 0.75rem;font-size:0.875rem;';
-  const summary = document.createElement('summary');
-  summary.textContent = `${appName} diagnostics`;
-  summary.style.cursor = 'pointer';
-  const pre = document.createElement('pre');
-  pre.id = 'tendriller-diagnostics-view';
-  pre.style.cssText = 'margin:0.5rem 0 0;overflow:auto;max-height:240px;font-size:0.75rem;';
-  details.append(summary, pre);
-  if (container) container.appendChild(details);
+  // A plain-language health check first; the exact JSON (also in #tendriller-diagnostics) one click away.
+  const headTitle = h('b'), headText = h('span');
+  const head = h('div', { className: 'dg-head' }, h('span', { className: 'dot' }), h('div', {}, headTitle, headText));
+  const deviceList = h('ul', { ariaLabel: 'This device' }), connectionList = h('ul', { ariaLabel: 'Connection' });
+  const copied = h('span', { role: 'status', className: 'dg-note' });
+  const copy = h('button', { type: 'button', className: 'dg-btn ds-btn secondary sm', textContent: 'Copy report for support' });
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(JSON.stringify(state, null, 2)); copied.textContent = 'Copied. Paste it into your message.'; }
+    catch { copied.textContent = 'Couldn’t copy; open “Technical details” and select the text.'; }
+  });
+  const pre = h('pre', { id: 'tendriller-diagnostics-view' });
+  const panel = h('div', { id: 'tendriller-diagnostics-panel', className: 'dg' }, head,
+    h('section', {}, h('h3', { textContent: 'This device' }), deviceList),
+    h('section', {}, h('h3', { textContent: 'Connection' }), connectionList),
+    h('div', { className: 'dg-row' }, copy, copied),
+    h('details', {}, h('summary', { textContent: `Technical details (${appName})` }), pre));
+  if (container) container.appendChild(panel);
 
   const state = {
     schemaVersion: 1,
@@ -46,11 +82,29 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
     availabilityNotice: 'A closed or suspended browser tab cannot accept remote commands until reopened or handed off.',
   };
 
+  const row = (ok, title, detail) => h('li', { dataset: { ok: String(ok) } }, h('span', { className: 'mark', textContent: ok === true ? '✓' : ok === false ? '✕' : ok === 'warn' ? '!' : '…' }), h('span', {}, title, detail ? h('small', { textContent: ` · ${detail}` }) : null));
   function render() {
     state.updatedAt = new Date().toISOString();
     const serialized = JSON.stringify(state, null, 2);
     script.textContent = serialized;
     pre.textContent = serialized;
+    const caps = state.capabilities, s = state.sessionStatus;
+    deviceList.replaceChildren(...CHECKS.map(([key, title, hint]) => {
+      const value = caps[key];
+      return row(value === 'unknown' ? 'unknown' : value ? true : key === 'storagePersisted' ? 'warn' : false, title, value === false && key === 'storagePersisted' ? hint : null);
+    }));
+    const missing = CHECKS.filter(([key]) => key !== 'storagePersisted' && caps[key] === false);
+    connectionList.replaceChildren(
+      row(s.phase === 'ready' ? true : s.phase === 'unknown' ? 'unknown' : false, `Local copy: ${PHASES[s.phase] ?? s.phase}`, state.localOwnerStatus !== 'unknown' ? `owner ${state.localOwnerStatus}` : null),
+      row(Boolean(s.canAuthor), s.canAuthor ? 'This device can make changes' : 'This device can’t make changes yet'),
+      row(s.connectedPeers > 0 ? true : 'unknown', s.connectedPeers > 0 ? `Connected to ${s.connectedPeers} other ${s.connectedPeers === 1 ? 'device' : 'devices'}` : 'No other device connected right now', s.connectedPeers > 0 ? null : 'changes sync when one comes online'),
+      ...(state.lastStoredOperationId ? [row(true, 'Last saved change', String(state.lastStoredOperationId).slice(0, 8) + '…')] : []));
+    const tone = missing.length ? 'bad' : !s.canAuthor || caps.storagePersisted === false ? 'warn' : 'ok';
+    head.dataset.tone = tone;
+    headTitle.textContent = tone === 'bad' ? 'This browser is missing something the page needs' : tone === 'warn' ? 'Working, with one thing to know' : 'Everything looks healthy';
+    headText.textContent = tone === 'bad' ? `Missing: ${missing.map(([, , hint]) => hint.toLowerCase()).join(', ')}. Try an up-to-date browser.`
+      : !s.canAuthor ? 'This device is waiting to be let in, or can only read.'
+        : caps.storagePersisted === false ? 'Your work is saved here, but the browser may clear it when space runs low.' : 'Saving, encryption and sync all work on this device.';
   }
 
   async function probePersistence() {
@@ -82,7 +136,7 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
       render();
     },
     snapshot: () => structuredClone(state),
-    close() { details.remove(); },
+    close() { panel.remove(); },
   });
 }
 

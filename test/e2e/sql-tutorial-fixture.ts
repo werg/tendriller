@@ -1,7 +1,7 @@
 // Test-only loopback plumbing around the actual starter workspace and its inventory
 // template, never a replacement page, Worker, domain, session implementation,
 // command bridge or SQL engine.
-import { build } from 'esbuild';
+import { existsSync } from 'node:fs';
 import { access, cp, mkdtemp, mkdir, copyFile, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -59,6 +59,8 @@ export async function prepareSqlTutorial(consumer?: string) {
       const target = join(workspaceRoot, path); await mkdir(dirname(target), { recursive: true });
       await copyFile(resolve('docs/tutorial', path), target);
     }
+    // Install the SQL inventory fixture template (migrated out of core built-ins into contrib).
+    await cp(resolve('test/fixtures/templates/inventory'), join(workspaceRoot, 'templates/inventory'), { recursive: true });
     const modules = join(workspaceRoot, 'node_modules');
     if (consumer) {
       await cp(resolve(consumer, 'node_modules'), modules, { recursive: true, dereference: true });
@@ -68,8 +70,16 @@ export async function prepareSqlTutorial(consumer?: string) {
       await cp(resolve('node_modules/@jitl'), join(modules, '@jitl'), { recursive: true, dereference: true });
     }
     await cp(resolve('dist/sdk'), join(modules, '@tendriller/core'), { recursive: true, dereference: true });
+    await cp(resolve('dist/kit'), join(modules, '@tendriller/kit'), { recursive: true, dereference: true });
     await cp(resolve('dist/tools'), join(modules, '@tendriller/tools'), { recursive: true, dereference: true });
+    // The tools' one registry dependency: the pinned esbuild-wasm every page build runs.
+    if (!existsSync(join(modules, 'esbuild-wasm'))) await cp(resolve('node_modules/esbuild-wasm'), join(modules, 'esbuild-wasm'), { recursive: true, dereference: true });
+    if (!existsSync(join(modules, 'esbuild')) && existsSync(resolve('node_modules/esbuild'))) {
+      await cp(resolve('node_modules/esbuild'), join(modules, 'esbuild'), { recursive: true, dereference: true });
+      if (existsSync(resolve('node_modules/@esbuild'))) await cp(resolve('node_modules/@esbuild'), join(modules, '@esbuild'), { recursive: true, dereference: true });
+    }
     await cp(resolve('node_modules/@chronolog/authority'), join(modules, '@chronolog/authority'), { recursive: true, dereference: true });
+    if (!existsSync(join(modules, '@chronolog/pack'))) await cp(resolve('node_modules/@chronolog/pack'), join(modules, '@chronolog/pack'), { recursive: true, dereference: true });
     const load = (path: string) => import(pathToFileURL(join(workspaceRoot, path)).href);
     const tools = await load('node_modules/@tendriller/tools/lib/workspace.mjs');
 
@@ -79,7 +89,7 @@ export async function prepareSqlTutorial(consumer?: string) {
     const recordPath = join(workspaceRoot, '.tendriller/pages', created.id, 'page.json');
     const saved = JSON.parse(await readFile(recordPath, 'utf8'));
     await writeFile(recordPath, JSON.stringify({ ...saved, page_url: localPageUrl(saved) }), { mode: 0o600 });
-    const { pageContext } = await load('shared/local.mjs');
+    const { pageContext } = await load('node_modules/@tendriller/kit/local.mjs');
     const pageModule = (name: string) => load(`pages/${SLUG}/${name}`);
     const context = await pageContext(SLUG);
     const credential = JSON.parse(await readFile(join(workspaceRoot, '.tendriller/agent/credential.json'), 'utf8'));
@@ -88,14 +98,16 @@ export async function prepareSqlTutorial(consumer?: string) {
 
     const prepared = await (await pageModule('setup.mjs')).initializePage(context, { browserFirst: true });
     expect(prepared).toMatchObject({ prepared: true, creator: 'browser', dataInitialized: false });
-    const built = await (await pageModule('build.mjs')).buildPage(context, { bundle: build });
+    const { buildWorkspacePage } = await load('node_modules/@tendriller/tools/lib/templates.mjs');
+    const { built } = await buildWorkspacePage({ root: workspaceRoot, pageContext: async () => context }, SLUG, { context });
 
     for (const file of await readdir(built, { recursive: true, withFileTypes: true })) {
       if (!file.isFile()) continue;
       const bytes = await readFile(join(file.parentPath, file.name));
       if (bytes.includes(Buffer.from(credential.token))) throw Error('Private workspace credential entered the authored graph');
     }
-    const receipt = await (await pageModule('publish.mjs')).publishPage(context, { root: pathToFileURL(built.endsWith('/') ? built : built + '/') });
+    const { publishPage } = await load('node_modules/@tendriller/kit/publish.mjs');
+    const receipt = await publishPage(context, { root: pathToFileURL(built.endsWith('/') ? built : built + '/') });
     const peers = context.host.peers, served = await peers.publication();
     if (!served || served.version !== receipt.version || !Number.isSafeInteger(receipt.version))
       throw Error('Host did not retain the exact signed tutorial graph and host version mapping');

@@ -94,6 +94,7 @@ export function validatePeerDiscoveryWatchOptions({ timeoutMs = PEER_DISCOVERY_W
 export function createPeerDiscoveryWatcher(openSocket, options = {}) {
   const { signal } = options, { timeoutMs, retryMs, maxRetryMs } = validatePeerDiscoveryWatchOptions(options);
   const pingIntervalMs = options.pingIntervalMs ?? 0;
+  const random = typeof options.random === 'function' ? options.random : Math.random;
   const pongTimeoutMs = options.pongTimeoutMs ?? 5_000;
   let ended = false, failure, socket, detach = () => {}, openTimer, retryTimer, pingTimer, pongTimer, failures = 0;
   let reading = false, waiting, resolveReady, rejectReady, resolveClosed, probing, probeController;
@@ -148,7 +149,8 @@ export function createPeerDiscoveryWatcher(openSocket, options = {}) {
   }
   function scheduleRetry() {
     if (ended || retryTimer) return;
-    const ms = Math.min(maxRetryMs, retryMs * 2 ** Math.min(failures++, 16));
+    // A random 0-25% stretch: watchers a busy page refused at once (429) come back spread out.
+    const ms = Math.round(Math.min(maxRetryMs, retryMs * 2 ** Math.min(failures++, 16)) * (1 + random() * 0.25));
     retryTimer = setTimeout(() => { retryTimer = undefined; connect(); }, ms);
   }
   function retry() {

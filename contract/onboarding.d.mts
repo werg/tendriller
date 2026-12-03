@@ -4,9 +4,11 @@ export declare const ASSISTANT_GUIDES: Readonly<{
   deployment: '/docs/DEPLOYMENT_GUIDE.md'; delivery: '/docs/AGENT_DELIVERY.md'; conversation: '/docs/CONVERSATION_DELIVERY.md';
   oauth: '/docs/OAUTH_CONNECTIONS.md'; pricing: '/docs/PRICING.md'; self_hosting: '/docs/SELF_HOSTING.md'; changelog: '/docs/CHANGELOG.md'; troubleshooting: '/docs/TROUBLESHOOTING.md';
 }>;
+export declare const DEFAULT_GLOBAL_TEMPLATE_CATALOG: 'https://cookbooks.tendriller.dev/templates/index.json';
 export interface OnboardingDescriptor {
   schema_version: number; name: string; contract: number; core_release: string;
   serviceOrigin: string; service: string; start_here: string; agent_instructions: string; starter: string; capabilities: string;
+  templates: { global: string };
   firstApp: { release: { manifest: string; archive: string; sqlArchive: string } };
   documentation: Record<string, string>;
   interfaces: { service_descriptor: string; readiness: string; broadcasts: string; broadcast_keys: string; changelog: string; changelog_markdown: string; contract: string; pricing: string; pricing_markdown: string; self_host: string; billing: string; oauth_providers: string; register_agent?: { method: string; url: string; required: string[] }; join_agent?: { method: string; url: string; required: string[] }; create_page: { method: string; url: string; authorization?: string; required?: string[] } };
@@ -15,5 +17,5 @@ export interface OnboardingDescriptor {
   delivery: { primary: string; start: string; evidence: string[]; blocked: string };
   authorization: Record<string, string>; execution: Record<string, string>; sources: Record<string, string>;
 }
-export declare function onboardingDescriptor(base: string): OnboardingDescriptor;
+export declare function onboardingDescriptor(base: string, options?: { templateCatalogUrl?: string }): OnboardingDescriptor;
 export declare function onboardingLinks(base: string): string;

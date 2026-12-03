@@ -48,7 +48,11 @@ export async function openBrowserSqlSpecimen(options: {
       '@chronolog/peer-session/worker': resolve(packageRoot, 'worker.mjs'),
       '@chronolog/peer-session/websocket': resolve(packageRoot, 'websocket.mjs'),
       '@chronolog/peer-session/webrtc': resolve(packageRoot, 'webrtc.mjs'),
+      '@chronolog/peer-session/kernel': resolve(packageRoot, 'kernel.mjs'),
+      '@chronolog/peer-session/mirror': resolve(packageRoot, 'mirror.mjs'),
+      '@chronolog/peer-session/reducer-worker': resolve(packageRoot, 'reducer-worker.mjs'),
       '@chronolog/peer-session/sqlite-cas.wasm': resolve(packageRoot, 'wasm/sqlite-cas.wasm'),
+      '@chronolog/peer-session/sqlite-cas-manifest.json': resolve(packageRoot, 'wasm/manifest.json'),
     },
   };
   const [worker, ui] = await Promise.all([

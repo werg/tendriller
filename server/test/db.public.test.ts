@@ -139,8 +139,8 @@ it('pins SCHEMA content to STORAGE_SCHEMA_REVISION so table changes cannot ship 
   // If you intentionally modify SCHEMA in server/src/db.ts, bump STORAGE_SCHEMA_REVISION
   // and update both pinned values below so existing DO namespaces never silently drift.
   expect({ revision: STORAGE_SCHEMA_REVISION, schemaSha256: hex }).toEqual({
-    revision: 17,
-    schemaSha256: '485109ee39d5a34370258f9d54a27bd0ec6103832f5c0dbf4d1034397f33578d',
+    revision: 18,
+    schemaSha256: '2758765de06f312157c0600eaa151ee2433344b70cfe4d18b01f5382d68af9e8',
   });
 });
 

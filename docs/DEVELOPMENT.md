@@ -6,7 +6,8 @@ Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. Ther
 | --- | --- |
 | `npm run build` | Build and package SDK, runtime and generic participant engine. Also writes the untracked `server/src/runtime-release.json`, so run it before `npm run typecheck` or the server tests in a fresh checkout |
 | `npm run build:tools` | Package the session CLI, authored-file packer and explicit preview against built public artifacts |
-| `npm run build:artifacts` | Build all four public archives |
+| `npm run build:sea` | Build the self-contained single-file executable for this platform from the verified `build:artifacts` output and the pinned Node (`dist/sea/tendriller-sea-<os>-<arch>-<version>.tgz` and the unpacked `tendril-<os>-<arch>`; multi-call `tendril` + `git-remote-tendril`, zero Node/`node_modules` at runtime). Releases carry one per platform as the `sea-<os>-<arch>` role; see [tools artifacts](tools/ARTIFACTS.md) |
+| `npm run build:artifacts` | Build all public archives |
 | `npm run dev` | Build assets and run the local account/page host |
 | `npm run dev:host -- --release FULL_SOURCE_SHA --open` | Run a verified release's packed host and assets with retained local storage and a synthetic owner; see [local release testing](LOCAL_HOST.md) |
 | `node scripts/test-dev-host.mjs --artifacts /absolute/release-assets` | After sealing a release: verify local-host startup, synthetic browser sign-in, owner claim, assets and retained state across restart |
@@ -14,8 +15,9 @@ Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. Ther
 | `npm run test:first-app -- --session-archive /absolute/path/to/chronolog-peer-session.tgz` | After `build:artifacts`: run the downloaded first-app tutorial against an isolated packed host and real Chromium |
 | `npm run test:first-app:feedback -- --first-app-archive /absolute/tendriller-first-app-VERSION.tgz` | Qualify resident signed publication, explicit enrollment recovery and signal freshness on the selected public composition |
 | `npm run test:chaos -- --seed N --steps 80` | After `release:artifacts`: seeded monkey testing of the first-app workspace (agent kills/pauses, offline browsers, reloads, publications) with replay and shrinking; see [chaos testing](CHAOS_TESTING.md) |
-| `npm run check` | Contract generation, types, build boundaries, Node/Worker tests, independent package consumer and tools |
-| `npm run check:release` | Core checks plus browser qualification |
+| `npm run check` | Contract generation, a committed-bootstrap freshness check (`scripts/check-bootstrap.mjs`: `scripts/tendriller-bootstrap.mjs` must equal what `scripts/build-bootstrap.mjs` generates, so regenerate and commit it whenever `scripts/bootstrap/` or a contract module it bundles changes), types, build boundaries, Node/Worker tests, independent package consumer and tools |
+| `npm run test:sea` | The real-build executable tests (`scripts/test/sea/`): download the pinned Node, build the linux/darwin executables, run the host's one and verify the darwin signatures. Network-bound and minutes long, so outside `npm run check`; run by `check:release` and by the CI artifacts job before `release:artifacts` |
+| `npm run check:release` | Core checks, the real-build executable tests (`test:sea`) and browser qualification |
 | `npm run test:e2e:voice-controls` | Chromium, Firefox, desktop WebKit and mobile WebKit controls plus real AudioWorklet fixtures; deterministic inference |
 | `npx playwright test --config runtime/test/app-helpers.playwright.config.ts` | Desktop and 320px phone chat/dashboard flows, draft reload, reviewed voice input, feedback and lifecycle regressions; deterministic voice adapter |
 | `npm run test:e2e:speech-real` | Verified speech assets and real WASM/model inference, including wake-phrase and command fixtures |

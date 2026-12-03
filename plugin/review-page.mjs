@@ -36,7 +36,7 @@ async function connect() {
   try {
     attachment = await openBrowserOwner({ workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, context: { viewId }, timeoutMs: 30_000 });
     session = attachment.session;
-    session.onStatus(status => { canAuthor = status.canAuthor; $('#connection-status').textContent = `${status.canAuthor ? 'Local signing and storage ready' : 'This browser is not admitted yet (see Devices and access)'} · ${status.connectedPeers} connected peers. Peer availability never gates saving.`; render(); });
+    session.onStatus(status => { canAuthor = status.canAuthor; const node = $('#connection-status'); node.dataset.ready = status.canAuthor ? 'author' : ''; node.textContent = `${status.canAuthor ? 'Local signing and storage ready' : 'This browser is not admitted yet (see Devices and access)'} · ${status.connectedPeers} connected peers. Peer availability never gates saving.`; render(); });
     window.tendril.application.install(createApplicationBackend(session));
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
     // Page options → An agent offers explicit owner opt-in for each linked OAuth client; nothing connects automatically.

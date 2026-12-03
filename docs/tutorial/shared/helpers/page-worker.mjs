@@ -2,16 +2,19 @@
 // Uses WebAssembly.compileStreaming (or the modules the document compiled for a Worker it
 // started early), eager QuickJS and SQLite compiles at Worker start, inline boot configuration
 // (zero configuration.json round-trip when provided), lock-free multi-tab IndexedDB,
-// and stealable network leadership so sibling tabs never bounce host sockets.
+// and per-tab networking: every tab is its own connection (docs/MULTI_TAB.md).
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createApplicationSession } from '@chronolog/peer-session';
-import { openBrowserDevice } from '@chronolog/peer-session/worker';
+import { createBrowserReducerHost, isReducerWorkerScope, openBrowserDevice } from '@chronolog/peer-session/worker';
+import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
 import { initializePageFork } from '@tendriller/core/branches';
 import { browserBranchExtensions } from '@tendriller/core/browser-branches';
-import { recoverPublicationAsset } from '@tendriller/core/publication-blobs';
+import { collectDecryptedPublications, openPrivateRelease } from '@tendriller/core/private-publication';
+import { recoverPublicationAsset, releaseBlobRefs } from '@tendriller/core/publication-blobs';
+import { publishSeededRelease } from '@tendriller/core/publication';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
 import { admitBrowserSession, bootstrapBrowser, finalizeFirstBrowserGenesis, pageApiBase } from './browser-bootstrap.mjs';
@@ -63,7 +66,18 @@ const compileWasm = async url => {
   return downloadWasm(href);
 };
 
-const quickJsWasmPromise = span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
+// This same script also runs as the session's reducer workers (nested Workers that run reducer
+// calls, so a long call never stalls sync, storage or signing). Those get the compiled modules
+// from the session and compile nothing themselves.
+const REDUCER_WORKER = isReducerWorkerScope(self);
+// Only eager-compile QuickJS WASM inside a Worker scope (never when `@tendriller/kit`
+// re-exports `servePageWorker` on the main Window thread).
+const IN_WORKER_SCOPE = typeof self !== 'undefined' && typeof document === 'undefined';
+let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
+// Nested dedicated Workers exist in every current browser; without them reducers run in this Worker.
+const nestedWorkers = typeof Worker === 'function';
+/** How long after its session opens the page Worker starts its reducer workers (past the first render). */
+const REDUCER_WORKERS_AFTER_OPEN_MS = 1_500;
 
 /**
  * Chronolog's boot work so far (`perfCounters()`: QuickJS calls, SQLite, CBOR, hashing, with
@@ -97,7 +111,7 @@ export function servePageWorker({
     : undefined;
   // A page that passes the SQLite module uses it while its session opens (reducers open their
   // database during the first replay). Fetch and compile it alongside genesis instead of then.
-  sqliteWasmLoader?.().catch(() => { sqliteWasmPromise = null; });
+  if (!REDUCER_WORKER) sqliteWasmLoader?.().catch(() => { sqliteWasmPromise = null; });
 
   return serveBrowserOwner({
     async load({ signal, configuration: inlineConfig }) {
@@ -114,13 +128,17 @@ export function servePageWorker({
           const device = await openBrowserDevice({ name: profileId, create: true });
           try { return device.identity.publicKey; } finally { await device.close(); }
         },
-        async openSession({ signal: openSignal, openDirectConnection, initialNetworkActive = true }) {
+        async openSession({ signal: openSignal, openDirectConnection }) {
           const device = await span('worker:device-open', () => openBrowserDevice({ name: profileId, create: true }));
+          // Reducer calls run on nested Workers once those listen; until then (and while booting)
+          // in this Worker. They start after the session is open, so their module loads never
+          // compete with the page's first wave.
+          const reducerHost = nestedWorkers ? createBrowserReducerHost({ deferStart: true }) : null;
           let session, participation, admission, history;
           try {
             const [opened, wasmModule] = await Promise.all([
               span('worker:genesis', () => bootstrapBrowser({ configuration, device, imports, topics, signal: openSignal })),
-              quickJsWasmPromise,
+              (quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl))),
             ]);
             mark('worker:genesis-opened', { from: opened.created ? 'created' : opened.fromCache ? 'cache' : 'host',
               ops: opened.publicOps.length, cas: opened.casNodes.length, controlRevision: Boolean(opened.controlRevision) });
@@ -134,17 +152,19 @@ export function servePageWorker({
               casMirrors: [mirrorBase],
               wasmModule,
               ...(sqliteWasmLoader ? { sqliteWasmLoader } : {}),
+              ...(reducerHost ? { reducerHost } : {}),
               ...(epochKeys ? { epochKeys } : {}),
               ...(definition ? { definition } : {}),
             }));
+            if (reducerHost) session.signal.addEventListener('abort', () => { void reducerHost.close(); }, { once: true });
             mark('worker:materialized-cache', { hits: session.materializedCacheHits ?? null });
             if (opened.forkPending) {
               await session.initializeBranchKeys(opened.groupEpochKeys, { operationId: `fork-key-${opened.originHash}` });
               // Both the exact origin and private data are durable locally
               // before the target host receives only public bootstrap records.
-              if (opened.seededVersion?.files?.length && !session.topic('$publications')?.current) {
-                const publication = await session.publishRelease({ entry: opened.seededVersion.entry || 'index.html',
-                  files: opened.seededVersion.files, operationId: `fork-publication-${opened.originHash}` });
+              if (opened.seededVersion?.files?.length && !Object.values(session.topic('$publications')?.branches ?? {}).some(branch => branch?.current)) {
+                const publication = await publishSeededRelease(session, opened.seededVersion,
+                  { operationId: `fork-publication-${opened.originHash}` });
                 const outcome = await publication.materialized();
                 if (outcome.outcome !== 'accepted') throw Object.assign(Error('The fork’s copied page publication was rejected.'), { code: outcome.rejectionCode ?? 'PAGE_FORK_PUBLICATION_REJECTED' });
               }
@@ -178,7 +198,6 @@ export function servePageWorker({
             participation = participateApplication(session, {
               peers: opened.peers,
               openDirectConnection,
-              active: initialNetworkActive,
               onNotification: notification => admission.notify(notification),
               snapshotPrefetch: opened.snapshotPrefetch,
               // What the host's control bundle covers, when this boot read the host's bootstrap.
@@ -196,21 +215,77 @@ export function servePageWorker({
                 // a retained manifest; a path alone never selects peer-supplied bytes.
                 const sha256 = typeof req?.sha256 === 'string' && /^[0-9a-f]{64}$/u.test(req.sha256) ? req.sha256 : null;
                 if (!sha256) return null;
-                const pubState = session.topic?.('$publications');
-                const versions = [pubState?.current, ...(Array.isArray(pubState?.history) ? pubState.history : [])].filter(Boolean);
-                const matched = versions.flatMap(ver => ver.files ?? []).find(f => f.hash === sha256);
-                const target = matched ?? { hash: sha256, size: req.size ?? 0, type: req.type || 'application/octet-stream', path: req.path || '' };
-                const found = await recoverPublicationAsset(session, target, { cache: true });
+                // Every branch's retained releases (`$publications` stores each release under its branch).
+                const versions = Object.values(session.topic?.('$publications')?.branches ?? {})
+                  .flatMap(branch => [branch?.current, ...(Array.isArray(branch?.history) ? branch.history : [])]).filter(Boolean);
+                // Peers address a file by its CAS blob ref in the release treeRoot (the host's
+                // CAS mirror serves the tree node), never by the SHA-256 alone.
+                const release = versions.find(ver => (ver.files ?? []).some(f => f.hash === sha256));
+                const target = release?.files.find(f => f.hash === sha256);
+                if (!target) return null;
+                const blobs = await releaseBlobRefs(session, release, { mirror: createCasMirrorClient(new URL('_tendril/', pageApiBase(configuration)).href) });
+                const found = await recoverPublicationAsset(session, target, { cache: true, blob: blobs.get(target.path) });
                 return found ? { bytes: found.bytes, type: target.type || 'application/octet-stream', source: found.source } : null;
+              },
+            });
+            // Private releases (`chronolog.publications.<group>`) are group content: the session
+            // reads it from peers or from the host's CAS mirror (`casMirrors`) and decrypts it
+            // here; epoch keys never leave this Worker.
+            const openedReleases = new Map();
+            const openRelease = async release => {
+              const key = typeof release?.treeRoot === 'string' ? release.treeRoot : null;
+              if (key && openedReleases.has(key)) return openedReleases.get(key);
+              const opened = await openPrivateRelease(session, release);
+              if (key) {
+                if (openedReleases.size >= 4) openedReleases.delete(openedReleases.keys().next().value);
+                openedReleases.set(key, opened);
+              }
+              return opened;
+            };
+            const privatePubExtension = Object.freeze({
+              async call(name, args) {
+                if (name === 'privatePub.list') {
+                  const publicationsByGroup = await collectDecryptedPublications(session);
+                  return {
+                    logId: session.applicationId,
+                    selfPublicKey: session.identity.publicKey,
+                    publicationsByGroup,
+                  };
+                }
+                if (name === 'privatePub.open') {
+                  const [{ release } = {}] = args ?? [];
+                  const opened = await openRelease(release);
+                  return {
+                    treeRoot: opened.treeRoot,
+                    group: opened.group,
+                    entry: opened.entry,
+                    css: opened.css,
+                    params: opened.params,
+                    lazy: opened.lazy,
+                    files: [...opened.files.entries()].map(([path, entry]) => ({ path, bytes: entry.bytes, type: entry.type })),
+                  };
+                }
+                if (name === 'privatePub.readFile') {
+                  const [{ release, path } = {}] = args ?? [];
+                  if (typeof path !== 'string') return null;
+                  const file = await (await openRelease(release)).readFile(path);
+                  return file ? { bytes: file.bytes, type: file.type } : null;
+                }
+                throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
               },
             });
             const baseHref = new URL('_tendril/', pageApiBase(configuration)).href;
             const custom = typeof extraExtensions === 'function' ? extraExtensions({ session, admission, opened }) : [];
+            if (reducerHost) {
+              const startWorkers = setTimeout(() => { reducerHost.start?.(); }, REDUCER_WORKERS_AFTER_OPEN_MS);
+              session.signal.addEventListener('abort', () => clearTimeout(startWorkers), { once: true });
+            }
             const extList = [
               admission.extensions,
               participation.extensions,
               hostedMcpExtensions({ session, admission, base: baseHref }),
               pubRecoveryExtension,
+              privatePubExtension,
               browserBranchExtensions({ session, opened }),
               ...(Array.isArray(custom) ? custom : custom ? [custom] : []),
             ];
@@ -219,13 +294,13 @@ export function servePageWorker({
               extensions: composeOwnerExtensions(...extList),
               history,
               onWake() { void admission?.refresh(); },
-              setNetworkActive(active) { participation?.setActive?.(active); },
               async close() { history.close(); admission.close(); await participation.close(); },
             };
           } catch (error) {
             history?.close();
             admission?.close();
             if (session) await session.close(); else await device.close();
+            void reducerHost?.close();
             throw error;
           }
         },

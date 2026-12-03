@@ -16,7 +16,7 @@ function fixture(t) {
   });
   t.after(() => { for (const watch of watches) watch.close(); client.close(); });
   function open(page = PAGE) {
-    const watch = client.page(page).peers.watchDiscovery(peerId);
+    const watch = client.page(page).peers.watchDiscovery(peerId, { instance: 'tab-aaaaaaaa' });
     watches.push(watch);
     if (wire.last.readyState === 0) wire.last.accept();
     const { s } = wire.last.frames('open').at(-1);
@@ -70,7 +70,8 @@ test('a native probe needs a genuine connection pong and retains the existing mi
   t.mock.timers.tick(1); await flush();
   assert.deepEqual(f.requests, [{ url: `https://service.test/api/agent/pages/${PAGE}/`, method: 'GET' }]);
   assert.equal(connection.frames('close').length, 1);
-  t.mock.timers.tick(1_000); await flush();
+  // Discovery adds up to 25% jitter to the first 1 s retry.
+  t.mock.timers.tick(1_250); await flush();
   const replacement = connection.frames('open').at(-1);
   assert.equal(replacement.s, 2, 'a missing transport reply reopens the page watch after normal backoff');
   connection.push({ t: 'opened', s: 2, protocol: PEER_DISCOVERY_PROTOCOL });
@@ -85,7 +86,7 @@ test('a native probe needs a genuine connection pong and retains the existing mi
 test('only an exact discovery ping is transport control and closed streams receive no pending pong', async t => {
   const wire = fakeHub(), hub = createAgentHub({ service: 'https://service.test', token: TOKEN, WebSocket: wire.WebSocket });
   t.after(() => hub.close());
-  const discovery = hub.socket(PAGE, `peers/discovery/watch?peerId=${peerId}`, [PEER_DISCOVERY_PROTOCOL]);
+  const discovery = hub.socket(PAGE, `peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`, [PEER_DISCOVERY_PROTOCOL]);
   wire.last.accept();
   wire.last.push({ t: 'opened', s: discovery.stream, protocol: PEER_DISCOVERY_PROTOCOL });
   const rendezvous = hub.socket(PAGE, 'peers/rendezvous?channel=test', ['tendriller.rendezvous.v2']);

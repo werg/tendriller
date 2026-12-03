@@ -5,11 +5,11 @@
 //   .tendriller/agent/       identity.sqlite (shared signer), wrap-key.json (shared X25519 + X-Wing key-wrap keys), credential.json, attach.json, owner/ (attach socket)
 //   .tendriller/pages/<id>/  page.json, device.sqlite, descriptor and setup records
 //   .tendriller/checkpoint-retired.json  present once `tendril checkpoint export` moved this workspace away
-import { existsSync } from 'node:fs';
-import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { assertValid } from '@tendriller/core/contract';
 import { dirname, join, resolve } from 'node:path';
@@ -18,6 +18,7 @@ import { createWorkspacePage } from './page-creation.mjs';
 import { hasPageModule, pageSource } from './templates.mjs';
 import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
 import { compareSemver } from '@tendriller/core/broadcasts';
+import { extractVerifiedTarGz } from '@tendriller/core/release-verify';
 
 const execFileAsync = promisify(execFile);
 const sha256Hex = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -61,6 +62,69 @@ export function findWorkspace({ cwd = process.cwd(), env = process.env } = {}) {
     if (existsSync(join(current, WORKSPACE_FILE))) return current;
     if (dirname(current) === current) return null;
   }
+}
+
+/** User-level pointer storing the default workspace for per-repo `tendril session …` commands. */
+export function defaultWorkspaceConfigPath(env = process.env) {
+  const base = env.XDG_CONFIG_HOME ? resolve(env.XDG_CONFIG_HOME) : join(env.HOME || homedir(), '.config');
+  return join(base, 'tendriller', 'workspace.json');
+}
+
+export function readDefaultWorkspace({ env = process.env } = {}) {
+  const path = defaultWorkspaceConfigPath(env);
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'));
+    if (typeof parsed?.workspace === 'string' && parsed.workspace.trim()) {
+      const candidate = resolve(parsed.workspace.trim());
+      if (existsSync(join(candidate, WORKSPACE_FILE))) return candidate;
+    }
+  } catch { /* unset or unreadable */ }
+  return null;
+}
+
+export async function writeDefaultWorkspace(root, { env = process.env } = {}) {
+  const candidate = resolve(root);
+  if (!existsSync(join(candidate, WORKSPACE_FILE))) {
+    throw failure('workspace_missing', `No ${WORKSPACE_FILE} in ${candidate}. Initialize or point to an existing Tendriller workspace.`, 64);
+  }
+  const path = defaultWorkspaceConfigPath(env);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+  await writeFile(tmp, JSON.stringify({ schemaVersion: 1, workspace: candidate, updatedAt: new Date().toISOString() }, null, 2) + '\n', { mode: 0o600 });
+  await rename(tmp, path);
+  return { workspace: candidate, configPath: path };
+}
+
+export async function clearDefaultWorkspace({ env = process.env } = {}) {
+  const path = defaultWorkspaceConfigPath(env);
+  await unlink(path).catch(error => { if (error?.code !== 'ENOENT') throw error; });
+  return { cleared: true, configPath: path };
+}
+
+/**
+ * Resolve the workspace for `tendril session …` commands run from any git repository:
+ * 1. `TENDRIL_WORKSPACE` env var
+ * 2. Nearest `tendriller.json` walking up from `cwd`
+ * 3. Nearest gitignored `.tendriller-workspace` file walking up from `cwd`
+ * 4. User default `~/.config/tendriller/workspace.json` (`tendril workspace default DIR`)
+ */
+export function findSessionWorkspace({ cwd = process.cwd(), env = process.env } = {}) {
+  const direct = findWorkspace({ cwd, env });
+  if (direct) return direct;
+  for (let current = resolve(cwd); ; current = dirname(current)) {
+    const pointer = join(current, '.tendriller-workspace');
+    if (existsSync(pointer)) {
+      try {
+        const raw = readFileSync(pointer, 'utf8').trim();
+        if (raw) {
+          const candidate = resolve(current, raw);
+          if (existsSync(join(candidate, WORKSPACE_FILE))) return candidate;
+        }
+      } catch { /* ignore unreadable pointer */ }
+    }
+    if (dirname(current) === current) break;
+  }
+  return readDefaultWorkspace({ env });
 }
 
 export function workspacePaths(root) {
@@ -154,14 +218,26 @@ export async function openPageDevice({ path, signer, wrapKey, pqWrapKey, create 
 }
 
 const HANDLE_RE = /^[a-z][a-z0-9_-]{1,31}$/u;
-const agentHandle = value => {
+export const GENERIC_AGENT_HANDLES = new Set([
+  'agent', 'personal-agent', 'default', 'default-agent', 'my-agent',
+  'unnamed', 'unknown', 'anonymous', 'workspace-agent', 'tendril-agent',
+  'placeholder', 'none', 'null', 'self', 'bot', 'my-bot',
+]);
+export const isGenericAgentHandle = value => {
+  const handle = String(value ?? '').trim().replace(/^@+/u, '').toLowerCase();
+  return !handle || GENERIC_AGENT_HANDLES.has(handle);
+};
+export const agentHandle = value => {
   const handle = String(value ?? '').trim().replace(/^@+/u, '').toLowerCase();
   if (!HANDLE_RE.test(handle)) {
     throw failure('invalid_agent_handle', 'Supply a speakable --handle matching ^[a-z][a-z0-9_-]{1,31}$ (e.g. --handle atlas).', 64);
   }
+  if (GENERIC_AGENT_HANDLES.has(handle)) {
+    throw failure('invalid_agent_handle', `Handle @${handle} is too generic. Choose a descriptive name for this agent (e.g. --handle harbor-watch or --handle review-pilot).`, 64);
+  }
   return handle;
 };
-const agentBio = value => {
+export const agentBio = value => {
   if (value === undefined || value === null) return '';
   const bio = String(value).replace(/[\r\n\t]+/gu, ' ').trim();
   if (bio.length > 160) throw failure('invalid_agent_bio', '--bio must be at most 160 characters.', 64);
@@ -459,26 +535,113 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         if (slugs.length === 1) ref = slugs[0][0];
         else throw failure('page_required', slugs.length ? `Choose --page <slug|id>: ${slugs.map(([slug]) => slug).join(', ')}` : 'This workspace has no pages yet. Run tendril page new <slug>.', 64);
       }
-      const entry = slugs.find(([slug, value]) => slug === ref || value.id === ref);
+      const entry = slugs.find(([, value]) => value.id === ref) ?? slugs.find(([slug]) => slug === ref);
       if (!entry) throw failure('page_unknown', `No page ${JSON.stringify(String(ref).slice(0, 64))} in this workspace. Run tendril page list.`, 64);
-      const [slug, { id }] = entry, saved = await record(id);
+      const [slug, meta] = entry, { id } = meta, saved = await record(id);
       if (!saved || saved.id !== id) throw failure('page_state_missing', `.tendriller/pages/${id}/page.json is missing. Restore it from a checkpoint.`);
-      return { ...saved, slug, directory: pageDirectory(id), source: join(paths.sources, slug) };
+      return {
+        ...saved, slug, directory: pageDirectory(id), source: join(paths.sources, slug),
+        ...(meta.handle ? { handle: meta.handle } : {}),
+        ...(meta.bio !== undefined ? { bio: meta.bio } : {}),
+      };
     },
     async pages() {
       await refreshPages();
-      return Promise.all(Object.entries(config.pages ?? {}).map(async ([slug, { id }]) => {
+      return Promise.all(Object.entries(config.pages ?? {}).map(async ([slug, meta]) => {
+        const { id } = meta;
         const saved = await record(id);
         return { slug, id, ...(saved ? { name: saved.name, application: saved.application } : { missing: true }),
+          ...(meta.handle ? { handle: meta.handle } : {}),
+          ...(meta.bio !== undefined ? { bio: meta.bio } : {}),
           initialized: existsSync(join(pageDirectory(id), 'initialized.json')),
           module: hasPageModule(root, slug) };
       }));
     },
+    /** Resolve the effective per-page handle and validate distinctiveness / non-generic naming. */
+    async resolvePageHandle(slug, { ignoredPageIds = new Set() } = {}) {
+      await refreshPages();
+      const entries = Object.entries(config.pages ?? {});
+      const entry = config.pages?.[slug];
+      if (!entry) return { handle: null, bio: '', explicit: false, ok: false, reason: 'page_unknown' };
+      const activeEntries = entries.filter(([, meta]) => !ignoredPageIds.has(meta.id));
+      const explicit = typeof entry.handle === 'string' && entry.handle.trim().length > 0;
+      // Only a single-page legacy workspace may inherit the workspace handle implicitly;
+      // multi-page workspaces require every connected page to choose its own distinct handle.
+      const candidate = explicit
+        ? entry.handle.trim().replace(/^@+/u, '').toLowerCase()
+        : (activeEntries.length <= 1 ? String(config.agent?.handle ?? '').trim().replace(/^@+/u, '').toLowerCase() : '');
+      const bio = entry.bio !== undefined ? String(entry.bio) : String(config.agent?.bio ?? '');
+      if (!candidate || !HANDLE_RE.test(candidate)) {
+        return { handle: null, bio, explicit, ok: false, reason: explicit ? 'invalid_handle' : 'missing_page_handle' };
+      }
+      if (GENERIC_AGENT_HANDLES.has(candidate)) {
+        return { handle: candidate, bio, explicit, ok: false, reason: 'generic_handle' };
+      }
+      const conflict = activeEntries.find(([otherSlug, meta]) => {
+        if (otherSlug === slug) return false;
+        const otherHandle = (meta.handle || (activeEntries.length <= 1 ? config.agent?.handle : '') || '').trim().replace(/^@+/u, '').toLowerCase();
+        return otherHandle === candidate;
+      });
+      if (conflict) {
+        return { handle: candidate, bio, explicit, ok: false, reason: 'duplicate_handle', conflictWith: conflict[0] };
+      }
+      return { handle: candidate, bio, explicit, ok: true, reason: null };
+    },
+    /** Set a page's distinct agent @handle and optional bio, persisting locally and syncing to the host. */
+    async setPageHandle(ref, { handle, bio } = {}, { syncRemote = true, signal } = {}) {
+      const page = await workspace.page(ref);
+      const cleanHandle = agentHandle(handle);
+      const cleanBio = bio !== undefined ? agentBio(bio) : undefined;
+      await refreshPages();
+      const clash = Object.entries(config.pages ?? {}).find(([otherSlug, meta]) =>
+        otherSlug !== page.slug && String(meta.handle ?? '').trim().toLowerCase() === cleanHandle);
+      if (clash) {
+        throw failure('agent_handle_in_use', `Handle @${cleanHandle} is already assigned to page ${clash[0]} in this workspace. Choose a distinct handle for ${page.slug}.`, 64);
+      }
+      let remote = null;
+      if (syncRemote) {
+        remote = await (await getClient()).page(page.id).setAgentProfile(
+          { handle: cleanHandle, ...(cleanBio !== undefined ? { bio: cleanBio } : {}) },
+          { signal },
+        );
+      }
+      config.pages = {
+        ...config.pages,
+        [page.slug]: {
+          ...config.pages[page.slug],
+          id: page.id,
+          handle: cleanHandle,
+          ...(cleanBio !== undefined ? { bio: cleanBio } : {}),
+        },
+      };
+      await replaceJson(paths.config, config);
+      return { slug: page.slug, id: page.id, handle: cleanHandle, bio: cleanBio ?? config.pages[page.slug].bio ?? '', ...(remote ? { agents: remote.agents } : {}) };
+    },
     /** Retain exact creation intent before dispatch; uncertainty never creates a replacement page. */
-    async createPage(slug, { name = slug, mode, application, subdomain, icon, theme_color } = {}, { signal } = {}) {
+    async createPage(slug, { name = slug, mode, application, subdomain, icon, theme_color, agent_handle, agent_bio } = {}, { signal } = {}) {
       if (typeof slug !== 'string' || !SLUG.test(slug)) throw failure('invalid_slug', 'Use a page slug of lowercase letters, digits and dashes (max 48).', 64);
       assertValid('agentPageCreate', { name, ...(mode === undefined ? {} : { mode }), ...(application === undefined ? {} : { application }), ...(subdomain === undefined ? {} : { subdomain }), ...(icon === undefined ? {} : { icon }), ...(theme_color === undefined ? {} : { theme_color }) });
       await refreshPages();
+      let cleanPageHandle = agent_handle !== undefined ? agentHandle(agent_handle) : undefined;
+      const cleanPageBio = agent_bio !== undefined ? agentBio(agent_bio) : undefined;
+      const existingEntries = Object.entries(config.pages ?? {}).filter(([otherSlug]) => otherSlug !== slug);
+      if (cleanPageHandle !== undefined) {
+        const clash = existingEntries.find(([, meta]) => String(meta.handle ?? '').trim().toLowerCase() === cleanPageHandle);
+        if (clash) {
+          throw failure('agent_handle_in_use', `Handle @${cleanPageHandle} is already used by page ${clash[0]}. Choose a distinct --agent-handle for ${slug}.`, 64);
+        }
+      } else if (!config.pages?.[slug]) {
+        const wsHandle = String(config.agent?.handle ?? '').trim().replace(/^@+/u, '').toLowerCase();
+        if (isGenericAgentHandle(wsHandle)) {
+          throw failure('agent_handle_required', `Choose an appropriate --agent-handle for page ${slug} (generic handle @${wsHandle || 'agent'} cannot connect).`, 64);
+        }
+        const wsHandleUsed = existingEntries.find(([, meta]) =>
+          String(meta.handle || wsHandle).trim().toLowerCase() === wsHandle);
+        if (wsHandleUsed) {
+          throw failure('agent_handle_required', `Choose a distinct --agent-handle for page ${slug}; @${wsHandle} is already used by page ${wsHandleUsed[0]}. Every connected page must choose its own handle.`, 64);
+        }
+        cleanPageHandle = wsHandle;
+      }
       if (!config.pages?.[slug]) requireCreationReady(await describeReadiness(config.service, { ...(fetcher ? { fetch: fetcher } : {}), signal }), { service: config.service });
       const directory = join(paths.secret, 'page-intents', slug);
       const store = {
@@ -490,7 +653,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
           catch (error) { if (error.code === 'EEXIST') return false; throw error; }
         },
       };
-      return createWorkspacePage({ workspace, client: await getClient(), store, slug, name, mode, application, subdomain, icon, theme_color, signal });
+      return createWorkspacePage({ workspace, client: await getClient(), store, slug, name, mode, application, subdomain, icon, theme_color, agent_handle: cleanPageHandle, agent_bio: cleanPageBio, signal });
     },
     /** Set, rename, reassign/swap, or clear a page's named subdomain and persist updated page URLs locally. */
     async setPageSubdomain(ref, subdomain, { reassign = false, swap = false, signal } = {}) {
@@ -536,7 +699,17 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       if (!previous) await savePrivateJson(join(pageDirectory(page.id), 'page.json'), { schemaVersion: 1, id: page.id, name: page.name ?? slug,
         ...(page.subdomain ? { subdomain: page.subdomain } : {}),
         page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(page.bare_url ? { bare_url: page.bare_url } : {}), application: page.application, scopes: page.scopes ?? [], registered_at: new Date().toISOString() });
-      config.pages = { ...config.pages, [slug]: { id: page.id } };
+      const prevEntry = config.pages?.[slug] ?? {};
+      const pageHandle = page.agent_handle ?? page.handle ?? prevEntry.handle;
+      const pageBio = page.agent_bio !== undefined ? page.agent_bio : (page.bio !== undefined ? page.bio : prevEntry.bio);
+      config.pages = {
+        ...config.pages,
+        [slug]: {
+          id: page.id,
+          ...(pageHandle ? { handle: pageHandle } : {}),
+          ...(pageBio !== undefined && pageBio !== '' ? { bio: pageBio } : {}),
+        },
+      };
       await replaceJson(paths.config, config);
       await mkdir(join(paths.sources, slug), { recursive: true });
       return workspace.page(slug);
@@ -574,9 +747,13 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         acknowledge: async () => false,
         onBroadcast: () => () => {},
       });
+      const effectiveHandle = page.handle ?? config.agent.handle;
+      const effectiveBio = page.bio !== undefined ? page.bio : (config.agent.bio ?? '');
       return Object.freeze({
-        workspace: root, service: config.service, agent: config.agent,
+        workspace: root, service: config.service,
+        agent: Object.freeze({ ...config.agent, handle: effectiveHandle, bio: effectiveBio }),
         page: Object.freeze({ id: page.id, slug: page.slug, name: page.name, applicationId: page.application.id,
+          handle: effectiveHandle, bio: effectiveBio,
           pageUrl: page.page_url, directory: page.directory, source: page.source }),
         host, signal, report,
         roster: roster ?? defaultRoster,
@@ -595,8 +772,23 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         privatePath,
       });
     },
-    // A template instance runs its template's agent.mjs; a source page its own.
-    pageModule: async page => import(pathToFileURL(join((await pageSource(root, page.slug)).directory, 'agent.mjs')).href),
+    // A template instance runs its template's agent.mjs; a declarative tendril.json page uses
+    // @tendriller/kit's default openNativePage(context, { definition }) without boilerplate agent.mjs.
+    pageModule: async page => {
+      const source = await pageSource(root, page.slug);
+      const agentPath = join(source.directory, 'agent.mjs');
+      if (existsSync(agentPath)) return import(pathToFileURL(agentPath).href);
+      if (source.manifest) {
+        const domainPath = join(source.directory, 'domain.mjs');
+        const domain = existsSync(domainPath) ? await import(pathToFileURL(domainPath).href) : {};
+        const localNative = join(root, 'shared', 'native-page.mjs');
+        const nativeMod = existsSync(localNative)
+          ? await import(pathToFileURL(localNative).href)
+          : await import('@tendriller/kit/native-page');
+        return { openPage: context => nativeMod.openNativePage(context, { ...(domain.definition ? { definition: domain.definition } : {}) }) };
+      }
+      return import(pathToFileURL(agentPath).href);
+    },
   };
   return workspace;
 }
@@ -749,6 +941,7 @@ export async function acknowledgeWorkspaceBroadcast(workspace, id) {
 const FALLOW_WORKSPACE_MS = 14 * 86_400_000;
 const ROLE_TO_PACKAGE = Object.freeze({
   sdk: '@tendriller/core',
+  kit: '@tendriller/kit',
   tools: '@tendriller/tools',
   authority: '@chronolog/authority',
   session: '@chronolog/peer-session',
@@ -980,14 +1173,19 @@ async function kitOwnedFiles(kitDir, compositionId) {
   return files;
 }
 
-async function stageKit(dir, kit, exec, label) {
+async function stageKit(dir, kit, label) {
   const kitPath = resolve(dir, kit);
   const info = await stat(kitPath).catch(() => null);
   if (!info) throw failure('upgrade_kit_missing', `${label} not found: ${kitPath}`, 64);
   if (info.isDirectory()) return { dir: kitPath, cleanup: false };
   const staged = await mkdtemp(join(tmpdir(), 'tendril-upgrade-kit-'));
-  try { await exec('tar', ['-xzf', kitPath, '-C', staged], { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }); }
-  catch (error) { await rm(staged, { recursive: true, force: true }); throw error; }
+  try {
+    const bytes = await readFile(kitPath);
+    extractVerifiedTarGz(bytes, staged, { maxTotalBytes: 256 * 1024 * 1024 });
+  } catch (error) {
+    await rm(staged, { recursive: true, force: true });
+    throw error;
+  }
   return { dir: staged, cleanup: true };
 }
 
@@ -1047,6 +1245,7 @@ async function writeAtomically(source, target) {
  */
 export async function upgradeWorkspace(root, {
   kit, previousKit, checkOnly = false, planOnly = false, force = false, keepLocal = false,
+  noInstall = false,
   npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm', exec = execFileAsync,
 } = {}) {
   const dir = resolve(root);
@@ -1068,14 +1267,15 @@ export async function upgradeWorkspace(root, {
 
   const staged = [];
   try {
-    let plan = null, backup = null;
+    let plan = null, backup = null, kitPkg = null;
     if (kit) {
-      const nextStage = await stageKit(dir, kit, exec, 'Upgrade kit'); staged.push(nextStage);
+      const nextStage = await stageKit(dir, kit, 'Upgrade kit'); staged.push(nextStage);
+      kitPkg = await readJson(join(nextStage.dir, 'package.json'), true);
       const next = await verifiedKit(nextStage.dir, 'Upgrade kit');
       const installed = await readJson(join(dir, 'composition.json'), true);
       let baseline = null, baselineSource = null;
       if (previousKit) {
-        const previousStage = await stageKit(dir, previousKit, exec, 'Previous kit'); staged.push(previousStage);
+        const previousStage = await stageKit(dir, previousKit, 'Previous kit'); staged.push(previousStage);
         const previous = await verifiedKit(previousStage.dir, 'Previous kit');
         if (installed && previous.composition.id !== installed.id) {
           throw failure('upgrade_previous_kit_mismatch',
@@ -1157,6 +1357,9 @@ export async function upgradeWorkspace(root, {
     const selectedRoles = Array.isArray(profile?.packages) ? profile.packages : ['sdk', 'tools', 'authority', 'session'];
     const pkgPath = join(dir, 'package.json');
     const pkgJson = await readJson(pkgPath, true) ?? { name: 'tendriller-pages', private: true, type: 'module', dependencies: {} };
+    if (kitPkg?.engines?.node && (!pkgJson.engines?.node || pkgJson.engines.node === '>=24')) {
+      pkgJson.engines = { ...(pkgJson.engines ?? {}), node: kitPkg.engines.node };
+    }
     pkgJson.dependencies = { ...(pkgJson.dependencies ?? {}) };
     for (const role of selectedRoles) {
       const comp = (composition.components ?? []).find(item => item.role === role);
@@ -1165,32 +1368,43 @@ export async function upgradeWorkspace(root, {
     }
     await replaceJson(pkgPath, pkgJson);
 
-    const lockStage = await mkdtemp(join(tmpdir(), 'tendril-upgrade-lock-'));
-    try {
-      await cp(pkgPath, join(lockStage, 'package.json'));
-      await cp(join(dir, 'packages'), join(lockStage, 'packages'), { recursive: true });
-      await exec(npmBin, ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], {
-        cwd: lockStage, timeout: 120_000, maxBuffer: 16 * 1024 * 1024,
-      });
-      const generatedLock = await readFile(join(lockStage, 'package-lock.json'), 'utf8');
-      const tmpLock = join(dir, `package-lock.${randomBytes(6).toString('hex')}.tmp`);
-      await writeFile(tmpLock, generatedLock, { flag: 'wx', mode: 0o644, flush: true });
-      await rename(tmpLock, join(dir, 'package-lock.json'));
-    } finally {
-      await rm(lockStage, { recursive: true, force: true });
+    const skipInstall = Boolean(noInstall) || (process.env.TENDRIL_SEA === '1' && !existsSync(join(dir, 'node_modules')));
+    if (!skipInstall) {
+      const runNpm = async (args, cwd, timeout) => {
+        try {
+          return await exec(npmBin, args, { cwd, timeout, maxBuffer: 16 * 1024 * 1024 });
+        } catch (error) {
+          if (error?.code === 'ENOENT') {
+            throw failure('npm_missing', `${npmBin} is not installed on PATH. Rerun with --no-install (or use the standalone tendril binary) to update kit files without npm.`, 1);
+          }
+          throw error;
+        }
+      };
+
+      const lockStage = await mkdtemp(join(tmpdir(), 'tendril-upgrade-lock-'));
+      try {
+        await cp(pkgPath, join(lockStage, 'package.json'));
+        await cp(join(dir, 'packages'), join(lockStage, 'packages'), { recursive: true });
+        await runNpm(['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], lockStage, 120_000);
+        const generatedLock = await readFile(join(lockStage, 'package-lock.json'), 'utf8');
+        const tmpLock = join(dir, `package-lock.${randomBytes(6).toString('hex')}.tmp`);
+        await writeFile(tmpLock, generatedLock, { flag: 'wx', mode: 0o644, flush: true });
+        await rename(tmpLock, join(dir, 'package-lock.json'));
+      } finally {
+        await rm(lockStage, { recursive: true, force: true });
+      }
+
+      await runNpm(['ci', '--ignore-scripts', '--no-audit', '--no-fund'], dir, 180_000);
     }
 
-    await exec(npmBin, ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], {
-      cwd: dir, timeout: 180_000, maxBuffer: 16 * 1024 * 1024,
-    });
-
-    const postCheck = await verifyWorkspaceComposition(dir, { requireInstalled: true });
+    const postCheck = await verifyWorkspaceComposition(dir, { requireInstalled: !skipInstall });
     if (!postCheck.ok) {
       throw Object.assign(
         failure('workspace_upgrade_verification_failed', postCheck.issues.map(i => i.message).join(' '), 1),
         { verification: postCheck },
       );
     }
+    const endpointActive = existsSync(join(dir, '.tendriller', 'agent', 'owner', 'endpoint.json'));
     return {
       upgraded: true,
       workspace: dir,
@@ -1199,6 +1413,7 @@ export async function upgradeWorkspace(root, {
       runtimeId: postCheck.runtimeId,
       version: postCheck.version,
       verified: true,
+      ...(endpointActive ? { restartNotice: 'A standing tendril agent run process is active for this workspace; restart it (e.g. systemctl --user restart tendriller-agent.service) so it picks up the upgraded kit.' } : {}),
       ...(plan ? { files: plan } : {}),
       ...(backup ? { backup } : {}),
     };

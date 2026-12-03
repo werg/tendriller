@@ -5,7 +5,7 @@ import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, connectHttpSync, createApplicationSession, genesisLogId, openApplicationDevice, type ApplicationSession,
 } from '@chronolog/peer-session';
-import { MemoryBytesStore, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
+import { MemoryBytesStore, readCoverageIds, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { create, inDO, req, type Handle } from './helpers';
@@ -130,7 +130,7 @@ describe('Chronolog v4 snapshot bundles on the blind host', () => {
       expect((await control.materialized()).outcome).toBe('accepted');
       const through = BigInt(Date.now());
       const { evidence } = await alice.admission.createCheckpoint({ throughMs: through });
-      expect(evidence.payload).toMatchObject({ inclusions: [{ opId: control.id }] });
+      expect(await readCoverageIds(alice.cas, (evidence.payload as { coverageRef: string }).coverageRef, 'public')).toEqual([control.id]);
       await alice.admission.submitEvidence([evidence]);
       await syncWithHost(h, alice);
       const before = await mailboxCount(h);

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#5b3c99"><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%235b3c99'/%3E%3Ccircle cx='28' cy='28' r='11' fill='none' stroke='%23ffffff' stroke-width='4'/%3E%3Cpath d='M36 36l12 12' stroke='%23e9d5ff' stroke-width='4.5' stroke-linecap='round'/%3E%3C/svg%3E"><title>Knowledge &amp; AI memory</title>
+<style>
+/* First paint before the design system loads: same paper colour, a quiet skeleton, no flash. */
+html{background:#f6f3f9;color-scheme:light dark}@media(prefers-color-scheme:dark){html{background:#120f18}}
+body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.boot{max-width:72rem;margin:0 auto;padding:1.25rem}.boot i{display:block;height:3.2rem;border-radius:16px;margin:0 0 1rem;background:color-mix(in srgb,currentColor 7%,transparent)}.boot i:nth-child(2){height:4.5rem}.boot i:nth-child(3){height:24rem}
+[hidden]{display:none!important}
+
+/* The memory: where you are (scope), how you search, and what you have. */
+.kn-main{display:grid;gap:1rem;min-width:0}.kn-main>*,.kn-main .ds-collection>*{min-width:0}
+.kn-scope{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap}
+.kn-scope .who{font-size:.86rem;color:var(--ds-muted);display:flex;align-items:center;gap:.35rem}
+.kn-modes{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap}
+.kn-modes .ds-seg{flex:0 1 auto}
+.kn-tags{display:flex;gap:.35rem;flex-wrap:wrap}
+.banner{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:0;padding:.75rem 1rem;border-radius:var(--ds-r-sm,12px);border:1px solid var(--ds-line);background:var(--ds-surface)}
+.banner[data-tone=warn]{border-color:color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 9%,var(--ds-surface))}
+.banner[data-tone=danger]{border-color:color-mix(in srgb,var(--ds-danger) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-danger) 8%,var(--ds-surface))}
+.banner p{margin:0;flex:1 1 16rem}.banner small{display:block;color:var(--ds-muted)}
+
+/* A memory, opened. */
+.mem-body{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:1.04rem;line-height:1.65}
+.mem-meta{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;color:var(--ds-muted);font-size:.88rem}
+.sheet-section{display:grid;gap:.6rem;margin:0 0 1.35rem}
+.sheet-section>h3{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted);display:flex;align-items:center;gap:.35rem}
+.locked{display:grid;gap:.4rem;justify-items:start;padding:1rem 1.1rem;border-radius:14px;background:var(--ds-surface-2);border:1px dashed var(--ds-line-strong);color:var(--ds-muted)}
+.related{list-style:none;margin:0;padding:0;display:grid;gap:.4rem}
+.related a{display:flex;align-items:center;gap:.6rem;padding:.55rem .7rem;border-radius:12px;border:1px solid var(--ds-line);background:var(--ds-surface-2);color:inherit;text-decoration:none}
+.related a:hover{border-color:var(--ds-accent)}
+.related .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.related .why{font-size:.78rem;color:var(--ds-muted)}
+.people{list-style:none;margin:0;padding:0;display:grid;gap:.35rem}
+.people li{display:flex;align-items:center;gap:.6rem;justify-content:space-between}
+.people label{display:flex;align-items:center;gap:.6rem;cursor:pointer;flex:1}
+.circle-box{display:grid;gap:.6rem;padding:.85rem .95rem;border-radius:14px;border:1px solid color-mix(in srgb,var(--ds-accent) 30%,var(--ds-line));background:color-mix(in srgb,var(--ds-accent) 6%,var(--ds-surface))}
+.circle-box p{margin:0;font-size:.88rem;color:var(--ds-muted)}
+.starter-hint{margin:0;font-size:.85rem;color:var(--ds-muted)}
+.mem-meta{margin:0 0 1rem}
+#new-circle{margin:.25rem 0 1rem}#new-circle>summary{cursor:pointer;font-weight:600;color:var(--ds-accent-ink,var(--ds-accent))}
+@media(max-width:600px){
+  /* Phones: an icon button in the header, one-line rows that scroll sideways instead of stacking. */
+  #new-memory{padding:0;width:var(--ds-tap,44px);justify-content:center;border-radius:50%}#new-memory span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .kn-modes{flex-wrap:nowrap}.kn-modes .ds-seg{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.kn-modes .ds-seg label{white-space:nowrap;padding:.3rem .65rem;font-size:.85rem}
+  .kn-tags{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;min-width:0}.kn-tags>*{flex:none}
+}
+</style></head>
+<body>
+<div class="boot" id="boot" aria-busy="true" aria-label="Opening your memory"><i></i><i></i><i></i></div>
+<!-- Parked parts. The page moves each into a sheet when you open it, and back here when you close it. -->
+<div id="parking" hidden>
+  <section id="devices" aria-label="Devices and access"><p role="status">Opening this device…</p></section>
+  <section id="branches" aria-label="Versions and branches"><p role="status">Opening branch tools…</p></section>
+</div>
+<script type="module" src="./page.mjs"></script></body></html>

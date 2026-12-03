@@ -1,0 +1,24 @@
+// @tendriller/kit — Curated browser, worker, and UI helpers for self-hosted Tendriller pages.
+// Import from '@tendriller/kit' or any subpath ('@tendriller/kit/helpers/*', '@tendriller/kit/ui/*', '@tendriller/kit/media/*').
+export { servePageWorker } from './helpers/page-worker.mjs';
+export { openPageStorage } from './helpers/page-storage.mjs';
+export { loadPublicConfiguration } from './helpers/boot-fetch.mjs';
+export { pageElement, untilLocalOpen } from './helpers/page-element.mjs';
+export { browserProfileId } from './helpers/browser-profile.mjs';
+export { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from './helpers/persisted-view.mjs';
+export { createSubmissionState } from './helpers/submission-state.mjs';
+export { createOperationView } from './helpers/operation-view.mjs';
+export { mountDevices } from './helpers/devices-view.mjs';
+export { mountHistoryAdmission } from './helpers/admission-view.mjs';
+export { mountPageBranches } from './helpers/branches-view.mjs';
+export { mountDiagnosticsPanel, registerLifecycleFlush } from './helpers/diagnostics-panel.mjs';
+export { mountDevTelemetry } from './helpers/dev-telemetry.mjs';
+export { mountGovernanceBanner } from './helpers/governance.mjs';
+export { mountVisibilityLabel, visibilityLabel, visibilityTarget } from './helpers/visibility.mjs';
+export { createSignalRequests } from './helpers/signal-request.mjs';
+export { createDraftGuard, holdWhilePendingOperations } from './helpers/live-updates.mjs';
+export { mountPublicStarterBar } from './ui/public-starter-bar.mjs';
+export { branchUrl, mountBranchSwitcher, sessionBranch } from './helpers/branch-view.mjs';
+export { bootPrivateApp, readDecryptedPublications } from './helpers/private-app-loader.mjs';
+export { createToolSessionBridge, loadToolModule, mountAssetTree, publishAssetTree } from './helpers/hub-tools.mjs';
+export { createTunnelClient, mountTunnelPreview, previewOriginForTunnel, watchTunnels } from './helpers/tunnel.mjs';

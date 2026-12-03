@@ -57,7 +57,10 @@ async function host(t, { mode = 'open' } = {}) {
     }
     json(404, { error: { code: 'not_found', message: 'No route' } });
   });
-  server.on('upgrade', (_request, socket) => socket.end('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n'));
+  // A client that resets its connection (an agent killed with SIGKILL, a websocket that is refused and retried, the teardown below)
+  // makes the server's socket emit ECONNRESET; an unhandled 'error' there fails whichever test is running. Upgraded sockets are ours.
+  server.on('connection', socket => socket.on('error', () => {}));
+  server.on('upgrade', (_request, socket) => { socket.on('error', () => {}); socket.end('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n'); });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${server.address().port}`;
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
@@ -154,7 +157,12 @@ test('workspace init registers one agent key; page new creates a granted page an
   await access(join(directory, 'pages/notes'));
   const record = JSON.parse(await readFile(join(directory, `.tendriller/pages/${PAGE}/page.json`), 'utf8'));
   assert.equal(record.page_url, fake.pages[0].page_url);
-  assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE } });
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE, handle: 'atlas' } });
+  // Generic handles are refused on workspace init and page handle assignment.
+  await assert.rejects(tendril(directory, ['page', 'new', 'second', '--handle', 'personal-agent']), error => JSON.parse(error.stderr).error.code === 'invalid_agent_handle');
+  // A second page in the same workspace MUST choose a distinct handle (cannot silently reuse @atlas).
+  await assert.rejects(tendril(directory, ['page', 'new', 'second']), error => JSON.parse(error.stderr).error.code === 'agent_handle_required');
+  await assert.rejects(tendril(directory, ['page', 'new', 'second', '--handle', 'atlas']), error => JSON.parse(error.stderr).error.code === 'agent_handle_in_use');
   // The retained creation intent binds name and application identity: repeating it resumes the same page; changing it is refused.
   assert.equal(JSON.parse((await tendril(directory, ['page', 'new', 'notes', '--name', 'Shared notes'])).stdout).id, PAGE);
   assert.equal(fake.pages.length, 1, 'repeating the exact request never creates a second page');
@@ -241,6 +249,60 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert.equal(code, 0, stderr);
   assert(reports.some(value => value.state === 'closed' && value.page === PAGE));
   assert(reports.some(value => value.hub === 'reconnecting'), 'a refused hub stays retrying without stopping the pages');
+});
+
+// #171: `reducers publish` seeds the reducer's public CAS node. It used to call `session.mergeFacts`, which needs the broad
+// `replication` capability, so a terminal binding without it (every workspace created before forks, whose retained
+// binding keeps its policy) was refused with a bare ENDPOINT_CAPABILITY_FORBIDDEN. The owner's updateReducers /
+// installPackage pin the exact bytes and submit `$reducers` in one `commands` call.
+test('reducers publish evolves a live page through tendril agent run under a terminal binding without replication', { timeout: 90_000 }, async t => {
+  const fake = await host(t), directory = await workspaceDir(t);
+  await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
+  await tendril(directory, ['page', 'new', 'notes']);
+  await writeFile(join(directory, 'pages/notes/agent.mjs'), PAGE_MODULE);
+  await writeFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), '{}', { mode: 0o600 });
+  // The retained terminal binding of an older workspace: no `replication`.
+  const { createNativeAttachmentKey } = await import('@tendriller/core/native-owner');
+  const legacy = ['commands', 'queries', 'events', 'content', 'signals', 'operations', 'diagnostics', 'admission', 'extensions', 'publish'];
+  await writeFile(join(directory, '.tendriller/agent/attach.json'), JSON.stringify({ id: 'local-terminal', token: createNativeAttachmentKey(), policy: { capabilities: legacy } }), { mode: 0o600 });
+  const run = startAgent(t, directory);
+  await run.waitFor(value => value.state === 'running' && value.page === PAGE);
+
+  const REDUCER = 'export default { reduce(state, tx) { return { ok: true, state: { n: ((state && state.n) || 0) + 1 }, events: [{ topic: "agent-message", payload: tx.payload }] }; }, query(state) { return state ?? { n: 0 }; } };\n';
+  await writeFile(join(directory, 'agent-events.reducer.mjs'), REDUCER);
+  const published = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/agent-events', 'agent-events.reducer.mjs',
+    '--bind', 'agent/message=app/agent-events', '--operation', 'bind-1'])).stdout);
+  assert.equal(published.operation.materialized.outcome, 'accepted', JSON.stringify(published));
+  const live = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'inspect'])).stdout);
+  assert.equal(live.imports['app/agent-events'], published.casUri);
+  assert.equal(live.topics['agent/message'].module, 'app/agent-events');
+
+  // A packed reducer bound with closedImports needs the package seeded first, then the binding; both stay on `commands`.
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'packed-fixture', version: '0.0.0', type: 'module' }));
+  const packed = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/packed', 'agent-events.reducer.mjs', '--pack', '--closed-imports',
+    '--bind', 'agent/receipt=app/packed', '--operation', 'bind-2'])).stdout);
+  assert.equal(packed.packed, true);
+  assert.equal(packed.operation.materialized.outcome, 'accepted', JSON.stringify(packed));
+  const after = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'inspect'])).stdout);
+  assert.equal(after.imports['app/packed'], packed.casUri);
+  assert.equal(after.topics['agent/receipt'].module, packed.casUri);
+  assert.equal(after.topics['agent/receipt'].closedImports, true);
+
+  // The binding really lacks replication, and the denial names it and how to obtain it.
+  const [{ openWorkspace }, { attachPage }, { diagnosticFinding }] = await Promise.all([import('../lib/workspace.mjs'), import('../lib/agent.mjs'), import('@tendriller/core/diagnostics')]);
+  const attached = await attachPage(await openWorkspace({ root: directory }), 'notes');
+  try {
+    const denied = await attached.session.exportFacts().then(() => null, error => error);
+    assert.equal(denied.code, 'ENDPOINT_CAPABILITY_FORBIDDEN');
+    assert.deepEqual(denied.missingCapabilities, ['replication']);
+    assert.equal(denied.method, 'exportFacts');
+    assert.match(denied.message, /exportFacts needs "replication"/);
+    assert.match(denied.hint, /attach\.json/);
+    const finding = diagnosticFinding(denied);
+    assert.deepEqual(finding.missingCapabilities, ['replication']);
+    assert.match(finding.nextAction, /"replication"/); assert.match(finding.nextAction, /createBinding/);
+  } finally { await attached.detach(); }
+  assert.equal(await run.stop(), 0, run.stderr());
 });
 
 /** Starts the workspace's one agent program and collects its fixed-shape JSON reports. */
@@ -352,4 +414,65 @@ test('account-linked MCP route: workspace key prints register_agent arguments an
   assert.equal(JSON.parse(await read(joinPath(dir, '.tendriller/agent/credential.json'), 'utf8')).token, token);
   assert.equal(JSON.parse(await read(joinPath(dir, 'tendriller.json'), 'utf8')).agent.handle, 'assistant');
   assert(seen.some(([url, auth]) => url === '/api/agent' && auth === 'Bearer ' + token), 'the token was verified before retention');
+});
+
+// A crashed agent program must not leave a lock that keeps the next one out (chaos `agent-restarts`), while a genuinely
+// live second instance is still refused.
+test('a second live agent program is refused, and a kill -9 leaves nothing that blocks the next one', { timeout: 120_000 }, async t => {
+  const fake = await host(t), directory = await workspaceDir(t);
+  await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
+  await tendril(directory, ['page', 'new', 'notes']);
+  await writeFile(join(directory, 'pages/notes/agent.mjs'), PAGE_MODULE);
+  await writeFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), '{}', { mode: 0o600 });
+  const first = startAgent(t, directory);
+  const opened = await first.waitFor(value => value.state === 'running' && value.page === PAGE);
+  // A live second instance is refused, and the first keeps serving its page.
+  const second = startAgent(t, directory);
+  const [secondCode] = await second.exited;
+  assert.equal(secondCode, 1, second.stderr());
+  // The refusal is structured: the first line of stderr is the JSON error naming the busy profile fence, before any socket is touched.
+  assert.equal(JSON.parse(second.stderr().split('\n')[0]).error.code, 'OWNER_BUSY', second.stderr());
+  assert.equal(first.agent.exitCode, null);
+  assert.equal(JSON.parse((await tendril(directory, ['--page', 'notes', 'self'])).stdout).identity.publicKey, opened.publicKey);
+  // kill -9 leaves its socket file, device store and pid-less state behind; the next program takes over at once.
+  first.agent.kill('SIGKILL');
+  await first.exited;
+  const third = startAgent(t, directory);
+  const reopened = await third.waitFor(value => value.state === 'running' && value.page === PAGE);
+  assert.equal(reopened.publicKey, opened.publicKey, 'the same signing identity resumes');
+  const applied = JSON.parse((await tendril(directory, ['--page', 'notes', 'command', 'add', '"after the crash"', '--operation', 'post-crash', '--wait', 'materialized'])).stdout);
+  assert.equal(applied.materialized.outcome, 'accepted');
+  // And again immediately after a second kill -9, with the previous owner's files still on disk.
+  third.agent.kill('SIGKILL');
+  await third.exited;
+  const fourth = startAgent(t, directory);
+  await fourth.waitFor(value => value.state === 'running' && value.page === PAGE);
+  assert.equal(await fourth.stop(), 0, fourth.stderr());
+});
+
+// Chaos: `tendril --page X derive` failed with "Derivation evaluation is unavailable on this session" whenever tendril agent run held
+// the page. The builders that run a derivation are functions and cannot cross the attach connection, so the attached terminal
+// asks the agent program, which evaluates with its pinned builders.
+test('derive re-derives a packed reducer through the attach connection while tendril agent run holds the page', { timeout: 120_000 }, async t => {
+  const fake = await host(t), directory = await workspaceDir(t);
+  await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
+  await tendril(directory, ['page', 'new', 'notes']);
+  await writeFile(join(directory, 'pages/notes/agent.mjs'), PAGE_MODULE);
+  await writeFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), '{}', { mode: 0o600 });
+  const run = startAgent(t, directory);
+  await run.waitFor(value => value.state === 'running' && value.page === PAGE);
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'derive-fixture', version: '0.0.0', type: 'module' }));
+  await writeFile(join(directory, 'counter.mjs'), 'export default { reduce(state, tx) { return { ok: true, state: ((state || 0) + (tx.payload.add || 0)) }; }, query(state) { return state || 0; } };\n');
+  const published = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/counter', 'counter.mjs', '--pack', '--bind', 'counter=app/counter', '--operation', 'derive-1'])).stdout);
+  assert.equal(published.operation.materialized.outcome, 'accepted', JSON.stringify(published));
+  const drvRef = published.package.drvRef;
+  assert.match(drvRef, /^cas:sha256-[0-9a-f]{64}$/u);
+  const derived = JSON.parse((await tendril(directory, ['--page', 'notes', 'derive', drvRef])).stdout);
+  assert.equal(derived.drvRef, drvRef);
+  assert.match(derived.outputRef, /^cas:sha256-[0-9a-f]{64}$/u);
+  assert.equal(derived.outputRef, published.casUri, 'the derivation reproduces the published package');
+  // An unknown derivation is a clear error from the agent program, not "unavailable on this session".
+  await assert.rejects(tendril(directory, ['--page', 'notes', 'derive', 'cas:sha256-' + '0'.repeat(64)]),
+    error => !/unavailable on this session/u.test(error.stderr) && JSON.parse(error.stderr).error.message.length > 0);
+  assert.equal(await run.stop(), 0, run.stderr());
 });

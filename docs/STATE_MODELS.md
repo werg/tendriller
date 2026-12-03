@@ -7,7 +7,7 @@ Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted
 | Requirement | Start with |
 | --- | --- |
 | Relational tables, FTS5 full-text search, `sqlite-vec` vectors, atomic preconditions + rollback, write RLS, row stamping & audit logs, zero-copy branching (`forkSql`) | Built-in `chronolog/sql` standard reducer (`templates/inventory/domain.mjs`) + `shared/helpers/proposals.mjs` |
-| Topic-level confidentiality inside a shared private log | An envelope key group created with its topics (`session.groups.create({ members, topics })`) |
+| Topic-level confidentiality inside a shared private log | A declared key group (`tendril.json` `"groups": { "journal": { "members": ["owner"], "topics": ["journal"] } }`, members by person and role); the app keeps using the plain topic name ([Declared key groups](MEMBERSHIP.md#declared-key-groups-by-person-and-role)) |
 | Fine-grained row/project encryption inside a shared private log | Private groups (`chronolog/groups` `privateGroups`, `session.groups.seal`/`unsealRows`) + `chronolog/rls` (`groupBoxPolicy`, `sealRecipientsPolicy`) or `session.sealFor()`/`unseal()` |
 | Local-first encrypted AI memory & hybrid search (FTS5 BM25 + `sqlite-vec` k-NN + RRF) | Built-in `chronolog/sql` + `shared/helpers/hybrid-memory.mjs` (`templates/knowledge/domain.mjs`) |
 | Collaborative prose/code co-editing, Kanban ordering, maps, sets, counters | Built-in `chronolog/text` (`collaborativeText`) and `chronolog/crdt` (`lwwMap`, `orSet`, `pnCounter`, `orderedList`) |
@@ -168,7 +168,7 @@ The example copies the whole collection (`{ ...state.notes }`) on every op. That
 
 ### Growing collections belong in `chronolog:sqlite`
 
-A topic's state crosses the QuickJS VM boundary whole on every operation and is re-hashed per op. A JSON reducer that copies a collection therefore costs O(collection) per op, and so does replay on a new device: the old JSON notes template went from 33 ms to 74 ms per op between 100 and 1,000 notes. Keep a growing collection in a SQLite table instead. The topic state is then only `{ dbRoot }`, a hash of the 4 KiB Merkle-paged database, and each op touches only the pages it changes. The notes template does this and stays at about 35–40 ms per op:
+A topic's state crosses the QuickJS VM boundary whole on every operation and is re-hashed per op. A JSON reducer that copies a collection therefore costs O(collection) per op, and so does replay on a new device: the old JSON notes template went from 33 ms to 74 ms per op between 100 and 1,000 notes. An operation ordered before ones already applied (a peer's older timestamp, an offline device syncing, a skewed clock) replays every later operation, so with megabytes of JSON state each late operation costs that many full-state passes: measured natively, a 12 MB state took 0.1 s per in-order append but 0.4 s to 6 s per out-of-order one (8 appends, each earlier than the last), and a browser is slower still. Keep a growing collection in a SQLite table instead. The topic state is then only `{ dbRoot }`, a hash of the 4 KiB Merkle-paged database, and each op touches only the pages it changes. The notes template does this and stays at about 35–40 ms per op:
 
 ```js
 import { withDb } from 'chronolog/sqlite-helpers';
@@ -184,14 +184,23 @@ export default {
     });
     return { ok: true, state: { dbRoot }, events: [{ topic: 'note.put', payload: input }] };
   },
-  query(state) {
+  // One page, newest first by a keyset cursor (author time, then id): never the whole table.
+  query(state, input) {
     if (!state?.dbRoot) return [];
-    return withDb(state.dbRoot, db => db.query('SELECT id, text, author, author_ts FROM notes ORDER BY author_ts, id', []).rows);
+    const limit = Math.min(Number.isSafeInteger(input?.limit) ? input.limit : 200, 500);
+    const before = input?.before;
+    const where = before ? ' WHERE author_ts < ? OR (author_ts = ? AND id < ?)' : '';
+    const params = before ? [Number(before.authorTimestampMs), Number(before.authorTimestampMs), before.id] : [];
+    return withDb(state.dbRoot, db => db.query('SELECT id, text, author, author_ts FROM notes' + where + ' ORDER BY author_ts DESC, id DESC LIMIT ' + limit, params).rows.reverse());
   },
 };
 ```
 
+Bound reads too. A query result crosses the VM boundary as one value of at most 16,384 JSON nodes, so a query that returns the whole collection fails once it grows past a few thousand rows (the full notes list broke at about 2,340 notes). Return a page with a keyset cursor (index the order columns: `CREATE INDEX IF NOT EXISTS notes_by_time ON notes (author_ts, id)`) and a separate count. The notes template's `readNotes(view, { limit })` reads the newest `limit` notes page by page from one coherent view, and its list grows with "Show older notes".
+
 A page using it sets `executionProfile: 'chronolog-v2-sqlite'` in its setup and passes `sqliteWasmUrl` (from `@chronolog/peer-session/sqlite-cas.wasm`) to `servePageWorker`; see `templates/notes/`.
+
+A page needs SQLite only when one of its topics binds a SQLite reducer. Genesis binds none by default: the page's Git source repository (`chronolog/source`, itself SQL-backed) is bound by its first write (`createSourceRepo(session).init()`, `tendril source init`). From then on every replica of that page loads `sqlite-cas.wasm`, so a page that keeps source passes `sqliteWasmUrl` like any other SQL page.
 
 Custom SQL reducers can also import `{ openDb } from 'chronolog:sqlite'` and `{ applyRls, groupBoxPolicy, sealRecipientsPolicy, getOwnedTables, recordTableOwners } from 'chronolog/rls'` directly (or use `defineSqlReducer` from `chronolog/sqlite-helpers`), and verify signatures inside reducers via `chronolog:crypto` (`crypto@2`: SHA-256, HMAC-SHA256, Ed25519, and P-256 `verifyP256(pub, msg, sig, 'der' | 'compact')` for WebAuthn). Pack reducers and npm dependencies deterministically into `chronolog-pkg/v1` packages with `@chronolog/pack` (`tendril reducers publish <spec> <file> --pack`).
 
@@ -208,6 +217,7 @@ Neither Chronolog nor Tendriller forces a single governance model. `TopicKernel`
   ```js
   await session.seal({ reducers: ['inventory'], paths: [{ topic: '$admission', path: 'schedule', mode: 'frozen' }] });
   ```
+- **Per-topic trusted-authority upgrades (`$builders.topicPolicies` + `attestedReducers`)**: for the middle ground between admin-mutable and permanently frozen, configure `builders.topicPolicies` on `$builders` (or run `tendril builders set-topic-policy <topic|*> '<json>' --operation ID`). Any listed topic (or `'*'`) defaults to `allowAdminBypass: false`, requiring valid Ed25519 build (and optional audit) claims from that topic's `authorities` even when an administrator submits the upgrade, and blocking deletion (`protected_topic_cannot_delete`). Seal `$reducers` and path-seal `$builders.topicPolicies` (`'append-only'` or `'frozen'`) in `$seals` so not even log administrators can remove the authority requirement while still deciding when to apply signed upgrades.
 - **Pre-flight dry runs (`session.simulate`)**: `await session.simulate({ updates })` returns `{ ok, outcome, rejectionCode, rejectionDetail?, events, changedTopics, stateRoot }` against live state without signing or writing to the log. Run it before a destructive command (`tendril simulate` on the CLI).
 
 ## Guarded operations & reactive views

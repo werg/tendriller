@@ -18,38 +18,35 @@ import {
   createCasMirrorHandler,
   createHttpSyncHandler,
   type CasMirrorStore,
-  type MirrorAuditAttestation,
-  type MirrorBuildAttestation,
+  type MirrorAuditClaim,
+  type MirrorDerivationClaim,
 } from '@chronolog/peer-session/mirror';
 import { allows, currentPrincipal, hasAgentScope, participantIdentity, type Principal } from './access';
-import { authorityError, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
+import { authorityError, CONTROL_CAS_LIMITS, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
 import { asBytes, blob } from './bytes';
-import { canPublish, principalHasRole, principalKeys, servedRelease, type ControlState } from './control-state';
+import { canReadBranch, mayUploadPublicationContent, principalHasRole, principalKeys, publicationsBranches, servedReleasesByBranch, type ControlState } from './control-state';
+import { lease } from './capacity';
 import { readControlState } from './control-replay';
 import { fileKey } from './files';
 import { errorResponse, HttpError } from './http';
 import { immutableObject } from './immutable-cache';
 import { guessType } from './mime';
+import { getRetainedNode, hasRetainedNode, putRetainedNode } from './retained-cas';
 import { createTendrilBlindSyncStore } from './sync-store';
 import type { Tendril } from './tendril';
 
 const MAX_ATTESTATIONS_PER_HASH = 32;
-const MAX_MIRROR_CAS_NODES = 1024;
-const MAX_MIRROR_CAS_TOTAL_BYTES = 8 * 1024 * 1024;
-/** Mirror CAS uploads are bounded per request so one call cannot monopolize the object. */
-const MAX_SYNC_REQUEST_BYTES = 4 * 1024 * 1024;
 /**
- * Sync requests waiting on one page, in total and per principal budget: a guard against runaway
- * queues, not a throttle. Requests run one at a time inside `withAuthorityMutation`, so a queued
- * request costs only memory while it waits. Each session runs a control and a mailbox round at
- * once, so 64 fits about 30 live sessions on a page, and 8 per principal fits an account's four
- * devices (or an agent's pages sharing one key).
+ * Mirror CAS uploads land in the page's public control CAS, which the blind host replays with
+ * every retained node in memory: so they share its absolute ceiling (`CONTROL_CAS_LIMITS.max*`),
+ * and nodes no control state references are collected (archived) on the next control sync.
+ * Site-sized content (tens of MB, thousands of files) is published through `peers/publication`,
+ * whose bytes live in R2, not here.
  */
-export const SYNC_LIMITS = Object.freeze({ pending: 64, perPrincipal: 8 });
-/** Seconds a refused sync round waits before retrying (`Retry-After`). */
-export const SYNC_BUSY_RETRY_AFTER_SECONDS = 1;
-const syncSlots = new WeakMap<Tendril, Map<string, number>>();
-
+const MAX_MIRROR_CAS_NODES = CONTROL_CAS_LIMITS.maxNodes;
+const MAX_MIRROR_CAS_TOTAL_BYTES = CONTROL_CAS_LIMITS.maxTotalBytes;
+/** One sync-v3 request body (Chronolog's handler default): bounded so one call cannot monopolize the object. */
+const MAX_SYNC_REQUEST_BYTES = 8 * 1024 * 1024;
 export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox))$/u;
 
 const SAFE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
@@ -58,7 +55,7 @@ const SAFE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'Cross-Origin-Resource-Policy': 'same-origin',
 });
 
-/** Owner, or a principal holding a `$publications` publisher/administrator key. */
+/** Owner, or a principal holding a key that may upload release content (`mayUploadPublicationContent`). */
 function principalCanPublish(t: Tendril, state: ControlState | null, principal: Principal): boolean {
   const current = currentPrincipal(t, principal);
   if (!current) return false;
@@ -68,29 +65,51 @@ function principalCanPublish(t: Tendril, state: ControlState | null, principal: 
   } else if (!hasAgentScope(current, 'publication:write')) {
     return false;
   }
-  return state !== null && principalKeys(t, principal).some(key => canPublish(state, key));
+  if (state === null) return false;
+  const keys = principalKeys(t, principal);
+  return keys.some(key => mayUploadPublicationContent(state, key));
 }
 
-/** Whether a published file may be read: the owner always; others only from a version that passed owner review. */
-function publishedFileReadable(t: Tendril, principal: Principal, hash: string): boolean {
+/** Whether a published file may be read: the owner always; others only from a readable branch version that passed owner review. */
+function publishedFileReadable(t: Tendril, state: ControlState | null, principal: Principal, hash: string): boolean {
   const current = currentPrincipal(t, principal);
   if (current?.kind === 'page' && current.role === 'owner') {
     return Boolean(t.db.one("SELECT 1 AS x FROM stored_files WHERE hash = ? AND status = 'ready'", hash));
   }
-  return Boolean(t.db.one(`SELECT 1 AS x FROM version_files f JOIN versions v ON v.version = f.version
-    JOIN stored_files s ON s.hash = f.hash WHERE f.hash = ? AND v.risk_score < 5 AND s.status = 'ready' LIMIT 1`, hash));
+  const rows = t.db.all<{ branch: string }>(`SELECT DISTINCT v.branch FROM version_files f JOIN versions v ON v.version = f.version
+    JOIN stored_files s ON s.hash = f.hash WHERE f.hash = ? AND v.risk_score < 5 AND s.status = 'ready'`, hash);
+  return rows.some(row => canReadBranch(t, state, principal, row.branch || 'main').allowed);
+}
+
+/**
+ * Whether CAS node `hash` reads the same for every viewer of an open-read page: a public control
+ * node, or a published file of some branch everyone may read. A node only a restricted branch
+ * names is answered per viewer, so it must never be cached as `public`.
+ */
+function casNodePublic(t: Tendril, state: ControlState | null, hash: string): boolean {
+  if (t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) return true;
+  const branches = state ? publicationsBranches(state).branches : {};
+  return t.db.all<{ branch: string }>(`SELECT DISTINCT v.branch FROM version_files f JOIN versions v ON v.version = f.version
+    WHERE f.hash = ? AND v.risk_score < 5`, hash)
+    .some(row => (branches[row.branch || 'main']?.policy?.read?.mode ?? 'all') === 'all');
 }
 
 function createTendrilMirrorStore(t: Tendril, state: ControlState | null, principal: Principal): CasMirrorStore {
   const mailboxCas = state !== null && !state.genesis.privateLog && principalHasRole(t, state, principal, 'read');
+  // Retained opaque nodes (a group's private release ciphertext, `retained-cas.ts`): readers only.
+  const retainedReadable = state !== null && principalHasRole(t, state, principal, 'read');
   const lookup = async (hash: string): Promise<Uint8Array | null> => {
     const control = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash);
     if (control) return asBytes(control.bytes);
+    if (retainedReadable) {
+      const retained = await getRetainedNode(t, hash);
+      if (retained) return retained;
+    }
     if (mailboxCas) {
       const row = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash);
       if (row) return asBytes(row.bytes);
     }
-    if (t.env.FILES && publishedFileReadable(t, principal, hash)) {
+    if (t.env.FILES && publishedFileReadable(t, state, principal, hash)) {
       const resp = await immutableObject(t.env, fileKey(t, hash), { context: t.ctx });
       if (resp) return new Uint8Array(await resp.arrayBuffer());
     }
@@ -100,11 +119,14 @@ function createTendrilMirrorStore(t: Tendril, state: ControlState | null, princi
     async hasNode(hash) {
       if (t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) return true;
       if (mailboxCas && t.db.one('SELECT 1 AS x FROM mailbox_cas WHERE hash = ?', hash)) return true;
-      return publishedFileReadable(t, principal, hash);
+      if (retainedReadable && hasRetainedNode(t, hash)) return true;
+      return publishedFileReadable(t, state, principal, hash);
     },
     getNode: lookup,
 
     async putNode(hash, encodedNode) {
+      // A node the retained sets reach goes to R2, never into the replayed control CAS.
+      if (await putRetainedNode(t, state, hash, encodedNode)) return;
       if (t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) return;
       const stats = t.db.one<{ n: number; total: number }>('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(bytes)), 0) AS total FROM control_cas');
       if ((stats?.n ?? 0) >= MAX_MIRROR_CAS_NODES || (stats?.total ?? 0) + encodedNode.byteLength > MAX_MIRROR_CAS_TOTAL_BYTES) {
@@ -113,21 +135,23 @@ function createTendrilMirrorStore(t: Tendril, state: ControlState | null, princi
       t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', hash, blob(encodedNode));
     },
 
+    // Derivation claims (build, publication, state, control, checkpoint) by drv hash.
     async listAttestations(drvHash) {
-      return t.db.get<MirrorBuildAttestation[]>(`cas_drv:${drvHash}`, []);
+      return t.db.get<MirrorDerivationClaim[]>(`cas_drv:${drvHash}`, []);
     },
     async putAttestation(drvHash, attestation) {
       const key = `cas_drv:${drvHash}`;
-      const existing = t.db.get<MirrorBuildAttestation[]>(key, []);
+      const existing = t.db.get<MirrorDerivationClaim[]>(key, []);
       if (existing.some(a => a.signer === attestation.signer && a.payload.outputRef === attestation.payload.outputRef && a.payload.runtime === attestation.payload.runtime)) return;
       t.db.set(key, [...existing, attestation].slice(-MAX_ATTESTATIONS_PER_HASH));
     },
-    async listAudits(pkgHash) {
-      return t.db.get<MirrorAuditAttestation[]>(`cas_audit:${pkgHash}`, []);
+    // Audit claims by the audited output's hash.
+    async listAudits(outputHash) {
+      return t.db.get<MirrorAuditClaim[]>(`cas_audit:${outputHash}`, []);
     },
-    async putAudit(pkgHash, audit) {
-      const key = `cas_audit:${pkgHash}`;
-      const existing = t.db.get<MirrorAuditAttestation[]>(key, []);
+    async putAudit(outputHash, audit) {
+      const key = `cas_audit:${outputHash}`;
+      const existing = t.db.get<MirrorAuditClaim[]>(key, []);
       if (existing.some(a => a.signer === audit.signer && a.payload.verdict === audit.payload.verdict && (a.payload.notes ?? '') === (audit.payload.notes ?? ''))) return;
       t.db.set(key, [...existing, audit].slice(-MAX_ATTESTATIONS_PER_HASH));
     },
@@ -141,11 +165,21 @@ function hardened(response: Response, cacheControl: string): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-/** The served release's `treeRoot` hash, if any. */
-function servedTreeHash(state: ControlState | null): string | null {
-  const release = state ? servedRelease(state) as ({ treeRoot?: unknown } | null) : null;
-  const match = typeof release?.treeRoot === 'string' ? /^cas:sha256-([0-9a-f]{64})$/.exec(release.treeRoot) : null;
-  return match ? match[1]! : null;
+/** Map of served branch `treeRoot` hashes readable by `principal` → whether that branch is public-read (`read.mode === 'all'`). */
+function readableServedTreeHashes(t: Tendril, state: ControlState | null, principal: Principal): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  if (!state) return out;
+  const { branches } = publicationsBranches(state);
+  for (const [branch, { release }] of servedReleasesByBranch(state)) {
+    if (!canReadBranch(t, state, principal, branch).allowed) continue;
+    const treeRoot = (release as { treeRoot?: unknown }).treeRoot;
+    const match = typeof treeRoot === 'string' ? /^cas:sha256-([0-9a-f]{64})$/.exec(treeRoot) : null;
+    if (!match) continue;
+    const branchPublic = (branches[branch]?.policy?.read?.mode ?? 'all') === 'all';
+    const hash = match[1]!;
+    out.set(hash, (out.get(hash) ?? false) || branchPublic);
+  }
+  return out;
 }
 
 /** Handle `/_tendril/{cas,derivations,audits,trees,sync}/*` inside a Tendril Durable Object. */
@@ -162,17 +196,14 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
     if (principal.kind === 'page' && req.headers.has('Origin') && !await isPageOrigin(t, req.headers.get('Origin'))) {
       throw new HttpError(403, 'sync_origin_forbidden');
     }
-    // Bounded waiting: one principal (account, agent or link) holds at most `perPrincipal` of the `pending` slots.
-    const budget = participantIdentity(t, principal).budget;
-    const active = syncSlots.get(t) ?? new Map<string, number>();
-    syncSlots.set(t, active);
-    if ([...active.values()].reduce((sum, n) => sum + n, 0) >= SYNC_LIMITS.pending || (active.get(budget) ?? 0) >= SYNC_LIMITS.perPrincipal) {
-      const busy = errorResponse(429, 'sync_busy', 'This page is busy syncing; retry shortly.');
-      busy.headers.set('Retry-After', String(SYNC_BUSY_RETRY_AFTER_SECONDS));
-      return hardened(busy, 'private, no-store');
+    // One sync round in flight is one `sync` unit (capacity.ts): anonymous viewers share the
+    // `public:<page>` pool, so they never take the participants' slots.
+    const slot = await lease(t, principal, 'sync');
+    if (!slot.ok) {
+      const response = errorResponse(429, 'sync_busy', 'This page is busy syncing; retry shortly.');
+      response.headers.set('Retry-After', String(slot.retryAfterSeconds));
+      return hardened(response, 'private, no-store');
     }
-    active.set(budget, (active.get(budget) ?? 0) + 1);
-    const release = () => { const n = (active.get(budget) ?? 1) - 1; if (n) active.set(budget, n); else active.delete(budget); };
     // Authorize against the same control state used by reconciliation.
     return withAuthorityMutation(t, async () => {
       await freshAuthorityAccess(t, principal);
@@ -183,22 +214,31 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
       }
       const handler = createHttpSyncHandler({ store: createTendrilBlindSyncStore(t, current, principal), maxRequestBytes: MAX_SYNC_REQUEST_BYTES });
       return hardened(await handler(forwarded), 'private, no-store');
-    }).catch(authorityError).finally(release);
+    }).catch(authorityError).finally(slot.release);
   }
 
   const state = await readControlState(t);
-  const servedTree = servedTreeHash(state);
+  const servedTrees = readableServedTreeHashes(t, state, principal);
   const handler = createCasMirrorHandler({
     store: createTendrilMirrorStore(t, state, principal),
     resolveMediaType: path => guessType(path),
-    // Only the served `$publications` release tree renders as web content; others stay inert.
-    isServableTree: treeHash => treeHash === servedTree,
+    // Only a readable served `$publications` branch release tree renders as web content; others stay inert.
+    isServableTree: treeHash => servedTrees.has(treeHash),
     authorizeWrite: (_r, kind) => kind === 'cas'
       ? principalCanPublish(t, state, principal)
       // Build and audit attestations are self-verifying signed records.
       : allows(principal, 'page.write') && !isAnonymousPrincipal(t, principal),
   });
   const response = await handler(forwarded);
-  if (sub.startsWith('trees/')) return hardened(response, response.headers.get('Cache-Control') === 'no-store' ? 'no-store' : 'private, no-cache');
-  return hardened(response, req.method !== 'GET' && req.method !== 'HEAD' ? 'private, no-cache' : 'private, max-age=31536000, immutable');
+  const isPublicRead = Boolean(state && !state.genesis.privateLog && state.control.roster.openRead);
+  if (sub.startsWith('trees/')) {
+    const treeMatch = /^trees\/(?:sha256-)?([0-9a-f]{64})/.exec(sub);
+    const treePublic = isPublicRead && Boolean(treeMatch && servedTrees.get(treeMatch[1]!));
+    return hardened(response, response.headers.get('Cache-Control') === 'no-store' ? 'no-store' : (treePublic ? 'public, max-age=5, stale-while-revalidate=30' : 'private, no-cache'));
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') return hardened(response, 'private, no-cache');
+  // One node only (a subgraph answer depends on what this viewer may read).
+  const node = /^cas\/sha256-([0-9a-f]{64})$/.exec(sub);
+  const shared = isPublicRead && !new URL(req.url).search && node !== null && casNodePublic(t, state, node[1]!);
+  return hardened(response, shared ? 'public, max-age=31536000, immutable' : 'private, max-age=31536000, immutable');
 }

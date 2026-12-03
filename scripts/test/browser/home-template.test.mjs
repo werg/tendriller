@@ -1,0 +1,263 @@
+// Real Playwright Chromium verification of the Home Tendril Dashboard (`docs/tutorial/templates/home/`):
+// verifies desktop (1280x900) and phone (390x844) layouts in light & dark themes, merged account +
+// encrypted pages, + Link page (zero raw hex ID field), Cloud Steward exit banner & warning confirm,
+// Agents & Account tab, Template Library tab, and in-place #home-admit= bounce confirmation.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { chromium } from '@playwright/test';
+
+const root = resolve(import.meta.dirname, '../../..');
+const homeDir = join(root, 'docs/tutorial/templates/home');
+const sdkDir = join(root, 'dist/sdk');
+const kitDir = join(root, 'dist/kit');
+
+async function buildMockedHomeBundle() {
+  const sdkPkg = JSON.parse(await readFile(join(sdkDir, 'package.json'), 'utf8'));
+  const kitPkg = JSON.parse(await readFile(join(kitDir, 'package.json'), 'utf8'));
+  const resolvePkg = (dir, pkg, subpath) => {
+    const key = subpath ? `./${subpath}` : '.';
+    const direct = pkg.exports?.[key];
+    const target = typeof direct === 'string' ? direct : direct?.import;
+    if (target) return join(dir, target);
+    for (const [pattern, val] of Object.entries(pkg.exports ?? {})) {
+      if (!pattern.includes('*')) continue;
+      const [prefix, suffix] = pattern.split('*');
+      if (key.startsWith(prefix) && key.endsWith(suffix)) {
+        const match = key.slice(prefix.length, suffix ? -suffix.length : undefined);
+        const mapped = (typeof val === 'string' ? val : val?.import)?.replace('*', match);
+        if (mapped) return join(dir, mapped);
+      }
+    }
+    return null;
+  };
+  const mockBrowserOwner = `
+    const links = new Map();
+    const listeners = new Set();
+    const extListeners = new Set();
+    const removedKeys = [];
+    window.__TEST_HOME__ = {
+      removedKeys,
+      emitAdmission(state) { for (const fn of extListeners) fn({ topic: 'admission', state }); },
+    };
+    export async function openBrowserOwner() {
+      const session = {
+        onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+        onStatus(fn) { fn({ extensions: { history: 'current' }, pendingOperations: 0 }); return () => {}; },
+        groups: {
+          async visibility() { return { canRead: true, everyone: false }; },
+        },
+        extensions: {
+          subscribe(fn) { extListeners.add(fn); return () => extListeners.delete(fn); },
+          async call(name, args) {
+            if (name === 'admission.remove') { removedKeys.push(args[0]); return { removed: args[0] }; }
+            if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
+            return {};
+          },
+        },
+        async command(name, input) {
+          if (name === 'upsertLink') {
+            links.set(input.id, { ...input, log_id: input.logId || '', updated_at: Date.now() });
+          } else if (name === 'removeLink') {
+            links.delete(input.id);
+          }
+          for (const fn of listeners) fn();
+          return { ok: true };
+        },
+        async query(topic, args) {
+          if (topic === 'directory') {
+            const arr = [...links.values()];
+            const folders = [...new Set(arr.map(l => l.folder || 'General'))];
+            return { value: { links: arr, folders } };
+          }
+          if (topic === 'homeRecovery') {
+            if (args?.list) return { value: [] };
+            return { value: null };
+          }
+          return { value: null };
+        },
+      };
+      return { session };
+    }
+  `;
+  const mockSource = `
+    export function createSourceRepo() {
+      return {
+        async tree() {
+          return { commitSha: 'abc123', files: [{ path: 'templates/notes-pro/template.json' }] };
+        },
+        async read() {
+          return { bytes: new TextEncoder().encode(JSON.stringify({ name: 'notes-pro', title: 'Notes Pro', version: '1.2.0', description: 'Private encrypted notes starter.', tags: ['notes'] })) };
+        },
+      };
+    }
+  `;
+  const result = await build({
+    entryPoints: [join(homeDir, 'page.mjs')],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    target: 'es2022',
+    plugins: [{
+      name: 'mock-home-runtime',
+      setup(b) {
+        b.onResolve({ filter: /^@tendriller\/core\/browser-owner$/ }, () => ({ path: 'mock-browser-owner', namespace: 'mock' }));
+        b.onResolve({ filter: /^@tendriller\/core\/source$/ }, () => ({ path: 'mock-source', namespace: 'mock' }));
+        b.onLoad({ filter: /^mock-browser-owner$/, namespace: 'mock' }, () => ({ contents: mockBrowserOwner, loader: 'js' }));
+        b.onLoad({ filter: /^mock-source$/, namespace: 'mock' }, () => ({ contents: mockSource, loader: 'js' }));
+        b.onResolve({ filter: /^@tendriller\/(core|kit)(\/.*)?$/ }, args => {
+          const isCore = args.path.startsWith('@tendriller/core');
+          const rest = args.path.slice(isCore ? '@tendriller/core'.length : '@tendriller/kit'.length).replace(/^\//, '');
+          const resolved = resolvePkg(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, rest);
+          return resolved ? { path: resolved } : undefined;
+        });
+      },
+    }],
+  });
+  return result.outputFiles[0].text;
+}
+
+test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with Steward exit, merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
+  const bundleJs = await buildMockedHomeBundle();
+  const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home');
+  let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(64), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
+  let stewardExited = false;
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(indexHtml);
+      return;
+    }
+    if (url.pathname === '/page.mjs') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+      res.end(bundleJs);
+      return;
+    }
+    if (url.pathname === '/configuration.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), params: { title: 'My Home', scope: 'account' } }));
+      return;
+    }
+    if (url.pathname === '/_tendril/participants/steward') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(steward));
+      return;
+    }
+    if (url.pathname === '/_tendril/participants/steward/exit' && req.method === 'POST') {
+      stewardExited = true;
+      steward = { attached: false, onLog: false };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ exited: true, removedKeys: true }));
+      return;
+    }
+    if (url.pathname === '/_tendril/account/overview') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        serviceOrigin: 'https://tendriller.dev',
+        pageBaseDomain: 'tendriller.site',
+        account: { id: 'acct_1', email: 'owner@example.test', planName: 'Pro', planId: 'pro', defaultParanoid: false, autoDeleteArchived: true },
+        homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}/` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
+        pages: [{ id: 'note00000001', name: 'Project Roadmap', pinned: true, last_active_at: Date.now(), summary: { name: 'Project Roadmap', log_id: 'd'.repeat(64), version: 3, agents: 1, bytes: 204800, bare_url: 'https://roadmap-1234.tendriller.site/', open_url: 'https://tendriller.dev/auth/page?tendril=note00000001' } }],
+        archived: [{ id: 'arch00000001', name: 'Old Draft' }],
+        shared: [],
+        agents: [{ id: 'ag_1', handle: 'review-pilot', bio: 'Reviews PRs', grants: 2 }],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('Not found');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
+  t.after(() => browser.close());
+  const baseUrl = `http://127.0.0.1:${server.address().port}/`;
+
+  for (const [label, viewport, colorScheme] of [
+    ['desktop-light', { width: 1280, height: 900 }, 'light'],
+    ['phone-dark', { width: 390, height: 844 }, 'dark'],
+  ]) {
+    const context = await browser.newContext({ viewport, colorScheme });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+    page.on('pageerror', err => errors.push(err.message));
+    // Fail loudly if window.confirm/alert/prompt is ever called!
+    page.on('dialog', dialog => { errors.push(`Unexpected browser dialog: ${dialog.message()}`); void dialog.dismiss(); });
+
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=Project Roadmap');
+
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
+    assert.equal(overflow, false, `${label}: no horizontal overflow`);
+
+    if (label === 'desktop-light') {
+      // 1. Verify Cloud Steward exit-after-first banner & sovereign removal flow
+      await page.waitForSelector('text=Cloud Steward admitted this browser');
+      await page.click('[data-action="exit-steward-banner"]');
+      // In-place confirmation warning must clearly explain peer-only admittance!
+      await page.waitForSelector('text=no server-assisted admittance');
+      await page.click('.ds-confirm button:has-text("Remove Cloud Steward")');
+      await page.waitForSelector('text=Cloud Steward removed');
+      assert.equal(stewardExited, true, 'called /_tendril/participants/steward/exit');
+      const removed = await page.evaluate(() => window.__TEST_HOME__.removedKeys);
+      assert.deepEqual(removed, ['c'.repeat(64)], 'browser removed Steward publicKey from $admission');
+
+      // 1b. Click Project Roadmap card -> opens pageSheet with 1-click browser-to-browser "Enable instant unlock" CTA
+      await page.click('text=Project Roadmap');
+      await page.waitForSelector('button:has-text("Enable instant unlock")');
+      await page.keyboard.press('Escape');
+
+      // 2. Verify + Link page sheet has NO raw 64-hex logId input and saves cleanly
+      await page.click('button:has-text("Link page")');
+      await page.waitForSelector('text=Link a Tendril page');
+      const hasLogIdField = await page.getByLabel(/log\s*id/i).count();
+      assert.equal(hasLogIdField, 0, 'no raw logId field in human form');
+      await page.getByLabel('Page title', { exact: true }).fill('Design Notes');
+      await page.getByLabel('Page URL', { exact: true }).fill('https://design-notes.tendriller.site/');
+      await page.click('button:has-text("Save to Home")');
+      await page.waitForSelector('text=Design Notes');
+
+      // 3. Switch to Templates tab -> verifies Notes Pro template from source repo
+      await page.click('button[role="tab"]:has-text("Templates")');
+      await page.waitForSelector('text=Notes Pro');
+
+      // 4. Switch to Unlock & Steward tab -> badge reflects Peer-only E2EE after removal
+      await page.click('button[role="tab"]:has-text("Unlock & Steward")');
+      await page.waitForSelector('text=Peer-only E2EE');
+
+      // 5. Switch to Agents & Account tab -> shows connected agent @review-pilot, Org Home, and /dashboard/recovery link
+      await page.click('button[role="tab"]:has-text("Agents & Account")');
+      await page.waitForSelector('text=@review-pilot');
+      await page.waitForSelector('text=Acme Home');
+      assert.equal(await page.locator('a[href$="/dashboard/recovery"]').count(), 1, 'links to /dashboard/recovery');
+
+      // 6. Test in-place #home-admit= bounce confirmation (zero window.confirm!)
+      const payload = Buffer.from(JSON.stringify({
+        logId: 'b'.repeat(64),
+        nonce: '1234567890abcdef',
+        returnUrl: 'https://unlisted-app.tendriller.site/',
+      })).toString('base64url');
+      await page.evaluate(hash => { location.hash = hash; }, `#home-admit=${payload}`);
+      await page.waitForSelector('text=Unlock https://unlisted-app.tendriller.site with your Home Keyring?');
+      await page.click('[data-action="deny-bounce"]');
+      await page.waitForSelector('text=Unlock request cancelled.');
+
+      // 7. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
+      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission' }));
+      await page.waitForSelector('text=Waiting for admission to your Home Tendril');
+      const recHref = await page.getAttribute('[data-action="home-recovery-link"]', 'href');
+      assert.ok(recHref?.includes('/dashboard/recovery?reason=locked'), `expected recovery link, got ${recHref}`);
+      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted' }));
+    }
+
+    assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);
+    await context.close();
+  }
+});

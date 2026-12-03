@@ -78,6 +78,8 @@ export interface Env {
   POLAR_WEBHOOK_SECRET?: string;
   /** Optional Polar API environment: "production" (default) or "sandbox". */
   POLAR_SERVER?: string;
+  /** Optional override URL for the global template catalog index.json advertised in /.well-known/tendriller.json. */
+  GLOBAL_TEMPLATE_CATALOG_URL?: string;
   /** Optional Polar API base URL override for testing/proxies. */
   POLAR_API_BASE?: string;
   /** JSON map of Polar product IDs: `{ pro_month, pro_year, team_month, team_year }`. */

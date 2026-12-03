@@ -1,4 +1,4 @@
-import { serveTabWorkerOwner } from '@chronolog/peer-session/worker';
+import { isReducerWorkerScope, serveTabWorkerOwner } from '@chronolog/peer-session/worker';
 import { createWorkerRtcOpener } from './browser-rtc.mjs';
 import { mark, onTimeline, span, timeline } from './timeline.mjs';
 
@@ -8,7 +8,7 @@ const NAMESPACE = 'tendriller';
 /**
  * Serves one dedicated Worker owned by a browser tab: Chronolog's `serveTabWorkerOwner`
  * (direct transferred MessagePort, `tendriller:sync:<profileId>` BroadcastChannel store
- * sync, stealable `network-role`) plus Tendriller's Worker services:
+ * sync; every tab networks for itself, docs/MULTI_TAB.md) plus Tendriller's Worker services:
  * - `services`: the WebRTC opener relaying to the tab's in-tab RTC host; tab network
  *   changes wake the Worker.
  * - wake: resync from the shared store, then the session's own `onWake` and
@@ -20,9 +20,14 @@ const NAMESPACE = 'tendriller';
  *   change is a status notice.
  * - whether the application state rests on an adopted snapshot bundle is Chronolog's own
  *   `status.snapshot` (`'provisional'` while a background replay verifies it, `'trusted'`).
+ * - started as a reducer worker (a nested Worker from this script, Chronolog's
+ *   `createBrowserReducerHost`), it serves reducer calls instead of an owner.
  */
 export function serveBrowserOwner(options) {
   const scope = options.scope ?? globalThis;
+  // A reducer worker the session started from this same script (`createBrowserReducerHost`):
+  // Chronolog serves reducer calls there, with no owner, timeline or services.
+  if (isReducerWorkerScope(scope)) return serveTabWorkerOwner({ scope });
   const post = value => { try { scope.postMessage(value); } catch { /* Tab closed. */ } };
 
   // Entries recorded before serving (module evaluation) go with the first batch. Only this
@@ -90,11 +95,23 @@ export function serveBrowserOwner(options) {
 /**
  * Publish a `trackHistory` tracker as the session's `history` status extension, kept current
  * until the returned stop function runs (which removes it).
+ *
+ * A change is published in a microtask, never from inside the tracker's notice: the tracker
+ * reacts to status notices (`connectedPeers`, keys), and Chronolog hands each notice to its
+ * listeners in turn, so a status set synchronously from one listener emitted a nested notice that
+ * later listeners (the owner's relay to the tab) received before the outer, older one. Their last
+ * word was then the old history with the new peer count ("Offline · showing what this device
+ * holds" beside "1 connected peers") until some unrelated status change, or a reload.
  */
 export function publishHistory(session, history) {
   if (!history) return () => {};
+  let stopped = false, queued = false;
   const publish = value => { try { session.setStatusExtension('history', value); } catch {} };
   publish(history.value);
-  const stop = history.subscribe?.(publish) ?? (() => {});
-  return () => { try { stop(); } catch {} publish(undefined); };
+  const stop = history.subscribe?.(() => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => { queued = false; if (!stopped) publish(history.value); });
+  }) ?? (() => {});
+  return () => { stopped = true; try { stop(); } catch {} publish(undefined); };
 }

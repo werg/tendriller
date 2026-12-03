@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#17634b"><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2317634b'/%3E%3Cpath d='M16 24l16-9 16 9v18l-16 9-16-9z' fill='none' stroke='%23ffffff' stroke-width='4' stroke-linejoin='round'/%3E%3Cpath d='M16 24l16 9 16-9M32 33v18' fill='none' stroke='%23a7f3d0' stroke-width='3.5'/%3E%3C/svg%3E"><title>Shared inventory</title>
+<style>
+/* First paint before the design system loads: same paper colour, a quiet skeleton, no flash. */
+html{background:#f6f1e7;color-scheme:light dark}@media(prefers-color-scheme:dark){html{background:#101814}}
+body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.boot{max-width:72rem;margin:0 auto;padding:1.25rem}.boot i{display:block;height:3.2rem;border-radius:16px;margin:0 0 1rem;background:color-mix(in srgb,currentColor 7%,transparent)}.boot i:nth-child(2){height:5rem}.boot i:nth-child(3){height:22rem}
+[hidden]{display:none!important}
+
+/* Stock on the left, the latest moves beside it. */
+.inv-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(16rem,22rem);gap:1.5rem;align-items:start}
+.inv-main,.inv-side{display:grid;gap:1rem;min-width:0}.inv-main>*,.inv-main .ds-collection>*{min-width:0}
+.quick{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.6rem;align-items:end;padding:1rem 1.1rem}
+.quick .ds-field{margin:0}.quick label{font-size:.82rem;font-weight:650;color:var(--ds-muted)}
+.quick .label-field{grid-column:1/-1}
+.stepper{display:flex;align-items:center;gap:.35rem}.stepper input{width:5.5rem;text-align:center;font-variant-numeric:tabular-nums}
+.banner{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:0;padding:.75rem 1rem;border-radius:var(--ds-r-sm,12px);border:1px solid var(--ds-line);background:var(--ds-surface)}
+.banner[data-tone=warn]{border-color:color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 9%,var(--ds-surface))}
+.banner[data-tone=danger]{border-color:color-mix(in srgb,var(--ds-danger) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-danger) 8%,var(--ds-surface))}
+.banner p{margin:0;flex:1 1 16rem}.banner small{display:block;color:var(--ds-muted)}
+.card-pad{padding:1rem 1.1rem}
+.card-pad>h2{margin:0 0 .65rem;font-size:1rem;display:flex;align-items:center;gap:.45rem}
+.moves{list-style:none;margin:0;padding:0;display:grid;gap:.45rem}
+.moves li a{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.1rem .65rem;align-items:center;padding:.55rem .7rem;border-radius:12px;background:var(--ds-surface-2);border:1px solid var(--ds-line);color:inherit;text-decoration:none}
+.moves li a:hover{border-color:var(--ds-accent)}
+.moves .qty{grid-row:1/3;font-weight:800;font-variant-numeric:tabular-nums;min-width:2.4rem;text-align:center;padding:.2rem .4rem;border-radius:10px;background:color-mix(in srgb,var(--ds-accent) 12%,transparent);color:var(--ds-accent-ink,var(--ds-accent))}
+.moves .route{font-weight:620;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.moves .sub{font-size:.8rem;color:var(--ds-muted)}
+.outbox{display:grid;gap:.6rem;padding:1rem 1.1rem}
+.outbox h2{margin:0;font-size:1rem;display:flex;align-items:center;gap:.5rem}
+.outbox ul{list-style:none;margin:0;padding:0;display:grid;gap:.5rem}
+.outbox li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.35rem .75rem;align-items:center;padding:.65rem .8rem;border-radius:12px;background:var(--ds-surface-2);border:1px solid var(--ds-line)}
+.outbox .what{font-weight:620}.outbox .why{grid-column:1;font-size:.84rem;color:var(--ds-muted)}
+.outbox .acts{grid-row:1/3;grid-column:2;display:flex;gap:.35rem;flex-wrap:wrap;justify-content:flex-end}
+/* A bin, opened. */
+.big-count{display:flex;align-items:baseline;gap:.5rem;margin:0}.big-count strong{font-size:3rem;line-height:1;font-variant-numeric:tabular-nums}.big-count span{color:var(--ds-muted)}
+.sheet-section{display:grid;gap:.6rem;margin:0 0 1.35rem}
+.sheet-section>h3{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted);display:flex;align-items:center;gap:.35rem}
+.row{display:flex;gap:.45rem;flex-wrap:wrap;align-items:center}
+.preview{display:grid;grid-template-columns:1fr auto 1fr;gap:.5rem;align-items:center;padding:.8rem .9rem;border-radius:14px;background:var(--ds-surface-2);border:1px solid var(--ds-line);text-align:center}
+.preview b{display:block;font-size:1.35rem;font-variant-numeric:tabular-nums}.preview small{color:var(--ds-muted)}
+.dev-pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:.75rem;border-radius:12px;background:var(--ds-surface-2);border:1px solid var(--ds-line);font:.82rem/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+@media(max-width:900px){.inv-layout{grid-template-columns:1fr}}
+@media(max-width:600px){#add-bin span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}#add-bin,#move{padding:0 .7rem}
+  .quick{grid-template-columns:minmax(0,1fr) auto}.quick .add{grid-column:1/-1}}
+.op-result{display:grid;gap:.45rem}
+.op-steps{list-style:none;margin:0;padding:0;display:grid;gap:.3rem}
+.op-steps li{display:grid;grid-template-columns:1.5rem minmax(0,1fr);gap:.55rem;align-items:start;padding:.5rem .7rem;border-radius:10px;background:var(--ds-surface-2)}
+.op-steps li b{display:block;font-size:.92rem}.op-steps li small{color:var(--ds-muted);font-size:.82rem}
+.op-steps .mark{font-weight:800;text-align:center}.op-steps [data-state=done] .mark{color:var(--ds-ok)}.op-steps [data-state=bad] .mark{color:var(--ds-danger)}.op-steps [data-state=wait] .mark{color:var(--ds-muted)}
+.op-result details summary{cursor:pointer;font-size:.84rem;color:var(--ds-muted);font-weight:600}
+</style></head>
+<body>
+<div class="boot" id="boot" aria-busy="true" aria-label="Opening your inventory"><i></i><i></i><i></i></div>
+<!-- Parked parts. The page moves each into a sheet when you open it, and back here when you close it. -->
+<div id="parking" hidden>
+  <section id="devices" aria-label="Devices and access"><p role="status">Opening this device…</p></section>
+  <section id="branches" aria-label="Versions and branches"><p role="status">Opening branch tools…</p></section>
+  <div id="history-admission"></div>
+  <div id="diagnostics-slot"></div>
+  <div id="proposals-panel"><p id="proposals-status" class="status-line">Nothing waiting for review.</p><div id="proposals-list"></div><div id="conflicts-list"></div></div>
+  <div id="recovery-mount"></div>
+  <!-- Developer tools: exact operation lookup and retry, schema changes, SQL grants and author-time replay. -->
+  <div id="developer">
+    <div class="sheet-section"><h3>Look up a change</h3>
+      <label class="ds-field-label" for="op-id">Change ID</label>
+      <input id="op-id" class="ds-input" spellcheck="false" autocomplete="off" placeholder="Paste a change ID">
+      <div class="row"><button id="inspect" type="button" class="ds-btn secondary sm" disabled>Look it up</button><button id="retry" type="button" class="ds-btn secondary sm" disabled>Send it again</button></div>
+      <p id="submission-status" class="status-line" role="status"></p>
+      <div id="result" class="op-result" role="status"><p class="status-line">Pick a change above, or save one, to see where it is.</p></div>
+    </div>
+    <div class="sheet-section"><h3>Table structure</h3>
+      <p id="schema" class="status-line">Not set up yet.</p>
+      <div class="row"><button id="initialize" type="button" class="ds-btn secondary sm" data-write disabled>Create the starter tables</button><button id="add-labels" type="button" class="ds-btn secondary sm" data-write disabled>Add a label column</button></div>
+    </div>
+    <div class="sheet-section"><h3>Let another device change counts</h3>
+      <label class="ds-field-label" for="sql-grantee">Device or agent key</label>
+      <input id="sql-grantee" class="ds-input" maxlength="64" spellcheck="false" autocomplete="off" placeholder="Pick someone below or paste a key">
+      <div id="grantee-picks" class="ds-chips"></div>
+      <div class="row"><button id="sql-grant" type="button" class="ds-btn secondary sm" data-write disabled>Allow count changes</button></div>
+    </div>
+    <div class="sheet-section"><h3>Replay lab</h3>
+      <label class="ds-field-label" for="author-time">Author time for your next change (ms)</label>
+      <input id="author-time" class="ds-input" inputmode="numeric" placeholder="Leave empty to use now">
+      <p class="status-line">Send a change “from the past” to watch later results revise. Kept on retry.</p>
+    </div>
+  </div>
+</div>
+<script type="module" src="./page.mjs"></script></body></html>

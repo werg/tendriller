@@ -1,0 +1,38 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "project-hub",
+  "version": "1.0.0",
+  "title": "Project Command Center",
+  "description": "One shared remote-control hub per project (or multi-repo codebase): all coding agents across Claude Code, Codex, Antigravity and multiple machines share one FTS5 SQLite database, multi-channel Markdown chat with selective @handle addressing, worktree/orphan tracking, rendered plan docs, goals & milestones, live machine metrics, custom widgets, and host-action session launching.",
+  "icon": "🧭",
+  "session": false,
+  "choose": [
+    "one central remote-control Tendril per coding project or multi-repo workspace",
+    "coordinating multiple agents across harnesses and machines over shared state and channels"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "default": "Project Command Center",
+      "description": "Project display title"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 500,
+      "default": "",
+      "description": "Short project tagline or repo group summary"
+    },
+    "accent": {
+      "type": "string",
+      "maxLength": 32,
+      "default": "#1a5648",
+      "description": "CSS hex accent color"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "🧭",
+    "themeColor": "#1a5648"
+  }
+}

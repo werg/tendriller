@@ -6,6 +6,7 @@
 import { callSignalTopics, mergeUtterances } from '../helpers/call-domain.mjs';
 import { parseAddressing, shouldAgentRespond } from '../helpers/agent-requests.mjs';
 import { createRtpAudioPublisher, createRtpAudioReceiver } from './native-audio.mjs';
+import { PRESENCE_EVERY_MS, PRESENCE_TTL_MS, presenceExpiresAt } from './call-presence.mjs';
 
 export function followCall(session, {
   callId = 'main',
@@ -82,15 +83,16 @@ export function followCall(session, {
         cameraOn: false,
         screenSharing: false,
         atMs: Date.now(),
+        everyMs: PRESENCE_EVERY_MS,
         ...override,
-      }, { ttlMs: 30_000, signal: lifetime });
+      }, { ttlMs: PRESENCE_TTL_MS, signal: lifetime });
     } catch {}
   };
 
   const offStatus = session.onStatus(status => {
     if ((status?.connectedPeers ?? 0) > 0) void publishPresence();
   });
-  presenceTimer = setInterval(() => { void publishPresence(); }, 12_000);
+  presenceTimer = setInterval(() => { void publishPresence(); }, PRESENCE_EVERY_MS);
   presenceTimer.unref?.();
   void publishPresence();
 
@@ -106,7 +108,10 @@ export function followCall(session, {
         const payload = frame.payload;
         if (!payload || typeof payload !== 'object' || payload.callId !== callId) continue;
         if (frame.topic === callSignalTopics.presence) {
-          participants.set(frame.authorId, { ...payload, peerId: frame.authorId, receivedAtMs: Date.now() });
+          // Our own presence comes back over the same subscription: we are not a participant of ourselves.
+          if (frame.authorId === myKey) continue;
+          if (payload.joined === false) participants.delete(frame.authorId);
+          else participants.set(frame.authorId, { ...payload, peerId: frame.authorId, receivedAtMs: Date.now() });
           try { onRosterChange?.([...participants.values()]); } catch {}
         } else if (frame.topic === callSignalTopics.final && payload.text) {
           deliverUtterance({
@@ -173,20 +178,23 @@ export function followCall(session, {
     }
   };
 
+  // `session.onPeerLink` returns its unsubscribe function synchronously.
   if (typeof session.onPeerLink === 'function') {
-    void session.onPeerLink(({ type, link }) => {
+    offPeerLinks = session.onPeerLink(({ type, link }) => {
       if (type === 'connected') attachLink(link);
-      else {
+      // A replaced link's late `disconnected` must not drop its successor.
+      else if (directLinks.get(link.peerIdentity) === link) {
         directLinks.delete(link.peerIdentity);
         audioReceivers.get(link.peerIdentity)?.close();
         audioReceivers.delete(link.peerIdentity);
       }
-    }).then(off => { offPeerLinks = off; if (lifetime.aborted) off(); }).catch(() => {});
+    });
+    for (const link of session.peerLinks?.() ?? []) attachLink(link);
   }
 
   return Object.freeze({
     mode,
-    participants: () => [...participants.values()],
+    participants: () => [...participants.values()].filter(info => info.receivedAtMs === undefined || Date.now() < presenceExpiresAt(info)),
     transcript: () => mergeUtterances(durableUtterances, liveUtterances),
     async postNote({ kind = 'note', text, refUtteranceId }) {
       return session.command('callNoteAdd', {

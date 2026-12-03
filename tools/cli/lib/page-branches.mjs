@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { pageSource, buildWorkspacePage, publishWorkspacePage, INSTANCE_FORMAT } from './templates.mjs';
+import { pageSource, buildAndPublishWorkspacePage, INSTANCE_FORMAT } from './templates.mjs';
 import { savePrivateJson } from './workspace.mjs';
 import { withSession } from './session.mjs';
 
@@ -64,17 +64,18 @@ export async function copyForkSource(workspace, sourceSlug, targetSlug, provenan
 
 /** Create, initialize, optionally announce, build and publish a new page fork. */
 export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
-  name, mode = 'closed', announce = false, keepParentWriters = false, publish = true, signal,
+  name, mode = 'closed', starter = mode === 'open' ? 'follow' : 'state', announce = false, keepParentWriters = false, publish = true, signal,
   attach,
 } = {}) {
   signal?.throwIfAborted();
-  const { createPageFork, decodePageFork, encodePageFork, initializePageFork } = await import('@tendriller/core/branches');
-  if (!SLUG.test(targetSlug ?? '') || !['closed', 'open'].includes(mode)) throw fail('invalid_fork_request', 'Use page fork SOURCE NEW-SLUG, optionally --follow-parent.');
+  const { decodePageFork, encodePageFork, forkPage, initializePageFork } = await import('@tendriller/core/branches');
+  if (!SLUG.test(targetSlug ?? '') || !['closed', 'open'].includes(mode)) throw fail('invalid_fork_request', 'Use page fork SOURCE NEW-SLUG, optionally --follow-parent or --clean.');
+  if (starter === 'clean' && mode !== 'closed') throw fail('invalid_fork_request', '--clean starts a closed copy; it cannot follow the parent.');
   if (keepParentWriters && mode !== 'open') throw fail('invalid_fork_request', '--keep-parent-writers requires --follow-parent.');
   const sourcePage = await workspace.page(sourceRef);
   if (sourcePage.slug === targetSlug) throw fail('invalid_fork_target', 'A fork needs a different page slug.');
   const intentPath = join(workspace.paths.secret, 'fork-intents', targetSlug, 'request.json');
-  const request = { sourceId: sourcePage.id, sourceApplicationId: sourcePage.application.id, targetSlug, name: name ?? `${sourcePage.name ?? sourcePage.slug} (Fork)`, mode, announce, keepParentWriters };
+  const request = { sourceId: sourcePage.id, sourceApplicationId: sourcePage.application.id, targetSlug, name: name ?? `${sourcePage.name ?? sourcePage.slug} (Fork)`, mode, starter, announce, keepParentWriters };
   const retained = await optionalJson(intentPath);
   if (retained && JSON.stringify(retained) !== JSON.stringify(request)) throw fail('fork_intent_mismatch', 'This target already has a different fork intent. Retry its original source, name, mode and announcement choice.');
   if (!retained) {
@@ -92,12 +93,13 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
     if (!saved) {
       const metadata = await context.host.peers.application({ signal });
       if (metadata.genesis !== null) throw fail('PAGE_FORK_TARGET_OCCUPIED', 'The target page already has application data.');
-      const prepared = await createPageFork(source, {
-        creatorPublicKey: context.signer.publicKey, wrapKey: context.wrapKey.publicKey, pqWrapKey: context.pqWrapKey?.publicKey,
-        hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts,
-        mode, label: request.name, subject: 'agent', keepParentWriters,
-        ...(metadata.paranoidRequired === true ? { paranoid: true } : {}), signal,
-      });
+      // This workspace is the transport: it retains the package before initializing the target.
+      const prepared = await forkPage(source, {
+        publicKey: context.signer.publicKey, wrapKey: context.wrapKey.publicKey,
+        ...(context.pqWrapKey?.publicKey ? { pqWrapKey: context.pqWrapKey.publicKey } : {}),
+        hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts, subject: 'agent',
+        paranoidRequired: metadata.paranoidRequired === true,
+      }, { mode, starter, label: request.name, keepParentWriters, signal });
       saved = { record: Buffer.from(encodePageFork(prepared)).toString('hex') };
       await context.savePrivate('fork-package.json', saved);
     }
@@ -122,6 +124,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
     await copyForkSource(workspace, sourcePage.slug, targetSlug, {
       parentLogId: prepared.parentLogId, rootLogId: prepared.rootLogId, logId: prepared.logId,
       originHash: prepared.originHash, mode, sourceSlug: sourcePage.slug,
+      ...(sourcePage.page_url ? { sourcePageUrl: sourcePage.page_url } : {}),
     });
     // Publishing this marker only after the device closes allows the resident
     // agent to open the completed child without racing its initialization.
@@ -137,13 +140,12 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
     }
     let publication;
     if (publish) {
-      const built = await buildWorkspacePage(workspace, targetSlug, { context, signal });
-      publication = await publishWorkspacePage(workspace, targetSlug, { context: built.context, source: built.source, signal });
+      publication = await buildAndPublishWorkspacePage(workspace, targetSlug, { context, attach, signal });
     }
     return {
       slug: targetSlug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}),
       application: page.application, logId: prepared.logId, parentLogId: prepared.parentLogId,
-      rootLogId: prepared.rootLogId, originHash: prepared.originHash, mode,
+      rootLogId: prepared.rootLogId, originHash: prepared.originHash, mode, starter,
       notice, published: Boolean(publication), ...(publication ? { publication } : {}),
       next: publish ? 'Open the fork. Your agent serves its local copy and admits your browser with the fork’s own keys.'
         : `tendril page publish ${targetSlug}`,
@@ -151,9 +153,9 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
   }, { signal });
 }
 
-/** A bounded snapshot merge. Future source operations need another explicit merge. */
+/** A bounded snapshot merge. Future source operations need another explicit merge. A dry run writes nothing. */
 export async function mergeWorkspacePages(workspace, sourceRef, targetRef, { operations, dryRun = false, operationId, attach, signal } = {}) {
-  const [{ decodeRecord, encodeRecord }, { describePageBranches, previewPageMerge }] = await Promise.all([
+  const [{ decodeRecord, encodeRecord }, { mergePages, previewPageMerge }] = await Promise.all([
     import('@chronolog/peer-session'), import('@tendriller/core/branches'),
   ]);
   const sourcePage = await workspace.page(sourceRef), targetPage = await workspace.page(targetRef);
@@ -161,29 +163,25 @@ export async function mergeWorkspacePages(workspace, sourceRef, targetRef, { ope
   const opIds = selectedOperationIds(operations);
   if (!dryRun && (typeof operationId !== 'string' || !operationId.length)) throw fail('merge_operation_required', 'Use --operation with a stable merge identity, or --dry-run to review source operations.');
   const request = { sourceId: sourcePage.id, targetId: targetPage.id, operationId, opIds: opIds ?? null };
+  // A real merge retains its exact selection before touching the target, so a retry after a
+  // lost reply merges the same operations. A dry run retains nothing.
   const path = dryRun ? null : join(workspace.paths.secret, 'merge-intents', `${digest(Buffer.from(`${targetPage.id}:${operationId}`))}.json`);
   const retained = path ? await optionalJson(path) : null;
   if (retained && (retained.format !== 'tendriller-private-merge/v1' || JSON.stringify(retained.request) !== JSON.stringify(request))) {
     throw fail('merge_intent_mismatch', 'This merge identity already names another source or selection. Retry its original request or choose a new --operation.');
   }
-  let preview;
+  let selection;
   if (retained) {
     if (!/^(?:[0-9a-f]{2})+$/u.test(retained.record ?? '')) throw fail('merge_intent_invalid', 'The retained private merge package is damaged. Restore it before retrying.');
-    preview = decodeRecord(Uint8Array.from(Buffer.from(retained.record, 'hex')));
+    selection = decodeRecord(Uint8Array.from(Buffer.from(retained.record, 'hex')));
   } else {
-    preview = await withSession(options => attach(sourcePage.slug, options), ({ session: source }) => previewPageMerge(source, { opIds }), { signal });
-    if (path) await savePrivateJson(path, { format: 'tendriller-private-merge/v1', request, record: Buffer.from(encodeRecord(preview)).toString('hex') });
+    selection = await withSession(options => attach(sourcePage.slug, options), ({ session: source }) => previewPageMerge(source, { opIds }), { signal });
+    if (path) await savePrivateJson(path, { format: 'tendriller-private-merge/v1', request, record: Buffer.from(encodeRecord(selection)).toString('hex') });
   }
   return withSession(options => attach(targetPage.slug, options), async ({ session: target }) => {
-    const destination = await describePageBranches(target);
-    if (!preview.rows.length) return { dryRun, source: preview.source, destination, operations: [], result: [], next: 'No accepted source application operations are available for this selection.' };
-    await target.mergeFacts({ casNodes: preview.history.casNodes, publicOps: [], encryptedEnvelopes: [], retentions: [], evidence: [] });
-    if (dryRun) {
-      const atomic = await target.previewBranchMerge({ operations: preview.operations }, { ...(operationId ? { operationId } : {}) });
-      return { dryRun: true, source: preview.source, destination, operations: preview.rows, preview: atomic,
-        next: 'This simulates one atomic history inclusion against the destination’s current policy and reducers. Approval grants and later state changes can change its outcome.' };
-    }
-    const result = await target.mergeBranch({ operations: preview.operations, ...(opIds ? { opIds } : {}) }, { operationId });
-    return { source: preview.source, destination: { logId: destination.logId }, selected: preview.rows, atomic: true, result };
+    const merged = await mergePages(null, target, { selection, dryRun, ...(opIds ? { opIds } : {}), ...(operationId ? { operationId } : {}), signal });
+    if (!merged.operations.length) return { ...merged, next: 'No accepted source application operations are available for this selection.' };
+    if (dryRun) return { ...merged, next: 'This simulates one atomic history inclusion against the destination’s current policy and reducers. Approval grants and later state changes can change its outcome.' };
+    return { source: merged.source, destination: { logId: merged.destination.logId }, selected: merged.operations, atomic: true, result: merged.result };
   }, { signal });
 }

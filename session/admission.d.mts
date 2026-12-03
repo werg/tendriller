@@ -1,6 +1,6 @@
 import type {
   ApplicationSession, ApplicationDevice, SigningIdentity, ApplicationOwnerExtensions,
-  LogGenesis, SessionCasNode, CreateLogGenesisOptions,
+  LogGenesis, SessionCasNode, CreateLogGenesisOptions, MemberRecord,
 } from '@chronolog/peer-session';
 /** Signed `$admission` history evidence (structurally the Chronolog authority record). */
 export interface AdmissionEvidence { readonly kind: string; readonly payload: unknown; readonly data: unknown }
@@ -41,10 +41,22 @@ export type SnapshotTrustMode = 'verify' | 'administrators' | 'none';
 export declare const SNAPSHOT_TRUST_MODES: readonly SnapshotTrustMode[];
 /** The mode a `$admission` state holds (`verify` when unset). */
 export declare function snapshotTrustOf(admission: unknown): SnapshotTrustMode;
+/** Advisory minimum Chronolog outer-shell SemVer declared on `$admission.minClientVersion`, or null. */
+export declare function minClientVersionOf(admission: unknown): string | null;
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 export type { HistoryState, HistoryTracker } from './history.mjs';
 /** On-log email invite binding: `i1:` + HMAC-SHA256(invite secret, normalized email). */
 export declare function inviteEmailDigest(secret: Uint8Array, email: string): Promise<string>;
+/** A device key as people compare it on two screens: the first 16 hex digits in groups of four. */
+export declare function deviceFingerprint(publicKey: string): string;
+
+export interface PrivateReducerSeed {
+  readonly imports?: CreateLogGenesisOptions['imports'];
+  readonly topics?: CreateLogGenesisOptions['topics'];
+  readonly packages?: CreateLogGenesisOptions['packages'];
+  readonly bundle?: CreateLogGenesisOptions['bundle'];
+  readonly seals?: CreateLogGenesisOptions['seals'];
+}
 
 export interface CreatedPageGenesis {
   readonly logId: string;
@@ -52,6 +64,8 @@ export interface CreatedPageGenesis {
   readonly genesisBytes: Uint8Array;
   readonly casNodes: readonly SessionCasNode[];
   readonly epoch0Key?: Uint8Array;
+  /** Application reducers/seals kept out of public genesis when `privateReducers: true` on a private log. */
+  readonly privateReducerSeed?: PrivateReducerSeed;
 }
 
 export type PageAuthorityConfig =
@@ -66,13 +80,20 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly pqWrapKey?: string;
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
+  readonly agentGrant?: Partial<OwnerGrant>;
   readonly authority?: PageAuthorityConfig;
   /** Who may publish presence/live signals (default `writers`); ignored for multisig and custom `$admission`. */
   readonly signalPolicy?: SignalPolicyPreset;
   /** Whose snapshot bundles a new device adopts without replay (default `administrators`). */
   readonly snapshotTrust?: SnapshotTrustMode;
+  /** Optional advisory minimum Chronolog outer-shell SemVer (`$admission.minClientVersion`). */
+  readonly minClientVersion?: string;
+  /** Keep application topics, imports, and reducer seals out of public genesis (`chronolog.reducers.default`). */
+  readonly privateReducers?: boolean;
   /** Paranoid mode from genesis: std policy mode `paranoid`, snapshot trust `none`, metered fuel. */
   readonly paranoid?: boolean;
+  /** Genesis limits (Chronolog `GenesisLimits`); omitted fields take Chronolog's defaults. */
+  readonly limits?: CreateLogGenesisOptions['limits'];
 };
 
 export declare function createPageGenesis(options: PageGenesisOptions & {
@@ -105,10 +126,28 @@ export declare function openPageGenesis(options: PageGenesisOptions & {
   readonly seededVersion?: HostApplication['seededVersion'];
 }>;
 
+export declare function installPrivateReducers(
+  session: ApplicationSession,
+  seed: PrivateReducerSeed | null | undefined,
+  options?: {
+    readonly group?: string;
+    readonly operationId?: string;
+    readonly peers?: AuthorityClient;
+    readonly signal?: AbortSignal;
+  },
+): Promise<{
+  readonly installed: boolean;
+  readonly changedImports?: readonly string[];
+  readonly changedTopics?: readonly string[];
+}>;
+
 export type AdmissionPhase = 'admitted' | 'waiting-admission' | 'waiting-approval' | 'waiting-keys' | 'removed' | 'closed';
 export interface AdmissionMember {
   readonly publicKey: string;
   readonly self: boolean;
+  readonly accountId?: string;
+  readonly membershipId?: string;
+  readonly observation?: MemberRecord['observation'];
   readonly reader: boolean;
   readonly writer: boolean;
   readonly administrator: boolean;
@@ -125,6 +164,10 @@ export interface AdmissionPending {
   readonly issuedAt: number;
   readonly expiresAt: number;
   readonly reason: string | null;
+  /** The device key in groups of four hex digits, to compare with the waiting device's screen. */
+  readonly fingerprint: string;
+  /** Another device of an account that is already a member: approving admits it at this role. */
+  readonly accountRole: 'reader' | 'writer' | 'admin' | null;
 }
 /**
  * A device-view notice. Kinds: `new-device`, `passkey-added` (a passkey keyring joined), `pending`,
@@ -145,10 +188,21 @@ export interface AdmissionState {
   readonly phase: AdmissionPhase;
   /** The page's log id (the keyring derivation and the passkey broker bind to it). */
   readonly logId: string;
+  /** This device's key in groups of four hex digits (what an approving administrator compares). */
+  readonly fingerprint: string;
+  /**
+   * While this device waits: the role its account already holds on the page (another of its
+   * devices is a member), which it joins with once a member admits it, or null.
+   */
+  readonly accountRole: 'reader' | 'writer' | 'admin' | null;
+  /** An administrator declined (removed) this device before it was ever admitted. */
+  readonly denied: boolean;
   /** Passkey keyrings on the log. */
   readonly keyrings: readonly AdmissionKeyring[];
   /** This waiting device can let itself in with a keyring's passkey (`admission.keyring.unlock`). */
   readonly keyringUnlock: boolean;
+  /** Ordinary passkey admission is available for this account (Home-governed accounts use verified sharing). */
+  readonly passkeyUnlock: boolean;
   /** This administrator device can register a passkey keyring (`admission.keyring.enroll`). */
   readonly keyringEnroll: boolean;
   readonly authorityMode: 'attested' | 'open' | 'multisig' | 'custom';
@@ -177,6 +231,10 @@ export interface AdmissionState {
   readonly signalPolicy: SignalPolicyPreset | null;
   /** `$admission.snapshotTrust` on the log. */
   readonly snapshotTrust: SnapshotTrustMode;
+  /** Advisory minimum Chronolog outer-shell SemVer (`$admission.minClientVersion`), or null. */
+  readonly minClientVersion: string | null;
+  /** Set when this client's Chronolog SemVer is older than `minClientVersion` (advisory only). */
+  readonly clientUpgradeRecommended: { readonly current: string; readonly minimum: string } | null;
   readonly epoch: number;
   readonly administrator: boolean;
   readonly canAdmit: boolean;
@@ -252,11 +310,12 @@ export declare function enrollEarly(options: {
   readonly now?: () => number;
 }): Promise<EarlyEnrollment | null>;
 // ---- passkey keyrings (session/keyring.mjs) ----
-/** `account`: one passkey on the service origin (its broker derives a secret per page); `page`: a passkey on the page origin. */
-export type KeyringScope = 'account' | 'page';
+/** `account`: service passkey broker; `page`: page-origin passkey; `home`: E2EE Home Tendril per-page unlock. */
+export type KeyringScope = 'account' | 'page' | 'home';
 export declare const KEYRING_SCOPES: readonly KeyringScope[];
 export declare const KEYRING_SUBJECT: 'keyring';
 export declare const KEYRING_LABEL: string;
+export declare const HOME_KEYRING_LABEL: string;
 export interface KeyringKeys {
   readonly publicKey: string;
   readonly identity: SigningIdentity;
@@ -277,15 +336,20 @@ export declare function keyringMemberRecord(keys: KeyringKeys, scope?: KeyringSc
   readonly scopes: readonly string[]; readonly reader: true; readonly writer: false; readonly administrator: false; readonly publisher: false;
 };
 /** Open the keyring's lockboxes in every flat envelope group, checked against each epoch's `keyCommitment`. */
-export declare function openKeyringBoxes(keysState: unknown, keys: KeyringKeys, logId: string): Promise<{ readonly group: string; readonly epoch: number; readonly key: Uint8Array }[]>;
-/** Sign the keyring's self-admission of `device`: `$admission setMember` plus `$keys grantGroupBoxes` to it, in one public operation. */
+export declare function openKeyringBoxes(keysState: unknown, keys: KeyringKeys, logId: string, getCas?: (hash: string) => Promise<Uint8Array | null>): Promise<{ readonly group: string; readonly epoch: number; readonly key: Uint8Array }[]>;
+/** Sign ordinary attested admission + key delivery; with observed, deviceSigner signs only its own key receipt after verified self-admission. Null opBytes means every epoch box already exists. */
 export declare function signKeyringAdmission(options: {
   readonly logId: string;
   readonly keys: KeyringKeys;
   readonly keysState: unknown;
-  readonly attestation: unknown;
+  /** Public CAS bytes by hash (CAS lockbox sets and grant nodes of large groups); null when not held. */
+  readonly getCas?: (hash: string) => Promise<Uint8Array | null>;
+  readonly attestation?: unknown;
+  readonly observed?: { readonly source: string; readonly generation: string };
+  /** Required with observed; its public key must equal device.publicKey. */
+  readonly deviceSigner?: SigningIdentity;
   readonly device: { readonly publicKey: string; readonly wrapKey?: string; readonly pqWrapKey?: string; readonly label?: string; readonly subject?: string };
   readonly grant: OwnerGrant & { readonly publisher: boolean; readonly scopes?: readonly string[] };
-  readonly now?: number;
-}): Promise<{ readonly opBytes: Uint8Array; readonly keys: { readonly group: string; readonly epoch: number; readonly key: Uint8Array }[] }>;
+  readonly now?: number | bigint;
+}): Promise<{ readonly opBytes: Uint8Array | null; readonly exposures: readonly AdmissionEvidence[]; readonly keys: { readonly group: string; readonly epoch: number; readonly key: Uint8Array }[] }>;
 export declare function composeOwnerExtensions(...extensions: readonly ApplicationOwnerExtensions[]): ApplicationOwnerExtensions;

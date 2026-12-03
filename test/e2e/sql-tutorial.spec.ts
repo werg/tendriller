@@ -5,8 +5,16 @@ import { deletePage, openClaimed, signInFixture } from './local-helpers';
 import { prepareSqlTutorial } from './sql-tutorial-fixture';
 
 async function stock(page: Page, source: number, destination: number) {
-  await expect(page.locator('#stock tr').filter({ has: page.getByRole('link', { name: 'source', exact: true }) })).toHaveText(`source${source}`, { timeout: 30_000 });
-  await expect(page.locator('#stock tr').filter({ has: page.getByRole('link', { name: 'destination', exact: true }) })).toHaveText(`destination${destination}`, { timeout: 30_000 });
+  await expect(page.locator('#stock a.ds-item[data-ds-item="source"]')).toContainText(`${source} unit`, { timeout: 30_000 });
+  await expect(page.locator('#stock a.ds-item[data-ds-item="destination"]')).toContainText(`${destination} unit`, { timeout: 30_000 });
+}
+// Exact change lookup, schema, grants and replay live in ⋯ → Developer tools (#/system/developer).
+async function devTools(page: Page) {
+  await page.evaluate(() => { location.hash = '#/system/developer'; });
+  await expect(page.locator('#result')).toBeVisible({ timeout: 30_000 });
+}
+async function closeSheet(page: Page) {
+  await page.keyboard.press('Escape'); await expect(page.locator('dialog[open]')).toHaveCount(0);
 }
 async function publishedGraph(page: Page, app: { publication: any; publicationVersion: number }) {
   const hosted = await page.evaluate(() => ({
@@ -35,7 +43,7 @@ async function retainUncertainIntent(page: Page, intent: Record<string, unknown>
   }, { intent });
 }
 async function proposalOf(page: Page) {
-  const text = await page.locator('#result').innerText();
+  const text = await page.locator('#result').textContent() ?? '';
   return /^Op ID ([a-f0-9]{64})$/m.exec(text)?.[1];
 }
 
@@ -61,12 +69,13 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
     expect(app.nativePublicKey).not.toBe(browserKey);
     await expect(page.locator('#summary')).not.toContainText('Loading', { timeout: 30_000 });
 
-    await page.locator('#initialize').click();
+    await devTools(page); await page.locator('#initialize').click();
     await expect(page.locator('#result')).toContainText('Stored locally: true', { timeout: 30_000 });
     await expect(page.locator('#result')).toContainText('Materialized locally: accepted', { timeout: 30_000 });
     await stock(page, 10, 0);
     await expect(page.locator('#summary')).toContainText('2 bins · 10 total units');
-    await expect(page.locator('#summary')).toHaveText(/local snapshot [a-f0-9]{12} \(revisable\)/);
+    await expect(page.locator('#summary')).toHaveAttribute('data-snapshot', /^[a-f0-9]{12}$/);
+    await expect(page.locator('#summary')).toHaveAttribute('data-current', 'true');
 
     await test.step('explicit SQL grant for the native key through the starter\'s ordinary permission transaction', async () => {
       const previous = await proposalOf(page);
@@ -75,6 +84,7 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
       await expect.poll(() => proposalOf(page), { timeout: 30_000 }).not.toBe(previous);
       await expect(page.locator('#result')).toContainText('Stored locally: true', { timeout: 30_000 });
       await expect(page.locator('#result')).toContainText('Materialized locally: accepted', { timeout: 30_000 });
+      await closeSheet(page);
     });
     let native = await app.start();
     expect(native.identity.publicKey).toBe(app.nativePublicKey);
@@ -87,9 +97,10 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
       .toEqual([{ id: 'destination', units: 0 }, { id: 'source', units: 10 }]);
 
     await test.step('browser transfer is stored locally and read by the native participant', async () => {
+      await page.locator('#move').click();
       await page.locator('#from').fill('source'); await page.locator('#to').fill('destination'); await page.locator('#units').fill('2');
       await page.locator('#review-balances').click();
-      await page.getByRole('button', { name: 'Store transfer locally' }).click();
+      await page.getByRole('button', { name: 'Move 2 units' }).click();
       await expect(page.locator('#result')).toContainText('Materialized locally: accepted', { timeout: 30_000 });
       await expect.poll(async () => {
         const snapshot = await native.query('inventory', null);
@@ -111,7 +122,8 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
       await expect(page.locator('#public-key')).toHaveValue(browserKey, { timeout: 60_000 });
       await expect(page.locator('#op-id')).toHaveValue(uncertainId);
       await expect(page.locator('#retry')).toBeEnabled({ timeout: 60_000 });
-      await expect(page.getByRole('button', { name: 'Store transfer locally' })).toBeEnabled();
+      await expect(page.locator('#bin-form button[value=add]')).toBeEnabled();
+      await devTools(page);
       await page.locator('#retry').click();
       await expect(page.locator('#result')).toContainText(`Operation ${uncertainId}`, { timeout: 30_000 });
       await expect(page.locator('#result')).toContainText('Materialized locally: accepted', { timeout: 30_000 });
@@ -121,6 +133,7 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
       await page.locator('#inspect').click();
       await expect(page.locator('#result')).toContainText(`Operation ${uncertainId}`);
       expect(await proposalOf(page)).toBe(proposal);
+      await closeSheet(page);
       await stock(page, 8, 2);
     });
     await test.step('reopened native SQLite-CAS device reproduces exact state and receipts', async () => {

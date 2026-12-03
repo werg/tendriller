@@ -7,9 +7,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { announceAgentPresence, shouldAgentRespond } from '../shared/helpers/agent-requests.mjs';
-import { consumeNativeEvents, openConsumerCheckpoint } from '../shared/helpers/agent-consumer.mjs';
-import { createCliLifetime } from '../shared/cli-lifetime.mjs';
+import { announceAgentPresence, shouldAgentRespond } from '@tendriller/kit/helpers/agent-requests';
+import { consumeNativeEvents, openConsumerCheckpoint } from '@tendriller/kit/helpers/agent-consumer';
+import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
 
 const review = () => Object.assign(Error('AGENT_CONSUMER_REVIEW_REQUIRED: reconcile the retained in-progress handler result before resuming.'),
   { code: 'AGENT_CONSUMER_REVIEW_REQUIRED' });

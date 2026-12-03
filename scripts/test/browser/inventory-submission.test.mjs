@@ -16,13 +16,23 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const session = root + 'node_modules/@chronolog/peer-session/index.mjs';
 
 async function bundles() {
+  const updates = await build({ entryPoints: [root + 'runtime/src/updates.ts'], bundle: true, write: false, format: 'iife', globalName: 'FixtureUpdates',
+    plugins: [{ name: 'publication-notices', setup(builder) {
+      builder.onResolve({ filter: /contract\/publication-watch\.mjs$/ }, () => ({ path: 'watch', namespace: 'fixture-watch' }));
+      builder.onLoad({ filter: /.*/, namespace: 'fixture-watch' }, () => ({ contents: `export function watchPublicationUpdates({onCurrent}) { window.fixturePublicationNotice = onCurrent; return {close(){}}; }` }));
+    } }] });
   const transport = await build({ entryPoints: [root + 'runtime/src/transport.ts'], bundle: true, write: false, format: 'iife', globalName: 'FixtureTransport',
     plugins: [{ name: 'public-transport', setup(builder) {
       builder.onResolve({ filter: /session\/transport-diagnostics\.mjs$/ }, () => ({ path: root + 'dist/sdk/session/transport-diagnostics.mjs' }));
     } }] });
-  const page = await build({ entryPoints: [root + 'docs/tutorial/templates/inventory/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
+  const page = await build({ entryPoints: [root + 'test/fixtures/templates/inventory/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
     plugins: [{ name: 'current-contract-fixture', setup(builder) {
-      builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches|home-unlock|home-sharing)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/kit(\/.*)?$/ }, args => {
+        const sub = args.path.slice('@tendriller/kit'.length);
+        const mapped = !sub ? 'index.mjs' : sub === '/starter-bar' ? 'ui/public-starter-bar.mjs' : `${sub.slice(1)}.mjs`;
+        return { path: root + 'docs/tutorial/shared/' + mapped };
+      });
       builder.onResolve({ filter: /^@tendriller\/core\/browser-owner$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       builder.onResolve({ filter: /^@tendriller\/core\/authority$/ }, () => ({ path: root + 'contract/authority.mjs' }));
       // The real peer-session view store and live view; only the backend registration is a no-op.
@@ -51,6 +61,7 @@ async function bundles() {
           // A tiny deterministic domain: only the commands the page issues in these scenarios.
           const run = op => {
             if (op.name === 'initialize') { store.initialized = true; store.stock = { destination: 0, source: 10 }; op.materialized = { outcome: 'accepted', rejectionCode: null }; }
+            else if (op.name === 'addBin') { store.stock[op.input.id] = op.input.units; op.materialized = { outcome: 'accepted', rejectionCode: null }; }
             else if (op.name === 'transfer') {
               const { from, to, units, expectedSource, expectedDestination, transferId } = op.input;
               const ok = store.initialized && store.stock[from] === expectedSource && store.stock[to] === expectedDestination && store.stock[from] >= units;
@@ -119,7 +130,7 @@ async function bundles() {
         }
       ` }));
     } }] });
-  return { transport: transport.outputFiles[0].text, page: page.outputFiles[0].text, html: await readFile(root + 'docs/tutorial/templates/inventory/index.html') };
+  return { updates: updates.outputFiles[0].text, transport: transport.outputFiles[0].text, page: page.outputFiles[0].text, html: await readFile(root + 'test/fixtures/templates/inventory/index.html') };
 }
 
 const built = await bundles();
@@ -141,12 +152,15 @@ async function open(t, context) {
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
   const runtimeFixture = () => {
+    window.fixtureReloads = 0;
+    window.fixtureUpdates = FixtureUpdates.watchPublicationUpdates({ base: '/', version: 1, publication: {} },
+      { pinned: false, watch: true, reload: () => { window.fixtureReloads++; } });
     window.tendril = { transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
       host: { peers: { application: async () => ({ authority: null }), challenge: async () => { throw Error('not used'); } } },
       publication: { saveOffline: async () => ({ id: 'fixture-publication' }) }, ready() { window.tendrilReady = true; },
       sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {} } };
   };
-  await page.addInitScript({ content: built.transport + ';(' + runtimeFixture.toString() + ')();' });
+  await page.addInitScript({ content: built.updates + ';' + built.transport + ';(' + runtimeFixture.toString() + ')();' });
   await page.goto(url);
   return { page, errors, context };
 }
@@ -154,30 +168,45 @@ async function open(t, context) {
 // runtime told it is ready. An enabled Save button alone proves none of that (a throwing startup can leave it enabled).
 async function ready(page) {
   await page.waitForFunction(() => window.tendrilReady === true && window.fixture);
-  await page.waitForFunction(() => document.querySelector('#session-status').textContent.includes('Local signing/storage ready'));
+  await page.waitForFunction(() => document.querySelector('#session-status')?.dataset.ready === 'author');
 }
 const enabled = (page, selector) => page.locator(selector).isEnabled();
 const diagnostics = page => page.evaluate(() => JSON.parse(document.getElementById('tendriller-diagnostics').textContent));
+const summary = page => page.evaluate(() => { const d = document.querySelector('#summary').dataset; return `${d.bins ?? ''} bins · ${d.units ?? ''} units`; });
+const units = (page, id) => page.locator(`#stock a.ds-item[data-ds-item="${id}"]`).textContent();
+const developer = async page => { await page.evaluate(() => { location.hash = '#/system/developer'; }); await page.locator('#result').waitFor(); };
+async function moveUnits(page, from, to, n) {
+  await page.locator('#move').click();
+  await page.locator('#from').fill(from); await page.locator('#to').fill(to); await page.locator('#units').fill(String(n));
+  await page.locator('#review-balances').click();
+  await page.locator('#transfer button[type=submit]').click();
+}
+async function initialize(page) {
+  await page.waitForFunction(() => document.querySelector('#stock .ds-empty'));
+  await page.locator('#stock').getByRole('button', { name: 'Create starter bins' }).click();
+  await page.waitForFunction(() => document.querySelector('#summary').dataset.bins === '2');
+}
 
 test('the whole page startup runs: owner attached, diagnostics mounted, live view installed and no opening failure', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   await ready(page);
-  const status = await page.locator('#session-status').textContent();
-  assert.doesNotMatch(status, /Local opening failed/);
-  assert.match(status, /Local signing\/storage ready · 0 peers/);
+  assert.equal(await page.locator('#session-status').getAttribute('data-peers'), '0');
+  assert.equal(await page.locator('#session-status').evaluate(node => node.closest('.banner').hidden), true, 'nothing to say while all is well');
   assert.equal(await page.locator('#tendriller-diagnostics-panel').count(), 1, 'the diagnostics panel is mounted by the page, not a bare identifier');
   const state = await diagnostics(page);
   assert.equal(state.localOwnerStatus, 'open');
   assert.deepEqual(state.sessionStatus, { phase: 'ready', canAuthor: true, connectedPeers: 0 });
   assert.equal(await page.locator('#public-key').inputValue(), 'b'.repeat(64));
-  // Before the ordinary initialize transaction there are no tables yet: empty catalog renders cleanly and Save stays available.
-  await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('0 bins · 0 total units'));
-  assert.equal(await enabled(page, '#initialize'), true);
+  // Before the ordinary initialize transaction there are no tables yet: the empty state offers starter bins and adding stays available.
+  await page.waitForFunction(() => document.querySelector('#summary').dataset.bins === '0');
+  assert.match(await page.locator('#summary').textContent(), /0 bins · 0 total units/);
+  assert.equal(await enabled(page, '#bin-form button[value=add]'), true);
   // The live view is installed, not just Save enabled: the stored DDL/DML transaction renders its rows.
-  await page.locator('#initialize').click();
-  await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('2 bins · 10 total units'));
+  await initialize(page);
+  assert.equal(await summary(page), '2 bins · 10 units');
+  await developer(page);
   assert.match(await page.locator('#result').textContent(), /Stored locally: true/);
-  assert.equal(await page.locator('#stock tr').count(), 2);
+  assert.equal(await page.locator('#stock a.ds-item').count(), 2);
   assert.equal(await page.locator('#view-error').isHidden(), true);
   assert.deepEqual(errors, []);
 });
@@ -185,34 +214,35 @@ test('the whole page startup runs: owner attached, diagnostics mounted, live vie
 test('a status callback after canAuthor toggles cannot abort startup, and the live view keeps rendering new work', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   await ready(page);
-  await page.locator('#initialize').click();
-  await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('2 bins'));
+  await initialize(page);
   // Keys leave and return: every status callback updates the page, the diagnostics and the Save gate without throwing.
   await page.evaluate(() => fixture.canAuthor(false));
-  await page.waitForFunction(() => document.querySelector('#session-status').textContent.includes('Not admitted yet'));
-  assert.equal(await enabled(page, '#initialize'), false);
+  await page.waitForFunction(() => document.querySelector('#session-status').textContent.includes('isn’t part of the inventory yet'));
+  assert.equal(await enabled(page, '#bin-form button[value=add]'), false);
   assert.equal((await diagnostics(page)).sessionStatus.canAuthor, false);
   await page.evaluate(() => { fixture.canAuthor(true); fixture.peers(2); });
-  await page.waitForFunction(() => document.querySelector('#session-status').textContent.includes('2 peers'));
-  assert.equal(await enabled(page, '#initialize'), true);
-  await page.locator('#from').fill('source'); await page.locator('#to').fill('destination'); await page.locator('#units').fill('2');
-  await page.locator('#review-balances').click();
-  await page.getByRole('button', { name: 'Store transfer locally' }).click();
-  await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('2 bins · 10 total units') && document.querySelector('#stock tr:nth-child(2) td:nth-child(2)')?.textContent === '8');
-  assert.match(await page.locator('#result').textContent(), /Materialized locally: accepted/);
+  await page.waitForFunction(() => document.querySelector('#session-status').dataset.peers === '2');
+  assert.equal(await enabled(page, '#bin-form button[value=add]'), true);
+  await moveUnits(page, 'source', 'destination', 2);
+  await page.waitForFunction(() => document.querySelector('#stock a.ds-item[data-ds-item="source"]')?.textContent.includes('8 units'));
+  assert.equal(await summary(page), '2 bins · 10 units');
+  assert.match(await units(page, 'destination'), /2 units/);
   assert.equal(await page.locator('#receipts li').count(), 1);
+  assert.match(await page.locator('#receipts').textContent(), /source → destination/);
+  await developer(page);
+  assert.match(await page.locator('#result').textContent(), /Materialized locally: accepted/);
   assert.deepEqual(errors, []);
 });
 
 test('retrying an inspected stored operation with no local intent re-offers the original and never throws or resubmits', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   await ready(page);
-  await page.locator('#initialize').click();
-  await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('2 bins'));
+  await initialize(page);
   // Another view or profile stored this operation; this page has no draft or intent for it.
   const operationId = 'stored-elsewhere';
   await page.evaluate(id => fixture.seed(id, { transferId: 'receipt-elsewhere', from: 'source', to: 'destination', units: 1, expectedSource: 10, expectedDestination: 0 }), operationId);
   assert.equal(await page.evaluate(() => { for (const key of Object.keys(localStorage)) if (key.endsWith(':draft:intents') && key.includes('stored-elsewhere')) return true; return false; }), false);
+  await developer(page);
   await page.locator('#op-id').fill(operationId);
   await page.waitForFunction(() => !document.querySelector('#retry').disabled);
   const before = await page.evaluate(() => fixture.calls.length);
@@ -229,32 +259,53 @@ test('retrying an inspected stored operation with no local intent re-offers the 
   assert.deepEqual(errors, []);
 });
 
-test('an intent retained before any stored acknowledgment survives reload and retries with its exact ID and input once', { timeout: 30000 }, async t => {
-  const { page, errors, context } = await open(t);
+test('an intent retained before any stored acknowledgment waits in Needs attention, survives reload and retries with its exact ID and input once', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t);
   await ready(page);
-  await page.locator('#initialize').click();
-  await page.waitForFunction(() => document.querySelector('#summary').textContent.includes('2 bins'));
+  await initialize(page);
   await page.evaluate(() => fixture.beforeSave(true));
-  await page.locator('#from').fill('source'); await page.locator('#to').fill('destination'); await page.locator('#units').fill('3');
-  await page.locator('#review-balances').click();
-  await page.getByRole('button', { name: 'Store transfer locally' }).click();
-  await page.waitForFunction(() => document.querySelector('#result').textContent.includes('Intent retained but no stored acknowledgment'));
+  await moveUnits(page, 'source', 'destination', 3);
+  const item = page.locator('#outbox li[data-state="unsent"]');
+  await item.waitFor();
+  assert.match(await item.textContent(), /Move 3 units from “source” to “destination”/);
+  assert.match(await item.textContent(), /Intent retained but no stored acknowledgment/);
   const first = (await page.evaluate(() => fixture.calls)).at(-1);
-  const operationId = await page.locator('#op-id').inputValue();
+  const operationId = await item.getAttribute('data-operation-id');
   assert.equal(first.options.operationId, operationId);
-  assert.match(await page.locator('#result').textContent(), new RegExp(operationId));
   await page.reload();
   await ready(page);
-  assert.equal(await page.locator('#op-id').inputValue(), operationId, 'the same original operation ID is selected after reload');
-  await page.waitForFunction(() => !document.querySelector('#retry').disabled);
-  assert.equal(await enabled(page, '#initialize'), true, 'independent Save is not blocked by the uncertain operation');
-  await page.locator('#retry').click();
-  await page.waitForFunction(id => document.querySelector('#result').textContent.includes('Operation ' + id) && document.querySelector('#result').textContent.includes('Stored locally: true'), operationId);
+  await item.waitFor();
+  assert.equal(await item.getAttribute('data-operation-id'), operationId, 'the same original change waits after reload');
+  assert.equal(await enabled(page, '#bin-form button[value=add]'), true, 'independent Save is not blocked by the uncertain operation');
+  await page.evaluate(() => fixture.beforeSave(false));
+  await page.locator(`#outbox [data-retry="${operationId}"]`).click();
+  await page.waitForFunction(() => document.querySelector('#outbox').hidden);
   const retried = (await page.evaluate(() => fixture.calls)).filter(call => call.name === 'transfer');
   assert.equal(retried.length, 1, 'one submission on this reload: the exact retained intent');
   assert.equal(retried[0].options.operationId, operationId);
   assert.deepEqual(retried[0].input, first.input, 'the exact original input, with the same transfer receipt ID');
-  assert.match(await page.locator('#result').textContent(), /Materialized locally: accepted/);
   assert.equal(await page.locator('#receipts li').count(), 1);
+  await developer(page);
+  await page.waitForFunction(id => document.querySelector('#result').textContent.includes('Operation ' + id) && document.querySelector('#result').textContent.includes('Materialized locally: accepted'), operationId);
+  assert.deepEqual(errors, []);
+});
+
+
+test('saving a count clears the actual runtime draft guard and releases a deferred publication update', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t);
+  await ready(page); await initialize(page);
+  await page.locator('#bin-id').fill('new-shelf');
+  await page.locator('#bin-units').fill('7');
+  await page.evaluate(() => window.fixturePublicationNotice({ current: 2 }));
+  assert.equal(await page.evaluate(() => window.fixtureUpdates.phase), 'deferred');
+  assert.equal(await page.evaluate(() => window.fixtureReloads), 0);
+  await page.locator('#bin-form button[value=add]').click();
+  await page.waitForFunction(() => window.fixtureReloads === 1).catch(async error => {
+    t.diagnostic(JSON.stringify(await page.evaluate(() => ({ phase: window.fixtureUpdates.phase, reasons: window.fixtureUpdates.reasons, controls: [...document.querySelectorAll('#bin-form input')].map(e => ({ id: e.id, value: e.value, defaultValue: e.defaultValue })), result: document.querySelector('#result')?.textContent }))));
+    throw error;
+  });
+  assert.match(await units(page, 'new-shelf'), /7 units/);
+  assert.equal(await page.locator('#bin-id').inputValue(), '');
+  assert.equal(await page.locator('#bin-units').inputValue(), '0');
   assert.deepEqual(errors, []);
 });

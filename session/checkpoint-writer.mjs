@@ -22,6 +22,7 @@ import { perfCounters } from '@chronolog/peer-session';
 import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { snapshotTrustOf } from './admission.mjs';
 import { readinessOf } from './readiness.mjs';
+import { closeHistoryOnce, evictClosedHistory, restampExcluded } from './history-closing.mjs';
 
 export const CHECKPOINT_DEFAULTS = Object.freeze({
   minOps: 16,
@@ -35,7 +36,8 @@ export const CHECKPOINT_DEFAULTS = Object.freeze({
   deviceFactor: 3,
   msPerOp: 2,
   envelopeBytes: 1024,
-  maxUploadBytes: 15 * 1024 * 1024,
+  // Just under the host's bundle cap (app-snapshot.ts MAX_SNAPSHOT_BYTES, 32 MiB).
+  maxUploadBytes: 31 * 1024 * 1024,
   dailyBudgetBytes: 64 * 1024 * 1024,
   windowMs: 10_000,
   // Write once the host mailbox holds this share of its cap in envelopes no checkpoint covers:
@@ -92,10 +94,12 @@ const finite = (value, fallback) => {
  * One writer per participation controller (one per device: the agent, or a browser's network
  * owner). `upload(bytes)` posts the bundle (`peers.uploadSnapshot`); `onlineAdmins()` counts the
  * administrators online besides this device (from the discovery directory). The writer runs no
- * host round of its own: every reply the caller's rounds receive reaches `observe`.
+ * host round of its own: every reply the caller's rounds receive reaches `observe`. `audit()`
+ * audits a trusted snapshot (default `session.auditSnapshot()`; participation's first fetches the
+ * covered facts its rounds leave on the host: `host-sync.mjs`, `audit`).
  */
 export function createCheckpointWriter({
-  session, upload, onlineAdmins = () => 0, kind = detectWriterKind(), signal,
+  session, upload, onlineAdmins = () => 0, audit = () => session.auditSnapshot(), kind = detectWriterKind(), signal,
   now = () => Date.now(), random = Math.random, setTimer = setTimeout, clearTimer = clearTimeout,
   counters = perfCounters, defaults = CHECKPOINT_DEFAULTS, onEvent,
 } = {}) {
@@ -119,14 +123,10 @@ export function createCheckpointWriter({
     const ready = readinessOf(session).value;
     // Verify mode: any device that can author (`status.canAuthor`); administrators mode: administrators only.
     if (mode === 'administrators' ? ready.access !== 'administrator' : !ready.canAuthor) return false;
-    // A trusted base is readable but still depends on its original administrator's authority.
-    // Only an audit can authorize a fresh seal; readiness.settled alone is not that proof.
-    if (ready.state !== 'own' || ready.control !== 'own') return false;
-    // Only a settled revision (no provisional snapshot or control bundle, history current) whose
-    // fold is idle: no held envelope still undecryptable, no op waiting on a dependency, no
-    // materialization pending, failed or stuck. The bundle's coverage is its folded set, so a
-    // checkpoint taken earlier would only cover less and be superseded at once.
-    return ready.settled && ready.fold === 'idle';
+    // Only a settled revision whose own replay (not provisional or administrator-trusted) holds
+    // both state and control, and whose fold is idle: no held envelope still undecryptable, no op
+    // waiting on a dependency, no materialization pending, failed or stuck.
+    return ready.settled && ready.fold === 'idle' && ready.state === 'own' && ready.control === 'own';
   }
 
   /** Rolling ms per folded op from Chronolog's process-wide materialize timer. */
@@ -203,16 +203,34 @@ export function createCheckpointWriter({
       void Promise.resolve().then(async () => {
         if (kind !== 'agent' && typeof globalThis.navigator?.getBattery === 'function' && !(await globalThis.navigator.getBattery()).charging) return;
         if (closed || signal?.aborted || !needsAudit()) return;
-        emit('audit', { result: await session.auditSnapshot() });
+        emit('audit', { result: await audit() });
       }).catch(() => {}).finally(() => { auditing = false; });
     }, 60_000);
     auditTimer?.unref?.();
   }
 
   /** Evaluate the rule (after a completed host sync). */
+  // History closing (history-closing.mjs): the page's scheduled frontier signer (a member device or
+  // the agent program, never the host) signs a checkpoint on its cadence, and any device re-stamps
+  // its own ops the frontier excluded. Both run after a completed host sync, one at a time.
+  let closingBusy = false;
+  function closeHistory() {
+    if (closingBusy || session.genesis?.privateLog !== false || typeof session.admission?.status !== 'function') return;
+    closingBusy = true;
+    void (async () => {
+      const through = await closeHistoryOnce(session, { now: now() });
+      if (through !== null) emit('history-closed', { closedThroughMs: through.toString() });
+      const restamped = await restampExcluded(session);
+      if (restamped.length) emit('restamped', { count: restamped.length });
+      const evicted = await evictClosedHistory(session);
+      if (evicted) emit('history-evicted', { count: evicted });
+    })().catch(error => emit('history-closing-failed', { message: error?.message ?? String(error) })).finally(() => { closingBusy = false; });
+  }
+
   async function evaluate() {
     if (closed || signal?.aborted || hostOps === null) return;
     lastSyncAt = now();
+    closeHistory();
     if (evaluating || writing) return;
     // Deferred work runs only after this new ordinary round completed, never from a timer.
     if (pending?.due) { const entry = pending; pending = null; void write(entry); return; }

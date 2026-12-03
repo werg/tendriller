@@ -76,6 +76,7 @@ try {
   await new Promise((accept, reject) => {
     child = spawn('docker', ['run', '--rm', '--init', '--name', name, '--label', 'com.tendriller.network-lab=true',
       '--cap-add', 'NET_ADMIN', ...resources.dockerArgs,
+      ...(values['browser-controls'] || application ? ['--shm-size=256m'] : []),
       '--mount', `type=bind,source=${source},target=/lab,readonly`,
       '--mount', `type=bind,source=${resolve(values['node-binary'])},target=/usr/local/bin/node,readonly`,
       '--mount', `type=bind,source=${output},target=/evidence`,

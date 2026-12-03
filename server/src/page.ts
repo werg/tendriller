@@ -6,21 +6,25 @@ import { handleApplication, selectedApplication } from "./application";
 import type { Tendril } from "./tendril";
 import { validOptionalEmail } from "./tendril";
 import { tendrilMeta } from "./agent";
-import { servePageFile, servedVersion, versionFiles, publicationManifest } from "./files";
+import { defaultBranch, servePageFile, servedVersion, versionFiles, publicationManifest } from "./files";
 import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
 import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal, type Principal } from "./access";
-import { isAdministrator, principalKeys } from "./control-state";
+import { canReadBranch, isAdministrator, principalKeys, publicationsBranches, resolveBranchDelivery } from "./control-state";
 import { readControlState } from "./control-replay";
 import { handleManagement } from "./management";
 import { handlePageBranches } from './page-branches';
+import { handleHistoryHead, handleHistorySegment } from './history-archive';
 import { currentIconRaster, iconRasterResponse, iconRasterTag, remoteIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, resolvedSvgResponse } from "./page-icon";
 import { addActivity } from "./activity";
 import { deleteAgentGrant, mirroredAgents, pageAgents, putAgentGrant, setPrimaryAgent } from "./agent-grants";
 import { createJoinCode, listAccountAgents } from "./agents";
 import { handlePageMcp } from "./mcp-participant";
+import { handleCloudParticipantsRequest } from "./cloud-participants";
+import "./steward";
+import { handleHomeAccountRequest } from "./home-account-api";
 import { handlePageConnections } from "./oauth-outbound/routes";
 import { handlePageGroups } from "./groups/org-groups";
 import { publicBase } from "./urls";
@@ -29,6 +33,7 @@ import { renderShell } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { requireWritesOpen } from "./service-state";
 import { admitPageTraffic, controlLaneOf } from "./traffic-budget";
+import { chargesOwner } from "./capacity";
 import { DEFAULT_THEME_COLOR, isEmojiIcon, pageIcons, resolveShortcuts } from "./pwa";
 import { deletePushSubscription, savePushSubscription, validatePushSubscriptionInput, vapidConfig } from "./push";
 import { listActiveBroadcasts } from "./broadcasts";
@@ -36,6 +41,7 @@ import { etagMatches } from "./immutable-cache";
 import { requestTiming } from "./server-timing";
 import { clearPageSessionCookieHeader } from "./accounts/local-auth";
 import { archivedError, autoRestore, hostDataDeleted, isArchived, noteActivity } from "./page-archive";
+import { ephemeralExpiry, keepLocal } from "./lifetime";
 
 /**
  * Page management (links, guests, agent grants, primary agent) is open to the owner account
@@ -68,7 +74,7 @@ function archivedPageResponse(t: Tendril, rest: string, req: Request): Response 
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif;padding:16px;box-sizing:border-box}
 main{max-width:34rem;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1.5rem}h1{font-size:1.35rem;margin:0 0 .5rem}p{color:var(--muted);margin:.5rem 0}a{color:var(--accent)}</style></head>
 <body><main><h1>${name} is archived</h1><p>The account is at its active-page limit, so this page could not be restored automatically.${deleted ? " Its host copy was deleted to save storage; your devices keep their data." : " Nothing was deleted."}</p>
-<p>Archive another page or restore this one from the <a href="${publicBase(t.env)}/dashboard?state=archived">dashboard</a>.${deleted ? " Restoring needs a peer: open this page on a device that has it, or run your agent (<code>tendril page restore</code>)." : ""}</p></main></body></html>`;
+<p>Archive another page or restore this one from <a href="${publicBase(t.env)}/dashboard?state=archived">your archived pages</a>, or open <a href="${publicBase(t.env)}/dashboard/recovery?reason=archived">Home &amp; Account recovery</a>.${deleted ? " Restoring needs a peer: open this page on a device that has it, or run your agent (<code>tendril page restore</code>)." : ""}</p></main></body></html>`;
   return new Response(html, { status: 409, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" } });
 }
 
@@ -117,14 +123,28 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   // generic budget refuses may still pass on the page's control lane (strict per principal),
   // so admission and removal are never starved by other traffic on a busy page.
   const controlSync = rest === "_tendril/sync/control" && req.method === "POST";
-  await admitPageTraffic(t.env, t.tid, t.db.get<string | null>("owner_account", null), controlSync
-    ? { lane: controlLaneOf(t), principal: principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}` }
-    : undefined);
+  // Anonymous visitors' traffic is charged to the page's public budget, never the owner's account.
+  const budget = principal.openPublic ? `public:${t.tid}` : principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}`;
+  await admitPageTraffic(
+    t.env,
+    t.tid,
+    chargesOwner(budget) ? t.db.get<string | null>("owner_account", null) : null,
+    controlSync ? { lane: controlLaneOf(t), principal: budget } : undefined,
+  );
   const signOut = rest === "_tendril/auth/logout" && req.method === "POST";
   if (writes && !signOut && !(upgrade && rest === "_tendril/publication-ready")) await requireWritesOpen(t.env);
   // Guest suspension does not necessarily invalidate this object's SQL.
   const active = principal.role !== "guest" || !principal.accountId || await accountActive(t, principal.accountId);
   if (!active || !currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(t.db.get("disabled", false) ? 403 : 401);
+  // Same-origin escape hatch from any Tendril page to the service's Home & Account recovery screen.
+  if (rest === "_tendril/recovery" && (req.method === "GET" || req.method === "HEAD")) {
+    const rawReason = url.searchParams.get("reason") ?? "";
+    const safeReason = /^[a-z0-9_-]{1,32}$/u.test(rawReason) ? `?reason=${rawReason}` : "";
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `${publicBase(t.env)}/dashboard/recovery${safeReason}`, "Cache-Control": "no-store" },
+    });
+  }
   // An admitted participant opening an archived page restores it when the account has
   // active headroom; otherwise the page explains how to restore it.
   // Only a navigation or real participation (sync) restores it, never a passive reconnect.
@@ -136,7 +156,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
 
   if (!rest.startsWith("_tendril/")) {
     if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method_not_allowed");
-    return servePageFile(t, req, base, rest, principal.role, session?.account_id ?? null, link.id, requestTiming(req));
+    return servePageFile(t, req, base, rest, principal.role, session?.account_id ?? null, link.id, requestTiming(req), principal);
   }
 
   const sub = rest.slice("_tendril/".length);
@@ -150,8 +170,16 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
   if (CAS_MIRROR_ROUTE.test(sub)) return handleCasMirror(t, req, sub, principal);
+  if (sub === 'history/head') return handleHistoryHead(t, req, principal);
+  if (/^history\/segment\/[0-9a-f]{64}$/.test(sub)) return handleHistorySegment(t, req, principal, sub.slice('history/segment/'.length));
   if (sub === "application") return handleApplication(t, req, principal);
   if (sub === 'branches') return handlePageBranches(t, req, principal);
+  // The page-origin form of the owner's lifecycle actions (page-lifecycle.ts): its lifetime, and `keep`.
+  if ((sub === 'lifecycle' && m === 'GET') || (sub === 'lifecycle/keep' && m === 'POST')) {
+    if (!allows(principal, 'page.owner') || !principal.accountId) throw new HttpError(403, 'owner_required', 'Only the page owner can change its lifetime.');
+    if (m === 'GET') return json({ lifetime: t.db.get<string>('lifetime', 'ad_hoc'), expiresAt: ephemeralExpiry(t) }, 200, { 'Cache-Control': 'no-store' });
+    return json(await keepLocal(t, `owner:${principal.accountId}`), 200, { 'Cache-Control': 'no-store' });
+  }
   if (sub === 'manage') {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleManagement(t, req, base, principal);
@@ -159,6 +187,14 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === 'mcp/grants' || sub === 'mcp/connect' || /^mcp\/[A-Za-z0-9_-]{1,128}$/.test(sub)) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handlePageMcp(t, req, sub, principal);
+  }
+  if (sub === 'participants' || sub.startsWith('participants/')) {
+    if (principal.openPublic) throw new HttpError(403, 'forbidden');
+    return handleCloudParticipantsRequest(t, req, sub, principal);
+  }
+  if (sub.startsWith('account/')) {
+    if (principal.openPublic) throw new HttpError(403, 'forbidden');
+    return handleHomeAccountRequest(t, req, url, sub, principal);
   }
   if (sub === 'connections' || sub.startsWith('connections/')) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
@@ -236,7 +272,17 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const reason = form.get("reason");
     if (!reason || !reason.trim() || reason.length > 2000) throw new HttpError(400, "bad_request", "Reason must be 1–2000 characters");
     await t.recordReport("page", session?.account_id ?? null, reason.trim());
-    return new Response("Report received. Thank you.", { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    const html = renderShell({
+      title: "Report received",
+      brand: brandMark(base + "_tendril/brand/", base),
+      brandBase: base + "_tendril/brand/",
+      nav: `<a class="nav-link" href="${base}">Return to page</a>`,
+      footer: "",
+      themeToggle: false,
+      body: `<section class="card"><span class="eyebrow">Report</span><h1>Report received. Thank you.</h1><p class="lead">Your report has been recorded for review.</p><div class="actions"><a class="button" href="${base}">Return to page</a></div></section>`,
+    });
+    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
+      "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'" } });
   }
 
   // Unified page agent roster (non-display authenticated users can read; owner can toggle grants, create join codes, and choose primary).
@@ -328,12 +374,13 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized", "The owner session changed. Sign in again.");
     const created = await createJoinCode(t.env, principal.accountId);
     addActivity(t, { kind: "agent_join_code", summary: "Created a one-time agent join code", by: `owner:${principal.accountId}` });
+    const origin = publicBase(t.env);
     return json({
       ...created,
-      command: `tendril workspace join --code ${created.code} --handle <handle>`,
+      command: `tendril workspace join --service ${origin} --code ${created.code} --handle <handle>`,
       page_id: t.tid,
       page_name: t.db.get("name", "Tendril"),
-      origin: publicBase(t.env),
+      origin,
     }, 201, { "Cache-Control": "no-store" });
   }
   if (sub === "agents/primary" && m === "PUT") {
@@ -380,6 +427,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const label = rawLabel || null;
     const email = validOptionalEmail(b.email);
     const view = typeof b.view === "string" ? b.view.trim() || null : null;
+    if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed $publications route: create the link, then setRoute link:<id> (tendril source route <slug> link:<id> <branch>)");
     if (email !== null && b.role !== "guest") throw new HttpError(400, "bad_request", "Email restriction is only supported on guest invite links");
     const link = await t.createLink(b.role, label, expiresIn, false, () => {
       if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized");
@@ -400,6 +448,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     t.db.run("DELETE FROM links WHERE id = ?", id);
     t.db.del(`link_email:${id}`);
     t.db.del(`link_view:${id}`);
+    t.db.del(`link_invite:${id}`);
     t.db.run("DELETE FROM guest_accounts WHERE link_id = ?", id);
     t.closeLinkSockets(id);
     addActivity(t, { kind: "link", summary: `Revoked ${existing.role} link${existing.label ? ` (${existing.label})` : ""}`, by: `owner:${principal.accountId ?? "unknown"}` });
@@ -433,13 +482,45 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
 
   if (sub === "publication-ready" && m === "GET" && upgrade) return watchPublication(t, req, principal, effectiveKey ?? link.key);
   if (sub === "publication-ready" && m === "HEAD") {
-    return new Response(null, { status: servedVersion(t) > 0 ? 204 : 202, headers: { "Cache-Control": "no-store", "Tendril-Publication-Version": String(servedVersion(t)) } });
+    const requestedBranch = url.searchParams.get("branch")?.trim() || null;
+    if (requestedBranch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
+      throw new HttpError(400, "bad_request", "Invalid branch name");
+    }
+    const decision = resolveBranchDelivery(t, await readControlState(t), principal, requestedBranch);
+    if (!decision.allowed) {
+      throw new HttpError(decision.status, decision.code, decision.message);
+    }
+    const version = servedVersion(t, requestedBranch || decision.personalized ? decision.branch : undefined);
+    return new Response(null, { status: version > 0 ? 204 : 202, headers: { "Cache-Control": "no-store", "Tendril-Publication-Version": String(version) } });
   }
 
   if (sub === "info" && m === "GET") {
-    const v = servedVersion(t);
+    const control = await readControlState(t);
+    const requestedBranch = url.searchParams.get("branch")?.trim() || null;
+    if (requestedBranch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
+      throw new HttpError(400, "bad_request", "Invalid branch name");
+    }
+    const decision = resolveBranchDelivery(t, control, principal, requestedBranch);
+    if (!decision.allowed) {
+      throw new HttpError(decision.status, decision.code, decision.message);
+    }
+    const activeBranch = decision.branch;
+    const v = servedVersion(t, activeBranch);
+    const defBranch = control ? publicationsBranches(control).defaultBranch : defaultBranch(t);
+    const branchMap: Record<string, { version: number; publication: ReturnType<typeof publicationManifest> }> = {};
+    const candidateBranches = control ? Object.keys(publicationsBranches(control).branches) : [activeBranch];
+    for (const b of candidateBranches) {
+      if (!canReadBranch(t, control, principal, b).allowed) continue;
+      const bv = servedVersion(t, b);
+      if (bv > 0 || b === activeBranch) {
+        branchMap[b] = { version: bv, publication: publicationManifest(t, bv, base) };
+      }
+    }
     return json({
       application: selectedApplication(t), id: t.tid, version: v, base,
+      branch: activeBranch,
+      defaultBranch: defBranch,
+      branches: branchMap,
       files: v > 0 ? versionFiles(t, v).map((f) => f.path) : [],
       publication: publicationManifest(t, v, base),
       visibility: {

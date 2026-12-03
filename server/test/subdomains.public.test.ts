@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
+import { isAllowedPageHost } from "../src/hostnames";
 import { route } from "../src/router";
 import { applyPlanToAccount } from "../src/billing/entitlements";
-import { normalizePageSubdomain } from "../src/subdomains";
+import { normalizePageSubdomain, reconcileSubdomainMirrors, setPageSubdomain } from "../src/subdomains";
 import { sha256Hex } from "../src/ids";
 import { BASE, create, inDO, ownerHeaders, req } from "./helpers";
 
@@ -356,14 +357,14 @@ describe("Named page subdomains & bare-domain routing", () => {
     const domainsPro = await route(new Request(`${BASE}/dashboard/domains`, { headers: { Cookie: h.session! } }), env);
     expect(domainsPro.status).toBe(200);
     const proHtml = await domainsPro.text();
-    expect(proHtml).toContain("Save named subdomain");
+    expect(proHtml).toContain("Save subdomain");
     expect(proHtml).toContain("0 / 25");
 
     const billingPro = await route(new Request(`${BASE}/dashboard/billing`, { headers: { Cookie: h.session! } }), env);
     expect(billingPro.status).toBe(200);
     const billingHtml = await billingPro.text();
     expect(billingHtml).toContain("Named page subdomains");
-    expect(billingHtml).toContain("Named subdomains · Manage");
+    expect(billingHtml).toContain("Named subdomains →");
 
     const pricing = await req("/pricing", { anonymous: true });
     expect(pricing.status).toBe(200);
@@ -496,5 +497,81 @@ describe("Named page subdomains & bare-domain routing", () => {
       body: JSON.stringify({ subdomain: "alpha-site", reassign: true }),
     }), env);
     expect(ungrantedMove.status).toBe(403);
+
+    // Move onto an already named destination using the owning account.
+    const move = await route(new Request(`${BASE}/dashboard/domains/subdomains`, {
+      method: "POST",
+      headers: { Cookie: pageA.session!, Origin: BASE, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ tendril_id: pageB.id, subdomain: "alpha-site", reassign: true }),
+    }), env);
+    expect(move.status).toBe(200);
+    expect(await move.json()).toMatchObject({ subdomain: "alpha-site", previous_tendril_id: pageA.id });
+    const rows = await env.ACCOUNTS.prepare("SELECT subdomain, tendril_id FROM page_subdomains WHERE tendril_id IN (?, ?)")
+      .bind(pageA.id, pageB.id).all();
+    expect(rows.results).toEqual([{ subdomain: "alpha-site", tendril_id: pageB.id }]);
   });
+
+  it("grants collision-free semantic <slug>-<id4> subdomains on Free tier without consuming paid vanity slots, and skips them in Paranoid Mode", async () => {
+    const baseDomain = env.PAGE_BASE_DOMAIN;
+    const h = await create({ name: "Seed Page" });
+
+    // Create a second page with semantic_subdomain: true on a Free account
+    const createdRes = await route(new Request(`${BASE}/api/agent/pages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${h.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Tendriller Hub", slug: "tendriller-hub", semantic_subdomain: true }),
+    }), env);
+    expect(createdRes.status).toBe(201);
+    const created = await createdRes.json() as { id: string; subdomain?: string; bare_url?: string };
+    expect(created.subdomain).toBe(`tendriller-hub-${created.id.slice(0, 4)}`);
+    expect(created.bare_url).toBe(`https://tendriller-hub-${created.id.slice(0, 4)}.${baseDomain}/`);
+
+    // Bare root URL routes cleanly on Free tier without 402/pause!
+    await inDO(created.id, (t) => { t.db.set("open_readers", true); });
+    const bareInfo = await route(new Request(`https://${created.subdomain}.${baseDomain}/_tendril/info`), env);
+    expect(bareInfo.status).toBe(200);
+    expect((await bareInfo.json() as any).id).toBe(created.id);
+
+    expect(await isAllowedPageHost(env, `${created.subdomain}.${baseDomain}`, created.id)).toBe(`${created.subdomain}.${baseDomain}`);
+    expect(await isAllowedPageHost(env, `${created.subdomain}.${baseDomain}`, h.id)).toBeNull();
+
+    // Assigning a clean vanity name without -<id4> is still gated on Free tier (402)
+    const vanityAttempt = await route(new Request(`${BASE}/api/agent/pages/${created.id}/subdomain`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${h.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ subdomain: "tendriller-hub" }),
+    }), env);
+    expect(vanityAttempt.status).toBe(402);
+
+    // Paranoid Mode accounts automatically keep opaque random subdomains even when semantic_subdomain: true
+    await env.ACCOUNTS.prepare("UPDATE accounts SET default_paranoid = 1 WHERE id = ?").bind(h.account!).run();
+    const paranoidRes = await route(new Request(`${BASE}/api/agent/pages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${h.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Private Medical Log", slug: "medical-log", semantic_subdomain: true }),
+    }), env);
+    expect(paranoidRes.status).toBe(201);
+    const paranoidPage = await paranoidRes.json() as { id: string; subdomain?: string; bare_url?: string };
+    expect(paranoidPage.subdomain ?? null).toBeNull();
+    expect(paranoidPage.bare_url).toBe(`https://${paranoidPage.id}.${baseDomain}/`);
+  });
+});
+
+it("repairs an interrupted clear and ignores a late mirror delivery", async () => {
+  const page = await create({ name: "Mirror repair" });
+  await applyPlanToAccount(env, page.account!, "pro");
+  await setPageSubdomain(env, page.account!, page.id, "repair-first", "test");
+  const oldRevision = await inDO(page.id, t => t.db.get<number>("subdomain_revision", 0));
+  await env.ACCOUNTS.prepare("DELETE FROM page_subdomains WHERE tendril_id = ?").bind(page.id).run();
+  expect(await inDO(page.id, t => t.activeSubdomain())).toBe("repair-first");
+  await reconcileSubdomainMirrors(env);
+  expect(await inDO(page.id, t => t.activeSubdomain())).toBeNull();
+  const stub = env.TENDRIL.get(env.TENDRIL.idFromName(page.id));
+  const result = await stub.fetch("https://tendril.internal/account/subdomain", {
+    method: "POST", headers: { "Content-Type": "application/json", "x-account-id": page.account! },
+    body: JSON.stringify({ subdomain: "repair-first", revision: oldRevision }),
+  });
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ subdomain: null });
+  expect(await env.ACCOUNTS.prepare("SELECT revision FROM subdomain_mirror_queue WHERE tendril_id = ?").bind(page.id).first()).toBeNull();
 });

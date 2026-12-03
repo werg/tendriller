@@ -301,7 +301,7 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   };
 
   if (options.watch) try {
-    watch = watchPublicationSelection({ base: latestUrl(),
+    watch = watchPublicationSelection({ base: latestUrl(), ...(cfg.branch?.id ? { branch: cfg.branch.id } : {}),
       onCurrent({ current }: { current: number }) {
         if (closed) return;
         const epoch = ++noticeEpoch;
@@ -469,7 +469,8 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
       if (closed) return;
       switching = true;
       try { navigator.serviceWorker?.controller?.postMessage({ t: "publication_refresh" }); } catch {}
-      if (options.pinned) location.assign(documentUrl(cfg, new URL(latestUrl())).href);
+      const explicitBranch = cfg.branch?.base && location.pathname.startsWith(new URL(cfg.branch.base, location.href).pathname);
+      if (options.pinned) location.assign(documentUrl(cfg, new URL(explicitBranch ? cfg.branch!.base : latestUrl(), location.href)).href);
       else reload();
     },
     close() {

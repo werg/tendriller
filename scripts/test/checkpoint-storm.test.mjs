@@ -17,7 +17,7 @@ test('the rule: floor, interval, backstops, benefit against cost, and the upload
   assert.deepEqual(checkpointDecision({ ...base, uOps: 2000 }), { write: true, reason: 'backstop' });
   assert.deepEqual(checkpointDecision({ ...base, uBytes: 8 * 1024 * 1024 }), { write: true, reason: 'backstop' });
   assert.deepEqual(checkpointDecision({ ...base, uMs: 2000 }), { write: true, reason: 'backstop' });
-  assert.deepEqual(checkpointDecision({ ...base, hostOps: -1, uploadBytes: 16 * 1024 * 1024 }), { write: false, reason: 'too_large' });
+  assert.deepEqual(checkpointDecision({ ...base, hostOps: -1, uploadBytes: 32 * 1024 * 1024 }), { write: false, reason: 'too_large' }, 'past the host bundle cap (32 MiB)');
   // Host mailbox fill (sync meta `mailboxBytes` / `mailboxMaxBytes`): past half the cap in uncovered
   // envelopes a checkpoint is written even while the host's last one is recent.
   const cap = 16 * 1024 * 1024;

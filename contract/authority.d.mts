@@ -1,3 +1,5 @@
+/** Base64 characters of asset bytes one publication request carries. */
+export declare const PUBLICATION_PAGE_BASE64: number;
 export interface AuthorityRecord { readonly record: string }
 export interface PublicCasNodePayload { readonly hash: string; readonly bytes: string }
 
@@ -31,6 +33,8 @@ export interface HostApplication {
     readonly version: number;
     readonly entry: string;
     readonly files: readonly { readonly path: string; readonly hash: string; readonly size: number; readonly type: string }[];
+    /** The bootstrap publication's signed `chronolog-tree/v1` of the files. */
+    readonly treeRoot?: string;
   } | null;
   /**
    * With `application({ bootstrap: true })` after genesis: every stored control record, for a
@@ -84,10 +88,15 @@ export interface AuthorityClient {
   submitJoinRequest?(request: AuthorityRecord, options?: AuthorityRequestOptions): Promise<{ readonly accepted: boolean; readonly count: number }>;
   joinRequests?(options?: AuthorityRequestOptions): Promise<{ readonly requests: readonly HostJoinRequestEntry[] }>;
   admissions(options?: AuthorityRequestOptions): Promise<HostAdmissions>;
-  publication(id?: string): Promise<{ readonly opId: string; readonly revision: number; readonly version: number; readonly release: unknown; readonly finalized: boolean } | null>;
+  publication(id?: string, options?: { readonly branch?: string }): Promise<{ readonly opId: string; readonly branch?: string; readonly revision: number; readonly version: number; readonly release: unknown; readonly finalized: boolean } | null>;
+  /** Publishes a release; assets beyond one request are staged in pages first (action `stage`). */
   publish(op: AuthorityRecord, assets: readonly { readonly hash: string; readonly bytes: string }[]): Promise<unknown>;
-  /** On-log `$admission` group rules as the host mirrors them, plus companion attestations and pending departures. */
-  groups?(options?: AuthorityRequestOptions): Promise<{ readonly rules: readonly unknown[]; readonly group_attestations: readonly unknown[]; readonly departures: readonly unknown[] }>;
+  /**
+   * On-log `$admission` group rules as the host mirrors them; for administrators also `refreshes`
+   * (newer host attestations for members whose verified groups changed, to submit as `$admission`
+   * `refreshAttestation`) and pending signed org departures.
+   */
+  groups?(options?: AuthorityRequestOptions): Promise<{ readonly rules: readonly unknown[]; readonly refreshes: readonly unknown[]; readonly departures: readonly unknown[] }>;
   ackDeparture?(publicKey: string, options?: AuthorityRequestOptions): Promise<{ readonly cleared: boolean }>;
   notarizeFrontier?(options?: AuthorityRequestOptions): Promise<HostNotaryCheckpointResponse>;
 }

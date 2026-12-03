@@ -14,18 +14,24 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { basename, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { publishReducers } from './reducer-publish.mjs';
 
 export const TEMPLATE_FILE = 'template.json';
 export const INSTANCE_FILE = 'instance.json';
+export const PAGE_MANIFEST_FILE = 'tendril.json';
 export const TEMPLATE_FORMAT = 'tendriller-template/v1';
 export const INSTANCE_FORMAT = 'tendriller-page-instance/v1';
+export const PAGE_MANIFEST_FORMAT = 'tendriller-page/v1';
 const NAME = /^[a-z][a-z0-9-]{0,47}$/u;
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const PARAM = /^[a-z][A-Za-z0-9_]{0,47}$/u;
 const PARAM_TYPES = new Set(['string', 'number', 'boolean', 'list']);
-const CODE_FILES = Object.freeze(['agent.mjs', 'setup.mjs', 'build.mjs', 'publish.mjs']);
+const CODE_FILES = Object.freeze(['agent.mjs', 'build.mjs']);
+const hasTemplateCode = dir =>
+  (existsSync(join(dir, PAGE_MANIFEST_FILE)) && existsSync(join(dir, 'domain.mjs')))
+  || (CODE_FILES.every(file => existsSync(join(dir, file))) && (existsSync(join(dir, 'setup.mjs')) || existsSync(join(dir, 'domain.mjs'))));
 const SKIP = new Set(['dist', 'node_modules', '.DS_Store']);
 const failure = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -63,6 +69,18 @@ export function validateManifest(value, name) {
   }
   const page = value.page ?? {};
   if (typeof page !== 'object' || Array.isArray(page) || Object.keys(page).some(key => !['name', 'icon', 'themeColor'].includes(key))) throw failure('template_invalid', `${where} "page" takes name, icon and themeColor.`);
+  if (value.presets !== undefined) {
+    if (!value.presets || typeof value.presets !== 'object' || Array.isArray(value.presets)) throw failure('template_invalid', `${where} "presets" must be an object.`);
+    for (const [presetKey, preset] of Object.entries(value.presets)) {
+      if (!NAME.test(presetKey) || !preset || typeof preset !== 'object' || Array.isArray(preset)) throw failure('template_invalid', `${where} preset "${presetKey}" must be a valid object.`);
+      if (preset.page !== undefined && (!preset.page || typeof preset.page !== 'object' || Array.isArray(preset.page) || Object.keys(preset.page).some(key => !['name', 'icon', 'themeColor'].includes(key)))) {
+        throw failure('template_invalid', `${where} preset "${presetKey}" page takes name, icon and themeColor.`);
+      }
+      if (preset.params !== undefined && (!preset.params || typeof preset.params !== 'object' || Array.isArray(preset.params))) {
+        throw failure('template_invalid', `${where} preset "${presetKey}" params must be an object.`);
+      }
+    }
+  }
   return value;
 }
 
@@ -87,48 +105,211 @@ function coerceParam(key, spec, raw, where = 'param') {
   return value;
 }
 
+export const REPO_TEMPLATES_SUBDIR = join('.tendriller', 'templates');
 const templatesDir = root => join(root, 'templates');
+const repoTemplatesDir = repoRoot => join(repoRoot, REPO_TEMPLATES_SUBDIR);
 
-/** The manifests in this workspace, resolved through `extends`, sorted by name. */
-export async function listTemplates(root) {
-  const entries = await readdir(templatesDir(root), { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-  const out = [];
-  for (const entry of entries.filter(item => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!existsSync(join(templatesDir(root), entry.name, TEMPLATE_FILE))) continue;
-    const template = await loadTemplate(root, entry.name);
-    out.push(summary(template));
+/** Walk upward from `cwd` to locate the enclosing Git repository root (or `.tendriller/templates` root), or null. */
+export function detectRepoRoot(cwd = process.cwd()) {
+  let current = resolve(cwd);
+  for (;;) {
+    if (existsSync(join(current, '.git')) || existsSync(join(current, REPO_TEMPLATES_SUBDIR))) return current;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
   }
+}
+
+const SCOPE_RANK = Object.freeze({ repo: 0, workspace: 1, builtin: 2 });
+
+/**
+ * Built-in starter templates shipped inside `@tendriller/kit/templates/`.
+ * Enables standalone SEA binaries and workspaces without a copied `templates/` folder
+ * to discover, instantiate, extend, and build the core templates offline.
+ */
+export function builtinTemplatesDir(workspaceRoot) {
+  if (process.env.TENDRIL_SEA_RUNTIME_DIR) {
+    const seaTemplates = join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules', '@tendriller', 'kit', 'templates');
+    if (existsSync(seaTemplates)) return seaTemplates;
+  }
+  const wsKit = join(resolve(workspaceRoot), 'node_modules', '@tendriller', 'kit', 'templates');
+  if (existsSync(wsKit)) return wsKit;
+  try {
+    const pkg = createRequire(import.meta.url).resolve('@tendriller/kit/package.json');
+    const dir = join(dirname(pkg), 'templates');
+    if (existsSync(dir)) return dir;
+  } catch { /* @tendriller/kit not installed alongside CLI */ }
+  return null;
+}
+
+function templateSearchRoots(workspaceRoot, { repoRoot } = {}) {
+  const roots = [];
+  const resolvedWs = resolve(workspaceRoot);
+  if (repoRoot) {
+    const resolvedRepo = resolve(repoRoot);
+    roots.push({ scope: 'repo', dir: repoTemplatesDir(resolvedRepo), repoRoot: resolvedRepo });
+  }
+  const wsDir = templatesDir(resolvedWs);
+  roots.push({ scope: 'workspace', dir: wsDir, repoRoot: null });
+  const builtinDir = builtinTemplatesDir(resolvedWs);
+  if (builtinDir && resolve(builtinDir) !== resolve(wsDir)) {
+    roots.push({ scope: 'builtin', dir: builtinDir, repoRoot: null });
+  }
+  return roots;
+}
+
+// A process may have stopped between the two directory renames of a template update.
+export function installedTemplateDir(root, name) {
+  const current = join(root, name);
+  const previous = join(root, '.install', name, 'previous');
+  return !existsSync(current) && existsSync(previous) ? previous : current;
+}
+
+export async function installedTemplateNames(root) {
+  async function names(dir) {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    return entries.filter(item => item.isDirectory() && !item.name.startsWith('.')).map(item => item.name);
+  }
+  return [...new Set([...(await names(root)), ...(await names(join(root, '.install')))])].sort();
+}
+
+function findTemplateLocation(workspaceRoot, name, { repoRoot } = {}) {
+  for (const source of templateSearchRoots(workspaceRoot, { repoRoot })) {
+    const dir = installedTemplateDir(source.dir, name);
+    if (existsSync(join(dir, TEMPLATE_FILE))) {
+      return { ...source, directory: dir };
+    }
+  }
+  return null;
+}
+
+/** The manifests across repo (`.tendriller/templates/`), workspace (`templates/`), and built-in (`@tendriller/kit/templates/`), resolved through `extends`. */
+export async function listTemplates(workspaceRoot, { repoRoot } = {}) {
+  const seen = new Set();
+  const out = [];
+  for (const source of templateSearchRoots(workspaceRoot, { repoRoot })) {
+    for (const name of await installedTemplateNames(source.dir)) {
+      if (seen.has(name)) continue;
+      if (!existsSync(join(installedTemplateDir(source.dir, name), TEMPLATE_FILE))) continue;
+      seen.add(name);
+      const template = await loadTemplate(workspaceRoot, name, { repoRoot });
+      out.push(summary(template));
+    }
+  }
+  out.sort((a, b) => {
+    const diff = (SCOPE_RANK[a.scope] ?? 9) - (SCOPE_RANK[b.scope] ?? 9);
+    if (diff !== 0) return diff;
+    return a.name.localeCompare(b.name);
+  });
   return out;
 }
 
 const summary = template => ({
-  name: template.name, version: template.version, title: template.manifest.title, description: template.manifest.description,
+  name: template.name, version: template.version, scope: template.scope ?? 'workspace',
+  ...(template.repoRoot ? { repo: template.repoRoot } : {}),
+  title: template.manifest.title, description: template.manifest.description,
   ...(template.manifest.icon ? { icon: template.manifest.icon } : {}),
   session: template.manifest.session === true,
   ...(template.manifest.choose ? { choose: template.manifest.choose } : {}),
+  ...(template.manifest.presets && Object.keys(template.manifest.presets).length ? {
+    presets: Object.fromEntries(Object.entries(template.manifest.presets).map(([k, v]) => [k, {
+      ...(v.title ? { title: v.title } : {}),
+      ...(v.description ? { description: v.description } : {}),
+      ...(v.icon ? { icon: v.icon } : {}),
+      ...(v.choose ? { choose: v.choose } : {}),
+    }])),
+  } : {}),
   ...(template.chain.length > 1 ? { extends: template.chain[1] } : {}),
   params: Object.fromEntries(Object.entries(template.manifest.params).map(([key, spec]) => [key, { type: spec.type, ...(spec.default === undefined ? {} : { default: spec.default }), ...(spec.description ? { description: spec.description } : {}), ...(spec.required ? { required: true } : {}) }])),
 });
 
+function presetOverlayManifest(baseName, baseManifest, presetKey, aliasName) {
+  const preset = baseManifest.presets?.[presetKey];
+  if (!preset) return null;
+  const params = {};
+  for (const [key, val] of Object.entries(preset.params ?? {})) {
+    const baseSpec = baseManifest.params?.[key];
+    params[key] = baseSpec ? { ...baseSpec, default: val } : { type: Array.isArray(val) ? 'list' : typeof val, default: val };
+  }
+  return {
+    format: TEMPLATE_FORMAT,
+    name: aliasName,
+    version: baseManifest.version,
+    title: preset.title ?? baseManifest.title,
+    description: preset.description ?? baseManifest.description,
+    ...(preset.icon ? { icon: preset.icon } : {}),
+    ...(preset.choose ? { choose: preset.choose } : {}),
+    extends: baseName,
+    params,
+    ...(preset.page ? { page: preset.page } : {}),
+  };
+}
+
+async function resolveVirtualPreset(workspaceRoot, name, { repoRoot, resolving }) {
+  const idx = name.indexOf('-');
+  if (idx <= 0 || idx === name.length - 1) return null;
+  for (let pos = idx; pos > 0 && pos < name.length - 1; pos = name.indexOf('-', pos + 1)) {
+    const baseName = name.slice(0, pos);
+    const presetKey = name.slice(pos + 1);
+    const loc = findTemplateLocation(workspaceRoot, baseName, { repoRoot });
+    if (!loc) continue;
+    const { manifest: baseManifest } = await loadTemplate(workspaceRoot, baseName, { repoRoot, resolving });
+    if (!baseManifest?.presets?.[presetKey]) continue;
+    const overlay = presetOverlayManifest(baseName, baseManifest, presetKey, name);
+    if (overlay) return { loc, baseName, presetKey, overlay };
+  }
+  return null;
+}
+
 /**
- * One template resolved through its `extends` chain: the merged manifest (child params and
- * page defaults override the base), the folder holding the code (the first template in the
- * chain with agent.mjs), and a digest over every file of every template in the chain.
+ * One template resolved through its `extends` chain across repo `.tendriller/templates/`
+ * (higher precedence) and workspace `templates/`. Supports inline `presets` (`--preset <name>`
+ * as well as `<base>-<preset>` aliases such as `session-review` for backwards compatibility).
  */
-export async function loadTemplate(root, name) {
+export async function loadTemplate(workspaceRoot, name, { repoRoot, preset, resolving = new Set() } = {}) {
   if (typeof name !== 'string' || !NAME.test(name)) throw failure('template_unknown', 'Name a template with lowercase letters, digits and dashes; see tendril template list.');
-  const chain = [], manifests = [];
+  if (preset !== undefined && preset !== null && preset !== '') {
+    const presetKey = String(preset).trim().toLowerCase();
+    if (!NAME.test(presetKey)) throw failure('template_preset_unknown', `Invalid preset "${preset}".`);
+    const base = await loadTemplate(workspaceRoot, name, { repoRoot });
+    if (!base.manifest.presets?.[presetKey]) {
+      const known = Object.keys(base.manifest.presets ?? {});
+      throw failure('template_preset_unknown', `Template ${name} has no preset "${presetKey}".${known.length ? ` Available presets: ${known.join(', ')}.` : ''}`);
+    }
+    return loadTemplate(workspaceRoot, `${name}-${presetKey}`, { repoRoot });
+  }
+  if (resolving.has(name)) throw failure('template_invalid', `Circular template preset inheritance through ${name}.`);
+  const ancestors = new Set(resolving).add(name);
+  const chain = [], chainDirs = [], manifests = [];
+  let primaryScope = 'workspace', usedRepoRoot = null;
   for (let current = name; current;) {
     if (chain.includes(current)) throw failure('template_invalid', `templates/${name} extends itself through ${chain.join(' -> ')}.`);
     if (chain.length >= 4) throw failure('template_invalid', `templates/${name} extends more than four levels.`);
-    const manifest = await readJson(join(templatesDir(root), current, TEMPLATE_FILE), true);
-    if (!manifest) throw failure('template_unknown', chain.length ? `templates/${chain.at(-1)} extends ${current}, which has no ${TEMPLATE_FILE}.` : `No template ${name} (templates/${name}/${TEMPLATE_FILE}); see tendril template list.`);
+    const loc = findTemplateLocation(workspaceRoot, current, { repoRoot });
+    if (!loc) {
+      const virtual = await resolveVirtualPreset(workspaceRoot, current, { repoRoot, resolving: ancestors });
+      if (virtual) {
+        if (chain.length === 0) primaryScope = virtual.loc.scope;
+        if (virtual.loc.repoRoot) usedRepoRoot = virtual.loc.repoRoot;
+        chain.push(current); chainDirs.push(null); manifests.push(virtual.overlay);
+        current = virtual.baseName;
+        continue;
+      }
+      throw failure('template_unknown', chain.length ? `templates/${chain.at(-1)} extends ${current}, which has no ${TEMPLATE_FILE}.` : `No template ${name} (templates/${name}/${TEMPLATE_FILE}); see tendril template list.`);
+    }
+    const manifest = await readJson(join(loc.directory, TEMPLATE_FILE), true);
+    if (!manifest) throw failure('template_unknown', `No template ${current} (${join(loc.directory, TEMPLATE_FILE)}).`);
     validateManifest(manifest, current);
-    chain.push(current); manifests.push(manifest);
+    if (chain.length === 0) primaryScope = loc.scope;
+    if (loc.repoRoot) usedRepoRoot = loc.repoRoot;
+    chain.push(current); chainDirs.push(loc.directory); manifests.push(manifest);
     current = manifest.extends;
   }
-  const codeName = chain.find(item => CODE_FILES.every(file => existsSync(join(templatesDir(root), item, file))));
-  if (!codeName) throw failure('template_invalid', `No template in ${chain.join(' -> ')} has page source (${CODE_FILES.join(', ')}).`);
+  const codeIndex = chainDirs.findIndex(dir => dir && hasTemplateCode(dir));
+  if (codeIndex < 0) throw failure('template_invalid', `No template in ${chain.join(' -> ')} has page source (tendril.json + domain.mjs, or agent.mjs + build.mjs + setup.mjs/domain.mjs).`);
   const merged = { ...manifests.at(-1) };
   merged.params = {};
   merged.page = {};
@@ -138,16 +319,19 @@ export async function loadTemplate(root, name) {
     Object.assign(merged.page, manifest.page ?? {});
   }
   merged.name = name; merged.version = manifests[0].version;
-  return Object.freeze({ name, version: manifests[0].version, chain: Object.freeze(chain), manifest: merged,
-    directory: join(templatesDir(root), name), codeDirectory: join(templatesDir(root), codeName), codeName,
-    digest: await templateDigest(root, chain) });
+  const primaryDir = chainDirs.find(Boolean);
+  return Object.freeze({ name, version: manifests[0].version, scope: primaryScope, repoRoot: usedRepoRoot, chain: Object.freeze(chain), manifest: merged,
+    directory: primaryDir, codeDirectory: chainDirs[codeIndex], codeName: chain[codeIndex],
+    digest: await templateDigest(workspaceRoot, chain, { chainDirs }) });
 }
 
 /** SHA-256 over the relative path and bytes of every file in every template of `chain`. */
-export async function templateDigest(root, chain) {
+export async function templateDigest(root, chain, { chainDirs } = {}) {
   const hash = createHash('sha256');
-  for (const name of chain) {
-    const base = join(templatesDir(root), name);
+  for (let i = 0; i < chain.length; i++) {
+    const name = chain[i];
+    const base = chainDirs ? chainDirs[i] : join(templatesDir(root), name);
+    if (!base) { hash.update(`${name}\0virtual-preset\n`); continue; }
     for (const path of await filesUnder(base)) hash.update(`${name}/${path}\0${sha256(await readFile(join(base, path)))}\n`);
   }
   return hash.digest('hex');
@@ -235,60 +419,523 @@ export async function findSessionInstance(root, sessionId) {
   return (await listInstances(root)).find(instance => instance.session?.id === sessionId) ?? null;
 }
 
+export const readPageManifest = (root, slug) => readJson(join(root, 'pages', slug, PAGE_MANIFEST_FILE), true);
+
 /**
  * Where a page's Node modules (agent.mjs, setup.mjs, build.mjs, publish.mjs) and source live:
- * its template's code folder for an instance, otherwise pages/<slug>/ itself.
+ * its template's code folder for an instance, otherwise pages/<slug>/ itself (supporting
+ * declarative `tendril.json` pages with zero build/publish/agent shim files).
  */
 export async function pageSource(root, slug) {
   const instance = await readInstance(root, slug);
   if (instance?.format === INSTANCE_FORMAT) {
-    const template = await loadTemplate(root, instance.template);
-    return { kind: 'instance', directory: template.codeDirectory, output: join(root, 'pages', slug, 'dist'), instance, template };
+    const templateRepo = instance.templateRepo ?? instance.session?.repo ?? undefined;
+    const template = await loadTemplate(root, instance.template, { repoRoot: templateRepo });
+    return { kind: 'instance', directory: template.codeDirectory, output: join(root, 'pages', slug, 'dist'), instance, template, manifest: null };
   }
+  const directory = join(root, 'pages', slug);
+  const manifest = await readJson(join(directory, PAGE_MANIFEST_FILE), true);
   // A copied (or ejected) source page keeps building with the params it was created with.
-  const origin = await readJson(join(root, 'pages', slug, 'origin.json'), true);
-  return { kind: 'source', directory: join(root, 'pages', slug), output: join(root, 'pages', slug, 'dist'), instance: null, template: null,
-    ...(origin?.format === INSTANCE_FORMAT ? { params: origin.params ?? {}, origin: { name: origin.template, version: origin.templateVersion } } : {}) };
+  const origin = await readJson(join(directory, 'origin.json'), true);
+  return {
+    kind: manifest?.format === PAGE_MANIFEST_FORMAT ? 'declarative' : 'source',
+    directory,
+    output: join(directory, 'dist'),
+    instance: null,
+    template: null,
+    manifest: manifest?.format === PAGE_MANIFEST_FORMAT ? manifest : null,
+    ...(origin?.format === INSTANCE_FORMAT ? { params: origin.params ?? {}, origin: { name: origin.template, version: origin.templateVersion } } : {}),
+  };
 }
 
-/** True when pages/<slug>/ can run in `tendril agent run` (source or instance). */
+/** True when pages/<slug>/ can run in `tendril agent run` (source, declarative tendril.json, or instance). */
 export function hasPageModule(root, slug) {
-  return existsSync(join(root, 'pages', slug, 'agent.mjs')) || existsSync(instancePath(root, slug));
+  return existsSync(join(root, 'pages', slug, 'agent.mjs'))
+    || existsSync(join(root, 'pages', slug, PAGE_MANIFEST_FILE))
+    || existsSync(instancePath(root, slug));
 }
 
 async function importEsbuild(root) {
   const require = createRequire(join(root, 'package.json'));
-  let path;
-  try { path = require.resolve('esbuild'); }
-  catch { throw failure('esbuild_missing', 'Building a page needs esbuild in this workspace (npm install --save-dev --save-exact esbuild).', 1); }
-  return import(pathToFileURL(path).href);
+  try {
+    return await import(pathToFileURL(require.resolve('esbuild')).href);
+  } catch {
+    // Fall back to the pinned esbuild-wasm already shipped with @tendriller/tools so custom
+    // build.mjs pages do not require installing a separate native esbuild binary.
+    const { loadPageBuilder } = await import('./page-derivation.mjs');
+    return (await loadPageBuilder()).esbuild;
+  }
 }
 
-/** Build one page (instance or source page) into pages/<slug>/dist/ and return that folder. */
-export async function buildWorkspacePage(workspace, slug, { context, signal } = {}) {
-  const source = await pageSource(workspace.root, slug);
-  const page = context ?? await workspace.pageContext(slug, { signal });
+async function importSharedKitModule(root, subpath) {
+  const local = join(root, 'shared', subpath);
+  if (existsSync(local)) return import(pathToFileURL(local).href);
+  const spec = `@tendriller/kit/${subpath.replace(/\.mjs$/u, '')}`;
+  try {
+    const require = createRequire(join(root, 'package.json'));
+    return await import(pathToFileURL(require.resolve(spec)).href);
+  } catch (error) {
+    if (process.env.TENDRIL_SEA_RUNTIME_DIR) {
+      const seaRequire = createRequire(join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'package.json'));
+      return import(pathToFileURL(seaRequire.resolve(spec)).href);
+    }
+    throw error;
+  }
+}
+
+async function pageSourceForDir(root, slug, dir) {
+  const defaultDir = join(root, 'pages', slug);
+  if (resolve(dir) === resolve(defaultDir)) return pageSource(root, slug);
+  const instance = await readJson(join(dir, INSTANCE_FILE), true);
+  if (instance?.format === INSTANCE_FORMAT) {
+    const template = await loadTemplate(root, instance.template);
+    return { kind: 'instance', directory: template.codeDirectory, output: join(defaultDir, 'dist'), instance, template, manifest: null };
+  }
+  const manifest = await readJson(join(dir, PAGE_MANIFEST_FILE), true);
+  const origin = await readJson(join(dir, 'origin.json'), true);
+  return {
+    kind: manifest?.format === PAGE_MANIFEST_FORMAT ? 'declarative' : 'source',
+    directory: dir,
+    output: join(defaultDir, 'dist'),
+    instance: null,
+    template: null,
+    manifest: manifest?.format === PAGE_MANIFEST_FORMAT ? manifest : null,
+    ...(origin?.format === INSTANCE_FORMAT ? { params: origin.params ?? {}, origin: { name: origin.template, version: origin.templateVersion } } : {}),
+  };
+}
+
+/**
+ * How pages/<slug> builds. `bundle`: the one pinned page build (page-derivation.mjs) for a
+ * declarative tendril.json page or a build.mjs exporting `pageBuild = defineStandardBuild(...)`;
+ * `copy`: no build step (the page's files, with index.html at the root); `external`: a custom
+ * build.mjs `buildPage` (trust-only when published). `pageDir` is the folder the commit holds.
+ */
+async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.root, 'pages', slug)) {
+  const source = await pageSourceForDir(workspace.root, slug, pageDir);
+  const buildScript = join(source.directory, 'build.mjs');
+  let declaration = null;
+  if (existsSync(buildScript)) {
+    const module = await import(pathToFileURL(buildScript).href);
+    declaration = module.pageBuild ?? null;
+    if (declaration?.format !== 'tendriller-standard-build/v1') {
+      if (typeof module.buildPage !== 'function') throw failure('page_build_missing', `${buildScript} exports neither pageBuild (defineStandardBuild) nor buildPage.`);
+      return { mode: 'external', reason: 'custom_build', source, publication: pagePublication(source.manifest?.publication), buildPage: module.buildPage };
+    }
+  } else if (!source.manifest) {
+    if (existsSync(join(pageDir, 'index.html'))) return { mode: 'copy', label: slug, params: { root: 'page' }, source, pageDir };
+    throw failure('page_build_missing', `pages/${slug} needs tendril.json, build.mjs, or an index.html.`);
+  }
+  const params = (source.instance ? source.instance.params : source.params) ?? {};
+  const template = source.instance ? { name: source.template.name, version: source.template.version } : source.origin;
+  const { pageConfiguration } = await import('./page-derivation.mjs');
+  const configuration = await pageConfiguration(context, {
+    configuration: {
+      ...(source.manifest?.starter ? { starter: source.manifest.starter } : {}),
+      ...(source.manifest?.upstreamUrl ? { upstreamUrl: source.manifest.upstreamUrl } : {}),
+      ...(declaration?.configuration ? declaration.configuration(context) : {}),
+    },
+    template, params,
+  });
+  const shared = join(workspace.root, 'shared');
+  // The kit `@tendriller/kit/*` imports resolve to: the workspace's shared/ folder, else an installed
+  // @tendriller/kit, else none (a page without kit imports).
+  let sharedDir = existsSync(shared) ? shared : null;
+  if (!sharedDir) { try { sharedDir = dirname(createRequire(join(workspace.root, 'package.json')).resolve('@tendriller/kit/page-build')); } catch { /* no kit installed */ } }
+  if (!sharedDir && process.env.TENDRIL_SEA_RUNTIME_DIR) {
+    const seaKit = join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules', '@tendriller', 'kit');
+    if (existsSync(seaKit)) sharedDir = seaKit;
+  }
+  const workerEntry = existsSync(join(source.directory, 'worker.mjs')) ? 'worker.mjs' : null;
+  // Standalone modules: every *.mjs / *.js directly in each declared folder, in name order.
+  const modules = [];
+  for (const folder of declaration?.modules ?? []) {
+    const entries = await readdir(join(source.directory, folder), { withFileTypes: true }).catch(() => []);
+    modules.push(...entries.filter(item => item.isFile() && /\.(?:mjs|js)$/u.test(item.name)).map(item => `${folder}/${item.name}`).sort());
+  }
+  const copy = (declaration?.copy ?? []).filter(file => existsSync(join(source.directory, file)));
+  const manifestPublication = source.manifest?.publication;
+  const publication = {
+    ...pagePublication(declaration?.publication),
+    ...(manifestPublication == null ? {} : pagePublication(manifestPublication)),
+  };
+  return {
+    mode: 'bundle', source, pageDir, label: declaration?.label ?? source.manifest?.title ?? source.manifest?.name ?? slug,
+    publication,
+    params: { entry: 'page.mjs', workerEntry, configuration, html: { params, pageName: context.page.name ?? '' }, ...(modules.length ? { modules } : {}), ...(copy.length ? { copy } : {}) },
+    collect: { workspaceRoot: workspace.root, pageDir, rootDir: source.directory, entry: 'page.mjs', workerEntry, sharedDir },
+  };
+}
+
+function pagePublication(value) {
+  if (typeof value === 'string') return { mode: value };
+  if (value == null) return { mode: 'auto' };
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw failure('publication_mode_invalid', 'Publication must be a mode or a publication options object.');
+  }
+  return value;
+}
+
+async function buildExternalPage(workspace, page, plan) {
   const { build } = await importEsbuild(workspace.root);
-  const module = await import(pathToFileURL(join(source.directory, 'build.mjs')).href);
-  const options = { bundle: build, root: pathToFileURL(source.directory + '/'), output: pathToFileURL(source.output + '/') };
-  if (source.instance) Object.assign(options, { params: source.instance.params ?? {}, template: { name: source.template.name, version: source.template.version, digest: source.template.digest } });
-  else if (source.params) Object.assign(options, { params: source.params, template: source.origin });
-  const built = await module.buildPage(page, options);
-  return { built: String(built), source, context: page };
+  const { directory, output, instance, template, params, origin } = plan.source;
+  const options = { bundle: build, root: pathToFileURL(directory + '/'), output: pathToFileURL(output + '/') };
+  if (instance) Object.assign(options, { params: instance.params ?? {}, template: { name: template.name, version: template.version, digest: template.digest } });
+  else if (params) Object.assign(options, { params, template: origin });
+  return String(await plan.buildPage(page, options));
 }
 
-/** Sign and upload the built pages/<slug>/dist/ as the page's next `$publications` release. */
-export async function publishWorkspacePage(workspace, slug, { context, source, signal } = {}) {
+/**
+ * Build pages/<slug> into its dist/. A standard or static page runs the one pinned page build
+ * over the files a commit of the page folder would hold, so dist/ is byte-identical to what
+ * `tendril source publish` derives; a custom build.mjs runs as written.
+ */
+export async function buildWorkspacePage(workspace, slug, { context, plan: suppliedPlan, signal } = {}) {
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  let plan;
+  try { plan = suppliedPlan ?? await pageBuildPlan(workspace, slug, page); }
+  catch (cause) {
+    // Fails closed like the build itself: an unprepared page leaves no publishable dist/.
+    await rm((await pageSource(workspace.root, slug)).output, { recursive: true, force: true });
+    throw Object.assign(new Error(`pages/${slug} build failed; no publishable dist/ remains. ${cause.message}`, { cause }), { code: cause.code ?? 'page_build_failed' });
+  }
+  if (plan.mode === 'external') {
+    const built = await buildExternalPage(workspace, page, plan);
+    return { built, source: plan.source, context: page, build: { mode: 'external', verifiable: false, reason: plan.reason } };
+  }
+  const target = publicationTarget(plan);
+  if (target.encrypted) {
+    const { buildTwoLayerPrivatePage, writePageOutput } = await import('./page-derivation.mjs');
+    const built = await buildTwoLayerPrivatePage({
+      workspaceRoot: workspace.root,
+      pageDir: plan.pageDir,
+      rootDir: plan.collect?.rootDir ?? plan.pageDir,
+      entry: plan.params.entry ?? 'page.mjs',
+      modules: plan.params.modules ?? [],
+      copy: plan.params.copy ?? [],
+      pageName: plan.params.html?.pageName ?? '',
+      sharedDir: plan.collect?.sharedDir ?? null,
+      configuration: plan.params.configuration,
+      params: plan.params.html?.params ?? {},
+      publication: plan.publication ?? {},
+      paranoid: false,
+    });
+    await writePageOutput(plan.source.output, built.publicFiles);
+    return {
+      built: plan.source.output,
+      source: plan.source,
+      context: page,
+      build: { mode: plan.mode, encrypted: true, verifiable: false, encryptedFileCount: built.encryptedFiles.length },
+    };
+  }
+  const { buildPageDirectory } = await import('./page-derivation.mjs');
+  const { engine } = await buildPageDirectory({ ...(plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }), output: plan.source.output, mode: plan.mode, params: plan.params, label: plan.label });
+  return { built: plan.source.output, source: plan.source, context: page, build: { mode: plan.mode, verifiable: true, engine } };
+}
+
+/**
+ * Initialize a page's host definition and Chronolog genesis data. Uses `setup.mjs` when present
+ * for custom initialization, or falls back directly to `domain.mjs` + `@tendriller/kit` helpers
+ * so declarative pages need no boilerplate `setup.mjs` shim.
+ */
+export async function initializeWorkspacePage(workspace, slug, { context, source, genesis = {}, signal } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
   const page = context ?? await workspace.pageContext(slug, { signal });
-  const module = await import(pathToFileURL(join(resolved.directory, 'publish.mjs')).href);
-  return module.publishPage(page, { root: pathToFileURL(resolved.output + '/') });
+  const declared = await import('./page-groups.mjs').then(m => m.pageGroupDeclarations(workspace.root, slug));
+  const groupsConfig = Object.keys(declared.groups).length ? { declarations: declared.groups, bindings: declared.bindings, imports: declared.imports } : null;
+  const setupScript = join(resolved.directory, 'setup.mjs');
+  if (existsSync(setupScript)) {
+    const setup = await import(pathToFileURL(setupScript).href);
+    return setup.initializePage(page, groupsConfig ? { ...genesis, groups: groupsConfig } : genesis);
+  }
+  const domainScript = join(resolved.directory, 'domain.mjs');
+  if (!existsSync(domainScript)) {
+    throw failure('page_init_missing', `pages/${slug} needs setup.mjs or domain.mjs to initialize.`);
+  }
+  const [{ prepareHost }, { initializePageData }, domain] = await Promise.all([
+    importSharedKitModule(workspace.root, 'helpers/prepare-host.mjs'),
+    importSharedKitModule(workspace.root, 'helpers/page-data.mjs'),
+    import(pathToFileURL(domainScript).href),
+  ]);
+  const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, snapshotTrust, minClientVersion, fuel, paranoid } = genesis;
+  const executionProfile = domain.executionProfile ?? 'chronolog-v2-sqlite';
+  const prepared = await prepareHost(page, { definition: domain.definition, executionProfile, admissionSchedule, seals });
+  const initialized = await initializePageData(page, {
+    imports: domain.imports,
+    topics: domain.topics,
+    ...(groupsConfig ? { groups: groupsConfig } : {}),
+    browserFirst,
+    ownerGrant,
+    ...(domain.agentGrant ? { agentGrant: domain.agentGrant } : {}),
+    authority,
+    admissionSchedule,
+    seals: seals ?? domain.seals,
+    signalPolicy,
+    snapshotTrust,
+    ...(minClientVersion === undefined ? {} : { minClientVersion }),
+    fuel,
+    paranoid,
+  });
+  return { ...prepared, ...initialized };
+}
+
+/**
+ * Sign and upload the built pages/<slug>/dist/ as the page's next `$publications` release. A
+ * release built from the page's source passes its `derivation` (and the live `session` that
+ * carries the derivation node to peers and the host mirror).
+ */
+export async function publishWorkspacePage(workspace, slug, { context, plan, source, session, derivation, branch, runtime, publicationMode, group, signal } = {}) {
+  const resolved = source ?? await pageSource(workspace.root, slug);
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  const target = publicationTarget(plan ?? await pageBuildPlan(workspace, slug, page), { branch, group, mode: publicationMode });
+  if (target.encrypted) {
+    return buildAndPublishWorkspacePage(workspace, slug, {
+      context: page,
+      branch,
+      group,
+      mode: publicationMode,
+      ...(session ? { attach: async () => ({ session, detach: async () => {} }) } : {}),
+      ...(derivation ? { derivation } : {}),
+      signal,
+    });
+  }
+  const publishScript = join(resolved.directory, 'publish.mjs');
+  const options = {
+    root: pathToFileURL(resolved.output + '/'),
+    ...(session ? { session } : {}),
+    ...(derivation ? { derivation, runtime } : {}),
+    ...(branch ? { branch } : {}),
+  };
+  const { publishPage } = existsSync(publishScript)
+    ? await import(pathToFileURL(publishScript).href)
+    : await importSharedKitModule(workspace.root, 'publish.mjs');
+  const published = await publishPage(page, options);
+  // Without a live session nothing holds the release as CAS blobs yet: keep a copy the agent
+  // program's release retainer moves into its CAS, so the release stays recoverable after the
+  // host prunes it.
+  if (!session && typeof page.page?.directory === 'string') {
+    const { releaseSpoolDirectory, spoolReleaseFiles } = await import('./release-spool.mjs');
+    await spoolReleaseFiles(releaseSpoolDirectory(page.page.directory), resolved.output);
+  }
+  if (derivation && published?.derivation !== derivation) {
+    throw failure('publish_provenance_unsupported', `pages/${slug}'s publish.mjs predates source provenance; run tendril workspace upgrade and publish again.`);
+  }
+  return published;
+}
+
+/** Exported read-only view of a page's build plan (`mode`, `publication`, etc.). */
+export async function inspectPageBuildPlan(workspace, slug, { context, signal } = {}) {
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  return pageBuildPlan(workspace, slug, page);
+}
+
+async function readSessionPrivacyMeta(session) {
+  if (typeof session?.genesis?.privateLog === 'boolean') {
+    return {
+      privateLog: Boolean(session.genesis.privateLog),
+      paranoid: Boolean(session.topic?.('$admission')?.paranoid),
+    };
+  }
+  if (typeof session?.extensions?.call === 'function') {
+    try {
+      const meta = await session.extensions.call('source.meta', []);
+      if (meta && typeof meta === 'object') {
+        if (typeof meta.privateLog === 'boolean') return { privateLog: meta.privateLog, paranoid: Boolean(meta.paranoid) };
+      }
+    } catch { /* fall back */ }
+  }
+  return { privateLog: null, paranoid: false };
+}
+
+/** Resolve a group id or declared group label (`default`, 64-hex id, or label from `groups.status`), failing closed on unknown labels. */
+export async function resolvePublicationGroup(session, rawGroup) {
+  if (!rawGroup || rawGroup === 'default' || /^[0-9a-f]{64}$/u.test(rawGroup)) return rawGroup || 'default';
+  let entries = [];
+  if (typeof session?.extensions?.call === 'function') {
+    entries = (await session.extensions.call('groups.status', []).catch(() => [])) ?? [];
+  } else if (typeof session?.groups?.list === 'function') {
+    const ids = await Promise.resolve(session.groups.list()).catch(() => []);
+    entries = await Promise.all((ids ?? []).map(async id => ({
+      id,
+      label: (await Promise.resolve(session.groups.policy?.(id)).catch(() => null))?.label ?? null,
+    })));
+  }
+  const match = entries.find(item => item?.label === rawGroup && /^[0-9a-f]{64}$/u.test(item?.id ?? ''));
+  if (match) return match.id;
+  throw failure('group_unknown', `Key group "${rawGroup}" is not a known declared group on this page (expected "default", a 64-hex group id, or a declared group label).`);
+}
+
+function publicationTarget(plan, { branch = 'main', group, mode } = {}) {
+  if (typeof branch !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,47}$/u.test(branch)) {
+    throw failure('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes, starting with a letter or digit.');
+  }
+  const declaredMode = (mode === 'auto' ? undefined : mode) ?? plan.publication?.mode ?? 'auto';
+  const rawGroup = group ?? plan.publication?.branchGroups?.[branch] ?? plan.publication?.group ?? 'default';
+  if (!['auto', 'public', 'encrypted'].includes(declaredMode)) {
+    throw failure('publication_mode_invalid', 'Publication mode must be auto, public, or encrypted.');
+  }
+  if (typeof rawGroup !== 'string' || !rawGroup) {
+    throw failure('group_unknown', 'Publication group must name a key group.');
+  }
+  if (declaredMode === 'public' && rawGroup !== 'default') {
+    throw failure('publication_mode_conflict', 'A restricted publication group requires encrypted publication.');
+  }
+  const encrypted = declaredMode === 'encrypted' || rawGroup !== 'default';
+  if (encrypted && plan.mode !== 'bundle') {
+    throw failure('encrypted_publication_unsupported', 'Encrypted publication requires a standard bundled build.');
+  }
+  return { branch, group: rawGroup, mode: declaredMode, encrypted };
+}
+
+/** Build and publish a workspace page directly as a two-layer encrypted release. */
+export async function publishEncryptedWorkspacePage(workspace, slug, { context, plan, session, branch, group, derivation, skipPublicShell = false, signal } = {}) {
+  if (!session) throw failure('encrypted_publish_session_required', `Publishing ${slug} as an encrypted two-layer release requires an open Chronolog session.`);
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  const selected = plan ?? await pageBuildPlan(workspace, slug, page);
+  const target = publicationTarget(selected, { branch, group, mode: 'encrypted' });
+  const privacy = await readSessionPrivacyMeta(session);
+  return publishEncryptedPlan(workspace, page, selected, { session, target, privacy, skipPublicShell, derivation });
+}
+
+async function publishEncryptedPlan(workspace, page, plan, { session, target, privacy, skipPublicShell, derivation }) {
+  if (!session || !privacy.privateLog) {
+    throw failure('encrypted_publication_unsupported', 'Encrypted publication requires a connected session on a private log.');
+  }
+  const { buildTwoLayerPrivatePage, writePageOutput } = await import('./page-derivation.mjs');
+  const { publishEncryptedPage } = await importSharedKitModule(workspace.root, 'publish.mjs');
+  const { branch } = target;
+  const group = await resolvePublicationGroup(session, target.group);
+  const { paranoid } = privacy;
+  const built = await buildTwoLayerPrivatePage({
+    workspaceRoot: workspace.root,
+    pageDir: plan.pageDir,
+    rootDir: plan.collect?.rootDir ?? plan.pageDir,
+    entry: plan.params.entry ?? 'page.mjs',
+    modules: plan.params.modules ?? [],
+    copy: plan.params.copy ?? [],
+    pageName: plan.params.html?.pageName ?? '',
+    sharedDir: plan.collect?.sharedDir ?? null,
+    configuration: plan.params.configuration,
+    params: plan.params.html?.params ?? {},
+    publication: plan.publication ?? {},
+    paranoid,
+  });
+  const existing = (await session.query('$publications', { branch: 'main' }))?.value;
+  const hasPublicShell = Boolean(existing?.current?.files?.some(f => f.path === 'shell.mjs'));
+  // Confidential branch names stay in the encrypted log. The public shell is always on main.
+  const publishPublicShell = !skipPublicShell && (branch === 'main' || !hasPublicShell);
+  if (publishPublicShell) await writePageOutput(plan.source.output, built.publicFiles);
+  const published = await publishEncryptedPage(page, {
+    session,
+    publicRoot: publishPublicShell ? pathToFileURL(plan.source.output + '/') : null,
+    encryptedFiles: built.encryptedFiles,
+    externalBlobs: built.externalBlobs,
+    entry: built.entry,
+    css: built.css,
+    params: built.encryptedParams,
+    group,
+    branch,
+    derivation,
+    runtime: 'tendriller-private-page-build/v1',
+  });
+  return { ...published, build: { mode: 'encrypted-two-layer', group, branch, paranoid, publicShellUpdated: publishPublicShell } };
+}
+
+/**
+ * Build pages/<slug> from the commit just pushed (`commitFiles`: its regular files) and publish it
+ * naming that build's derivation. On private pages (`privateLog !== false`), bundle builds default
+ * to two-layer encrypted publication (generic public shell + preloaded shared deps in `$publications`,
+ * bespoke app & assets as a key group's private release in `chronolog.publications.<group>`,
+ * its ciphertext retained by the host through `$publications` retain).
+ * Pass `publicationMode: 'public'` (or `publication: 'public'` in `defineStandardBuild`) to publish
+ * a classic single-layer public `$publications` release instead.
+ */
+export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal } = {}) {
+  const context = await workspace.pageContext(slug, { signal });
+  const plan = await pageBuildPlan(workspace, slug, context, pageDir);
+  const target = publicationTarget(plan, { branch, group, mode: publicationMode });
+  if (plan.mode !== 'external') {
+    const privacy = await readSessionPrivacyMeta(session);
+    if (session && target.mode === 'auto' && plan.mode === 'bundle' && privacy.privateLog === null) {
+      throw failure('publication_privacy_unknown', 'Could not determine whether the connected log is private.');
+    }
+    const autoEncrypted = target.mode === 'auto' && plan.mode === 'bundle' && Boolean(session) && privacy.privateLog;
+    if (target.encrypted || autoEncrypted) {
+      if (!session || !privacy.privateLog) {
+        throw failure('encrypted_publication_unsupported', 'Encrypted publication requires a connected session on a private log.');
+      }
+      const { derivation } = await repo.derivation({ ref: commitSha });
+      return publishEncryptedPlan(workspace, context, plan, { session, target, privacy, skipPublicShell, derivation });
+    }
+    const { pinnedPageBuild, writePageOutput, PAGE_BUILD_PROTOCOL } = await import('./page-derivation.mjs');
+    const build = await pinnedPageBuild({ cas: session?.cas ?? repo.cas, commitFiles, mode: plan.mode, collect: plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }, params: plan.params });
+    const { derivation } = await repo.derivation({ ref: commitSha, fn: build.fn, params: build.params, inputs: build.inputs });
+    await writePageOutput(plan.source.output, build.files);
+    const published = await publishWorkspacePage(workspace, slug, { context, plan, source: plan.source, session, derivation, branch, runtime: PAGE_BUILD_PROTOCOL, publicationMode, group, signal });
+    if (published.treeRoot !== build.treeRoot) {
+      throw failure('publish_tree_mismatch', `The published tree ${published.treeRoot} is not the pinned build's ${build.treeRoot}.`);
+    }
+    return { ...published, build: { mode: plan.mode, verifiable: true, fn: build.fn } };
+  }
+  const { derivation } = await repo.derivation({ ref: commitSha });
+  await buildExternalPage(workspace, context, plan);
+  const published = await publishWorkspacePage(workspace, slug, { context, plan, source: plan.source, session, derivation, branch, runtime: `tendril-cli/node-${process.versions.node}`, publicationMode, group, signal });
+  return { ...published, build: { mode: 'external', verifiable: false, reason: plan.reason } };
+}
+
+/**
+ * Build and publish an already-pushed commit from the page's self-hosted `source` repository
+ * without synthesizing a new commit. Materializes the commit's files into a scratch directory under
+ * `<workspace>/.tendriller/` (same depth as `pages/<slug>/`) so relative `../../shared/` imports
+ * and workspace `node_modules/` resolve identically.
+ */
+export async function publishFromCommit(workspace, slug, { session, repo, branch, ref, commitSha, group, publicationMode, skipPublicShell, signal } = {}) {
+  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const summary = await repo.summary();
+  const targetBranch = branch ?? (ref && ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref && !/^[0-9a-f]{40}$/u.test(ref) && !ref.startsWith('refs/') ? ref : summary.defaultBranch || 'main');
+  const targetRef = commitSha ?? ref ?? `refs/heads/${targetBranch}`;
+  const { commit, files } = await repo.readAllFiles(targetRef);
+  const scratchBase = join(workspace.root, '.tendriller');
+  await mkdir(scratchBase, { recursive: true });
+  const scratch = await mkdtemp(join(scratchBase, `commit-${slug}-`));
+  try {
+    const commitFiles = new Map();
+    for (const [path, { bytes }] of files) {
+      const full = join(scratch, path);
+      await mkdir(dirname(full), { recursive: true });
+      await writeFile(full, bytes);
+      commitFiles.set(path, bytes);
+    }
+    const published = await publishFromSource(workspace, slug, { session, repo, pageDir: scratch, commitSha: commit.sha, commitFiles, branch: targetBranch, group, publicationMode, skipPublicShell, signal });
+    return { slug, branch: targetBranch, commitSha: commit.sha, treeSha: commit.treeSha, treeHash: commit.treeHash, ...published };
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 const timed = async (timings, label, run) => {
   const started = performance.now();
   try { return await run(); } finally { timings[label] = Math.round(performance.now() - started); }
 };
+
+export async function buildAndPublishWorkspacePage(workspace, slug, {
+  context, branch, group, mode, derivation, skipPublicShell = false, attach, signal, timings = {},
+} = {}) {
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  const plan = await pageBuildPlan(workspace, slug, page);
+  const target = publicationTarget(plan, { branch, group, mode });
+  if (target.encrypted) {
+    const { withSession } = await import('./session.mjs');
+    const attachOwner = attach ?? ((ref, options) => import('./agent.mjs').then(({ attachPage }) => attachPage(workspace, ref, options)));
+    return withSession(options => attachOwner(slug, options), ({ session }) =>
+      timed(timings, 'publish', () => publishEncryptedWorkspacePage(workspace, slug, {
+        plan, context: page, session, branch: target.branch, group: target.group, derivation, skipPublicShell, signal,
+      })), { signal });
+  }
+  const built = await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context: page, plan, signal }));
+  return timed(timings, 'publish', () => publishWorkspacePage(workspace, slug, {
+    context: page, plan, source: built.source, branch, group, publicationMode: mode, signal,
+  }));
+}
 
 /**
  * Create a page from a template in one call: host page, instance record, genesis (this
@@ -297,9 +944,10 @@ const timed = async (timings, label, run) => {
  * A session page (`session`) gets its slug and title from the session and is reused when the
  * same session asks again.
  */
-export async function createPageFromTemplate(workspace, { template: name, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, genesis = {}, publish = true, signal } = {}) {
+export async function createPageFromTemplate(workspace, { template: name, preset, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, agentHandle: pageAgentHandle, agentBio: pageAgentBio, repoRoot: givenRepoRoot, genesis = {}, publish = true, signal } = {}) {
   const timings = {}, started = performance.now();
-  const template = await loadTemplate(workspace.root, name);
+  const effectiveRepo = givenRepoRoot ?? session?.repo ?? detectRepoRoot();
+  const template = await loadTemplate(workspace.root, name, { repoRoot: effectiveRepo, preset });
   if (session) {
     const existing = await findSessionInstance(workspace.root, session.id);
     if (existing) {
@@ -330,23 +978,24 @@ export async function createPageFromTemplate(workspace, { template: name, slug, 
     ...(subdomain ? { subdomain } : {}),
     ...((icon ?? template.manifest.page.icon ?? template.manifest.icon) ? { icon: icon ?? template.manifest.page.icon ?? template.manifest.icon } : {}),
     ...((themeColor ?? template.manifest.page.themeColor) ? { theme_color: themeColor ?? template.manifest.page.themeColor } : {}),
+    ...(pageAgentHandle !== undefined ? { agent_handle: pageAgentHandle } : {}),
+    ...(pageAgentBio !== undefined ? { agent_bio: pageAgentBio } : {}),
   }, { signal }));
   const instance = prior ?? {
     format: INSTANCE_FORMAT, template: template.name, templateVersion: template.version, templateDigest: template.digest,
+    ...(template.repoRoot ? { templateRepo: template.repoRoot } : {}),
     params, ...(sessionRecord ? { session: sessionRecord } : {}), createdAt: new Date().toISOString(),
   };
   await mkdir(folder, { recursive: true });
   if (!prior) await writeJson(instancePath(workspace.root, slug), instance);
   const result = { slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
   const context = await workspace.pageContext(slug, { signal });
-  const setup = await import(pathToFileURL(join(template.codeDirectory, 'setup.mjs')).href);
-  const initialized = await timed(timings, 'init', () => setup.initializePage(context, genesis));
+  const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context, genesis, signal }));
   // --no-publish stops before build and publish only: `tendril page publish` needs the initialized page.
   if (!publish) return { ...result, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
-  const built = await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context, signal }));
-  const published = await timed(timings, 'publish', () => publishWorkspacePage(workspace, slug, { context, source: built.source, signal }));
+  const published = await buildAndPublishWorkspacePage(workspace, slug, { context, signal, timings });
   timings.total = Math.round(performance.now() - started);
-  return { ...result, creator: initialized.creator, publicationId: published.publicationId, version: published.version, timings,
+  return { ...result, creator: initialized.creator, publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion, timings,
     next: `Give the person ${page.open_url ? 'open_url (the first-open link; it lands on page_url, the address to bookmark)' : 'page_url'} now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.` };
 }
 
@@ -355,67 +1004,110 @@ export async function createPageFromTemplate(workspace, { template: name, slug, 
  * template digest changed (or `force`), and upgrade changed `$reducers` imports through the
  * running agent program (`attach`) when the template's domain changed.
  */
-export async function syncTemplateInstances(workspace, { slug, template: only, force = false, attach, dryRun = false, signal } = {}) {
+export async function syncTemplateInstances(workspace, { slug, template: only, force = false, stdModules = false, attach, dryRun = false, signal } = {}) {
   const instances = (await listInstances(workspace.root)).filter(item => (!slug || item.slug === slug) && (!only || item.template === only));
   if (slug && !instances.length) throw failure('page_instance_unknown', `pages/${slug} is not a template instance.`);
   const results = [];
   for (const instance of instances) {
-    const template = await loadTemplate(workspace.root, instance.template);
+    const template = await loadTemplate(workspace.root, instance.template, { repoRoot: instance.templateRepo ?? instance.session?.repo ?? undefined });
     const outdated = template.digest !== instance.templateDigest;
     const entry = { slug: instance.slug, template: template.name, from: instance.templateVersion, to: template.version, outdated };
-    if ((!outdated && !force) || dryRun) { results.push({ ...entry, action: outdated ? 'would-sync' : 'current' }); continue; }
+    if ((!outdated && !force && !stdModules) || dryRun) { results.push({ ...entry, action: outdated || stdModules ? 'would-sync' : 'current' }); continue; }
     if (!existsSync(join(workspace.paths.pages, (await workspace.page(instance.slug)).id, 'initialized.json'))) { results.push({ ...entry, action: 'skipped', reason: 'not_initialized' }); continue; }
-    const reducers = attach ? await syncReducers(workspace, instance.slug, template, { attach, signal }) : { action: 'skipped', reason: 'agent_program_required' };
-    const built = await buildWorkspacePage(workspace, instance.slug, { signal });
-    const published = await publishWorkspacePage(workspace, instance.slug, { context: built.context, source: built.source, signal });
+    // Declared key groups follow the template too; removals stay planned until `tendril page groups <slug> --apply`.
+    const pageGroups = await import('./page-groups.mjs');
+    const declared = await pageGroups.pageGroupDeclarations(workspace.root, instance.slug);
+    const reducers = attach ? await syncReducers(instance.slug, template, { attach, declared, stdModules, signal }) : { action: 'skipped', reason: 'agent_program_required' };
+    const groups = attach && Object.keys(declared.groups).length
+      ? (await pageGroups.pageGroupsCommand(workspace, instance.slug, { attach, declared, signal })).groups : [];
+    const published = await buildAndPublishWorkspacePage(workspace, instance.slug, { attach, signal });
     await writeJson(instancePath(workspace.root, instance.slug), { ...instance, slug: undefined, templateVersion: template.version, templateDigest: template.digest, syncedAt: new Date().toISOString() });
-    results.push({ ...entry, action: 'synced', reducers, publicationId: published.publicationId, version: published.version });
+    results.push({ ...entry, action: 'synced', reducers, ...(groups.length ? { groups } : {}), publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion });
   }
   return { instances: results };
 }
 
-/** Publish every template import whose CAS hash differs from the live `$reducers` binding. */
-async function syncReducers(workspace, slug, template, { attach, signal }) {
+/** Publish every template import whose CAS hash differs from the live `$reducers` binding (respecting `$seals`). */
+async function syncReducers(slug, template, { attach, declared, stdModules = false, signal }) {
   const domain = await import(pathToFileURL(join(template.codeDirectory, 'domain.mjs')).href);
-  const imports = domain.imports ?? {};
-  const { computeCasHash } = await import('@chronolog/peer-session/kernel');
+  const imports = Object.fromEntries(Object.entries(declared.defaultImports ?? domain.imports ?? {}).filter(([, source]) => typeof source === 'string'));
+  const { dryRunReducerUpgrade, planReducerSync } = await import('@chronolog/peer-session/kernel');
   const owned = await attach(slug, { signal });
   try {
-    const live = await owned.session.topic('$reducers');
-    const changed = {}, casNodes = [];
-    for (const [specifier, source] of Object.entries(imports)) {
-      if (typeof source !== 'string') continue;
-      const bytes = new TextEncoder().encode(source), hash = computeCasHash(bytes, []);
-      if (live?.imports?.[specifier] === `cas:sha256-${hash}`) continue;
-      changed[specifier] = `cas:sha256-${hash}`;
-      casNodes.push({ hash, bytes, partition: 'public' });
+    const pubLive = await owned.session.topic('$reducers');
+    const privLive = await Promise.resolve(owned.session.topic('chronolog.reducers.default')).catch(() => null);
+    const pubSeals = await Promise.resolve(owned.session.topic('$seals')).catch(() => null);
+    const privSeals = await Promise.resolve(owned.session.topic('chronolog.seals.default')).catch(() => null);
+    const mergedSeals = {
+      reducers: { ...(pubSeals?.reducers ?? {}), ...(privSeals?.reducers ?? {}) },
+    };
+    const live = {
+      imports: { ...(pubLive?.imports ?? {}), ...(privLive?.imports ?? {}) },
+      topics: { ...(pubLive?.topics ?? {}), ...(privLive?.topics ?? {}) },
+    };
+    const plan = await planReducerSync({ current: live, imports, topics: declared.defaultTopics ?? domain.topics, seals: mergedSeals });
+    const blockedBySeals = new Set(plan.blockedBySeals);
+
+    let stdResult = null;
+    if (stdModules) {
+      const stdPlan = await planReducerSync({ current: pubLive, includeStandardModules: true, seals: pubSeals });
+      for (const topic of stdPlan.blockedBySeals) blockedBySeals.add(topic);
+      if (stdPlan.changedImports.length > 0) {
+        const { STANDARD_MODULE_SOURCES } = await import('@chronolog/peer-session');
+        const stdSources = Object.fromEntries(stdPlan.changedImports.map(spec => [spec, STANDARD_MODULE_SOURCES[spec]]));
+        const stdOp = await publishReducers(owned.session, {
+          sources: stdSources,
+          visibility: 'public',
+          operationId: `std-sync-${template.digest.slice(0, 16)}`,
+        });
+        const stdMat = await stdOp.materialized({ signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
+        stdResult = {
+          action: stdMat.outcome === 'accepted' ? 'published' : 'rejected',
+          imports: stdPlan.changedImports,
+          ...(stdMat.rejectionCode ? { code: stdMat.rejectionCode } : {}),
+        };
+      }
     }
-    const topics = {};
-    for (const [topic, binding] of Object.entries(domain.topics ?? {})) {
-      const current = live?.topics?.[topic];
-      if (!current || current.module !== binding.module || JSON.stringify(current.config ?? null) !== JSON.stringify(binding.config ?? null)) topics[topic] = binding;
+
+    if (plan.input === null) {
+      return {
+        action: stdResult ? stdResult.action : 'current',
+        ...(stdResult ? { standardModules: stdResult } : {}),
+        ...(blockedBySeals.size > 0 ? { blockedBySeals: [...blockedBySeals].sort() } : {}),
+      };
     }
-    if (!Object.keys(changed).length && !Object.keys(topics).length) return { action: 'current' };
-    const { dryRunReducerUpgrade } = await import('@chronolog/peer-session/kernel');
-    for (const [specifier] of Object.entries(changed)) {
+
+    const sources = Object.fromEntries(plan.changedImports.map(spec => [spec, imports[spec]]));
+    const topics = plan.input.topics ?? {};
+    for (const specifier of plan.changedImports) {
       const dry = await dryRunReducerUpgrade({ specifier, source: imports[specifier] });
       if (!dry.ok) throw failure('reducer_dry_run_failed', `Template ${template.name} reducer ${specifier} failed its dry run: ${dry.error ?? 'unknown error'}. Nothing was published.`, 1);
     }
-    await owned.session.mergeFacts({ publicOps: [], encryptedEnvelopes: [], casNodes, retentions: [], evidence: [] });
-    const operation = await owned.session.submit({ visibility: 'public', operationId: `template-sync-${template.digest.slice(0, 16)}`,
-      updates: [{ topic: '$reducers', input: { ...(Object.keys(changed).length ? { imports: changed } : {}), ...(Object.keys(topics).length ? { topics } : {}) } }] });
+    // Reducer bytes and bindings travel in one `commands` call, so this works through `tendril agent run` (no `replication`).
+    const operation = await publishReducers(owned.session, { sources, topics, operationId: `template-sync-${template.digest.slice(0, 16)}` });
     const outcome = await operation.materialized({ signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
-    return { action: outcome.outcome === 'accepted' ? 'published' : 'rejected', imports: Object.keys(changed), topics: Object.keys(topics), ...(outcome.rejectionCode ? { code: outcome.rejectionCode } : {}) };
+    return {
+      action: outcome.outcome === 'accepted' ? 'published' : 'rejected',
+      imports: plan.changedImports,
+      topics: plan.changedTopics,
+      ...(stdResult ? { standardModules: stdResult } : {}),
+      ...(blockedBySeals.size > 0 ? { blockedBySeals: [...blockedBySeals].sort() } : {}),
+      ...(outcome.rejectionCode ? { code: outcome.rejectionCode } : {}),
+    };
   } finally { await owned.detach(); }
 }
 
-/** Scaffold a template: a manifest-only variant (`extendsName`) or a copy of another template's source (`from`). */
-export async function scaffoldTemplate(root, name, { from, extendsName, title, description } = {}) {
+/** Scaffold a template: a manifest-only variant (`extendsName`) or a copy of another template's source (`from`), in workspace `templates/` or repo `.tendriller/templates/`. */
+export async function scaffoldTemplate(root, name, { from, extendsName, title, description, repoRoot } = {}) {
   if (!NAME.test(name ?? '')) throw failure('template_name_invalid', 'Name the template with lowercase letters, digits and dashes (max 48).');
-  const directory = join(templatesDir(root), name);
-  if (existsSync(directory)) throw failure('template_exists', `templates/${name} already exists.`);
+  const resolvedRepo = repoRoot ? resolve(repoRoot) : null;
+  const inRepo = Boolean(resolvedRepo && resolvedRepo !== resolve(root));
+  const targetParent = inRepo ? repoTemplatesDir(resolvedRepo) : templatesDir(root);
+  const directory = join(targetParent, name);
+  const displayRel = inRepo ? join(REPO_TEMPLATES_SUBDIR, name) : join('templates', name);
+  if (existsSync(directory)) throw failure('template_exists', `${displayRel} already exists.`);
   if (!!from === !!extendsName) throw failure('template_base_required', 'Use --extends BASE for a variant that reuses BASE\'s source, or --from BASE to copy BASE\'s source into a new template.');
-  const base = await loadTemplate(root, from ?? extendsName);
+  const base = await loadTemplate(root, from ?? extendsName, { repoRoot: resolvedRepo });
   await mkdir(directory, { recursive: true });
   if (from) {
     for (const entry of await readdir(base.codeDirectory)) if (!SKIP.has(entry) && entry !== TEMPLATE_FILE) await cp(join(base.codeDirectory, entry), join(directory, entry), { recursive: true, errorOnExist: true, force: false });
@@ -430,10 +1122,10 @@ export async function scaffoldTemplate(root, name, { from, extendsName, title, d
     page: from ? base.manifest.page : {},
   };
   await writeJson(join(directory, TEMPLATE_FILE), manifest);
-  const template = await loadTemplate(root, name);
-  return { ...summary(template), directory: relative(root, directory), next: from
-    ? `Edit templates/${name}/ (domain.mjs, page.mjs, index.html), then tendril page new <slug> --template ${name}.`
-    : `Edit templates/${name}/${TEMPLATE_FILE} (params defaults, page name and icon), then tendril page new <slug> --template ${name}.` };
+  const template = await loadTemplate(root, name, { repoRoot: resolvedRepo });
+  return { ...summary(template), directory: displayRel, next: from
+    ? `Customize ${displayRel}/ (index.html, page.mjs, domain.mjs, template.json choose hints), verify the rendered UI at desktop & phone widths, then run tendril session start --handle <name> --template ${name} (or tendril page new <slug> --handle <name> --template ${name}).`
+    : `Edit ${displayRel}/${TEMPLATE_FILE} (params defaults, choose hints, page icon/themeColor), then run tendril session start --handle <name> --template ${name}.` };
 }
 
 /**
@@ -441,13 +1133,13 @@ export async function scaffoldTemplate(root, name, { from, extendsName, title, d
  * ejected instance) and record where it came from in pages/<slug>/origin.json; its build
  * keeps those params. The folder must be empty apart from an instance.json being ejected.
  */
-export async function copyTemplateToPage(root, slug, name, { params: raw = {}, resolved, session } = {}) {
-  const template = await loadTemplate(root, name);
+export async function copyTemplateToPage(root, slug, name, { params: raw = {}, resolved, session, repoRoot } = {}) {
+  const template = await loadTemplate(root, name, { repoRoot });
   const params = resolved ?? resolveParams(template, raw);
   const folder = join(root, 'pages', slug);
   await mkdir(folder, { recursive: true });
   for (const entry of await readdir(template.codeDirectory)) if (!SKIP.has(entry) && entry !== TEMPLATE_FILE) await cp(join(template.codeDirectory, entry), join(folder, entry), { recursive: true, errorOnExist: true, force: false });
-  const origin = { format: INSTANCE_FORMAT, template: template.name, templateVersion: template.version, templateDigest: template.digest, params, copiedAt: new Date().toISOString(), ...(session ? { session } : {}) };
+  const origin = { format: INSTANCE_FORMAT, template: template.name, templateVersion: template.version, templateDigest: template.digest, ...(template.repoRoot ? { templateRepo: template.repoRoot } : {}), params, copiedAt: new Date().toISOString(), ...(session ? { session } : {}) };
   await writeJson(join(folder, 'origin.json'), origin);
   return { template, params, origin };
 }
@@ -456,15 +1148,15 @@ export async function copyTemplateToPage(root, slug, name, { params: raw = {}, r
 export async function ejectInstance(root, slug) {
   const source = await pageSource(root, slug);
   if (source.kind !== 'instance') throw failure('page_instance_unknown', `pages/${slug} is not a template instance.`);
-  const { origin } = await copyTemplateToPage(root, slug, source.template.name, { resolved: source.instance.params ?? {}, session: source.instance.session });
+  const { origin } = await copyTemplateToPage(root, slug, source.template.name, { resolved: source.instance.params ?? {}, session: source.instance.session, repoRoot: source.instance.templateRepo ?? source.instance.session?.repo });
   await rm(instancePath(root, slug));
   return { slug, ejected: true, from: { template: origin.template, version: origin.templateVersion }, params: origin.params,
     next: `pages/${slug}/ now holds its own source and no longer follows ${origin.template}; its build keeps the params in origin.json.` };
 }
 
 /** Template, version and instances for one template. */
-export async function describeTemplate(root, name) {
-  const template = await loadTemplate(root, name);
+export async function describeTemplate(root, name, { repoRoot } = {}) {
+  const template = await loadTemplate(root, name, { repoRoot });
   const instances = (await listInstances(root)).filter(item => item.template === name)
     .map(item => ({ slug: item.slug, version: item.templateVersion, current: item.templateDigest === template.digest, ...(item.session ? { session: item.session.id } : {}) }));
   return { ...summary(template), digest: template.digest, source: relative(root, template.codeDirectory), chain: template.chain, page: template.manifest.page, instances };

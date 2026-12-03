@@ -5,11 +5,11 @@
 // expectations (for example whether a browser save produced an operation).
 
 export function createModel({ pages, browsers = 3, maxTabsPerProfile = 3, network = false, hostRestart = true,
-  accounts = false, shaping = false, skew = false, media = [] } = {}) {
+  accounts = false, shaping = false, skew = false, media = [], open = [] } = {}) {
   if (!Array.isArray(pages) || !pages.length) throw Error('The chaos model needs at least one page slug');
   return {
     // `media`: slugs of the fixture's call pages (not notes pages; only media actions use them).
-    config: { pages: [...pages], browsers, maxTabsPerProfile, network, hostRestart, accounts, shaping, skew, media: [...media] },
+    config: { pages: [...pages], browsers, maxTabsPerProfile, network, hostRestart, accounts, shaping, skew, media: [...media], open: [...open] },
     agent: 'running', // running | paused | stopped
     host: 'running',
     network: null, // null | 'udp-blocked' | 'impaired'
@@ -29,6 +29,8 @@ export function createModel({ pages, browsers = 3, maxTabsPerProfile = 3, networ
     published: Object.fromEntries(pages.map(slug => [slug, 1])), // planned version per page
     confirmedPublication: Object.fromEntries(pages.map(slug => [slug, 1])), // versions the publisher confirmed
     notes: Object.fromEntries(pages.map(slug => [slug, []])),
+    // Open-write page state (open-actions.mjs): anonymous visitors, its notes and history closes.
+    ...(open.length ? { open: { visitors: [], notes: Object.fromEntries(open.map(slug => [slug, []])), closes: [] } } : {}),
     step: 0,
   };
 }

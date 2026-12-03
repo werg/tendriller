@@ -1,9 +1,10 @@
 // Operational commands use the application's public session composition. This module
 // has no transport, signer, delivery queue, event checkpoint or data store.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pack } from './pack.mjs';
+import { publishReducers } from './reducer-publish.mjs';
 import { diagnoseApplicationSession } from '@tendriller/core/diagnostics';
 import { retainPublicationBlobs, recoverPublication } from '@tendriller/core/publication-blobs';
 
@@ -198,7 +199,11 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (args[0] === 'submit') {
       const [{ decodeRecord }, { authorityRecordBytes }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
       const parsed = decodeRecord(authorityRecordBytes(jsonInput(args[1], 'canonical hex admission evidence record')));
-      return session.admission.submitEvidence(Array.isArray(parsed) ? parsed : [parsed]);
+      const evidence = Array.isArray(parsed) ? parsed : [parsed];
+      const result = await session.admission.submitEvidence(evidence);
+      // Say what was submitted (and the frontier it closes) even when the session answers nothing.
+      const closedThroughMs = evidence.map(item => item?.payload?.closedThroughMs).filter(value => value !== undefined).map(String).at(-1) ?? null;
+      return { submitted: evidence.length, closedThroughMs, ...(result && typeof result === 'object' && !Array.isArray(result) ? result : result !== undefined ? { result } : {}) };
     }
     if (args[0] === 'schedule') {
       const kind = required(options.kind, '--kind open|signed-frontier|threshold-quorum|member-quorum');
@@ -242,13 +247,44 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   }
   if (command === 'seals') {
     const sub = args[0] ?? 'inspect';
-    if (sub === 'inspect') return session.seals();
+    if (sub === 'inspect') {
+      const raw = session.topic?.('$seals');
+      const specs = raw && typeof raw === 'object' && raw.specs && typeof raw.specs === 'object' ? raw.specs : {};
+      return {
+        ...session.seals(),
+        specs,
+        audit: {
+          mismatches: session.verificationAuditMismatches ?? [],
+          skipped: session.verificationAuditSkipped ?? [],
+        },
+      };
+    }
     if (sub === 'seal') {
       const payload = jsonInput(args[1], 'seal JSON ({ reducers?, paths? })');
       const op = await session.seal({ ...payload, ...(options.operation ? { operationId: options.operation } : {}) });
       return observe(op, options, signal);
     }
-    throw Error('Use seals inspect or seals seal <json> [--operation ID]');
+    if (sub === 'spec') {
+      const payload = jsonInput(args[1], 'spec seal JSON ({ topic, specId, kind, specRef, engineRef, obligations, ... })');
+      const op = await session.submit({
+        visibility: 'public',
+        ...identity(options),
+        updates: [{ topic: '$seals', input: { action: 'sealSpec', ...payload } }],
+      });
+      return observe(op, options, signal);
+    }
+    if (sub === 'audit') {
+      if (typeof session.auditTopicVerifications !== 'function') {
+        throw Error('Verification auditing is unavailable on this session.');
+      }
+      const mismatches = await session.auditTopicVerifications({ respectMode: false, onlyUnseen: false });
+      return {
+        ok: mismatches.length === 0,
+        mismatches,
+        skipped: session.verificationAuditSkipped ?? [],
+      };
+    }
+    throw Error('Use seals inspect, seals audit, seals seal <json> [--operation ID], or seals spec <json> --operation ID');
   }
   if (command === 'simulate') {
     const target = required(args[0], 'a command name or JSON updates array');
@@ -321,9 +357,14 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       })).digest('hex').slice(0, 16);
       return `pub-${currentRevision + 1}-${digest}`;
     })();
-    let publication;
+    let publication, treeNode = null;
     try {
-      publication = await control.preparePublication({ operationId, entry: source.entry, files: manifestFiles });
+      // The files' chronolog-tree/v1: peers (the agent's release retainer, publication-recover)
+      // address and retain the release's files through it once the host prunes this version.
+      const { preparePublication } = await import('@tendriller/core/publication');
+      const prepared = await preparePublication(source.files.map(file => ({ path: file.path, bytes: new Uint8Array(file.bytes), type: file.type })));
+      treeNode = prepared.tree;
+      publication = await control.preparePublication({ operationId, entry: source.entry, files: manifestFiles, treeRoot: prepared.treeRoot });
       const uniqueFiles = [...new Map(source.files.map(file => [file.sha256, file])).values()];
       const deltaAssets = uniqueFiles
         .filter(file => !knownHashes.has(`${file.sha256}:${file.size}`))
@@ -346,6 +387,10 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           uniqueFiles.map(file => ({ hash: file.sha256, bytes: file.bytes })),
           { signal },
         );
+        if (treeNode) {
+          if (typeof session.cas?.put === 'function') await session.cas.put(treeNode.bytes, treeNode.links, 'public');
+          else if (typeof session.extensions?.call === 'function') await session.extensions.call('cas.put', [treeNode.bytes, treeNode.links, 'public']);
+        }
       } catch { /* Never fail a committed publish if blob retention is unavailable. */ }
       return receipt;
     } catch (error) {
@@ -454,7 +499,23 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   }
   if (command === 'reducers') {
     const sub = args[0] ?? 'inspect';
-    if (sub === 'inspect') return session.topic('$reducers');
+    if (sub === 'inspect') {
+      const pub = await session.topic('$reducers');
+      if (!pub || typeof pub !== 'object') return pub;
+      const keys = await Promise.resolve(session.topic?.('$keys')).catch(() => null);
+      const groupIds = ['default', ...Object.keys(keys?.groups ?? {}).filter(id => id !== 'default')];
+      const imports = { ...(pub.imports ?? {}) };
+      const topics = { ...(pub.topics ?? {}) };
+      const privateGroups = {};
+      for (const groupId of groupIds) {
+        const priv = await Promise.resolve(session.topic?.(`chronolog.reducers.${groupId}`)).catch(() => null);
+        if (!priv || typeof priv !== 'object') continue;
+        privateGroups[groupId] = priv;
+        if (priv.imports && typeof priv.imports === 'object') Object.assign(imports, priv.imports);
+        if (priv.topics && typeof priv.topics === 'object') Object.assign(topics, priv.topics);
+      }
+      return Object.keys(privateGroups).length ? { ...pub, imports, topics, privateGroups } : pub;
+    }
     if (sub === 'set') {
       const payload = jsonInput(args[1], 'reducers JSON ({ imports?, topics? })');
       const op = await session.submit({
@@ -467,17 +528,47 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (sub === 'publish') {
       const specifier = required(args[1], 'a module specifier (e.g. @app/custom)');
       const filePath = required(args[2], 'an ES Module or TypeScript reducer file path');
-      const usePack = Boolean(options.pack) || /\.(?:ts|tsx|mts)$/u.test(filePath);
-      const { computeCasHash, dryRunReducerUpgrade } = await import('@chronolog/peer-session/kernel');
-      let hash, casUri, casNodes, packedMeta;
+      const verify = Boolean(options.verify);
+      const closedImports = Boolean(options['closed-imports']);
+      const usePack = Boolean(options.pack) || verify || /\.(?:ts|tsx|mts)$/u.test(filePath);
+      const { computeCasHash, dryRunReducerUpgrade, ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+      let hash, casUri, casNodes, source, packedMeta, verificationMeta;
       if (usePack) {
         const { packReducers } = await import('@chronolog/pack');
-        const packed = await packReducers({ entries: { [specifier]: filePath } });
+        // The packer takes entries relative to a root it may read (no absolute paths): the
+        // reducer's nearest package root, so its imports and lockfile stay in scope.
+        const { cwd, entry: packEntry } = packRoot(resolve(filePath));
+        const packCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+        const packed = await packReducers({ cas: packCas, cwd, entries: { [specifier]: packEntry }, ...(verify ? { verify: true } : {}) });
         const entry = packed.entries[specifier];
         hash = entry.pkgHash;
         casUri = entry.pkgRef;
-        casNodes = packed.casNodes.map(n => ({ hash: n.hash, bytes: n.bytes, partition: 'public' }));
-        packedMeta = { drvRef: entry.drvRef ?? null, builtins: entry.manifest.builtins ?? [], diagnostics: packed.diagnostics };
+        const byHash = new Map(packed.casNodes.map(n => [n.hash, { hash: n.hash, bytes: n.bytes, partition: 'public' }]));
+        if (entry.drvHash) {
+          for (const n of await packCas.collectSubgraph([entry.drvHash], { allowedPartition: 'public', maxNodes: 4096, maxBytes: 32 * 1024 * 1024 })) {
+            if (!byHash.has(n.hash)) byHash.set(n.hash, { hash: n.hash, bytes: n.bytes, partition: 'public' });
+          }
+        }
+        casNodes = [...byHash.values()];
+        if (verify) {
+          const verdict = entry.verifyResult?.verdict ?? null;
+          if (verdict !== 'passed-bounded' && verdict !== 'proved') {
+            throw Error(`Packed reducer verification failed for ${specifier}: verdict=${String(verdict)}`);
+          }
+          verificationMeta = {
+            drvRef: entry.verifyDrvRef ?? null,
+            outputRef: entry.verifyResultRef ?? null,
+            verdict,
+            engineRef: entry.verifyResult?.engineRef ?? null,
+            obligations: entry.verifyResult?.obligations ?? [],
+          };
+        }
+        packedMeta = {
+          drvRef: entry.drvRef ?? null,
+          builtins: entry.manifest.builtins ?? [],
+          diagnostics: packed.diagnostics,
+          ...(verificationMeta ? { verification: verificationMeta } : {}),
+        };
         if (!options['skip-dry-run']) {
           const dry = await dryRunReducerUpgrade({
             specifier,
@@ -498,7 +589,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           if (!dry.ok) throw Error(`Packed reducer dry-run failed for ${specifier}: ${dry.error ?? 'unknown error'}`);
         }
       } else {
-        const source = readFileSync(filePath, 'utf8');
+        source = readFileSync(filePath, 'utf8');
         const bytes = new TextEncoder().encode(source);
         if (!options['skip-dry-run']) {
           const dry = await dryRunReducerUpgrade({ specifier, source });
@@ -506,7 +597,6 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         }
         hash = computeCasHash(bytes, []);
         casUri = `cas:sha256-${hash}`;
-        casNodes = [{ hash, bytes, partition: 'public' }];
       }
       const topicBindings = {};
       if (typeof options.bind === 'string' && options.bind.trim()) {
@@ -514,33 +604,32 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           const [tName, target] = entry.split('=');
           if (!tName) throw Error(`Invalid --bind entry "${entry}"; expected topic=specifier[:export]`);
           const [modSpec, expName] = (target || specifier).split(':');
+          const resolvedSpec = (modSpec || specifier).trim();
           topicBindings[tName.trim()] = {
-            module: (modSpec || specifier).trim(),
+            module: closedImports && resolvedSpec === specifier ? casUri : resolvedSpec,
             ...(expName ? { export: expName.trim() } : {}),
+            ...(closedImports ? { closedImports: true } : {}),
           };
         }
       }
-      await session.mergeFacts({
-        publicOps: [],
-        encryptedEnvelopes: [],
-        casNodes,
-        retentions: [],
-        evidence: [],
+      // The owner pins the exact reducer bytes in public CAS and submits `$reducers` in one call, under
+      // the ordinary `commands` capability (no `replication`), so this works through `tendril agent run`.
+      const op = await publishReducers(session, {
+        ...(usePack ? { pkg: { specifier, ref: casUri, casNodes } } : { sources: { [specifier]: source } }),
+        topics: topicBindings, ...identity(options),
       });
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{
-          topic: '$reducers',
-          input: {
-            imports: { [specifier]: casUri },
-            ...(Object.keys(topicBindings).length ? { topics: topicBindings } : {}),
-          },
-        }],
-      });
-      return { specifier, hash, casUri, packed: usePack, ...(packedMeta ? { package: packedMeta } : {}), topics: topicBindings, operation: await observe(op, options, signal) };
+      return {
+        specifier,
+        hash,
+        casUri,
+        packed: usePack,
+        ...(packedMeta ? { package: packedMeta } : {}),
+        ...(verificationMeta ? { verification: verificationMeta } : {}),
+        topics: topicBindings,
+        operation: await observe(op, options, signal),
+      };
     }
-    throw Error('Use reducers inspect, reducers set <json> --operation ID, or reducers publish <specifier> <file.mjs|.ts> [--pack] [--skip-dry-run] [--bind topic=spec[:export]] --operation ID');
+    throw Error('Use reducers inspect, reducers set <json> --operation ID, or reducers publish <specifier> <file.mjs|.ts> [--pack] [--verify] [--closed-imports] [--skip-dry-run] [--bind topic=spec[:export]] --operation ID');
   }
   if (command === 'mount') {
     const sub = args[0] ?? 'inspect';
@@ -567,49 +656,47 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     throw Error('Use mount inspect, mount set <alias> <json> --operation ID, or mount remove <alias> --operation ID');
   }
   if (command === 'builders') {
+    // `$builders` (chronolog/builders, docs/DERIVATIONS.md): one sub-command per reducer action.
     const sub = args[0] ?? 'inspect';
     if (sub === 'inspect') return session.topic('$builders');
-    if (sub === 'add') {
-      const publicKey = required(args[1], 'a 64-hex builder Ed25519 public key');
-      const extra = args[2] ? jsonInput(args[2], 'builder metadata JSON ({ label?, runtimes? })') : {};
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{ topic: '$builders', input: { action: 'addBuilder', publicKey, ...extra } }],
-      });
-      return observe(op, options, signal);
-    }
-    if (sub === 'remove') {
-      const publicKey = required(args[1], 'a 64-hex builder Ed25519 public key');
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{ topic: '$builders', input: { action: 'removeBuilder', publicKey } }],
-      });
-      return observe(op, options, signal);
-    }
-    if (sub === 'set-policy') {
-      const policy = jsonInput(args[1], 'builders policy JSON ({ threshold?, runtimes? })');
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{ topic: '$builders', input: { action: 'setPolicy', ...policy } }],
-      });
-      return observe(op, options, signal);
-    }
-    throw Error('Use builders inspect, builders add <pk> [json] --operation ID, builders remove <pk> --operation ID, or builders set-policy <json> --operation ID');
+    if (sub === 'sanctions') return { sanctions: session.derivations.sanctions(), faults: session.derivations.faults?.() ?? {}, locallyDistrusted: Object.fromEntries(session.derivations.locallyDistrusted) };
+    const key = () => ({ publicKey: required(args[1], 'a 64-hex Ed25519 public key') });
+    const json = what => () => jsonInput(required(args[1], what), what);
+    const actions = {
+      add: ['addBuilder', () => ({ ...key(), ...(args[2] ? jsonInput(args[2], 'builder metadata JSON ({ label?, runtimes? })') : {}) })],
+      remove: ['removeBuilder', key],
+      'set-policy': ['setPolicy', json('builders policy JSON ({ threshold?, quorum?, verifiers?, auditors?, sanctions?, requireVerifiable?, topicPolicies? })')],
+      'set-topic-policy': ['setTopicPolicy', () => ({ topic: required(args[1], 'a topic name (or "*")'), policy: jsonInput(required(args[2], 'topic policy JSON ({ authorities?, auditors?, threshold?, requireAudit?, requireMountApproval?, requireVerifiable?, allowAdminBypass?, adminSubmitOnly? })'), 'topic policy JSON') })],
+      'remove-topic-policy': ['removeTopicPolicy', () => ({ topic: required(args[1], 'a topic name (or "*")') })],
+      pardon: ['pardon', () => ({ signer: required(args[1], 'the distrusted 64-hex signer') })],
+      challenge: ['challenge', json('challenge JSON ({ drvRef, claimedOutput, recomputedOutput, challenger, claim })')],
+      attest: ['attest', json('attestation JSON ({ challenge, claims: [SignedClaim, …] })')],
+      // A one-step replay proof refuting (or upholding) a replay claim; build `verify.proof` with
+      // replayStepProof / findFirstDivergence from @chronolog/peer-session/kernel.
+      prove: ['prove', json('proof JSON ({ claim, verify: { kind: "replay-step", proof, derivation: { drvRef, outputRef, runtime } } })')],
+      reopen: ['reopen', json('reopen JSON ({ challenge, … })')],
+      fault: ['fault', json('fault JSON ({ fn, challenges, notes? })')],
+    };
+    const entry = actions[sub];
+    if (!entry) throw Error(`Use builders inspect|sanctions, or builders ${Object.keys(actions).join('|')} <pk|json> --operation ID`);
+    const op = await session.submit({
+      visibility: 'public',
+      ...identity(options),
+      updates: [{ topic: '$builders', input: { action: entry[0], ...entry[1]() } }],
+    });
+    return observe(op, options, signal);
   }
   if (command === 'derive') {
     const rawTarget = required(args[0], 'a derivation cas:sha256-... reference or derivation JSON');
-    if (typeof session.evaluateDerivation !== 'function') {
-      throw Error('Derivation evaluation is unavailable on this session.');
-    }
     const target = rawTarget.trim().startsWith('{') ? jsonInput(rawTarget, 'derivation JSON') : rawTarget.trim();
-    const { createWasiCasRunner } = await import('@chronolog/peer-session/kernel');
-    const result = await session.evaluateDerivation(target, {
-      wasiRunners: { '*': createWasiCasRunner() },
-    });
-    return result;
+    // An in-process session evaluates here; an attached one asks the agent program that holds the page, because the
+    // builders that run a derivation are functions and cannot cross the attach connection.
+    if (typeof session.evaluateDerivation === 'function') {
+      const { evaluatePageDerivation } = await import('./page-derivation.mjs');
+      return evaluatePageDerivation(session, target);
+    }
+    if (typeof owned.control?.evaluateDerivation === 'function') return owned.control.evaluateDerivation(target);
+    throw Error('Derivation evaluation is unavailable on this session.');
   }
   if (command === 'admission') {
     const sub = args[0] ?? 'status';
@@ -707,10 +794,44 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         return { id, epoch: state?.currentEpoch ?? -1, distribution: state?.distribution ?? 'flat', hasKey: await groups.hasKey(id, undefined, registry) };
       }));
     }
-    if (sub === 'get') return groups.get(groupId(), registry);
-    if (sub === 'of') return { topic: required(args[1], 'a topic name'), group: await groups.groupOf(args[1]) };
+    // Labeled groups (declared by person and role) go through the page owner's `groups.*` calls.
+    const isId = value => /^(?:default|[0-9a-f]{32}|[0-9a-f]{64})$/u.test(value ?? '');
+    const ownerCall = (name, ...callArgs) => {
+      if (typeof session.extensions?.call !== 'function') throw Error('Labeled key groups need the page owner (tendril agent run).');
+      return session.extensions.call(name, callArgs);
+    };
+    const labeled = async label => {
+      const entry = (await ownerCall('groups.status')).find(item => item.label === label);
+      if (!entry) throw Object.assign(Error(`No key group labeled ${label} on this device; see groups status.`), { code: 'group_label_unknown' });
+      return entry;
+    };
+    const editMembers = async (label, change) => {
+      const entry = await labeled(label);
+      if (!entry.policy) throw Object.assign(Error(`This agent does not hold groups.${label} (agents: false), so it cannot read or change its members here. Edit "groups" in the page's tendril.json and run tendril page groups <slug>; the owner's browser applies it on its next visit.`), { code: 'group_not_held' });
+      const members = change(entry.policy.members);
+      return ownerCall('groups.declare', { label, members, ...(entry.policy.agents === false ? { agents: false } : {}), topics: [] }, { apply: Boolean(options.apply) });
+    };
+    if (sub === 'status') return ownerCall('groups.status');
+    if (sub === 'get') return registry.registry || isId(args[1]) ? groups.get(groupId(), registry) : labeled(required(args[1], 'a group label or id'));
+    if (sub === 'of') {
+      const topic = required(args[1], 'a topic name');
+      const group = await groups.groupOf(topic);
+      return { topic, group, ...(typeof groups.visibility === 'function' ? { visibility: await groups.visibility(topic) } : {}) };
+    }
+    if (sub === 'create' && !registry.registry && typeof jsonInput(args[1], 'group JSON').label === 'string') {
+      const { label, members, agents, topics = {}, imports = {}, policy } = jsonInput(args[1], 'group JSON');
+      const bindings = Array.isArray(topics) ? {} : topics;
+      return ownerCall('groups.declare', { label, members, ...(agents === false ? { agents: false } : {}), topics: Array.isArray(topics) ? topics : Object.keys(topics), ...(policy ? { policy } : {}) },
+        { bindings, imports, apply: Boolean(options.apply) });
+    }
+    if ((sub === 'add-member' || sub === 'remove-member') && !registry.registry && !isId(args[1])) {
+      const label = required(args[1], 'a group label');
+      const member = required(args[2], 'a member (owner, agents, role:reader, account:<id> or a public key)');
+      const selector = /^[0-9a-f]{64}$/u.test(member) ? `pk:${member}` : member;
+      return editMembers(label, current => sub === 'add-member' ? [...new Set([...current, selector])] : current.filter(item => item !== selector));
+    }
     if (sub === 'create') {
-      const payload = jsonInput(args[1], 'group JSON ({ members, admins?, topics?, distribution?, policy?, id? })');
+      const payload = jsonInput(args[1], 'group JSON ({ label, members, agents?, topics } or { members, admins?, topics?, distribution?, policy?, id? })');
       if (!Array.isArray(payload.members)) throw Error('Supply a members array (public keys or { publicKey, wrapKey, pqWrapKey }) in the group JSON.');
       const res = await groups.create({ ...payload, ...registry, ...opFields() });
       return { groupId: res.groupId, epoch: res.epoch, operation: await observe(res.operation, options, signal) };
@@ -734,7 +855,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const res = await groups.removeMember(id, member, { ...registry, ...opFields() });
       return { groupId: id, member, epoch: res.epoch, operation: await observe(res.operation, options, signal) };
     }
-    throw Error('Use groups list|get <id>|of <topic>|create <json>|rotate <id> [json]|add-member <id> <pk> [--admin]|remove-member <id> <pk> [--registry TOPIC] [--operation ID]');
+    throw Error('Use groups list|status|get <label|id>|of <topic>|create <json>|rotate <id> [json]|add-member <label|id> <member> [--admin]|remove-member <label|id> <member> [--apply] [--registry TOPIC] [--operation ID]');
   }
   if (command === 'publication-history') {
     const res = await session.query('$publications', { history: true });
@@ -792,7 +913,9 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (!found || !Array.isArray(found.files)) {
       throw Object.assign(Error(`Historical publication ${target} was not found in $publications`), { code: 'publication_not_found' });
     }
-    const result = await recoverPublication(session, { id: found.opId, payload: { files: found.files } }, { signal });
+    // Peers address the files through the release treeRoot; the host's CAS mirror serves that tree node.
+    const mirror = owned.page?.page_url ? (await import('@chronolog/peer-session/mirror')).createCasMirrorClient(new URL('_tendril/', owned.page.page_url).href) : undefined;
+    const result = await recoverPublication(session, found, { signal, ...(mirror ? { mirror } : {}) });
     if (args[1] && result.complete) {
       const outRoot = resolve(args[1]);
       for (const file of result.files) {
@@ -972,4 +1095,14 @@ export async function watchPages(pages, emit, { signal, events = false, cursor =
     throw failure;
   }
   return { ...progress(), reason: signal?.reason?.code === 'invocation_timeout' ? 'timeout' : 'interrupted' };
+}
+
+/** The nearest ancestor of `file` holding a package.json (else its directory), and `file` relative to it. */
+export function packRoot(file) {
+  let dir = dirname(file);
+  for (let at = dir; ; at = dirname(at)) {
+    if (existsSync(join(at, 'package.json'))) { dir = at; break; }
+    if (dirname(at) === at) break;
+  }
+  return { cwd: dir, entry: relative(dir, file).split(sep).join('/') };
 }

@@ -84,21 +84,41 @@ describe('pinned publication assets', () => {
         const { response, body } = await router.fetch(h.page_url + '_publications/1/app.js', { headers: ownerHeaders(h.page_url) });
         expect(response.status).toBe(200);
         expect(body).toBe('self.one = 1;');
-        expect(response.headers.get('Cache-Control')).toBe('private, max-age=31536000, immutable');
+        expect(response.headers.get('Cache-Control')).toBe('private, max-age=300');
         expect(response.headers.get('Content-Type')).toBe('text/javascript');
       }
       expect(budget.charged).toEqual({ page: 0, account: 0 });
       expect(router.calls).toEqual(['/claim/publication-files']);
-      // Concurrent first requests share the one check in flight.
+      // Concurrent first requests each check in their own request (a request never awaits another's
+      // I/O); the next request uses the kept grant.
       expireGrants();
       router.calls.length = 0;
       const burst = await Promise.all(Array.from({ length: 8 }, () => router.fetch(h.page_url + '_publications/1/app.js', { headers: ownerHeaders(h.page_url) })));
       expect(burst.map(item => item.response.status)).toEqual(Array(8).fill(200));
-      expect(router.calls).toEqual(['/claim/publication-files']);
+      expect(router.calls).toEqual(Array(8).fill('/claim/publication-files'));
+      router.calls.length = 0;
+      expect((await router.fetch(h.page_url + '_publications/1/app.js', { headers: ownerHeaders(h.page_url) })).response.status).toBe(200);
+      expect(router.calls).toEqual([]);
       // Everything else on the page still charges, and is refused, by the exhausted budget.
       expect((await router.fetch(h.page_url + '_tendril/application', { headers: ownerHeaders(h.page_url) })).response.status).toBe(429);
       expect(budget.charged.page).toBe(1);
     } finally { await budget.restore(); }
+  });
+
+  it('serves concurrent first requests for the same asset, each in its own request context', async () => {
+    // Separate Worker requests (not one test context): a request must never await or read
+    // another request's I/O (Workers: "Cannot perform I/O on behalf of a different request").
+    const h = await create();
+    await publishFiles(h, [['index.html', 'text/html', '<main>one</main>'], ['app.js', 'text/javascript', 'self.burst = 1;'],
+      ['app.css', 'text/css', 'main{}']]);
+    for (let round = 0; round < 3; round++) {
+      expireGrants();
+      const paths = Array.from({ length: 12 }, (_, i) => i % 3 === 2 ? 'app.css' : 'app.js');
+      const responses = await Promise.all(paths.map(path => req(h.page_url + '_publications/1/' + path)));
+      const bodies = await Promise.all(responses.map(response => response.text()));
+      expect(responses.map(response => response.status)).toEqual(Array(12).fill(200));
+      expect(bodies).toEqual(paths.map(path => path === 'app.css' ? 'main{}' : 'self.burst = 1;'));
+    }
   });
 
   it('answers a repeat request and a revalidation from the cache, never across pages', async () => {
@@ -187,7 +207,7 @@ async function publisher(h: Handle, send: (payload: { op: unknown; assets: unkno
       version: 1, logId: genesisLogId(genesisBytes), author: hexToBytes(author.publicKey), operationId: text,
       authorTimestampMs: BigInt(Date.now()), nonce: crypto.getRandomValues(new Uint8Array(16)), visibility: 'public',
       updates: [{ topic: '$publications', input: { action: 'publish', entry: 'index.html',
-        files: encoded.map(f => ({ path: f.path, type: f.type, hash: f.hash, size: f.data.length })) } }],
+        files: encoded.map(f => ({ path: f.path, type: f.type, hash: f.hash, size: f.data.length })), treeRoot: `cas:sha256-${'7'.repeat(64)}` } }],
     }, author.privateKey);
     return send({
       op: authorityRecord(encodeSignedOperation(signed)),

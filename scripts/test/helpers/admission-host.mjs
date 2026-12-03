@@ -1,15 +1,15 @@
 // An in-memory Chronolog blind host for unit/integration tests of page admission.
 // It attests account-bound key proofs (`signHostAttestationV2`), replays public-control
-// ops (`$admission`, `$keys`, `$seals`, `$publications`) via `TopicKernel({ blindHostMode: true })`,
+// ops (`$admission`, `$keys`, `$seals`, `$publications`) via `replayBlindHostControl` with independently retained evidence,
 // and never holds data keys or signs membership.
 import {
   bytesToHex, createSigningIdentity, decodeLogGenesis, decodeRecord, decodeSignedOperation,
-  encodeRecord, genesisLogId, hexToBytes, httpSyncFactId, isControlTopic, keyedMapGet, signHostAttestationV2,
+  encodeRecord, genesisLogId, hexToBytes, httpSyncFactId, isControlTopic, signHostAttestationV2,
   verifyRecord, verifySignedOperation,
 } from '@chronolog/peer-session';
 import { createHttpSyncHandler } from '@chronolog/peer-session/mirror';
 import {
-  ContentAddressedStore, MemoryBytesStore, TopicKernel, computeCasHash, decodeCasNode, hashCasNode, seedStandardModules,
+  computeCasHash, hashCasNode, replayBlindHostControl,
 } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../../../contract/authority.mjs';
 
@@ -57,30 +57,22 @@ export async function createAdmissionHost({
 
   async function replay() {
     if (!state.genesisBytes) { state.control = null; return null; }
-    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-    await seedStandardModules(cas);
-    for (const [hash, bytes] of state.publicCas.entries()) {
-      if (hashCasNode(bytes) === hash) { decodeCasNode(bytes); await cas.putRaw(hash, bytes, 'public'); }
-      else await cas.put(bytes, [], 'public');
-    }
-    const kernel = new TopicKernel({ genesis: state.genesisBytes, cas, blindHostMode: true });
-    try {
-      const res = await kernel.materialize([...state.publicOps.values()].map(o => o.kernelInput));
-      const topics = kernel.topics;
-      state.control = {
-        stateRoot: res.revision.stateRoot,
-        historyDigest: res.revision.historyDigest,
-        permissions: topics.$admission ?? { members: {}, admission: null },
-        keys: topics.$keys ?? { groups: {} },
-      };
-    } finally {
-      kernel.dispose();
-    }
+    const result = await replayBlindHostControl({
+      genesis:decodeLogGenesis(state.genesisBytes),
+      publicOps:[...state.publicOps.values()].map(o=>o.kernelInput),
+      publicCasNodes:[...state.publicCas].map(([hash,bytes])=>({hash,bytes})),
+      evidence:[...state.checkpoints.values()].map(raw=>decodeRecord(raw)),
+    });
+    state.control = {
+      stateRoot:result.stateRoot,historyDigest:result.historyDigest,roster:result.roster,
+      permissions:result.topics.$admission ?? {members:{},admission:null},
+      keys:result.topics.$keys ?? {groups:{}},
+    };
     return state.control;
   }
 
   const perms = () => state.control?.permissions ?? { members: {}, admission: null };
-  const isMember = publicKey => keyedMapGet(perms().members, publicKey) !== undefined;
+  const isMember = publicKey => state.control?.roster.members.some(member=>member.publicKey===publicKey && (member.reader || member.writer || member.administrator)) === true;
   const controlFacts = (knownOps = new Set(), knownCas = new Set()) => ({
     publicOps: [...state.publicOps.entries()].filter(([id]) => !knownOps.has(id)).map(([, v]) => authorityRecord(v.raw)),
     casNodes: [...state.publicCas.entries()].filter(([h]) => !knownCas.has(h)).map(([hash, bytes]) => ({ hash, bytes: bytesToHex(bytes) })),

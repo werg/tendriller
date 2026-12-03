@@ -112,12 +112,19 @@ var RELEASE_DOWNLOAD_LIMITS = Object.freeze({
   metadataBytes: 1024 * 1024,
   artifactBytes: 64 * 1024 * 1024,
   totalBytes: 256 * 1024 * 1024,
+  // The single-file executables (role sea-<platform>) are the one asset kind with their own bounds, deliberately and only for them:
+  // each is a stand-alone Node binary (~125 MB of Node, ~46 MB gzipped) plus the embedded runtime, and a release carries one per
+  // platform, so five together exceed the aggregate bound that covers the packages, kit and proofs. Per file they still fit the
+  // ordinary artifact bound; only their aggregate has a separate budget (five platforms at the per-file bound).
+  executableBytes: 64 * 1024 * 1024,
+  executablesTotalBytes: 5 * 64 * 1024 * 1024,
   artifacts: 32,
   redirects: 3,
   timeoutMs: 3e5
 });
 var SHA256_RE = /^[a-f0-9]{64}$/u;
 var ALLOWED_REDIRECT_HOSTS = /* @__PURE__ */ new Set(["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]);
+var isExecutableAsset = (file) => /^tendriller-sea-[a-z0-9]+-[a-z0-9]+-\d[0-9A-Za-z.-]*\.tgz$/u.test(file);
 var fail2 = (code, message) => Object.assign(new Error(message), { code });
 var sha256Hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function validateRedirectTarget(location, previous, initial, allowedHosts = ALLOWED_REDIRECT_HOSTS) {
@@ -144,13 +151,14 @@ function createReleaseDownloader(baseUrl, {
   if (parsedBase.protocol !== "https:" || parsedBase.username || parsedBase.password || parsedBase.port || parsedBase.search || parsedBase.hash || !allowedHosts.has(parsedBase.hostname))
     throw fail2("release_expectation_invalid", "Require an allowed public HTTPS release base URL.");
   const lifetime = signal ? AbortSignal.any([signal, AbortSignal.timeout(limits.timeoutMs)]) : AbortSignal.timeout(limits.timeoutMs);
-  let totalBytes = 0, artifacts = 0;
+  let totalBytes = 0, executableTotal = 0, artifacts = 0;
   async function download(file, expectedHash, expectedSize, retain = false) {
     if (typeof file !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(file) || expectedHash !== void 0 && !SHA256_RE.test(expectedHash) || expectedSize !== void 0 && (!Number.isSafeInteger(expectedSize) || expectedSize < 0))
       throw fail2("release_expectation_invalid", "Require a release asset filename and valid hash/size expectations.");
     if (++artifacts > limits.artifacts) throw fail2("release_size_limit", "Release asset count exceeds its bound.");
     const initial = new URL(`${base}/${file}`);
-    const maximum = file.endsWith(".json") ? limits.metadataBytes : limits.artifactBytes;
+    const executable = isExecutableAsset(file);
+    const maximum = file.endsWith(".json") ? limits.metadataBytes : executable ? limits.executableBytes ?? limits.artifactBytes : limits.artifactBytes;
     let url = initial;
     let response;
     for (let redirect = 0; ; redirect++) {
@@ -188,8 +196,9 @@ function createReleaseDownloader(baseUrl, {
         for await (const chunk of response.body) {
           const piece = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
           bytes += piece.byteLength;
-          totalBytes += piece.byteLength;
-          if (bytes > maximum || expectedSize !== void 0 && bytes > expectedSize || totalBytes > limits.totalBytes) {
+          if (executable) executableTotal += piece.byteLength;
+          else totalBytes += piece.byteLength;
+          if (bytes > maximum || expectedSize !== void 0 && bytes > expectedSize || totalBytes > limits.totalBytes || executableTotal > (limits.executablesTotalBytes ?? limits.totalBytes)) {
             throw fail2("release_size_limit", `Public release asset ${file} exceeds its expected size or total download bound.`);
           }
           digest.update(piece);
@@ -211,7 +220,7 @@ function createReleaseDownloader(baseUrl, {
   return Object.freeze({
     download,
     get downloadedBytes() {
-      return totalBytes;
+      return totalBytes + executableTotal;
     }
   });
 }

@@ -44,8 +44,9 @@ async function pair(role: RemoteRole = 'guest') {
       const expected = { a: received.a + count, b: received.b + count };
       for (let i = 0; i < count; i++) { a.reliable.send(new Uint8Array([i])); b.reliable.send(new Uint8Array([i])); }
       try {
-        await expect.poll(() => received).toEqual(expected);
-        await expect.poll(() => a.reliable.bufferedAmount + b.reliable.bufferedAmount).toBe(0);
+        // Delivery is asserted, not latency: a loaded gate can hold a burst past poll's 1 s default.
+        await expect.poll(() => received, { timeout: 15_000 }).toEqual(expected);
+        await expect.poll(() => a.reliable.bufferedAmount + b.reliable.bufferedAmount, { timeout: 15_000 }).toBe(0);
       } catch (error) {
         // Read-only, bounded failure evidence before finally closes the fixture.
         // Never retain peer/session identifiers, credentials or packet contents.

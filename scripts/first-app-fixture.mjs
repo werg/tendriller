@@ -118,7 +118,9 @@ export function fixtureBrowserOptions({ certificatePin, port = DEFAULT_FIXTURE_P
 export async function startPackedHost({ root, engine, directory, kit, port = DEFAULT_FIXTURE_PORT, seed = true,
   // The isolated first-app qualifier supplies a bundle carrying the public authority publication
   // decoder (same selected authority archive); the default proxy is dependency-free and gate-inert.
-  proxyScript = FIRST_APP_WEBSOCKET_PROXY_WORKER }) {
+  proxyScript = FIRST_APP_WEBSOCKET_PROXY_WORKER,
+  // Scopes the synthetic OAuth client may hold (chaos adds applications:read/write for hosted MCP).
+  oauthScopes = ['tendrils:create', 'tendrils:list'] }) {
   const SERVICE = serviceOrigin(port);
   // Use the public runtime API directly: address-printing in the dev CLI needs
   // network-interface inspection that restricted execution hosts may disallow.
@@ -131,7 +133,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
   const oauthKey = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const oauthJwk = { ...await crypto.subtle.exportKey('jwk', oauthKey.privateKey), alg: 'ES256', kid: 'first-app-test' };
   const oauthConfiguration = { resource: SERVICE + '/mcp', clients: [{ id: 'first-app-test', name: 'First app test',
-    redirectUris: ['https://chatgpt.com/connector_platform_oauth_redirect'], scopes: ['tendrils:create', 'tendrils:list'] }] };
+    redirectUris: ['https://chatgpt.com/connector_platform_oauth_redirect'], scopes: [...oauthScopes] }] };
   // Pages pin the host attestation key; restart() and golden-copy restarts keep the same identity with the same storage.
   const attestationKeyPath = join(directory, 'host-attestation-key.json');
   let attestationKey;
@@ -180,7 +182,9 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
     oauthKey.privateKey, new TextEncoder().encode(signingInput))).toString('base64url');
   await accounts.batch([
     accounts.prepare("UPDATE service_state SET mode = 'open' WHERE id = 1"),
-    accounts.prepare('INSERT INTO accounts (id, created_at, email) VALUES (?, ?, ?)').bind('e2e-owner', now, 'owner@example.test'),
+    // `TENDRILLER_FIXTURE_PLAN` (e.g. `team`): the owner's plan in this local host only, for scale and
+    // chaos runs whose relay leases (charged to the page owner) would otherwise bind on Free.
+    accounts.prepare('INSERT INTO accounts (id, created_at, email, plan) VALUES (?, ?, ?, ?)').bind('e2e-owner', now, 'owner@example.test', process.env.TENDRILLER_FIXTURE_PLAN || 'free'),
     accounts.prepare('INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .bind('github', 'e2e-subject', 'e2e-owner', 'e2e-owner', 'owner@example.test', now),
     accounts.prepare('INSERT INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)').bind('github', 'e2e-subject', 'owner@example.test'),

@@ -9,17 +9,20 @@ const application = /(?:^|[/\\])(?:tendriller-contrib|chronolog(?:-db)?|componen
 const tooling = /(?:^|[/\\])tools(?:[/\\]|$)|(?:node_modules[/\\])(?:ws|@modelcontextprotocol|playwright|@playwright)(?:[/\\]|$)/;
 // The host admits portable v2 public-control replay (`@chronolog/authority` +
 // `@chronolog/peer-session/kernel` in `blindHostMode: true`).
+// Public notarization replays the public application using pinned SQLite WASM.
 // Opt-in hosted MCP participants (`server/src/mcp-participant.ts`) use portable
 // `@chronolog/peer-session` + deterministic `sqlite-cas.wasm` + QuickJS-NG WASM
 // without storing plaintext keys or plaintext application data at rest.
 const authorityImports = new Set([
   'server/src/authority.ts', 'server/src/admissions.ts', 'server/src/host-attestation.ts',
   'server/src/peer-publications.ts', 'server/src/sync-store.ts', 'server/src/cas-mirror.ts',
-  'server/src/control-state.ts', 'server/src/control-replay.ts', 'server/src/control-snapshot.ts', 'server/src/mailbox.ts', 'server/src/bytes.ts',
-  'server/src/app-snapshot.ts',
+  'server/src/observation-proof.ts', 'server/src/control-state.ts', 'server/src/control-replay.ts', 'server/src/control-snapshot.ts', 'server/src/mailbox.ts', 'server/src/bytes.ts',
+  'server/src/app-snapshot.ts', 'server/src/history-archive.ts', 'server/src/retained-cas.ts', 'server/src/release-tree.ts',
 ]);
 const hostedMcpImports = new Set([
   'server/src/mcp-participant.ts',
+  'server/src/cloud-participants.ts',
+  'server/src/steward.ts',
 ]);
 const portableAuthority = new Set([
   '@chronolog/authority',
@@ -41,6 +44,9 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
   for (const match of readFileSync(path, 'utf8').matchAll(/(?:from\s*|import\s*\(|require\s*\()\s*["']([^"']+)/g)) {
     const allowedChronolog =
       (authorityImports.has(rel) && portableAuthority.has(match[1])) ||
+      // Fixed, locally pinned proof verification is a kernel capability, with no witness execution on the host.
+      (rel === 'server/src/observation-proof.ts' && match[1] === '@chronolog/peer-session/device-registry-verifier-metered.wasm') ||
+      (rel === 'server/src/authority.ts' && match[1] === '@chronolog/peer-session/sqlite-cas.wasm') ||
       (hostedMcpImports.has(rel) && portablePeerSession.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);
   }

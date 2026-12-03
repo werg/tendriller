@@ -146,9 +146,9 @@ export function createShareModal(
   roleGrid.setAttribute("role", "radiogroup");
   roleGrid.setAttribute("aria-label", "Access level");
   const guestCard = btn("", "role-card"); guestCard.setAttribute("role", "radio"); guestCard.setAttribute("aria-checked", "true");
-  guestCard.append(el("strong", "Collaborator"), el("span", "Signs in with GitHub or Google to join & sync"));
+  guestCard.append(el("strong", "Collaborator"), el("span", "Signs in to join the shared page"));
   const displayCard = btn("", "role-card"); displayCard.setAttribute("role", "radio"); displayCard.setAttribute("aria-checked", "false");
-  displayCard.append(el("strong", "Page-only link"), el("span", "Opens page files without sign-in or private data"));
+  displayCard.append(el("strong", "Page-only link"), el("span", "Anyone with the link can open the published files"));
   roleGrid.append(guestCard, displayCard);
 
   const expiryWrap = el("div", undefined, "field");
@@ -211,11 +211,20 @@ export function createShareModal(
   const syncRoleUi = () => {
     guestCard.setAttribute("aria-checked", String(selectedRole === "guest"));
     displayCard.setAttribute("aria-checked", String(selectedRole === "display"));
+    guestCard.tabIndex = selectedRole === "guest" ? 0 : -1;
+    displayCard.tabIndex = selectedRole === "display" ? 0 : -1;
     emailField.hidden = selectedRole !== "guest";
     createInviteBtn.textContent = selectedRole === "guest" ? "Create invite link" : "Create page-only link";
   };
   guestCard.addEventListener("click", () => { selectedRole = "guest"; syncRoleUi(); });
   displayCard.addEventListener("click", () => { selectedRole = "display"; syncRoleUi(); });
+  roleGrid.addEventListener("keydown", event => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    selectedRole = event.key === "Home" ? "guest" : event.key === "End" ? "display" : selectedRole === "guest" ? "display" : "guest";
+    syncRoleUi();
+    (selectedRole === "guest" ? guestCard : displayCard).focus();
+  });
   syncRoleUi();
 
   personOwnerWrap.append(roleGrid, expiryWrap, emailField, labelField, viewField, createInviteBtn, readyCard);
@@ -264,8 +273,10 @@ export function createShareModal(
 
   const renderLinksAndGuests = () => {
     const active = shared.links.filter(l => l.role !== "owner");
-    const badgeTotal = active.length + shared.pendingGuests.length;
-    tabBtns[2]!.textContent = badgeTotal > 0 ? `Links (${badgeTotal})` : "Links & requests";
+    const pending = shared.pendingGuests.length;
+    tabBtns[2]!.textContent = pending > 0
+      ? (active.length > 0 ? `Links (${active.length}) · ${pending} pending` : `Requests (${pending})`)
+      : active.length > 0 ? `Links (${active.length})` : "Links & requests";
 
     // Pending guests
     pendingBox.hidden = !shared.canManage || shared.pendingGuests.length === 0;
@@ -379,6 +390,7 @@ export function createShareModal(
       if (disposed) return;
       if (res.status === 401 || res.status === 403) {
         shared.ownerChecked = true; shared.canManage = false; shared.links = []; shared.pendingGuests = [];
+        personVisitorNote.textContent = "Only the page owner can create invite or page-only links.";
         syncOwnerVisibility();
         return;
       }
@@ -422,6 +434,7 @@ export function createShareModal(
 
   createInviteBtn.addEventListener("click", async () => {
     if (createInviteBtn.disabled) return;
+    if (selectedRole === "guest" && !emailInput.reportValidity()) return;
     createInviteBtn.disabled = true;
     setStatus(selectedRole === "guest" ? "Creating invite link…" : "Creating page-only link…");
     try {
@@ -455,6 +468,7 @@ export function createShareModal(
   });
   linksRefreshBtn.addEventListener("click", () => { void refreshShare(); });
 
+  let lastQrHref = "";
   const selectTab = (tab: "device" | "person" | "links") => {
     activeTab = tab;
     tabBtns.forEach((b, i) => {
@@ -465,8 +479,13 @@ export function createShareModal(
     devicePanel.hidden = tab !== "device";
     personPanel.hidden = tab !== "person";
     linksPanel.hidden = tab !== "links";
-    if (tab === "device" && !qrSlot.firstChild) {
-      qrSlot.append(buildQrCard(location.href, "Scan to open this page on another device"));
+    if (tab === "device") {
+      const currentHref = typeof location !== "undefined" ? location.href : "";
+      if (!qrSlot.firstChild || lastQrHref !== currentHref) {
+        lastQrHref = currentHref;
+        clearChildren(qrSlot);
+        qrSlot.append(buildQrCard(currentHref, "Scan to open this page on another device"));
+      }
     }
     if (tab !== "device" && !shared.ownerChecked) void refreshShare();
   };
@@ -734,7 +753,9 @@ export function createAgentsModal(
           await api.agents?.refresh?.().catch(() => {});
           if (!disposed) {
             renderRoster();
-            setStatus(want ? `@${agent.handle} can now maintain this page.` : `@${agent.handle} no longer has access.`);
+            setStatus(want
+              ? `@${agent.handle} can now maintain this page.`
+              : `@${agent.handle} host access removed. To rotate encryption keys, also remove it in Devices & access.`);
           }
         } catch (err) {
           if (disposed) return;
@@ -947,13 +968,14 @@ export function createAgentsModal(
         headers: { "Content-Type": "application/json" },
         body: "{}",
       });
-      const data = await res.json().catch(() => null) as { code?: string; expires_at?: number; blurb?: string; command?: string; error?: { message?: string } } | null;
+      const data = await res.json().catch(() => null) as { code?: string; expires_at?: number; blurb?: string; command?: string; origin?: string; error?: { message?: string } } | null;
       if (!res.ok || !data?.code) throw Error(data?.error?.message || "Could not create a join code. Try again.");
+      const svcFlag = data.origin ? ` --service ${data.origin}` : "";
       joinCodeData = {
         code: data.code,
         expires_at: Number(data.expires_at ?? Date.now() + 600_000),
-        blurb: data.blurb ?? `Run: tendril workspace join --code ${data.code} --handle <handle>`,
-        command: data.command ?? `tendril workspace join --code ${data.code} --handle <handle>`,
+        blurb: data.blurb ?? `Run: tendril workspace join${svcFlag} --code ${data.code} --handle <handle>`,
+        command: data.command ?? `tendril workspace join${svcFlag} --code ${data.code} --handle <handle>`,
       };
       genJoinBtn.hidden = true;
       renderJoinCode();
@@ -1375,6 +1397,21 @@ export function createAppModal(
   renderInstallation();
   renderPub();
 
+  const probeOfflineSaved = async () => {
+    try {
+      const storage = typeof caches !== "undefined" ? caches : null;
+      if (!storage || offlineBtn.disabled) return;
+      const keys = await storage.keys();
+      const id = api.identity?.publication;
+      const hit = keys.some(k => k.startsWith("tendriller-") && (!id || k.includes(id)));
+      if (hit && !disposed) {
+        offlineBadge.textContent = "Saved";
+        offlineBadge.className = "pill ok";
+        offlineBtn.textContent = "Refresh offline files";
+      }
+    } catch { /* ignore */ }
+  };
+
   return {
     body,
     triggerInstall,
@@ -1382,6 +1419,7 @@ export function createAppModal(
       renderInstallation();
       renderPub();
       void renderNotifications();
+      void probeOfflineSaved();
     },
     dispose() { disposed = true; offInstall(); offUpdate(); },
   };

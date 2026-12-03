@@ -92,8 +92,7 @@ test('a failed preparation leaves reviewed input editable; a later preparation f
   // still preserve the reviewed values already sent to preparation.
   ui.edit('Late synthetic edit');
   second.resolve();
-  await until(() => ui.$('#media-result').textContent.includes('Stored locally. Current materialization: accepted (revisable).'));
-  assert.match(ui.$('#media-result').textContent, /Peer retention and finality are separate\./);
+  await until(() => ui.$('#media-result').textContent.includes('Saved. It’s on this device and reaches everyone else as they sync.'));
   assert.equal(submitted.length, 1);
   assert.equal(submitted[0].reviewed.text, 'Revised human review');
   assert.equal(submitted[0].candidate.id, prepared[1].candidate.id);
@@ -115,7 +114,7 @@ test('discarding while content preparation is pending prevents a late command', 
   assert.equal(ui.$('#media-preview').hidden, true);
   preparation.resolve(); await setImmediate(); await setImmediate();
   assert.equal(submitted.length, 0);
-  assert.equal(ui.$('#media-result').textContent, 'No evidence command submitted.');
+  assert.equal(ui.$('#media-result').textContent, '');
   await ui.choose();
   assert.equal(ui.$('#media-review').readOnly, false);
   assert.equal(ui.$('#media-commit').disabled, false);
@@ -140,7 +139,7 @@ test('capability gating inspects only camera and microphone and preserves file a
   assert.deepEqual(filters, [['camera', 'microphone']]);
   assert.equal(ui.$('#media-file').disabled, false);
   assert.equal(ui.$('#voice-start').disabled, true);
-  assert.match(ui.$('#voice-status').textContent, /Type a note/);
+  assert.match(ui.$('#voice-status').textContent, /type your note instead/);
   await ui.choose(); ui.edit('Manual review without sensors');
   assert.equal(ui.$('#media-review').readOnly, false);
   assert.equal(ui.$('#media-commit').disabled, false);
@@ -174,11 +173,11 @@ test('permission refresh updates task-relevant routes and late capability respon
 test('voice status recovers from checking text once microphone capability is available', async t => {
   const pending = deferred();
   const ui = panel(t, { prepareCommit: async () => {}, commit: async () => ({}), capabilities: () => pending.promise });
-  assert.match(ui.$('#voice-status').textContent, /Checking browser support/);
+  assert.match(ui.$('#voice-status').textContent, /Checking for a microphone/);
   pending.resolve({ capabilities: {
     camera: { available: true, permission: 'prompt' },
     microphone: { available: true, permission: 'prompt' },
   } });
   await until(() => !ui.$('#voice-start').disabled);
-  assert.doesNotMatch(ui.$('#voice-status').textContent, /Checking browser support/);
+  assert.doesNotMatch(ui.$('#voice-status').textContent, /Checking for a microphone/);
 });

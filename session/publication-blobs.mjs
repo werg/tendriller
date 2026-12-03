@@ -5,18 +5,6 @@
 
 const HEX_SHA256 = /^[0-9a-f]{64}$/u;
 
-let cachedBlobDagHash;
-async function getBlobDagHashFn() {
-  if (cachedBlobDagHash !== undefined) return cachedBlobDagHash;
-  try {
-    const mod = await import('@chronolog/peer-session');
-    cachedBlobDagHash = typeof mod.computeBlobDagHash === 'function' ? mod.computeBlobDagHash : null;
-  } catch {
-    cachedBlobDagHash = null;
-  }
-  return cachedBlobDagHash;
-}
-
 async function sha256Hex(bytes) {
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
   let hex = '';
@@ -24,10 +12,39 @@ async function sha256Hex(bytes) {
   return hex;
 }
 
-async function matchesHash(bytes, expectedHash) {
-  if (await sha256Hex(bytes) === expectedHash) return true;
-  const dagHash = await getBlobDagHashFn();
-  return dagHash !== null && dagHash(bytes) === expectedHash;
+// A file's `hash` is the SHA-256 of its bytes (`@tendriller/core/publication`).
+const matchesHash = async (bytes, expectedHash) => (await sha256Hex(bytes)) === expectedHash;
+
+const CAS_REF = /^cas:sha256-([0-9a-f]{64})$/u;
+
+/**
+ * Each path's CAS blob ref in a release (`$publications` record `{ files, treeRoot }`): what
+ * peers address its bytes by. The tree node comes from the local CAS, else from `mirror` (a
+ * `@chronolog/peer-session/mirror` client of the host's CAS mirror). Empty when unknown.
+ */
+export async function releaseBlobRefs(session, release, { mirror } = {}) {
+  const root = CAS_REF.exec(release?.treeRoot ?? '')?.[1];
+  if (!root) return new Map();
+  const { ContentAddressedStore, MemoryBytesStore, decodeTreeNode } = await import('@chronolog/peer-session/kernel');
+  let payload = (await session?.readCasPayload?.(root, 'public').catch(() => null))?.payload ?? null;
+  // A session attached to the agent program (the CLI's `publication-recover`) has no CAS of its
+  // own: read the tree node from the owner's (`cas.get`, `createSourceOwnerExtensions`), where
+  // the release retainer keeps it after the host pruned the release.
+  if (!payload && typeof session?.readCasPayload !== 'function' && typeof session?.extensions?.call === 'function') {
+    const node = await session.extensions.call('cas.get', [root, 'public']).catch(() => null);
+    payload = node?.bytes instanceof Uint8Array ? node.bytes : null;
+  }
+  if (!payload && typeof mirror?.fetchNode === 'function') {
+    const node = await mirror.fetchNode(root).catch(() => null);
+    if (node) {
+      const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+      await cas.putRaw(root, node.bytes, 'public'); // verified against `root`
+      payload = (await cas.get(root, 'public'))?.bytes ?? null;
+    }
+  }
+  if (!payload) return new Map();
+  try { return new Map(Object.entries(decodeTreeNode(payload).entries).filter(([, ref]) => CAS_REF.test(ref))); }
+  catch { return new Map(); }
 }
 
 async function verifyAsset(file, bytes) {
@@ -87,10 +104,6 @@ export async function retainPublicationBlobs(session, assets, { pin = true, sign
       ...(typeof asset.type === 'string' && asset.type.length > 0 ? { mediaType: asset.type } : {}),
       ...(signal === undefined ? {} : { signal }),
     });
-    const dagHash = await getBlobDagHashFn();
-    if (info.hash !== asset.hash && (dagHash === null || info.hash !== dagHash(bytes))) {
-      throw Object.assign(new Error(`Publication asset hash mismatch for ${asset.hash}`), { code: 'PUBLICATION_HASH_MISMATCH' });
-    }
     if (pin && typeof session.content.pin === 'function') {
       await session.content.pin(info).catch(() => {});
     }
@@ -117,13 +130,14 @@ async function resolveHostBytes(fetchHost, file, signal) {
 }
 
 /**
- * Fetch one verified publication asset: try the host first (when `fetchHost` is
- * supplied), and on 404/miss fall back to connected Chronolog peers by SHA-256 hash.
- * Every byte returned is cryptographically verified against the signed manifest entry.
+ * Fetch one verified publication asset: try the host first (when `fetchHost` is supplied), and
+ * on 404/miss fall back to connected Chronolog peers by the file's CAS blob ref (`blob`, from
+ * the release's treeRoot: `releaseBlobRefs`). Every byte returned is verified against the
+ * file's SHA-256 `hash`.
  */
 export async function recoverPublicationAsset(session, file, options = {}) {
   checkFile(file);
-  const { fetchHost, signal, cache = true, seedFromHost = false } = options;
+  const { fetchHost, signal, cache = true, seedFromHost = false, blob } = options;
   signal?.throwIfAborted();
 
   const hostBytes = await resolveHostBytes(fetchHost, file, signal);
@@ -144,8 +158,9 @@ export async function recoverPublicationAsset(session, file, options = {}) {
     return { source: 'host', bytes: hostBytes };
   }
 
-  if (typeof session?.content?.get !== 'function') return null;
-  const peerBytes = await session.content.get(file.hash, {
+  const blobHash = CAS_REF.exec(blob ?? '')?.[1];
+  if (!blobHash || typeof session?.content?.get !== 'function') return null;
+  const peerBytes = await session.content.get(blobHash, {
     expectedBytes: file.size,
     cache,
     ...(signal === undefined ? {} : { signal }),
@@ -156,15 +171,16 @@ export async function recoverPublicationAsset(session, file, options = {}) {
 }
 
 /**
- * Recover all unique asset blobs referenced by a SignedPublication manifest,
- * trying the host first and transparently falling back to Chronolog P2P peers
- * for any assets the host has pruned.
+ * Recover every file of a release (a `$publications` record `{ files, treeRoot }`), trying the
+ * host first and falling back to connected Chronolog peers (addressed through `treeRoot`; pass
+ * the host's CAS `mirror` when the tree node is not local) for files the host has pruned.
  */
-export async function recoverPublication(session, publication, options = {}) {
-  const manifestFiles = publication?.payload?.files;
+export async function recoverPublication(session, release, options = {}) {
+  const manifestFiles = release?.files;
   if (!Array.isArray(manifestFiles)) {
-    throw Object.assign(new Error('Expected a SignedPublication with payload.files'), { code: 'PUBLICATION_INVALID' });
+    throw Object.assign(new Error('Expected a $publications release with files'), { code: 'PUBLICATION_INVALID' });
   }
+  const blobs = await releaseBlobRefs(session, release, options);
   const uniqueByHash = new Map();
   for (const file of manifestFiles) {
     checkFile(file);
@@ -177,7 +193,7 @@ export async function recoverPublication(session, publication, options = {}) {
 
   for (const [hash, file] of uniqueByHash) {
     options.signal?.throwIfAborted();
-    const found = await recoverPublicationAsset(session, file, options);
+    const found = await recoverPublicationAsset(session, file, { ...options, blob: blobs.get(file.path) });
     if (found === null) {
       missing.push(file);
       continue;
@@ -213,6 +229,97 @@ export async function recoverPublication(session, publication, options = {}) {
     fromHost,
     fromPeers,
   };
+}
+
+/** Every release `$publications` retains: each branch's current release and history, newest first. */
+async function retainedReleases(session) {
+  const view = (await session.query('$publications', {}))?.value ?? null;
+  const out = new Map();
+  for (const entry of Object.values(view?.branches ?? {})) {
+    for (const release of [entry?.current, ...[...(entry?.history ?? [])].reverse()]) {
+      if (release && typeof release.opId === 'string' && Array.isArray(release.files) && !out.has(release.opId)) out.set(release.opId, release);
+    }
+  }
+  return [...out.values()];
+}
+
+/**
+ * Keep every release `$publications` retains recoverable from this peer: each file as a pinned
+ * public CAS blob and the release's `treeRoot` tree node in the local CAS, so `recoverPublication`
+ * finds them after the host prunes a version (it keeps three). Run by the agent program, the
+ * always-on peer. A file's bytes come from this peer's content (a session publish already put
+ * them), else from `spool.read(sha256)`: the workspace's content-addressed copy of files it
+ * published without a live session (deploy-time releases, `tendril page publish`). A release is
+ * retained only when the files rebuild its signed `treeRoot` exactly; one still missing bytes
+ * is retried on the next change or peer link.
+ */
+export function attachReleaseRetainer(session, { spool, mirror, signal, fileTimeoutMs = 15_000 } = {}) {
+  if (!session || typeof session.content?.put !== 'function' || typeof session.query !== 'function' || !session.cas?.put) {
+    return Object.freeze({ retainNow: async () => ({ retained: 0, pending: 0 }), close() {} });
+  }
+  const retained = new Set();
+  let closed = false, running = null, again = false;
+  const fileBytes = async (file, blobRef) => {
+    // The local spool first: a deploy-time release's files are there, and asking peers for blobs
+    // nobody holds would cost the per-file timeout for every file of the release.
+    const spooled = await spool?.read?.(file.hash).catch(() => null);
+    if (spooled && spooled.byteLength === file.size && await matchesHash(spooled, file.hash)) return spooled;
+    const hash = CAS_REF.exec(blobRef ?? '')?.[1];
+    if (!hash) return null;
+    const timeout = AbortSignal.timeout(fileTimeoutMs);
+    const fetched = await session.content.get(hash, { expectedBytes: file.size, cache: true,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout }).catch(() => null);
+    return fetched && await matchesHash(fetched, file.hash) ? fetched : null;
+  };
+  const retainOne = async release => {
+    // The tree node from this peer, else the host's CAS mirror (it serves the served releases' trees).
+    const refs = await releaseBlobRefs(session, release, mirror ? { mirror } : {});
+    const entries = [];
+    for (const file of release.files) {
+      checkFile(file);
+      const bytes = await fileBytes(file, refs.get(file.path));
+      if (!bytes) return false;
+      entries.push({ path: file.path, bytes, type: file.type });
+    }
+    const { preparePublication } = await import('./publication.mjs');
+    const prepared = await preparePublication(entries);
+    if (prepared.treeRoot !== release.treeRoot) return false;
+    for (const bytes of prepared.blobs) {
+      const info = await session.content.put(bytes, { visibility: 'public', ...(signal ? { signal } : {}) });
+      if (typeof session.content.pin === 'function') await session.content.pin(info).catch(() => {});
+    }
+    await session.cas.put(prepared.tree.bytes, prepared.tree.links, 'public');
+    for (const file of release.files) await spool?.remove?.(file.hash).catch(() => {});
+    return true;
+  };
+  const pass = async () => {
+    let count = 0, pending = 0;
+    for (const release of await retainedReleases(session)) {
+      if (closed || signal?.aborted) break;
+      if (retained.has(release.opId)) continue;
+      if (typeof release.treeRoot !== 'string' || !CAS_REF.test(release.treeRoot)) { retained.add(release.opId); continue; }
+      if (await retainOne(release).catch(() => false)) { retained.add(release.opId); count++; } else pending++;
+    }
+    return { retained: count, pending };
+  };
+  const retainNow = () => {
+    if (closed || signal?.aborted) return Promise.resolve({ retained: 0, pending: 0 });
+    if (running) { again = true; return running; }
+    running = pass().catch(() => ({ retained: 0, pending: 0 })).finally(() => {
+      running = null;
+      if (again && !closed) { again = false; void retainNow(); }
+    });
+    return running;
+  };
+  const offChange = typeof session.onChange === 'function' ? session.onChange(change => {
+    const changed = change?.changedTopics;
+    if (!Array.isArray(changed) || changed.includes('$publications')) void retainNow();
+  }) : () => {};
+  const offPeer = typeof session.onPeerLink === 'function' ? session.onPeerLink(ev => { if (ev?.type === 'connected') void retainNow(); }) : () => {};
+  void retainNow();
+  const close = () => { closed = true; offChange(); offPeer(); };
+  signal?.addEventListener('abort', close, { once: true });
+  return Object.freeze({ retainNow, close });
 }
 
 function collectContentRefs(value, out, depth = 0) {

@@ -16,7 +16,7 @@ import { serviceIdentity } from './service-identity';
 import { browserIdentity, ensureOAuthSchema, redirect } from './accounts/oauth-data';
 import { inspectAccessToken } from './accounts/oauth-tokens';
 import { base64url } from './accounts/oauth-support';
-import { renderShell, servicePage } from './accounts/ui';
+import { accountNav, renderShell, servicePage } from './accounts/ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from './site-copy';
 import { escapeHtml } from './inject';
 import {
@@ -28,8 +28,9 @@ import {
   type ExternalConnectionsView,
 } from './oauth-outbound/routes';
 import { HttpError, isPlainObject, json, readBody } from './http';
+import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.mjs';
 import { sha256Hex } from './ids';
-import { APP_ID, REQUEST_LIMIT, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc } from './mcp-shared';
+import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc } from './mcp-shared';
 
 const PROTOCOL = '2025-11-25';
 const supported = [PROTOCOL, '2025-06-18', '2025-03-26', '2026-07-28'];
@@ -251,6 +252,10 @@ const tools = [
   tool('call_application_command', 'Execute a declared application command directly as this hosted Chronolog participant. Keep operationId and input unchanged on retry.',
     'applications:write', { ...app, command: schemaString, input: {}, operationId: schemaString },
     ['applicationId', 'command', 'input', 'operationId'], false),
+  ...sourceToolDescriptors(app).map(({ name, description, inputSchema }) => {
+    const write = sourceTool(name)!.scope === 'write';
+    return tool(name, description, write ? 'applications:write' : 'applications:read', inputSchema.properties, [...(inputSchema.required ?? [])], !write);
+  }),
   tool('call_application_commands_batch', 'Execute a sequential batch of up to 16 idempotent declared commands. Each command keeps its own stable operationId.',
     'applications:write',
     {
@@ -276,7 +281,14 @@ const tools = [
       limit: { type: 'integer', minimum: 1, maximum: 256 },
     },
     ['applicationId']),
+  tool('inspect_seals', 'Inspect kernel-enforced $seals (reducer pins, frozen/append-only paths, and $seals.specs verification gates), topic closedImports/verifications bindings, and verification audit status.',
+    'applications:read', app, ['applicationId']),
+  tool('audit_verifications', 'Recompute and audit active topic verification derivations on this page, reporting any output mismatches or skipped derivations.',
+    'applications:read', app, ['applicationId']),
 ];
+
+/** The hosted tool table (tests compare its source tools with the stdio server's). */
+export { tools as hostedMcpTools };
 
 const instructions =
   'Start with tendril_guide to build or connect a Tendriller app on this service origin. ' +
@@ -411,7 +423,7 @@ export function renderConnectionsPageBody(options: {
       : `<p class="empty"${c('connections.mcp.empty', co.mcp.empty)}>${txt(co.mcp.empty)}</p>`;
     mcpSection = `<section class="card"><span class="eyebrow"${c('connections.mcp.eyebrow', co.mcp.eyebrow)}>${txt(co.mcp.eyebrow)}</span><h2${c('connections.mcp.title', co.mcp.title)}>${txt(co.mcp.title)}</h2><p class="lead"${c('connections.mcp.lead', co.mcp.lead)}>${txt(co.mcp.lead)}</p>${listHtml}<div class="actions" style="margin-top:1rem"><a class="button secondary sm" href="/oauth/connections">Manage OAuth clients</a></div></section>`;
   }
-  return `<div class="page-head"><span class="eyebrow"${c('connections.hero.eyebrow', co.hero.eyebrow)}>${txt(co.hero.eyebrow)}</span><h1${c('connections.hero.title', co.hero.title)}>${txt(co.hero.title)}</h1><p class="lead"${c('connections.hero.lead', co.hero.lead)}>${txt(co.hero.lead)}</p></div>${mcpSection}${options.externalHtml}<div class="actions" style="margin-top:1.5rem"><a class="button ghost" href="/dashboard">Back to dashboard</a></div>`;
+  return `${accountNav('connections')}<div class="page-head"><span class="eyebrow"${c('connections.hero.eyebrow', co.hero.eyebrow)}>${txt(co.hero.eyebrow)}</span><h1${c('connections.hero.title', co.hero.title)}>${txt(co.hero.title)}</h1><p class="lead"${c('connections.hero.lead', co.hero.lead)}>${txt(co.hero.lead)}</p></div>${mcpSection}${options.externalHtml}`;
 }
 
 export function renderConnectionsPageHtml(options: {
@@ -423,6 +435,7 @@ export function renderConnectionsPageHtml(options: {
   const external = renderExternalConnectionsSectionHtml({ ...options.external, editable: options.editable });
   return renderShell({
     title: 'Connections',
+    width: 'wide',
     body: renderConnectionsPageBody({
       showMcpSection: options.showMcpSection ?? true,
       mcpPages: options.mcpPages ?? [],
@@ -461,6 +474,8 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       'Connections',
       renderConnectionsPageBody({ showMcpSection, mcpPages, externalHtml: external.html }),
       external.script,
+      200,
+      { wide: true, extraCss: '.byo-form{display:grid;gap:.2rem}.byo-form input{max-width:none}' },
     );
   }
 
@@ -489,7 +504,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     return authorization === null ? challenge() : json({ error: 'unsupported_media_type' }, 415);
 
   let message;
-  try { message = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, 3000))); }
+  try { message = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, REQUEST_READ_MS))); }
   catch (error) {
     if (error instanceof HttpError) throw error;
     return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }, 400);
@@ -837,7 +852,7 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
     if (req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
       throw new HttpError(415, 'unsupported_media_type');
     try {
-      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, 3000)));
+      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, REQUEST_READ_MS)));
       if (!isPlainObject(parsed)) throw new HttpError(400, 'invalid_arguments', 'Expected JSON object body.');
       return parsed;
     } catch (error) {

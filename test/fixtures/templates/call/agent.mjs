@@ -1,0 +1,48 @@
+import { openNativePage } from '@tendriller/kit/native-page';
+import { followCall } from '@tendriller/kit/media/call-agent';
+import { definition, imports, topics } from './domain.mjs';
+
+/**
+ * Native agent participant for a video conferencing page.
+ * Default `mode: 'transcript'` follows per-person speaker-attributed transcripts with
+ * zero media overhead. Switch to `mode: 'audio'` to receive per-speaker PCM audio via Werift.
+ */
+export async function openPage(context) {
+  const owner = await openNativePage(context, { definition, imports, topics });
+  const mode = process.env.TENDRIL_CALL_AGENT_MODE === 'audio' ? 'audio' : 'transcript';
+  let call;
+  // The page is open from here on: a failure to follow the call must close it again, or the
+  // next start finds this page's device store still held (BYTES_STORE_IN_USE).
+  try {
+    call = followCall(owner.session, {
+      handle: context.agent?.handle ?? 'scribe',
+      bio: mode === 'audio' ? 'Listening to call audio & transcript' : 'Following per-person call transcript',
+      mode,
+      onUtterance(utterance) {
+        context.report?.({
+          state: 'call_utterance',
+          speaker: utterance.displayName,
+          speakerId: utterance.speakerId,
+          text: utterance.text,
+          addressedTo: utterance.addressedTo,
+        });
+      },
+      onAudioTrack(speaker, audio) {
+        context.report?.({ state: 'call_audio_track', speaker: speaker.displayName, speakerId: speaker.speakerId });
+        // Consume raw `.rtp`, `.pcm({ sampleRate: 16000 })`, or `.utterances({ vad: true })` here.
+        void audio;
+      },
+    });
+  } catch (error) {
+    await owner.close().catch(() => {});
+    throw error;
+  }
+  const close = owner.close.bind(owner);
+  return Object.assign(owner, {
+    call,
+    async close() {
+      await call.close();
+      await close();
+    },
+  });
+}

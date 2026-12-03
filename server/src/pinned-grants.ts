@@ -6,8 +6,12 @@
 // that principal (the same sign-in, policy and asset-lane rules, charged once); this isolate keeps
 // it for GRANT_TTL_MS, long enough for one visit's burst of file requests (about 1–3 s), and
 // resolves the visit's other files locally (`resolvePinnedFile`).
-// Concurrent requests share the one check in flight. Only granted answers are kept: a refusal goes
-// to the request that asked, and requests that were waiting check on their own. Keys hash
+// Only settled values are shared, never a check in flight: a Worker promise belongs to the request
+// whose I/O settles it, and a request that awaited another's load would continue in that request's
+// context, so its own R2 and cache reads fail ("Cannot perform I/O on behalf of a different
+// request"; see isolate-cache.ts). A visit's concurrent first files each check (in parallel, so the
+// visit waits one check); every later file of the visit uses the kept grant. Only granted answers
+// are kept: a refusal goes to the request that asked. Keys hash
 // everything the page object authenticates (page, link key, bare host, the Cookie header) plus
 // the version, so a grant never answers for a different principal.
 //
@@ -24,34 +28,22 @@ const MAX_GRANTS = 512;
 
 type Loaded = { grant: PinnedGrant | null } | { response: Response };
 const kept = new Map<string, { until: number; grant: PinnedGrant | null }>();
-const loading = new Map<string, Promise<Loaded>>();
 
 export function pinnedGrantKey(input: { id: string; key: string; bare?: boolean; cookie: string; version: number }): Promise<string> {
   return sha256Hex([input.id, input.key, input.bare ? "bare" : "", input.version, input.cookie].join("\n"));
 }
 
 /**
- * The grant for `key`: kept, joined while another request loads it, or loaded with `load`.
- * `{ grant }` (null: check per file), `{ response }` (this request's refusal to return), or
- * `undefined` when a shared load was refused (check this request on its own).
+ * The grant for `key`: kept, or loaded by this request with `load`. `{ grant }` (null: check per
+ * file) or `{ response }` (this request's refusal to return).
  */
-export async function pinnedGrant(key: string, load: () => Promise<Loaded>, now = grantClock.now()):
-  Promise<{ grant: PinnedGrant | null } | { response: Response } | undefined> {
+export async function pinnedGrant(key: string, load: () => Promise<Loaded>, now = grantClock.now()): Promise<Loaded> {
   const hit = kept.get(key);
   if (hit && hit.until > now) return { grant: hit.grant };
   if (hit) kept.delete(key);
-  const shared = loading.get(key);
-  if (shared) {
-    const result = await shared.catch(() => null);
-    return result && "grant" in result ? result : undefined;
-  }
-  const started = load();
-  loading.set(key, started);
-  try {
-    const result = await started;
-    if ("grant" in result) remember(key, result.grant, now);
-    return result;
-  } finally { loading.delete(key); }
+  const result = await load();
+  if ("grant" in result) remember(key, result.grant, now);
+  return result;
 }
 
 function remember(key: string, grant: PinnedGrant | null, now: number): void {
@@ -63,4 +55,4 @@ function remember(key: string, grant: PinnedGrant | null, now: number): void {
 }
 
 /** Tests: forget every kept grant. */
-export function clearPinnedGrants(): void { kept.clear(); loading.clear(); }
+export function clearPinnedGrants(): void { kept.clear(); }

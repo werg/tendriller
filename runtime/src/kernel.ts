@@ -17,7 +17,7 @@ import { clearRemovedMarker, createDevice, SIGN_IN_PARAM } from "./device";
 import type { TendrilConfig } from "./types";
 import type { RuntimeApi, RuntimeServices } from "../../contract/index.mjs";
 import { createTransportBinding } from "./transport";
-import { createErrorTracker } from "./errors";
+import { attachErrorReporter, createErrorTracker } from "./errors";
 import { createSignalBinding } from "../../contract/signals.mjs";
 import { createWakeLockLease } from "./wake-lock";
 import { createShareTarget } from "./share-target";
@@ -93,7 +93,8 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   const pinned = explicitlyPinned(cfg);
   guardLiveHistoryNavigation(cfg, pinned);
   const fetchLatestPublication = async () => {
-    const info = await core.host.request<{ version: number; publication?: import("../../contract/index.mjs").PublicationManifest | null }>("info");
+    const infoPath = cfg.branch?.id ? `info?branch=${encodeURIComponent(cfg.branch.id)}` : "info";
+    const info = await core.host.request<{ version: number; publication?: import("../../contract/index.mjs").PublicationManifest | null }>(infoPath);
     return {
       version: typeof info?.version === "number" ? info.version : 0,
       publication: info?.publication ?? null,
@@ -137,12 +138,14 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   });
   // Auto-register the scoped Service Worker so repeat visits serve the saved release
   // (stale-while-revalidate HTML, immutable assets) without requiring a manual "Save
-  // offline" click. Registering installs the worker, which saves the whole release; that
-  // must not compete with boot, so it waits until the page reports ready (its first
-  // live data) or BOOT_GRACE_MS, then for an idle period. Honors `__TENDRIL_NO_SW__`
-  // for tests/isolation.
+  // offline" click. Registering installs the worker, which saves the whole release (every
+  // chunk, also the ones boot never loads); that must not compete with boot, so it waits
+  // until the page reports ready or BOOT_GRACE_MS, then AFTER_READY_MS more (ready is the
+  // session; the page still renders its first data and links its peers after it, all
+  // through the same host), then for an idle period. Honors `__TENDRIL_NO_SW__` for
+  // tests/isolation.
   if (options.watchPublication === true && cfg.publication && typeof navigator !== "undefined" && "serviceWorker" in navigator && !(window as any).__TENDRIL_NO_SW__) {
-    const BOOT_GRACE_MS = 10_000;
+    const BOOT_GRACE_MS = 10_000, AFTER_READY_MS = 3_000;
     // A failed registration (a 5xx or a dropped connection for sw.js) retries later in this
     // session: 5 s doubling to 5 min, at most 8 times, and at once when the device comes online.
     const SW_RETRY_MS = 5_000, SW_RETRY_MAX_MS = 300_000, SW_RETRIES = 8;
@@ -163,7 +166,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
       else setTimeout(autoWarmSw, 500);
     };
     let grace: ReturnType<typeof setTimeout> | undefined;
-    const offReady = core.bus.on("ready", () => { clearTimeout(grace); offReady(); whenIdle(); });
+    const offReady = core.bus.on("ready", () => { clearTimeout(grace); offReady(); grace = setTimeout(whenIdle, AFTER_READY_MS); });
     grace = setTimeout(() => { offReady(); whenIdle(); }, BOOT_GRACE_MS);
     window.addEventListener("appinstalled", autoWarmSw, { once: true });
   }
@@ -181,6 +184,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     managementUrl: new URL(cfg.base + "_tendril/manage", location.href).href,
     ...(cfg.viewerRole ? { role: cfg.viewerRole } : {}),
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
+    ...(cfg.branch ? { branch: Object.freeze({ ...cfg.branch, base: new URL(cfg.branch.base, location.href).href, readable: Object.freeze([...cfg.branch.readable]) }) } : {}),
   });
   let mountedFacetsCatalog: readonly import("../../contract/index.mjs").FacetDescriptor[] = Object.freeze([]);
   const observe = () => observeCapabilities(() => tracker.status().active, report => core.bus.emit("capabilities", report));
@@ -203,7 +207,10 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     installation.suspend(); transport.suspend();
     capabilityObserver?.dispose(); capabilityObserver = null;
     offSensors?.(); offSensors = null;
-    if (!event.persisted) slotManager.close();
+    if (!event.persisted) {
+      errorReporter.dispose();
+      slotManager.close();
+    }
   });
   window.addEventListener("pageshow", event => {
     if (!event.persisted) return;
@@ -241,9 +248,16 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
       }).catch(() => { try { port.postMessage({ ok: false }); } catch {} });
     });
   }
+  const signals = createSignalBinding(options.signals);
+  const errorReporter = attachErrorReporter(errors.api, signals, {
+    pageId: cfg.id,
+    version: cfg.version,
+    publication: cfg.publication?.id || null,
+    branch: cfg.branch?.id || null,
+  });
   const shared: RuntimeServices = {
     host: core.host, application: core.application, agents: agents.api, chat: chat.api, transport: transport.api, errors: errors.api,
-    signals: createSignalBinding(options.signals),
+    signals,
     on: (type, listener) => core.bus.on(type, listener),
     ready: () => core.ready(),
     perf: () => readPerf(),

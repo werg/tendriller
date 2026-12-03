@@ -6,7 +6,18 @@ import { LOCAL_WORKER_SERVICE } from '../../scripts/e2e-network.mjs';
 export const SERVICE = LOCAL_WORKER_SERVICE;
 export const OWNER = 'owner@example.test';
 export const OWNER_TOKEN = 'tendriller-local-e2e-session';
+export const OTHER_OWNER = 'other@example.test';
 export const OTHER_TOKEN = 'tendriller-local-e2e-other-session';
+export const GUEST2_OWNER = 'guest2@example.test';
+export const GUEST2_TOKEN = 'tendriller-local-e2e-guest2-session';
+export const PRO_OWNER = 'pro@example.test';
+export const PRO_TOKEN = 'tendriller-local-e2e-pro-session';
+export const TEAM_OWNER = 'team@example.test';
+export const TEAM_TOKEN = 'tendriller-local-e2e-team-session';
+export const ADMIN_TOKEN = 'tendriller-local-e2e-admin-session';
+export const SUSPENDED_TOKEN = 'tendriller-local-e2e-suspended-session';
+export const DELETE_TOKEN = 'tendriller-local-e2e-delete-session';
+export const TEST_ACCESS_TOKEN = 'tendriller_local_e2e_test_access_token_0001';
 /** The dashboard spec's own account (it bulk-archives its active pages), so it cannot archive another spec's pages. */
 export const DASHBOARD_OWNER = 'dashboard@example.test';
 export const DASHBOARD_TOKEN = 'tendriller-local-e2e-dashboard-session';

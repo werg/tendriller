@@ -107,3 +107,24 @@ test('attachments use the one content.put path with the log visibility', async (
   const stored = await createChatFeed(backend).putAttachment(new Uint8Array(3), { mediaType: 'image/png' });
   assert.deepEqual(stored, { contentId: 'c-3', ref: { id: 'c-3', visibility: 'public' } });
 });
+
+test('readiness is judged before anyone types: undeclared command or feed, then unbound chat topics of the standard pipe', async () => {
+  const standard = { commands: [{ name: 'agentMessage' }, { name: 'agentReceipt' }], queries: [{ name: 'agentFeed' }] };
+  const make = (description, reducers) => ({ ...fakeBackend(), describe: () => description, ...(reducers === undefined ? {} : { topic: async name => { assert.equal(name, '$reducers'); return reducers; } }) });
+  assert.deepEqual({ ...await createChatFeed(make({ commands: [{ name: 'putNote' }], queries: [] })).readiness() }, { ready: false, reason: 'command_undeclared', missing: ['agentMessage'] });
+  assert.deepEqual({ ...await createChatFeed(make({ commands: [{ name: 'agentMessage' }], queries: [] })).readiness() }, { ready: false, reason: 'feed_undeclared', missing: ['agentFeed'] });
+  const unbound = await createChatFeed(make(standard, { topics: { notes: { module: 'app/notes' } } })).readiness();
+  assert.deepEqual({ ...unbound }, { ready: false, reason: 'topic_unbound', missing: ['agent/message', 'agent/receipt'] });
+  const half = await createChatFeed(make(standard, { topics: { 'agent/message': {} } })).readiness();
+  assert.deepEqual([...half.missing], ['agent/receipt']);
+  assert.equal((await createChatFeed(make(standard, { topics: { 'agent/message': {}, 'agent/receipt': {} } })).readiness()).ready, true);
+  // Bindings are read fresh: a live `$reducers` publication makes the same feed ready.
+  let reducers = { topics: {} };
+  const live = createChatFeed({ ...fakeBackend(), describe: () => standard, topic: async () => reducers });
+  assert.equal((await live.readiness()).ready, false);
+  reducers = { topics: { 'agent/message': {}, 'agent/receipt': {} } };
+  assert.equal((await live.readiness()).ready, true);
+  // Unreadable bindings, or a page mapping the chat onto its own topics, are judged by the definition alone.
+  assert.equal((await createChatFeed({ ...fakeBackend(), describe: () => standard, topic: async () => { throw new Error('denied'); } }).readiness()).ready, true);
+  assert.equal((await createChatFeed(make({ commands: [{ name: 'agentMessage' }], queries: [{ name: 'agentFeed' }] }, { topics: { custom_chat_log: {} } })).readiness()).ready, true);
+});

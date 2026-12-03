@@ -19,7 +19,7 @@ export async function appealPage(req: Request, env: Env, url: URL): Promise<Resp
   if (url.pathname === "/appeal/account") {
     if (!session) return new Response(null, { status: 302, headers: { Location: "/auth?return_to=%2Fappeal%2Faccount" } });
     if (!session.suspendedAt) return errorResponse(409, "not_suspended", "Account is not suspended");
-    if (req.method === "GET") return page(`<h1>Appeal account suspension</h1><p><a href="/dashboard">Back to dashboard</a></p><form method="post"><label>Why should this suspension be reviewed? <textarea name="reason" required maxlength="2000"></textarea></label><button>Submit appeal</button></form>`);
+    if (req.method === "GET") return page(`<a class="back-link" href="/dashboard">← Back to dashboard</a><section class="card stack-sm"><span class="eyebrow">Account review</span><h1>Appeal account suspension</h1><p class="lead">Explain why this suspension should be reviewed.</p><form method="post" class="stack-sm"><div class="field"><label class="field-label" for="appeal-account-reason">Why should this suspension be reviewed?</label><textarea id="appeal-account-reason" name="reason" required maxlength="2000" rows="4"></textarea></div><div class="actions"><button type="submit">Submit appeal</button><a class="button secondary" href="/dashboard">Cancel</a></div></form></section>`);
     if (req.method !== "POST") return errorResponse(405, "method_not_allowed");
     if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) return errorResponse(403, "bad_origin");
     const reason = (await form(req)).get("reason")?.trim() ?? "";
@@ -28,16 +28,21 @@ export async function appealPage(req: Request, env: Env, url: URL): Promise<Resp
       .bind(session.accountId).first();
     if (!existing) await env.ACCOUNTS.prepare("INSERT INTO account_appeals (id, account_id, reason, created_at) VALUES (?, ?, ?, ?)")
       .bind(crypto.randomUUID(), session.accountId, reason, Date.now()).run();
-    return page("<h1>Appeal received</h1><p>Your account remains suspended while the appeal is reviewed.</p><p><a href=\"/dashboard\">Back to dashboard</a></p>");
+    return page(`<section class="card"><span class="eyebrow">Account review</span><h1>Appeal received</h1><p class="lead">Your account remains suspended while the appeal is reviewed.</p><div class="actions"><a class="button" href="/dashboard">Back to dashboard</a></div></section>`);
   }
   if (!TENDRIL_ID_RE.test(id)) return errorResponse(400, "bad_request", "Invalid tendril id");
   const accountId = session?.accountId;
   if (!accountId) return new Response(null, { status: 302, headers: { Location: `/auth?return_to=${encodeURIComponent(url.pathname + url.search)}` } });
-  const owned = await env.ACCOUNTS.prepare("SELECT state FROM tendrils WHERE id = ? AND owner_account = ?")
-    .bind(id, accountId).first<{ state: string }>();
+  const owned = await env.ACCOUNTS.prepare("SELECT state, name FROM tendrils WHERE id = ? AND owner_account = ?")
+    .bind(id, accountId).first<{ state: string; name: string | null }>();
   if (!owned) return errorResponse(404, "not_found");
-  if (req.method === "GET") return page(`<h1>Appeal a hold</h1><p>Tendril ${escape(id)} is ${escape(owned.state)}.</p>
-    <form method="post"><textarea name="reason" required maxlength="2000"></textarea><button>Submit appeal</button></form>`);
+  const pageLabel = owned.name?.trim() ? `${escape(owned.name.trim())} (<code>${escape(id)}</code>)` : `<code>${escape(id)}</code>`;
+  if (req.method === "GET") {
+    if (owned.state !== "held") {
+      return page(`<a class="back-link" href="/dashboard">← Back to dashboard</a><section class="card"><span class="eyebrow">Page review</span><h1>This page is not held</h1><p class="lead">Page ${pageLabel} is currently <strong>${escape(owned.state)}</strong>, so no appeal is needed.</p><div class="actions"><a class="button" href="/dashboard">Back to dashboard</a></div></section>`);
+    }
+    return page(`<a class="back-link" href="/dashboard">← Back to dashboard</a><section class="card stack-sm"><span class="eyebrow">Page review</span><h1>Appeal a hold</h1><p class="lead">Page ${pageLabel} is currently held. Explain why the hold should be lifted.</p><form method="post" class="stack-sm"><div class="field"><label class="field-label" for="appeal-reason">Details</label><textarea id="appeal-reason" name="reason" required maxlength="2000" rows="4"></textarea></div><div class="actions"><button type="submit">Submit appeal</button><a class="button secondary" href="/dashboard">Cancel</a></div></form></section>`);
+  }
   if (req.method !== "POST") return errorResponse(405, "method_not_allowed");
   if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) return errorResponse(403, "bad_origin");
   if (owned.state !== "held") return errorResponse(409, "not_held", "This tendril is not held");
@@ -47,7 +52,7 @@ export async function appealPage(req: Request, env: Env, url: URL): Promise<Resp
     .bind(id, accountId).first();
   if (!existing) await env.ACCOUNTS.prepare("INSERT INTO appeals (id, tendril_id, account_id, reason, created_at) VALUES (?, ?, ?, ?, ?)")
     .bind(crypto.randomUUID(), id, accountId, reason, Date.now()).run();
-  return page("<h1>Appeal received</h1><p>Your page remains held while the appeal is reviewed.</p>");
+  return page(`<section class="card"><span class="eyebrow">Page review</span><h1>Appeal received</h1><p class="lead">Your page remains held while the appeal is reviewed.</p><div class="actions"><a class="button" href="/dashboard">Back to dashboard</a></div></section>`);
 }
 
 export async function adminAccount(req: Request, env: Env): Promise<string | null> {

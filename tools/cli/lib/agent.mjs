@@ -2,20 +2,189 @@
 // granted and initialized page (own device store, shared signer and wrap key), one attach socket.
 // A page whose data a browser created opens too: it waits there until a member admits this agent.
 import { reseedPublication } from './page-lifecycle.mjs';
-import { existsSync, watch as watchFiles } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch as watchFiles, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
-import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
+import { attachAgentContentPinner, attachReleaseRetainer } from '@tendriller/core/publication-blobs';
+import { attachPrivateReleaseKeeper } from '@tendriller/core/private-publication';
+import { fileReleaseSpool, releaseSpoolDirectory } from './release-spool.mjs';
+import { attachFrontierCloser } from './frontier-closer.mjs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker } from './health.mjs';
-import { acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
+import { clearDaemonState, leasesDirectory, sweepLeases, writeDaemonState } from './session-leases.mjs';
+import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
 
 const PAGE_RETRY_MS = 1000, PAGE_MAX_RETRY_MS = 60_000;
 const safeCode = error => /^[A-Za-z0-9_]{1,96}$/u.test(error?.code ?? '') ? error.code : 'page_unavailable';
 
-/** Run until the signal aborts. `report` receives one JSON-safe object per event. */
-export async function runAgent(workspace, { signal, report: rawReport = () => {}, openOwnerSupervisor } = {}) {
-  signal?.throwIfAborted();
+export const PAGE_ERROR_SIGNAL_TOPIC = 'tendril/page/error';
+const PAGE_ERRORS_FILE = 'page-errors.jsonl';
+const MAX_PAGE_ERRORS = 100;
+
+const clipStr = (value, max) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined);
+
+function normalizePageErrorPayload(raw, { pageId, slug, handle, authorId }) {
+  if (!raw || typeof raw !== 'object') return null;
+  const message = clipStr(raw.message, 500);
+  if (!message) return null;
+  const kind = ['error', 'unhandledrejection', 'report'].includes(raw.kind) ? raw.kind : 'error';
+  return {
+    id: clipStr(raw.id, 80) ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    at: Number.isFinite(Number(raw.at)) ? Number(raw.at) : Date.now(),
+    receivedAt: Date.now(),
+    pageId,
+    slug,
+    ...(handle ? { handle } : {}),
+    ...(authorId ? { authorId: String(authorId).slice(0, 80) } : {}),
+    kind,
+    message,
+    ...(clipStr(raw.source, 300) ? { source: clipStr(raw.source, 300) } : {}),
+    ...(Number.isInteger(raw.line) && raw.line > 0 ? { line: raw.line } : {}),
+    ...(Number.isInteger(raw.column) && raw.column > 0 ? { column: raw.column } : {}),
+    ...(clipStr(raw.stack, 1500) ? { stack: clipStr(raw.stack, 1500) } : {}),
+    ...(clipStr(raw.context, 200) ? { context: clipStr(raw.context, 200) } : {}),
+    ...(clipStr(raw.route, 200) ? { route: clipStr(raw.route, 200) } : {}),
+    ...(Number.isInteger(raw.version) ? { version: raw.version } : {}),
+    ...(clipStr(raw.publication, 128) ? { publication: clipStr(raw.publication, 128) } : {}),
+    ...(clipStr(raw.branch, 64) ? { branch: clipStr(raw.branch, 64) } : {}),
+    ...(clipStr(raw.userAgent, 180) ? { userAgent: clipStr(raw.userAgent, 180) } : {}),
+  };
+}
+
+function pageErrorsPath(directory) {
+  return directory ? join(directory, PAGE_ERRORS_FILE) : null;
+}
+
+function loadErrorsFile(file) {
+  if (!file || !existsSync(file)) return [];
+  try {
+    return readFileSync(file, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map(line => { try { return JSON.parse(line); } catch { return null; } })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function appendPageError(directory, record) {
+  const file = pageErrorsPath(directory);
+  if (!file) return;
+  try {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const existing = loadErrorsFile(file);
+    existing.push(record);
+    const trimmed = existing.length > MAX_PAGE_ERRORS ? existing.slice(-MAX_PAGE_ERRORS) : existing;
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, trimmed.map(item => JSON.stringify(item)).join('\n') + '\n', { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch { /* best-effort diagnostic persistence */ }
+}
+
+async function isAdmittedErrorSender(session, authorId) {
+  if (!authorId || typeof authorId !== 'string') return false;
+  if (session?.identity?.publicKey && authorId === session.identity.publicKey) return true;
+  try {
+    if (typeof session?.can === 'function') {
+      return await session.can('reader', authorId) === true
+        || await session.can('writer', authorId) === true
+        || await session.can('administrator', authorId) === true;
+    }
+    const admission = await session?.topic?.('$admission');
+    const entry = admission?.members?.[authorId];
+    return Boolean(entry && !entry.removed && (entry.reader || entry.writer || entry.administrator));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Subscribe to encrypted `tendril/page/error` ephemeral signals on a served page, persist a bounded
+ * ring buffer in `.tendriller/pages/<id>/page-errors.jsonl`, and emit structured agent events so
+ * coding agents automatically see browser runtime errors without per-app wiring.
+ */
+export function attachPageErrorCollector(session, { directory = null, pageId, slug, handle = null, report = () => {}, signal } = {}) {
+  if (!session?.signals?.subscribe) return { close() {} };
+  const ac = new AbortController();
+  const combined = signal ? AbortSignal.any([signal, ac.signal]) : ac.signal;
+  void (async () => {
+    try {
+      const stream = session.signals.subscribe({ topics: [PAGE_ERROR_SIGNAL_TOPIC], signal: combined });
+      for await (const msg of stream) {
+        if (combined.aborted) break;
+        const authorId = msg?.authorId ?? msg?.author ?? null;
+        if (authorId && !(await isAdmittedErrorSender(session, authorId))) continue;
+        const record = normalizePageErrorPayload(msg?.payload, { pageId, slug, handle, authorId });
+        if (!record) continue;
+        appendPageError(directory, record);
+        report({
+          page: pageId,
+          slug,
+          ...(handle ? { handle } : {}),
+          event: 'page_error',
+          error: {
+            id: record.id,
+            kind: record.kind,
+            message: record.message,
+            ...(record.context ? { context: record.context } : {}),
+            ...(record.route ? { route: record.route } : {}),
+            ...(record.version !== undefined ? { version: record.version } : {}),
+          },
+        });
+      }
+    } catch {
+      /* stream ended on abort or disconnect */
+    }
+  })();
+  return { close() { ac.abort(); } };
+}
+
+/** Read recent browser-reported errors persisted for one page (or every page in the workspace). */
+export async function readPageErrors(workspace, slug = null, { limit = 50 } = {}) {
+  const max = Math.max(1, Math.min(200, Number(limit) || 50));
+  const pages = await workspace.pages();
+  const targets = slug ? pages.filter(p => p.slug === slug || p.id === slug) : pages;
+  const all = [];
+  for (const page of targets) {
+    const dir = workspace.paths?.pages ? join(workspace.paths.pages, page.id) : null;
+    for (const item of loadErrorsFile(pageErrorsPath(dir))) {
+      all.push({ ...item, slug: item.slug ?? page.slug, pageId: item.pageId ?? page.id });
+    }
+  }
+  all.sort((a, b) => (b.receivedAt ?? b.at ?? 0) - (a.receivedAt ?? a.at ?? 0));
+  return { count: all.length, errors: all.slice(0, max), pages: targets.map(p => p.slug) };
+}
+
+/** Clear persisted browser-reported errors for one page (or every page in the workspace). */
+export async function clearPageErrors(workspace, slug = null) {
+  const pages = await workspace.pages();
+  const targets = slug ? pages.filter(p => p.slug === slug || p.id === slug) : pages;
+  const cleared = [];
+  for (const page of targets) {
+    const file = pageErrorsPath(workspace.paths?.pages ? join(workspace.paths.pages, page.id) : null);
+    if (file && existsSync(file)) {
+      rmSync(file, { force: true });
+      cleared.push(page.slug);
+    }
+  }
+  return { cleared };
+}
+
+/** Run until the signal aborts (or, when `onDemand`, until all session leases clear + idleGraceMs). `report` receives one JSON-safe object per event. */
+export async function runAgent(workspace, {
+  signal: callerSignal,
+  report: rawReport = () => {},
+  openOwnerSupervisor,
+  onDemand = false,
+  idleGraceMs = 60_000,
+  leaseSweepMs = 10_000,
+} = {}) {
+  callerSignal?.throwIfAborted();
+  const idleAbort = onDemand ? new AbortController() : null;
+  const signal = idleAbort
+    ? (callerSignal ? AbortSignal.any([callerSignal, idleAbort.signal]) : idleAbort.signal)
+    : callerSignal;
   const health = createAgentHealthTracker({
     label: `@${workspace.config.agent?.handle || 'agent'}`,
     workspaceRoot: workspace.root,
@@ -252,6 +421,35 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
         if (pages.has(page.id)) await closePage(page.id, 'archived');
         continue;
       }
+      if (typeof workspace.resolvePageHandle === 'function') {
+        const resolved = await workspace.resolvePageHandle(page.slug, { ignoredPageIds: archived });
+        if (!resolved.ok) {
+          if (pages.has(page.id)) await closePage(page.id, 'agent_handle_required');
+          report({
+            page: page.id,
+            slug: page.slug,
+            state: 'agent_handle_required',
+            reason: resolved.reason,
+            ...(resolved.handle ? { handle: resolved.handle } : {}),
+            ...(resolved.conflictWith ? { conflictWith: resolved.conflictWith } : {}),
+            next: `Choose a distinct, descriptive @handle for this page: tendril page handle ${page.slug} --handle <name>`,
+          });
+          continue;
+        }
+        const runningEntry = pages.get(page.id);
+        const pageClient = client.page?.(page.id);
+        if (runningEntry?.state === 'running' && pageClient?.setAgentProfile
+          && (runningEntry.handle !== resolved.handle || runningEntry.bio !== resolved.bio)) {
+          try {
+            await pageClient.setAgentProfile({ handle: resolved.handle, bio: resolved.bio }, { signal });
+            runningEntry.handle = resolved.handle;
+            runningEntry.bio = resolved.bio;
+            report({ page: page.id, slug: page.slug, state: 'handle_updated', handle: resolved.handle });
+          } catch (error) {
+            report({ page: page.id, slug: page.slug, state: 'handle_update_failed', code: error.code, message: error.message });
+          }
+        }
+      }
       if (page.initialized && page.module && !pages.has(page.id)) openPage(page);
       else if (!pages.has(page.id) && !page.initialized) report({ page: page.id, slug: page.slug, state: 'awaiting_initialization' });
     }
@@ -267,6 +465,42 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     const lifetime = entry.lifetime = new AbortController();
     const pageSignal = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])]);
     try {
+      let pageHandle = entry.handle ?? workspace.config.agent?.handle ?? null;
+      let pageBio = '';
+      if (typeof workspace.resolvePageHandle === 'function') {
+        const resolved = await workspace.resolvePageHandle(entry.slug, { ignoredPageIds: archived });
+        if (!resolved.ok) {
+          pages.delete(id);
+          report({
+            page: id, slug: entry.slug, state: 'agent_handle_required', reason: resolved.reason,
+            ...(resolved.handle ? { handle: resolved.handle } : {}),
+            ...(resolved.conflictWith ? { conflictWith: resolved.conflictWith } : {}),
+            next: `Choose a distinct, descriptive @handle for this page: tendril page handle ${entry.slug} --handle <name>`,
+          });
+          return;
+        }
+        pageHandle = resolved.handle;
+        pageBio = resolved.bio;
+        // A running entry tracks only the profile the host has acknowledged.
+        const rosterSnap = rosters.get(id);
+        const remoteSelf = rosterSnap?.agents?.find(a => a.id === workspace.config.agent.id);
+        const pageClient = client.page?.(id);
+        if (!pageClient?.setAgentProfile || (remoteSelf?.handle === pageHandle && (remoteSelf.bio ?? '') === pageBio)) {
+          entry.handle = pageHandle;
+          entry.bio = pageBio;
+        } else {
+          try {
+            await pageClient.setAgentProfile({ handle: pageHandle, bio: pageBio }, { signal: pageSignal });
+            entry.handle = pageHandle;
+            entry.bio = pageBio;
+          } catch (error) {
+            if (error?.code === 'agent_handle_in_use' || error?.code === 'invalid_agent_handle') throw error;
+            entry.handle = remoteSelf?.handle ?? null;
+            entry.bio = remoteSelf?.bio ?? null;
+            report({ page: id, slug: entry.slug, state: 'handle_update_failed', code: safeCode(error), message: String(error.message).slice(0, 300) });
+          }
+        }
+      }
       const context = await workspace.pageContext(entry.slug, {
         signal: pageSignal,
         report: value => report({ page: id, slug: entry.slug, ...value }),
@@ -278,7 +512,11 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
       const owner = await module.openPage(context);
       if (pages.get(id) !== entry || stopping) { await owner?.close?.(); return; }
       entry.owner = owner;
-      const profile = await supervisor.addPage(id, owner);
+      // `tendril derive` through the attach connection re-derives here, with this program's pinned builders.
+      const supervisorOwner = typeof owner.session?.evaluateDerivation === 'function' && !owner.control?.evaluateDerivation
+        ? { ...owner, control: Object.freeze({ ...(owner.control ?? {}), evaluateDerivation: async target => (await import('./page-derivation.mjs')).evaluatePageDerivation(owner.session, target) }) }
+        : owner;
+      const profile = await supervisor.addPage(id, supervisorOwner);
       entry.state = 'running'; entry.failures = 0;
       // The host copy was deleted and the page restored: the session's sync pushes the log;
       // re-send the current publication from this workspace's build output or retained blobs.
@@ -287,7 +525,7 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
           .then(result => { reseeding.delete(id); report({ page: id, slug: entry.slug, state: 'reseeded', republished: result.republished }); },
             error => report({ page: id, slug: entry.slug, state: 'reseed_failed', code: safeCode(error), message: String(error?.message ?? error).slice(0, 300) }));
       }
-      report({ page: id, slug: entry.slug, state: 'running', publicKey: profile.publicKey, applicationId: profile.applicationId,
+      report({ page: id, slug: entry.slug, ...(entry.handle ? { handle: entry.handle } : {}), state: 'running', publicKey: profile.publicKey, applicationId: profile.applicationId,
         definition: { id: owner.session.definition.id, version: owner.session.definition.version } });
       entry.stopParticipation = owner.participation?.onStatus?.(status => report({ page: id, slug: entry.slug, connection: status.phase, ...(status.error ? { error: status.error } : {}) }));
       // `canAuthor` is data authoring (writer + epoch key). Chronolog's combined flag is also true
@@ -297,7 +535,9 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
         canAuthor: status.canAuthorData ?? status.canAuthor, ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
         ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database,
         // The host trimmed old envelopes for space (tendril status shows it; older history comes from checkpoints or peers).
-        ...(status.extensions?.hostStorage ? { hostStorage: status.extensions.hostStorage } : {}) }));
+        ...(status.extensions?.hostStorage ? { hostStorage: status.extensions.hostStorage } : {}),
+        // Facts this agent holds that the host refused for good (`auth`: written without the role).
+        ...(status.extensions?.hostRefused ? { hostRefused: status.extensions.hostRefused } : {}) }));
       // Once per page: a lockbox that exists but does not open is reported with the cause.
       entry.stopUnsealDiagnosis = owner.session.onStatus(status => {
         if (status.keyState !== 'pending-unseal' || entry.unsealDiagnosed) return;
@@ -305,6 +545,27 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
         void diagnoseUnseal(owner.session).then(keyDiagnosis => report({ page: id, slug: entry.slug, keyDiagnosis }));
       });
       entry.contentPinner = attachAgentContentPinner(owner.session, { signal: pageSignal });
+      // Every release $publications retains stays recoverable from this peer after the host prunes it.
+      const { createCasMirrorClient } = await import('@chronolog/peer-session/mirror');
+      const hostMirror = context.host?.base && context.host?.fetch ? createCasMirrorClient(context.host.base, { fetch: context.host.fetch }) : null;
+      entry.releaseRetainer = attachReleaseRetainer(owner.session, {
+        ...(typeof context.page?.directory === 'string' ? { spool: fileReleaseSpool(releaseSpoolDirectory(context.page.directory)) } : {}),
+        ...(hostMirror ? { mirror: hostMirror } : {}), signal: pageSignal });
+      // Private releases: pinned here, and republished under a rotated epoch (a removed member cannot open the next one).
+      entry.privateReleaseKeeper = attachPrivateReleaseKeeper(owner.session, {
+        ...(hostMirror ? { mirror: hostMirror } : {}),
+        signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) });
+      // As the page's signed-frontier signer, close history over each published release so the host serves it.
+      entry.frontierCloser = attachFrontierCloser(owner.session, { signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) });
+      // Automatically collect redacted browser runtime errors sent over `tendril/page/error`.
+      entry.pageErrorCollector = attachPageErrorCollector(owner.session, {
+        directory: typeof context.page?.directory === 'string' ? context.page.directory : null,
+        pageId: id,
+        slug: entry.slug,
+        handle: entry.handle,
+        report,
+        signal: pageSignal,
+      });
       pageOf.set(owner.session.applicationId, { id, slug: entry.slug });
       changes.add(owner.session);
       await new Promise(resolve => {
@@ -320,7 +581,7 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     }
     if (entry.owner) changes.remove(entry.owner.session);
     if (stopping || pages.get(id) !== entry || pageSignal.aborted) return;
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close();
+    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.releaseRetainer?.close(); entry.privateReleaseKeeper?.close(); entry.frontierCloser?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch {} entry.owner = undefined; }
     const ms = Math.min(PAGE_MAX_RETRY_MS, PAGE_RETRY_MS * 2 ** Math.min(entry.failures++, 6));
     entry.state = 'retrying';
@@ -332,7 +593,7 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     if (!entry) return;
     pages.delete(id);
     clearTimeout(entry.retryTimer); entry.lifetime?.abort();
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close();
+    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.releaseRetainer?.close(); entry.privateReleaseKeeper?.close(); entry.frontierCloser?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) changes.remove(entry.owner.session);
     try { if (entry.owner && !await supervisor.removePage(id)) await entry.owner.close(); } catch {}
     report({ page: id, slug: entry.slug, state: 'closed', reason });
@@ -371,7 +632,7 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     }
   }
 
-  let watcher;
+  let watcher, configWatcher;
   try {
     // Watch the existing private parent, including when no page directory exists
     // yet. Registration discovers a page; `init` (initialized.json) lets the program open it.
@@ -382,19 +643,84 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
       });
       watcher.on('error', () => {});
     }
+    if (existsSync(workspace.root)) {
+      configWatcher = watchFiles(workspace.root, (_type, name) => {
+        if (String(name ?? '') === 'tendriller.json') scheduleRescan();
+      });
+      configWatcher.on('error', () => {});
+    }
   } catch { /* recursive watches are optional; restart or attach after initialization */ }
+  let leaseWatcher, leaseSweepTimer, idleTimer, leaseCheckRunning = false, leaseCheckAgain = false;
+  async function evaluateLeases() {
+    if (!onDemand || stopping || signal?.aborted) return;
+    if (leaseCheckRunning) { leaseCheckAgain = true; return; }
+    leaseCheckRunning = true;
+    try {
+      const { active, evicted } = await sweepLeases(workspace);
+      if (evicted.length) report({ state: 'leases_evicted', evicted });
+      if (active.length > 0) {
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = undefined;
+          report({ state: 'idle_cancelled', activeLeases: active.length });
+        }
+      } else if (!idleTimer) {
+        const grace = Math.max(100, Number(idleGraceMs) || 60_000);
+        report({ state: 'idle_countdown', idleGraceMs: grace });
+        idleTimer = setTimeout(() => {
+          idleTimer = undefined;
+          void (async () => {
+            const recheck = await sweepLeases(workspace);
+            if (recheck.active.length === 0 && !stopping && !signal?.aborted) {
+              report({ state: 'idle_shutdown', reason: 'no_active_sessions' });
+              idleAbort?.abort(Object.assign(Error('All session leases ended'), { code: 'idle_shutdown' }));
+            }
+          })();
+        }, grace);
+        idleTimer.unref?.();
+      }
+    } catch { /* best-effort lease sweep */ } finally {
+      leaseCheckRunning = false;
+      if (leaseCheckAgain && !stopping && !signal?.aborted) {
+        leaseCheckAgain = false;
+        void evaluateLeases();
+      }
+    }
+  }
+  if (onDemand) {
+    await writeDaemonState(workspace, {
+      pid: process.pid,
+      mode: 'on-demand',
+      idleGraceMs: Math.max(100, Number(idleGraceMs) || 60_000),
+      startedAt: new Date().toISOString(),
+    }).catch(() => {});
+    try {
+      const dir = leasesDirectory(workspace);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      leaseWatcher = watchFiles(dir, () => { void evaluateLeases(); });
+      leaseWatcher.on('error', () => {});
+    } catch { /* periodic sweep covers environments without fs.watch */ }
+    leaseSweepTimer = setInterval(() => { void evaluateLeases(); }, Math.max(200, Number(leaseSweepMs) || 10_000));
+    leaseSweepTimer.unref?.();
+  }
+
   report({ running: true, workspace: workspace.root, agent: workspace.config.agent.id, handle: workspace.config.agent.handle, socket: supervisor.socketPath,
-    terminal: 'tendril --page <slug> self', processLifetime: 'Until this process stops; pages keep their local data when it is not running.' });
+    mode: onDemand ? 'on-demand' : 'standing', ...(onDemand ? { idleGraceMs: Math.max(100, Number(idleGraceMs) || 60_000) } : {}),
+    terminal: 'tendril --page <slug> self',
+    processLifetime: onDemand ? 'Runs while at least one session lease is active, then stops automatically after the idle grace period.' : 'Until this process stops; pages keep their local data when it is not running.' });
   try {
     await rescan({ remote: true });
+    if (onDemand) await evaluateLeases();
     if (!signal?.aborted) await new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true }));
   } finally {
-    stopping = true; health.stop(); clearTimeout(rescanTimer); clearInterval(broadcastPollTimer); watcher?.close();
+    stopping = true; health.stop(); clearTimeout(rescanTimer); clearInterval(broadcastPollTimer);
+    clearTimeout(idleTimer); clearInterval(leaseSweepTimer); leaseWatcher?.close(); watcher?.close(); configWatcher?.close();
     stopEvents(); stopBroadcasts(); stopStatus();
     await Promise.allSettled([...pages.keys()].map(id => closePage(id, 'stopping')));
     changes.close(); await changeReport;
     hub.close(); client.close?.();
     await supervisor.close();
+    if (onDemand) await clearDaemonState(workspace, process.pid).catch(() => {});
     report({ running: false });
   }
 }
@@ -409,9 +735,34 @@ export async function attachPage(workspace, ref, { signal, context } = {}) {
   const profile = existsSync(join(workspace.paths.owner, `profile-${page.id}.json`))
     ? await readPrivateJson(workspace.paths.owner, `profile-${page.id}.json`) : null;
   if (!profile) throw Object.assign(Error(`Page ${page.slug} has not been opened by tendril agent run yet. Initialize it, then start or keep the agent program running.`), { code: 'OWNER_UNREACHABLE' });
-  return attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id, connect: connectApplicationOwner,
+  const owned = await attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id, connect: connectApplicationOwner,
     applicationId: profile.applicationId,
     ...(context ? { context } : {}), signal });
+  explainCapabilityDenials(owned.session, workspace.paths);
+  return owned;
+}
+
+/**
+ * Name the authority an attached action lacked. The owner reports only `ENDPOINT_CAPABILITY_FORBIDDEN`; this
+ * attachment knows its own grant, so a denied request is rethrown naming the method, the capability this
+ * terminal was not granted, and how to obtain it. Attachments are never elevated in place.
+ */
+export function explainCapabilityDenials(session, paths) {
+  const request = session?.request;
+  if (typeof request !== 'function') return session;
+  const known = ATTACH_POLICY.capabilities.filter(name => name !== 'publish');
+  const wrapped = async function (method, ...rest) {
+    try { return await request.call(session, method, ...rest); }
+    catch (error) {
+      if (error?.code !== 'ENDPOINT_CAPABILITY_FORBIDDEN') throw error;
+      const granted = session.endpoint?.capabilities ?? [], missing = known.filter(name => !granted.includes(name));
+      throw Object.assign(error, { method: String(method), granted, missingCapabilities: missing,
+        message: `ENDPOINT_CAPABILITY_FORBIDDEN: ${String(method)} needs ${missing.length ? (missing.length > 1 ? 'one of ' : '') + missing.map(name => `"${name}"`).join(', ') : 'a capability this terminal was not granted'}, which the agent program's terminal attachment lacks (granted: ${granted.join(', ') || 'none'}).`,
+        hint: `The terminal binding keeps the policy it was created with and is never elevated in place. To obtain ${missing.length ? missing.map(name => `"${name}"`).join(' / ') : 'it'}, stop tendril agent run, delete ${paths ? relative(process.cwd(), paths.attach) || paths.attach : '.tendriller/agent/attach.json'} and the "local-terminal" entry in ${paths ? relative(process.cwd(), join(paths.owner, 'bindings.json')) || join(paths.owner, 'bindings.json') : '.tendriller/agent/owner/bindings.json'}, then start tendril agent run again so it creates the binding with the current policy.` });
+    }
+  };
+  try { Object.defineProperty(session, 'request', { value: wrapped, configurable: true, writable: true }); } catch { /* a sealed session keeps the bare code */ }
+  return session;
 }
 
 /**
@@ -427,9 +778,16 @@ async function diagnoseUnseal(session) {
     const group = session.keysState?.().groups?.default;
     const epoch = group?.currentEpoch;
     const entry = group?.epochs?.[String(epoch)];
-    const { keyedMapGet, keyedMapKeys, hpkeOpenEpochKey, epochKeyCommitmentV2 } = await import('@chronolog/peer-session');
-    const box = keyedMapGet(entry?.boxes, session.identity.publicKey);
+    const { keyedMapGet, keyedMapKeys, hpkeOpenEpochKey, epochKeyCommitmentV2, readLockboxFromSet, resolveGrantedBox } = await import('@chronolog/peer-session');
+    // The box may be inline, a CAS grant (`{ ref }`) or in the epoch's CAS lockbox set (`boxesRef`).
+    const getCas = async hash => (await session.cas?.get(hash, 'public'))?.bytes ?? null;
+    const inline = keyedMapGet(entry?.boxes, session.identity.publicKey);
+    const found = inline !== undefined ? await resolveGrantedBox(inline, Number(epoch), getCas)
+      : typeof entry?.boxesRef === 'string' ? await readLockboxFromSet(entry.boxesRef, session.identity.publicKey, getCas) : { box: null };
+    const box = found.box ?? null;
     return {
+      boxForm: inline !== undefined ? (inline?.ref ? 'grant-ref' : 'inline') : entry?.boxesRef ? 'lockbox-set' : 'none',
+      ...(found.missing ? { boxMissingCas: found.missing } : {}),
       epoch,
       rosterWrapKeyMatches: self?.wrapKey ? self.wrapKey === deviceWrap : null,
       rosterHasPqWrapKey: Boolean(self?.pqWrapKey), deviceHasPqWrapKey: Boolean(device.pqWrapKey?.secretKey),
@@ -437,7 +795,7 @@ async function diagnoseUnseal(session) {
       boxSuite: box?.suite ?? 'x25519', epochSuite: entry?.suite ?? 'x25519',
       encapsulatedKeyBytes: typeof box?.encapsulatedKey === 'string' ? box.encapsulatedKey.length / 2 : null,
       ciphertextBytes: typeof box?.ciphertext === 'string' ? box.ciphertext.length / 2 : null,
-      boxedMembers: keyedMapKeys(entry?.boxes).length,
+      boxedMembers: entry?.boxesRef ? (entry.activeMembers ?? []).length : keyedMapKeys(entry?.boxes).length,
       open: await (async () => {
         const key = await hpkeOpenEpochKey(device.wrapKey.privateKey, deviceWrap, box, session.logId, epoch, device.pqWrapKey?.secretKey);
         const commitment = entry.keyCommitment;

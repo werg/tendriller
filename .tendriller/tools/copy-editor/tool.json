@@ -1,0 +1,18 @@
+{
+  "id": "copy-editor",
+  "title": "Site Copy Editor",
+  "description": "Click-to-edit inline copy across Tendriller's live pages with encrypted CAS previews and atomic @handle agent handoff.",
+  "icon": "✏️",
+  "kind": "editor",
+  "topic": "tool/copy-editor",
+  "reducer": "reducer.mjs",
+  "view": "view.mjs",
+  "actions": "actions.mjs",
+  "watch": [
+    "server/src/site-copy.json",
+    "server/src/site-copy.ts",
+    "server/src/landing.ts"
+  ],
+  "onWatchChange": "rebuild_preview",
+  "watchDebounceMs": 2000
+}

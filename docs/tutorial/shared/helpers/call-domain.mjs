@@ -10,8 +10,8 @@ export const callSignalTopics = Object.freeze({
   final: 'call/transcript.final',
   frameRequest: 'call/frame.request',
   frameReply: 'call/frame.reply',
-  waitingRoomKnock: 'call/waiting.knock',
-  waitingRoomAdmit: 'call/waiting.admit',
+  // "Send me your tracks again": a receiver whose tracks from that sender never started.
+  mediaResend: 'call/media.resend',
 });
 
 export const callCommands = Object.freeze({

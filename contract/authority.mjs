@@ -1,3 +1,6 @@
+/** Base64 characters of asset bytes one publication request carries (8 MiB of bytes; the host's per-request bound). */
+export const PUBLICATION_PAGE_BASE64 = Math.floor(8 * 1024 * 1024 / 3) * 4;
+
 /** Public control records are canonical Chronolog v2 bytes carried as lowercase hex. */
 export function authorityRecord(bytes) {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected canonical record bytes');
@@ -57,8 +60,27 @@ export function createAuthorityClient(dispatch, { applicationId } = {}) {
     admissions: options => request('peers/enrollment', { method: 'POST', body: { action: 'admissions' }, ...options }),
     submitJoinRequest: (reqRecord, options) => request('peers/enrollment', { method: 'POST', body: { action: 'join_request', request: reqRecord }, ...options }),
     joinRequests: options => request('peers/enrollment', { method: 'POST', body: { action: 'join_requests' }, ...options }),
-    publication: id => request('peers/publication', { method: 'POST', body: { action: 'read', ...(id === undefined ? {} : { id }) } }),
-    publish: (op, assets) => request('peers/publication', { method: 'POST', body: { action: 'publish', op, assets } }),
+    publication: (id, { branch } = {}) => request('peers/publication', { method: 'POST', body: { action: 'read', ...(id === undefined ? {} : { id }), ...(branch === undefined ? {} : { branch }) } }),
+    // A release whose assets exceed one request stages them in pages first (each page at most
+    // PUBLICATION_PAGE_BASE64 base64 characters); the publish then names already-stored content.
+    async publish(op, assets) {
+      const list = Array.isArray(assets) ? assets : [];
+      const size = asset => typeof asset?.bytes === 'string' ? asset.bytes.length : 0;
+      if (list.reduce((sum, asset) => sum + size(asset), 0) <= PUBLICATION_PAGE_BASE64) {
+        return request('peers/publication', { method: 'POST', body: { action: 'publish', op, assets: list } });
+      }
+      let page = [], pageSize = 0;
+      const flush = async () => {
+        if (page.length) await request('peers/publication', { method: 'POST', body: { action: 'stage', op, assets: page } });
+        page = []; pageSize = 0;
+      };
+      for (const asset of list) {
+        if (pageSize + size(asset) > PUBLICATION_PAGE_BASE64) await flush();
+        page.push(asset); pageSize += size(asset);
+      }
+      await flush();
+      return request('peers/publication', { method: 'POST', body: { action: 'publish', op, assets: [] } });
+    },
     groups: options => request('groups', options),
     ackDeparture: (publicKey, options) => request(`groups/departures/${encodeURIComponent(publicKey)}/ack`, { method: 'POST', ...options }),
   });

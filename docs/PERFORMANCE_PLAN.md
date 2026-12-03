@@ -140,7 +140,7 @@ Findings and fixes:
 Agent `pending-unseal` root cause: (1) at 5c7268ea the server dropped agents' X-Wing wrap keys (no
 `pq_wrap_key` in grants or attestations), so admitters sealed classical boxes; (2) Chronolog's `$keys` reducer
 labels a box without `suite` with the epoch's suite, so a classical box in an X-Wing epoch can never be opened.
-The agent program reports `keyDiagnosis` for such a lockbox; `scripts/test/admission.test.mjs` covers it.
+The agent program reports `keyDiagnosis` for such a lockbox; `scripts/test/admission-policy.test.mjs` covers it.
 
 Open (owner in parentheses): `$keys` box relabeling and PQ admission on the revendored Chronolog (Chronolog
 key-group refactor); agent snapshot 401 and mailbox re-uploads (sync-v3 collapse); the admission hops: pending
@@ -152,7 +152,7 @@ needs a `$keys` lockbox kind).
 after each publish. The new release's chunks were cold at the edge (0.6–1.0 s each), and session creation waited
 on lazy chunk waves (one 1.8 s). The host now warms an accepted publication's pinned assets in the publishing data
 center's byte cache (`warmPinnedAssets`; the Cache API is per colo, R2 is global). The starter build makes the
-session packages' lazy chunks static imports of `worker.mjs` (`sessionChunks` in `page-build.mjs`). A removal
+session packages' lazy chunks static imports of `worker.mjs` (`sessionChunks` in the pinned page build, `tools/cli/lib/page-derivation.mjs`). A removal
 wipe no longer waits a fixed 250 ms window after the close. It waits for acknowledgements from live sibling
 tabs only (each tab announces itself on `tendril-local`), so a tab alone deletes ~50 ms after its close
 (removal.wipe had gone 0.8–1.0 s → 1.5–1.8 s with close-before-delete).

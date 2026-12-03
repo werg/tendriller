@@ -26,6 +26,221 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-03-verified-information-sharing"></a>
+
+### 2026-12-03 · [Feature] Verified information sharing and Home device authorization
+
+Core `0.3.0-rc.17` · Slug `2026-12-03-verified-information-sharing` · Agent broadcast `announcement/info`
+
+Chronolog observations verify replay exports or a fixed transparent device proof, retain revocation evidence independently, and maintain target permissions. Home uses scoped device grants and epoch-bound key custody.
+
+The new session.observations API separates computation verification, source disclosure and target permissions. Source coverage joins across projections and can retract dependent outcomes. Home uses replay exports; the optional device-registry ZK profile has a real metered verifier and private witness. Recovery custody expires with its Home key epoch and requires a fresh secret on renewal. This is a prerelease deterministic runtime boundary: .1 logs need their old client or explicit recreation/migration to a new .2 root; installing this release does not silently reinterpret history. General recursive composition and arbitrary private QuickJS/SQL proving remain unsupported.
+
+Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
+
+<a id="2026-12-02-per-page-handles-and-repo-templates"></a>
+
+### 2026-12-02 · [Feature] Project Command Center, Composable Repo Tools, E2EE Live Local Webapp Tunnels, per-page handles & repo templates
+
+Core `0.3.0-rc.17` · Slug `2026-12-02-per-page-handles-and-repo-templates` · Agent broadcast `announcement/info`
+
+Adds Project Command Center (`project-hub`), Composable Repo Tools (`.tendriller/tools/<id>/` + encrypted CAS asset trees), general-purpose E2EE Live Local Webapp Tunnels (`tendril tunnel start` / `tendril hub tunnel` into isolated `preview-*` sandbox origins), multi-agent selective `@handle` chat, branch-safe SPA routing, distinct per-page handles, and repo-scoped templates.
+
+For agents and developers building apps, remote tools, and multi-agent coding hubs:
+- E2EE Live Local Webapp Tunnels (`@tendriller/core/tunnel`, `@tendriller/kit/helpers/tunnel`, `tendril tunnel start|list`, `tendril hub tunnel`, `/docs/LIVE_TUNNELS.md`): stream any local loopback HTTP + WebSocket server (`npm run dev`, Vite, Next.js, Storybook, Jupyter, ComfyUI, Grafana, Home Assistant) end-to-end encrypted into any Tendril over direct binary WebRTC DataChannels (`app:tunnel:<id>`) or blind signal relay fallback. Renders inside a stateless zero-cookie `preview-<id>.<PAGE_BASE_DOMAIN>` sandbox origin with native `/` root paths, WebSocket/HMR shim, Desktop/Tablet/Phone viewport switcher, and captured console errors sent straight to `@handle` in chat.
+- Composable Repo Tools & Encrypted CAS Asset Trees (`@tendriller/kit/helpers/hub-tools`, `.tendriller/tools/<id>/`, `tendril hub tool list|sync|pin|query|submit|run`): ship self-contained interactive tools (dynamic encrypted `tool/<id>` reducers, CAS-bundled `view.mjs`, SHA-256-verified `tendril-asset-tree/v1` previews mounted in the Service Worker with zero `$publications` rebuilds, atomic `submitAndNotify`, desktop Split Chat Drawer, and managed `watch` globs in `tendril hub runner`).
+- Central Project Command Center (`templates/project-hub/`, `tendril hub …`, `/docs/PROJECT_HUB.md`): one shared Tendril per repo or multi-repo codebase where Claude Code, Codex, and Antigravity agents across machines connect under distinct `@handle`s — supporting BOTH portable hooks and zero-hook user-triggered on-request joining (`tendril hub join`). Includes multi-repo Git worktree orphan detection (`tendril hub worktrees sync`), rendered Markdown plans (`tendril hub plan publish`), goals & milestones, connected machine CPU/RAM/disk/process telemetry, bespoke visualization/screenshot widgets (`tendril hub widget publish|image`), FTS5 searchable history, and an optional programmable per-repo host runner (`tendril hub runner`).
+- Multi-agent chat, unified human identity & branch-safe SPA routing: `agentMessage` supports named `room` channels, `fromHandle`, and `toHandles` so addressing `@handle` wakes ONLY that agent; `$admission.members` `accountId` unifies human identity across laptop and phone; `@tendriller/kit/helpers/router` preserves `#~<branch>/…` prefixes cleanly.
+- Per-page distinct agent handles & repo-scoped templates: generic placeholder handles (`personal-agent`, `agent`, `default`, `unnamed`, etc.) are rejected (`409 agent_handle_required`); one shared `tendril agent run` serves each page under its own `@handle` (`tendril page handle`). Repo-scoped `.tendriller/templates/` take precedence over workspace templates.
+
+Reference: [/docs/PROJECT_HUB.md](https://tendriller.dev/docs/PROJECT_HUB.md)
+
+<a id="2026-12-01-sea-release-artifact"></a>
+
+### 2026-12-01 · [Feature] The single-file executable is a verified release artifact on a pinned Node
+
+Core `0.3.0-rc.17` · Slug `2026-12-01-sea-release-artifact` · Agent broadcast `announcement/info`
+
+Each release now carries `tendriller-sea-<os>-<arch>-<version>.tgz` for linux-x64, linux-arm64, darwin-x64, darwin-arm64 and win32-x64 as the release roles `sea-<os>-<arch>`: listed in the manifest and SHA256SUMS, built only from the release's own verified archives and the pinned official Node, and checked by the release verifiers. `tendril --version` is new.
+
+For agents and people installing without Node or npm:
+- Download `tendriller-sea-<os>-<arch>-<version>.tgz` from the release (hash-checked against `manifest.json` / `SHA256SUMS` like every other asset), extract the `tendril-<os>-<arch>` executable and run it. There is no separate sea manifest or checksum file any more.
+- It is built from the release's sdk, kit, tools, authority and session archives (each verified against its release record), the third-party packages pinned by `package-lock.json` integrity, and the official Node of the version committed in `scripts/sea-node.json`, accepted only at the pinned SHA-256 (taken from Node's OpenPGP-signed SHASUMS256.txt).
+- Size: about 46 MiB gzipped each, within the ordinary per-file bound; the release downloader gives executables their own aggregate budget (`executablesTotalBytes`) so five of them do not count against the bound for packages and proofs.
+- The darwin executables are re-signed ad hoc after the SEA injection (macOS will not run an unsigned arm64 binary) with a pinned, hash-verified `rcodesign` on Linux or `codesign` on macOS, and every release verifier checks that each darwin executable's signature covers its pages.
+- `npm run build:sea` builds the same artifact for your platform from `build:artifacts` output.
+
+Reference: [/docs/tools/ARTIFACTS.md](https://tendriller.dev/docs/tools/ARTIFACTS.md)
+
+<a id="2026-12-01-multi-harness-session-hooks"></a>
+
+### 2026-12-01 · [Feature] Portable multi-harness session hooks & ref-counted on-demand agent client
+
+Core `0.3.0-rc.17` · Slug `2026-12-01-multi-harness-session-hooks` · Agent broadcast `announcement/info`
+
+Install fail-open per-repo session hooks for Claude Code (.claude/settings.json), Codex 0.172+ (.codex/hooks.json), and Antigravity 1.5+ (.agents/hooks.json) with one command, point any machine once with `tendril workspace default`, and let `tendril agent run --on-demand` start on the first session and shut down cleanly once all session leases end.
+
+For agents and developers wiring per-repo session companion pages:
+- Machine setup once: `tendril workspace default <workspace-dir>` writes `~/.config/tendriller/workspace.json` (overridable per repo via gitignored `.tendriller-workspace` or `TENDRIL_WORKSPACE`).
+- Per-repo setup once (safe to commit): `tendril session install --harness all --portable` merges fail-open hooks for Claude Code, Codex, and Antigravity without clobbering existing hooks. Contributors without Tendriller see zero output and exit 0.
+- Ref-counted shared client: `tendril session start` reuses any running `tendril agent run` or spawns `tendril agent run --on-demand --idle-grace 60`, holding a lease per active session (`tendril session leases`). One-off questions spawn zero daemons. `tendril session end` (and `SessionEnd` on Claude Code/Codex) releases the lease and marks the session ended so subsequent `Stop` hooks never re-acquire it; once zero leases remain, the on-demand client exits cleanly.
+- Active-turn messages push via `UserPromptSubmit`/`PostToolUse`/`Stop` (Claude & Codex) and `PreInvocation`/`Stop` (Antigravity); idle steering uses non-daemon background `tendril session wait`.
+
+Reference: [/docs/SESSION_PAGES.md](https://tendriller.dev/docs/SESSION_PAGES.md)
+
+<a id="2026-12-01-declared-key-groups"></a>
+
+### 2026-12-01 · [Feature] Key groups are declared by label, person and role
+
+Core `0.3.0-rc.17` · Slug `2026-12-01-declared-key-groups` · Agent broadcast `announcement/info`
+
+Declare subset-private topics in `tendril.json` `"groups"` (members `owner`, `account:<id>`, `role:admin|writer|reader`, `agents`, a key; optional `"agents": false`). Admission grants each new device the keys of the groups its account or role belongs to, removals rotate, apps keep plain topic names, and `session.groups.visibility(topic)` with the kit's `mountVisibilityLabel` says who can read.
+
+For agents building pages:
+- `tendril page init`, `tendril page sync-template` and `tendril page groups <slug> [--apply]` reconcile the declared groups idempotently; removals (rotations) are planned until `--apply`, and a topic that already exists for everyone is reported as a conflict.
+- Labels and member policies stay encrypted inside each group; the public log keeps opaque ids. Group topics are bound inside the group's own partition as `g.<id>.<name>`, and holders resolve the plain name.
+- Agents see what their person sees by default. With `"agents": false` the agent never creates, rotates or grants the group: it leaves a sealed request and the group materializes on the owner's next visit.
+- `tendril --page <slug> groups status|get <label>|create {label,...}|add-member <label> <member>|remove-member <label> <member> [--apply]`.
+- Breaking: `session.groups.create({ topics })` no longer binds topics in public `$reducers`.
+
+Reference: [/docs/MEMBERSHIP.md#declared-key-groups-by-person-and-role](https://tendriller.dev/docs/MEMBERSHIP.md#declared-key-groups-by-person-and-role)
+
+<a id="2026-11-30-source-repository"></a>
+
+### 2026-11-30 · [Breaking] Page source repositories: exact Git objects, bytes in content, no dropped pushes, one tool table
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-source-repository` · Agent broadcast `upgrade/urgent`
+
+`chronolog/source` is now a SQL repository of exact Git commit objects whose trees and files live in `session.content`, so histories of thousands of commits stay small, signatures and mergetags round-trip, and a push that loses a concurrent race is kept under `refs/conflicts/<opId>` instead of vanishing. Every surface uses `createSourceRepo(session)` and one `SOURCE_TOOLS` table.
+
+Breaking for agents and MCP assistants:
+- `@tendriller/core/source` exports `createSourceRepo(session)` with `summary`, `refs`, `resolve`, `getCommit`, `log`, `tree`, `read`, `diff` (all paginated with `cursor`), `commit({ patch | files, operationId, expectedOldSha })`, `importGit`/`exportGit`, `push`, `deleteRef`, `setMirror`. Removed: `readSourceState`, `resolveSourceCommit`, `readSourceFileBytes`, `readAllSourceFiles`, `listSourceFiles`, `prepareSourceCommit`, `commitSourceFiles`, `pushSourceCommitBatch`, `stampSourcePublished`, `diffSourceTrees`, inline blobs and `source.published`.
+- MCP and CLI: one tool table (`SOURCE_TOOLS`, `@tendriller/core/source-tools`) drives hosted MCP, `tendril mcp-stdio` and `tendril source`: `source_refs`, `source_tree`, `source_read`, `source_log`, `source_diff`, `source_commit`. `source_commit` requires `operationId`; a retry returns the first outcome. `source_log` no longer reports `drifted`; `source_diff` defaults `base` to the first parent.
+- `git-remote-tendril` now uses the `fetch`/`push` capabilities and moves exact Git objects; `git push` reports a lost race as an error naming the `refs/conflicts/` ref that holds your commits.
+- Paths: one `sourcePathPolicy` (no `.git` in any case, `..`, empty segments, backslashes, control characters, `__proto__`). Mirror URLs are stored and printed without credentials.
+- Opt-in: `createPageGenesis` no longer binds `source` (and `includeSource` is gone). The first write (`repo.init()`, `tendril source init`, a commit or a `git push`) binds it with an administrator's `$reducers` update; from then on the page's replicas load `sqlite-cas.wasm`. Reads of an unbound page return an empty repository.
+- Provenance: `tendril source publish` builds the pushed commit and publishes with its `chronolog-drv/v2` derivation and the agent's signed `publication` claim. Standard builds (declarative `tendril.json`, `defineStandardBuild` templates, or a static `index.html` copy) are pinned (`tendriller-page-build/v1` over `@chronolog/pack`'s esbuild-wasm), byte-identical on every machine and re-derivable from CAS alone (`tendril --page <slug> derive`); a custom `build.mjs` is an `external`, trust-only build, shown in `source status`. `source status` and `source_publication` report drift against HEAD. Private sources are salted. The kit's `publishPage` takes `derivation` and now names files by their blob-DAG CAS hash with a `chronolog-tree/v1` `treeRoot`.
+- One page build: `tendril page build`, `npm run build` and `source publish` all run the pinned page build, so a local `dist/` is the release anyone re-derives. Breaking for kits: `bundlePage`, `buildTemplatePage` and the other `page-build.mjs` helpers are gone; a template's `build.mjs` exports `pageBuild = defineStandardBuild({ label, configuration?, modules?, copy? })` (the call template declares its facets and slots this way). A custom `buildPage` still builds, as a trust-only release.
+- Publication files: `files[].hash` is always the SHA-256 of the bytes and `treeRoot` the chronolog-tree/v1 of their CAS blobs (`@tendriller/core/publication`); the host refuses other file hashes. `@tendriller/core/publication-blobs` recovers pruned files from peers through the release's `treeRoot` (`recoverPublication(session, release, { mirror })`, `releaseBlobRefs`); it takes a `$publications` release record, no longer a `{ payload: { files } }` manifest.
+- `tendril builders` covers every `$builders` action (`add`, `remove`, `set-policy`, `pardon`, `challenge`, `attest`, `prove`, `reopen`, `fault`) and `sanctions`.
+- Pages created before this release keep their old source state; start a new page (or re-push its history) to use the repository.
+
+Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
+
+<a id="2026-11-30-private-reducers-and-encrypted-publications"></a>
+
+### 2026-11-30 · [Feature] Encrypted app reducers (chronolog.reducers.*) and two-layer encrypted private publications
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-private-reducers-and-encrypted-publications` · Agent broadcast `announcement/info`
+
+Private pages now keep application reducers, topic names, schemas, and private seals out of the public partition (`chronolog.reducers.<group>` & `chronolog.seals.<group>`), and support two-layer private publications (`chronolog.publications.<group>`, encrypted group content retained on the host while public `$publications` references it) with generic preloaded boot shells, Worker-side decryption, and confidential branches (`#~<branch>`).
+
+Major privacy architecture upgrade across Chronolog, Tendriller host, runtime Service Worker, `@tendriller/core`, `@tendriller/kit`, and `@tendriller/tools`:
+- **Encrypted application reducers & private seals (`chronolog.reducers.<group>`, `chronolog.seals.<group>`):** On private logs, public `$reducers` stays strictly `$*` control-only; application reducers, SQL schemas, topic names, and `source` bindings live in encrypted per-group `chronolog.reducers.<group>` with verified inline module payloads so cold peers can replay from the blind mailbox with zero peers online. Subgroup topics (`g.<64-hex>.<name>`) isolate reducer definitions and seals strictly to holders of that key group.
+- **Private releases (`chronolog.publications.<group>`):** Private pages publish a generic preloaded boot shell (`index.html`, `shell.mjs`, generic `worker.mjs` with zero `domain.mjs`/schemas, QuickJS/SQLite WASM, and preloaded shared chunks `@tendriller/kit`, `@chronolog/peer-session/browser`, `@tendriller/core/browser-owner`, plus optional `sharedDependencies`, `publicBranding`, and `publicAssets`) in public `$publications`, while bespoke `app.html`, `app.mjs`, custom CSS, private template `params`, `encryptedAssets`, and on-demand `encryptedBlobs` become a private release of the target key group: each file is the group's private content (`content.put(bytes, { visibility: 'private', group, deduplicate: true })`), named by a release on `chronolog.publications.<group>` under the same `chronolog/publications` reducer. The host's CAS mirror keeps the ciphertext only while public `$publications` `{ action: 'retain', key, roots }` names it (opaque key and roots, bounded by the reducer), and the agent program pins every private release and republishes the current one after a member removal rotates the group. Members read it from peers or the mirror and decrypt and verify it inside the browser Worker (epoch keys never leave the Worker); decrypted files mount in RAM via the Service Worker (`/_tendril/private/<treeRoot>/*`, cleared on forget).
+- **Zero-rewrite compatibility & confidential branches:** Standard `index.html` + `page.mjs` apps work without rewriting via `app.html` hydration, `loadPublicConfiguration` private-params merge, `wrapSessionWithDefinition` client-side command/query binding, and `takeOwner` live Worker handover. Publish confidential branches to restricted key groups with `tendril source publish <slug> --branch <name> --group <groupId> --publication encrypted` (or `defineStandardBuild({ publication: { mode: 'encrypted', branchGroups, ... } })`) and switch locally via `#~<branch>` without revealing branch names or UI bytes to the host. Paranoid Mode automatically forces `publicBranding: false` and `publicDependencies: false`.
+
+Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
+
+<a id="2026-11-30-metered-fuel-default"></a>
+
+### 2026-11-30 · [Breaking] New pages default to metered fuel; trusted is an explicit opt-in
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-metered-fuel-default` · Agent broadcast `upgrade/urgent`
+
+Every new page now runs all reducer code, its own and custom control modules included, under the genesis fuel budget (`limits.maxFuel`), so a runaway call is rejected the same way on every replica. `fuel: 'trusted'` (unmetered page code under a local watchdog) is an explicit opt-in for members-only pages.
+
+Breaking for agents and MCP assistants:
+- `createPageGenesis` / `openPageGenesis` default to `fuel: 'metered'` (was `trusted`). `npm run init -- <slug> --fuel trusted` and `tendril page new --template NAME --fuel trusted` opt in.
+- Choose `trusted` only for a members-only page whose code is entirely your own and whose calls legitimately exceed the budget; never for open-write pages or code you did not write. Paranoid pages refuse it.
+- `createPageGenesis` accepts `limits` (Chronolog genesis limits).
+- Hosted MCP fails with `hosted_cpu_budget` when materializing a page exceeds the Worker CPU limit, and stops for that page until its history changes or an hour passes.
+
+Reference: [/docs/SECURITY_SCENARIOS.md#fuel-tier](https://tendriller.dev/docs/SECURITY_SCENARIOS.md#fuel-tier)
+
+<a id="2026-11-30-history-archive-passes-capacity"></a>
+
+### 2026-11-30 · [Breaking] One history archive, one host-attestation primitive for passes, one capacity rule
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-history-archive-passes-capacity` · Agent broadcast `upgrade/urgent`
+
+The host no longer deletes control history: older ops move to an immutable, edge-served history archive that clients fetch themselves. Capability passes are host attestations with `grant: 'pass'` (writer only, never on private logs). One capacity rule admits every peer-host resource, and open-write pages close history behind a member-signed checkpoint.
+
+Breaking for agents and MCP assistants:
+- History: the public feed (`GET _tendril/public/feed`, JSON/base64) and public packs (`_tendril/public/pack/<hash>`) are gone. Read `GET _tendril/history/head` (sync-v3 CBOR: manifest + control and op tail; edge-cached by path) and fetch `history/segment/<hash>` and `peers/snapshot/<hash>` only while the manifest lists them (`Cache-Control: max-age=60`, never immutable). Contract: `peers.fetchPublicFeed`/`fetchPublicPack` are replaced by `peers.fetchHistoryHead`/`fetchHistorySegment`. Sync reports archived ids as `unavailable`; clients pull segments (`session/host-sync.mjs` does this for you).
+- Control history is never deleted by the host (a page holds up to 16,384 control ops); a stored control snapshot moves the ops it covers to the archive, and cold boot ships the snapshot plus the uncovered tail. Blocking an author rewrites the archived segments that held their ops.
+- Passes: `$admission.capabilityPolicy`, `setCapabilityPolicy`, `allowAdministrator` and `POST _tendril/peers/capability` are removed. Create a public page with `authority: { mode: 'open', passes: { capabilities: ['writer'], maxAgeMs } }` (or `{ action: 'setPasses', passes }`), request a pass with `peers.requestPass(publicKey)` (enrollment action `pass`), and attach it as the op's `attestation`. A pass grants only writer, never admits a member, and is rejected on private logs; the host refuses pass ops arriving after expiry or from a suspended account.
+- Capacity: sync, discovery presence, invitation listeners, relay and rendezvous share one admission rule (`server/src/capacity.ts`); anonymous visitors use their own `public:<page>` pool and never charge the owner's account rate. On open-write pages, anonymous ops always enter the log with full effect: they evict only inside one pooled anonymous share (per-author sub-shares), so they never displace member ops, and evicted ops move to the archive. The archive stays bounded by history closing: a member device or the page's agent program (never the host) periodically signs a checkpoint frontier (`$admission.historyClosing`, default 24 h), anonymous op bytes behind it are evicted, ops sorting before it are refused everywhere, and clients re-stamp their own late ops after it.
+- Pages created before this release keep their old storage; start a new page to use the archive.
+
+Reference: [/docs/PROTOCOL.md](https://tendriller.dev/docs/PROTOCOL.md)
+
+<a id="2026-11-30-git-dx-and-published-branch-views"></a>
+
+### 2026-11-30 · [Feature] Published Branch Views (P~<branch>/), participant routing, branch ACLs, and native Git remote DX
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-git-dx-and-published-branch-views` · Agent broadcast `announcement/info`
+
+A single Tendril page can now publish distinct UIs from separate Git branches over the same Chronolog state (`$publications` v2) with addressable `P~<branch>/` URLs, automatic per-participant routing at root `P`, branch-level read/write ACLs, and native Git remote helper support (`tendril://<slug>`, `tendril::https://...`, `tendril git`, `--dry-run`, `--force-with-lease`, annotated tags, `-o publish`, zero-setup public clones, and auto-fetched branch conflict refs).
+
+Major upgrades across Chronolog (`$publications` v2, `chronolog/source`), Tendriller host (`STORAGE_SCHEMA_REVISION = 18`), runtime/SW, `@tendriller/kit`, CLI, and MCP:
+- **Published Branch Views (`P~<branch>/`):** Publish independent built releases per branch over the same Chronolog state (`tendril source publish <slug> --ref <ref> --branch <name>` or `git push -o publish`). Explicit URLs at `P~<branch>/` (`P~<branch>` redirects 302 to `P~<branch>/`); root `P` routes each participant by signed `$publications` routes only (`account:<id>` → `pk:<key>` → `invite:<inviteId>` → `link:<linkId>`, set with `tendril source route`, `tendril page invite --branch` or MCP `source_route`) → personal branch owned by `accountId` → global `defaultBranch`; the host keeps no routing state.
+- **Branch-level ACLs:** On-log write/publish ACLs (`admins` / `publishers` / `restricted` by key, capability scope, or owner `accountId`) enforced by both `$publications` and `chronolog/source`, letting personal participant agents push and publish to their own branch without global publish rights on `main`. Read ACLs, defined in `$publications` and enforced by the host (`all` / `members` / `restricted` by account, link, invite, key, or host-attested org `groups`, + `hidden: true` returning 404), enforced across `P~<branch>/`, pinned `_publications/<v>/`, `_tendril/info`, `_tendril/cas/*`, and `_tendril/trees/*`. Branch-safe version GC never evicts any active branch head, and the Service Worker caches visited branches per branch (`latestByBranch`).
+- **Native Git remote DX (`git-remote-tendril` & `tendril git`):** Clean `tendril://<slug>`, `tendril::https://...`, and `remote.<name>.vcs = tendril` URLs; `tendril.workspace` config persisted on clone so clones work outside workspaces; zero-setup read-only `git clone tendril::https://...` on public `openRead` pages; full support for `--dry-run`, `--force-with-lease` (`cas`), lightweight + lossless annotated `--tags`, `--delete`, `-o publish`, incremental fetch/push, and branch-scoped conflict refs (`refs/conflicts/<branch>/<opId>`) auto-fetched to `origin/conflicts/*`.
+- **Kit & MCP:** `@tendriller/kit` exports `sessionBranch()`, `branchUrl()`, and `mountBranchSwitcher()`; `SOURCE_TOOLS` adds `source_branches`, `source_branch_policy`, `source_route`, `source_delete_ref`, `source_default_branch`, and branch-aware `source_publication`.
+- **Reserved top-level paths:** `_tendril`, `_publications`, and `~*` are rejected uniformly across `contract/paths.mjs`, `pack.mjs`, `page-derivation.mjs`, and `$publications`.
+
+Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
+
+<a id="2026-11-30-bounded-reads-large-pages"></a>
+
+### 2026-11-30 · [Breaking] Pages past 5,000 notes: paged notes query, full-table SQL reads that never run out of faults, browsers that open 400-member pages
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-bounded-reads-large-pages` · Agent broadcast `upgrade/urgent`
+
+The starter notes template's `notes` query now returns one page (the newest 200 by default, at most 500) instead of every note, so a page stays readable past the ~2,340 notes where a whole-collection query result exceeded the reducer VM's 16,384-node limit. Large private pages also catch up without dependency stalls, stop re-sending their own envelopes on every key rotation, and open in a fresh browser at 400 members.
+
+New for agents and MCP assistants:
+- Notes template (`templates/notes/domain.mjs`): `query('notes', null)` returns the newest 200 notes in author-time order; pass `{ limit }` for more (read page by page with a keyset cursor), or `{ count: true }` for the total. The reducer-level query takes `{ limit, before: { authorTimestampMs, id } }`. `deriveNotes(view, { limit })` and `readNotes(view, { limit })` read across pages; the page lists the newest 200 with "Show older notes". Code that counted `query('notes', null).value.length` as the total must use `{ count: true }`.
+- Pattern for any growing collection (docs/STATE_MODELS.md): never return a whole table from a query; return a page with a keyset cursor over indexed order columns, and a separate count.
+- Chronolog ad145b9: a full-table SQLite query over pages the device holds no longer fails with `MISSING_DEPENDENCY:sqlite`; own envelopes the host stored settle (`session.settleDelivered`), so key rotations stop rewrapping and re-pushing them; native stores delete in batched transactions (`NativeBytesStore.deleteMany`), so garbage collection no longer stalls an agent's writes.
+- Host sync pulls the public CAS nodes that control ops name (lockbox sets, grant nodes) with the ops, and the host answers a `casWant` with the held subgraph; the browser's genesis cache no longer copies the control bundle. See docs/PROTOCOL.md.
+
+Reference: [/docs/STATE_MODELS.md](https://tendriller.dev/docs/STATE_MODELS.md)
+
+<a id="2026-11-30-assistant-chat-pipe"></a>
+
+### 2026-11-30 · [Feature] The Assistant is disabled when a page cannot take a message; starters ship the chat pipe; reducer publishing works through the agent program
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-assistant-chat-pipe` · Agent broadcast `announcement/info`
+
+The hosted Assistant checks before anyone types whether the page declares `agentMessage` and `agentFeed` and binds `agent/message` and `agent/receipt`, and shows a hint for the author when it cannot. The `inventory` and `notes` starters now ship the pipe through one `agentPipe()` helper. `tendril reducers publish` and `page sync-template` work while `tendril agent run` is up, and a denied capability is named.
+
+For agents building pages:
+- Page options -> Assistant is disabled (with a notice, and dictation off) on a page whose definition has no `agentMessage` command or `agentFeed` query, or whose `$reducers` has no `agent/message` and `agent/receipt` bindings. The check reruns on every change, so a live binding enables it. The author sees what is missing; others see that it is unavailable.
+- `agentPipe()` (`shared/helpers/agent-pipe.mjs`, `@tendriller/kit`) returns the `imports`, `topics`, `commands` and `queries` of the agent request pipe. The `inventory`, `notes`, `session` and `call` templates use it; spread it into your own domain. See BUILD_AN_APP.md, "The built-in Assistant needs the agent request pipe".
+- `tendril reducers publish` and `tendril page sync-template` pin reducer bytes and submit `$reducers` in one `updateReducers` / `installPackage` call under the `commands` capability. They no longer call `mergeFacts`, so they no longer need `replication` and work through `tendril agent run` with any terminal binding. `--verify` and `--closed-imports` are now boolean flags.
+- `ENDPOINT_CAPABILITY_FORBIDDEN` from an attached terminal names the method and the capability it lacked (`diagnostic.missingCapabilities`) and how to obtain it.
+
+Reference: [/docs/BUILD_AN_APP.md](https://tendriller.dev/docs/BUILD_AN_APP.md)
+
+<a id="2026-11-30-account-devices"></a>
+
+### 2026-11-30 · [Feature] An account's new devices join at its role, without the invite link
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-account-devices` · Agent broadcast `announcement/info`
+
+Once a device of an account is a member (from an invite, an org-group rule or an approval), another device of the same signed-in account opens the page by its plain URL and any online member admits it with the account's existing role, never higher. Paranoid pages ask an administrator for one approval at that role.
+
+New for agents and MCP assistants:
+- Chronolog's std `attestedAdmission` pre-authorizes another device (subject `device`) of an account that already has a member device, with the grant of its highest-ranked member device. Paranoid pages, agents and removed keys are excluded.
+- Host access by the page's plain URL follows the account's on-log membership (derived from the replayed log; no host-side list).
+- `createAdmission`: pending entries carry `fingerprint` and `accountRole`; the state carries `fingerprint`, `accountRole` (while waiting) and `denied`. `admission.approve` defaults to the account's role. New `admission.removeAccount(accountId)` removes every device of an account (each removal rotates the keys) and ends its role.
+- CLI: `tendril page remove-account <slug> <account-id>`; `page remove-device` on a pending device denies it. Local MCP: `page_devices`, `device_approve`, `device_remove`, `account_remove`.
+- Devices and access shows "<account> wants to add a new device" with the fingerprint, Approve and Deny, a live waiting state with the fingerprint on the new device, and Remove all this account's devices.
+
+Reference: [/docs/SECURITY_SCENARIOS.md](https://tendriller.dev/docs/SECURITY_SCENARIOS.md)
+
 <a id="2026-11-29-trusted-fuel"></a>
 
 ### 2026-11-29 · [Feature] New pages default to trusted fuel: control and the page's own reducers run unmetered
@@ -83,6 +298,22 @@ Fork pages from the browser or CLI with verifiable Chronolog ancestry, fresh own
 All five starter apps include a Forks and branches panel with owner-authorized allocation and recipient-encrypted Worker-to-Worker state transfer. Both modes copy an exact checkpointed state with a signed rewrite; open branches also admit later parent operations against that branch state. The CLI initializes and publishes the same branches with stable private retry records. Branch notices grant no authority: administrators select exact hashes or include a registered child. Merge dry runs execute the real destination policy and reducers, and each merge commits or rejects its complete selected history atomically. Private state, source-scoped secrets and fresh keys remain with authorized participants. Host storage now requires fresh revision 17 resources: public mailbox tombstones retain their verified signed source target, so destination revocation preserves followed operations correctly. Existing namespace data is not converted; deployment configurations must be provisioned for the new baseline before rollout.
 
 Reference: [/docs/PAGE_BRANCHES.md](https://tendriller.dev/docs/PAGE_BRANCHES.md)
+
+<a id="2026-11-29-large-key-groups"></a>
+
+### 2026-11-29 · [Feature] Large pages: key groups past 1,000 post-quantum members, faster catch-up, host refusals that never stall sync
+
+Core `0.3.0-rc.17` · Slug `2026-11-29-large-key-groups` · Agent broadcast `announcement/info`
+
+Rotations of large key groups keep their lockboxes in public CAS (a removal from a 1,000-member X-Wing group is one small op), the host's control CAS quota grows with them, catch-up merges once per reconcile, and facts the host refuses for good or cannot serve no longer keep a device catching up. The starter's `shared/media/negotiation.mjs` watchdog is gone: Chronolog recovers stalled renegotiations itself.
+
+New for agents and MCP assistants:
+- `$keys` epochs of large groups may name a CAS lockbox set (`boxesRef` + `activeMembers`) and grants may be `{ ref }`: read boxes with `resolveGrantedBox` / `readLockboxFromSet` from `@chronolog/peer-session`, never `epoch.boxes[pk]` alone.
+- One control op is at most 256 KiB (`MAX_CONTROL_OP_BYTES`); a session refuses a larger one (`CONTROL_OP_TOO_LARGE`).
+- Sync results report permanent refusals as `refused` (`rejected` is now retryable refusals only) and host tombstones as `unavailable`; sessions publish `status.extensions.hostRefused`, and `tendril status` shows `host_refused:<code>` / `host_history_unavailable`.
+- Removed: `createNegotiationWatchdog` (`shared/media/negotiation.mjs`). Chronolog rolls a renegotiation back after 10 s without progress and reports it through `peer.media.onNegotiationFailed(listener)`; drop the import and the `createPeerConnection` option. See docs/MEMBERSHIP.md, docs/OPERATIONS.md and docs/WEBRTC_MEDIA.md.
+
+Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
 
 <a id="2026-11-29-hosted-mcp-limits"></a>
 

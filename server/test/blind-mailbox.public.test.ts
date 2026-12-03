@@ -5,6 +5,7 @@ import {
   bytesToHex,
   connectHttpSync,
   createApplicationSession,
+  decodeRecord,
   encodeRecord,
   openApplicationDevice,
   signRecord,
@@ -284,20 +285,34 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       casNodes: created.casNodes,
       epochKeys: new Map([[0, created.epoch0Key!]]),
       wasmModule: quickJsWasm,
+      sqliteWasmModule: sqliteCasWasm,
     });
     const peer = await createApplicationSession({
       device: peerDev,
       genesis: created.genesisBytes,
       casNodes: created.casNodes,
       wasmModule: quickJsWasm,
+      sqliteWasmModule: sqliteCasWasm,
     });
     try {
-      // Admit peer with PQ key -> creates epoch 0 with X-Wing suite + mailboxVerifyKey
-      await (await admin.admitMember({
+      // Admit peer with PQ key -> creates epoch 0 with X-Wing suite + mailboxVerifyKey. The member
+      // record carries the host attestation the enrollment returned (OAuth auto-admission): a
+      // host-attestation v2 with `grant: 'member'` in the `$admission` update, which private logs
+      // accept (only op-level pass attestations are refused there).
+      const memberAttestation = decodeRecord<{ payload: Record<string, unknown>; signature: string }>(
+        authorityRecordBytes((await enrollRes.json() as { attestation: never }).attestation, 64 * 1024));
+      expect(memberAttestation.payload.grant ?? 'member').toBe('member');
+      const admitted = await (await admin.admitMember({
         publicKey: peerDev.identity.publicKey,
         wrapKey: peerDev.wrapKey.publicKey,
         pqWrapKey: peerDev.pqWrapKey!.publicKey,
-      })).materialized();
+        attestation: memberAttestation,
+      } as any)).materialized();
+      expect(admitted.outcome).toBe('accepted');
+      expect(admin.isReader(peerDev.identity.publicKey)).toBe(true);
+      // Host passes are refused on a private log, whatever the page says.
+      const pass = await enrollReq(h, { action: 'pass', publicKey: peerDev.identity.publicKey });
+      expect(pass.status).toBe(403);
 
       await syncWithHost(h, admin);
 

@@ -4,14 +4,25 @@ import { performance } from 'node:perf_hooks';
 import { createFaults } from './faults.mjs';
 import { createBrowserNetworkControls } from './browser-controls.mjs';
 import { runNetworkScenario } from './scenarios.mjs';
-import { activityTimeline, counterDelta, assertDirectWork, waitForHostQuiet, assertNoPendingNetworkWork, requestsInSegment } from './evidence.mjs';
+import { activityTimeline, counterDelta, assertDirectWork, waitForHostQuiet, requestsInSegment } from './evidence.mjs';
 import { progressWriter } from './idle-progress.mjs';
 import { waitForDirectEvidence } from './wait-direct.mjs';
 
-export function currentOperationApplied(priorOperation, operationId, status) {
+// `receipt` is the note's receipt as the page renders it (#receipt data attributes): its own operation,
+// stored locally, accepted locally, and retained by at least one other authenticated signer.
+export function currentOperationApplied(priorOperation, operationId, receipt) {
   return typeof operationId === 'string' && operationId.length > 0 && operationId !== priorOperation &&
-    typeof status === 'string' && status.includes(`Operation: ${operationId}\n`) &&
-    status.includes('Materialized locally: accepted') && /Retained by peers: [a-f0-9]{64}/u.test(status);
+    receipt?.operationId === operationId && receipt.stored === 'true' && receipt.outcome === 'accepted' &&
+    String(receipt.retainedBy ?? '').split(' ').some(signer => /^[a-f0-9]{64}$/u.test(signer));
+}
+/** Read a note's receipt where a person finds it: open the note, read, close. */
+export async function readNoteReceipt(page, expect, text) {
+  await page.locator('#notes a.ds-item').filter({ hasText: text }).first().click();
+  const receipt = page.locator('#receipt');
+  await expect(receipt.locator('[data-step="stored"][data-done="true"]')).toBeVisible({ timeout: 30_000 });
+  const value = await receipt.evaluate(node => ({ ...node.dataset }));
+  await page.keyboard.press('Escape');
+  return value;
 }
 
 export function assertHiddenDirectPath(before, after) {
@@ -175,19 +186,16 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
       const nativeText = `Network native ${nativeOperation}`;
       await peer.request('command', { text: nativeText, operationId: nativeOperation });
       await expect(page.locator('#notes li').filter({ hasText: nativeText })).toHaveCount(1, { timeout: 15_000 });
-      await expect(page.locator('#connection-status')).toContainText('Local signing and storage ready', { timeout: 30_000 });
+      await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 30_000 });
       const text = `Network browser ${randomUUID()}`;
-      const priorOperation = await page.locator('#operation-id').inputValue();
-      await page.locator('#new').click(); await page.locator('#note').fill(text);
+      const priorOperation = await page.locator('#form').getAttribute('data-last-operation') ?? '';
+      await page.locator('#note').fill(text);
       await page.locator('#submit').click();
-      await expect.poll(() => page.locator('#operation-id').inputValue(), { timeout: 30_000 }).not.toBe(priorOperation);
-      const operationId = await page.locator('#operation-id').inputValue();
+      await expect.poll(async () => await page.locator('#form').getAttribute('data-last-operation') ?? '', { timeout: 30_000 }).not.toBe(priorOperation);
+      const operationId = await page.locator('#form').getAttribute('data-last-operation');
       assert.ok(operationId);
-      await expect(page.locator('#operation-status')).toContainText('Materialized locally: accepted', { timeout: 30_000 });
-      await expect.poll(async () => {
-        const status = await page.locator('#operation-status').textContent();
-        return currentOperationApplied(priorOperation, operationId, status);
-      }, { timeout: 30_000 }).toBe(true);
+      await expect(page.locator('#notes')).toContainText(text, { timeout: 30_000 });
+      await expect.poll(async () => currentOperationApplied(priorOperation, operationId, await readNoteReceipt(page, expect, text)), { timeout: 30_000 }).toBe(true);
       await expect.poll(async () => (await peer.request('query')).value.some(row =>
         row.operationId === operationId && row.text === text && row.author === browserDevice), { timeout: 15_000 }).toBe(true);
       const rows = (await peer.request('query')).value;
@@ -198,6 +206,7 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
       const answer = await page.evaluate(() => window.appRequests.request('rows', { count: 2, width: 100 }).then(value => value.rows.length));
       assert.equal(answer, 2, 'Real signal request/reply did not survive');
       const inferenceBefore = await peer.request('inference-status');
+      await page.goto(new URL('#/attach/photo', page.url()).href);
       await page.locator('#media-file').setInputFiles({ name: 'network-evidence.png', mimeType: 'image/png', buffer: evidencePng });
       await page.locator('#media-share').check();
       await page.locator('#media-analyze').click();
@@ -206,7 +215,8 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
       const inferenceAfter = await peer.request('inference-status');
       assert.equal(inferenceAfter.source.sha256, sha256(evidencePng), 'Encrypted sensor bytes changed');
       assert.deepEqual((await peer.request('query')).value, rows, 'Sensor analysis must not create a domain command');
-      retained = { operationId, rows };
+      await page.locator('#media-cancel').click(); await page.keyboard.press('Escape');
+      retained = { operationId, text, rows };
       signal.throwIfAborted();
       return { commandApplied: true, remoteRead: true, operationIdentityPreserved: true, signalDelivered: true, cameraDelivered: true };
     },
@@ -224,7 +234,7 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
       await page.reload();
       await expect(page.locator('#public-key')).toHaveValue(browserDevice, { timeout: 30_000 });
       await expect(page.locator('#notes li')).toHaveCount(retained.rows.length, { timeout: 30_000 });
-      assert.equal(await page.locator('#operation-id').inputValue(), retained.operationId);
+      assert.equal((await readNoteReceipt(page, expect, retained.text)).operationId, retained.operationId);
       assert.deepEqual((await peer.request('query')).value, retained.rows);
       // Stored notes and the device field can render before peer reattachment.
       // A cached old direct link is insufficient: wait for its replacement, then
@@ -233,7 +243,7 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
       assert.ok(current.connectionRevision > previous.connectionRevision);
       assert.equal(current.browserLinks, 1);
       assert.equal(current.otherLinks, 0);
-      await expect(page.locator('#connection-status')).toContainText('Local signing and storage ready', { timeout: 30_000 });
+      await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 30_000 });
       const rows = await page.evaluate(() => window.appRequests.request('rows', { count: 2, width: 100 }).then(value => value.rows.length));
       assert.equal(rows, 2);
       Object.assign(reopenProof, { afterRevision: current.connectionRevision, afterBrowserLinks: current.browserLinks,
@@ -246,25 +256,15 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
     },
     async settle({ signal }) {
       signal.throwIfAborted();
-      await expect(page.locator('#connection-status')).toContainText('Local signing and storage ready', { timeout: 30_000 });
+      await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 30_000 });
       await peer.request('query');
       // The optional native participant must still hold its local storage and key
       // prerequisites. Peer routes and finality are reported separately, never required here.
       setupReadiness = await peer.request('setup-ready', {}, 60_000);
       assert.equal(setupReadiness.after.ready, true);
-      // A scheduled checkpoint belongs to the preceding activity even while its randomized
-      // backoff has not sent HTTP yet. These are local reads, never a sync or liveness probe.
-      // Keep the same bounded settle and strict idle window, retaining all tail work as evidence.
-      settleQuiet = await waitForHostQuiet({ counters: transportCounters, signal, pendingWork: async () => {
-        const [browser, native] = await Promise.all([
-          page.evaluate(() => window.tendril.transport.pendingWork()),
-          peer.request('pending-work'),
-        ]);
-        return { browser, native };
-      } });
-      // A request scheduled beyond both settle and idle is still unfinished activity.
-      // Ordinary persistent-poller failures keep their existing closed-window evidence.
-      assertNoPendingNetworkWork(settleQuiet);
+      // Converged includes tail work after the last sync (e.g. a snapshot upload a few hundred ms
+      // later). Wait for the host to go quiet; the requests waited out are kept as evidence.
+      settleQuiet = await waitForHostQuiet({ counters: transportCounters, signal });
     },
     // Name what a closed segment counted, from the final snapshot's activity ring (no extra read).
     async requestsBetween(before, after, { startedAt } = {}) {

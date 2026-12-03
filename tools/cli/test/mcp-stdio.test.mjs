@@ -95,3 +95,42 @@ test('page lifecycle tools search, archive, restore and pin without attaching a 
   assert.deepEqual(calls, [['search', { state: 'archived', search: 'session' }], ['archive', 'notes'], ['restore', 'notes'], ['unpin', 'notes']]);
   assert.equal((await run('page_pin', { page: 'notes' }, 5)).result.isError, true);
 });
+
+test('seals_inspect, seals_spec_set and verifications_audit expose $seals.specs and verification audits over stdio MCP', async () => {
+  const submitted = [];
+  const state = stored('seal-op-1');
+  const owned = {
+    session: {
+      seals: () => ({ reducers: { ledger: true }, paths: {} }),
+      topic: name => {
+        if (name === '$seals') return { reducers: { ledger: true }, paths: {}, specs: { ledger: { core: { kind: 'prop-suite', governance: 'sealed' } } } };
+        if (name === '$reducers') return { topics: { ledger: { module: 'cas:sha256-' + 'a'.repeat(64), closedImports: true, verifications: { core: { drvRef: 'cas:sha256-' + 'b'.repeat(64), outputRef: 'cas:sha256-' + 'c'.repeat(64) } } } } };
+        return null;
+      },
+      verificationAuditMismatches: [],
+      verificationAuditSkipped: [{ topic: 'ledger', specId: 'lean', drvRef: 'cas:sha256-' + 'd'.repeat(64), reason: 'wasi_runner_missing' }],
+      auditTopicVerifications: async () => [],
+      submit: async req => {
+        submitted.push(req);
+        return { id: state.opId, operationId: req.operationId, inspect: async () => ({ ...state, materialized: { outcome: 'accepted' } }), materialized: async () => undefined };
+      },
+    },
+  };
+
+  const inspected = await mcp(owned, call('seals_inspect', {}));
+  assert.equal(inspected.result.structuredContent.specs.ledger.core.governance, 'sealed');
+  assert.equal(inspected.result.structuredContent.bindings.ledger.closedImports, true);
+  assert.equal(inspected.result.structuredContent.audit.skipped.length, 1);
+
+  const audited = await mcp(owned, call('verifications_audit', {}));
+  assert.equal(audited.result.structuredContent.ok, true);
+  assert.equal(audited.result.structuredContent.skipped[0].reason, 'wasi_runner_missing');
+
+  const invalidSpec = await mcp(owned, call('seals_spec_set', { spec: { topic: 'ledger' }, operationId: 'bad-1' }));
+  assert.equal(invalidSpec.result.isError, true);
+
+  const sealed = await mcp(owned, call('seals_spec_set', { spec: { topic: 'ledger', specId: 'core', kind: 'prop-suite' }, operationId: 'seal-op-1' }));
+  assert.equal(sealed.result.structuredContent.materialized.outcome, 'accepted');
+  assert.equal(submitted[0].updates[0].topic, '$seals');
+  assert.equal(submitted[0].updates[0].input.action, 'sealSpec');
+});

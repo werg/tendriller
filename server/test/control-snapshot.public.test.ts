@@ -3,12 +3,14 @@ import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, connectHttpSync, createApplicationSession, genesisLogId, hexToBytes, openApplicationDevice, type ApplicationSession,
+  bytesToHex, connectHttpSync, createApplicationSession, decodeRecord, genesisLogId, hexToBytes, openApplicationDevice, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, parseCasRef, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
+import { readControlState } from '../src/control-replay';
+import { archiveHistory } from '../src/history-archive';
 import { create, inDO, req, type Handle } from './helpers';
 
 const origin = (h: Handle) => new URL(h.page_url).origin;
@@ -107,19 +109,21 @@ describe('control snapshot bundles on the blind host', () => {
       const rootBootstrap = await bootstrap(h);
       expect(rootBootstrap.casNodes.some(node => node.hash === executionRoot), 'snapshot acceptance persists the verified execution root').toBe(true);
       const retainedNodes = await inDO(h.id, t => t.db.one<{ count: number }>('SELECT COUNT(*) AS count FROM control_cas')!.count);
-      expect(retainedNodes).toBeGreaterThan(128);
+      expect(retainedNodes).toBeGreaterThan(rootBootstrap.casNodes.length + 20);
       expect(rootBootstrap.casNodes).toHaveLength(initial.casNodes.length + 1);
       // The same coverage again (or fewer than STEP more ops) is stale.
       expect(await upload(h, bundle)).toMatchObject({ status: 200, body: { stored: false, reason: 'stale' } });
 
-      // One newer control op: the bootstrap carries the bundle and every op; the device folds only the newer one.
+      // One newer control op: the bootstrap carries the bundle and only the ops it does not cover
+      // (the covered ones left the page object for history segments); the device folds the newer one.
       const late = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
       await (await alice.admitMember({ publicKey: late.identity.publicKey, wrapKey: late.wrapKey.publicKey, pqWrapKey: late.pqWrapKey!.publicKey, reader: true, writer: true })).materialized();
       await syncWithHost(h, alice);
+      await inDO(h.id, async t => archiveHistory(t, (await readControlState(t))!));
       await inDO(h.id, t => { t.ctx.abort('Control snapshot cold restart'); }).catch(() => {});
       const control = await bootstrap(h);
       expect(control.snapshot?.opCount).toBe(header.ops.count);
-      expect(control.publicOps).toHaveLength(header.ops.count + 1);
+      expect(control.publicOps).toHaveLength(1);
       expect(control.casNodes.some(node => node.hash === executionRoot), 'the served snapshot retains its execution root after the live root advances').toBe(true);
       expect(control.casNodes).toHaveLength(rootBootstrap.casNodes.length);
 
@@ -147,8 +151,18 @@ describe('control snapshot bundles on the blind host', () => {
         expect(fresh.isReader(late.identity.publicKey), JSON.stringify({ requested: requestedCas.size, missing: fresh.missingCasDependencies(), controlSnapshot: fresh.status.controlSnapshot })).toBe(true);
         expect(fresh.status.keyState).toBe('ready');
         expect(fresh.partitionRoots().public).toEqual(alice.partitionRoots().public);
-        // Receiving the covered facts does not turn administrator trust into a
-        // locally verified checkpoint. Only the explicit replay audit can do so.
+        // The covered history comes from the archive's control segments. Receiving it does not turn
+        // administrator trust into a locally verified checkpoint; only the explicit audit can do so.
+        const headRes = await req(`${h.page_url}_tendril/history/head`, { headers: { Origin: origin(h) } });
+        expect(headRes.status).toBe(200);
+        const manifest = decodeRecord<{ segments: { hash: string; kind: string; covered?: boolean }[] }>(
+          decodeHttpSyncPayload(new Uint8Array(await headRes.arrayBuffer())).meta!.manifest as Uint8Array);
+        expect(manifest.segments.length).toBeGreaterThan(0);
+        expect(manifest.segments.every(segment => segment.kind === 'control' && segment.covered === true)).toBe(true);
+        for (const segment of manifest.segments) {
+          const bytes = new Uint8Array(await (await req(`${h.page_url}_tendril/history/segment/${segment.hash}`, { headers: { Origin: origin(h) } })).arrayBuffer());
+          await fresh.mergeFacts({ publicOps: decodeRecord<{ ops: Uint8Array[] }>(bytes).ops, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
+        }
         expect(fresh.status.controlSnapshot).toBe('trusted');
         expect(await fresh.exportControlSnapshot({ minOps: 0, includeReachableCas: false })).toBeNull();
         expect(await fresh.auditSnapshot()).toBe('confirmed');

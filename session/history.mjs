@@ -11,6 +11,9 @@
  *   sent its last request after admission and key arrival: as of those requests this device held
  *   everything the host held. It never claims more than that. A round that was already running
  *   at admission counts when its requests came after it, so it needs no second round.
+ *   Envelopes this device holds that the host refused for good (a read-only member's write) and
+ *   ids the host lists but cannot serve (tombstones) do not count against convergence
+ *   (Chronolog's `refused` / `unavailable`, reported in the round's `mailbox.refused`).
  * - `unknown`: the last host round failed and no peer is connected, so nothing can be said.
  *
  * Local authoring never waits for any of these.
@@ -94,7 +97,7 @@ export function trackHistory(session, {
     if (closed || kicking || !synchronize || readyAfter === null || (verdict === 'current' && hostReachable !== false)) return;
     kicking = true;
     const before = hostRoundsStarted(session);
-    // `history:host-sync` on the timeline: the tracker's own rounds (a follower tab runs only these).
+    // `history:host-sync` on the timeline: the tracker's own rounds.
     Promise.resolve().then(() => span('history:host-sync', synchronize)).catch(() => {
       // A failure before any round started (no sync endpoint, link setup) is unreachability too.
       if (hostRoundsStarted(session) === before) { hostReachable = false; emit(); scheduleRetry(); }
@@ -119,8 +122,8 @@ export function trackHistory(session, {
     if (closed) return;
     const stale = round.seq < latestSeq;
     latestSeq = Math.max(latestSeq, round.seq ?? 0);
-    // A round ended by closing its link (another tab took the network role, or participation
-    // paused) says nothing about the host, and a failure that ends after a later round started
+    // A round ended by closing its link (participation closing or replacing it) says nothing
+    // about the host, and a failure that ends after a later round started
     // is not the latest word on reachability. Neither may leave the device "unknown" without a
     // round of its own: retry until one converges.
     if (!round.ok && (round.closed === true || stale)) {

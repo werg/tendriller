@@ -19,13 +19,22 @@ const definition = defineApplication({ id: 'history-test', version: '1', command
 
 function memoryHost() {
   const facts = { control: new Map(), mailbox: new Map() };
+  // `state.refuse(scope, item)`: the host refuses that fact for good (as Tendriller's host refuses a
+  // read-only member's envelope: `auth`) and never stores it.
   const store = {
     async listIds(scope) { return [...facts[scope].keys()]; },
     async getFacts(scope, ids) { return ids.filter(id => facts[scope].has(id)).map(id => facts[scope].get(id)); },
-    async putFacts(scope, items) { for (const item of items) facts[scope].set(item.id, item); return { accepted: items.length }; },
+    async putFacts(scope, items) {
+      const rejected = [];
+      for (const item of items) {
+        if (state.refuse?.(scope, item)) { rejected.push({ id: item.id, code: 'auth' }); state.refused++; continue; }
+        facts[scope].set(item.id, item);
+      }
+      return { accepted: items.length - rejected.length, ...(rejected.length ? { rejected } : {}) };
+    },
   };
   const handler = createHttpSyncHandler({ store, basePath: '/_tendril' });
-  const state = { offline: false, hang: null, held: 0 };
+  const state = { offline: false, hang: null, held: 0, refuse: null, refused: 0 };
   const fetch = async (url, init) => {
     if (state.offline) throw Object.assign(new TypeError('Failed to fetch'), { code: 'host_unreachable' });
     // A request held until `state.hang` resolves (then refused as a dropped connection), or its signal aborts.
@@ -39,7 +48,7 @@ function memoryHost() {
     }
     return handler(new Request(url, init));
   };
-  return { state, peers: { syncEndpoint: { baseUrl: 'https://host.test/_tendril', fetch } } };
+  return { state, facts, peers: { syncEndpoint: { baseUrl: 'https://host.test/_tendril', fetch } } };
 }
 
 async function world({ privateLog = false } = {}) {
@@ -198,6 +207,49 @@ test('a private log is current only after a mailbox round that was not held for 
   } finally { history.close(); participation.release(); await session.close(); }
 });
 
+test('an envelope the host refuses for good (a read-only member\'s write) never keeps a private log catching-up', async () => {
+  const { session, host } = await world({ privateLog: true });
+  const history = trackHistory(session, { peers: host.peers, minRetryMs: 10, maxRetryMs: 20 });
+  try {
+    await until(() => history.value === 'current', 'current before the refused write');
+    // A modified client's write: stored and rejected locally, refused by the host (`auth`).
+    const before = new Set(session.factIds('private').ids(''));
+    host.state.refuse = scope => scope === 'mailbox';
+    await (await session.command('say', 'refused by the host', { operationId: 'refused-1' })).materialized();
+    const refused = [...session.factIds('private').ids('')].filter(id => !before.has(id));
+    assert.equal(refused.length, 1, 'the device holds one envelope the host will not store');
+    const round = await synchronizeHost(session, host.peers);
+    assert.ok(host.state.refused > 0 && !host.facts.mailbox.has(refused[0]), 'the host refused the envelope');
+    assert.ok(round.mailbox.refused?.some(item => item.id === refused[0] && item.code === 'auth'), 'the refusal is reported as refused for good');
+    assert.ok(!round.mailbox.rejected?.some(item => item.id === refused[0]), 'not as a retryable rejection');
+    assert.equal(round.mailbox.converged, true, 'apart from what it refused, the host holds what the device holds');
+    await until(() => history.value === 'current', 'current despite the refused envelope');
+    assert.deepEqual(session.status.extensions?.hostRefused, { facts: 1, control: 0, mailbox: 1, codes: { auth: 1 } }, 'published as hostRefused');
+  } finally { history.close(); await session.close(); }
+});
+
+test('a change of this device\'s access offers refused facts again', async () => {
+  const { session, host } = await world({ privateLog: true });
+  const handle = acquireHostSync(session, host.peers);
+  try {
+    host.state.refuse = scope => scope === 'mailbox';
+    await (await session.command('say', 'refused at first', { operationId: 'refused-2' })).materialized();
+    const id = [...session.factIds('private').ids('')].at(-1);
+    let round = await handle.synchronize();
+    assert.ok(round.mailbox.refused?.some(item => item.id === id), 'refused for good');
+    host.state.refuse = null;
+    round = await handle.synchronize();
+    assert.ok(!host.facts.mailbox.has(id), 'not offered again while the access is unchanged');
+    // The device's access changes (administrator to writer): every client offers it again.
+    session.isAdministrator = () => false;
+    session.setStatusExtension('probe', 1);
+    round = await handle.synchronize();
+    assert.ok(host.facts.mailbox.has(id), 'offered again after the access change, and stored');
+    assert.equal(round.mailbox.refused?.length ?? 0, 0);
+    await until(() => session.status.extensions?.hostRefused === undefined, 'hostRefused cleared');
+  } finally { handle.release(); await session.close(); }
+});
+
 test('the owner publishes history as the history status extension', async () => {
   const { session, host } = await world();
   const history = trackHistory(session, { peers: host.peers, minRetryMs: 10, maxRetryMs: 20 });
@@ -210,5 +262,26 @@ test('the owner publishes history as the history status extension', async () => 
     stopStatus();
     stop();
     assert.equal(session.status.extensions?.history, undefined, 'stopping removes the extension');
+  } finally { stop(); history.close(); await session.close(); }
+});
+
+test('a history change caused by a status notice reaches later status listeners after that notice, not before it', async () => {
+  // Chronolog delivers each status notice to its listeners in turn. The tracker listens first;
+  // publishing synchronously from its listener emitted a nested notice, so a listener registered
+  // after it (the owner's relay to the tab) got the new history and then the outer, older notice
+  // (connectedPeers: 1, history: unknown) as its last word: "Offline" with a connected peer.
+  const { session, host } = await world();
+  host.state.offline = true;
+  const history = trackHistory(session, { peers: host.peers, minRetryMs: 60_000, maxRetryMs: 60_000 });
+  const stop = publishHistory(session, history);
+  try {
+    await until(() => session.status.extensions?.history === 'unknown', 'unknown while the host is unreachable');
+    const seen = [];
+    const stopStatus = session.onStatus(status => seen.push({ peers: status.connectedPeers, history: status.extensions?.history }));
+    session.setConnectedPeers(1);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    stopStatus();
+    assert.equal(history.value, 'catching-up');
+    assert.deepEqual(seen.at(-1), { peers: 1, history: 'catching-up' }, `the last notice is current: ${JSON.stringify(seen)}`);
   } finally { stop(); history.close(); await session.close(); }
 });

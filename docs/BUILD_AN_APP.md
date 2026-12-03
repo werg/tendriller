@@ -24,11 +24,12 @@ second request after the answering turn ends. Plain `codex queue` waits for
 the current turn to finish; the receiver needs the verified steering route
 for active delivery. A running page owner or printed event establishes neither.
 
-For a Claude Code session, use the hooks from `tendril session hooks-config`
-and the background `tendril session wait` route in
-[Session pages](SESSION_PAGES.md#claude-code); it was rehearsed against a real
-headless Claude Code session (a message before the turn and one during a
-running tool were both delivered and answered).
+For **Claude Code**, **Codex (0.172+)**, and **Antigravity (1.5+)** sessions, install portable
+fail-open repo hooks with `tendril session install --harness all --portable` (after setting
+`tendril workspace default <dir>` once on the machine) and use the background `tendril session wait`
+route in [Session pages](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session);
+all three harnesses were smoke-tested live, and `tendril session start` auto-starts a shared
+ref-counted `tendril agent run --on-demand` client that exits once all session leases end.
 
 ## The route and its checkpoints
 
@@ -38,7 +39,7 @@ running tool were both delivered and answered).
 | Register and create | Register the workspace agent once, then create the page; keep preparing | An agent credential, a page ID and stable application ID |
 | Decide the security scenario | Work out who reads and writes, what is private to a subset, what must be final and what a removed member or attacker could do; pick settings from [Security scenarios](SECURITY_SCENARIOS.md) | The person has been told the choice and why |
 | Define state and policy | Declare commands/queries; choose the history-admission schedule (default `open`) | Domain and policy are retained in the page source |
-| Create keys and publish | `npm run init -- <slug>`, then `npm run deploy -- <slug>` | The agent holds the page's genesis and first epoch key (`initialized.json`); a receipt and selected immutable release ready for the owner's first signed-in visit |
+| Create keys and publish | `tendril page init <slug>` (or `npm run init -- <slug>`), then `tendril page publish <slug>` (or `npm run deploy -- <slug>`) | The agent holds the page's genesis and first epoch key (`initialized.json`); a receipt and selected immutable release ready for the owner's first signed-in visit |
 | Owner sign-in | Give the person the already-published page URL | Existing code retained; no new publication needed |
 | Admit the browser | With `npm run agent` running, the agent admits the owner's attested browser and wraps its keys | **Devices and access** lists the browser; the session reads a coherent view |
 | Verify | Save, reload offline, add a second device, inspect operation facts | Retained data, convergent replicas and the same operation identities survive reopening |
@@ -52,7 +53,6 @@ Use the exact supplied/connector origin, including staging. Never substitute pro
 ```sh
 set -eu
 export TENDRILLER_ORIGIN=https://YOUR_SELECTED_SERVICE
-export TENDRILLER_PROFILE=events # choose sql for the ordinary relational starter
 mkdir my-pages && cd my-pages
 curl --fail --show-error --silent "$TENDRILLER_ORIGIN/api/readiness" -o readiness.json
 curl --fail --show-error --silent "$TENDRILLER_ORIGIN/api/service" -o service.json
@@ -70,8 +70,6 @@ assert.match(r.build.sourceCommit, /^[a-f0-9]{40}$/); assert.match(r.build.compo
 const base = 'https://github.com/werg/tendriller/releases/download/source-' + r.build.sourceCommit;
 assert.equal(o.firstApp.release.manifest, base + '/manifest.json');
 assert.equal(o.firstApp.release.archive, base + '/tendriller-first-app-' + s.core_release + '.tgz');
-assert.equal(o.firstApp.release.sqlArchive, base + '/tendriller-first-app-sql-' + s.core_release + '.tgz');
-assert.ok(['events','sql'].includes(process.env.TENDRILLER_PROFILE));
 JS
 ```
 
@@ -79,12 +77,18 @@ These descriptor requests do not follow redirects. Pause, unavailable/unsupporte
 
 ## 2. Install one immutable public composition
 
-Use Node 24 for the supplied tooling, npm, tar and a SHA-256 checker. No private kernel imports or second repository checkout is required. Choose `events` or `sql` **before installing**. Download its advertised `firstApp.release.archive` or `sqlArchive`; both are complete exact kits, not a mutable starter paired with a guessed supplemental engine.
+Use **Node 22.15+** (`npm install --ignore-scripts`). No private kernel imports, C/C++ compiler, or second repository checkout is required. There is **one universal first-app kit** (`firstApp.release.archive`; `sqlArchive` points to the same archive for older scripts): it includes `@tendriller/kit` (shared browser/native helpers — no copied `shared/` folder), `@chronolog/peer-session` (with lazy-loaded `sqlite-cas.wasm` SQL/FTS5/vec + bundled pure-JS WebRTC), `@tendriller/tools` (with `esbuild-wasm`), and all starter templates (`notes`, `inventory`, `knowledge`, `call`, `session`).
+
+**Zero-Node / zero-shell-tool options (no `node`, `npm`, `curl`, `sha256sum`, `tar`, or `git` required):**
+- **Standalone SEA binary (recommended when Node 22.15+ or `npm` is unavailable):** Download the release's `tendriller-sea-<os>-<arch>-<version>.tgz` (a release role `sea-<os>-<arch>`, listed in the manifest and `SHA256SUMS` like every other asset, so it is verified with the rest of the release), extract it (`tar -xzf`: the `tendril-<os>-<arch>` executable and its third-party notices), and run it directly (for example as `/usr/local/bin/tendril`; `tendril --version`). It bundles the full `tendril` CLI, `git-remote-tendril` (via multi-call symlink `ln -s tendril git-remote-tendril` or `tendril git ...`), `esbuild-wasm`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC), and `@chronolog/authority` in one self-contained executable — **no Node install, no `node_modules`, no `tar`, and no `npm` required** (`tendril page init|build|publish`, `tendril agent run`, `tendril workspace upgrade --no-install`, and `tendril source export|push|publish` all work out of the box).
+- **Pure-Node bootstrapper (Node 22.15+, no `curl` / `sha256sum` / `tar`):** Run `node scripts/tendriller-bootstrap.mjs --origin "$TENDRILLER_ORIGIN" --release "$SOURCE_COMMIT"` (or `--archive-file artifacts/"$KIT_FILE" --expected-sha256 "$SHA256"`) to verify and extract the kit using Node built-ins only.
+
+**Standard POSIX shell route:**
 
 ```sh
 RELEASE=$(node -p "JSON.parse(require('fs').readFileSync('service.json')).core_release")
 RELEASE_URL=$(node -p "JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release.manifest.slice(0,-'/manifest.json'.length)")
-KIT_URL=$(node -p "const x=JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release; process.env.TENDRILLER_PROFILE==='sql'?x.sqlArchive:x.archive")
+KIT_URL=$(node -p "JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release.archive")
 KIT_FILE=$(node -p "new URL('$KIT_URL').pathname.split('/').at(-1)")
 export KIT_FILE
 mkdir artifacts
@@ -105,9 +109,8 @@ assert.equal(id, m.composition.id); assert.equal(id, r.build.compositionId);
 assert.equal(c.core.source, r.build.sourceCommit); assert.equal(c.core.dirty, false);
 assert.equal(c.runtime, r.build.runtimeId); assert.equal(c.version, r.build.coreRelease);
 const selected = read('first-app-profile.json');
-assert.equal(selected.profile, process.env.TENDRILLER_PROFILE);
-assert.deepEqual({session:selected.session,packages:selected.packages}, c.profiles[selected.profile]);
-const kit = selected.profile === 'sql' ? m.first_apps.sql : m.first_app;
+assert.ok(['universal', 'events', 'sql'].includes(selected.profile));
+const kit = m.first_app;
 assert.equal(kit.file, process.env.KIT_FILE); assert.deepEqual(kit.packages, selected.packages);
 const kitRecord = m.artifacts.find(item => item.file === kit.file);
 assert.equal(createHash('sha256').update(readFileSync('artifacts/' + kit.file)).digest('hex'), kitRecord.sha256);
@@ -121,12 +124,13 @@ JS
 AUTHORITY_ARCHIVE=$(node -p "JSON.parse(require('fs').readFileSync('composition.json')).components.find(x=>x.role==='authority').file")
 SESSION_ARCHIVE=$(node -p "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('first-app-profile.json')); JSON.parse(fs.readFileSync('composition.json')).components.find(x=>x.role===p.session).file")
 npm install --ignore-scripts --save-exact \
-  "./packages/tendriller-sdk-$RELEASE.tgz" "./packages/tendriller-tools-$RELEASE.tgz" \
+  "./packages/tendriller-sdk-$RELEASE.tgz" "./packages/tendriller-kit-$RELEASE.tgz" "./packages/tendriller-tools-$RELEASE.tgz" \
   "./packages/$AUTHORITY_ARCHIVE" "./packages/$SESSION_ARCHIVE"
-npm install --save-dev --save-exact esbuild@0.28.2
 ```
 
-Retain composition, manifest, archive hashes and lockfile. The SDK/runtime/host/tools/authority/session and served starter must belong to that composition. The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release. A missing release requires operator publication/qualification, not guessed pins. The SQL kit selects `session-sql-browser` and carries the exact qualified browser engine graph. It contains no application native SQL binary; the events kit does not execute SQL. `sql/init` verifies/copies only its four package-public WASM assets, rejects a different retained graph, and needs no separate download or native process.
+`@tendriller/tools` depends on the pinned `esbuild-wasm@0.28.2` page bundler and, optionally, on the native `esbuild@0.28.2`: `npm install` adds the native one wherever a binary exists (no postinstall script is needed), and the page build then takes seconds. Without it (the SEA binary, no npm, an unsupported platform) the pinned wasm builds byte-identical output, but a page of the starters' size takes a minute or more; `tendril page build` reports which one ran (`build.engine`: `native-esbuild` or `esbuild-wasm`).
+
+Retain composition, manifest, archive hashes and lockfile. The SDK/runtime/host/tools/kit/authority/session and served starter must belong to that composition; `@tendriller/kit` (the page helpers this guide imports) is the kit archive's exact release package, paired with the same `@tendriller/core`. The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release. A missing release requires operator publication/qualification, not guessed pins. The single universal kit carries the exact qualified portable `@chronolog/peer-session` graph (`quickjs-ng` + lazy-loaded `sqlite-cas.wasm` + bundled pure-JS WebRTC) with zero native C/C++ builds. With the standalone SEA binary, pass `--no-install` to `tendril workspace upgrade` to update kit files without invoking `npm`.
 
 **Upgrading an existing workspace to a newer release composition:** Never copy newer archives over `packages/` and run `npm install --package-lock-only` in place — when two releases share the same semver filename (`0.3.0-rc.17`), npm retains the old lockfile's integrity hashes and silently installs stale packages. Verify the new kit as above, then run the upgrader **from the new kit's own tools archive**. This works even when the installed CLI predates `workspace upgrade` (it exits 64 with `Use workspace init, join, key or adopt`), and it leaves the old install untouched until the verified upgrade replaces it:
 
@@ -212,7 +216,7 @@ The host converts any single emoji to an SVG favicon and maskable PWA icon autom
 
 ### Decide the security scenario first
 
-Before `init`, answer the five questions in [Security scenarios](SECURITY_SCENARIOS.md): who reads, who writes, what must be private to a subset, what must become final, and what an attacker or removed member could do. The decision table there selects the admission preset, key policy, key groups, seals, history schedule, signal policy, snapshot trust and recovery. Configure them declaratively at `init` (`--authority`, `--owner-grant`, `--admission-schedule`, `--seals`, `--signal-policy`, `--snapshot-trust verify|administrators|none`) plus `tendril` commands; keep the browser to simple approve/remove/accept/recover decisions. **Report the choice and the reason to the user in plain words.**
+Before `init`, answer the five questions in [Security scenarios](SECURITY_SCENARIOS.md): who reads, who writes, what must be private to a subset, what must become final, and what an attacker or removed member could do. The decision table there selects the admission preset, key policy, key groups, seals, history schedule, signal policy, snapshot trust and recovery. Configure them declaratively at `init` (`--authority`, `--owner-grant`, `--admission-schedule`, `--seals`, `--signal-policy`, `--snapshot-trust verify|administrators|none`), declare subset-private topics as key groups in `tendril.json` (`"groups": { "journal": { "members": ["owner"], "agents": false, "topics": ["journal"] } }`; members are `owner`, `account:<id>`, `role:admin|writer|reader`, `agents` or a key; [Declared key groups](MEMBERSHIP.md#declared-key-groups-by-person-and-role)) and show who can read a private part with `mountVisibilityLabel` from `@tendriller/kit/helpers/visibility`, plus `tendril` commands; keep the browser to simple approve/remove/accept/recover decisions. **Report the choice and the reason to the user in plain words.**
 
 The default history admission schedule is `open`: local durability and provisional reads have no provider dependency.
 
@@ -235,14 +239,44 @@ A topic's state crosses the QuickJS VM boundary whole and is re-hashed on every 
 
 For the selected SQL kit, run the same commands from its workspace (`npm run page:new -- inventory --template inventory`). Its manifest is computed from the kit's verified package-public WASM graph without supplemental acquisition, a native addon or native data process. Tables are created later by an ordinary browser transaction. See [state models](STATE_MODELS.md).
 
+### The built-in Assistant needs the agent request pipe
+
+Every page has an Assistant (Page options -> Assistant, `@<agent-handle>`). It can take a message only when the page has all three parts of the agent request pipe:
+
+1. the `agentMessage` (and `agentReceipt`) commands, from `agentRequestCommands`;
+2. the `agentFeed` query, from `agentRequestQueries`;
+3. `$reducers` bindings for the `agent/message` and `agent/receipt` topics. Genesis pins only the app's own topics, so a page created without them has no reducer for those topics.
+
+The `inventory`, `notes`, `session` and `call` starters already include all three through one helper, `agentPipe()` from `shared/helpers/agent-pipe.mjs` (`@tendriller/kit`): spread `pipe.imports` and `pipe.topics` into the domain's `imports` and `topics`, and `pipe.commands` and `pipe.queries` into its definition. A page you write from scratch does the same:
+
+```js
+import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
+const pipe = agentPipe();                       // or agentPipe({ module: 'app/call' }) to share a reducer you already bind
+export const imports = { ...yourImports, ...pipe.imports };
+export const topics = { ...yourTopics, ...pipe.topics };
+// defineApplication({ commands: { ...yours, ...pipe.commands }, queries: { ...yours, ...pipe.queries } })
+```
+
+The browser checks this before the person types. A page missing the command or query, or (for the standard pipe) the two topic bindings, shows the Assistant disabled with a short notice (the page's author sees what is missing and how to add it; everyone else sees that it is unavailable), and the dock microphone is off. The check reruns on every change, so a live `$reducers` binding enables the composer without a reload. A page that maps the chat onto its own topics declares only `agentMessage` and `agentFeed`, and is judged by its definition alone.
+
+To add the pipe to a page that is already live, publish the reducer (the source of `RETAINED_FEED_REDUCER_SOURCE` from `shared/helpers/retained-feed.mjs`, or `pipe.imports['app/agent-pipe']`) and the bindings together, through the running agent program:
+
+```sh
+npx tendril --page kitchen reducers publish app/agent-pipe pages/kitchen/agent-pipe.reducer.mjs \
+  --bind agent/message=app/agent-pipe,agent/receipt=app/agent-pipe --operation bind-1
+```
+
+(or `tendril page sync-template` for a template instance). Both seed the reducer bytes and submit `$reducers` in one `commands` call, so they work through `tendril agent run` whatever the terminal binding's capabilities; the new definition still reaches browsers with a normal `npm run deploy`.
+
 ### Live stage updates & dedicated per-participant UIs (facets)
 
 Pages that keep long-lived browser state (such as `templates/call/` with active WebRTC video/audio) or expose different dedicated views for different people, roles, or devices over the same Chronolog data can use `tendril.publication.mountFacets` / `mountSlot`:
 
 1. Keep domain data in Chronolog commands/queries and high-frequency previews in signals or `app:*` DataChannels—never publish code just to update data.
 2. When you *do* want to update a visualization, whiteboard, or companion view live without reloading the shell, edit `facets/stage.mjs` (or add `facets/<name>.mjs` and list it in `facets.json`) and run `npm run deploy -- <slug>`.
-3. Because `build.mjs` bundles each facet standalone (`splitting: false`), only the changed facet's SHA-256 changes; open tabs hot-swap it live inside Shadow DOM (preserving media tracks and `ctx.slotState`) and expose shareable `?view=<id>` URLs over the exact same Chronolog state.
+3. Because the call template's build declares `modules: ['facets', 'slots']` (`defineStandardBuild`), each facet is bundled standalone (`splitting: false`), so only the changed facet's SHA-256 changes; open tabs hot-swap it live inside Shadow DOM (preserving media tracks and `ctx.slotState`) and expose shareable `?view=<id>` URLs over the exact same Chronolog state.
 4. For role-, device-, or participant-specific views over one Chronolog session, add `roles` and `defaultFor` rules in `facets.json` (e.g. `role:display`, `role:guest+form:phone`, `participant:<id>`, `device:<id>`), optionally pick a **Target view** when creating invite or page-only links (`POST _tendril/links` `view`), and plug `shared/helpers/view-bindings.mjs` (`createViewBindingSource`) into `mountFacets(..., { bindings })` for live remotely-changeable view assignments. See [URL-addressable facets & hot-swappable slots](APP_PATTERNS.md#url-addressable-facets--hot-swappable-slots) and [Dedicated UIs per participant, role, or device](APP_PATTERNS.md#dedicated-uis-per-participant-role-or-device-facets).
+5. When different participants need genuinely separate UIs or independent agent-edited views over the **same** Chronolog state (for example, preparing a `supervisor` executive view branch alongside `main` before inviting the supervisor, or giving each collaborator a personal branch with branch-level read/write ACLs), use **Published Branch Views** (`P~<branch>/`, `tendril source publish --ref <branch> --branch <branch>`, `POST _tendril/links { role: "guest", branch }`, and `sessionBranch()` / `mountBranchSwitcher` from `@tendriller/kit`; see [Self-hosted source & Published Branch Views](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)). Remember that branch ACLs control UI code, not encrypted log records — pair with Chronolog key groups or SQL RLS if underlying data must also be isolated.
 
 For on-device speech recognition in page code, load `const { bindDictation, transcribeAudio } = await window.tendril.loadVoice()` rather than bundling a second WASM model; it shares the tab's verified Cactus Whistle worker and captures 16 kHz PCM directly via `AudioWorklet`. See [voice & hands-free](HANDS_FREE.md).
 

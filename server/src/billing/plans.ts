@@ -94,7 +94,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       sfuMaxPeers: 0,
       sfuMaxHeight: 0,
       relayMsPerMonth: 5 * HOUR,
-      relayConcurrentSessions: 2,
+      relayConcurrentSessions: 8,
       relayLifetimeMs: HOUR,
       paygAllowed: false,
       paygMediaCentsPerGb: 0,

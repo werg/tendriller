@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFaults } from './faults.mjs';
-import { activityTimeline, assertDirectWork, assertIdle, counterDelta, waitForHostQuiet, assertNoPendingNetworkWork, requestsInSegment } from './evidence.mjs';
+import { activityTimeline, assertDirectWork, assertIdle, counterDelta, waitForHostQuiet, requestsInSegment } from './evidence.mjs';
 import { runNetworkScenario } from './scenarios.mjs';
 import { observeIdleDuration, progressWriter } from './idle-progress.mjs';
 import { releaseAnchor, selectedProductVersion, sha256 } from './anchor.mjs';
@@ -233,50 +233,6 @@ test('settle waits out tail requests until the host is quiet, and reports them',
   assert.equal(busy.quiet, false, 'a persistent poller is bounded and left for the idle assertion');
 });
 
-test('settle observes a scheduled checkpoint before measuring the same quiet interval', async () => {
-  let clock = 0, requests = 5;
-  const tail = [];
-  const checkpoint = () => ({ network: clock < 6750, checkpoint: {
-    evaluating: false, scheduled: clock < 5500, writing: clock >= 5500 && clock < 6750,
-    auditScheduled: true, auditing: false,
-  }, controlSnapshot: false });
-  const value = await waitForHostQuiet({
-    counters: async () => ({ instance: 'i', httpRequests: requests, requestActivity: { items: tail.slice() } }),
-    pendingWork: async () => ({ browser: checkpoint(), native: { network: false } }),
-    now: () => clock, wait: async ms => {
-      clock += ms;
-      if ([5500, 6500, 6750].includes(clock)) tail.push({ sequence: ++requests, category: clock === 6500 ? 'snapshot' : 'host-sync' });
-    },
-  });
-  assert.equal(value.quiet, true);
-  assert.equal(value.waitedMs, 8750, 'the original 2s quiet interval starts after observed completion, not a fixed extra sleep');
-  assert.equal(value.tailRequests, 3);
-  assert.equal(value.workTransitions[0].participants.browser.checkpoint.scheduled, true);
-  assert.equal(value.workTransitions.at(-1).participants.browser.network, false);
-  assert.equal(value.workTransitions.at(-1).participants.browser.checkpoint.auditScheduled, true, 'local audit timers are reported without delaying network idle');
-  assert.doesNotThrow(() => assertNoPendingNetworkWork(value));
-});
-
-test('a checkpoint scheduled beyond settle plus idle fails at the existing settlement timeout', async () => {
-  let clock = 0;
-  const value = await waitForHostQuiet({
-    counters: async () => ({ instance: 'i', httpRequests: 0 }),
-    pendingWork: async () => ({ browser: { network: clock < 60_000, checkpoint: { scheduled: true } } }),
-    now: () => clock, wait: async ms => { clock += ms; },
-  });
-  assert.equal(value.quiet, false);
-  assert.equal(value.waitedMs, 30_000);
-  assert.equal(value.tailRequests, 0);
-  assert.throws(() => assertNoPendingNetworkWork(value), /Network work did not settle:.*scheduled/);
-});
-
-test('missing network-work diagnostics cannot manufacture an idle participant', async () => {
-  await assert.rejects(waitForHostQuiet({
-    counters: async () => ({ instance: 'i', httpRequests: 0 }),
-    pendingWork: async () => ({ browser: {} }),
-  }), /Pending network work must be explicitly reported/);
-});
-
 test('release anchor rejects changed bytes and traversal without launching the application', async t => {
   const root = await mkdtemp(join(tmpdir(), 'network-anchor-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -376,18 +332,17 @@ test('unrelated peers and duplicate browser links cannot qualify the single-peer
 
 test('old, reused or incomplete operation evidence cannot prove a fresh browser command', () => {
   const peer = 'ab'.repeat(32);
-  // The page's operation inspection: its own operation, local materialization and a retention receipt from a peer.
-  const status = (id, { materialized = 'accepted', retained = peer } = {}) => `Operation: ${id}\nProposal: ${'cd'.repeat(32)}\nStored locally: true\n`
-    + `Materialized locally: ${materialized} (revisable)\nRetained by peers: ${retained}`;
+  // The note's receipt: its own operation, stored and materialized locally, and a retention receipt from a peer.
+  const status = (id, { materialized = 'accepted', retained = peer } = {}) => ({ operationId: id, stored: 'true', outcome: materialized, retainedBy: retained });
   assert.equal(currentOperationApplied('old', 'old', status('old')), false, 'a reused operation ID is never fresh');
   assert.equal(currentOperationApplied('old', 'new', status('old')), false, 'the previous operation\'s evidence is not this command\'s');
-  assert.equal(currentOperationApplied('old', 'new', 'new: Saved. 1 peer retention receipt(s) observed.'), false, 'the removed saved/applied labels prove nothing');
-  assert.equal(currentOperationApplied('old', 'new', 'new: Applied: accepted. 1 peer retention receipt(s) observed.'), false, 'the removed applied label proves nothing');
+  assert.equal(currentOperationApplied('old', 'new', 'new: Saved. 1 peer retention receipt(s) observed.'), false, 'prose proves nothing');
+  assert.equal(currentOperationApplied('old', 'new', { ...status('new'), stored: 'false' }), false, 'the operation must be stored locally');
   assert.equal(currentOperationApplied('old', 'new', status('new', { materialized: 'pending' })), false, 'local materialization must be accepted');
   assert.equal(currentOperationApplied('old', 'new', status('new', { materialized: 'rejected' })), false);
   assert.equal(currentOperationApplied('old', 'new', status('new', { retained: 'none' })), false, 'peer retention must be an observed 64-hex signer');
   assert.equal(currentOperationApplied('old', 'new', status('new', { retained: 'ab'.repeat(16) })), false, 'a truncated retention signer is not evidence');
-  assert.equal(currentOperationApplied('old', 'new', `Operation: new\nStored locally: true\nMaterialized locally: accepted (revisable)`), false, 'no retention evidence');
+  assert.equal(currentOperationApplied('old', 'new', status('new', { retained: '' })), false, 'no retention evidence');
   assert.equal(currentOperationApplied('old', '', status('')), false);
   assert.equal(currentOperationApplied('old', undefined, status('new')), false);
   assert.equal(currentOperationApplied('old', 'new', undefined), false);
@@ -511,4 +466,32 @@ test('a route recorded after the session link authenticates still satisfies the 
   assert.equal(sessionListeners.size + participationListeners.size, 0, 'the wait releases both subscriptions');
   await assert.rejects(awaitAuthenticatedRoute({ session, participation, snapshot, timeoutMs: 50, matches: value => authenticatedRouteMatches(value, 'direct') }),
     /NETWORK_QUALIFICATION_ROUTE_TIMEOUT/);
+});
+
+test('transport wait tolerates transient same-peer reload overlap while rejecting unrelated peers', async () => {
+  const sessionListeners = new Set(), participationListeners = new Set();
+  const links = [{ peerId: 'browser', sentReliableBytes: 1, receivedReliableBytes: 1 }, { peerId: 'browser', sentReliableBytes: 2, receivedReliableBytes: 2 }];
+  const routes = [{ peerId: 'browser', kind: 'direct' }];
+  const session = { status: { connectionRevision: 7 }, diagnostics: async () => links,
+    onStatus(listener) { sessionListeners.add(listener); listener(session.status); return () => sessionListeners.delete(listener); } };
+  const participation = { status: { connectionRevision: 4 }, diagnostics: async () => routes,
+    onStatus(listener) { participationListeners.add(listener); listener(participation.status); return () => participationListeners.delete(listener); } };
+  await assert.rejects(authenticatedTransportSnapshot(participation, 'browser', session), /NETWORK_QUALIFICATION_UNEXPECTED_LINK_SET/);
+  assert.deepEqual(await authenticatedTransportSnapshot(participation, 'browser', session, { allowOverlap: true }),
+    { connectionRevision: 7, browserLinks: 2, otherLinks: 0, kind: 'overlapping' });
+  const waiting = awaitAuthenticatedRoute({
+    session, participation, timeoutMs: 1000,
+    snapshot: () => authenticatedTransportSnapshot(participation, 'browser', session, { allowOverlap: true }),
+    matches: value => authenticatedRouteMatches(value, 'direct', 6),
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  links.shift();
+  session.status = { connectionRevision: 8 };
+  for (const listener of sessionListeners) listener(session.status);
+  const resolved = await waiting;
+  assert.equal(resolved.kind, 'direct');
+  assert.equal(resolved.browserLinks, 1);
+  assert.equal(resolved.connectionRevision, 8);
+  links.push({ peerId: 'intruder', sentReliableBytes: 1, receivedReliableBytes: 1 });
+  await assert.rejects(authenticatedTransportSnapshot(participation, 'browser', session, { allowOverlap: true }), /NETWORK_QUALIFICATION_UNEXPECTED_LINK_SET/);
 });

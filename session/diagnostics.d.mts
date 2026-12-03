@@ -10,6 +10,8 @@ export interface DiagnosticFinding {
   readonly code:string;readonly severity:'info'|'warning'|'error';readonly scope:Readonly<Record<string,string>>;
   readonly state:Readonly<Record<string,string|number|boolean>>;readonly retrySafe:boolean;readonly nextAction:string;
   readonly transportCauses?:TransportCauseSummary;
+  /** Capabilities the attachment lacks for the denied action, when the caller knew its grant (`error.missingCapabilities`). */
+  readonly missingCapabilities?:readonly string[];
 }
 export interface DiagnosticEndpoint {
   readonly ownerInstanceId?:string;readonly endpointId?:string;readonly endpointIncarnation?:string;readonly state?:string;

@@ -8,7 +8,7 @@ connect an application before creating anything on your production host.
 
 ## 1. Start the selected release
 
-Use Node 24, Git and npm. Clone the current Tendriller repository for the local
+Use Node 22.15+, Git and npm. Clone the current Tendriller repository for the local
 host runner and install its locked development dependencies. You do not need a
 Cloudflare account, OAuth provider secrets, a Chronolog checkout, or a source
 build of the release.
@@ -75,13 +75,12 @@ TENDRILLER_CORE_VERSION=$(node -p "JSON.parse(require('fs').readFileSync('compos
 TENDRILLER_SESSION_ARCHIVE=$(node -p "JSON.parse(require('fs').readFileSync('composition.json')).components.find(x=>x.role==='session').file")
 npm install --ignore-scripts --save-exact \
   "./packages/tendriller-sdk-$TENDRILLER_CORE_VERSION.tgz" \
+  "./packages/tendriller-kit-$TENDRILLER_CORE_VERSION.tgz" \
   "./packages/tendriller-tools-$TENDRILLER_CORE_VERSION.tgz" \
   "./packages/$TENDRILLER_SESSION_ARCHIVE"
-npm install --save-dev --save-exact esbuild@0.28.2
 ```
 
-The verified kit supplies SDK, tools and the events session; esbuild is the local
-application bundler. To try an existing page's source, copy it into
+The verified universal kit supplies SDK, `@tendriller/kit`, tools (including pinned `esbuild-wasm`), and `@chronolog/peer-session` (events + lazy-loaded `sqlite-cas.wasm` + pure-JS WebRTC) — no native `esbuild` install is required, and you can also run the standalone Node SEA binary (`tendril-<os>-<arch>`) without installing `node_modules`. To try an existing page's source, copy it into
 `pages/<slug>/` of this fresh workspace. Keep your production workspace,
 credentials and device storage in their original folder. A local workspace has a
 different agent, signing key and application identities.

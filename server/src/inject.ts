@@ -5,6 +5,7 @@ import { baseThemeCss } from "./accounts/ui";
 export { landingPage } from "./landing";
 import { DEFAULT_THEME_COLOR, iconMediaType, isEmojiIcon, type PageBranding } from "./pwa";
 import { REMOVAL_GATE_SCRIPT } from "./removal-gate";
+import { RUNTIME_RETRY_SCRIPT } from "./runtime-retry";
 
 // Runtime injection into served HTML (PROTOCOL section 5) and built-in pages.
 
@@ -20,6 +21,14 @@ export interface PublicationManifest {
   runtime: { id: string; version: string; base: string; features: RuntimeArtifactFeatures };
 }
 
+export interface BranchRuntimeInfo {
+  id: string;
+  base: string;
+  defaultBranch: string;
+  isPersonal: boolean;
+  readable: string[];
+}
+
 export type InjectConfig = {
   id: string;
   base: string;
@@ -27,6 +36,8 @@ export type InjectConfig = {
   features: Features;
   application: import("../../contract/application.mjs").ApplicationSelection;
   peerBootstrap?: import("../../contract/peers.mjs").PeerBootstrap;
+  /** Published branch metadata for this document load (multi-branch views). */
+  branch?: BranchRuntimeInfo;
   /** Asks the owner's page to draw missing home-screen PNG icons (owner only). */
   iconRaster?: { key: string };
   /** Trusted Ed25519 public keys for verifying system-wide signed broadcasts. */
@@ -65,7 +76,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
   const documentBase = publication ? publication.base + directory.split("/").map(encodeURIComponent).join("/") : cfg.base;
   const runtimeBase = publication?.runtime.base ?? `/_tendril/runtime/${runtimeRelease.id}/`;
   const conf = { id: cfg.id, base: cfg.base, version: cfg.version, documentPath: cfg.documentPath,
-    application: cfg.application, peerBootstrap: cfg.peerBootstrap, ...(cfg.iconRaster ? { iconRaster: cfg.iconRaster } : {}),
+    application: cfg.application, peerBootstrap: cfg.peerBootstrap, ...(cfg.branch ? { branch: cfg.branch } : {}), ...(cfg.iconRaster ? { iconRaster: cfg.iconRaster } : {}),
     ...(cfg.broadcastKeys?.length ? { broadcastKeys: cfg.broadcastKeys } : {}),
     ...(cfg.broadcastLatestSeq ? { broadcastLatestSeq: cfg.broadcastLatestSeq } : {}),
     ...(cfg.viewerRole ? { viewerRole: cfg.viewerRole } : {}),
@@ -81,7 +92,10 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     // after parsing, in document order before the page's module scripts, so
     // `window.tendril` exists for every module script and DOMContentLoaded listener.
     // Inline classic scripts in the page body run before it and must not use it.
-    `<script defer src="${attr(runtimeBase)}tendril.js"></script>` +
+    // A runtime that fails to load (a transient 5xx on a flaky first visit) is retried with
+    // backoff and a visible notice, never left stranded (runtime-retry.ts).
+    RUNTIME_RETRY_SCRIPT +
+    `<script defer data-tendril-runtime src="${attr(runtimeBase)}tendril.js"></script>` +
     // After the runtime tag (already queued), ahead of every page script: a document opened
     // on a device whose page data was removed parses none of the page (see removal-gate.ts).
     REMOVAL_GATE_SCRIPT

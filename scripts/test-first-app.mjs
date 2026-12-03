@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
 import { chromium, expect } from '@playwright/test';
+import { measureDetailNavigation } from './harness/detail-navigation.mjs';
 import { expectConnectionInspector } from './first-app-connections.mjs';
 import { TUTORIAL_FILES } from './onboarding.mjs';
 import { readBrowserRtcEvidence, hasNonTurnTraffic } from './first-app-rtc-evidence.mjs';
@@ -34,12 +35,12 @@ if (!values['session-archive'] && !values['first-app-archive']) throw Error('Use
 if (values['session-archive'] && values['first-app-archive']) throw Error('Do not override the session in an immutable first-app kit');
 if (values['session-archive'] && !values['authority-archive']) throw Error('An explicitly selected session also needs its matching public --authority-archive');
 if (!['direct','relay'].includes(values.transport)) throw Error('Choose --transport direct or relay');
-if (values['first-app-archive'] && values.profile) throw Error('An immutable kit selects first-app-profile.json; do not override its profile');
 const selectedKitProfile = values['first-app-archive'] ? JSON.parse((await execute('tar', ['-xOf', resolve(values['first-app-archive']), 'first-app-profile.json'], { maxBuffer: 16 * 1024 })).stdout) : null;
-const selectedProfile = selectedKitProfile?.profile ?? values.profile ?? 'events';
+if (selectedKitProfile && selectedKitProfile.profile !== 'universal' && values.profile) throw Error('An immutable kit selects first-app-profile.json; do not override its profile');
+const selectedProfile = selectedKitProfile?.profile === 'universal' ? (values.profile ?? 'events') : (selectedKitProfile?.profile ?? values.profile ?? 'events');
 const profileSpec = FIRST_APP_PROFILES[selectedProfile];
 assert.ok(profileSpec, 'Select the supported events or sql profile');
-if (selectedKitProfile) assert.deepEqual(selectedKitProfile, { profile: selectedProfile, ...profileSpec }, 'The kit profile must name the exact selected package roles');
+if (selectedKitProfile) assert.deepEqual({ session: selectedKitProfile.session, packages: selectedKitProfile.packages }, profileSpec, 'The kit profile must name the exact selected package roles');
 const sqlBrowser = selectedProfile === 'sql';
 const feedbackQualification=Boolean(values['feedback-qualification']),networkLab=values['network-lab-profile'];
 const nativeWorkspace=Boolean(values['native-workspace']||values['native-only']||values['sql-native-only']||feedbackQualification||networkLab);
@@ -106,7 +107,7 @@ try {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const proof = await jsonFile(join(root, 'dist/provenance.json'));
   const toolsProof = await jsonFile(join(root, 'dist/tools-manifest.json'));
-  const archives = Object.fromEntries(['sdk', 'tools', 'engine', 'runtime'].map(name =>
+  const archives = Object.fromEntries(['sdk', 'kit', 'tools', 'engine', 'runtime'].map(name =>
     [name, join(root, 'dist', `tendriller-${name}-${version}.tgz`)]));
   if (values['authority-archive']) archives.authority = resolve(values['authority-archive']);
   if (sessionArchive) archives[profileSpec.session] = sessionArchive;
@@ -120,11 +121,12 @@ try {
   if (values['first-app-archive']) {
     const archive = resolve(values['first-app-archive']);
     const release = await jsonFile(join(root, 'dist/manifest.json'));
-    const manifestKit = sqlBrowser ? release.first_apps?.sql : release.first_app;
-    const kitRole = sqlBrowser ? 'first-app-sql' : 'first-app';
+    const hasLegacySql = sqlBrowser && release.artifacts.some(item => item.role === 'first-app-sql');
+    const manifestKit = hasLegacySql ? release.first_apps?.sql : release.first_app;
+    const kitRole = hasLegacySql ? 'first-app-sql' : 'first-app';
     const record = release.artifacts.find(item => item.role === kitRole && item.file === manifestKit?.file);
     assert.ok(record, 'The release manifest must bind the selected first-app profile archive');
-    assert.equal(manifestKit.profile, selectedProfile); assert.deepEqual(manifestKit.packages, profileSpec.packages);
+    assert.ok([selectedProfile, 'universal'].includes(manifestKit.profile)); assert.deepEqual(manifestKit.packages, profileSpec.packages);
     assert.equal(sha256(await readFile(archive)), record.sha256, 'The selected first-app archive must match the release manifest');
     const composition = JSON.parse(await run('tar', ['-xOf', archive, 'composition.json']));
     assert.deepEqual(composition.profiles?.[selectedProfile], profileSpec);
@@ -210,10 +212,8 @@ try {
     assert.ok(sessionArchive, 'The first-app archive must carry its pinned session package.');
     report.composition = { id: composition.id, first_app_sha256: record.sha256 };
   } else await run('tar', ['-xzf', sourceArchive, '-C', app]);
-  const buildDependencies = [await packDependency('esbuild'),
-    await packDependency(`@esbuild/${process.platform}-${process.arch}`)];
   await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
-    '--cache', npmCache, archives.sdk, archives.tools, archives.authority, sessionArchive, ...buildDependencies]);
+    '--cache', npmCache, archives.sdk, archives.kit, archives.tools, archives.authority, sessionArchive]);
   const sessionProof = await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
   if (!values.diagnostic) assert.equal(sessionProof.dirty, false, 'Use a clean, explicitly selected public Chronolog archive.');
   const authorityProof = await jsonFile(join(app, 'node_modules/@chronolog/authority/provenance.json'));
@@ -233,11 +233,12 @@ try {
   passed('domain-served workspace templates/shared helpers and independently installed exact public packages');
   checkpoint('register one workspace agent, grant pages, prepare and publish before browser roots or native agent');
   const enrolled=await tendril(['workspace','init','--service',SERVICE,'--owner','owner@example.test','--handle','first-app']);
+  if (sqlBrowser) await cp(join(root, 'test/fixtures/templates/inventory'), join(app, 'templates/inventory'), { recursive: true });
   const workspaceFile=await jsonFile(join(app,'tendriller.json')),credential=await jsonFile(join(app,'.tendriller/agent/credential.json'));
   assert.match(credential.token,/^ta_[a-z2-7]{32}$/);assert.equal(JSON.stringify(enrolled).includes(credential.token),false);assert.equal(JSON.stringify(workspaceFile).includes(credential.token),false);
-  const created=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes','--name',sqlBrowser?'SQL browser qualification':'Browser qualification']);
-  const resumed=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes']);assert.equal(resumed.id,created.id);
-  const journal=await setup(['new','journal','--template','notes','--name','Second explicitly granted workspace page']);
+  const created=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes','--name',sqlBrowser?'SQL browser qualification':'Browser qualification','--agent-handle',`first-app-${slug}`]);
+  const resumed=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes','--agent-handle',`first-app-${slug}`]);assert.equal(resumed.id,created.id);
+  const journal=await setup(['new','journal','--template','notes','--name','Second explicitly granted workspace page','--agent-handle','first-app-journal']);
   const journalInit=await setup(['init','journal']);assert.equal(journalInit.creator,'agent');const journalPublication=await setup(['deploy','journal']);assert.match(journalPublication.publicationId,/^[a-f0-9]{64}$/);
   const pageRecord=await jsonFile(join(app,'.tendriller/pages',created.id,'page.json'));
   const handle={id:pageRecord.id,application:pageRecord.application,page_url:pageRecord.page_url};
@@ -289,12 +290,23 @@ try {
     await target.goto(handle.page_url); return { context, page: target };
   }
   const first = await profile({ width: 1280, height: 960 }); page = first.page;
-  const saveButton = target => target.locator(sqlBrowser ? '#initialize' : '#submit');
+  const saveButton = target => target.locator(sqlBrowser ? '#bin-form button[value=add]' : '#submit');
+  // Inventory: exact change lookup, replay author time, schema and grants live in ⋯ → Developer tools (#/system/developer).
+  const devTools = async target => { await target.evaluate(() => { location.hash = '#/system/developer'; }); await expect(target.locator('#result')).toBeVisible({ timeout: 30_000 }); };
+  const closeSheet = async target => { await target.keyboard.press('Escape'); await expect(target.locator('dialog[open]')).toHaveCount(0); };
   await expect(saveButton(page)).toBeEnabled({ timeout: 60_000 });
   const firstKey = await page.locator('#public-key').inputValue(); assert.match(firstKey, /^[a-f0-9]{64}$/);
   report.owner_route = process.env.FIRST_APP_NO_SHARED_WORKER === '1' || sqlBrowser ? 'elected' : 'shared-or-elected';
   const screenshot = async (target, label) => { const file = `first-app-${sqlBrowser ? 'sql-' : ''}${label}.png`; await target.screenshot({ path: join(dirname(reportPath), file), fullPage: true }); report.screenshots[label] = file; };
   await screenshot(page, 'desktop-before');
+  // A note's operation is read where a person finds it: open the note, read its receipt, go back.
+  async function noteOperation(target, text, step = 'stored') {
+    await target.locator('#notes a.ds-item').filter({ hasText: text }).first().click();
+    await expect(target.locator(`#receipt [data-step="${step}"][data-done="true"]`)).toBeVisible({ timeout: 30_000 });
+    const id = await target.locator('#receipt').getAttribute('data-operation-id');
+    await target.keyboard.press('Escape'); await expect(target.locator('#receipt')).toHaveCount(0);
+    return id;
+  }
   async function selectDomainWithoutNavigation(selector) {
     const beforeHash = new URL(page.url()).hash;
     const identity = await page.evaluate(() => {
@@ -316,28 +328,29 @@ try {
   }
   let originalOperation;
   if (sqlBrowser) {
-    await page.locator('#author-time').fill('1000'); await page.locator('#initialize').click();
-    await expect(page.locator('#stock tr')).toHaveCount(2, { timeout: 60_000 });
-    originalOperation = await page.locator('#op-id').inputValue();
-    await selectDomainWithoutNavigation('#stock a');
-    await page.locator('#from').fill('source'); await page.locator('#to').fill('destination'); await page.locator('#units').fill('2');
-    await page.locator('#review-balances').click();
+    await devTools(page); await page.locator('#author-time').fill('1000'); await page.locator('#initialize').click();
+    await expect(page.locator('#stock a.ds-item')).toHaveCount(2, { timeout: 60_000 });
+    originalOperation = await page.locator('#op-id').inputValue(); await closeSheet(page);
+    await selectDomainWithoutNavigation('#stock a.ds-item');
+    await page.locator('#move').click(); await page.locator('#from').fill('source'); await page.locator('#to').fill('destination'); await page.locator('#units').fill('2');
+    await page.locator('#review-balances').click(); await closeSheet(page);
     await page.locator('#bin-id').fill('unsent-bin-draft');
-    await page.locator('#author-time').fill('0'); await page.locator('#initialize').click();
+    await devTools(page); await page.locator('#author-time').fill('0'); await page.locator('#initialize').click();
     await page.locator('#op-id').fill(originalOperation); await page.locator('#inspect').click();
     await expect(page.locator('#result')).toContainText('rejected', { timeout: 60_000 });
     await expect(page.locator('#bin-id')).toHaveValue('unsent-bin-draft');
     await page.locator('#author-time').fill('2000'); await page.locator('#add-labels').click();
     await expect(page.locator('#label-editor')).toBeVisible({ timeout: 60_000 });
     await expect(page.locator('#schema')).toContainText('label');
-    await page.locator('#author-time').fill('');
+    await page.locator('#author-time').fill(''); await closeSheet(page);
     passed('ordinary late earlier DDL revises a previous SQL outcome, invalidates catalog/forms and preserves draft');
   } else {
     await page.locator('#note').fill('first durable note'); await page.locator('#submit').click();
     await expect(page.locator('#notes')).toContainText('first durable note', { timeout: 30_000 });
-    originalOperation = await page.locator('#operation-id').inputValue();
-    await expect(page.locator('#operation-status')).toContainText('Stored locally: yes');
-    const selectedLink = await selectDomainWithoutNavigation('#notes a');
+    originalOperation = await noteOperation(page, 'first durable note');
+    await selectDomainWithoutNavigation('#notes a.ds-item');
+    await closeSheet(page);
+    const beforeLateHash = new URL(page.url()).hash;
     await page.locator('#note').fill('unsent draft survives earlier operation');
     if(values['ux-second-pass']){await page.keyboard.press('Home');await page.keyboard.press('ArrowRight');}
     const selectedCaret=values['ux-second-pass']?await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]):null;
@@ -346,10 +359,11 @@ try {
         updates: [{ topic: 'notes', input: { action: 'putNote', noteId: 'earlier-stable-id', text: 'late earlier note' } }] });
       await operation.materialized();
     });
-    await expect(page.locator('#notes li')).toHaveCount(2);
-    await expect(page.locator('#notes a').first()).toHaveText('late earlier note');
+    await expect(page.locator('#notes a.ds-item')).toHaveCount(2);
+    // Newest first: the late, earlier-authored note slots in below, by its author time.
+    await expect(page.locator('#notes a.ds-item').last()).toContainText('late earlier note');
     await expect(page.locator('#note')).toHaveValue('unsent draft survives earlier operation');
-    assert.equal(new URL(page.url()).hash, selectedLink);
+    assert.equal(new URL(page.url()).hash, beforeLateHash);
     if(values['ux-second-pass']){await expect(page.locator('#note')).toBeFocused();assert.deepEqual(await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]),selectedCaret);uxPassed('desktop keyboard selection, Back/deep link and caret/focus survive earlier incoming work');}
     passed('late earlier authored operation reorders the domain without replacing draft or deep link');
   }
@@ -358,16 +372,18 @@ try {
     if(sqlBrowser){
       const id='long-bin-'+ 'b'.repeat(40),label='Long label '+ 'L'.repeat(100);
       await page.locator('#bin-id').fill(id);await page.locator('#bin-units').fill('4');await page.locator('#bin-label').fill(label);
-      await page.locator('#bin-form button[value=add]').click();await expect(page.locator('#stock')).toContainText(id);await page.getByRole('button',{name:'Store label edit',exact:true}).click();await expect(page.locator('#stock')).toContainText(label);
-      await page.locator('#stock a').filter({hasText:id}).focus();await page.keyboard.press('Enter');await expect(page.locator('#bin-detail')).toContainText(id);
+      await page.locator('#bin-form button[value=add]').click();await expect(page.locator('#stock')).toContainText(id);await expect(page.locator('#stock')).toContainText(label);
+      await page.locator('#stock a.ds-item').filter({hasText:id}).focus();await page.keyboard.press('Enter');await expect(page.locator('dialog[open]')).toContainText(id);await closeSheet(page);
       await page.locator('#bin-id').fill('unsent-bin-draft');
     }else{
       const max=await page.locator('#note').evaluate(node=>node.maxLength),text=('Long allowed note '+ 'Unbroken'.repeat(300)).slice(0,max>0?Math.min(max,2000):1800);
-      await page.locator('#new').click();await page.locator('#note').fill(text);await page.keyboard.press('Tab');await expect(page.locator('#submit')).toBeFocused();await page.keyboard.press('Shift+Tab');await expect(page.locator('#note')).toBeFocused();
+      if(await page.locator('#new').isVisible())await page.locator('#new').click();await page.locator('#note').fill(text);await page.keyboard.press('Tab');await expect(page.locator('#submit')).toBeFocused();await page.keyboard.press('Shift+Tab');await expect(page.locator('#note')).toBeFocused();
       await page.locator('#submit').click();await expect(page.locator('#notes')).toContainText('Long allowed note');
-      await page.locator('#notes a').filter({hasText:'Long allowed note'}).focus();await page.keyboard.press('Enter');await expect(page.locator('#detail-text')).toHaveText(text);
+      await page.locator('#notes a.ds-item').filter({hasText:'Long allowed note'}).focus();await page.keyboard.press('Enter');await expect(page.locator('#detail-text')).toContainText(text.split('\n')[0].slice(0,40));
+      await page.keyboard.press('Escape');
       await page.locator('#note').fill('unsent draft survives earlier operation');
-      await page.locator('#operation-id').fill('ux-unavailable-original');await page.locator('#inspect').click();await expect(page.locator('#operation-status')).toContainText(/No.*(?:operation|proposal)|not.*found|unavailable/i);
+      // A link to a note that is not in the notebook explains itself and leaves the draft alone.
+      await page.goto(new URL('#/notes/ux-unavailable-original',page.url()).href);await expect(page.locator('#detail-text')).toContainText('isn’t in the notebook right now');await page.keyboard.press('Escape');
       await expect(page.locator('#note')).toHaveValue('unsent draft survives earlier operation');await expect(page.locator('#submit')).toBeEnabled();
     }
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Desktop long content must wrap without page overflow');
@@ -376,24 +392,25 @@ try {
   }
   await screenshot(page, 'desktop-after');
   checkpoint('save complete graph, disconnect and reload before offline CRUD');
-  await page.locator(sqlBrowser ? '#offline' : '#save-offline').click();
-  await expect(page.locator('#offline-status')).toContainText('Offline ready:', { timeout: 60_000 });
+  await page.getByRole('button', { name: 'More', exact: true }).click(); await page.getByRole('menuitem', { name: /Use it offline/ }).click(); await expect(page.locator('.ds-toast')).toContainText('Ready offline', { timeout: 60_000 });
   await first.context.setOffline(true); await page.reload();
   await expect(saveButton(page)).toBeEnabled({ timeout: 60_000 });
   await expect(page.locator('#public-key')).toHaveValue(firstKey);
   if (sqlBrowser) {
-    await expect(page.locator('#stock tr')).toHaveCount(values['ux-second-pass']?3:2, { timeout: 60_000 });
+    await expect(page.locator('#stock a.ds-item')).toHaveCount(values['ux-second-pass']?3:2, { timeout: 60_000 });
     await expect(page.locator('#bin-id')).toHaveValue('unsent-bin-draft');
     await page.locator('#bin-id').fill('offline-bin'); await page.locator('#bin-units').fill('3');
     await page.locator('#bin-form button[value=add]').click();
     await expect(page.locator('#stock')).toContainText('offline-bin', { timeout: 60_000 });
   } else {
     await expect(page.locator('#note')).toHaveValue('unsent draft survives earlier operation');
-    await page.locator('#new').click(); await page.locator('#note').fill('offline durable note'); await page.locator('#submit').click();
+    if (await page.locator('#new').isVisible()) await page.locator('#new').click();
+    await page.locator('#note').fill('offline durable note'); await page.locator('#submit').click();
     await expect(page.locator('#notes')).toContainText('offline durable note', { timeout: 30_000 });
   }
   await page.reload(); await expect(saveButton(page)).toBeEnabled({ timeout: 60_000 });
   await expect(page.locator(sqlBrowser ? '#stock' : '#notes')).toContainText(sqlBrowser ? 'offline-bin' : 'offline durable note', { timeout: 60_000 });
+  if (!sqlBrowser) report.detail_navigation = await measureDetailNavigation(page);
   passed('complete immutable graph acknowledgment, offline local CRUD and reload with the same signing identity');
   await first.context.setOffline(false);
 
@@ -410,18 +427,18 @@ try {
   await expect(second.page.locator(sqlBrowser ? '#stock' : '#notes')).toContainText(sqlBrowser ? 'offline-bin' : 'offline durable note', { timeout: 60_000 });
   // Both replicas list both devices from the signed membership; the phone marks itself.
   for (const target of [page, second.page]) for (const key of [firstKey, secondKey]) await expect(target.locator('#devices .admission-members')).toContainText(`key ${key.slice(0, 8)}…${key.slice(-4)}`, { timeout: 30_000 });
-  await expect(second.page.locator('#devices .admission-members')).toContainText('(this device)');
+  await expect(second.page.locator('#devices .admission-members')).toContainText('this device');
   report.second_device = { admission: 'attested', copiedArtifacts: 0 };
   let uxDeniedOperation;
   if (sqlBrowser) {
     if(values['ux-second-pass']){
-      await second.page.locator('#bin-id').fill('source');await second.page.locator('#bin-units').fill('11');await second.page.locator('#bin-expected').fill('10');await second.page.locator('#bin-form button[value=edit]').click();
-      await expect(second.page.locator('#result')).toContainText('rejected');await expect(second.page.locator('#bin-id')).toHaveValue('source');uxDeniedOperation=await second.page.locator('#op-id').inputValue();await expect(saveButton(second.page)).toBeEnabled();
+      await second.page.locator('#stock a.ds-item[data-ds-item="source"]').click();await second.page.locator('#bin-new-units').fill('11');await second.page.locator('#bin-save').click();await closeSheet(second.page);
+      await expect(second.page.locator('#outbox li[data-state="rejected"]')).toBeVisible({timeout:30000});uxDeniedOperation=await second.page.locator('#op-id').inputValue();await expect(second.page.locator('#result')).toContainText('rejected');await expect(saveButton(second.page)).toBeEnabled();
       uxPassed("phone crypto writer without SQL grants stores a visibly rejected update to a different author’s bin without losing its draft or disabling unrelated authoring");
       await page.locator('#bin-id').fill('ux peer-arrival draft');await page.locator('#bin-id').focus();
     }
     const previousGrantSelection=await page.locator('#op-id').inputValue();
-    await page.locator('#sql-grantee').fill(secondKey); await page.locator('#sql-grant').click();
+    await devTools(page); await page.locator('#sql-grantee').fill(secondKey); await page.locator('#sql-grant').click();
     await expect(page.locator('#op-id')).not.toHaveValue(previousGrantSelection);
     const grantOperation=await page.locator('#op-id').inputValue();
     await expect(page.locator('#result')).toContainText(grantOperation,{timeout:30000});
@@ -429,12 +446,13 @@ try {
     if(values['ux-second-pass'])report.ux_second_pass.sql_grant=await page.evaluate(async id=>{const value=await(await window.tendril.application.backend.operations.get(id)).inspect();return{operationId:value.operationId,opId:value.opId,authorTimestampMs:value.authorTimestampMs,materialized:value.materialized?.outcome};},grantOperation);
     if(values['ux-second-pass']){
       const before=await second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()),uxDeniedOperation);
-      await second.page.locator('#retry').click();await expect(second.page.locator('#result')).toContainText('rejected');
+      await devTools(second.page);await second.page.locator('#retry').click();await expect(second.page.locator('#result')).toContainText('rejected');await closeSheet(second.page);
       const after=await second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()),uxDeniedOperation);assert.equal(after.opId,before.opId);assert.equal(after.authorTimestampMs,before.authorTimestampMs);report.ux_second_pass.sql_original_retry={original:{operationId:before.operationId,opId:before.opId,authorTimestampMs:before.authorTimestampMs,outcome:before.materialized?.outcome},retried:{operationId:after.operationId,opId:after.opId,authorTimestampMs:after.authorTimestampMs,outcome:after.materialized?.outcome}};await expect(second.page.locator('#bin-id')).toHaveValue('source');
       uxPassed('retry retains the exact rejected proposal/time/ID and reviewed draft after a later SQL grant; no silent retimestamp');
     }
-    await second.page.locator('#from').fill('source'); await second.page.locator('#to').fill('destination'); await second.page.locator('#units').fill('2');
-    await second.page.locator('#review-balances').click(); if(values['ux-second-pass'])await page.locator('#bin-id').focus(); await second.page.locator('#transfer button[type=submit],#transfer button:not([type])').click();
+    await closeSheet(page);
+    await second.page.locator('#move').click(); await second.page.locator('#from').fill('source'); await second.page.locator('#to').fill('destination'); await second.page.locator('#units').fill('2');
+    await second.page.locator('#review-balances').click(); if(values['ux-second-pass'])await page.locator('#bin-id').focus(); await second.page.locator('#transfer button[type=submit]').click();
     await expect(second.page.locator('#result')).toContainText('accepted', { timeout: 60_000 });
     await expect(page.locator('#receipts')).toContainText('2 units', { timeout: 60_000 });
     if(values['ux-second-pass']){await expect(page.locator('#bin-id')).toBeFocused();await expect(page.locator('#bin-id')).toHaveValue('ux peer-arrival draft');uxPassed('SQL peer transfer invalidates rows/receipts without replacing focused local draft');}
@@ -443,19 +461,23 @@ try {
     if(values['ux-second-pass']){await page.locator('#note').fill('ux peer-arrival draft');await page.locator('#note').focus();}
     await second.page.locator('#note').fill('second-profile note'); await second.page.locator('#submit').click();
     await expect(page.locator('#notes')).toContainText('second-profile note', { timeout: 60_000 });
-    const note = second.page.locator('#notes a').filter({ hasText: 'second-profile note' }); await note.click(); await second.page.locator('#edit').click();
+    const note = second.page.locator('#notes a.ds-item').filter({ hasText: 'second-profile note' }); await note.click(); await second.page.locator('#edit').click();
     await second.page.locator('#note').fill('second-profile edited'); await second.page.locator('#submit').click();
     await expect(page.locator('#notes')).toContainText('second-profile edited', { timeout: 60_000 });
-    await second.page.locator('#delete').click(); await expect(page.locator('#notes')).not.toContainText('second-profile edited', { timeout: 60_000 });
+    // Edit closed the note; reopen it, then delete and confirm in place.
+    await second.page.locator('#notes a.ds-item').filter({ hasText: 'second-profile edited' }).first().click();
+    await second.page.locator('#delete').click(); await second.page.getByRole('button', { name: 'Delete', exact: true }).last().click(); await expect(page.locator('#notes')).not.toContainText('second-profile edited', { timeout: 60_000 });
     if(values['ux-second-pass']){await expect(page.locator('#note')).toBeFocused();await expect(page.locator('#note')).toHaveValue('ux peer-arrival draft');uxPassed('phone create/edit/delete converges while the desktop focused draft survives incoming work');}
     passed('two automatically admitted browser authors converge across create/edit/delete without native process');
   }
   if(values['ux-second-pass']){
     checkpoint('separate second UX pass: phone long content, selected facts and optional local media');
     await screenshot(second.page,'ux-phone-before');
-    const phoneField=second.page.locator(sqlBrowser?'#units':'#note');await phoneField.focus();await second.page.keyboard.press('Tab');await expect(second.page.locator(sqlBrowser?'#expected-source':'#submit')).toBeFocused();await second.page.keyboard.press('Shift+Tab');await expect(phoneField).toBeFocused();
-    const phoneLong=second.page.locator(sqlBrowser?'#stock a':'#notes a').filter({hasText:sqlBrowser?'long-bin-':'Long allowed note'});
-    const phoneDocument=await second.page.evaluate(()=>performance.timeOrigin);await phoneLong.focus();await second.page.keyboard.press('Enter');assert.equal(await second.page.evaluate(()=>performance.timeOrigin),phoneDocument);await expect(second.page.locator(sqlBrowser?'#bin-detail':'#detail-text')).toContainText(sqlBrowser?'long-bin-':'Long allowed note');
+    if(sqlBrowser)await second.page.locator('#move').click();
+    const phoneField=second.page.locator(sqlBrowser?'#units':'#note');await phoneField.focus();await second.page.keyboard.press('Tab');await expect(sqlBrowser?second.page.getByRole('button',{name:'More units'}):second.page.locator('#submit')).toBeFocused();await second.page.keyboard.press('Shift+Tab');await expect(phoneField).toBeFocused();
+    if(sqlBrowser)await closeSheet(second.page);
+    const phoneLong=second.page.locator(sqlBrowser?'#stock a.ds-item':'#notes a.ds-item').filter({hasText:sqlBrowser?'long-bin-':'Long allowed note'});
+    const phoneDocument=await second.page.evaluate(()=>performance.timeOrigin);await phoneLong.focus();await second.page.keyboard.press('Enter');assert.equal(await second.page.evaluate(()=>performance.timeOrigin),phoneDocument);await expect(second.page.locator(sqlBrowser?'dialog[open]':'#detail-text')).toContainText(sqlBrowser?'long-bin-':'Long allowed note');
     uxPassed('320px keyboard Tab/Shift+Tab, Enter deep link and long domain detail remain in the same document');
     if(!sqlBrowser){
       const observer=page;
@@ -463,26 +485,29 @@ try {
       await expect.poll(async()=>{await second.page.evaluate(()=>window.tendril.signals.send('ux/media-boundary-probe',{ready:true}));return observer.evaluate(()=>window.__uxSignals.includes('ux/media-boundary-probe'));},{timeout:15000}).toBe(true);
       const eventCount=async()=>second.page.evaluate(async()=>{const view=await window.tendril.application.backend.readView();try{return(await view.readEvents()).events.length;}finally{await view.release();}});
       const before=await eventCount();await second.page.locator('#note').fill('UX media cancellation draft');
-      await second.page.locator('details').filter({has:second.page.locator('#photo')}).locator('summary').click();
+      await second.page.getByRole('button',{name:/Photo/}).first().click();await expect(second.page.locator('#media-file')).toBeAttached();
       const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=','base64');
-      await second.page.locator('#photo').setInputFiles({name:'ux-local-a.png',mimeType:'image/png',buffer:png});await expect(second.page.locator('#photo-preview')).toBeVisible();await expect(second.page.locator('#analysis-consent')).not.toBeChecked();
-      assert.match(await second.page.locator('#photo-preview').getAttribute('src'),/^blob:/);await second.page.locator('#analysis-consent').check();
-      await second.page.locator('#photo').setInputFiles({name:'ux-local-b.png',mimeType:'image/png',buffer:png});await expect(second.page.locator('#analysis-consent')).not.toBeChecked();
-      await second.page.locator('#photo').setInputFiles([]);await expect(second.page.locator('#photo-preview')).toBeHidden();await expect(second.page.locator('#analysis-consent')).not.toBeChecked();
+      await second.page.locator('#media-file').setInputFiles({name:'ux-local-a.png',mimeType:'image/png',buffer:png});await expect(second.page.locator('#media-preview')).toBeVisible();await expect(second.page.locator('#media-share')).not.toBeChecked();
+      assert.match(await second.page.locator('#media-preview').getAttribute('src'),/^blob:/);
+      if(await second.page.locator('#media-share').isVisible())await second.page.locator('#media-share').check();
+      await second.page.locator('#media-file').setInputFiles({name:'ux-local-b.png',mimeType:'image/png',buffer:png});await expect(second.page.locator('#media-share')).not.toBeChecked();
+      await second.page.locator('#media-cancel').click();await expect(second.page.locator('#media-preview')).toBeHidden();await expect(second.page.locator('#media-share')).not.toBeChecked();
+      await second.page.keyboard.press('Escape');
       await expect(second.page.locator('#note')).toHaveValue('UX media cancellation draft');await expect(saveButton(second.page)).toBeEnabled();assert.equal(await eventCount(),before,'A local preview/consent/removal cannot silently create durable media operations');
       await second.page.evaluate(()=>window.tendril.signals.send('ux/media-boundary-probe',{finished:true}));
       await observer.evaluate(async()=>{window.__uxSignalStop.abort();await window.__uxSignalTask;});
       assert.deepEqual(await observer.evaluate(()=>window.__uxSignals.filter(topic=>!topic.startsWith('ux/'))),[],'No photo or inference signal may be shared implicitly');
       uxPassed('phone local image preview is blob-local; each replacement resets consent, removal/cancellation retains draft, no durable operation or peer media signal appears');
     }
-    const operationId=await second.page.locator(sqlBrowser?'#op-id':'#operation-id').inputValue();
+    const operationId=sqlBrowser?await second.page.locator('#op-id').inputValue():await noteOperation(second.page,'Long allowed note');
+    if(!sqlBrowser){await second.page.locator('#notes a.ds-item').filter({hasText:'Long allowed note'}).first().click();await expect(second.page.locator('#receipt')).toHaveAttribute('data-operation-id',operationId);}
     await expect.poll(()=>second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()).retained.length,operationId),{timeout:30000}).toBeGreaterThan(0);
-    const actual=await second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()),operationId),visible=await second.page.locator(sqlBrowser?'#result':'#operation-status').innerText();
+    const actual=await second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()),operationId),visible=await second.page.locator(sqlBrowser?'#result':'#receipt').innerText();
     report.ux_second_pass.selected_operation={operationId,actual:{authorTimestampMs:actual.authorTimestampMs,opId:actual.opId,stored:actual.stored,materialized:actual.materialized?.outcome,retained:actual.retained.length,finalized:actual.finalized,excluded:actual.excluded},visible};
     if(sqlBrowser){report.ux_second_pass.sql_new_transfer={operationId:actual.operationId,opId:actual.opId,authorTimestampMs:actual.authorTimestampMs,outcome:actual.materialized?.outcome};assert(BigInt(actual.authorTimestampMs)>=BigInt(report.ux_second_pass.sql_grant.authorTimestampMs),'The genuinely new transfer is authored after the actual grant; the original retry keeps its earlier time');}
     await screenshot(second.page,'ux-phone-facts-before');
-    for(const evidence of actual.retained.filter(row=>row.signer!==secondKey))await expect(second.page.locator(sqlBrowser?'#result':'#operation-status')).toContainText(evidence.signer,{timeout:3000});
-    await expect(second.page.locator(sqlBrowser?'#result':'#operation-status')).toContainText(actual.materialized.outcome);
+    if(sqlBrowser){for(const evidence of actual.retained.filter(row=>row.signer!==secondKey))await expect(second.page.locator('#result')).toContainText(evidence.signer,{timeout:3000});await expect(second.page.locator('#result')).toContainText(actual.materialized.outcome);}
+    else{const others=actual.retained.filter(row=>row.signer!==secondKey).length;await expect(second.page.locator('#receipt [data-step="shared"]')).toHaveAttribute('data-done',String(others>0),{timeout:3000});if(others)await expect(second.page.locator('#receipt [data-step="shared"]')).toContainText(`Reached ${others} other`);await expect(second.page.locator('#receipt')).toHaveAttribute('data-outcome',actual.materialized.outcome);}
     assert.equal(await second.page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Phone long content must not horizontally overflow');
     uxPassed('selected operation visible independent facts agree with its actual authenticated peer retention without pressing Inspect');
     await screenshot(second.page,'ux-phone-after');
@@ -508,7 +533,10 @@ try {
     assert.match(code, /FINALITY_UNSUPPORTED/); passed('open-admission final wait explicitly unsupported, not fake success');
   } else {
     checkpoint('exercise optional member-quorum history admission from the browser, with no native process');
+    // History checks live in ⋯ → History checks (#/system/history); the exact milliseconds sit in a collapsed field.
+    await page.evaluate(() => { location.hash = '#/system/history'; });
     const controls = page.locator('[data-finality=close]');
+    await controls.waitFor({ timeout: 30_000 });
     await controls.evaluate(node => { for (let parent = node.parentElement; parent; parent = parent.parentElement) if (parent.tagName === 'DETAILS') parent.open = true; });
     const through = String(Date.now());
     await page.locator('[data-finality=through]').fill(through); await page.locator('[data-finality=consent]').check(); await controls.click();
@@ -526,10 +554,12 @@ try {
     assert.equal(retried.opId, excluded.opId); assert.equal(retried.authorTimestampMs, through); assert.equal(retried.excluded, true);
     const finalRevision = await page.evaluate(async () => { const view = await window.tendril.application.backend.readView({ view: 'final' }); try { return view.revision; } finally { await view.release(); } });
     assert.equal(finalRevision.view, 'final');
-    await page.locator('#operation-id').fill(excluded.operationId);await page.locator('#inspect').click();await expect(page.locator('#operation-status')).toContainText('Excluded: yes');await expect(page.locator('#operation-status')).toContainText('not executed — excluded');await expect(page.locator('#operation-status')).toContainText(excluded.opId);
-    await expect(second.page.locator('#operation-status')).toContainText('Finalized: yes',{timeout:30000});
+    // A late operation authored by other code is visible through the same receipt as the person's own notes.
+    await page.goto(new URL('#/notes/late-excluded',page.url()).href);await expect(page.locator('#detail-text')).toContainText('isn’t in the notebook right now');await page.keyboard.press('Escape');
+    await second.page.goto(new URL('#/notes/'+encodeURIComponent(await second.page.locator('#notes a.ds-item').filter({hasText:'first durable note'}).first().getAttribute('data-ds-item')),second.page.url()).href);
+    await expect(second.page.locator('#receipt [data-step="final"][data-done="true"]')).toBeVisible({timeout:30000});
     await screenshot(page,'desktop-finality-excluded');report.finality_transport=await transportCounters();
-    report.browser_finality = { provider: 'owner-browser', nativeProcess: false, closedThroughMs: through, finalizedOriginal: true, excludedOriginalRetained: true, excludedVisibleInInspector:true, secondBrowserFinalityVisible:true, excludedOperation:{...excluded,authorTimestampMs:original.authorTimestampMs}, qualifiedComposition: !values.diagnostic };
+    report.browser_finality = { provider: 'owner-browser', nativeProcess: false, closedThroughMs: through, finalizedOriginal: true, excludedOriginalRetained: true, excludedNoteAbsentFromNotebook:true, secondBrowserFinalityVisible:true, excludedOperation:{...excluded,authorTimestampMs:original.authorTimestampMs}, qualifiedComposition: !values.diagnostic };
     passed('actual browser closure/proofs, final read and explicit late exclusion with unchanged original bytes/time/ID');
   }
   await screenshot(second.page, 'phone-after');

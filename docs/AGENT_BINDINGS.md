@@ -28,7 +28,7 @@ to it automatically with every scope. Agents never receive account-wide access
 implicitly:
 
 - The owner grants an **existing** page with one checkbox per agent, on the
-  dashboard card's **Add people & devices → An agent** sheet (also from page
+  dashboard card's **Share → An agent** sheet (also from page
   settings). Unchecking closes that agent's connections to the page right away.
   The agent then registers it with `tendril page grant <slug> <page-id>`.
   Every grant (creator, checkbox, `tendril page grant`, MCP) issues the agent's
@@ -59,8 +59,9 @@ separately admitted device for that.
 Capacity belongs to the agent and its account, not to a page credential. All
 agents and the signed-in human owner share the account's discovery
 advertisements, invitation listeners and relay sessions, so adding agents or
-rotating tokens cannot multiply them. Revoking an agent withdraws only its own
-advertisements and sockets; sibling routes remain usable.
+rotating tokens cannot multiply them. The account's allowance grows only with its
+devices admitted on the page ([Traffic budgets](OPERATIONS.md#traffic-budgets-and-free-tier-operation)).
+Revoking an agent withdraws only its own advertisements and sockets; sibling routes remain usable.
 
 ## One local program
 

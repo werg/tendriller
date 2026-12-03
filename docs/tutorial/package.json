@@ -3,19 +3,16 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": ">=22.15.0"
   },
   "scripts": {
     "page:new": "node setup.mjs new",
-    "init": "node setup.mjs init",
-    "build": "node setup.mjs build",
-    "deploy": "node setup.mjs deploy",
+    "init": "tendril page init",
+    "build": "tendril page build",
+    "deploy": "tendril page publish",
     "demo": "node setup.mjs demo",
     "agent": "tendril agent run",
     "status": "tendril status",
     "logs": "tendril logs"
-  },
-  "dependencies": {
-    "ws": "8.21.0"
   }
 }

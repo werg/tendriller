@@ -7,7 +7,7 @@ import type {
   RuntimeChatStream,
 } from "../../../contract/index.mjs";
 import { createChatFeed } from "../../../session/chat-feed.mjs";
-import type { ChatFeed, ChatFeedSnapshot } from "../../../session/chat-feed.mjs";
+import type { ChatFeed, ChatFeedSnapshot, ChatReadiness } from "../../../session/chat-feed.mjs";
 import { btn, clearChildren, el, handleColor, iconEl, renderMentionText, setData } from "./dom";
 
 type VoiceModule = typeof import("../voice/index");
@@ -57,7 +57,10 @@ export interface TalkDockState {
   presenceStatus: "online" | "busy" | "offline" | "stopped" | "unknown";
   statusChip: string;
   errorMessage: string;
+  errorKind?: "voice" | "chat";
   talkBackAndWake: boolean;
+  /** The page cannot take a chat message (no `agentMessage` command or chat topic binding); dictation is disabled. */
+  assistantUnavailable: boolean;
 }
 
 export interface ChatModalController {
@@ -67,6 +70,7 @@ export interface ChatModalController {
   readonly body: HTMLElement;
   onOpen(): void;
   onClose(): void;
+  closeSubpanel(): boolean;
   startHoldVoice(): void;
   finishHoldVoice(): void;
   cancelHoldVoice(): void;
@@ -106,6 +110,42 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let chatFeed: ChatFeed | null = null;
   const feedFor = (): ChatFeed => chatFeed ??= createChatFeed(api.application.backend, { storage: pendingStorage, key: pendingSendKey });
   let feedWatch: { refresh(): Promise<void>; stop(): void } | null = null;
+
+  // Whether the page can take a message at all, known before anyone types: it must declare the `agentMessage`
+  // command and `agentFeed` query and bind the chat topics (session/chat-feed.mjs `readiness`). `null` until
+  // checked, and while a custom chat provider or no application session handles messages instead.
+  let assistant: ChatReadiness | null = null;
+  const assistantBlocked = (): boolean => assistant !== null && !assistant.ready;
+  const assistantSummary = (): string => assistant?.reason === "topic_unbound"
+    ? "The Assistant is unavailable on this page: its chat topics are not bound yet."
+    : "The Assistant is unavailable on this page: it cannot take messages yet.";
+  /** For the page's author: exactly what is missing and how to add it. Everyone else just sees it is unavailable. */
+  const assistantHint = (): string => {
+    if (!assistant || assistant.ready) return "";
+    const author = rosterSnap().viewer?.role !== "guest";
+    if (!author) return "The Assistant is not available on this page.";
+    const missing = assistant.missing.join(", ");
+    return assistant.reason === "topic_unbound"
+      ? `This page declares the chat command but ${missing} ${assistant.missing.length > 1 ? "are" : "is"} not bound in $reducers. Publish the binding with tendril reducers publish --bind agent/message=…,agent/receipt=… (see BUILD_AN_APP.md, \"The Assistant\").`
+      : `This page does not declare ${missing}. Add agentRequestCommands and agentRequestQueries to its definition and bind the agent/message and agent/receipt topics, or start from a template that ships them (see BUILD_AN_APP.md, \"The Assistant\").`;
+  };
+  let assistantChecking = false;
+  const checkAssistant = async (): Promise<void> => {
+    if (disposed || assistantChecking) return;
+    if (!api.application?.available || api.chat?.hasProvider) {
+      if (assistant !== null) { assistant = null; renderControls(); emitDockState(); }
+      return;
+    }
+    assistantChecking = true;
+    try {
+      const next = await feedFor().readiness();
+      if (disposed) return;
+      const changed = assistant?.ready !== next.ready || assistant?.reason !== next.reason || assistant?.missing.join() !== next.missing.join();
+      assistant = next;
+      if (changed) { renderControls(); emitDockState(); }
+    } catch { /* an unreadable backend is judged when a message is sent */ }
+    finally { assistantChecking = false; }
+  };
 
   let disposed = false;
   let isOpen = false;
@@ -148,6 +188,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let wakeState = "off";
   let voiceDetail = "";
   let voiceError = "";
+  let errorKind: "voice" | "chat" = "voice";
+  const setChatError = (msg: string) => { voiceError = msg; errorKind = "chat"; };
   let outputState: "idle" | "loading" | "ready" | "error" | "speaking" = "idle";
   let outputDetail = "";
   let speaking = false;
@@ -319,7 +361,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       presenceStatus: pres,
       statusChip,
       errorMessage: voiceError,
+      errorKind: captureState === "error" ? "voice" : errorKind,
       talkBackAndWake: Boolean(autoSpeak && (keepWakeAfterSpeech || pendingWakeArm || wakeActive)),
+      assistantUnavailable: assistantBlocked(),
     };
   };
 
@@ -498,6 +542,14 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   statusActions.append(statusRetry, statusCancel, statusDismiss);
   statusStrip.append(statusText, statusActions);
 
+  // Shown instead of a usable composer when the page cannot take a message.
+  const assistantNotice = el("div", undefined, "chat-status");
+  assistantNotice.hidden = true;
+  assistantNotice.setAttribute("role", "status");
+  assistantNotice.setAttribute("data-assistant-unavailable", "true");
+  const assistantNoticeText = el("span");
+  assistantNotice.append(assistantNoticeText);
+
   // Composer (unified, context-adaptive single-action bar — zero dead buttons)
   const composer = el("div", undefined, "chat-composer");
   const mentionMenu = el("div", undefined, "mention-menu");
@@ -568,7 +620,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   composer.append(mentionMenu, pendingAttTray, composerRow, voiceBar);
 
-  body.append(voiceOutBar, rosterPanel, configPanel, feed, activityDetails, statusStrip, composer);
+  body.append(voiceOutBar, rosterPanel, configPanel, feed, activityDetails, statusStrip, assistantNotice, composer);
 
   // ── Voice Engine (Strictly Lazy!) ─────────────────────────────────────
   const clearHandsFree = () => {
@@ -717,6 +769,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           if (disposed || !trimmed) return;
           holdRecordingActive = false;
           voiceError = "";
+    errorKind = "voice";
           const canSendNow = Boolean(api.chat?.hasProvider || api.application?.available);
           if (autoSendVoice && canSendNow && !sending) {
             void sendMessage(trimmed, "voice");
@@ -794,8 +847,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const startHoldVoice = () => {
     if (disposed) return;
+    if (assistantBlocked()) { voiceError = assistantSummary(); renderControls(); emitDockState(); return; }
     clearHandsFree();
     voiceError = "";
+    errorKind = "voice";
     holdRecordingActive = true;
     captureState = "working";
     voiceDetail = "Preparing microphone…";
@@ -847,6 +902,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const dismissVoiceError = () => {
     voiceError = "";
+    errorKind = "voice";
     if (captureState === "error") captureState = "idle";
     if (outputState === "error") { outputState = "idle"; outputDetail = ""; }
     renderControls();
@@ -879,6 +935,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     wakeModeSelect.value = "model";
     keepWakeAfterSpeech = true;
     voiceError = "";
+    errorKind = "voice";
     saveVoicePrefs();
 
     const currentlyCapturing = captureState === "recording" || captureState === "working";
@@ -931,8 +988,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const toggleDockVoice = () => {
     if (disposed) return;
+    if (assistantBlocked() && captureState !== "recording" && captureState !== "working") { voiceError = assistantSummary(); renderControls(); emitDockState(); return; }
     clearHandsFree();
     voiceError = "";
+    errorKind = "voice";
     if (voice?.speaking) voice.stop();
     if (captureState === "recording") {
       holdRecordingActive = false;
@@ -1128,7 +1187,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           const unsent = await feedFor().reconcile();
           if (unsent) {
             restoreDraftWithoutOverwrite(String(unsent.payload.text ?? ""));
-            if (!voiceError) voiceError = "Previous message was not confirmed before reload — kept in the box to review or retry.";
+            if (!voiceError) setChatError("Previous message was not confirmed before reload — kept in the box to review or retry.");
             renderControls();
           }
         }
@@ -1146,6 +1205,16 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     sessionAbort = new AbortController();
     const signal = sessionAbort.signal;
     feedWatch = feedFor().watch(snapshot => { void renderSessionFeed(snapshot); }, { signal });
+    // Check before the person types, and again whenever the page changes: a `$reducers` publication can add the binding live.
+    void checkAssistant();
+    void (async () => {
+      try {
+        for await (const _change of api.application.backend.changes({ signal })) {
+          if (disposed || signal.aborted) break;
+          if (assistantBlocked()) await checkAssistant();
+        }
+      } catch { /* the session closed */ }
+    })();
     if (api.signals?.available) {
       void (async () => {
         try {
@@ -1232,7 +1301,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       });
       added++;
     }
-    if (rejectedReason) voiceError = rejectedReason;
+    if (rejectedReason) setChatError(rejectedReason);
     else if (added > 0 && voiceError) voiceError = "";
     renderPendingAttachments();
     renderControls();
@@ -1269,6 +1338,14 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const trimmed = text.trim();
     const staged = via === "text" ? [...pendingImages] : [];
     if ((!trimmed && staged.length === 0) || disposed) return;
+    if (assistantBlocked()) {
+      // The composer is disabled, so this is a voice transcript: keep it, say why it was not sent.
+      if (via === "voice") restoreDraftWithoutOverwrite(trimmed);
+      voiceError = assistantSummary();
+      if (!isOpen) callbacks.onRequestOpen();
+      renderControls();
+      return;
+    }
     if (sending) {
       if (via === "voice") {
         restoreDraftWithoutOverwrite(trimmed);
@@ -1281,6 +1358,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     closeMentionMenu();
     sending = true;
     voiceError = "";
+    errorKind = "voice";
     const messageText = trimmed || (staged.length === 1 ? "Sent an image" : `Sent ${staged.length} images`);
     const target = currentTarget();
     const to = parseAddressing(messageText);
@@ -1381,7 +1459,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       optimistic.delete(operationId);
       if (!disposed) {
         // feed.send already confirmed any operation that was stored despite the error.
-        voiceError = formatSendError(err);
+        setChatError(formatSendError(err));
         if (trimmed) restoreDraftWithoutOverwrite(trimmed);
         if (staged.length > 0) {
           pendingImages = [...staged, ...pendingImages].slice(0, MAX_PENDING_IMAGES);
@@ -1566,7 +1644,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           priBtn.addEventListener("click", async () => {
             priBtn.disabled = true;
             try { await api.agents?.setPrimary?.(agent.id); setTarget(null); }
-            catch (err) { voiceError = err instanceof Error ? err.message : "Could not update primary."; renderControls(); }
+            catch (err) { setChatError(err instanceof Error ? err.message : "Could not update primary."); renderControls(); }
             finally { if (!disposed) priBtn.disabled = false; }
           });
           right.append(priBtn);
@@ -1779,12 +1857,16 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     voiceBar.hidden = !voiceBusy;
 
     if (!voiceBusy) {
-      attachBtn.disabled = sending;
+      const blocked = assistantBlocked();
+      attachBtn.disabled = sending || blocked;
+      textarea.disabled = blocked;
+      if (blocked) textarea.placeholder = "Assistant unavailable on this page";
+      micBtn.disabled = blocked;
       micBtn.className = hasContent ? "mic-btn" : "mic-btn primary-mic";
       micBtn.setAttribute("aria-label", hasText ? "Dictate more" : "Tap or hold to speak");
       micBtn.title = hasText ? "Dictate into draft" : (willInstantSend ? "Tap or hold to speak (sends immediately)" : "Tap or hold to dictate into box");
       sendBtn.hidden = !hasContent;
-      sendBtn.disabled = sending || !hasContent;
+      sendBtn.disabled = sending || !hasContent || blocked;
     } else {
       setData(voiceBar, "state", captureState);
       voiceMeter.hidden = captureState !== "recording";
@@ -1820,6 +1902,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     wakeStatusPill.textContent = wakeActive ? (wakeState === "detected" ? "Detected!" : "Listening") : wakeState === "error" ? "Error" : "Off";
     wakeStatusPill.className = wakeActive ? "pill ok" : wakeState === "error" ? "pill danger" : "pill";
     wakeToggleBtn.textContent = wakeActive ? "Stop wake word" : "Start wake word";
+
+    assistantNotice.hidden = !assistantBlocked();
+    assistantNoticeText.textContent = assistantHint();
 
     if (voiceError) {
       statusStrip.hidden = false;
@@ -1858,11 +1943,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   handleSaveBtn.addEventListener("click", () => {
     const cleaned = handleInput.value.trim().replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[^a-z]+/, "").slice(0, 32);
     if (cleaned.length < 2) {
-      voiceError = "Handle must be at least 2 characters (a-z, 0-9, _, -).";
+      setChatError("Handle must be at least 2 characters (a-z, 0-9, _, -).");
       renderControls();
       return;
     }
     voiceError = "";
+    errorKind = "voice";
     localUserHandle = cleaned;
     api.chat?.setUserHandle?.(cleaned);
     renderRoster();
@@ -1990,6 +2076,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         if (m.role === "agent") spokenIds.add(m.id);
       }
       voiceError = "";
+    errorKind = "voice";
       outputState = voiceOutputEngine === "neural" ? "loading" : "ready";
       outputDetail = voiceOutputEngine === "neural" ? "Loading neural voice (~65 MB)…" : "";
       renderControls();
@@ -2034,6 +2121,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     wakeMode = (wakeModeSelect.value === "local" || wakeModeSelect.value === "browser") ? wakeModeSelect.value : "model";
     saveVoicePrefs();
     voiceError = "";
+    errorKind = "voice";
     try {
       const v = await ensureVoice();
       v.language(speechLang);
@@ -2055,6 +2143,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const toggleMic = () => {
     clearHandsFree();
     voiceError = "";
+    errorKind = "voice";
     if (voice?.speaking) voice.stop();
     if (captureState === "recording") { voice?.finishCapture(); return; }
     if (captureState === "working") { cancelHoldVoice(); return; }
@@ -2167,7 +2256,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   }) ?? (() => {});
   const initialChat = chatSnap();
   if (initialChat && initialChat.messages.length > 0) syncProviderSpeech(initialChat.messages);
-  const offAppReady = api.on?.("application_ready", () => attachAutoSession()) ?? (() => {});
+  const offAppReady = api.on?.("application_ready", () => { attachAutoSession(); void checkAssistant(); }) ?? (() => {});
   if (api.application?.available) attachAutoSession();
 
   renderRoster();
@@ -2194,6 +2283,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       renderControls();
       emitDockState();
       feed.scrollTop = feed.scrollHeight;
+      void checkAssistant();
     },
     onClose() {
       isOpen = false;
@@ -2204,6 +2294,17 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       renderRoster();
       renderControls();
       emitDockState();
+    },
+    closeSubpanel() {
+      if (!mentionMenu.hidden) { closeMentionMenu(); return true; }
+      if (rosterOpen || configOpen) {
+        rosterOpen = false;
+        configOpen = false;
+        renderRoster();
+        renderControls();
+        return true;
+      }
+      return false;
     },
     startHoldVoice,
     finishHoldVoice,

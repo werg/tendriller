@@ -67,9 +67,15 @@ function mockSession(local = [], { wantsSnapshot = false, keyMissing = false } =
       for (const raw of delta.encryptedEnvelopes) envelopes.set(digest(raw), raw);
       for (const listener of factListeners) listener({ items: delta.encryptedEnvelopes.map(() => ({ source })) });
     },
+    async ingestFacts(delta, opts) {
+      await session.mergeFacts(delta, opts);
+      return { stored: true, materialized: Promise.resolve() };
+    },
     onFacts(listener) { factListeners.add(listener); return () => factListeners.delete(listener); },
     onChange(listener) { changeListeners.add(listener); return () => changeListeners.delete(listener); },
     missingCasDependencies: () => [], diagnostics: () => [],
+    // Chronolog's sync link re-offers refused facts when this device's standing changes.
+    isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => [], coveredFactIds: () => new Set(),
     async exportFacts() { return { encryptedEnvelopes: [...envelopes.values()], publicOps: [], casNodes: [] }; },
     async connectPeer() { throw new Error('unused'); },
     wantsSnapshotBootstrap: () => wantsSnapshot && envelopes.size === 0,
@@ -188,7 +194,7 @@ test('a deferred checkpoint waits for a successful ordinary sync after a failed 
   const device = mockSession(shared);
   const fetch = host.endpoint.fetch;
   let failSync = false, failedRequests = 0, exports = 0, uploads = 0, clock = 0;
-  const timers = new Map();
+  const timers = new Map(), events = [];
   host.endpoint.fetch = (url, init) => {
     if (failSync) { failedRequests++; return Promise.resolve(new Response('unavailable', { status: 503 })); }
     return fetch(url, init);
@@ -197,6 +203,7 @@ test('a deferred checkpoint waits for a successful ordinary sync after a failed 
   const controller = participateApplication(device.session, {
     peers: peersFor(host, { async uploadSnapshot() { uploads++; return { stored: true, opCount: shared.length }; } }),
     passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); }, writerKind: 'agent',
+    onCheckpoint: event => events.push(event.type),
     checkpointOptions: {
       now: () => clock, random: () => 0.5,
       setTimer(fn, ms) { const timer = {}; timers.set(timer, { fn, ms }); return timer; },
@@ -205,24 +212,22 @@ test('a deferred checkpoint waits for a successful ordinary sync after a failed 
   });
   try {
     await tick(300);
-    assert.equal(controller.pendingWork.checkpoint.scheduled, true);
+    assert.ok(events.includes('fired'));
     assert.equal(timers.size, 1);
     const [timer, entry] = [...timers][0];
     clock += entry.ms;
     timers.delete(timer); entry.fn();
-    assert.equal(controller.pendingWork.checkpoint.deferred, true, 'the backoff outlived its activity tail');
-    assert.equal(controller.pendingWork.network, false, 'deferred work starts no network by itself');
+    assert.ok(events.includes('due'), 'the backoff outlived its activity tail');
+    assert.equal(exports, 0, 'deferred work starts no network by itself');
 
     failSync = true;
     await controller.resume();
     assert.ok(failedRequests > 0, 'the ordinary sync actually failed');
-    assert.equal(controller.pendingWork.checkpoint.deferred, true, 'a failed round does not flush deferred work');
     assert.equal(exports, 0);
     assert.equal(uploads, 0);
 
     failSync = false;
     await controller.resume(); await tick();
-    assert.equal(controller.pendingWork.checkpoint.deferred, false);
     assert.equal(exports, 1);
     assert.equal(uploads, 1, 'the completed successful round releases the deferred checkpoint');
   } finally {
@@ -386,4 +391,43 @@ test('a private log whose control state has not arrived yet (epoch -1) waits for
   assert.equal(device.session.imported.length, 1);
   assert.equal(device.session.imported[0].envelopesHeld, 0);
   device.close(); await controller.close();
+});
+
+test('every tab of one device networks for itself: its own discovery watch (own instance) and host sync, so each hears host notifications', async () => {
+  // Two tabs of one browser profile on one page share the device key and store. There is no
+  // leader: each tab's participation opens its own discovery socket as its own connection
+  // instance (docs/MULTI_TAB.md), so a newcomer's enrollment reaches both directly.
+  const logId = 'ab'.repeat(32);
+  const enrollment = { type: 'changed', rev: `${NONCE}.0.0.1.0` };
+  const instances = [];
+  let announce;
+  const announced = new Promise(resolve => { announce = resolve; });
+  const watch = (_id, { signal, instance }) => {
+    instances.push(instance);
+    return { ready: Promise.resolve(), closed: Promise.resolve({ code: 1000, reason: '' }), close() {},
+      notifications: { async *[Symbol.asyncIterator]() {
+        yield { type: 'ready' };
+        await announced;
+        yield enrollment;
+        await new Promise(r => signal.addEventListener('abort', r, { once: true }));
+      } } };
+  };
+  const hosts = [syncHost(), syncHost()];
+  const tabs = [mockSession(), mockSession()];
+  for (const tab of tabs) tab.session.logId = logId;
+  const heard = [[], []];
+  const controls = tabs.map((tab, i) => participateApplication(tab.session, { peers: peersFor(hosts[i], { watchDiscovery: watch }), passiveDialDelayMs: 0,
+    onNotification: n => heard[i].push(n), async openDirectConnection() { throw new Error('unused'); } }));
+  try {
+    await tick(200);
+    announce();
+    for (let i = 0; i < 50 && !heard.every(list => list.some(n => n.type === 'changed')); i++) await tick(20);
+    assert.equal(tabs[0].session.identity.publicKey, tabs[1].session.identity.publicKey, 'one device key');
+    assert.equal(new Set(instances).size, 2, 'each tab watches as its own connection instance');
+    for (const [i, list] of heard.entries()) assert.deepEqual(list.find(n => n.type === 'changed'), enrollment, `tab ${i} heard the enrollment itself`);
+    assert.ok(hosts.every(host => host.requests.length > 0), 'each tab syncs with the host itself');
+  } finally {
+    for (const tab of tabs) tab.close();
+    for (const control of controls) await control.close();
+  }
 });

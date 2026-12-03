@@ -13,7 +13,7 @@ import { HttpError, intParam, json, readJson } from './http';
 import { newPageKey, sha256Hex } from './ids';
 import { serviceDescriptor } from './descriptor';
 import { authenticateAgent, localAgentGrant, requireAgentScope, type AgentPrincipal } from './access';
-import { pageAgents } from './agent-grants';
+import { isCustomAgentProfile, pageAgents, requireValidPageAgentHandle, setPageAgentProfile } from './agent-grants';
 import { closeAllHubSubscribers } from './hub-streams';
 import { handleCasMirror } from './cas-mirror';
 import { onboardingDescriptor } from './onboarding';
@@ -42,14 +42,25 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
   const method = req.method === 'HEAD' ? 'GET' : req.method;
   const principal = authenticateAgent(t, req);
   t.recordAccess();
+  if (rest === 'agent-profile' && method === 'PATCH') {
+    const body = await readJson(req, 4096);
+    return json(setPageAgentProfile(t, principal.agentId, body));
+  }
   if (PEER_ROUTE.test(rest)) {
     requireAgentScope(principal, 'participants:connect');
+    requireValidPageAgentHandle(t, principal.agentId);
     if (rest === 'peers/bootstrap' && method !== 'GET') requireAgentScope(principal, 'host:manage');
     return handlePeers(t, req, url, rest, principal);
   }
   if (rest === 'setup/watch') return upgradeSetupWatch(t, req, principal);
   if (rest === 'sync/control' || rest === 'sync/mailbox') {
     requireAgentScope(principal, 'participants:connect');
+    requireValidPageAgentHandle(t, principal.agentId);
+    return handleCasMirror(t, req, rest, principal);
+  }
+  // The page's CAS mirror: an agent uploads what it publishes or retains (`$publications` retain).
+  if (/^cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})$/u.test(rest)) {
+    requireAgentScope(principal, method === 'GET' ? 'participants:connect' : 'publication:write');
     return handleCasMirror(t, req, rest, principal);
   }
   if (rest === 'push' && method === 'POST') {
@@ -75,6 +86,7 @@ export function agentPageSummary(t: Tendril, agentId: string) {
     lifetime: t.db.get('lifetime', 'ad_hoc'),
     application: { id: selectedApplication(t).id }, claimed: t.db.get<string | null>('owner_account', null) !== null,
     expires_at: t.expiresAt(), scopes: grant?.scopes ?? [], granted_by: grant?.granted_by ?? null,
+    agent_handle: grant?.handle ?? null, agent_bio: grant?.bio ?? '', custom_handle: isCustomAgentProfile(t, agentId),
     primary_agent_id: roster.primary_agent_id, is_primary: roster.primary_agent_id === agentId, agents: roster.agents,
   };
 }
@@ -83,6 +95,7 @@ async function tendrilInfo(t: Tendril, agentId?: string) {
   const owner = ownerId && t.env.ACCOUNTS ? await t.env.ACCOUNTS.prepare('SELECT provider, login FROM identities WHERE account_id = ? ORDER BY created_at LIMIT 1')
     .bind(ownerId).first<{ provider: string; login: string }>() : null;
   const roster = pageAgents(t);
+  const grant = agentId ? localAgentGrant(t, agentId) : null;
   return {
     id: t.tid, name: t.db.get('name', 'Tendril'), subdomain: t.activeSubdomain(),
     page_url: t.mainPageUrl(), open_url: t.mainOpenUrl(), bare_url: t.barePageUrl(), fallback_page_url: t.mainPageUrl({ fallback: true }),
@@ -90,7 +103,7 @@ async function tendrilInfo(t: Tendril, agentId?: string) {
     application: selectedApplication(t), configured: applicationPrepared(t),
     expires_at: t.expiresAt(), owner, owner_account_id: ownerId, version: pointers(t), meta: tendrilMeta(t), lifecycle: lifecycleSummary(t),
     primary_agent_id: roster.primary_agent_id,
-    ...(agentId ? { is_primary: roster.primary_agent_id === agentId } : {}),
+    ...(agentId ? { is_primary: roster.primary_agent_id === agentId, agent_handle: grant?.handle ?? null, agent_bio: grant?.bio ?? '', custom_handle: isCustomAgentProfile(t, agentId) } : {}),
     agents: roster.agents,
   };
 }
@@ -264,7 +277,9 @@ route("POST", /^links$/, async (t, req) => {
   if (expiresIn !== null && !(expiresIn > 0)) throw new HttpError(400, "bad_request", "expires_in must be a positive number of seconds");
   const label = typeof b.label === "string" ? b.label.slice(0, 100) : null;
   const email = validOptionalEmail(b.email);
-  return json(t.renderLink(await t.createLink(b.role, label, expiresIn, true, undefined, email)), 201);
+  const view = typeof b.view === "string" ? b.view.trim() || null : null;
+  if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed $publications route: create the link, then setRoute link:<id> (tendril source route <slug> link:<id> <branch>)");
+  return json(t.renderLink(await t.createLink(b.role, label, expiresIn, true, undefined, email, view)), 201);
 });
 
 route("GET", /^links$/, (t) => json({ links: t.listLinks().filter((l) => l.role !== "display") }));
@@ -276,6 +291,7 @@ route("DELETE", /^links\/([^/]+)$/, (t, req, url, by, [id]) => {
   if (link.role === "display") throw new HttpError(403, "forbidden", "Only the owner can manage display links");
   t.db.run("DELETE FROM links WHERE id = ?", id);
   t.db.del(`link_email:${id}`);
+  t.db.del(`link_invite:${id}`);
   t.db.run("DELETE FROM guest_accounts WHERE link_id = ?", id);
   t.closeLinkSockets(id);
   return new Response(null, { status: 204 });

@@ -5,7 +5,7 @@
 import {
   evaluateFailover,
   messageDelivery,
-  parseAddressing,
+  parseAddressing, verifiedAgentHandle, normalizePublicKeyHex,
   watchAgentsPresence,
   watchAgentStreams,
 } from '../helpers/agent-requests.mjs';
@@ -19,6 +19,9 @@ export async function mountConnectedAgentChat({
   title = 'Assistant',
   layout = container ? 'embedded' : 'dock',
   open,
+  room: initialRoom = 'main',
+  extraAgents = null,
+  onNavigate,
   consentMode = 'auto',
   autoSendVoice = true,
   voiceOutput = 'browser',
@@ -34,17 +37,68 @@ export async function mountConnectedAgentChat({
   const stop = new AbortController();
   const lifetime = AbortSignal.any([stop.signal, session.signal].filter(Boolean));
   const optimistic = new Map();
-  let lastFeed = { messages: [], activity: [], receipts: {} };
+  let lastFeed = { messages: [], activity: [], rooms: {}, receipts: {} };
   let liveMap = {};
+  let activeRoom = initialRoom || 'main';
+  let dynamicAgents = typeof extraAgents === 'function' ? (extraAgents() ?? []) : (Array.isArray(extraAgents) ? extraAgents : []);
+  let admittedMembers = new Map(); // normalized pubkey hex -> { subject, accountId, label }
+  let myAccountId = null;
   let selectedTarget = null; // null = primary, agent.id = specific agent, '*' = @all
   let primaryOfflineSinceMs = null;
   let dismissedFailoverFor = null;
   let switchedFromPrimaryId = null;
   let refreshTail = Promise.resolve();
 
-  const currentRoster = () => runtime.agents?.snapshot?.() ?? { primary_agent_id: null, agents: [], can_manage: false };
-  const agentByKey = key => currentRoster().agents.find(a => a.public_key === key) ?? null;
+  const currentRoster = () => {
+    const base = runtime.agents?.snapshot?.() ?? { primary_agent_id: null, agents: [], can_manage: false };
+    const extra = typeof extraAgents === 'function' ? (extraAgents() ?? []) : dynamicAgents;
+    if (!Array.isArray(extra) || !extra.length) return base;
+    const seen = new Set(base.agents.map(a => String(a.handle ?? '').toLowerCase()));
+    const merged = [...base.agents];
+    for (const item of extra) {
+      const h = String(item?.handle ?? '').toLowerCase();
+      if (!h || seen.has(h)) continue;
+      seen.add(h);
+      merged.push({
+        id: item.id ?? `session:${h}`,
+        handle: h,
+        bio: item.bio ?? (item.harness ? `${item.harness}${item.machine ? ` · ${item.machine}` : ''}` : ''),
+        public_key: item.public_key ?? item.publicKey ?? '',
+        kind: item.kind ?? 'workspace',
+        is_primary: Boolean(item.is_primary ?? item.isPrimary),
+      });
+    }
+    return { ...base, agents: merged };
+  };
+  const agentByKey = key => {
+    const author = normalizePublicKeyHex(key);
+    return author ? currentRoster().agents.find(a => normalizePublicKeyHex(a.public_key) === author) ?? null : null;
+  };
+  const agentByHandle = handle => {
+    if (!handle) return null;
+    const h = String(handle).toLowerCase();
+    return currentRoster().agents.find(a => String(a.handle ?? '').toLowerCase() === h) ?? null;
+  };
   const agentById = id => currentRoster().agents.find(a => a.id === id) ?? null;
+
+  const refreshAdmissionMembers = async () => {
+    try {
+      const admission = typeof session.topic === 'function' ? await session.topic('$admission') : null;
+      const members = admission?.members && typeof admission.members === 'object' ? admission.members : null;
+      if (!members) return;
+      const next = new Map();
+      const myKey = session.identity?.publicKey;
+      for (const [pk, info] of Object.entries(members)) {
+        if (!info || typeof info !== 'object') continue;
+        const accountId = info.attested?.accountId ?? info.accountId ?? null;
+        const subject = info.subject ?? (info.agent ? 'agent' : 'device');
+        const label = info.attested?.name ?? info.attested?.email ?? info.label ?? (accountId ? `Member ${String(accountId).slice(-6)}` : null);
+        next.set(pk.toLowerCase(), { subject, accountId, label });
+        if (myKey && pk.toLowerCase() === myKey.toLowerCase() && accountId) myAccountId = accountId;
+      }
+      admittedMembers = next;
+    } catch { /* optional */ }
+  };
 
   const syncRosterToUi = () => {
     const roster = currentRoster();
@@ -75,15 +129,25 @@ export async function mountConnectedAgentChat({
 
   const renderFeed = () => {
     const roster = currentRoster();
-    const myKey = session.identity?.publicKey;
-    const chatMessages = lastFeed.messages.map(m => {
-      const sender = agentByKey(m.author);
-      const isUser = !sender && m.author === myKey;
-      const toHandles = (m.to ?? []).map(target => {
-        if (target === '*') return '*';
-        const hit = agentByKey(target);
-        return hit ? hit.handle : target.slice(0, 8);
-      });
+    const myKey = session.identity?.publicKey?.toLowerCase();
+    const sourceMessages = activeRoom === 'all'
+      ? lastFeed.messages
+      : (lastFeed.messages ?? []).filter(m => (m.room ?? 'main') === activeRoom);
+    const chatMessages = sourceMessages.map(m => {
+      const authorKey = String(m.author ?? '').toLowerCase();
+      const member = admittedMembers.get(authorKey) ?? null;
+      const explicitAgent = agentByHandle(verifiedAgentHandle(m, roster.agents));
+      const rosterAgent = explicitAgent ?? agentByKey(m.author);
+      const isAgent = Boolean(explicitAgent || rosterAgent || member?.subject === 'agent');
+      const isMe = !isAgent && (authorKey === myKey || (myAccountId !== null && member?.subject === 'device' && member?.accountId === myAccountId));
+      const isHumanTeammate = !isAgent && !isMe && member?.subject === 'device';
+      const toHandles = Array.isArray(m.toHandles) && m.toHandles.length
+        ? m.toHandles
+        : (m.to ?? []).map(target => {
+            if (target === '*') return '*';
+            const hit = agentByKey(target);
+            return hit ? hit.handle : target.slice(0, 8);
+          });
       let attachments;
       if (Array.isArray(m.attachments) && m.attachments.length > 0) {
         let refsById = {};
@@ -105,27 +169,31 @@ export async function mountConnectedAgentChat({
       }
       return {
         id: m.operationId || `${m.author}:${m.eventId}`,
-        role: isUser ? 'user' : 'agent',
+        role: isMe ? 'user' : isHumanTeammate ? 'member' : 'agent',
         text: m.text,
         at: m.atMs ?? undefined,
-        ...(isUser ? { status: messageDelivery(m, lastFeed) } : {}),
-        ...(sender ? {
-          senderHandle: sender.handle,
-          senderId: sender.id,
-          isPrimary: sender.id === roster.primary_agent_id || sender.is_primary,
+        ...(isMe ? { status: messageDelivery(m, lastFeed) } : {}),
+        ...(isHumanTeammate ? { senderLabel: member?.label || 'Teammate' } : {}),
+        ...(isAgent && rosterAgent ? {
+          senderHandle: rosterAgent.handle,
+          senderId: rosterAgent.id,
+          isPrimary: rosterAgent.id === roster.primary_agent_id || rosterAgent.is_primary,
         } : {}),
         ...(toHandles.length ? { toHandles } : {}),
         ...(attachments ? { attachments } : {}),
       };
     });
     for (const pending of optimistic.values()) {
+      if ((pending.room ?? 'main') !== activeRoom && activeRoom !== 'all') continue;
       if (!chatMessages.some(m => m.id === pending.id)) chatMessages.push(pending);
     }
     chat.setMessages(chatMessages);
 
     const activityItems = lastFeed.activity.map(item => {
-      const sender = agentByKey(item.author);
-      const toHandles = (item.to ?? []).map(t => t === '*' ? '*' : (agentByKey(t)?.handle ?? t.slice(0, 8)));
+      const sender = agentByHandle(verifiedAgentHandle(item, roster.agents)) ?? agentByKey(item.author);
+      const toHandles = Array.isArray(item.toHandles) && item.toHandles.length
+        ? item.toHandles
+        : (item.to ?? []).map(t => t === '*' ? '*' : (agentByKey(t)?.handle ?? t.slice(0, 8)));
       return {
         id: item.operationId || `${item.author}:${item.eventId}`,
         senderHandle: sender?.handle ?? item.author.slice(0, 8),
@@ -138,18 +206,23 @@ export async function mountConnectedAgentChat({
     updateFailoverBanner();
   };
 
-  const sendMessage = async ({ text, context, explicitTo, files }) => {
+  const sendMessage = async ({ text, context, explicitTo, explicitToHandles, files }) => {
     const roster = currentRoster();
     const messageText = String(text ?? '').trim() || (files?.length ? (files.length === 1 ? 'Sent an image' : `Sent ${files.length} images`) : '');
-    const parsed = parseAddressing(messageText, roster);
+    const parsed = parseAddressing(messageText, roster, { allowUnknownHandles: true });
     let to = explicitTo ?? parsed.to;
-    if (!explicitTo && to.length === 0 && selectedTarget) {
+    let toHandles = explicitToHandles ?? parsed.toHandles ?? [];
+    if (!explicitTo && !explicitToHandles && to.length === 0 && toHandles.length === 0 && selectedTarget) {
       if (selectedTarget === '*') {
         to = ['*'];
+        toHandles = ['*'];
       } else {
         const chosen = agentById(selectedTarget);
         const isPrimary = chosen && (chosen.id === roster.primary_agent_id || chosen.is_primary);
-        if (chosen && !isPrimary) to = [chosen.public_key];
+        if (chosen && !isPrimary) {
+          if (chosen.public_key) to = [chosen.public_key];
+          if (chosen.handle) toHandles = [chosen.handle.toLowerCase()];
+        }
       }
     }
     const operationId = crypto.randomUUID();
@@ -177,18 +250,23 @@ export async function mountConnectedAgentChat({
     }
     optimistic.set(operationId, {
       id: operationId,
+      room: activeRoom === 'all' ? 'main' : activeRoom,
       role: 'user',
       text: messageText,
       at: Date.now(),
       status: 'sending',
+      ...(toHandles.length ? { toHandles } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(context ? { contextLabel: typeof context === 'string' ? context : context.title || 'Card' } : {}),
     });
     renderFeed();
     try {
+      const targetRoom = activeRoom === 'all' ? 'main' : activeRoom;
       const payload = {
         channel: 'chat',
+        ...(targetRoom !== 'main' ? { room: targetRoom } : {}),
         to,
+        ...(toHandles.length ? { toHandles } : {}),
         text: body.slice(0, 8000),
         ...(attachments.length ? { attachments, data: JSON.stringify({ attachmentRefs }) } : {}),
       };
@@ -219,6 +297,7 @@ export async function mountConnectedAgentChat({
     autoSpeak,
     handsFreeLoop,
     onAttach,
+    ...(typeof onNavigate === 'function' ? { onNavigate } : {}),
     onSelectTarget(target) {
       selectedTarget = target;
       syncRosterToUi();
@@ -351,6 +430,7 @@ export async function mountConnectedAgentChat({
     const pending = refreshTail.then(async () => {
       if (lifetime.aborted) return;
       try {
+        await refreshAdmissionMembers();
         const result = await session.query('agentFeed', null);
         if (result?.value) {
           lastFeed = result.value;
@@ -412,6 +492,17 @@ export async function mountConnectedAgentChat({
 
   return Object.freeze({
     ...chat,
+    get room() { return activeRoom; },
+    setRoom(nextRoom) {
+      activeRoom = nextRoom || 'main';
+      renderFeed();
+    },
+    setExtraAgents(list) {
+      dynamicAgents = Array.isArray(list) ? list : [];
+      syncRosterToUi();
+      renderFeed();
+    },
+    sendMessage,
     refresh: refreshFeed,
     syncHostedMcp: () => hostedMcp?.syncNow?.() ?? Promise.resolve({ supported: false, uploaded: 0, merged: 0 }),
     done: changeLoop,

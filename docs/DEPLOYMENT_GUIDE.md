@@ -10,10 +10,10 @@ from its other participant before reporting it available.
 
 | Host | Actual lifetime | Durable state |
 | --- | --- | --- |
-| Existing cloud computer or foreground Node process | Until the process or computer stops | Workspace `.tendriller/` on retained private disk |
+| Existing cloud computer or foreground process | Until the process or computer stops | Workspace `.tendriller/` on retained private disk |
 | Turn-scoped sandbox | Only the current execution window; no future wake is implied | Retained private workspace or an explicitly verified device checkpoint |
 | Browser participant | While the supported browser owns the participant; closing it ends availability | That browser's IndexedDB/OPFS, subject to browser storage policy |
-| Linux systemd or macOS launchd | While the machine and configured service/user session run | Service-user-owned workspace `.tendriller/` |
+| Linux systemd or macOS launchd (Node or standalone SEA binary) | While the machine and configured service/user session run | Service-user-owned workspace `.tendriller/` |
 | Windows logon task | While the registered user is logged on and the task runs | That user's private workspace `.tendriller/` |
 | Container | While its orchestrator runs it | Volume mounted at `/app/.tendriller` |
 
@@ -34,11 +34,7 @@ include the `deploy/` directory beside `tendriller.json`. Retain that directory
 when extracting the kit. For an existing workspace, copy `deploy/` from the
 selected qualified kit into its root; no separate repository checkout is
 required. Those files are packaged directly from the maintained root `deploy/`
-sources, without a second maintained copy. Install the workspace's exact
-dependencies, register its agent and initialize at least one page first. Use
-**Node 24 or newer** for the starter, even though some portable Core modules
-support Node 22. Do not infer native/SQL compatibility from that lower package
-minimum.
+sources, without a second maintained copy. Install the workspace's exact dependencies, register its agent and initialize at least one page first. Run either the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node or `node_modules` required on the target host; point systemd/launchd/container entrypoints directly at `/usr/local/bin/tendril agent run`) or **Node 22.15 or newer** (`npm ci --ignore-scripts`).
 
 Run from the workspace directory:
 

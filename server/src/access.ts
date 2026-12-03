@@ -115,6 +115,15 @@ export async function readPageSession(t: Tendril, req: Request): Promise<PageSes
   return current && current.account_id === session.account_id && current.role === session.role ? current : null;
 }
 
+/**
+ * The account holds a current reader device on the page's log (`member_account_ids` meta, derived from the
+ * replayed log by `reconcileHostEffects`). That membership is the account's host access by the
+ * page's plain URL: one mechanism with on-log admission, no separate host-side list.
+ */
+export function accountIsPageMember(t: Tendril, accountId: string | null | undefined): boolean {
+  return typeof accountId === "string" && accountId.length > 0 && t.db.get<string[]>("member_account_ids", []).includes(accountId);
+}
+
 function localPagePrincipal(t: Tendril, identity: Omit<PagePrincipal, "kind" | "name">, key?: string): PagePrincipal | null {
   if (t.db.get("disabled", false)) return null;
   const link = t.db.cached(`access:link:${identity.linkId}`, () =>
@@ -123,14 +132,18 @@ function localPagePrincipal(t: Tendril, identity: Omit<PagePrincipal, "kind" | "
   if (identity.role === "display") {
     if (link.created_by_agent || !t.db.get("owner_account", null)) return null;
   } else if (identity.openPublic === true) {
-    if (identity.role !== "guest" || identity.accountId !== null || !t.db.get<boolean>("open_readers", false)) return null;
+    if (identity.role !== "guest" || !t.db.get<boolean>("open_readers", false)) return null;
+    if (identity.accountId !== null) {
+      const session = identity.sessionHash && localSession(t, identity.sessionHash);
+      if (!session || session.role !== "guest" || session.account_id !== identity.accountId || session.expires_at <= t.now()) return null;
+    }
   } else {
     const session = identity.sessionHash && localSession(t, identity.sessionHash);
     if (!session || session.account_id !== identity.accountId || session.role !== identity.role || session.expires_at <= t.now()) return null;
     if (identity.role === "owner" && identity.accountId !== t.db.get("owner_account", null)) return null;
     if (identity.role === "guest") {
       const targetLink = link.role === "owner" ? "__org__" : identity.linkId;
-      if (!t.db.cached(`access:guest:${JSON.stringify([identity.accountId, targetLink])}`, () =>
+      if (!(link.role === "owner" && accountIsPageMember(t, identity.accountId)) && !t.db.cached(`access:guest:${JSON.stringify([identity.accountId, targetLink])}`, () =>
         t.db.one("SELECT 1 FROM guest_accounts WHERE account_id=? AND link_id=? AND approved=1", identity.accountId, targetLink), ['guest_accounts'])) return null;
     }
   }
@@ -152,12 +165,13 @@ export async function freshPrincipal(t: Tendril, principal: Principal, pageKey?:
 /** Route ownership retains the agent identity for narrow revocation. Capacity
  * belongs to the human account (or, before claim, the creating agent), so adding
  * agents never multiplies an account's budget. */
-export function participantIdentity(t: Tendril, principal: Principal): { route: string; budget: string } {
+export function participantIdentity(t: Tendril, principal: Principal): { route: string; budget: string; openPublic?: boolean } {
   const current = currentPrincipal(t, principal);
   if (!current) throw new HttpError(403, 'forbidden', 'Peer participation requires an authenticated participant');
   if (current.kind === 'page' && current.openPublic === true && t.db.get<boolean>('open_readers', false)) {
-    const owner = t.db.get<string | null>('owner_account', null);
-    return { route: `public:${current.linkId}`, budget: owner ? `account:${owner}` : `public:${t.tid}` };
+    // Anonymous visitors share one budget of their own: never the owner account's, whose
+    // allowance grows with its admitted devices (`capacity.ts`).
+    return { route: `public:${current.linkId}`, budget: `public:${t.tid}`, openPublic: true };
   }
   if (current.kind === 'page' && (current.role === 'display' || !current.accountId))
     throw new HttpError(403, 'forbidden', 'Peer participation requires an authenticated participant');
@@ -178,8 +192,10 @@ export async function authenticateLocalPage(t: Tendril, req: Request, link: Link
       if (principal) return { principal, session };
     }
     if (t.db.get<boolean>("open_readers", false)) {
-      const openPrincipal = localPagePrincipal(t, { role: "guest", accountId: null, linkId: link.id, sessionHash: null, openPublic: true });
-      if (openPrincipal) return { principal: openPrincipal, session: null };
+      const guest = session?.role === "guest" ? session : null;
+      const openPrincipal = localPagePrincipal(t, { role: "guest", accountId: guest?.account_id ?? null,
+        linkId: link.id, sessionHash: guest?.hash ?? null, openPublic: true });
+      if (openPrincipal) return { principal: openPrincipal, session: guest };
     }
     throw new HttpError(401, "unauthorized", "Page sign-in required");
   }

@@ -2,6 +2,7 @@ import { PEER_RELAY_LIMITS as LIMITS, PEER_RELAY_PROTOCOL } from '../../contract
 import { accountActive, pageAccessAllowed, participantIdentity, freshPrincipal, type Principal } from './access';
 import { acquireRelayLease, getAccountEntitlements, quotaError, recordAccountUsage, releaseRelayLease } from './billing/entitlements';
 import { HttpError } from './http';
+import { requireLease } from './capacity';
 import type { Tendril } from './tendril';
 
 type Lane = 'reliable' | 'live';
@@ -241,12 +242,10 @@ export async function handleRelay(t: Tendril, req: Request, url: URL, principal:
     return value.ready || value.peerId === peerId && (value.owner !== owned || value.lane === lane) ||
       !(value.peerId === peerId && value.remotePeerId === remotePeerId || value.peerId === remotePeerId && value.remotePeerId === peerId);
   })) throw new HttpError(409, 'peer_channel_full', 'A relay pairs exactly two endpoints with two distinct lanes');
-  const sessionIds = new Set(sockets.map(ws => attachment(ws)!.session));
-  const budget = participantIdentity(t, principal).budget;
-  const ownedSessions = new Set(sockets.filter(ws => participantIdentity(t, attachment(ws)!.principal).budget === budget).map(ws => attachment(ws)!.session));
   const first = existing.length ? attachment(existing[0])! : null;
-  if (!first && sessionIds.size >= LIMITS.sessions || (!first || !ownedSessions.has(first.session)) && ownedSessions.size >= LIMITS.sessionsPerPrincipal)
-    throw new HttpError(429, 'peer_quota', 'The bounded relay directory is full');
+  // One relay session is one unit, whichever endpoints' sockets hold it.
+  await requireLease(t, principal, 'relay', sockets.map(ws => ({ principal: attachment(ws)!.principal, unit: attachment(ws)!.session })),
+    'peer_quota', 'The bounded relay directory is full', first?.session);
   const now = t.now();
   const sessionId = first?.session ?? crypto.randomUUID();
   let sessionLifetimeMs = LIMITS.lifetimeMs;

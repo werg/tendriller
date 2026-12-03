@@ -1,79 +1,302 @@
-import { mountListDetail, mountInlineReview, mountViewState } from './patterns.mjs';
-import { mountConnectionView } from '../connect-view.mjs';
+// A living gallery of @tendriller/kit/ui/design with realistic sample content: a shared
+// household pantry. It runs without a connection: a tiny in-memory session stands in for the
+// page session, and a simulated agent (@pantry-helper) answers ✨ Suggest requests using the
+// suggestion convention. Query flags: ?theme=light|dark, ?state=loading|empty|error, ?agent=off.
+import {
+  adoptDesign, el, icon, badge, chip, avatar, identityChip, setIdentityResolver, copyButton, hashChip, skeleton, whatsThis,
+  toast, confirmInPlace, timeAgo, mountProgressBar, mountProgressRing, mountAppShell, mountSheet, mountCollection, emptyState,
+  mountSmartInput, mountFieldEditor, localSuggestions, createRecents, createAgentSuggestions, renderValue, syncPillState, parseSuggestionReply,
+} from './design.mjs';
 
-const root = document.querySelector('#workspace');
-const node = (tag, text, className) => {
-  const result = document.createElement(tag); result.textContent = text;
-  if (className) result.className = className; return result;
-};
-if (new URL(location.href).searchParams.has('states')) {
-  document.querySelector('h1').textContent = 'Every state has a next step';
-  root.className = 'state-grid';
-  for (const state of [
-    { phase:'loading', title:'Loading episodes…', detail:'Your review workspace will appear here.' },
-    { phase:'empty', title:'No episodes yet', detail:'Import a training run to start your first review.', action:{ label:'Import a run', run() {} } },
-    { phase:'error', title:'Episodes could not be loaded', detail:'Your draft is safe. Check the connection and try again.', action:{ label:'Try again', run() {} } },
-  ]) {
-    const panel = document.createElement('div'); panel.className = 'sample'; root.append(panel);
-    mountViewState(panel).render(state);
-  }
-  const slot = document.createElement('div'); root.append(slot);
-  mountConnectionView(slot).render({
-    phase:'enrolling', title:'Setting up this browser…', detail:'Your app is preparing this browser. This takes a few seconds.',
-  });
-} else {
-  let records = [
-    { id:'episode-17', title:'The missing delivery', subtitle:'Episode 017 · 6 actions · Needs review', status:'review',
-      summary:'The agent checks the order, confirms the new delivery date, and asks before contacting the carrier.' },
-    { id:'episode-18', title:'A calendar conflict', subtitle:'Episode 018 · 4 actions · Reviewed', status:'reviewed',
-      summary:'The agent proposes two available times and keeps the original booking until the person chooses.' },
-    { id:'episode-19', title:'A clearer project brief', subtitle:'Episode 019 · 5 actions · Needs review', status:'review',
-      summary:'The agent turns a rough brief into a scoped plan with explicit open questions.' },
-  ];
-  const collection = mountListDetail(root, {
-    records, searchLabel:'Search episodes', filters:[['review','Needs review'],['reviewed','Reviewed']],
-    renderDetail(record, content) {
-      const status = node('span', record.status === 'review' ? 'Needs review' : 'Reviewed', 'tag');
-      content.append(status, node('span', 'Agent actions', 'tag'));
-      const summary = node('p', record.summary, 'episode-summary');
-      content.append(summary);
-      const heading = node('h3', 'What the agent did'), timeline = document.createElement('ol'); timeline.className = 'timeline';
-      for (const [title, body] of [
-        ['Understood the request', 'Identified the person’s goal and checked the available evidence.'],
-        ['Checked the source', 'Read the relevant record before proposing a change.'],
-        ['Asked before acting', 'Prepared a clear next step for the person to review.'],
-      ]) {
-        const item = document.createElement('li'); item.append(node('strong', title), node('span', body)); timeline.append(item);
-      }
-      content.append(heading, timeline);
-      const details = document.createElement('details'); details.className = 'context';
-      details.append(node('summary', 'System context · 18,000 characters'), node('p', 'Instruction context. '.repeat(900)));
-      content.append(details);
-      const related = node('p', 'Consumed by '), link = node('a', 'Customer support training run');
-      link.href = '?item=episode-18'; related.append(link); content.append(related);
-      const confirmSummary = ({ before, after }) => {
-        const current = records.find(item => item.id === record.id);
-        if (!current || current.summary !== before) throw Error('The summary changed. Inspect the current record before continuing.');
-        // Model a coherent live query: every record is a fresh snapshot object.
-        // It can arrive before the command callback confirms the accepted value.
-        records = records.map(item => ({ ...item, ...(item.id === record.id ? { summary:after } : {}) }));
-        collection.setRecords(records);
-        return { confirmed:true, value:after };
-      };
-      const editor = mountInlineReview(content, {
-        label:'Reviewer summary', value:record.summary,
-        // Demonstration only. In a connected app, capture the revision and
-        // original operation ID, then confirm the accepted applied result.
-        onSave:confirmSummary, onUndo:confirmSummary,
-      });
-      return {
-        update(next) {
-          record = next;
-          status.textContent = next.status === 'review' ? 'Needs review' : 'Reviewed';
-          summary.textContent = next.summary; editor.observe(next.summary);
-        },
-        close() { editor.close(); },
-      };
+const params = new URL(location.href).searchParams;
+const design = adoptDesign(document, { theme: params.get('theme') ?? undefined });
+const DAY = 864e5, now = Date.now();
+const ME = 'a1'.repeat(32), MAYA = '7c'.repeat(32), THEO = 'e4'.repeat(32), AGENT = '3f9b'.repeat(16);
+const people = { [ME]: { name: 'Sam', you: true }, [MAYA]: { name: 'Maya' }, [THEO]: { name: 'Theo' }, [AGENT]: { name: '@pantry-helper', kind: 'agent' } };
+setIdentityResolver(key => people[key] ?? null);
+
+// ─────────────────────────────────────────────── sample data
+let items = [
+  { id: 'oat-milk', icon: '🥛', name: 'Oat milk', place: 'Fridge', amount: 2, unit: 'cartons', expires: now + 3 * DAY, tags: ['breakfast', 'coffee'], by: MAYA, at: now - 2 * 3600e3, note: 'The barista one froths best. Keeps a week once opened.' },
+  { id: 'basmati', icon: '🍚', name: 'Basmati rice', place: 'Pantry', amount: 1.5, unit: 'kg', expires: now + 210 * DAY, tags: ['dinner'], by: THEO, at: now - 3 * DAY, note: '' },
+  { id: 'gerald', icon: '🫙', name: 'Sourdough starter “Gerald”', place: 'Fridge', amount: 1, unit: 'jar', expires: null, tags: ['baking'], by: ME, at: now - 26 * 3600e3, note: 'Feed on Sundays: 50 g flour, 50 g water. He is eleven months old and very proud.' },
+  { id: 'paprika', icon: '🌶️', name: 'Smoked paprika', place: 'Spice rack', amount: 1, unit: 'tin', expires: now + 400 * DAY, tags: ['spicy'], by: MAYA, at: now - 12 * DAY, note: '' },
+  { id: 'dumplings', icon: '🥟', name: 'Pork & chive dumplings', place: 'Freezer', amount: 24, unit: 'pieces', expires: now + 60 * DAY, tags: ['dinner', 'quick'], by: THEO, at: now - 5 * DAY, note: 'Steam 8 minutes, or pan-fry from frozen.' },
+  { id: 'maple', icon: '🍁', name: 'Maple syrup', place: 'Pantry', amount: 250, unit: 'ml', expires: now + 90 * DAY, tags: ['breakfast', 'baking'], by: ME, at: now - 40 * DAY, note: '' },
+  { id: 'eggs', icon: '🥚', name: 'Free-range eggs', place: 'Fridge', amount: 4, unit: 'eggs', expires: now + 1 * DAY, tags: ['breakfast'], by: MAYA, at: now - 9 * DAY, note: '' },
+];
+const PLACES = ['Fridge', 'Pantry', 'Freezer', 'Spice rack'];
+const soon = item => item.expires && item.expires - Date.now() < 4 * DAY;
+const card = item => ({
+  title: item.name, icon: item.icon,
+  subtitle: `${item.amount} ${item.unit} · ${item.place}`,
+  badge: soon(item) ? { text: 'Use soon', tone: 'warn' } : null,
+  tags: item.tags, at: item.at,
+});
+
+// ─────────────────────────────────────────────── in-memory session + simulated agent
+function createGallerySession() {
+  const subs = new Set(), statusListeners = new Set(), changeListeners = new Set();
+  let latestPresence = null, seq = 0;
+  const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, pendingOperations: 0, materializationError: null, extensions: { history: 'current' } };
+  const emit = (topic, payload, authorId) => {
+    const frame = { topic, payload, authorId, sessionId: 's-' + authorId.slice(0, 6), sequence: ++seq, issuedAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 };
+    if (topic === 'agent/presence') latestPresence = frame;
+    for (const s of subs) if (s.topics.includes(topic)) s.push(frame);
+  };
+  const feed = { messages: [], activity: [], rooms: {}, receipts: {} };
+  const session = {
+    identity: { publicKey: ME }, status,
+    onStatus(fn) { statusListeners.add(fn); return () => statusListeners.delete(fn); },
+    onChange(fn) { changeListeners.add(fn); return () => changeListeners.delete(fn); },
+    setStatus(patch) { Object.assign(status, patch); for (const fn of statusListeners) fn(status); },
+    async query(name) { return { value: name === 'agentFeed' ? feed : null }; },
+    async command(name, input, { operationId } = {}) {
+      if (name !== 'agentMessage') throw Error('UNKNOWN_COMMAND');
+      feed.activity.push({ author: ME, operationId, ...input });
+      window.gallery.requests.push(input);
+      if (agentOnline && input.to?.includes(AGENT)) answer(input, operationId);
+      return { operationId, materialized: async () => ({ outcome: 'applied' }) };
     },
-  });
+    signals: {
+      async send(topic, payload) { emit(topic, payload, ME); if (topic === 'agent/presence/ping' && agentOnline) announce(); },
+      subscribe({ topics = [], includeLatest, signal } = {}) {
+        const queue = [], waiters = [];
+        const sub = { topics, push: frame => (waiters.length ? waiters.shift()({ value: frame, done: false }) : queue.push(frame)) };
+        if (includeLatest && latestPresence && topics.includes('agent/presence')) queue.push(latestPresence);
+        subs.add(sub);
+        signal?.addEventListener('abort', () => { subs.delete(sub); for (const w of waiters.splice(0)) w({ done: true }); }, { once: true });
+        return { [Symbol.asyncIterator]: () => ({ next: () => (queue.length ? Promise.resolve({ value: queue.shift(), done: false }) : signal?.aborted ? Promise.resolve({ done: true }) : new Promise(r => waiters.push(r))) }) };
+      },
+    },
+  };
+  // The simulated agent: what `tendril agent run` or an LLM agent would answer.
+  let agentOnline = params.get('agent') !== 'off', beat, replies = 0;
+  const announce = () => emit('agent/presence', { consumerId: 'pantry', runId: 'r1', role: 'agent', topics: ['chat'], state: agentOnline ? 'listening' : 'stopped',
+    handle: 'pantry-helper', bio: 'Knows what is in the pantry', capabilities: ['chat', 'suggest'], isPrimary: true, startedAtMs: now, atMs: Date.now() }, AGENT);
+  const answer = (input, operationId) => {
+    const { suggest } = JSON.parse(input.data);
+    const name = String(suggest.context?.values?.name ?? suggest.context?.name ?? suggest.partial ?? '').toLowerCase();
+    const pickFor = {
+      name: () => (suggest.partial.toLowerCase().startsWith('oat') ? ['Oat milk (barista)', 'Rolled oats', 'Oat flour'] : ['Greek yoghurt', 'Cherry tomatoes', 'Sesame oil']),
+      place: () => [/milk|egg|yog|cheese/.test(name) ? 'Fridge' : /frozen|dumpling|ice/.test(name) ? 'Freezer' : /spice|pepper|cumin|paprika/.test(name) ? 'Spice rack' : 'Pantry'],
+      tags: () => (/milk|oat|egg/.test(name) ? ['breakfast', 'dairy-free', 'coffee'] : /rice|pasta|noodle/.test(name) ? ['dinner', 'staple', 'quick'] : ['snack', 'treat', 'weekend']),
+      note: () => [/milk|oat/.test(name) ? 'Keeps 7–10 days once opened. Shake before pouring.' : 'Store somewhere cool and dry; reseal after opening.'],
+      wish: () => ['Lemons', 'Fresh basil', 'Parmesan'],
+    }[suggest.field] ?? (() => ['Something tasty']);
+    const suggestions = pickFor().slice(0, suggest.want).map(value => ({ value, why: suggest.field === 'place' ? 'Where similar items usually live' : undefined }));
+    const reply = '```json\n' + JSON.stringify({ suggestions }) + '\n```';
+    // Alternate between the two reply paths a real agent may use.
+    setTimeout(() => {
+      if (replies++ % 2 === 0) emit('agent/stream', { messageAuthor: ME, messageOperationId: operationId, handle: 'pantry-helper', text: reply, done: true, atMs: Date.now() }, AGENT);
+      else { feed.activity.push({ author: AGENT, operationId: crypto.randomUUID(), channel: 'chat', room: 'suggest', text: reply, inReplyTo: { author: ME, operationId } }); for (const fn of changeListeners) fn(); }
+    }, 650);
+  };
+  const setAgent = on => { agentOnline = on; announce(); clearInterval(beat); if (on) beat = setInterval(announce, 10_000); };
+  queueMicrotask(() => setAgent(agentOnline));
+  return { session, setAgent, get agentOnline() { return agentOnline; } };
 }
+const fake = createGallerySession();
+const session = fake.session;
+window.gallery = { requests: [], session, setAgent: fake.setAgent, parseSuggestionReply };
+const agent = createAgentSuggestions(session);
+
+// ─────────────────────────────────────────────── shell + system tools
+const system = mountSheet({
+  path: '/system', title: id => ({ devices: 'Devices & access', branches: 'Versions of this page', diagnostics: 'Diagnostics', install: 'Use it offline', developer: 'Developer details' }[id] ?? 'Settings'),
+  render(id, body) {
+    const copy = {
+      devices: ['Who can open this pantry, and on which devices.', 'Templates mount mountDevices() here: invite someone, link your phone, remove a lost laptop.'],
+      branches: ['Try changes without disturbing everyone else.', 'Templates mount mountPageBranches() here.'],
+      diagnostics: ['If something feels off, this is where to look.', 'Templates mount mountDiagnosticsPanel() here, collapsed by default.'],
+      install: ['Add the pantry to your home screen; it works without a connection.', 'Templates offer the install prompt here.'],
+      developer: ['Protocol facts for the curious: operation IDs, keys, raw records.', 'Raw values belong here and nowhere else.'],
+    }[id] ?? ['', ''];
+    body.append(el('p', { style: 'margin-top:0;font-size:1.05rem' }, copy[0]), el('p.ds-muted', copy[1]));
+    if (id === 'developer') body.append(renderValue({ page: 'pantry', applicationId: 'c'.repeat(64), publicKey: ME, operationId: 'op-8f2c1e' }, { hide: null }));
+  },
+});
+const shell = mountAppShell(document.body, {
+  icon: '🧺', title: 'Pantry', subtitle: 'Shared with Maya and Theo',
+  menu: [
+    { section: 'This page' },
+    { label: 'Devices & access', hint: 'Invite people, link devices', icon: 'devices', run: () => system.open('devices') },
+    { label: 'Versions', hint: 'Branches and drafts', icon: 'branch', run: () => system.open('branches') },
+    { label: 'Use it offline', icon: 'download', run: () => system.open('install') },
+    '-',
+    { section: 'Behind the scenes' },
+    { label: 'Diagnostics', icon: 'pulse', run: () => system.open('diagnostics') },
+    { label: 'Developer details', icon: 'code', run: () => system.open('developer') },
+  ],
+});
+shell.bindSession(session);
+const main = shell.main;
+const section = (title, description, ...children) => el('section.ds-card', el('div.ds-section-head', el('div', el('h2', title), description ? el('p', description) : null)), ...children);
+
+// ─────────────────────────────────────────────── hero + gallery controls
+const seg = (name, options, value, onChange) => el('div.ds-seg', { role: 'radiogroup', 'aria-label': name }, options.map(([v, label]) => {
+  const input = el('input', { type: 'radio', name, value: v, checked: v === value });
+  input.addEventListener('change', () => onChange(v));
+  return el('label', input, label);
+}));
+const switchControl = (label, checked, onChange) => {
+  const input = el('input.ds-switch', { type: 'checkbox', role: 'switch', checked, 'aria-label': label });
+  input.addEventListener('change', () => onChange(input.checked));
+  return el('label.g-control', label, input);
+};
+const syncStatus = {
+  current: { connectedPeers: 1, pendingOperations: 0, extensions: { history: 'current' } },
+  syncing: { connectedPeers: 1, pendingOperations: 2, extensions: { history: 'current' } },
+  offline: { connectedPeers: 0, pendingOperations: 1, extensions: { history: 'unknown' } },
+  joining: { connectedPeers: 1, pendingOperations: 0, extensions: { history: 'awaiting-admission' } },
+};
+main.append(el('div.g-stack',
+  el('section.ds-card.g-hero',
+    el('span.ds-eyebrow', 'Tendriller design foundation'),
+    el('h2', 'A pantry the whole house shares'),
+    el('p', 'Every primitive in @tendriller/kit/ui/design, in one living page. Click a card, ask the helper for ideas, add something, then undo it.'),
+    el('div.g-controls',
+      el('span.g-control', 'Theme', seg('theme', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], design.theme, v => design.setTheme(v))),
+      el('span.g-control', 'Sync', seg('sync', [['current', 'Up to date'], ['syncing', 'Syncing'], ['offline', 'Offline'], ['joining', 'Joining']], 'current', v => session.setStatus(syncStatus[v]))),
+      switchControl('Helper online', fake.agentOnline, on => fake.setAgent(on)),
+      switchControl('Phone frame', false, on => document.body.classList.toggle('g-phone', on))))),
+);
+const stack = main.firstChild;
+
+// ─────────────────────────────────────────────── collection + detail sheet
+const detail = mountSheet({
+  path: '/pantry', title: id => items.find(i => i.id === id)?.name ?? 'Not in the pantry',
+  render(id, body, sheet) {
+    const item = items.find(i => i.id === id);
+    if (!item) { body.append(emptyState({ icon: 'search', title: 'This item is gone', body: 'Someone may have used it up. It is no longer in the pantry.' })); return; }
+    sheet.setSubtitle(`${item.place} · added ${new Date(item.at).toLocaleDateString()}`);
+    const view = () => {
+      body.replaceChildren(
+        el('div.g-detail-hero', el('span.g-big', { 'aria-hidden': 'true' }, item.icon), el('div', el('div.g-row', badge(item.place, 'accent', { dot: false }), soon(item) ? badge('Use soon', 'warn') : badge('Fresh', 'ok')),
+          el('p', { style: 'margin:.35rem 0 0' }, item.note || 'No notes yet.'))),
+        renderValue({ amount: item.amount, expires: item.expires, tags: item.tags, addedBy: item.by, addedAt: item.at, opened: Boolean(item.note), operationId: 'op-' + item.id },
+          { schema: { properties: { amount: { title: 'How much', unit: item.unit }, expires: { title: 'Best before', format: 'date-time' }, addedBy: { title: 'Added by', format: 'identity' }, addedAt: { title: 'Added' } } } }));
+      sheet.footer.replaceChildren(
+        el('button.ds-btn', { type: 'button', onclick: edit }, icon('edit'), 'Edit'),
+        el('button.ds-btn.ghost', { type: 'button', onclick: async event => {
+          if (!await confirmInPlace(event.currentTarget, { message: `Remove ${item.name}?`, confirmLabel: 'Remove' })) return;
+          const index = items.indexOf(item); items = items.filter(i => i !== item); collection.setItems(items); sheet.close();
+          toast(`${item.name} removed`, { undo: () => { items.splice(index, 0, item); collection.setItems([...items]); } });
+        } }, icon('trash'), 'Remove'));
+    };
+    const edit = () => {
+      body.replaceChildren(); sheet.footer.replaceChildren();
+      mountFieldEditor(body, { fields: fields(), value: { ...item, expires: item.expires ? new Date(item.expires).toISOString().slice(0, 10) : '' }, agent, submitLabel: 'Save changes',
+        cancel: { label: 'Cancel', run: view },
+        onSubmit(values) { Object.assign(item, values, { expires: values.expires ? Date.parse(values.expires) : null }); collection.setItems([...items]); view(); toast('Saved'); } });
+    };
+    view();
+  },
+});
+const collection = mountCollection(el('div'), {
+  items: params.get('state') === 'loading' ? null : params.get('state') === 'empty' ? [] : items,
+  href: item => detail.href(item.id), toCard: card, noun: ['item', 'items'], search: { placeholder: 'Search the pantry', fields: item => [item.place, item.note] },
+  filters: [{ id: 'all', label: 'Everything' }, { id: 'soon', label: 'Use soon', test: soon }, ...PLACES.map(p => ({ id: p, label: p, test: i => i.place === p }))],
+  sorts: [{ id: 'recent', label: 'Recently added', compare: (a, b) => b.at - a.at }, { id: 'soon', label: 'Use soonest', compare: (a, b) => (a.expires ?? Infinity) - (b.expires ?? Infinity) }, { id: 'az', label: 'A to Z', compare: (a, b) => a.name.localeCompare(b.name) }],
+  empty: { icon: '🧺', title: 'The pantry is empty', body: 'Add the first thing you have at home. Everyone you share with will see it.',
+    action: { label: 'Add an item', icon: 'plus', run: () => addForm.focus('name') },
+    suggestions: ['Eggs', 'Milk', 'Bread'].map(label => ({ label, run: () => { addForm.setValues({ name: label }); addForm.focus('name'); } })) },
+});
+if (params.get('state') === 'error') collection.setError({ title: 'The pantry didn’t load', detail: 'Your changes are safe on this device. We’ll keep trying in the background.', retry: () => collection.setItems(items) });
+const stateSeg = seg('state', [['filled', 'Filled'], ['loading', 'Loading'], ['empty', 'Empty'], ['error', 'Error']], params.get('state') ?? 'filled', v => {
+  if (v === 'filled') collection.setItems(items); else if (v === 'loading') collection.setLoading(true); else if (v === 'empty') collection.setItems([]);
+  else collection.setError({ title: 'The pantry didn’t load', detail: 'Your changes are safe on this device. We’ll keep trying in the background.', retry: () => collection.setItems(items) });
+});
+const layoutSeg = seg('layout', [['cards', 'Cards'], ['list', 'List']], 'cards', v => collection.setLayout(v));
+const collectionCard = section('What’s at home', 'Search, filter and sort. Every card opens its own page, so you can share a link to it.');
+collectionCard.querySelector('.ds-section-head').append(el('div.g-row', stateSeg, layoutSeg));
+collectionCard.append(collection.element);
+stack.append(collectionCard);
+
+// ─────────────────────────────────────────────── smart field editor (add)
+const recents = createRecents(['Lemons', 'Oat milk']);
+function fields() {
+  return [
+    { name: 'name', label: 'What is it?', type: 'text', required: true, placeholder: 'e.g. Oat milk', help: 'Start typing — we’ll finish names you’ve used before. Press Tab to accept.',
+      suggest: [localSuggestions(() => items, { pick: i => i.name, recent: recents.list })], requiredMessage: 'Give it a name so everyone can find it.' },
+    { name: 'place', label: 'Where does it live?', type: 'choice', options: PLACES, required: true, agentWant: 1 },
+    { name: 'amount', label: 'How much', type: 'number', unit: 'packs', min: 0, step: 1 },
+    { name: 'expires', label: 'Best before', type: 'date', hint: 'We’ll nudge everyone a few days before.' },
+    { name: 'tags', label: 'Tags', type: 'tags', options: [...new Set(items.flatMap(i => i.tags))], placeholder: 'breakfast, baking…' },
+    { name: 'note', label: 'Notes', type: 'multiline', placeholder: 'Anything the next person should know?' },
+    { name: 'remind', label: 'Remind me before it runs out', type: 'toggle', hint: 'A quiet nudge, never more than once a day.' },
+  ];
+}
+const addCard = section('Add to the pantry', 'Fields prefill from what you have, and the helper can suggest the rest. Nothing is applied until you pick it.');
+const addForm = mountFieldEditor(addCard, {
+  fields: fields(), agent, layout: 'grid', submitLabel: 'Add to pantry', value: { amount: 1 },
+  onSubmit(values) {
+    const item = { id: crypto.randomUUID(), icon: '🛒', name: values.name, place: values.place, amount: values.amount ?? 1, unit: 'packs', expires: values.expires ? Date.parse(values.expires) : null,
+      tags: values.tags ?? [], by: ME, at: Date.now(), note: values.note ?? '' };
+    items = [item, ...items]; collection.setItems(items); recents.add(values.name);
+    addForm.setValues({ name: '', note: '', tags: [] });
+    toast(`${item.name} added`, { undo: () => { items = items.filter(i => i !== item); collection.setItems(items); }, action: { label: 'Open', run: () => detail.open(item.id) } });
+  },
+});
+stack.append(addCard);
+
+// ─────────────────────────────────────────────── composer with ghost completion
+const shopping = el('div.g-shopping', { 'aria-live': 'polite' });
+const shoppingEmpty = el('p.ds-hint', 'Nothing on the list yet. Try typing “Le” and press Tab.');
+new MutationObserver(() => { shoppingEmpty.hidden = shopping.childElementCount > 0; }).observe(shopping, { childList: true });
+const addToList = value => {
+  const v = value.trim(); if (!v) return;
+  recents.add(v);
+  const c = chip(v, { onRemove: () => c.remove() }); shopping.append(c); composer.setValue('');
+};
+const composerCard = section('Shopping list', 'A composer with ghost completion from what’s in the pantry and recent values. Press Enter to add.');
+const composerBox = el('div.ds-composer');
+const composer = mountSmartInput(composerBox, { id: 'shop', placeholder: 'Add to the shopping list…', field: 'wish', chips: 'empty', compact: true,
+  providers: [localSuggestions(() => items, { pick: i => i.name, recent: recents.list }), agent.provider({ want: 3 })], onSubmit: addToList, onPick: s => addToList(s.value) });
+composerBox.append(el('div.ds-composer-row', el('span.ds-hint', 'Tab accepts the grey completion'), el('button.ds-btn.sm', { type: 'button', onclick: () => addToList(composer.value) }, icon('send'), 'Add')));
+composerCard.append(composerBox, el('div', { style: 'margin-top:.8rem' }, shoppingEmpty, shopping));
+stack.append(composerCard);
+
+// ─────────────────────────────────────────────── humane values
+const order = {
+  placedAt: new Date(now - 90 * 60e3).toISOString(), total: 46.8, weightKg: 7.25, delivered: false, items: ['Oat milk', 'Basmati rice', 'Lemons', 'Parmesan', 'Fresh basil'],
+  placedBy: MAYA, receipt: '9f3c2a71b0e4d5c8a6f1e2d3c4b5a69788f1e2d3', delivery: { window: 'Today, 6–8 pm', courier: 'Cargo bike', contactless: true },
+  operationId: 'op-2f8c91d4', $revision: 42,
+};
+const valuesCard = section('A restock order, for people', 'renderValue turns records into relative times, units, chips, identities and short copyable codes. Raw data only lives behind “Developer details”.',
+  el('div.g-two', renderValue(order, { labels: { placedAt: 'Ordered', weightKg: 'Weight', placedBy: 'Ordered by', receipt: 'Receipt' },
+    schema: { properties: { total: { format: 'currency', currency: 'EUR' }, weightKg: { unit: 'kg' } } } }),
+  el('div.g-mini', el('h3', 'How it reads'), el('ul.g-list',
+    el('li', el('span', 'Dates'), el('span.ds-muted', 'relative, exact on hover')), el('li', el('span', 'Keys & hashes'), el('span.ds-muted', 'short, coloured, click to copy')),
+    el('li', el('span', 'People'), el('span.ds-muted', 'names and avatars')), el('li', el('span', 'Protocol facts'), el('span.ds-muted', 'out of sight'))))));
+stack.append(valuesCard);
+
+// ─────────────────────────────────────────────── feedback + small parts
+const mini = (title, description, ...children) => el('div.ds-card.g-mini', el('h3', title), description ? el('p', description) : null, ...children);
+const progress = mountProgressBar(null, { value: .62, label: 'Weekly restock', detail: '5 of 8 items' });
+const ring = mountProgressRing(null, { value: .62, label: 'Weekly restock' });
+const clearBtn = el('button.ds-btn.secondary', { type: 'button' }, icon('trash'), 'Clear shopping list');
+clearBtn.addEventListener('click', async () => {
+  if (!shopping.childElementCount) { toast('The list is already empty', { icon: 'info' }); return; }
+  if (!await confirmInPlace(clearBtn, { message: 'Clear the list?', confirmLabel: 'Clear' })) return;
+  const removed = [...shopping.children]; shopping.replaceChildren();
+  toast('Shopping list cleared', { undo: () => shopping.append(...removed) });
+});
+stack.append(section('Little things that make it feel right', null, el('div.g-grid',
+  mini('Toasts', 'Short, kind, and with an Undo when something disappears.',
+    el('div.g-row', el('button.ds-btn', { type: 'button', onclick: () => toast('Maple syrup archived', { undo: () => toast('Maple syrup is back', { icon: 'undo' }) }) }, 'Archive with undo'),
+      el('button.ds-btn.secondary', { type: 'button', onclick: () => toast('Couldn’t reach Theo’s phone. We’ll retry.', { tone: 'danger' }) }, 'Show a problem'))),
+  mini('Ask in place', 'No pop-up dialogs: the question appears right where you clicked.', clearBtn),
+  mini('Progress', null, progress.element, el('div.g-row', ring.element, el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => { const v = Math.random(); progress.update(v); ring.update(v); } }, icon('refresh'), 'Restock'))),
+  mini('Status', null, el('div.g-row', badge('Fresh', 'ok'), badge('Use soon', 'warn'), badge('Expired', 'danger'), badge('Shared', 'info'), badge('Syncing', 'busy'), badge('Pantry', 'accent', { dot: false }))),
+  mini('People', 'Names when we know them, a stable colour always.',
+    el('div.g-row', identityChip(ME), identityChip(MAYA), identityChip(AGENT), identityChip('5d'.repeat(32))),
+    el('div.g-row', ...[ME, MAYA, THEO].map(k => avatar(k, { name: people[k].name, size: 'lg' })))),
+  mini('Time', null, el('ul.g-list', ...[['Gerald fed', now - 50e3], ['Milk opened', now - 3 * 3600e3], ['Big shop', now - 6 * DAY], ['Eggs expire', now + DAY]].map(([l, t]) => el('li', el('span', l), timeAgo(t))))),
+  mini('Copy & codes', null, el('div.g-row', copyButton('https://pantry.example/invite/7KQ2', { label: 'Copy invite link' }), hashChip('9f3c2a71b0e4d5c8a6f1e2d3c4b5a697'))),
+  mini('What’s this?', 'Explain a concept in one friendly sentence instead of a paragraph.',
+    el('div.g-row', el('span', 'Works offline'), whatsThis('Everything you change is saved on this device first, then shared when you’re back online.', { title: 'Works offline' }))),
+  mini('Loading', 'Skeletons hold the shape of what’s coming.', skeleton({ card: true }), skeleton({ lines: 2 })),
+  mini('Sync states', 'The header pill, in plain words.', el('ul.g-list', ...Object.entries(syncStatus).map(([k, s]) => el('li', el('span', syncPillState(s).label), el('span.ds-muted', k))))),
+)));
+stack.append(el('footer.g-foot', 'A specimen with sample data. In a template, feed real query results and wire actions to your commands.'));

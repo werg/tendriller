@@ -19,21 +19,21 @@ function fixture(t) {
     return { role, file, size: bytes.length, sha256: hash(bytes) };
   };
   // These synthetic bytes test identity matching; package execution is qualified separately.
-  const components = ['sdk', 'runtime', 'engine', 'tools', 'authority', 'session', 'session-sql-browser', 'starter'].map(role => artifact(role, role + '.tgz', 'current-' + role));
+  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter'].map(role => artifact(role, role + '.tgz', 'current-' + role));
   const body = { format: 'tendriller-release-composition-v1', version: '0.3.0-test', contract: 3, core: source,
-    runtime: 'e'.repeat(64), profiles:FIRST_APP_PROFILES, chronolog:Object.fromEntries(['authority','session','session-sql-browser'].map(role=>[role,{repository:'werg/chronolog',source:'c'.repeat(40),sourceTree:'d'.repeat(40),dirty:false}])), components };
+    runtime: 'e'.repeat(64), profiles: FIRST_APP_PROFILES, chronolog: Object.fromEntries(['authority', 'session'].map(role => [role, { repository: 'werg/chronolog', source: 'c'.repeat(40), sourceTree: 'd'.repeat(40), dirty: false }])), components };
   const composition = { ...body, id: hash(JSON.stringify(body)) };
-  const extras = [artifact('composition', 'composition.json', JSON.stringify(composition)), artifact('first-app', 'tendriller-first-app-0.3.0-test.tgz', 'complete-kit'), artifact('first-app-sql','tendriller-first-app-sql-0.3.0-test.tgz','sql-kit')];
+  const extras = [artifact('composition', 'composition.json', JSON.stringify(composition)), artifact('first-app', 'tendriller-first-app-0.3.0-test.tgz', 'complete-kit')];
+  const firstApp = { file: 'tendriller-first-app-0.3.0-test.tgz', profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild@0.28.2' };
   const manifest = { format: 'tendriller-core-release', version: body.version, contract: 3, source_commit: source.source,
     source_tree: source.sourceTree, runtime: body.runtime, composition: { file: 'composition.json', id: composition.id },
-    first_app:{file:'tendriller-first-app-0.3.0-test.tgz',profile:'events',packages:FIRST_APP_PROFILES.events.packages,build_dependency:'esbuild@0.28.2'}, first_apps:{sql:{file:'tendriller-first-app-sql-0.3.0-test.tgz',profile:'sql',packages:FIRST_APP_PROFILES.sql.packages,build_dependency:'esbuild@0.28.2'}}, artifacts: [...components, ...extras] };
+    first_app: firstApp, first_apps: { sql: firstApp }, artifacts: [...components, ...extras] };
   writeFileSync(join(root, 'dist/manifest.json'), JSON.stringify(manifest));
   writeFileSync(join(root, 'test/artifacts/current.tgz'), 'current-session');
   writeFileSync(join(root, 'test/artifacts/old.tgz'), 'old-session');
   writeFileSync(join(root, 'test/artifacts/authority.tgz'), 'current-authority');
   writeFileSync(join(root, 'package.json'), JSON.stringify({ version: body.version,
     devDependencies: { '@chronolog/peer-session': 'file:test/artifacts/current.tgz', '@chronolog/authority': 'file:test/artifacts/authority.tgz' } }));
-  mkdirSync(join(root,'scripts'));writeFileSync(join(root,'scripts/sql-browser-session.json'),JSON.stringify({archive:'dist/session-sql-browser.tgz',sha256:hash('current-session-sql-browser')}));
   return { root, source, qualified: reviewComposition(root, { source }) };
 }
 function readiness(origin, composition, mode = 'open') {

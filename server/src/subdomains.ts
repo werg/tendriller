@@ -92,6 +92,33 @@ export function subdomainPlanAllowed(ent: Pick<AccountEntitlements, "unlimitedHo
   return ent.unlimitedHost || ent.quotas.customSubdomains === null || ent.quotas.customSubdomains > 0;
 }
 
+/**
+ * True when `subdomain` is a collision-free semantic label tied to `tendrilId` (`<slug>-<id4>`,
+ * e.g. `tendriller-hub-ij6v`). Semantic labels are free on every tier and never consume paid
+ * vanity-subdomain slots, while un-suffixed vanity names remain Pro/Team/Self-Hosted.
+ */
+export function isSemanticPageSubdomain(subdomain: string | null | undefined, tendrilId: string): boolean {
+  if (!subdomain || !TENDRIL_ID_RE.test(tendrilId)) return false;
+  const suffix = `-${tendrilId.slice(0, 4)}`;
+  return subdomain.endsWith(suffix) && subdomain.length >= suffix.length + 2;
+}
+
+/** Derive a DNS-safe semantic subdomain `<slug>-<id4>` from a page slug/name and tendril ID. */
+export function semanticPageSubdomain(rawLabel: string | null | undefined, tendrilId: string, env: Env): string | null {
+  if (!rawLabel || !TENDRIL_ID_RE.test(tendrilId)) return null;
+  const slug = rawLabel
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32)
+    .replace(/-+$/g, "");
+  if (slug.length < 2) return null;
+  const candidate = `${slug}-${tendrilId.slice(0, 4)}`;
+  return normalizePageSubdomain(candidate, env);
+}
+
 /** Validate and normalize a user- or agent-supplied page subdomain label. Returns null if invalid or reserved. */
 export function normalizePageSubdomain(raw: string, env: Env): string | null {
   const slug = raw.trim().toLowerCase();
@@ -146,8 +173,9 @@ export async function resolveSubdomainRequest(
   if (!label) return null;
   const row = await lookupSubdomainLabel(env, label);
   if (!row) return null;
-  const ent = await cachedAccountEntitlements(env, row.account_id).catch(() => null);
-  const entitlementOk = Boolean(ent && subdomainPlanAllowed(ent));
+  const semantic = isSemanticPageSubdomain(row.subdomain, row.tendril_id);
+  const ent = semantic ? null : await cachedAccountEntitlements(env, row.account_id).catch(() => null);
+  const entitlementOk = semantic || Boolean(ent && subdomainPlanAllowed(ent));
   return { record: row, host: url.hostname.toLowerCase(), entitlementOk };
 }
 
@@ -237,18 +265,18 @@ export async function validateSubdomainForNewPage(
   if (!subdomainPlanAllowed(ent)) {
     throw planRequiredSubdomainError(env, ent.plan);
   }
-  const [takenSub, takenId, countRow] = await Promise.all([
+  const [takenSub, takenId, subRows] = await Promise.all([
     env.ACCOUNTS.prepare("SELECT tendril_id FROM page_subdomains WHERE subdomain = ?").bind(slug).first(),
     env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE id = ?").bind(slug).first(),
     !ent.unlimitedHost && ent.quotas.customSubdomains !== null
-      ? env.ACCOUNTS.prepare("SELECT COUNT(*) AS n FROM page_subdomains WHERE account_id = ?").bind(accountId).first<{ n: number }>()
+      ? env.ACCOUNTS.prepare("SELECT subdomain, tendril_id FROM page_subdomains WHERE account_id = ?").bind(accountId).all<{ subdomain: string; tendril_id: string }>()
       : Promise.resolve(null),
   ]);
   if (takenSub || takenId) {
     throw new HttpError(409, "subdomain_in_use", `The subdomain "${slug}" is already taken. Choose another unique name.`);
   }
   if (!ent.unlimitedHost && ent.quotas.customSubdomains !== null) {
-    const used = countRow?.n ?? 0;
+    const used = (subRows?.results ?? []).filter(r => !isSemanticPageSubdomain(r.subdomain, r.tendril_id)).length;
     if (used >= ent.quotas.customSubdomains) {
       throw quotaError({
         env,
@@ -267,7 +295,7 @@ export async function validateSubdomainForNewPage(
 
 /**
  * Assign, rename, reassign/swap, or remove (`rawSubdomain = null | ""`) a page's named subdomain.
- * Atomically updates D1 (`page_subdomains`) and mirrors the subdomain onto the affected page Durable Object(s).
+ * D1 commits the binding and its mirror revision atomically. Failed deliveries are retried by the scheduled Worker.
  */
 export async function setPageSubdomain(
   env: Env,
@@ -300,28 +328,11 @@ async function updatePageSubdomain(
   ).bind(tendrilId, accountId).first<{ id: string }>();
   if (!page) throw new HttpError(404, "not_found", "Page not found in your account.");
 
-  const syncDo = async (targetId: string, subdomain: string | null): Promise<SubdomainUpdateResult> => {
-    const stub = env.TENDRIL.get(env.TENDRIL.idFromName(targetId));
-    const res = await stub.fetch(new Request("https://tendril.internal/account/subdomain", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-account-id": accountId,
-      },
-      body: JSON.stringify({ subdomain, by }),
-    }));
-    if (!res.ok) {
-      const err = await res.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
-      throw new HttpError(res.status, err?.error?.code ?? "unavailable", err?.error?.message ?? "Could not update page subdomain.");
-    }
-    return await res.json() as SubdomainUpdateResult;
-  };
-
   // Clearing a subdomain is always permitted (even after a downgrade to Free).
   if (rawSubdomain === null || rawSubdomain.trim() === "") {
     await env.ACCOUNTS.prepare("DELETE FROM page_subdomains WHERE tendril_id = ? AND account_id = ?")
       .bind(tendrilId, accountId).run();
-    return await syncDo(tendrilId, null);
+    return await syncSubdomainMirror(env, tendrilId, accountId, by);
   }
 
   const slug = normalizePageSubdomain(rawSubdomain, env);
@@ -333,8 +344,9 @@ async function updatePageSubdomain(
     );
   }
 
+  const semantic = isSemanticPageSubdomain(slug, tendrilId);
   const ent = await getAccountEntitlements(env, accountId);
-  if (!subdomainPlanAllowed(ent)) {
+  if (!semantic && !subdomainPlanAllowed(ent)) {
     throw planRequiredSubdomainError(env, ent.plan);
   }
 
@@ -343,7 +355,7 @@ async function updatePageSubdomain(
   ).bind(tendrilId).first<{ subdomain: string; created_at: number }>();
 
   if (existingForPage?.subdomain === slug) {
-    return await syncDo(tendrilId, slug);
+    return await syncSubdomainMirror(env, tendrilId, accountId, by);
   }
 
   const [takenSub, takenId] = await Promise.all([
@@ -375,12 +387,13 @@ async function updatePageSubdomain(
     displaced = { tendril_id: takenSub.tendril_id, created_at: takenSub.created_at };
   }
 
-  // Reassigning an existing name from another page in this account never increases the account's slot count.
-  if (!existingForPage && !displaced && !ent.unlimitedHost && ent.quotas.customSubdomains !== null) {
-    const usedRow = await env.ACCOUNTS.prepare(
-      "SELECT COUNT(*) AS n FROM page_subdomains WHERE account_id = ?",
-    ).bind(accountId).first<{ n: number }>();
-    const used = usedRow?.n ?? 0;
+  // Reassigning an existing name or assigning a free semantic `<slug>-<id4>` name never consumes a paid vanity slot.
+  const existingIsVanity = existingForPage ? !isSemanticPageSubdomain(existingForPage.subdomain, tendrilId) : false;
+  if (!semantic && !existingIsVanity && !displaced && !ent.unlimitedHost && ent.quotas.customSubdomains !== null) {
+    const rows = await env.ACCOUNTS.prepare(
+      "SELECT subdomain, tendril_id FROM page_subdomains WHERE account_id = ?",
+    ).bind(accountId).all<{ subdomain: string; tendril_id: string }>();
+    const used = (rows.results ?? []).filter(r => !isSemanticPageSubdomain(r.subdomain, r.tendril_id)).length;
     if (used >= ent.quotas.customSubdomains) {
       throw quotaError({
         env,
@@ -399,24 +412,18 @@ async function updatePageSubdomain(
   const swappedSubdomain = displaced && options.swap && existingForPage ? existingForPage.subdomain : null;
 
   try {
-    if (displaced && swappedSubdomain && existingForPage) {
-      // Atomic 2-page swap in a single D1 batch transaction: neither name is ever unbound.
-      await env.ACCOUNTS.batch([
-        env.ACCOUNTS.prepare("DELETE FROM page_subdomains WHERE tendril_id IN (?, ?) AND account_id = ?")
-          .bind(tendrilId, displaced.tendril_id, accountId),
-        env.ACCOUNTS.prepare("INSERT INTO page_subdomains (subdomain, account_id, tendril_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-          .bind(slug, accountId, tendrilId, displaced.created_at, now),
-        env.ACCOUNTS.prepare("INSERT INTO page_subdomains (subdomain, account_id, tendril_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-          .bind(swappedSubdomain, accountId, displaced.tendril_id, existingForPage.created_at, now),
-      ]);
-    } else if (displaced && existingForPage) {
-      // Atomic move onto a page that already held another name: release target's old name & move `slug` in one transaction.
-      await env.ACCOUNTS.batch([
-        env.ACCOUNTS.prepare("DELETE FROM page_subdomains WHERE tendril_id = ? AND account_id = ?")
-          .bind(tendrilId, accountId),
-        env.ACCOUNTS.prepare("UPDATE page_subdomains SET tendril_id = ?, updated_at = ? WHERE subdomain = ? AND account_id = ? AND tendril_id = ?")
-          .bind(tendrilId, now, slug, accountId, displaced.tendril_id),
-      ]);
+    if (displaced && existingForPage) {
+      // Verify both bindings in the same statement that takes over the target page's unique slot.
+      const move = env.ACCOUNTS.prepare(`UPDATE OR REPLACE page_subdomains SET tendril_id = ?, updated_at = ?
+        WHERE subdomain = ? AND account_id = ? AND tendril_id = ?
+          AND EXISTS (SELECT 1 FROM page_subdomains WHERE subdomain = ? AND account_id = ? AND tendril_id = ?)`)
+        .bind(tendrilId, now, slug, accountId, displaced.tendril_id, existingForPage.subdomain, accountId, tendrilId);
+      const result = swappedSubdomain
+        ? (await env.ACCOUNTS.batch([move, env.ACCOUNTS.prepare(
+          "INSERT INTO page_subdomains (subdomain, account_id, tendril_id, created_at, updated_at) SELECT ?, ?, ?, ?, ? WHERE changes() = 1",
+        ).bind(swappedSubdomain, accountId, displaced.tendril_id, existingForPage.created_at, now)]))[0]
+        : await move.run();
+      if (!result.meta.changes) throw new HttpError(409, "subdomain_in_use", "A page name changed concurrently. Retry the request.");
     } else if (displaced) {
       // Atomic move from displaced page -> target page with zero gap.
       const res = await env.ACCOUNTS.prepare(
@@ -442,40 +449,48 @@ async function updatePageSubdomain(
     throw err;
   }
 
-  try {
-    const targetResult = await syncDo(tendrilId, slug);
-    if (displaced) {
-      await syncDo(displaced.tendril_id, swappedSubdomain);
-    }
-    return {
-      ...targetResult,
-      ...(displaced ? { previous_tendril_id: displaced.tendril_id } : {}),
-      ...(swappedSubdomain ? { swapped_subdomain: swappedSubdomain } : {}),
-    };
-  } catch (err) {
-    // Roll back D1 if DO sync fails so D1 and DO stay consistent.
-    if (displaced) {
-      const restoreStmts = [
-        env.ACCOUNTS.prepare("DELETE FROM page_subdomains WHERE tendril_id IN (?, ?) AND account_id = ?")
-          .bind(tendrilId, displaced.tendril_id, accountId),
-        env.ACCOUNTS.prepare("INSERT INTO page_subdomains (subdomain, account_id, tendril_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-          .bind(slug, accountId, displaced.tendril_id, displaced.created_at, now),
-        ...(existingForPage
-          ? [env.ACCOUNTS.prepare("INSERT INTO page_subdomains (subdomain, account_id, tendril_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-              .bind(existingForPage.subdomain, accountId, tendrilId, existingForPage.created_at, now)]
-          : []),
-      ];
-      await env.ACCOUNTS.batch(restoreStmts).catch(() => {});
-      await syncDo(tendrilId, existingForPage?.subdomain ?? null).catch(() => {});
-      await syncDo(displaced.tendril_id, slug).catch(() => {});
-    } else if (existingForPage) {
-      await env.ACCOUNTS.prepare(
-        "UPDATE page_subdomains SET subdomain = ?, updated_at = ? WHERE tendril_id = ? AND account_id = ?",
-      ).bind(existingForPage.subdomain, now, tendrilId, accountId).run().catch(() => {});
-    } else {
-      await env.ACCOUNTS.prepare("DELETE FROM page_subdomains WHERE tendril_id = ? AND subdomain = ?")
-        .bind(tendrilId, slug).run().catch(() => {});
-    }
-    throw err;
+  const targetResult = await syncSubdomainMirror(env, tendrilId, accountId, by);
+  if (displaced) await syncSubdomainMirror(env, displaced.tendril_id, accountId, by);
+  return {
+    ...targetResult,
+    ...(displaced ? { previous_tendril_id: displaced.tendril_id } : {}),
+    ...(swappedSubdomain ? { swapped_subdomain: swappedSubdomain } : {}),
+  };
+}
+
+async function syncSubdomainMirror(env: Env, targetId: string, accountId: string, by: string): Promise<SubdomainUpdateResult> {
+  const db = env.ACCOUNTS!;
+  // Also reconcile an unchanged assignment or an already clear page on explicit retry.
+  await db.prepare("INSERT OR IGNORE INTO subdomain_mirror_queue (tendril_id) VALUES (?)").bind(targetId).run();
+  const binding = await db.prepare(
+    "SELECT q.revision, s.subdomain FROM subdomain_mirror_queue q LEFT JOIN page_subdomains s USING (tendril_id) WHERE q.tendril_id = ?",
+  ).bind(targetId).first<{ revision: number; subdomain: string | null }>();
+  const stub = env.TENDRIL.get(env.TENDRIL.idFromName(targetId));
+  // Another request may already have delivered and acknowledged this revision.
+  const path = binding ? "subdomain" : "summary";
+  const res = await stub.fetch(new Request(`https://tendril.internal/account/${path}`, {
+    method: binding ? "POST" : "GET",
+    headers: { "Content-Type": "application/json", "x-account-id": accountId },
+    ...(binding ? { body: JSON.stringify({ ...binding, by }) } : {}),
+  }));
+  if (!res.ok) {
+    const err = await res.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+    throw new HttpError(res.status, err?.error?.code ?? "unavailable", err?.error?.message ?? "Could not update page subdomain.");
   }
+  if (binding) await db.prepare("DELETE FROM subdomain_mirror_queue WHERE revision = ?").bind(binding.revision).run();
+  const result = await res.json() as SubdomainUpdateResult;
+  return { id: targetId, subdomain: result.subdomain, page_url: result.page_url, open_url: result.open_url,
+    bare_url: result.bare_url, fallback_page_url: result.fallback_page_url, fallback_bare_url: result.fallback_bare_url };
+}
+
+export async function reconcileSubdomainMirrors(env: Env): Promise<void> {
+  if (!env.ACCOUNTS) return;
+  const rows = await env.ACCOUNTS.prepare(
+    "SELECT q.tendril_id, q.revision, t.owner_account FROM subdomain_mirror_queue q JOIN tendrils t ON t.id = q.tendril_id WHERE t.owner_account IS NOT NULL ORDER BY q.last_attempt, q.revision LIMIT 24",
+  ).all<{ tendril_id: string; revision: number; owner_account: string }>();
+  if (rows.results.length === 0) return;
+  await env.ACCOUNTS.batch(rows.results.map(row => env.ACCOUNTS!.prepare(
+    "UPDATE subdomain_mirror_queue SET last_attempt = ? WHERE revision = ?",
+  ).bind(Date.now(), row.revision)));
+  await Promise.all(rows.results.map(row => syncSubdomainMirror(env, row.tendril_id, row.owner_account, "subdomain reconciliation")));
 }

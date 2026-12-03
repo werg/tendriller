@@ -148,10 +148,15 @@ describe('public application onboarding', () => {
     const primaryAction = /<a\b[^>]*\bclass="button"[^>]*>/.exec(html)?.[0];
     expect(primaryAction).toContain(`href="${BASE}${guidePath}"`);
     expect(html).toContain('Agent instructions');
-    for (const slug of ['claude-code', 'codex', 'antigravity', 'meta-muse', 'instinct', 'openai-dots', 'claude-duet', 'grokbot', 'openclaw', 'hermes']) {
-      expect(html, slug).toContain(`href="${BASE}/agents/${slug}"`);
-      expect(html, slug).toContain(`href="${BASE}/agents/${slug}.md"`);
-    }
+    // Homepage replaces the per-agent link grid with a direct prompt builder (no dummy email, no homepage hop).
+    expect(html).toContain('id="prompt-email"');
+    expect(html).toContain('id="prompt-idea"');
+    expect(html).toContain('id="prompt-text"');
+    expect(html).toContain(`${BASE}/api/readiness`);
+    expect(html).toContain(`${BASE}/.well-known/tendriller.json`);
+    expect(html).not.toContain('you@example.com');
+    expect(html).not.toContain('owner@example.com');
+    expect(html).not.toContain('class="plat-grid"');
     const head = await req('/', { method: 'HEAD', anonymous: true });
     expect(head.status).toBe(200);
     expectDiscoveryLinks(head);

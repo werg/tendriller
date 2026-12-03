@@ -131,9 +131,8 @@ export async function qualifyFirstAppPublication({ page, pageUrl, publicationGat
           return progress.phase;
         }, { timeout: 30_000 }).toBe('held');
         assert.equal(progress.id, gateId); assert.equal(progress.matched, 1);
-        await page.locator('#new').click(); await page.locator('#note').fill(browserText);
+        await page.locator('#note').fill(browserText);
         await page.locator('#submit').click();
-        await expect(page.locator('#operation-status')).toContainText('Materialized locally: accepted', { timeout: 30_000 });
         await expect(page.locator('#notes')).toContainText(browserText, { timeout: 30_000 });
         await expect.poll(() => { alive(); return observed(browserText); }, { timeout: 30_000 }).toBe(true);
         progress = await gate('status');
@@ -235,7 +234,7 @@ export async function qualifyFirstAppPublication({ page, pageUrl, publicationGat
       return false;
     }), true, 'The explicit switch must load the selected signed document.');
     await expect(page.locator('#public-key')).toHaveValue(browserDevice, { timeout: 30_000 });
-    await expect(page.locator('#connection-status')).toContainText('Local signing and storage ready', { timeout: 60_000 });
+    await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 60_000 });
     await expect.poll(async () => (await peer.request('participation-log')).current.peers,
       { timeout: 30_000 }).toContain(browserDevice);
     await expect(page.locator('#notes')).toContainText(nativeText, { timeout: 30_000 });

@@ -68,6 +68,7 @@ export async function publishAssetGraph(
         action: 'publish',
         entry,
         files,
+        treeRoot: `cas:sha256-${'7'.repeat(64)}`,
         ...(previous ? { expectedRevision: previous.revision } : {}),
       },
     }],

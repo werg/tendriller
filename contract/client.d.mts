@@ -46,6 +46,8 @@ export interface PageClient {
   /** Accepts a URL string or URL; a Request object is refused. */
   fetch(url: URL | RequestInfo, init?: RequestInit): Promise<Response>;
   info(): Promise<Record<string, unknown>>;
+  /** Set this agent's page-specific @handle and optional bio without changing other pages. */
+  setAgentProfile(profile: { handle?: string; bio?: string }, options?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
   setSubdomain(subdomain: string | null, options?: { reassign?: boolean; swap?: boolean; signal?: AbortSignal }): Promise<SubdomainResult>;
   /** Free this page's active slot; host data and every device copy are kept. */
   archive(options?: { signal?: AbortSignal }): Promise<PageLifecycleResult>;
@@ -61,6 +63,11 @@ export interface AgentClient {
   self(options?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
   updateProfile(body: { handle?: string; bio?: string }, options?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
   checkSubdomain(name: string, options?: { pageId?: string; signal?: AbortSignal }): Promise<SubdomainCheckResult>;
+  readonly home: {
+    get(options?: { signal?: AbortSignal }): Promise<{ home: { account: { id: string; name: string | null; subdomain: string | null; bare_url: string; updated_at: number } | null; orgs: Array<{ scope: string; display_name: string; id: string; name: string | null; subdomain: string | null; bare_url: string; updated_at: number }> } }>;
+    set(input: { pageId: string; org?: string }, options?: { signal?: AbortSignal }): Promise<{ home: { account: { id: string; name: string | null; subdomain: string | null; bare_url: string; updated_at: number } | null; orgs: Array<{ scope: string; display_name: string; id: string; name: string | null; subdomain: string | null; bare_url: string; updated_at: number }> } }>;
+    clear(input?: { org?: string }, options?: { signal?: AbortSignal }): Promise<{ home: { account: { id: string; name: string | null; subdomain: string | null; bare_url: string; updated_at: number } | null; orgs: Array<{ scope: string; display_name: string; id: string; name: string | null; subdomain: string | null; bare_url: string; updated_at: number }> } }>;
+  };
   reportVersions(versions: import('./broadcasts.mjs').ClientVersions, options?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
   broadcasts(options?: { audience?: import('./broadcasts.mjs').BroadcastAudience; since?: number; verifyKeys?: readonly import('./broadcasts.mjs').BroadcastPublicJwk[] | 'discover'; etag?: string | null; signal?: AbortSignal }): Promise<import('./broadcasts.mjs').BroadcastFeedResult>;
   broadcastKeys(options?: { signal?: AbortSignal }): Promise<{ issuer: string; keys: import('./broadcasts.mjs').BroadcastPublicJwk[] }>;
@@ -68,7 +75,7 @@ export interface AgentClient {
   readonly pages: {
     list(options?: PageListOptions): Promise<AgentPageList>;
     all(options?: Omit<PageListOptions, 'cursor'>): AsyncIterable<AgentPage>;
-    create(body?: { name?: string; slug?: string; mode?: 'interactive' | 'dashboard'; application?: { id: string }; subdomain?: string }, options?: { signal?: AbortSignal }): Promise<AgentPage>;
+    create(body?: { name?: string; slug?: string; mode?: 'interactive' | 'dashboard'; application?: { id: string }; subdomain?: string; semantic_subdomain?: boolean; icon?: string; theme_color?: string; agent_handle?: string; agent_bio?: string }, options?: { signal?: AbortSignal }): Promise<AgentPage>;
   };
   page(id: string, options?: { applicationId?: string }): PageClient;
   readonly hub: AgentHub;

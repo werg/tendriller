@@ -3,6 +3,7 @@ import { createAdmission, enrollEarly, isFirstVisit, openPageGenesis } from '@te
 import { receiveBrowserPageFork } from '@tendriller/core/browser-branches';
 import { decodePageFork } from '@tendriller/core/branches';
 import { authorityRecordBytes } from '@tendriller/core/authority';
+import { publishSeededRelease } from '@tendriller/core/publication';
 import { decodeRecord } from '@chronolog/peer-session';
 
 const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((value, index) => value === b[index]);
@@ -180,12 +181,10 @@ export async function finalizeFirstBrowserGenesis({ session, opened }) {
   try {
     if (opened.seededVersion?.files?.length && typeof session.publishRelease === 'function') {
       const pubState = session.topic?.('$publications');
-      if (!pubState || (pubState.revision ?? 0) === 0) {
-        await session.publishRelease({
-          entry: opened.seededVersion.entry || 'index.html',
-          files: opened.seededVersion.files,
-          operationId: `browser-first-v${opened.seededVersion.version}`,
-        });
+      if (!Object.values(pubState?.branches ?? {}).some(branch => (branch?.revision ?? 0) > 0)) {
+        // Signed with the deploy's treeRoot: peers address, retain and recover its files through
+        // it (`@tendriller/core/publication-blobs`).
+        await publishSeededRelease(session, opened.seededVersion, { operationId: `browser-first-v${opened.seededVersion.version}` });
         // The session's host sync-v3 link pushes the signed release with its next facts.
       }
     }

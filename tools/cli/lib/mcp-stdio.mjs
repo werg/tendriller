@@ -205,9 +205,62 @@ const TOOL_SPECS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'page_devices',
+    description: 'Admitted devices and agents of this page (with their account and role), pending sign-ins awaiting approval (paranoid pages, unknown accounts; `accountRole` is the role an already-member account\'s new device would get), invites and paranoid mode.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'device_approve',
+    description: 'Approve a pending device (see page_devices). A new device of an account that is already a member joins at that account\'s role; anyone else as a writer unless `role` says otherwise. Administrator only.',
+    inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{64}$' }, role: { type: 'string', enum: ['reader', 'writer', 'admin'] } }, required: ['publicKey'], additionalProperties: false },
+  },
+  {
+    name: 'device_remove',
+    description: 'Remove one device or agent (or deny a pending one) and rotate the page key. Administrator only.',
+    inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{64}$' } }, required: ['publicKey'], additionalProperties: false },
+  },
+  {
+    name: 'account_remove',
+    description: 'Remove every device of one account (its role ends; a new device of it is no longer admitted automatically) and rotate the page key. Administrator only.',
+    inputSchema: { type: 'object', properties: { accountId: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['accountId'], additionalProperties: false },
+  },
+  {
+    name: 'seals_inspect',
+    description: 'Inspect kernel-enforced $seals (reducer pins, frozen/append-only paths, and $seals.specs verification gates), topic closedImports/verifications bindings, and verification audit status on this page.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'seals_spec_set',
+    description: 'Install or monotonically tighten a kernel-enforced $seals.specs verification gate on a topic (action: sealSpec) with a stable operationId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        spec: { type: 'object', description: 'sealSpec payload ({ topic, specId, kind, specRef, engineRef, obligations, governance?, onRefuted?, verifierKeys?, threshold?, buildEngineRef?, scope?, attestations? }).' },
+        operationId: { type: 'string', minLength: 1, maxLength: 512 },
+        wait: { type: 'string', enum: ['stored', 'materialized', 'retained', 'finalized'], default: 'materialized' },
+      },
+      required: ['spec', 'operationId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verifications_audit',
+    description: 'Recompute and audit active topic verification derivations on this page off the fast path, reporting any output mismatches or skipped derivations.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
 ];
 // Every page-scoped tool takes `page`; the agent program attaches to that page only.
 const GLOBAL_TOOLS = new Set(['pages_list', 'pages_search', 'page_archive', 'page_restore', 'page_pin', 'system_broadcasts', 'platform_changelog']);
+// Source tools come from the shared contract table (`@tendriller/core/source-tools`), loaded lazily
+// so the standalone CLI has no top-level core import.
+let sourceToolsModule;
+const loadSourceTools = () => (sourceToolsModule ??= import('@tendriller/core/source-tools'));
+/** Every local tool: the page and agent tools below plus the shared source tools. */
+export async function listTools() {
+  const { sourceToolDescriptors } = await loadSourceTools();
+  return [...TOOLS, ...sourceToolDescriptors({ page: PAGE })];
+}
 export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool : { ...tool, inputSchema: { ...tool.inputSchema,
   properties: { page: PAGE, ...tool.inputSchema.properties }, required: ['page', ...(tool.inputSchema.required ?? [])] } });
 
@@ -222,8 +275,8 @@ async function observeSubmission(operation, wait, signal) {
 
 const invalid = message => Object.assign(new Error(message), { code: 'invalid_arguments' });
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-function validateArguments(name, args) {
-  const spec = TOOLS.find(tool => tool.name === name)?.inputSchema;
+function validateArguments(name, args, tools) {
+  const spec = tools.find(tool => tool.name === name)?.inputSchema;
   if (!spec) throw Object.assign(new Error(`Unknown local MCP tool: ${name}`), { code: 'unknown_tool' });
   if (!plain(args) || Object.keys(args).some(key => !Object.hasOwn(spec.properties, key)) ||
       (spec.required ?? []).some(key => !Object.hasOwn(args, key))) throw invalid('Invalid tool arguments');
@@ -276,6 +329,18 @@ function validateArguments(name, args) {
     if (typeof args.method !== 'string' || !args.method.trim() || args.method.length > 128) throw invalid('method required');
     if (args.timeoutMs !== undefined && (!Number.isSafeInteger(args.timeoutMs) || args.timeoutMs < 500 || args.timeoutMs > 60_000)) throw invalid('timeoutMs must be 500..60000');
   }
+  if ((name === 'device_approve' || name === 'device_remove') && (typeof args.publicKey !== 'string' || !/^[0-9a-f]{64}$/u.test(args.publicKey)))
+    throw invalid('publicKey must be the device\'s 64-hex public key (see page_devices)');
+  if (name === 'device_approve' && args.role !== undefined && !['reader', 'writer', 'admin'].includes(args.role)) throw invalid('role must be reader, writer or admin');
+  if (name === 'account_remove' && (typeof args.accountId !== 'string' || !args.accountId.trim() || args.accountId.length > 256)) throw invalid('Supply the account id (see page_devices)');
+  if (name === 'seals_spec_set') {
+    if (!plain(args.spec) || typeof args.spec.topic !== 'string' || !args.spec.topic.trim() || typeof args.spec.specId !== 'string' || !args.spec.specId.trim()) {
+      throw invalid('spec must be an object with non-empty topic and specId');
+    }
+    if (typeof args.operationId !== 'string' || !args.operationId.trim() || args.operationId.length > 512 || /[\u0000-\u001f\u007f]/u.test(args.operationId)) {
+      throw invalid('operationId required');
+    }
+  }
   if (args.wait !== undefined && !['stored', 'materialized', 'retained', 'finalized'].includes(args.wait)) throw invalid('wait must be stored, materialized, retained or finalized');
   if (args.stopOnError !== undefined && typeof args.stopOnError !== 'boolean') throw invalid('stopOnError must be boolean');
 }
@@ -321,12 +386,12 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       });
     }
     if (message.method === 'ping') return ok({});
-    if (message.method === 'tools/list') return ok({ tools: TOOLS });
+    if (message.method === 'tools/list') return ok({ tools: await listTools() });
     if (message.method === 'tools/call') {
       const name = message.params?.name;
       if (!plain(message.params) || typeof message.params.name !== 'string') return err(-32602, 'Invalid tool call');
       const args = message.params.arguments ?? {};
-      try { validateArguments(name, args); } catch (error) { return toolErr(error.code, error.message); }
+      try { validateArguments(name, args, await listTools()); } catch (error) { return toolErr(error.code, error.message); }
       signal.throwIfAborted();
       if (name === 'pages_list') {
         const self = typeof pages.self === 'function' ? pages.self() : null;
@@ -438,6 +503,82 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       }
       if (name === 'state_query') {
         return toolOk(await session.query(args.query, args.input ?? null));
+      }
+      if (name === 'page_devices') {
+        const state = await session.extensions.call('admission.state', []);
+        return toolOk({ page: args.page, phase: state.phase, paranoid: state.paranoid, administrator: state.administrator,
+          members: state.members, pending: state.pending, invites: state.invites });
+      }
+      if (name === 'device_approve') {
+        const role = args.role === 'admin' ? { writer: true, administrator: true } : args.role === 'writer' ? { writer: true } : args.role === 'reader' ? { writer: false } : {};
+        return toolOk(await session.extensions.call('admission.approve', [args.publicKey, role]));
+      }
+      if (name === 'device_remove') return toolOk(await session.extensions.call('admission.remove', [args.publicKey]));
+      if (name === 'account_remove') return toolOk(await session.extensions.call('admission.removeAccount', [args.accountId]));
+      if (name === 'seals_inspect') {
+        const base = typeof session.seals === 'function' ? session.seals() : { reducers: {}, paths: {} };
+        const rawSeals = typeof session.topic === 'function' ? session.topic('$seals') : null;
+        const rawReducers = typeof session.topic === 'function' ? session.topic('$reducers') : null;
+        const specs = rawSeals && typeof rawSeals === 'object' && rawSeals.specs && typeof rawSeals.specs === 'object' ? rawSeals.specs : {};
+        const bindings = {};
+        if (rawReducers && typeof rawReducers === 'object' && rawReducers.topics && typeof rawReducers.topics === 'object') {
+          for (const [topic, b] of Object.entries(rawReducers.topics)) {
+            if (!b || typeof b !== 'object') continue;
+            if (b.closedImports === true || (b.verifications && typeof b.verifications === 'object' && Object.keys(b.verifications).length > 0)) {
+              bindings[topic] = {
+                module: b.module,
+                ...(b.closedImports === true ? { closedImports: true } : {}),
+                ...(b.verifications ? { verifications: b.verifications } : {}),
+              };
+            }
+          }
+        }
+        return toolOk({
+          page: args.page,
+          ...base,
+          specs,
+          bindings,
+          audit: {
+            mismatches: session.verificationAuditMismatches ?? session.status?.verificationAuditMismatches ?? [],
+            skipped: session.verificationAuditSkipped ?? session.status?.verificationAuditSkipped ?? [],
+          },
+        });
+      }
+      if (name === 'seals_spec_set') {
+        try {
+          const op = await session.submit({
+            visibility: 'public',
+            operationId: args.operationId,
+            updates: [{ topic: '$seals', input: { action: 'sealSpec', ...args.spec } }],
+          });
+          return toolOk(await observeSubmission(op, args.wait ?? 'materialized', signal));
+        } catch (error) {
+          return toolOk(await uncertain(session, args.operationId, error));
+        }
+      }
+      if (name === 'verifications_audit') {
+        if (typeof session.auditTopicVerifications !== 'function') {
+          return toolErr('verification_audit_unavailable', 'Verification auditing is unavailable on this session.');
+        }
+        const mismatches = await session.auditTopicVerifications({ respectMode: false, onlyUnseen: false });
+        return toolOk({
+          page: args.page,
+          ok: mismatches.length === 0,
+          mismatches,
+          skipped: session.verificationAuditSkipped ?? session.status?.verificationAuditSkipped ?? [],
+        });
+      }
+      const sourceTools = await loadSourceTools();
+      if (sourceTools.sourceTool(name)) {
+        const { page: _page, ...sourceArgs } = args;
+        const { createSourceRepo } = await import('@tendriller/core/source');
+        return toolOk(await sourceTools.runSourceTool(name, createSourceRepo(session), sourceArgs, {
+          async dryRunReducer(path, source) {
+            const { dryRunReducerUpgrade } = await import('@chronolog/peer-session');
+            const dry = await dryRunReducerUpgrade({ specifier: `@app/${path}`, source });
+            if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
+          },
+        }));
       }
       if (name === 'signal_send') {
         await session.signals.send(args.topic, args.payload, args.ttlMs === undefined ? {} : { ttlMs: args.ttlMs });

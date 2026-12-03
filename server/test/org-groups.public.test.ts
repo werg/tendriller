@@ -14,6 +14,7 @@ import {
   type JsonValue,
   type SigningIdentity,
 } from '@chronolog/peer-session';
+import { decodeRecord } from '@chronolog/authority';
 import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { syncRequest } from './sync-v3';
@@ -21,6 +22,7 @@ import { create, inDO, req } from './helpers';
 import { sha256Hex } from '../src/ids';
 import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from '../src/groups/org-groups';
 import { applyPlanToAccount } from '../src/billing/entitlements';
+import { attestDevice } from '../src/admissions';
 
 const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
 
@@ -195,7 +197,7 @@ it('admin-signed group policy admits verified org members seamlessly on the page
   const aliceHtml = await (await req(h.page_url, { anonymous: true, headers: { Cookie: alicePageCookie } })).text();
   expect(aliceHtml).toContain('"viewerRole":"guest"');
 
-  // Alice enrolls her device -> host signs companion tendriller-group-attestation-v1
+  // Alice enrolls her device -> her host attestation carries the page-named verified group
   const aliceDev = await createSigningIdentity();
   const aliceWrap = await generateWrapKeyPair();
   const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
@@ -209,11 +211,14 @@ it('admin-signed group policy admits verified org members seamlessly on the page
   });
   expect(enrollRes.status).toBe(200);
 
-  // Check _tendril/groups exposes the companion signed group attestation for Alice's device
-  const grpState = await (await req(`${h.page_url}_tendril/groups`)).json() as {
-    group_attestations: Array<{ payload: { publicKey: string; group: string; ruleId: string } }>;
-  };
-  expect(grpState.group_attestations.some(a => a.payload.publicKey === aliceDev.publicKey && a.payload.group === 'github-team:acme/eng')).toBe(true);
+  // Her pending admission is the ordinary host attestation, naming the group the page's rule names
+  // (the one group record an administrator admits her by: `groups`, not a companion attestation).
+  const pending = await (await req(`${h.page_url}_tendril/peers/enrollment`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'admissions' }),
+  })).json() as { pending: { record: string }[] };
+  const payloads = pending.pending.map(r => (decodeRecord(authorityRecordBytes(r)) as { payload: { publicKey: string; groups?: string[] } }).payload);
+  expect(payloads.find(p => p.publicKey === aliceDev.publicKey)?.groups).toEqual(['github-team:acme/eng']);
+  expect(Object.keys(await (await req(`${h.page_url}_tendril/groups`)).json() as object).sort()).toEqual(['departures', 'refreshes', 'rules']);
 
   // Now Alice is removed from Acme/eng via GitHub webhook -> instant host gate!
   (env as any).GITHUB_ORG_WEBHOOK_SECRET = 'gh-org-webhook-test-secret';
@@ -240,4 +245,61 @@ it('admin-signed group policy admits verified org members seamlessly on the page
   // Confirm owner session was NOT touched (guardrail)
   const ownerOk = await req(`${h.page_url}_tendril/groups`);
   expect(ownerOk.status).toBe(200);
+});
+
+/** An administrator's `$admission` op admitting or removing a member, as its session signs it. */
+async function memberOp(applicationId: string, signer: SigningIdentity, input: JsonValue) {
+  const signed = await signOperationCore({
+    version: 1,
+    logId: hexToBytes(applicationId),
+    author: hexToBytes(signer.publicKey),
+    operationId: crypto.randomUUID(),
+    authorTimestampMs: BigInt(Date.now()),
+    nonce: crypto.getRandomValues(new Uint8Array(16)),
+    visibility: 'public',
+    updates: [{ topic: '$admission', input }],
+  }, signer.privateKey);
+  return authorityRecord(encodeSignedOperation(signed));
+}
+
+it('an account that is a member on the log opens the page by its plain URL on a new device; removing its devices ends that', async () => {
+  const h = await create({ name: 'Shared notes' });
+  const { ownerId, applicationId } = await initPageAuthority(h);
+  const sync = (op: { record: string }) => syncRequest((scope, body) => req(`${h.page_url}_tendril/sync/${scope}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body,
+  }), 'control', [authorityRecordBytes(op)]);
+  const bob = await createUserWithGitHub(5151, 'bob-reader', 'bob@example.test');
+  const key = new URL(h.page_url).pathname.split('/')[2]!;
+  const openPlainUrl = async () => {
+    const auth = await req(`/auth/page?tendril=${h.id}&key=${key}`, { anonymous: true, headers: { Cookie: bob.cookie }, redirect: 'manual' });
+    if (auth.status !== 303) return { status: auth.status, cookie: null };
+    const redeem = await req(auth.headers.get('Location')!, { anonymous: true, redirect: 'manual' });
+    return { status: redeem.status, cookie: redeem.headers.get('Set-Cookie')?.split(';')[0] ?? null };
+  };
+
+  // Not a member: the page's plain URL belongs to another account.
+  expect((await openPlainUrl()).status).toBe(403);
+
+  // An administrator admits Bob's first device (as an invite would) with its host attestation.
+  const device = await createSigningIdentity();
+  const wrap = await generateWrapKeyPair();
+  const attestation = await inDO(h.id, t => attestDevice(t, { accountId: bob.accountId, publicKey: device.publicKey, wrapKey: wrap.publicKeyHex, commit() {} }));
+  const admitted = await sync(await memberOp(applicationId, ownerId, { action: 'setMember', attestation: attestation as unknown as JsonValue,
+    member: { publicKey: device.publicKey, wrapKey: wrap.publicKeyHex, reader: true, writer: false, administrator: false, publisher: false, subject: 'device', label: 'Bob laptop' } }));
+  expect(admitted.reply!.accepted).toBe(1);
+  expect(await inDO(h.id, t => t.db.get<string[]>('member_account_ids', []))).toContain(bob.accountId);
+
+  // A new device of Bob's account (only his sign-in, no invite link) opens the plain URL as a guest.
+  const opened = await openPlainUrl();
+  expect(opened.status).toBe(303);
+  const html = await (await req(h.page_url, { anonymous: true, headers: { Cookie: opened.cookie! } })).text();
+  expect(html).toContain('"viewerRole":"guest"');
+
+  // Removing his last device ends the account's access by the plain URL.
+  const removed = await sync(await memberOp(applicationId, ownerId, { action: 'removeMember', publicKey: device.publicKey }));
+  expect(removed.reply!.accepted).toBe(1);
+  expect(await inDO(h.id, t => t.db.get<string[]>('member_account_ids', []))).not.toContain(bob.accountId);
+  expect((await openPlainUrl()).status).toBe(403);
+  const after = await req(h.page_url, { anonymous: true, headers: { Cookie: opened.cookie! }, redirect: 'manual' });
+  expect(after.status).not.toBe(200);
 });

@@ -2,14 +2,45 @@
 // Portable QuickJS-NG + sqlite-cas.wasm, and atomic `$admission` + `$keys` admission.
 import { bytesToHex, createApplicationSession, describeApplication, encodeSignedOperation, genesisLogId, hexToBytes, verifySignedOperation } from '@chronolog/peer-session';
 import { createApplicationOwner } from '@chronolog/peer-session/worker';
+import { createNodeReducerHost } from '@chronolog/peer-session/native';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
-import { createAdmission, openPageGenesis } from '@tendriller/core/admission';
+import { composeOwnerExtensions, createAdmission, openPageGenesis } from '@tendriller/core/admission';
+import { createSourceOwnerExtensions } from '@tendriller/core/source';
 import { participateNativeApplication } from '@tendriller/core/native-rtc';
 import { watchApplicationSetup } from '@tendriller/core/setup';
 import { createHash } from 'node:crypto';
 import { superviseParticipant } from './participant-lifecycle.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
+
+// Every page of the agent program runs its reducer calls on the same two worker threads, so a long
+// call never stalls the program's sync, admissions or signing (idle workers never keep it alive).
+// The threads start once a page has opened: compiling both while the program opens its pages (often
+// while a browser tab boots against it, the cold-agent bench) tripled that tab's boot; calls before
+// then run in process.
+const REDUCER_WORKERS_AFTER_OPEN_MS = 1_500;
+let reducerHost, reducerStart, openPages = 0;
+function acquireReducerHost() {
+  openPages += 1;
+  return reducerHost ??= createNodeReducerHost({ deferStart: true });
+}
+function startReducerWorkersSoon() {
+  if (reducerStart || !reducerHost || openPages <= 0) return;
+  reducerStart = setTimeout(() => {
+    reducerStart = undefined;
+    if (openPages > 0) reducerHost?.start?.();
+  }, REDUCER_WORKERS_AFTER_OPEN_MS);
+  reducerStart.unref?.();
+}
+async function releaseReducerHost() {
+  openPages = Math.max(0, openPages - 1);
+  if (openPages > 0) return;
+  clearTimeout(reducerStart);
+  reducerStart = undefined;
+  const host = reducerHost;
+  reducerHost = undefined;
+  await host?.close?.();
+}
 
 export function publicationControl(context, definition) {
   return Object.freeze({
@@ -24,7 +55,11 @@ export function publicationControl(context, definition) {
         receipt: await context.host.peers.publication(saved.opId),
       } : null;
     },
-    async preparePublication({ operationId, entry = 'index.html', files }) {
+    async preparePublication({ operationId, entry = 'index.html', files, treeRoot }) {
+      // Every release names its files' chronolog-tree/v1 (the publications reducer refuses one without).
+      if (typeof treeRoot !== 'string' || !/^cas:sha256-[0-9a-f]{64}$/u.test(treeRoot)) {
+        throw Object.assign(Error('A publication names its files\' treeRoot (@tendriller/core/publication preparePublication).'), { code: 'publication_tree_root_required' });
+      }
       const name = `pub-v2-${digest(operationId)}.json`;
       const saved = await context.readPrivate(name, true);
       if (saved) {
@@ -53,6 +88,8 @@ export function publicationControl(context, definition) {
             action: 'publish',
             entry,
             files,
+            // How peers address, retain and recover the files once the host prunes this version.
+            treeRoot,
             ...(previous ? { previous: previous.opId, expectedRevision: previous.revision } : {}),
           },
         }],
@@ -74,7 +111,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
     throw Object.assign(Error(`Run npm run init -- ${context.page.slug} first; browser reads and Save never require the agent`), { code: 'native_page_init_required' });
   }
   const device = await context.openDevice({ create: true });
-  let session, participation, lifecycle, admission;
+  let session, participation, lifecycle, admission, acquiredHost = false;
   try {
     const opened = await openPageGenesis({
       store: device.store,
@@ -93,6 +130,8 @@ export async function openNativePage(context, { definition, imports, topics, ass
     const mirrorUrl = pageUrl
       ? new URL('_tendril', pageUrl).href.replace(/\/+$/u, '')
       : null;
+    const hostForSession = acquireReducerHost();
+    acquiredHost = true;
     session = await createApplicationSession({
       device,
       applicationId: context.page.applicationId,
@@ -101,6 +140,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
       ...(mirrorUrl ? { casMirrors: [mirrorUrl] } : {}),
       ...(epochKeys ? { epochKeys } : {}),
       definition,
+      reducerHost: hostForSession,
     });
     // A never-opened agent store starts from the host's member-sealed control bundle (judged under
     // the page's snapshotTrust); the merge below then folds only the control ops newer than it.
@@ -136,7 +176,8 @@ export async function openNativePage(context, { definition, imports, topics, ass
     catch (error) { context.report({ state: 'optional_assistant_unavailable', code: /^[A-Za-z0-9_]{1,96}$/.test(error?.code ?? '') ? error.code : 'assistant_configuration_unavailable', participantRunning: true }); }
     const owned = { session, participation };
     lifecycle = superviseParticipant({ owned, signal: context.signal, report: context.report, watch: callbacks => watchApplicationSetup({ page: context.host, ...callbacks }), ...optional });
-    const owner = createApplicationOwner(session, { extensions: admission.extensions });
+    const owner = createApplicationOwner(session, { extensions: composeOwnerExtensions(admission.extensions, createSourceOwnerExtensions(session)) });
+    startReducerWorkersSoon();
     const close = owner.close.bind(owner);
     let closing;
     return Object.assign(owner, {
@@ -145,7 +186,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
       admission,
       close: () => closing ??= (async () => {
         const errors = [];
-        for (const finish of [() => admission.close(), () => lifecycle.close(), () => participation.close(), close]) {
+        for (const finish of [() => admission.close(), () => lifecycle.close(), () => participation.close(), close, () => acquiredHost ? releaseReducerHost() : undefined]) {
           try { await finish(); } catch (error) { errors.push(error); }
         }
         if (errors.length) throw new AggregateError(errors, 'Native page cleanup failed', { cause: errors[0] });
@@ -153,7 +194,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
     });
   } catch (error) {
     const errors = [error];
-    for (const finish of [() => admission?.close(), () => lifecycle?.close(), () => participation?.close(), () => session ? session.close() : device.close()]) {
+    for (const finish of [() => admission?.close(), () => lifecycle?.close(), () => participation?.close(), () => session ? session.close() : device.close(), () => acquiredHost ? releaseReducerHost() : undefined]) {
       try { await finish(); } catch (cleanup) { errors.push(cleanup); }
     }
     if (errors.length > 1) throw new AggregateError(errors, 'Native page opening and cleanup failed', { cause: error });
