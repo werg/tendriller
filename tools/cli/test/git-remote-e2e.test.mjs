@@ -77,6 +77,7 @@ async function startSessionTestServer(session, created, { allowPublicSync = true
   const startOps = (await indexSessionCas()).publicOps ?? [];
   // `snapshot`: the host's state snapshot (`peers/snapshot`), sealed over the ops held at start.
   const snapshotBytes = snapshot ? await session.exportMaterializedSnapshot({ includeReachableCas: true }) : null;
+  let snapshotsServed = 0, segmentsServed = 0;
   // `archiveExisting`: like the host's HistoryArchive, the ops held at start move to one history
   // segment the manifest lists; sync still lists their ids but serves them as unavailable.
   const archivedOps = archiveExisting ? startOps : [];
@@ -184,6 +185,7 @@ async function startSessionTestServer(session, created, { allowPublicSync = true
       }
 
       if (url.pathname === '/_tendril/peers/snapshot' && snapshotBytes) {
+        snapshotsServed++;
         res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
         res.end(Buffer.from(snapshotBytes));
         return;
@@ -196,6 +198,7 @@ async function startSessionTestServer(session, created, { allowPublicSync = true
         return;
       }
       if (url.pathname === `/_tendril/history/segment/${segmentHash}` && archiveExisting && !segmentsMissing) {
+        segmentsServed++;
         res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
         res.end(Buffer.from(segmentBytes));
         return;
@@ -226,6 +229,7 @@ async function startSessionTestServer(session, created, { allowPublicSync = true
   const addr = server.address();
   return {
     url: `http://127.0.0.1:${addr.port}`,
+    served: () => ({ snapshots: snapshotsServed, segments: segmentsServed }),
     close: () => new Promise(resolve => server.close(resolve)),
   };
 }
@@ -561,15 +565,24 @@ test('a public clone is complete when the host archived the source history into 
       await assert.rejects(() => gitAsync(root, ['clone', '-q', `tendril::${broken.url}/`, join(root, 'partial')], { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' }),
         /archived operation/u);
     } finally { await broken.close(); }
-    // State without history: with the host's state snapshot the same host clones completely, every
-    // commit included, although no archived op can be read (the repository is state).
+    // A snapshot candidate still requires every signed source operation from archived segments.
+    const candidate = await startSessionTestServer(session, created, { archiveExisting: true, snapshot: true });
+    try {
+      const dest = join(root, 'candidate-clone');
+      const gitEnv = { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' };
+      await gitAsync(root, ['clone', '-q', `tendril::${candidate.url}/`, dest], gitEnv);
+      assert.equal(await gitAsync(dest, ['rev-list', '--count', 'HEAD'], gitEnv), '4');
+      assert.equal(readFileSync(join(dest, 'page.mjs'), 'utf8'), 'export const n = 4;\n');
+      await gitAsync(dest, ['fsck', '--strict', '--no-dangling'], gitEnv);
+      assert.ok(candidate.served().snapshots > 0);
+      assert.ok(candidate.served().segments > 0);
+    } finally { await candidate.close(); }
+    // Candidate coverage cannot hide missing originals or make an empty clone report success.
     const stateOnly = await startSessionTestServer(session, created, { archiveExisting: true, segmentsMissing: true, snapshot: true });
     try {
-      const dest = join(root, 'state-clone');
-      const gitEnv = { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' };
-      await gitAsync(root, ['clone', '-q', `tendril::${stateOnly.url}/`, dest], gitEnv);
-      assert.equal(await gitAsync(dest, ['rev-list', '--count', 'HEAD'], gitEnv), '4');
-      await gitAsync(dest, ['fsck', '--strict', '--no-dangling'], gitEnv);
+      await assert.rejects(() => gitAsync(root, ['clone', '-q', `tendril::${stateOnly.url}/`, join(root, 'state-only')],
+        { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' }), /archived operation/u);
+      assert.ok(stateOnly.served().snapshots > 0);
     } finally { await stateOnly.close(); }
   } finally {
     await session.close();
