@@ -127,4 +127,48 @@ describe('page sign-in prompt', () => {
     // Signing out again with the ended session is a sign-in failure, never a server error.
     expect((await req(`${h.page_url}_tendril/auth/logout`, { method: 'POST', headers, redirect: 'manual' })).status).toBe(401);
   });
+
+  it('preserves concurrent OAuth state tokens across parallel sign-in tabs without relaxing CSRF checks', async () => {
+    const withGoogle = { ...env, GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csec' } as Env;
+    const cookieOf = (res: Response) => res.headers.getSetCookie().find(c => c.startsWith('__Host-tendriller-oauth='))?.split(';')[0] ?? '';
+    const stateOf = (res: Response) => new URL(res.headers.get('Location') ?? '').searchParams.get('state') ?? '';
+
+    // Tab 1 starts Google OAuth for page A
+    const tab1 = await route(new Request(`${BASE}/auth/google?return_to=${encodeURIComponent('/auth/page?tendril=aaaaaaaaaaaa')}`), withGoogle);
+    expect(tab1.status).toBe(302);
+    const state1 = stateOf(tab1);
+    const jar1 = cookieOf(tab1);
+    expect(state1.length).toBeGreaterThanOrEqual(16);
+    expect(jar1).toBe(`__Host-tendriller-oauth=${state1}`);
+
+    // Tab 2 starts Google OAuth for page B in the same browser -> appends state2 without overwriting state1
+    const tab2 = await route(new Request(`${BASE}/auth/google?return_to=${encodeURIComponent('/auth/page?tendril=bbbbbbbbbbbb')}`, {
+      headers: { Cookie: jar1 },
+    }), withGoogle);
+    expect(tab2.status).toBe(302);
+    const state2 = stateOf(tab2);
+    const jar2 = cookieOf(tab2);
+    expect(jar2).toBe(`__Host-tendriller-oauth=${state1}.${state2}`);
+
+    // A foreign browser with no cookie still gets 403 invalid_state
+    const foreign = await route(new Request(`${BASE}/auth/callback/google?state=${encodeURIComponent(state1)}&code=fake`), withGoogle);
+    expect(foreign.status).toBe(403);
+
+    // Tab 2 cancels -> removes only state2 from the cookie, leaving state1 intact and usable
+    const cancel2 = await route(new Request(`${BASE}/auth/callback/google?state=${encodeURIComponent(state2)}&error=access_denied`, {
+      headers: { Cookie: jar2 },
+    }), withGoogle);
+    expect(cancel2.status).toBe(302);
+    expect(cancel2.headers.get('Location')).toContain(encodeURIComponent('/auth/page?tendril=bbbbbbbbbbbb'));
+    const jarAfterCancel2 = cookieOf(cancel2);
+    expect(jarAfterCancel2).toBe(`__Host-tendriller-oauth=${state1}`);
+
+    // Tab 1 cancels with the remaining cookie -> still recognized (resolves return_to to page A) and clears the cookie
+    const cancel1 = await route(new Request(`${BASE}/auth/callback/google?state=${encodeURIComponent(state1)}&error=access_denied`, {
+      headers: { Cookie: jarAfterCancel2 },
+    }), withGoogle);
+    expect(cancel1.status).toBe(302);
+    expect(cancel1.headers.get('Location')).toContain(encodeURIComponent('/auth/page?tendril=aaaaaaaaaaaa'));
+    expect(cancel1.headers.getSetCookie().some(c => c.startsWith('__Host-tendriller-oauth=;') && c.includes('Max-Age=0'))).toBe(true);
+  });
 });

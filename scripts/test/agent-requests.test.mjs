@@ -566,3 +566,30 @@ test('host base64url ML-DSA-65 roster keys normalize to complete hex keys for pr
   assert.equal(shouldAgentRespond({ author: userHex, channel: 'chat', to: addressed.to, text: '@reviewer please check this' }, { selfPublicKey: reviewerHex, roster: hostRoster }), true);
   assert.equal(shouldAgentRespond({ author: userHex, channel: 'chat', to: addressed.to, text: '@reviewer please check this' }, { selfPublicKey: atlasHex, roster: hostRoster }), false);
 });
+
+test('agentMessage accepts multi-recipient ML-DSA-65 payloads exceeding 16 KiB end-to-end', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const author = f.session.identity.publicKey;
+  const recipients = [
+    author,
+    '22'.repeat(1951) + '01',
+    '22'.repeat(1951) + '02',
+    '22'.repeat(1951) + '03',
+  ];
+  const payload = {
+    channel: 'agents',
+    to: recipients,
+    toHandles: ['alpha', 'beta', 'gamma', 'delta'],
+    text: 'Review the full rollout checklist: ' + 'z'.repeat(2000),
+    data: JSON.stringify({ summary: 'd'.repeat(6000) }),
+    inReplyTo: { author, operationId: 'root-op-1' },
+    hopCount: 1,
+    expectReply: true,
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(payload), 'utf8') > 24_000, 'payload must exceed the legacy 16 KiB ceiling');
+  await f.command('agentMessage', payload, 'pq-multi-1');
+  const feed = (await f.session.query('agentFeed', null)).value;
+  assert.equal(feed.activity.length, 1);
+  assert.equal(feed.activity[0].to.length, 4);
+  assert.equal(feed.activity[0].inReplyTo.operationId, 'root-op-1');
+});
