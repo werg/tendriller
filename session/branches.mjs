@@ -33,7 +33,8 @@ export async function createPageFork(source, {
   const info = await source.branchInfo();
   const view = await source.readView();
   const privateRegistries = new Map(), privatePublications = new Map();
-  let reducers, sourceKeys, sourceRoster, expectedStateRoot;
+  let reducers, sourceKeys, sourceRoster, expectedStateRoot, effectiveBindings, selectedBindings;
+  const capturedResourceRoots = new Set();
   try {
     reducers = await view.topic('$reducers');
     sourceKeys = await view.topic('$keys');
@@ -45,6 +46,19 @@ export async function createPageFork(source, {
         if (publications?.branches) privatePublications.set(group, publications);
       }
     }
+    // Modern private pages expose only control bindings in $reducers. Read
+    // encrypted registries and selected JSON roots at the same captured revision.
+    effectiveBindings = { ...reducers?.topics };
+    for (const { config } of privateRegistries.values()) for (const [topic, binding] of Object.entries(config.topics)) {
+      if (!Object.hasOwn(effectiveBindings, topic)) effectiveBindings[topic] = binding;
+    }
+    if (topics !== undefined && (!Array.isArray(topics) || new Set(topics).size !== topics.length || topics.some(topic => typeof topic !== 'string' || !isApplicationTopic(topic) || !Object.hasOwn(effectiveBindings, topic)))) throw failure('PAGE_FORK_TOPICS_INVALID');
+    const selectedTopics = topics === undefined ? null : new Set(topics);
+    selectedBindings = Object.entries(effectiveBindings).filter(([topic]) => isApplicationTopic(topic) && (selectedTopics === null || selectedTopics.has(topic)));
+    if (creatorPublicKey !== source.identity.publicKey && !resetApplicationState) for (const [topic, binding] of selectedBindings) {
+      if (binding.module === 'chronolog/source' && binding.export === 'sourceRepo') continue;
+      collectStateResourceRoots(await view.topic(topic), capturedResourceRoots);
+    }
     if (keepParentWriters) sourceRoster = await view.query('$admission', { kind: 'roster' });
     expectedStateRoot = view.revision.stateRoot;
   } finally { await view.release(); }
@@ -54,16 +68,6 @@ export async function createPageFork(source, {
     throw failure('PAGE_BRANCH_OWNER_REQUIRED', 'Only an administrator of the source page can keep its writers in a fork.');
   }
   if (!reducers?.topics || !reducers.imports || !HEX.test(expectedStateRoot ?? '')) throw failure('PAGE_FORK_SOURCE_INVALID');
-  // Modern private pages expose only control bindings in $reducers. Read their
-  // encrypted registries from the same captured revision, keeping public
-  // bindings authoritative when a legacy page contains both forms.
-  const effectiveBindings = { ...reducers.topics };
-  for (const { config } of privateRegistries.values()) for (const [topic, binding] of Object.entries(config.topics)) {
-    if (!Object.hasOwn(effectiveBindings, topic)) effectiveBindings[topic] = binding;
-  }
-  if (topics !== undefined && (!Array.isArray(topics) || new Set(topics).size !== topics.length || topics.some(topic => typeof topic !== 'string' || !isApplicationTopic(topic) || !Object.hasOwn(effectiveBindings, topic)))) throw failure('PAGE_FORK_TOPICS_INVALID');
-  const selectedTopics = topics === undefined ? null : new Set(topics);
-  const selectedBindings = Object.entries(effectiveBindings).filter(([topic]) => isApplicationTopic(topic) && (selectedTopics === null || selectedTopics.has(topic)));
   if (mode === 'open' && selectedBindings.some(([topic]) => !Object.hasOwn(reducers.topics, topic))) throw failure('BRANCH_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY', 'Following hidden private topics requires an encrypted target policy. Choose a closed state or clean fork.');
   const sourceTopics = selectedBindings.filter(([, binding]) => binding.module === 'chronolog/source' && binding.export === 'sourceRepo').map(([topic]) => topic);
   // Source Git objects live outside its SQL cells. Rebuild that repository from
@@ -82,7 +86,10 @@ export async function createPageFork(source, {
   if (!Array.isArray(resourceRoots) || resourceRoots.some(ref => typeof ref !== 'string' || !/^cas:sha256-[0-9a-f]{64}$/u.test(ref))) throw failure('PAGE_FORK_RESOURCES_INVALID');
   // Original content keys remain sealed to their original recipients. A new
   // device must not acquire an ancestor epoch key merely to open an attachment.
-  if (creatorPublicKey !== source.identity.publicKey && resourceRoots.length) await assertForkResourcesTransferable(source, resourceRoots, signal);
+  if (creatorPublicKey !== source.identity.publicKey) {
+    const inspectedRoots = [...new Set([...resourceRoots, ...capturedResourceRoots])];
+    if (inspectedRoots.length) await assertForkResourcesTransferable(source, inspectedRoots, signal);
+  }
   const copiedGroups = new Set(selectedBindings.map(([topic, binding]) => binding.group ?? selfIdentifiedGroupOf(topic) ?? 'default'));
   const privatePublicationSeeds = await captureForkPublications(source, [...privatePublications].filter(([group]) => topics === undefined || copiedGroups.has(group)), signal);
   for (const publication of privatePublicationSeeds) copiedGroups.add(publication.group);
@@ -159,6 +166,29 @@ export async function createPageFork(source, {
 }
 
 const MAX_FORK_UI_BYTES = 8 * 1024 * 1024;
+
+// Match Chronolog branchDataRoots for selected application JSON. Opaque SQL
+// cells still require forkResources; source repositories use the verified Git path.
+function collectStateResourceRoots(value, roots) {
+  const pending = [value], seen = new Set();
+  const addHash = hash => { if (typeof hash === 'string' && HEX.test(hash)) roots.add(`cas:sha256-${hash}`); };
+  while (pending.length) {
+    const next = pending.pop();
+    if (typeof next === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(next)) roots.add(next);
+    else if (next && typeof next === 'object' && !seen.has(next)) {
+      seen.add(next);
+      if (Array.isArray(next)) for (const child of next) pending.push(child);
+      else {
+        addHash(next.dbRoot);
+        if (next.profile === 'authored-content-v1') addHash(next.id);
+        if (next.profile === 'chronolog-blob-v2') addHash(next.hash);
+        if (Array.isArray(next.casRoots)) for (const hash of next.casRoots) addHash(hash);
+        for (const child of Object.values(next)) pending.push(child);
+      }
+    }
+    if (roots.size > 8192) throw failure('PAGE_FORK_RESOURCE_TOO_LARGE', 'This fork supports at most 8192 attachment objects. Use a clean fork or migrate larger resources separately.');
+  }
+}
 
 async function assertForkResourcesTransferable(source, roots, signal) {
   const { decodeEncBlobManifest } = await import('@chronolog/peer-session/kernel');

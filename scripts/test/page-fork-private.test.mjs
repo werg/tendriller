@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createApplicationSession, openApplicationDevice, privatePublicationsTopic, privateReducersTopic, privateSealsTopic } from '@chronolog/peer-session';
+import { createApplicationSession, openApplicationDevice, privateGroupTopic, privatePublicationsTopic, privateReducersTopic, privateSealsTopic } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
 import { createPageFork, decodePageFork, encodePageFork, initializePageFork, initializePageForkPublications, initializePageForkSource } from '../../session/branches.mjs';
@@ -31,7 +31,7 @@ async function fixture(t) {
     wrapKey: target.wrapKey.publicKey, pqWrapKey: target.pqWrapKey.publicKey, hostKey, ...options });
   const open = async prepared => {
     const child = await createApplicationSession({ device: target, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
-      groupEpochKeys: prepared.groupEpochKeys });
+      epochKeys: new Map([[0, prepared.epoch0Key]]) });
     t.after(() => child.close());
     await child.initializeBranchKeys(prepared.groupEpochKeys, { operationId: `fork-key-${prepared.originHash}` });
     return child;
@@ -71,6 +71,31 @@ test('clean private page forks retain their encrypted reducer and seal while res
   const op = await child.submit({ updates: [{ topic: 'keep', input: { value: 'First clean edit' } }], awaitMaterialized: true });
   assert.equal((await op.materialized()).outcome, 'accepted');
   assert.deepEqual(child.topic('keep'), { value: 'First clean edit' });
+});
+
+test('a selected subgroup keeps its hidden topic and private UI in the fresh recipient group', async t => {
+  const f = await fixture(t);
+  const { groupId } = await f.source.groups.create({ members: [f.source.identity.publicKey] });
+  const topic = privateGroupTopic(groupId, 'vault');
+  await (await f.source.updatePrivateReducers({ group: groupId, imports: { 'app/vault': KEEP },
+    topics: { [topic]: { module: 'app/vault' } } })).materialized();
+  await (await f.source.submit({ updates: [{ topic, input: { value: 'PRIVATE_VAULT_8124' } }], awaitMaterialized: true })).materialized();
+  await publishPrivateRelease(f.source, { group: groupId, files: [{ path: 'vault.mjs', bytes: encode('export const vault = true;'), type: 'text/javascript' }], entry: 'vault.mjs' });
+  const prepared = decodePageFork(encodePageFork(await f.fork({ topics: [topic], copyPrivatePublications: true })));
+  assert.deepEqual(Object.keys(prepared.groupEpochKeys).sort(), ['default', groupId].sort());
+  assert.deepEqual(prepared.privatePublicationSeeds.map(seed => seed.group), [groupId]);
+  const child = await f.open(prepared);
+  assert.deepEqual(child.topic(topic), { value: 'PRIVATE_VAULT_8124' });
+  assert.equal(child.topic('keep'), null);
+  assert.equal(child.topic(privateReducersTopic()), null);
+  assert.deepEqual(Object.keys(child.topic(privateReducersTopic(groupId)).topics), [topic]);
+  await initializePageForkPublications(child, prepared);
+  const release = (await child.query(privatePublicationsTopic(groupId), { branch: 'main' })).value.current;
+  assert.deepEqual((await openPrivateRelease(child, release)).files.get('vault.mjs').bytes, encode('export const vault = true;'));
+  for (const bytes of [prepared.genesisBytes, ...prepared.casNodes.filter(node => node.partition === 'public').map(node => node.bytes)]) {
+    assert.equal(Buffer.from(bytes).includes(Buffer.from(topic)), false);
+    assert.equal(Buffer.from(bytes).includes(Buffer.from('PRIVATE_VAULT_8124')), false);
+  }
 });
 
 test('private UI forks re-encrypt for a fresh recipient, retain exact retries and survive a cold reopen', async t => {
@@ -125,6 +150,13 @@ test('a fresh recipient cannot silently inherit encrypted attachments under ance
   const f = await fixture(t);
   const attachment = await f.source.content.put(encode('Private attachment'), { visibility: 'private' });
   await assert.rejects(f.fork({ resourceRoots: [`cas:sha256-${attachment.id}`] }), { code: 'PAGE_FORK_RESOURCE_REKEY_REQUIRED' });
+  for (const value of [{ nested: { file: attachment } }, { nested: [`cas:sha256-${attachment.id}`] }]) {
+    await (await f.source.submit({ updates: [{ topic: 'keep', input: { value } }], awaitMaterialized: true })).materialized();
+    await assert.rejects(f.fork({ topics: ['keep'] }), { code: 'PAGE_FORK_RESOURCE_REKEY_REQUIRED' },
+      'automatic JSON reference discovery cannot silently copy an unreadable ancestor attachment');
+  }
+  const clean = await f.open(await f.fork({ topics: ['keep'], resetApplicationState: true }));
+  assert.equal(clean.topic('keep'), null, 'clean copies omit these private attachment references');
 });
 
 test('a clean fork transfers private Git history to a new device with unchanged Git SHAs and fresh content keys', async t => {
