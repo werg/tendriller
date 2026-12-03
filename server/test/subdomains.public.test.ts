@@ -231,13 +231,18 @@ describe("Named page subdomains & bare-domain routing", () => {
     }), env);
     expect(stillWorksFallback.status).toBe(200);
 
-    // Dashboard displays paused badge and keeps fallback link openable
-    const dashRes = await route(new Request(`${BASE}/dashboard`, { headers: { Cookie: h.session! } }), env);
-    expect(dashRes.status).toBe(200);
-    const dashHtml = await dashRes.text();
-    expect(dashHtml).toContain(`my-kitchen.${baseDomain}`);
-    expect(dashHtml).toContain("Paused");
-    expect(dashHtml).toContain(fallbackUrl);
+    // Domain settings preserve the paused reservation and original fallback address.
+    const domainsRes = await route(new Request(`${BASE}/dashboard/domains`, { headers: { Cookie: h.session! } }), env);
+    expect(domainsRes.status).toBe(200);
+    const domainsHtml = await domainsRes.text();
+    expect(domainsHtml).toContain(`my-kitchen.${baseDomain}`);
+    expect(domainsHtml).toContain("Paused");
+    expect(domainsHtml).toContain(`${h.id}.${baseDomain}`);
+    const pausedInfo = await route(new Request(`${BASE}/api/agent/pages/${h.id}`, {
+      headers: { Authorization: `Bearer ${h.token}` },
+    }), env);
+    expect(pausedInfo.status).toBe(200);
+    expect(await pausedInfo.json()).toMatchObject({ id: h.id, subdomain: "my-kitchen", fallback_page_url: fallbackUrl });
 
     // Removing a paused subdomain still works even while on Free
     const removeRes = await route(new Request(`${BASE}/api/agent/pages/${h.id}/subdomain`, {

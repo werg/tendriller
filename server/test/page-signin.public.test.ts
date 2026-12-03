@@ -88,8 +88,9 @@ describe('page sign-in prompt', () => {
     }), withProviders);
     expect(bareRes.status).toBe(403);
     const bareHtml = await bareRes.text();
+    const expectedBare = `/auth/page?tendril=${h.id}&bare=1&choose=1`;
     const matchBare = /name="return_to" value="([^"]+)"/.exec(bareHtml);
-    expect(matchBare?.[1]?.replaceAll('&amp;', '&')).toBe(`/auth/page?tendril=${h.id}&bare=1`);
+    expect(matchBare?.[1]?.replaceAll('&amp;', '&')).toBe(expectedBare);
 
     // 3. On-log invitation screen preserves /invite/<page>/<inviteId> on Sign out & switch account.
     const inviteId = 'a'.repeat(32);
@@ -101,17 +102,21 @@ describe('page sign-in prompt', () => {
     const matchInvite = /name="return_to" value="([^"]+)"/.exec(inviteHtml);
     expect(matchInvite?.[1]).toBe(`/invite/${h.id}/${inviteId}`);
 
-    // 4. Submitting the logout form signs out and redirects right back to the page sign-in prompt!
-    const switched = await route(new Request(`${BASE}/auth/logout`, {
-      method: 'POST',
-      headers: { Origin: origin, Cookie: wrongCookie, 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ return_to: expectedKeyed }).toString(),
-    }), withProviders);
-    expect(switched.status).toBe(302);
-    expect(switched.headers.get('Location')).toBe(expectedKeyed);
-    const promptAfter = await route(new Request(`${BASE}${expectedKeyed}`), withProviders);
-    expect(promptAfter.status).toBe(200);
-    expect(await promptAfter.text()).toContain('Continue with GitHub');
+    // Both page forms return to an explicit account choice, even with a remembered provider.
+    for (const returnTo of [expectedKeyed, expectedBare]) {
+      const switched = await route(new Request(`${BASE}/auth/logout`, {
+        method: 'POST',
+        headers: { Origin: origin, Cookie: wrongCookie, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ return_to: returnTo }).toString(),
+      }), withProviders);
+      expect(switched.status).toBe(302);
+      expect(switched.headers.get('Location')).toBe(returnTo);
+      const promptAfter = await route(new Request(`${BASE}${returnTo}`, {
+        headers: { Cookie: '__Host-tendriller-provider=github' },
+      }), withProviders);
+      expect(promptAfter.status).toBe(200);
+      expect(await promptAfter.text()).toContain('Continue with GitHub');
+    }
   });
 
   it('page sign-out ends this browser\'s page session, clears its cookie, and the next navigation asks to sign in again', async () => {
