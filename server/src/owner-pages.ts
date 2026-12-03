@@ -21,6 +21,7 @@ interface CopySource {
   theme_color?: string | null;
   entry: string;
   files: Array<{ path: string; hash: string; type: string; size: number; risk: number }>;
+  upstream?: Record<string, unknown> | null;
 }
 
 export interface AllocatedOwnerPage {
@@ -140,6 +141,8 @@ export async function createOwnerPage(
       { makeRoom: !ephemeral });
       indexed = true;
 
+      const acctPref = await env.ACCOUNTS.prepare('SELECT default_paranoid FROM accounts WHERE id = ?')
+        .bind(accountId).first<{ default_paranoid: number }>().catch(() => null);
       const res = await pageStub(env, id).fetch(new Request('https://tendril.internal/create-owned', {
         method: 'POST',
         headers: {
@@ -153,7 +156,8 @@ export async function createOwnerPage(
           ...(options.forkHandoff ? { forkHandoff: options.forkHandoff } : {}),
           ...(options.icon ? { icon: options.icon } : {}),
           ...(options.theme_color ? { theme_color: options.theme_color } : {}),
-          ...(options.copyFrom ? { copyFrom: { sourceId: options.copyFrom.id, entry: options.copyFrom.entry, files: options.copyFrom.files } } : {}),
+          ...(options.copyFrom ? { copyFrom: { sourceId: options.copyFrom.id, entry: options.copyFrom.entry, files: options.copyFrom.files, ...(options.copyFrom.upstream ? { upstream: options.copyFrom.upstream } : {}) } } : {}),
+          defaultParanoid: Boolean(acctPref?.default_paranoid),
           authorityHint: options.authorityHint ?? null,
           ...(options.blueprint ? { blueprint: options.blueprint } : {}),
           ...(ephemeral ? { lifetime: 'ephemeral', expiresAt } : {}),

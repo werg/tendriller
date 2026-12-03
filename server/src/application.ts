@@ -2,6 +2,7 @@ import { applicationSelection, type ApplicationSelection } from '../../contract/
 import { currentPrincipal, type Principal } from './access';
 import { HttpError, json, readJson } from './http';
 import { applicationMetadata, prepareApplication, freshAuthorityAccess, withAuthorityMutation } from './authority';
+import { collectUpstreamHints } from './upstream-hints';
 import type { Tendril } from './tendril';
 
 /** Page storage holds identity only. Application state belongs to the owned session. */
@@ -22,5 +23,12 @@ export async function handleApplication(t: Tendril, req: Request, principal: Pri
   const metadata = includeControl
     ? await withAuthorityMutation(t, () => applicationMetadata(t, { includeControl: true }))
     : await applicationMetadata(t);
+  const isOpenPublic = principal.kind === 'page' && Boolean(principal.openPublic);
+  if (includeControl && !isOpenPublic) {
+    const hintData = await collectUpstreamHints(t).catch(() => ({ paranoid: false, hints: [] }));
+    if (!hintData.paranoid && hintData.hints.length > 0) {
+      return json({ ...metadata, upstream_hints: hintData.hints });
+    }
+  }
   return json(metadata);
 }

@@ -18,6 +18,8 @@ import { tunnelCommand } from './tunnel.mjs';
 import { homeCommand, templateLibraryCommand } from './home.mjs';
 import { createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
+import { analyzeTemplatePropagation, mergeUpstreamInGit, updateLocalManifestUpstream } from './upstream-merge.mjs';
+import { inspectUpstream } from '@tendriller/core/upstream';
 
 export const usage = `Usage: tendril <command> [options]
 
@@ -808,6 +810,55 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           ...(typeof flags.branch === 'string' ? { branch: flags.branch } : {}),
           all: Boolean(flags.all),
         });
+      }
+      if (action === 'upstream') {
+        const pageDir = join(workspace.dir, 'pages', slug);
+        if (typeof flags.set === 'string' && flags.set.trim()) {
+          const updated = updateLocalManifestUpstream(pageDir, {
+            url: flags.set.trim(),
+            ...(typeof flags.branch === 'string' ? { branch: flags.branch.trim() } : {}),
+            ...(typeof flags['log-id'] === 'string' ? { logId: flags['log-id'].trim() } : {}),
+            ...(typeof flags.policy === 'string' ? { policy: flags.policy.trim() } : {}),
+          });
+          return { slug, upstream: updated, updated: true };
+        }
+        if (flags.check) {
+          return { slug, ...(await inspectUpstream(session)) };
+        }
+        return { slug, upstream: await repo.upstream() };
+      }
+      if (action === 'merge-upstream') {
+        const currentUp = await repo.upstream();
+        const rawUpUrl = (typeof flags.upstream === 'string' && flags.upstream.trim()) || currentUp?.url;
+        if (!rawUpUrl) throw invalid('source merge-upstream requires an upstream URL in tendril.json or --upstream <url>');
+        const upstreamGitUrl = rawUpUrl.startsWith('tendril::') || rawUpUrl.startsWith('tendril://') || rawUpUrl.endsWith('.git')
+          ? rawUpUrl
+          : `tendril::${rawUpUrl}`;
+        const previewBranch = typeof flags['preview-branch'] === 'string' && flags['preview-branch'].trim()
+          ? flags['preview-branch'].trim()
+          : 'upgrade-upstream';
+        const result = await mergeUpstreamInGit({
+          originGitUrl: `tendril://${slug}`,
+          upstreamGitUrl,
+          baseBranch: typeof flags.branch === 'string' ? flags.branch.trim() : 'main',
+          upstreamBranch: currentUp?.branch || 'main',
+          previewBranch,
+          dryRun: Boolean(flags['dry-run']),
+        });
+        if (result.pushed && flags['publish-preview']) {
+          const pub = await publishFromSource(workspace, slug, {
+            session,
+            repo,
+            pageDir: join(workspace.dir, 'pages', slug),
+            branch: previewBranch,
+            signal,
+          });
+          return { slug, ...result, preview: pub };
+        }
+        return { slug, ...result };
+      }
+      if (action === 'propagate') {
+        return analyzeTemplatePropagation(workspace, slug);
       }
       throw invalid(usageText);
     }, { signal });

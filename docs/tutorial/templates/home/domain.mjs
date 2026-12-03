@@ -211,7 +211,7 @@ function apply(db, input, tx, ctx) {
     if (existing) {
       const ownsRow = existing.created_by !== '' && existing.created_by === tx.author;
       if (!isAdmin && !ownsRow) {
-        if (existing.origin !== origin || (logId && existing.log_id && existing.log_id !== logId)) {
+        if (existing.origin !== origin || (logId && existing.log_id !== logId)) {
           throw new Error('only administrators or the link creator may change origin or logId');
         }
       }

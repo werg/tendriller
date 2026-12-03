@@ -1653,12 +1653,21 @@ export function createAdmission(session, {
     const stale = revisions.stale(notification, ALL_SCOPES);
     if (stale.length) void refresh(stale);
   }
+  const upstreamHintListeners = new Set();
   function notify(notification) {
     if (closed) return;
     pushed = true;
     // The discovery socket (re)connected: pushes may have been missed while it was down.
     if (notification?.type === 'ready') { void refresh(); return; }
     if (notification?.type === 'admitted') { void applyAdmittedPush(notification); return; }
+    if (notification?.type === 'upstream_hint') {
+      // Paranoid Mode invariant: strictly ignore host-pushed upstream wake-up hints.
+      if (state?.paranoid || !notification.hint) return;
+      for (const listener of [...upstreamHintListeners]) {
+        try { listener({ topic: 'upstream_hint', hint: notification.hint }); } catch {}
+      }
+      return;
+    }
     deferredNotification = notification;
     evaluateNotification();
   }
@@ -2354,7 +2363,12 @@ export function createAdmission(session, {
     notify,
     extensions: Object.freeze({
       async call(name, args) { const action = actions[name]; if (!action) throw failure('EXTENSION_UNKNOWN'); return action(...args); },
-      subscribe(listener) { const wrapped = value => listener({ topic: 'admission', state: value }); listeners.add(wrapped); return () => listeners.delete(wrapped); },
+      subscribe(listener) {
+        const wrapped = value => listener({ topic: 'admission', state: value });
+        listeners.add(wrapped);
+        upstreamHintListeners.add(listener);
+        return () => { listeners.delete(wrapped); upstreamHintListeners.delete(listener); };
+      },
     }),
     call: (name, ...args) => actions[name] ? actions[name](...args) : Promise.reject(failure('EXTENSION_UNKNOWN')),
     /** True while a background admission-metadata index is scheduled (diagnostics and tests). */
@@ -2363,7 +2377,7 @@ export function createAdmission(session, {
       if (closed) return; closed = true;
       indexTask?.cancel(); indexTask = null;
       stopOwning(); waitingFallback?.release(); memberFallback?.release();
-      stopChanges(); stopStatus(); stopFactsWatch(); lifetime.abort(failure('ADMISSION_CLOSED')); listeners.clear();
+      stopChanges(); stopStatus(); stopFactsWatch(); lifetime.abort(failure('ADMISSION_CLOSED')); listeners.clear(); upstreamHintListeners.clear();
     },
   });
 }

@@ -25,6 +25,8 @@ import { handlePageMcp } from "./mcp-participant";
 import { handleCloudParticipantsRequest } from "./cloud-participants";
 import "./steward";
 import { handleHomeAccountRequest } from "./home-account-api";
+import { handleUpstreamRequest, PUBLIC_CORS_HEADERS, readPublicUpstreamRelease, withPublicCors } from "./upstream-hints";
+import { accountCanManageTeamPage } from "./teams";
 import { handlePageConnections } from "./oauth-outbound/routes";
 import { handlePageGroups } from "./groups/org-groups";
 import { publicBase } from "./urls";
@@ -50,6 +52,7 @@ import { ephemeralExpiry, keepLocal } from "./lifetime";
 async function canManagePage(t: Tendril, principal: Principal): Promise<boolean> {
   if (allows(principal, "page.owner")) return true;
   if (principal.kind !== "page" || !principal.accountId || principal.openPublic === true || principal.role === "display") return false;
+  if (await accountCanManageTeamPage(t.env, principal.accountId, t.tid)) return true;
   const state = await readControlState(t);
   return state !== null && principalKeys(t, principal).some(key => isAdministrator(state, key));
 }
@@ -93,7 +96,14 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   // cannot distinguish a hostile sibling origin.
   const upgrade = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
   const shareTargetFallback = rest === "_tendril/share-target" && req.method === "POST";
-  const writes = (req.method !== "GET" && req.method !== "HEAD" && !shareTargetFallback) || upgrade;
+  const isPublicCorsReadPath = (
+    rest.startsWith("_publications/")
+    || rest === "_tendril/upstream/release"
+    || rest === "_tendril/application"
+    || rest.startsWith("_tendril/cas/")
+  );
+  const publicCorsPreflight = req.method === "OPTIONS" && isPublicCorsReadPath;
+  const writes = (req.method !== "GET" && req.method !== "HEAD" && !shareTargetFallback && !publicCorsPreflight) || upgrade;
   if (writes) {
     const expected = req.headers.get("x-tendril-origin");
     if (!expected || req.headers.get("Origin") !== expected) throw new HttpError(403, "bad_origin", "Request must originate from this tendril");
@@ -154,9 +164,14 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   t.recordAccess();
   noteActivity(t);
 
+  if (principal.openPublic && publicCorsPreflight) {
+    return new Response(null, { status: 204, headers: { ...PUBLIC_CORS_HEADERS, "Cache-Control": "public, max-age=600" } });
+  }
+  if (publicCorsPreflight) return pageAccessDenied(403);
   if (!rest.startsWith("_tendril/")) {
     if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method_not_allowed");
-    return servePageFile(t, req, base, rest, principal.role, session?.account_id ?? null, link.id, requestTiming(req), principal);
+    const res = await servePageFile(t, req, base, rest, principal.role, session?.account_id ?? null, link.id, requestTiming(req), principal);
+    return principal.openPublic && rest.startsWith("_publications/") ? withPublicCors(res) : res;
   }
 
   const sub = rest.slice("_tendril/".length);
@@ -169,10 +184,16 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
       "Content-Type": "application/json", "Cache-Control": "no-store", "Set-Cookie": clearPageSessionCookieHeader(t.env) } });
   }
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
-  if (CAS_MIRROR_ROUTE.test(sub)) return handleCasMirror(t, req, sub, principal);
+  if (CAS_MIRROR_ROUTE.test(sub)) {
+    const res = await handleCasMirror(t, req, sub, principal);
+    return principal.openPublic && (m === "GET" || m === "HEAD") ? withPublicCors(res) : res;
+  }
   if (sub === 'history/head') return handleHistoryHead(t, req, principal);
   if (/^history\/segment\/[0-9a-f]{64}$/.test(sub)) return handleHistorySegment(t, req, principal, sub.slice('history/segment/'.length));
-  if (sub === "application") return handleApplication(t, req, principal);
+  if (sub === "application") {
+    const res = await handleApplication(t, req, principal);
+    return principal.openPublic && (m === "GET" || m === "HEAD") ? withPublicCors(res) : res;
+  }
   if (sub === 'branches') return handlePageBranches(t, req, principal);
   // The page-origin form of the owner's lifecycle actions (page-lifecycle.ts): its lifetime, and `keep`.
   if ((sub === 'lifecycle' && m === 'GET') || (sub === 'lifecycle/keep' && m === 'POST')) {
@@ -203,6 +224,14 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === 'groups' || sub.startsWith('groups/')) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handlePageGroups(t, req, sub, principal);
+  }
+  if (sub === 'upstream/release' && (m === 'GET' || m === 'HEAD')) {
+    const res = await readPublicUpstreamRelease(t, url.searchParams.get('branch') || 'main');
+    return m === 'HEAD' ? new Response(null, res) : res;
+  }
+  if (sub === 'upstream' || sub.startsWith('upstream/')) {
+    if (principal.openPublic) throw new HttpError(403, 'forbidden');
+    return handleUpstreamRequest(t, req, url, sub, principal);
   }
   if (sub === 'service' && m === 'GET') return json(serviceDescriptor(t.env));
   if (sub === 'broadcasts' && (m === 'GET' || m === 'HEAD')) {

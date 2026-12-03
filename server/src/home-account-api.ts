@@ -30,7 +30,8 @@ import {
 } from './page-lifecycle';
 import { accountLimits, requireWritesOpen } from './service-state';
 import { provisionHomeWithSteward, type StewardMode } from './steward';
-import { checkSubdomainAvailability, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
+import { dispatchTeamsAction, listAccountTeams, transferPageToTeam } from './teams';
+import { checkSubdomainAvailability, isSemanticPageSubdomain, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
 import type { Tendril } from './tendril';
 import { publicBase } from './urls';
 
@@ -100,7 +101,7 @@ export async function handleHomeAccountRequest(
     const cursor = url.searchParams.get('cursor') || null;
     const archivedCursor = url.searchParams.get('acursor') || null;
     const [
-      active, archived, sharedRaw, usage, agents, grantsMap, limits, billing, homes, verifiedOrgs,
+      active, archived, sharedRaw, usage, agents, grantsMap, limits, billing, homes, verifiedOrgs, teams,
       acctRow, linkedRows, noticesRes, broadcastFeed,
     ] = await Promise.all([
       listAccountPages(t.env, accountId, { state: 'active', sort: 'last_active', limit, cursor }),
@@ -113,6 +114,7 @@ export async function handleHomeAccountRequest(
       getAccountBillingData(t.env, accountId, null).catch(() => null),
       getAccountHomes(t.env, accountId),
       listVerifiedOrgs(t.env, accountId).catch(() => []),
+      listAccountTeams(t.env, accountId).catch(() => []),
       t.env.ACCOUNTS.prepare('SELECT email, default_paranoid, auto_delete_archived FROM accounts WHERE id = ?')
         .bind(accountId).first<{ email: string | null; default_paranoid: number; auto_delete_archived: number }>().catch(() => null),
       t.env.ACCOUNTS.prepare('SELECT DISTINCT provider FROM identities WHERE account_id = ?')
@@ -122,6 +124,8 @@ export async function handleHomeAccountRequest(
       listActiveBroadcasts(t.env, { audiences: ['dashboard', 'page_owners'] }).catch(() => ({ broadcasts: [] })),
     ]);
 
+    const ent = billing?.ent ?? null;
+    const subPlanAllowed = Boolean(ent && subdomainPlanAllowed(ent));
     const pages = await Promise.all(active.pages.map(async p => {
       let summary: Record<string, unknown> | null = null;
       try {
@@ -129,7 +133,13 @@ export async function handleHomeAccountRequest(
           headers: { 'x-account-id': accountId },
           signal: AbortSignal.timeout(3000),
         }));
-        if (res.ok) summary = await res.json() as Record<string, unknown>;
+        if (res.ok) {
+          summary = await res.json() as Record<string, unknown>;
+          const sub = typeof summary.subdomain === 'string' ? summary.subdomain : null;
+          const semantic = isSemanticPageSubdomain(sub, p.id);
+          summary.subdomain_semantic = semantic;
+          summary.subdomain_paused = Boolean(sub && !semantic && !subPlanAllowed);
+        }
       } catch { /* unavailable page must not block overview */ }
       return {
         ...p,
@@ -145,7 +155,6 @@ export async function handleHomeAccountRequest(
 
     const grants: Record<string, string[]> = {};
     for (const [pageId, set] of grantsMap.entries()) grants[pageId] = [...set].sort();
-    const ent = billing?.ent ?? null;
 
     return json({
       serviceOrigin: origin,
@@ -207,6 +216,7 @@ export async function handleHomeAccountRequest(
       broadcasts: (broadcastFeed.broadcasts ?? []).map(b => b.payload),
       notices: noticesRes.results ?? [],
       homes,
+      teams,
       verifiedOrgs,
       pages,
       pagesTotal: active.total,
@@ -327,6 +337,9 @@ export async function handleHomeAccountRequest(
   if (sub === 'account/pages/bulk' && m === 'POST') {
     const body = await readJson(req, 16 * 1024);
     const action = typeof body.action === 'string' ? body.action : '';
+    if (['archive', 'delete', 'delete_host_data'].includes(action) && Array.isArray(body.ids) && body.ids.includes(t.tid)) {
+      requireOwnerBrowser('Archiving or deleting your Personal Home Tendril requires your browser session.');
+    }
     const results = await bulkLifecycle(t.env, accountId, action, body.ids, actor,
       id => removeOwnedPage(t.env, accountId, id));
     return json({ action, results, usage: await lifecycleUsage(t.env, accountId) }, 200, HEADERS);
@@ -386,6 +399,7 @@ export async function handleHomeAccountRequest(
 
   const grantMatch = /^account\/t\/([a-z2-7]{12})\/agents$/.exec(sub);
   if (grantMatch && m === 'POST') {
+    requireOwnerBrowser('Changing agent page grants requires your browser session.');
     const body = await readJson(req, 4096);
     if (typeof body.agent !== 'string' || typeof body.granted !== 'boolean') {
       throw new HttpError(400, 'bad_request', 'Expected { agent, granted }');
@@ -414,10 +428,54 @@ export async function handleHomeAccountRequest(
     return json(created, 201, HEADERS);
   }
 
+  const inviteMatch = /^account\/t\/([a-z2-7]{12})\/invite$/.exec(sub);
+  if (inviteMatch && m === 'POST') {
+    requireOwnerBrowser('Only the signed-in account owner can create share invitations.');
+    const pageId = inviteMatch[1]!;
+    const owned = await t.env.ACCOUNTS.prepare('SELECT 1 AS ok FROM tendrils WHERE id = ? AND owner_account = ?')
+      .bind(pageId, accountId).first();
+    if (!owned) throw new HttpError(404, 'not_found', 'Page not found.');
+    const body = await readJson(req, 4096);
+    const role = body.role === 'display' ? 'display' : 'guest';
+    const label = typeof body.label === 'string' ? body.label.trim().slice(0, 100) || undefined : undefined;
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() || undefined : undefined;
+    const res = await t.env.TENDRIL.get(t.env.TENDRIL.idFromName(pageId)).fetch(new Request('https://tendril.internal/account/invite', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-account-id': accountId },
+      body: JSON.stringify({ role, ...(label ? { label } : {}), ...(email ? { email } : {}) }),
+    }));
+    const data = await res.json().catch(() => ({}));
+    return json(data, res.status, HEADERS);
+  }
+
   const delMatch = /^account\/t\/([a-z2-7]{12})\/delete$/.exec(sub);
   if (delMatch && m === 'POST') {
+    if (delMatch[1] === t.tid) {
+      requireOwnerBrowser('Deleting your Personal Home Tendril requires your browser session.');
+    }
     await removeOwnedPage(t.env, accountId, delMatch[1]);
     return json({ deleted: true, id: delMatch[1] }, 200, HEADERS);
+  }
+
+  if (sub === 'account/teams' || sub.startsWith('account/teams/')) {
+    if (m !== 'GET' && m !== 'HEAD') {
+      requireOwnerBrowser('Managing teams requires your signed-in browser session.');
+    }
+    return dispatchTeamsAction(t.env, req, sub.slice('account/'.length), accountId);
+  }
+
+  const transferMatch = /^account\/t\/([a-z2-7]{12})\/transfer-team$/.exec(sub);
+  if (transferMatch && m === 'POST') {
+    requireOwnerBrowser('Transferring a page to a team requires your browser session.');
+    const body = await readJson(req, 4096);
+    if (!isPlainObject(body) || typeof body.teamSlug !== 'string' || !body.teamSlug.trim()) {
+      throw new HttpError(400, 'team_slug_required', 'Provide a target teamSlug.');
+    }
+    const result = await transferPageToTeam(t.env, accountId, transferMatch[1]!, body.teamSlug.trim(), {
+      path: typeof body.path === 'string' && body.path.trim() ? body.path.trim() : undefined,
+      kind: body.kind === 'template' ? 'template' : 'page',
+    });
+    return json(result, 200, HEADERS);
   }
 
   if (sub === 'account/home' && m === 'POST') {
@@ -438,7 +496,8 @@ export async function handleHomeAccountRequest(
     const name = isPlainObject(body) && typeof body.name === 'string' ? body.name.trim() : undefined;
     const org = isPlainObject(body) && typeof body.org === 'string' && body.org.trim() ? body.org.trim() : null;
     const mode: StewardMode = isPlainObject(body) && body.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
-    const created = await provisionHomeWithSteward(t.env, { accountId, name, org, mode });
+    const replaceExisting = isPlainObject(body) && (body.replace === true || body.replaceExisting === true);
+    const created = await provisionHomeWithSteward(t.env, { accountId, name, org, mode, replaceExisting });
     return json(created, 201, HEADERS);
   }
 

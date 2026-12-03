@@ -1,0 +1,164 @@
+# Upstream Templates, Agent-Free Fast-Forward Upgrades, and Cross-Log Awareness
+
+**Status:** Active design & implementation blueprint (Phases 1–3).  
+**Scope:** `chronolog` (`@chronolog/peer-session`, `@chronolog/materializer`), `tendriller` (`session/`, `server/`, `docs/tutorial/shared/`, `docs/tutorial/templates/`, `tools/`), and `tendriller-contrib` (cookbooks).
+
+---
+
+## 1. Problem & Core Idea
+
+Today, built-in templates (`home`, `project-hub`, `notes`, `session`, etc.) live primarily in GitHub and are baked into host bundles or CLI tarballs. When the Tendriller team improves the Home Tendril or a starter template, existing users have to either recreate their Home via `/dashboard/recovery` or ask a local CLI agent to run `tendril page sync-template`.
+
+In Tendriller's architecture, **every template should itself be a Tendril**:
+
+1. **Canonical official templates are public `openRead` Tendrils** governed by the Tendriller team's `$admission`, `$builders`, `$publications`, and `chronolog/source`. Development and releases push directly to those template Tendrils (`git push -o publish origin main`), with GitHub kept as a bit-identical SHA mirror (`tendril source mirror --github --all`).
+2. **Team/org templates and personal pages fork from upstream Tendrils** (`Official Template → Org/Team Template → Personal/Project Page`), recording their direct upstream in `chronolog/source`.
+3. **Unmodified downstream pages upgrade in-place in the browser — agent-free and bundler-free — by reusing upstream's attested `chronolog-drv/v2` build output.** When a user opens their Home (or any unmodified template fork) and upstream has published a newer signed release, the UI prompts with a changelog summary and an **Upgrade now** button.
+4. **Diverged forks (local commits exist) hand off cleanly to an agent** (or CLI) for a real 3-way Git merge published to a preview branch (`P~upgrade-upstream/`) so the human can inspect the merged UI over live state before landing on `main`.
+5. **Awareness generalizes into a two-layer cross-log follower system** built on Chronolog's verified sharing (`session.observations`), strictly separating **cryptographic truth** (Layer 1) from **untrusted delivery hints vs. Paranoid direct polling** (Layer 2) across public→public, public→private, and private→private logs.
+
+---
+
+## 2. Existing Infrastructure We Build Directly On
+
+Rather than inventing parallel mechanisms, this design connects primitives that already exist in Chronolog and Tendriller:
+
+| Capability | Existing Primitive | Where |
+|---|---|---|
+| Lossless Git commits, trees, refs, and `upstreamUrl` | `chronolog/source` (`createSourceRepo`, `git-remote-tendril`) | `session/source.mjs`, `docs/SELF_HOSTED_SOURCE.md` |
+| Fork lineage (`parentLogId`, clean/state/follow) | `forkPage`, `followParent` | `session/branches.mjs`, `docs/PAGE_BRANCHES.md` |
+| Attested build derivations & reusable outputs | `chronolog-drv/v2`, `$builders`, `chronolog-tree/v1` | `chronolog/docs/DERIVATIONS.md`, `/_tendril/cas/*` |
+| Safe in-place reducer upgrades & seal checks | `planReducerSync`, `dryRunReducerUpgrade`, `$seals` | `chronolog/docs/TEMPLATES.md` |
+| Private encrypted releases (in-browser Worker) | `preparePrivateRelease`, `publishPrivateRelease` | `session/private-publication.mjs` |
+| Verified cross-log projections | `session.observations`, `followObservation` | `chronolog/docs/SHARING.md`, `docs/INFORMATION_SHARING.md` |
+| Branch preview URLs over live state | `$publications` v2 (`P~<branch>/`, `#~<branch>`) | `docs/SELF_HOSTED_SOURCE.md` |
+
+---
+
+## 3. Architecture: Two Strictly Separated Layers
+
+### Layer 1 — Cryptographic Truth, Lineage & Upgrade Safety (Zero Host Trust)
+
+#### 3.1 On-Log Upstream Tracking (`chronolog/source`)
+
+Every page tracking an upstream records an additive `upstream` object in `chronolog/source` settings (writable by page administrators/publishers via `setUpstream` / `setSettings`):
+
+```json
+{
+  "name": "upstream",
+  "url": "https://template-home.tendriller.site/",
+  "logId": "<64-hex-upstream-log-id>",
+  "branch": "main",
+  "baseCommitSha": "<40-hex-git-commit-sha>",
+  "baseReleaseRev": 3,
+  "baseTreeRoot": "cas:sha256-...",
+  "policy": "prompt",
+  "trustedSigners": ["<mldsa-65-public-key-hex>"],
+  "updatedAt": 1796310000000
+}
+```
+
+- `policy`: `'prompt'` (default — show banner, wait for user click), `'manual'` (only check when clicked), or `'auto-ff'` (opt-in automatic fast-forward for trusted official templates).
+- **Ancestry & divergence classification (`repo.isAncestor` / `inspectUpstream`):**
+  - Walk `parents` in `chronolog/source` between local `refs/heads/<branch>` (`localHead`) and `baseCommitSha` / `upstreamHead`:
+  - **`up-to-date`**: `localHead === upstreamHead` (or release revision & `treeRoot` already match when `source` has no commits yet).
+  - **`fast-forward`**: no local commits beyond `baseCommitSha` (or `localHead` is an ancestor of `upstreamHead`), `$reducers.runtime` is compatible with local `CHRONOLOG_RUNTIME_INFO`, and `planReducerSync` reports `blockedBySeals.length === 0`.
+  - **`diverged`**: `localHead` contains commits not in upstream's ancestry (`ahead > 0 && behind > 0`). Requires 3-way merge + rebuild (agent or CLI).
+  - **`blocked`**: runtime incompatible (`$reducers.runtime` mismatch) or `$seals` locks a reducer that upstream changed. Surfaced honestly with actionable explanation.
+
+#### 3.2 Agent-Free Fast-Forward Upgrade Flow (Reusing Upstream's Attested Build)
+
+When a page is **`fast-forward`** eligible, the browser upgrades it in-place with **zero bundler and zero agent**:
+
+1. **Fetch & Verify Upstream:**
+   - Fetch upstream's public bootstrap/control state (`GET <upstreamUrl>_tendril/application?bootstrap=1` or verified `session.observations` packet) plus its `$publications` release (`treeRoot`, `derivation`, `claim`), `chronolog-tree/v1` manifest, changed `chronolog-pkg/v1` reducer packages, and `source` commit metadata from upstream's CAS mirror (`/_tendril/cas/...`) or P2P peers.
+   - Verify:
+     - Upstream `logId` matches the recorded `upstream.logId` (when pinned — prevents origin-swap attacks!).
+     - Upstream's `$publications` release operation carries a valid ML-DSA-65 signature from an authorized upstream publisher (and matches `trustedSigners` if configured).
+     - If `derivation` (`chronolog-drv/v2`) is present, verify its `publication` claim against upstream's `$builders` (refusing distrusted/sanctioned signers; in cautious/`full` mode, verify audits or re-derive).
+     - Verify runtime compatibility (`$reducers.runtime` matches local supported QuickJS manifest).
+2. **Dry-Run Reducer Upgrade Locally:**
+   - Compute `planReducerSync({ current, seals, ...upstreamReducers })`.
+   - For every changed reducer module, run `dryRunReducerUpgrade` inside the browser Worker's QuickJS-NG sandbox. Abort cleanly on any failure or seal block.
+3. **Reuse Verified Build Output (Public *and* Private Releases):**
+   - **Public UI (`publication: 'public'`):** Copy upstream's verified `chronolog-tree/v1` + file blobs by exact content hash into the child page's CAS/R2 publication (zero rebundling). Instance-specific values (`title`, `scope`, etc.) stay in runtime-loaded `configuration.json` `params`, keeping the compiled bundle 100% portable across instances!
+   - **Private UI (`publication: 'encrypted'`):** Cannot reuse ciphertext hashes (different key group), **but still requires zero bundler or agent**: the browser Worker takes upstream's verified plaintext build files, re-encrypts them under the child's key group via `preparePrivateRelease()`, and preserves upstream's `derivation` reference as provenance.
+4. **Commit Ordered Signed Ops & Reload:**
+   - Fast-forward `source` ref & update `upstream` (`baseCommitSha`, `baseReleaseRev`, `baseTreeRoot`).
+   - Submit `$reducers` upgrade op (only if `plan.input` is non-null).
+   - Submit `$publications` release op referencing upstream's attested `derivation` & `treeRoot`.
+   - Reload cleanly into the new publication — preserving 100% of encrypted SQLite state, folders, notes, passkeys, devices, and instant-unlock keys.
+
+#### 3.3 Diverged Forks & Multi-Hop Team Templates
+
+- When `ahead > 0 && behind > 0`, the browser refuses auto-FF (`UPSTREAM_DIVERGED`) and offers:
+  - **Agent handoff** (when an agent is connected or inside Project Hub): posts/triggers `tendril source merge-upstream <slug> --preview-branch upgrade-upstream --publish-preview`.
+  - **Manual CLI fallback:** 1-click copy command + upstream commit changelog.
+- The agent merges `upstream/<branch>` in Git, runs reducer dry-run + build, pushes to branch `upgrade-upstream`, and publishes a **Published Branch View** (`P~upgrade-upstream/` or `#~upgrade-upstream/...`). The human previews the merged UI over their live data before merging `upgrade-upstream` → `main`.
+- **Multi-hop propagation** (`Official Template → Org Template → Team Page`): each hop is a clean 1-hop upstream link (matching Chronolog's 1-hop replay observation model). Updating an Org Template automatically surfaces updates on every downstream team page.
+
+---
+
+### Layer 2 — Generalized Cross-Log Awareness & Delivery
+
+Cryptographic verification (Layer 1) is identical for all pages. **How a page learns that another log moved** is strictly untrusted transport, split by privacy posture:
+
+| Mode | How updates are discovered | What the host learns | Trust in host |
+|---|---|---|---|
+| **Standard (non-Paranoid)** | Admin registers public upstream watch (`POST _tendril/upstream/watch`). Host checks upstream head metadata on bootstrap/sync and returns lightweight **untrusted wake-up hints** (`GET _tendril/upstream/hints` + `bootstrap=1`). | Only that page P watches public upstream U. Never sees private data or private org templates. | **Zero** — hint only triggers Layer 1 verification. |
+| **Paranoid (`paranoid: true`)** | Host watch registration is **rejected (`403`)** and zero host hints are emitted. Browser Worker or local `tendril agent run` polls upstreams directly on open / explicit check via `createCrossLogWatcher({ mode: 'poll' })`. | **Nothing** — host never learns which upstreams or peer logs this page watches. | **Zero** |
+| **Private → Private (Org Template / Cross-Log Sharing)** | Shared member browser or local `tendril agent run` / Home Tendril bridges both logs via `createCrossLogWatcher` + `followObservation`, syncing encrypted commits/observations directly. | **Zero** (blind ciphertext only). | **Zero** |
+
+#### Generalized Chronolog Primitive (`@chronolog/peer-session`: `createCrossLogWatcher`)
+
+A small, composable watcher built directly on `session.observations` and `followObservation` (no heavy ZK proving stack required):
+
+- Watches one or more foreign log sources (`{ sourceLogId, kind: 'observation' | 'release-head', fetchHead, exportName?, target? }`).
+- Enforces **monotonic knowledge** per source (stale/downgraded hints never overwrite newer verified state).
+- Accepts untrusted external hints (`watcher.notifyHint(hint)`) to wake up an immediate verification pass without trusting the hint's payload.
+- Supports `mode: 'hint-driven' | 'poll' | 'manual'`, exponential backoff on network faults, clean abort/disposal, and reactive `subscribe(listener)` state (`idle | checking | update-available | up-to-date | error`).
+
+---
+
+## 4. Security Invariants & Threat Model
+
+1. **Untrusted hints:** A malicious or compromised host forging a hint (`latestRev: 999`, spoofed `treeRoot`) cannot trigger an install; Layer 1 verification checks upstream `logId`, ML-DSA-65 release signatures, `$builders` claims/sanctions, and Git ancestry before any prompt or write.
+2. **No silent downgrade / origin swap:** Once `upstream.logId` is pinned, `inspectUpstream` rejects any response whose genesis/logId differs or whose `releaseRev < baseReleaseRev`.
+3. **Seals always win:** Sealed topics in `$seals` are never bypassed; `planReducerSync` reports `blockedBySeals` and blocks FF upgrade rather than failing half-way.
+4. **Paranoid silence:** When `paranoid: true` on a Tendril, `POST _tendril/upstream/watch` returns `403 paranoid_mode_no_host_watches`, and `bootstrap=1` / `_tendril/upstream/hints` never query or emit upstream hints.
+5. **Explicit human consent by default:** Default policy is `'prompt'` (shows changelog, signer, and diff summary). Only an explicit administrator action applies the upgrade.
+6. **Private key isolation:** All re-encryption for `publication: 'encrypted'` happens inside the owning browser Worker; epoch keys never cross into page JS or the host.
+
+---
+
+## 5. Phased Implementation Plan
+
+### Phase 1 — Official Template Tendrils & Agent-Free Fast-Forward Upgrades
+- `session/source.mjs`: structured `upstream` metadata helpers (`repo.upstream()`, `repo.setUpstream(...)`, `repo.isAncestor(ancestorSha, descendantSha)`).
+- `session/upstream.mjs`: `inspectUpstream()`, `applyFastForwardUpgrade()` (supports both Tendril-hosted `openRead` upstreams and host-seeded bundle manifests for bootstrapping Home on fresh/self-hosted hosts, handles both `public` and `encrypted` releases, verifies signatures/derivations/seals/dry-run).
+- `docs/tutorial/shared/helpers/upstream-upgrade.mjs` (`@tendriller/kit/helpers/upstream-upgrade`): `mountUpstreamUpdateBanner()` with changelog disclosure, 1-click **Upgrade now**, and agent handoff for diverged forks.
+- `server/src/steward.ts` & `server/src/router.ts`: record canonical Home upstream pointer on provisioned Homes; expose verified `/_tendril/home-bundle/manifest.json` with version/commit/files for zero-friction self-hosted & hosted upgrades.
+- `docs/tutorial/templates/home/page.mjs` & `docs/tutorial/templates/project-hub/page.mjs`: mount `mountUpstreamUpdateBanner()` cleanly.
+- `tools/cli/lib/templates-upstream.mjs`: `tendril template publish-remote` & `tendril source upstream` CLI commands.
+
+### Phase 2 — Generalized Cross-Log Awareness & Untrusted Host Hints
+- `chronolog/packages/peer-session/src/cross-log.ts`: `createCrossLogWatcher()` unifying observation-based and release-head cross-log watching with monotonic state, hint wakeup, backoff, and clean lifecycle.
+- `server/src/upstream-hints.ts` + `server/src/tendril.ts`: `POST/DELETE _tendril/upstream/watch`, `GET _tendril/upstream/hints`, and lightweight `upstream_hints` on `bootstrap=1` for non-Paranoid pages (strictly `403` / disabled on Paranoid pages).
+- `session/upstream.mjs`: integrate `createCrossLogWatcher()` + automatic hint-driven (non-Paranoid) vs. direct polling (Paranoid) discovery.
+
+### Phase 3 — Multi-Hop Org Templates & Agent-Assisted Preview Merges
+- `tools/cli/lib/upstream-merge.mjs`:
+  - `tendril source merge-upstream <slug> [--preview-branch upgrade-upstream] [--publish-preview] [--dry-run]`: fetches upstream via `git-remote-tendril`, performs 3-way merge, runs QuickJS reducer dry-run, publishes a preview branch (`P~upgrade-upstream/`), or outputs structured conflict metadata for coding agents.
+  - `tendril source propagate <template-slug>`: audits downstream pages tracking a template (`up-to-date` / `fast-forward-ready` / `diverged`) across workspace & Home.
+- `docs/tutorial/templates/project-hub/page.mjs`: wire `onAskAgent` in `mountUpstreamUpdateBanner()` so clicking **Ask agent to merge** posts a structured `@handle` merge request with preview-branch expectations into `#main`.
+- `tendriller-contrib`: add cookbook `cookbooks/upstream-templates-and-cross-log-updates/COOKBOOK.md` and keep `catalog.json` + source pins in step.
+
+---
+
+## 6. Repo Hygiene & Scope Discipline Notes
+
+When integrating concurrent work across `chronolog`, `tendriller`, and `tendriller-contrib`, keep breaking wire cutovers and speculative proving stacks cleanly separated from production S19 improvements:
+
+- **Keep and land now (non-breaking, high value):** unified page icons (`70dc59d8` + contrib `e15e3d2`), `ClaimVerifier` fail-closed fix, QuickJS binary `sha256(Uint8Array)`, composed observation hardening, and Phases 1–3 above.
+- **Reign in / defer from `@chronolog/peer-session` core:** do **not** bundle the 3-guest RISC Zero STARK sequence-proof stack (3.3 MiB WASM + 1.5 MiB binary receipts + 4 Cargo lockfiles requiring 5–6 min / 9+ GiB RAM per scalar record) into `@chronolog/peer-session`; keep verifiable cross-log sharing on fast, universal signed replay + `$builders` derivations until a practical proving profile exists.
+- **Keep pure ML-KEM-768 (`crypto@4`, 2368-hex wrap keys) as an explicit coordinated S20 cutover:** do not push breaking `CHECK (length(wrap_key) = 2368)` migrations onto live S19 production without coordinated migration and fixed 64-byte seed docs/receipts.

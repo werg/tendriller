@@ -11,6 +11,7 @@ import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
 import { mountDiagnosticsPanel } from '@tendriller/kit/helpers/diagnostics-panel';
 import { attachHomeUnlockResponder } from '@tendriller/kit/helpers/home-unlock';
 import { mountRecoveryPanel } from '@tendriller/kit/ui/recovery-panel';
+import { mountBootRollbackPrompt, mountRollbackControl, mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
 import {
   adoptDesign, mountAppShell, mountSheet, mountCollection, mountFieldEditor, localSuggestions,
   badge, copyButton, confirmInPlace, toast, whatsThis, el, icon,
@@ -37,6 +38,8 @@ let mergedPages = [];
 let activeTab = 'pages';
 let activePagesCursor = null;
 let archivedPagesCursor = null;
+let upstreamBanner = null;
+let rollbackControl = null;
 
 // Eagerly mounted Devices & Access host so #invite=, #admit=, and Paranoid Mode
 // onAttention fire immediately on page load, then attach cleanly inside systemSheet.
@@ -62,11 +65,24 @@ function fmtDollars(cents) {
   return `$${((Number(cents) || 0) / 100).toFixed(2)}`;
 }
 
+function isSemanticPageSubdomain(subdomain, tendrilId) {
+  if (typeof subdomain !== 'string' || typeof tendrilId !== 'string' || !/^[a-z2-7]{12}$/u.test(tendrilId)) return false;
+  const suffix = `-${tendrilId.slice(0, 4)}`;
+  return subdomain.endsWith(suffix) && subdomain.length >= suffix.length + 2;
+}
+
+function isSubdomainPaused(accountPage) {
+  const s = accountPage?.summary;
+  if (!s?.subdomain) return false;
+  if (typeof s.subdomain_paused === 'boolean') return s.subdomain_paused;
+  if (s.subdomain_semantic === true || isSemanticPageSubdomain(s.subdomain, accountPage?.id)) return false;
+  return accountOverview?.account?.subdomainAllowed === false;
+}
+
 function effectivePageUrl(accountPage, fallbackUrl = '') {
   const s = accountPage?.summary;
   if (!s) return fallbackUrl;
-  const subAllowed = accountOverview?.account?.subdomainAllowed !== false;
-  if (!subAllowed && s.subdomain) {
+  if (isSubdomainPaused(accountPage)) {
     return s.fallback_bare_url || s.fallback_page_url || s.bare_url || s.page_url || fallbackUrl;
   }
   return s.bare_url || s.page_url || fallbackUrl;
@@ -75,8 +91,7 @@ function effectivePageUrl(accountPage, fallbackUrl = '') {
 function effectiveOpenUrl(accountPage, fallbackUrl = '') {
   const s = accountPage?.summary;
   if (!s) return fallbackUrl;
-  const subAllowed = accountOverview?.account?.subdomainAllowed !== false;
-  if (!subAllowed && s.subdomain) {
+  if (isSubdomainPaused(accountPage)) {
     return s.fallback_page_url || s.fallback_bare_url || s.open_url || s.bare_url || fallbackUrl;
   }
   return s.open_url || s.bare_url || s.page_url || fallbackUrl;
@@ -97,6 +112,49 @@ function openPageDirect(item) {
   }
 }
 
+function serviceOriginUrl() {
+  const raw = String(accountOverview?.serviceOrigin || configuration?.serviceOrigin || '').trim().replace(/\/+$/u, '');
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.origin : '';
+  } catch { return ''; }
+}
+
+const AVATAR_PALETTE = [
+  ['#1f8c5e', '#145c3f'], ['#e07a45', '#b4542a'], ['#3a7bd5', '#24569e'], ['#8b5cf6', '#6334c9'],
+  ['#d4a017', '#9c7208'], ['#d6456b', '#a12a4b'], ['#0f9fa6', '#0a6f74'], ['#5b6b2f', '#3c4a1a'],
+];
+function pageCardFallback(item) {
+  if (item.isCurrentHome) return icon('home');
+  const seed = String(item.id || item.title || 'T');
+  let h = 0;
+  for (const ch of seed) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  const [a, b] = AVATAR_PALETTE[h % AVATAR_PALETTE.length];
+  const letter = ([...String(item.title || 'T').trim()][0] || 'T').toUpperCase();
+  return el('span.home-avatar', { style: `--av1:${a};--av2:${b}` }, letter);
+}
+// Account icon URLs are service-root capabilities. Resolve them against the service,
+// since Home runs on its own page origin; never interpret an image URL as an emoji.
+function pageCardIcon(item) {
+  if (item.isCurrentHome) return icon('home');
+  const raw = item.accountPage?.summary?.icon_url;
+  if (!raw) return pageCardFallback(item);
+  const baseOrigin = serviceOriginUrl();
+  let url;
+  try { url = new URL(raw, baseOrigin || undefined); } catch { return pageCardFallback(item); }
+  if (!['https:', 'http:'].includes(url.protocol)) return pageCardFallback(item);
+  return el('img.home-avatar-img', {
+    src: url.href,
+    alt: '',
+    width: 32,
+    height: 32,
+    loading: 'lazy',
+    referrerpolicy: 'no-referrer',
+    onerror: event => event.currentTarget.replaceWith(pageCardFallback(item)),
+  });
+}
+
 const addButton = el('button.ds-btn.sm', {
   type: 'button',
   onclick: () => addSheet.open('new'),
@@ -107,19 +165,71 @@ const personalHomeLink = el('a.ds-btn.secondary.sm', {
   hidden: true,
 }, icon('chevron'), el('span', 'Personal Home'));
 
-const shell = mountAppShell(document.body, {
-  icon: '🏠',
-  title: document.title || 'My Home',
-  subtitle: 'Connecting…',
-  actions: [personalHomeLink, addButton],
-  menu: [
+const siteHomeLink = el('a.home-site-pill', {
+  href: '#',
+  hidden: true,
+  target: '_blank',
+  rel: 'noopener',
+  dataset: { action: 'tendriller-homepage' },
+}, el('span', 'Tendriller.dev'), icon('external'));
+
+// Light / dark theme toggle matching server/src/accounts/ui.ts
+const themeMq = window.matchMedia?.('(prefers-color-scheme: dark)');
+const effectiveTheme = () => {
+  const t = document.documentElement.dataset.theme;
+  return t === 'dark' || t === 'light' ? t : (themeMq?.matches ? 'dark' : 'light');
+};
+const themeToggleBtn = el('button.home-theme-toggle', {
+  type: 'button',
+  'aria-label': 'Toggle color theme',
+  title: 'Switch light / dark theme',
+  onclick: () => {
+    const next = effectiveTheme() === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem('tendriller-theme', next); } catch {}
+    syncThemeToggle();
+  },
+});
+function syncThemeToggle() {
+  const dark = effectiveTheme() === 'dark';
+  themeToggleBtn.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+  themeToggleBtn.setAttribute('title', dark ? 'Switch to light mode' : 'Switch to dark mode');
+  themeToggleBtn.setAttribute('aria-pressed', String(dark));
+  themeToggleBtn.replaceChildren(icon(dark ? 'sun' : 'moon'));
+}
+syncThemeToggle();
+themeMq?.addEventListener?.('change', () => { if (!document.documentElement.dataset.theme) syncThemeToggle(); });
+
+function buildShellMenu(origin) {
+  const items = [
     { section: 'This Home' },
     { label: 'Devices & access', hint: 'Invite people, add your phone, passkeys', icon: 'devices', run: () => systemSheet.open('devices') },
     { label: 'Page forks & lineage', hint: 'Fork or inspect branch history', icon: 'branch', run: () => systemSheet.open('branches') },
+  ];
+  if (origin) {
+    items.push(
+      '-',
+      { section: 'Tendriller' },
+      { label: 'Tendriller homepage', hint: 'About Tendriller & overview', icon: 'external', href: `${origin}/` },
+      { label: 'Pricing & plans', hint: 'Compare Free, Pro & Team', icon: 'sliders', href: `${origin}/pricing` },
+      { label: 'Platform guides', hint: 'Connect Claude, Codex & more', icon: 'sparkles', href: `${origin}/agents` },
+      { label: 'Service status', icon: 'pulse', href: `${origin}/status` },
+    );
+  }
+  items.push(
     '-',
     { section: 'Behind the scenes' },
     { label: 'Diagnostics', icon: 'pulse', run: () => systemSheet.open('diagnostics') },
-  ],
+  );
+  return items;
+}
+
+const shell = mountAppShell(document.body, {
+  icon: 'home',
+  title: document.title || 'My Home',
+  subtitle: 'Connecting…',
+  actions: [siteHomeLink, personalHomeLink, themeToggleBtn, addButton],
+  menu: buildShellMenu(''),
 });
 
 const systemTitles = { devices: 'Devices & access', branches: 'Page forks & lineage', diagnostics: 'Diagnostics' };
@@ -408,7 +518,7 @@ const pageSheet = mountSheet({
         subStatus,
       ));
 
-      // Manage actions: Pin, Fork, Archive, Settings, Activity
+      // Manage actions: Pin, Fork, Archive, Settings, Appeal (if held), Delete
       const manageRow = el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' });
       const pinBtn = el('button.ds-btn.secondary.sm', {
         type: 'button',
@@ -449,8 +559,112 @@ const pageSheet = mountSheet({
       }, 'Archive');
 
       const settingsLink = item.url ? el('a.ds-btn.ghost.sm', { href: `${item.url.replace(/\/?$/, '/')}_tendril/manage`, target: '_blank', rel: 'noopener' }, icon('settings'), el('span', 'Settings')) : null;
-      manageRow.append(pinBtn, forkBtn, archiveBtn, settingsLink);
+      const originForAppeal = serviceOriginUrl();
+      const appealLink = item.accountPage.summary?.held && originForAppeal
+        ? el('a.ds-btn.danger.sm', { href: `${originForAppeal}/appeal?tendril=${encodeURIComponent(pid)}`, target: '_blank', rel: 'noopener' }, 'Appeal hold')
+        : null;
+      const inlineDelBtn = el('button.ds-btn.danger.sm', {
+        type: 'button',
+        dataset: { action: 'delete-page' },
+        onclick: async () => {
+          if (!(await confirmInPlace(inlineDelBtn, { message: `Delete “${item.title}” permanently from the host? Your devices keep their local copy.`, confirmLabel: 'Delete permanently', cancelLabel: 'Keep' }))) return;
+          inlineDelBtn.disabled = true;
+          try {
+            await accountPost(`./_tendril/account/t/${pid}/delete`, {});
+            if (item.encryptedLink) {
+              await session.command('removeLink', { id: item.encryptedLink.id }).catch(() => {});
+            }
+            pageSheet.close();
+            toast(`Deleted “${item.title}”`);
+            await Promise.all([refreshAccountOverview(), renderDirectory()]);
+          } catch (err) {
+            toast(err?.message || 'Could not delete page', { tone: 'danger' });
+            inlineDelBtn.disabled = false;
+          }
+        },
+      }, icon('trash'), el('span', 'Delete page'));
+      manageRow.append(pinBtn, forkBtn, archiveBtn, settingsLink, appealLink, inlineDelBtn);
       stack.append(el('div.sheet-kv', el('small', 'Manage page'), manageRow));
+
+      // Share & create guest/display invite link directly from Home
+      const inviteLabelIn = el('input.ds-input', { type: 'text', placeholder: 'Label (e.g. Alex, Kitchen tablet)', 'aria-label': 'Invite label' });
+      const inviteEmailIn = el('input.ds-input', { type: 'email', placeholder: 'Restrict to email (optional)', 'aria-label': 'Restrict invite to email' });
+      const inviteRoleSel = el('select.ds-input', { 'aria-label': 'Invite role' },
+        el('option', { value: 'guest' }, 'Guest (interactive)'),
+        el('option', { value: 'display' }, 'Display (read-only screen)'),
+      );
+      const inviteOut = el('div.home-code-row', { hidden: true });
+      const inviteBtn = el('button.ds-btn.secondary.sm', {
+        type: 'button',
+        dataset: { action: 'create-page-invite' },
+        onclick: async () => {
+          inviteBtn.disabled = true;
+          try {
+            const res = await accountPost(`./_tendril/account/t/${pid}/invite`, {
+              role: inviteRoleSel.value,
+              ...(inviteLabelIn.value.trim() ? { label: inviteLabelIn.value.trim() } : {}),
+              ...(inviteEmailIn.value.trim() ? { email: inviteEmailIn.value.trim() } : {}),
+            });
+            const link = res.open_url || res.url || '';
+            inviteOut.hidden = false;
+            inviteOut.replaceChildren(
+              el('code', link || 'Invite created'),
+              link ? copyButton(link, { label: 'Copy invite' }) : null,
+            );
+            inviteLabelIn.value = '';
+            inviteEmailIn.value = '';
+            toast('Share invite link created');
+          } catch (err) {
+            toast(err?.message || 'Could not create invite link', { tone: 'danger' });
+          } finally { inviteBtn.disabled = false; }
+        },
+      }, icon('link'), el('span', 'Create invite link'));
+      stack.append(el('div.sheet-kv',
+        el('details.home-disclosure',
+          el('summary', 'Share & invite someone'),
+          el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
+            el('div.home-inline-form', inviteLabelIn, inviteRoleSel),
+            inviteEmailIn,
+            el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, inviteBtn),
+            inviteOut,
+          ),
+        ),
+      ));
+
+      const adminTeams = (accountOverview?.teams ?? []).filter(t => t.role === 'owner' || t.role === 'admin');
+      if (adminTeams.length > 0 && !item.isCurrentHome) {
+        const teamSel = el('select.ds-input', { 'aria-label': 'Target team', style: 'min-height:2.1rem;padding:.25rem 2rem .25rem .65rem;font-size:.86rem' },
+          ...adminTeams.map(t => el('option', { value: t.slug }, `${t.name} (/@${t.slug})`)),
+        );
+        const routePathIn = el('input.ds-input', { type: 'text', placeholder: 'Optional path (e.g. roadmap)', maxlength: 120, 'aria-label': 'Team directory path' });
+        const transferBtn = el('button.ds-btn.secondary.sm', {
+          type: 'button',
+          dataset: { action: 'transfer-page-team' },
+          onclick: async () => {
+            transferBtn.disabled = true;
+            try {
+              const res = await accountPost(`./_tendril/account/t/${encodeURIComponent(item.id)}/transfer-team`, {
+                teamSlug: teamSel.value,
+                path: routePathIn.value.trim() || undefined,
+              });
+              toast(res?.route?.directory_url ? `Moved to ${res.route.directory_url}` : `Transferred to @${teamSel.value}`);
+              await refreshAccountOverview();
+            } catch (err) {
+              toast(err?.message || 'Could not transfer page', { tone: 'danger' });
+            } finally { transferBtn.disabled = false; }
+          },
+        }, 'Transfer to team');
+        stack.append(el('div.sheet-kv',
+          el('details.home-disclosure',
+            el('summary', 'Move to team'),
+            el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
+              el('p.ds-muted', { style: 'margin:0;font-size:.84rem' }, 'Transfer governance from your personal email to a team so all team admins can manage this page and mount it under /@team/path.'),
+              el('div.home-inline-form', teamSel, routePathIn),
+              el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, transferBtn),
+            ),
+          ),
+        ));
+      }
 
       // Per-page Activity log (loaded on expand)
       const actBody = el('div.ds-muted', { style: 'font-size:.85rem' }, 'Open to load recent host activity…');
@@ -675,38 +889,214 @@ const addSheet = mountSheet({
   },
 });
 
-// Segmented tab navigation
-const navBar = el('div.home-nav');
-const seg = el('div.ds-seg', { role: 'tablist', 'aria-label': 'Home sections' });
+// Pill sub-navigation bar matching Tendriller Dashboard (.subnav)
+const navBar = el('nav.home-nav', { 'aria-label': 'Home sections' });
+const tabList = el('div.home-tablist', { role: 'tablist', 'aria-label': 'Home sections' });
 const tabButtons = {};
-for (const [id, label] of [
-  ['pages', 'Pages'],
-  ['templates', 'Templates'],
-  ['unlock', 'Device access'],
-  ['account', 'Account & billing'],
+const pagesTabCount = el('span.home-tab-count', { hidden: true }, '0');
+for (const [id, label, ic] of [
+  ['pages', 'Pages', 'home'],
+  ['templates', 'Templates', 'layers'],
+  ['unlock', 'Device access', 'devices'],
+  ['account', 'Account & billing', 'sliders'],
 ]) {
-  const btn = el('button', {
+  const btn = el('button.home-tab', {
     type: 'button',
     role: 'tab',
     'aria-selected': String(id === activeTab),
     hidden: id === 'account',
     onclick: () => switchTab(id),
-  }, label);
+  }, icon(ic), el('span', label), id === 'pages' ? pagesTabCount : null);
   tabButtons[id] = btn;
-  seg.append(btn);
+  tabList.append(btn);
 }
+const navHomeLink = el('a.home-nav-link', {
+  href: '#',
+  hidden: true,
+  target: '_blank',
+  rel: 'noopener',
+  dataset: { action: 'nav-tendriller-home' },
+}, el('span', 'Tendriller.dev'), icon('external'));
 const scopeBadge = badge('Personal Home', 'accent');
-navBar.append(seg, scopeBadge);
+const navEnd = el('div.home-nav-end', navHomeLink, scopeBadge);
+navBar.append(tabList, navEnd);
 
 const recoveryBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Admission and recovery status' });
 const stewardBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Cloud Steward status' });
+const upstreamBannerSlot = el('div');
 const noticesBannerSlot = el('div.home-card-stack');
+const heroSlot = el('div');
 const pagesWrap = el('div.home-card-stack');
 const extraPagesSlot = el('div.home-card-stack');
 const templatesWrap = el('div.home-card-stack', { hidden: true });
 const unlockWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
-shell.main.append(recoveryBannerSlot, stewardBannerSlot, noticesBannerSlot, navBar, pagesWrap, templatesWrap, unlockWrap, accountWrap);
+const homeFooter = el('footer.home-footer');
+pagesWrap.append(heroSlot);
+shell.main.append(navBar, recoveryBannerSlot, stewardBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, unlockWrap, accountWrap, homeFooter);
+
+function refreshSiteChrome() {
+  const origin = serviceOriginUrl();
+  if (origin) {
+    const homeHref = `${origin}/`;
+    siteHomeLink.href = homeHref;
+    siteHomeLink.hidden = false;
+    navHomeLink.href = homeHref;
+    navHomeLink.hidden = false;
+    shell.setMenu(buildShellMenu(origin));
+    homeFooter.replaceChildren(
+      el('a.home-footer-brand', { href: homeHref, target: '_blank', rel: 'noopener' }, icon('leaf'), el('span', 'Tendriller')),
+      el('span.home-footer-links',
+        el('a', { href: homeHref, target: '_blank', rel: 'noopener' }, 'About'),
+        el('a', { href: `${origin}/pricing`, target: '_blank', rel: 'noopener' }, 'Pricing'),
+        el('a', { href: `${origin}/agents`, target: '_blank', rel: 'noopener' }, 'Platforms'),
+        el('a', { href: `${origin}/docs/BUILD_AN_APP.md`, target: '_blank', rel: 'noopener' }, 'Agent instructions'),
+        el('a', { href: `${origin}/self-host`, target: '_blank', rel: 'noopener' }, 'Self-host'),
+        el('a', { href: `${origin}/status`, target: '_blank', rel: 'noopener' }, 'Status'),
+        el('a', { href: `${origin}/terms`, target: '_blank', rel: 'noopener' }, 'Terms'),
+        el('a', { href: `${origin}/privacy`, target: '_blank', rel: 'noopener' }, 'Privacy'),
+        el('a', { href: `${origin}/dashboard/recovery`, target: '_blank', rel: 'noopener' }, 'Recovery'),
+      ),
+    );
+  } else {
+    siteHomeLink.hidden = true;
+    navHomeLink.hidden = true;
+    homeFooter.replaceChildren(
+      el('span.home-footer-brand', icon('leaf'), el('span', 'Tendriller')),
+      el('span.home-footer-links',
+        el('span', 'End-to-end encrypted Home'),
+      ),
+    );
+  }
+}
+
+function renderHero() {
+  const acct = accountOverview?.account ?? null;
+  const limits = acct?.limits ?? {};
+  const usage = acct?.usage ?? {};
+  const origin = serviceOriginUrl();
+
+  const rawEmail = String(acct?.email || '').trim();
+  const firstRaw = rawEmail ? rawEmail.split('@')[0].split(/[._+-]/)[0] : '';
+  const firstName = firstRaw ? firstRaw.charAt(0).toUpperCase() + firstRaw.slice(1) : '';
+  const heading = scopeParam === 'account'
+    ? (firstName ? `Welcome back, ${firstName}` : (configuration?.params?.title || 'My Home'))
+    : (configuration?.params?.title || `${scopeParam} Home`);
+  const isTeamHome = scopeParam.startsWith('team:');
+  const teamSlug = configuration?.params?.teamSlug || (isTeamHome ? scopeParam.slice('team:'.length) : '');
+  const eyebrowText = acct
+    ? `Personal Home · ${acct.planName} plan`
+    : isTeamHome
+      ? `Team Home · /@${teamSlug}`
+      : (scopeParam === 'account' ? 'Personal Home · End-to-end encrypted' : `${scopeParam} · Organization Home`);
+  const leadText = acct
+    ? 'Your private app directory, templates, device keyring, and account controls — synced end-to-end across your devices.'
+    : isTeamHome
+      ? 'Shared encrypted team directory, templates, and cross-log authority hub — independent of any single personal email.'
+      : 'Your encrypted app directory, self-hosted templates, and instant device unlock keyring.';
+
+  const outdatedPages = (accountOverview?.pages ?? []).filter(p => p?.summary?.upstream?.hasUpdate && !p?.summary?.upstream?.paranoid);
+  const actions = el('div.home-hero-actions',
+    el('button.ds-btn.cta', { type: 'button', onclick: () => addSheet.open('new') }, icon('plus'), el('span', 'New page')),
+  );
+  if (outdatedPages.length > 0) {
+    actions.append(
+      el('button.home-hero-btn-sec', {
+        type: 'button',
+        dataset: { action: 'open-updates-sheet' },
+        onclick: () => updatesSheet.open('all'),
+      }, icon('sparkles'), el('span', `Updates (${outdatedPages.length})`)),
+    );
+  }
+  if (acct) {
+    actions.append(
+      el('button.home-hero-btn-sec', { type: 'button', onclick: () => switchTab('account') }, icon('sliders'), el('span', 'Manage plan')),
+    );
+  } else {
+    actions.append(
+      el('button.home-hero-btn-sec', { type: 'button', onclick: () => switchTab('unlock') }, icon('devices'), el('span', 'Device access')),
+    );
+  }
+
+  const statTile = ({ value, cap = '', label, hint = '', ratio = null, onClick = null }) => {
+    const pct = ratio == null ? null : Math.min(100, Math.round(ratio * 100));
+    const barCls = ratio != null && ratio >= 0.95 ? 'danger' : ratio != null && ratio >= 0.8 ? 'warn' : '';
+    const tag = onClick ? 'button.home-stat' : 'div.home-stat';
+    const props = onClick ? { type: 'button', onclick: onClick } : {};
+    return el(tag, props,
+      el('span.home-stat-val', el('span', value), cap ? el('small', cap) : null),
+      el('span.home-stat-label', el('span', label), hint ? el('span', hint) : null),
+      pct != null ? el(`span.home-stat-bar${barCls ? `.${barCls}` : ''}`, el('i', { style: `width:${pct}%` })) : null,
+    );
+  };
+
+  const stats = el('div.home-stats');
+  if (acct) {
+    const activeUsed = usage.active_pages ?? accountOverview.pagesTotal ?? mergedPages.length;
+    const activeCap = limits.activePages ?? null;
+    const storageUsed = usage.storageBytes ?? usage.storage_bytes ?? 0;
+    const storageCap = limits.storageBytes ?? null;
+    const agentsUsed = usage.agents ?? accountOverview.agents?.length ?? 0;
+    const agentsCap = limits.agents ?? null;
+    const unlockCount = enrolledChildren.length;
+    stats.append(
+      statTile({
+        value: String(activeUsed),
+        cap: activeCap != null ? `/ ${activeCap}` : '',
+        label: activeUsed === 1 ? 'Active page' : 'Active pages',
+        ratio: activeCap ? activeUsed / activeCap : null,
+      }),
+      statTile({
+        value: fmtBytes(storageUsed),
+        cap: storageCap != null ? `/ ${fmtBytes(storageCap)}` : '',
+        label: 'Host storage',
+        ratio: storageCap ? storageUsed / storageCap : null,
+        onClick: () => switchTab('account'),
+      }),
+      statTile({
+        value: String(agentsUsed),
+        cap: agentsCap != null ? `/ ${agentsCap}` : '',
+        label: agentsUsed === 1 ? 'Agent' : 'Agents',
+        hint: 'Manage →',
+        onClick: () => switchTab('account'),
+      }),
+      statTile({
+        value: String(unlockCount),
+        label: 'Instant unlock',
+        hint: 'Devices →',
+        onClick: () => switchTab('unlock'),
+      }),
+      statTile({
+        value: acct.unlimitedHost ? 'Self-hosted' : (acct.planName || 'Free'),
+        label: 'Current plan',
+        hint: 'Billing →',
+        onClick: () => switchTab('account'),
+      }),
+    );
+  } else {
+    stats.append(
+      statTile({ value: String(mergedPages.length), label: mergedPages.length === 1 ? 'Linked page' : 'Linked pages' }),
+      statTile({ value: String(enrolledChildren.length), label: 'Instant unlock ready', onClick: () => switchTab('unlock') }),
+      statTile({ value: scopeParam === 'account' ? 'Personal' : 'Org', label: 'Encrypted Home', onClick: () => switchTab('unlock') }),
+    );
+  }
+
+  heroSlot.replaceChildren(
+    el('section.home-hero', { 'aria-label': 'Home overview' },
+      el('div.home-hero-row',
+        el('div.home-hero-copy',
+          el('div.home-hero-eyebrow', icon('sparkles'), el('span', eyebrowText)),
+          el('h2', heading),
+          el('p.home-hero-lead', leadText),
+        ),
+        actions,
+      ),
+      stats,
+    ),
+  );
+}
+refreshSiteChrome();
+renderHero();
 
 function switchTab(next) {
   activeTab = next;
@@ -745,26 +1135,13 @@ function pageCardTags(item) {
   if (accountOverview?.account?.defaultParanoid && s && s.paranoid === false && !item.isCurrentHome) {
     tags.push('Not paranoid');
   }
-  if (s?.subdomain && accountOverview?.account?.subdomainAllowed === false) {
+  if (isSubdomainPaused(item.accountPage)) {
     tags.push('Subdomain paused');
   }
+  if (s?.upstream?.hasUpdate && !s?.upstream?.paranoid) {
+    tags.push('Update available');
+  }
   return tags;
-}
-
-// Account icon URLs are service-root capabilities. Resolve them against the service,
-// since Home runs on its own page origin; never interpret an image URL as an emoji.
-function pageCardIcon(item) {
-  const fallback = item.isCurrentHome ? '🏠' : item.log_id ? '🔐' : '📄';
-  const raw = item.accountPage?.summary?.icon_url;
-  if (!raw) return fallback;
-  let url;
-  try { url = new URL(raw, accountOverview.serviceOrigin); } catch { return fallback; }
-  if (!['https:', 'http:'].includes(url.protocol)) return fallback;
-  return el('img', {
-    src: url.href, alt: '', width: 32, height: 32, referrerpolicy: 'no-referrer',
-    style: 'display:block;width:100%;height:100%;object-fit:contain',
-    onerror: event => event.currentTarget.replaceWith(el('span', fallback)),
-  });
 }
 
 const linksCollection = mountCollection(pagesWrap, {
@@ -796,6 +1173,7 @@ const linksCollection = mountCollection(pagesWrap, {
   filters: [
     { id: 'all', label: 'All' },
     { id: 'pinned', label: 'Pinned', test: item => Boolean(item.accountPage?.pinned) },
+    { id: 'updates', label: 'Updates', test: item => Boolean(item.accountPage?.summary?.upstream?.hasUpdate && !item.accountPage?.summary?.upstream?.paranoid) },
     { id: 'unlock', label: 'Instant unlock', test: item => Boolean(item.log_id) },
     { id: 'tryouts', label: '24h Tryouts', test: item => item.accountPage?.lifetime === 'ephemeral' },
   ],
@@ -807,7 +1185,7 @@ const linksCollection = mountCollection(pagesWrap, {
   ],
   noun: ['page', 'pages'],
   empty: {
-    icon: '🏠',
+    icon: 'home',
     title: 'No pages here yet',
     body: 'Copy a starter prompt for your AI agent to build your first app, or bookmark any Tendril URL here.',
     action: { label: 'Build or link a page', icon: 'plus', run: () => addSheet.open('new') },
@@ -848,7 +1226,61 @@ templatesWrap.prepend(el('section.ds-card',
 
 const stewardCardSlot = el('div');
 const bridgeStatusSlot = el('span', badge('Checking…', 'neutral'));
+const rollbackControlSlot = el('div');
 const trustedContactsSlot = el('section.ds-card', el('div.ds-section-head', el('strong', 'Trusted Backup Contacts')));
+
+const updatesSheet = mountSheet({
+  path: '/updates',
+  title: () => 'Template updates',
+  render(_id, body, sheet) {
+    const outdated = (accountOverview?.pages ?? []).filter(p => p?.summary?.upstream?.hasUpdate && !p?.summary?.upstream?.paranoid);
+    const list = el('div', { style: 'display:grid;gap:.65rem' });
+    if (!outdated.length) {
+      list.append(el('p.ds-muted', { style: 'margin:0' }, 'All watched non-Paranoid pages are up to date with their upstream templates.'));
+    } else {
+      for (const p of outdated) {
+        const s = p.summary || {};
+        const up = s.upstream || {};
+        const rawHref = s.open_url || s.bare_url || '#';
+        const upgradeHref = rawHref === '#' ? '#' : `${rawHref}${rawHref.includes('#') ? '&' : '#'}upgrade-upstream=prompt`;
+        list.append(el('div', {
+          style: 'display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid var(--ds-line);border-radius:12px',
+          dataset: { updatePageId: p.id },
+        },
+          el('div', { style: 'display:grid;gap:.15rem' },
+            el('strong', p.name || s.name || p.id),
+            el('span.ds-muted', { style: 'font-size:.84rem' },
+              `Upstream ${up.latestVersion || (up.latestRev != null ? `v${up.latestRev}` : 'update')} ready · verified on page origin`),
+          ),
+          el('a.ds-btn.sm', {
+            href: upgradeHref,
+            target: '_blank',
+            rel: 'noopener',
+            dataset: { action: 'open-page-upgrade' },
+          }, icon('sparkles'), el('span', 'Open & upgrade →')),
+        ));
+      }
+    }
+    const batchCmd = 'tendril source propagate template-home';
+    body.append(el('div', { style: 'display:grid;gap:.9rem' },
+      el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
+        'Each page holds its own end-to-end signing keys on its isolated origin. Open any page below to verify and apply its fast-forward upgrade in one click, or run batch propagation from your workspace.'),
+      list,
+      el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
+        el('button.ds-btn.secondary.sm', {
+          type: 'button',
+          onclick: async () => {
+            await upstreamBanner?.checkNow?.();
+            await refreshAccountOverview();
+            toast('Checked upstream templates.');
+            sheet.close();
+          },
+        }, 'Check now'),
+        copyButton({ text: batchCmd, label: 'Copy batch CLI', className: 'ds-btn ghost sm' }),
+      ),
+    ));
+  },
+});
 
 unlockWrap.append(
   stewardCardSlot,
@@ -870,6 +1302,13 @@ unlockWrap.append(
     el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
       el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => systemSheet.open('devices') }, icon('devices'), el('span', 'Manage devices & passkeys')),
     ),
+  ),
+  el('section.ds-card',
+    el('div.ds-section-head',
+      el('strong', 'Version history & rollback'),
+      whatsThis('Every Home upgrade is append-only on your log. Revert to any earlier signed release in one click without losing your encrypted data.'),
+    ),
+    rollbackControlSlot,
   ),
   trustedContactsSlot,
 );
@@ -1212,12 +1651,12 @@ function renderAccountTab() {
         return b;
       };
       billingBody.push(el('div.home-plan-grid',
-        el('div.home-plan-card',
+        el(`div.home-plan-card${curPlan === 'pro' ? '.active' : ''}`,
           el('strong', curPlan === 'pro' ? 'Pro (Current)' : 'Pro'),
           el('small.ds-muted', 'Higher quotas, named subdomains, group video, and pay-as-you-go overage.'),
           el('div', { style: 'display:flex;gap:.45rem;flex-wrap:wrap' }, planBtn('pro', 'month', '$12 / mo'), planBtn('pro', 'year', '$100 / yr')),
         ),
-        el('div.home-plan-card',
+        el(`div.home-plan-card${curPlan === 'team' ? '.active' : ''}`,
           el('strong', curPlan === 'team' ? 'Team (Current)' : 'Team'),
           el('small.ds-muted', 'Custom domains, organization Homes, team sign-in rules, and larger quotas.'),
           el('div', { style: 'display:flex;gap:.45rem;flex-wrap:wrap' }, planBtn('team', 'month', '$39 / mo'), planBtn('team', 'year', '$320 / yr')),
@@ -1481,6 +1920,81 @@ function renderAccountTab() {
     ...connNodes,
   );
 
+  // 5b. First-class Teams (Team Homes + directory URLs /@<slug> — zero GitHub/Google org required)
+  const myTeams = accountOverview.teams ?? [];
+  const teamNameIn = el('input.ds-input', { type: 'text', placeholder: 'Team name (e.g. Acme Studio)', maxlength: 80, 'aria-label': 'Team name' });
+  const teamSlugIn = el('input.ds-input', { type: 'text', placeholder: 'slug (e.g. acme-studio)', maxlength: 40, 'aria-label': 'Team slug' });
+  const teamDescIn = el('input.ds-input', { type: 'text', placeholder: 'Short description (optional)', maxlength: 280, 'aria-label': 'Team description' });
+  teamNameIn.addEventListener('input', () => {
+    if (!teamSlugIn.dataset.touched) {
+      teamSlugIn.value = teamNameIn.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    }
+  });
+  teamSlugIn.addEventListener('input', () => { teamSlugIn.dataset.touched = '1'; });
+  const createTeamBtn = el('button.ds-btn.sm', {
+    type: 'button',
+    dataset: { action: 'create-team' },
+    onclick: async () => {
+      const slug = teamSlugIn.value.trim().toLowerCase();
+      if (!slug) { toast('Enter a team slug first', { tone: 'warn' }); return; }
+      createTeamBtn.disabled = true;
+      try {
+        const res = await accountPost('./_tendril/account/teams', {
+          slug,
+          name: teamNameIn.value.trim() || slug,
+          description: teamDescIn.value.trim(),
+        });
+        toast(`Created team @${res?.team?.slug || slug}`);
+        teamNameIn.value = '';
+        teamSlugIn.value = '';
+        delete teamSlugIn.dataset.touched;
+        teamDescIn.value = '';
+        await refreshAccountOverview();
+      } catch (err) {
+        toast(err?.message || 'Could not create team', { tone: 'danger' });
+      } finally { createTeamBtn.disabled = false; }
+    },
+  }, icon('plus'), el('span', 'Create team'));
+
+  const teamsCard = el('section.ds-card', { dataset: { teamsCard: '1' } },
+    el('div.ds-section-head',
+      el('strong', 'Teams'),
+      whatsThis('Teams are sovereign Team Home Tendrils with /@team directory URLs and cross-log authority — no GitHub Org or Google Workspace required.'),
+    ),
+    myTeams.length
+      ? el('div', { style: 'display:grid;gap:.5rem' },
+          ...myTeams.map(tm =>
+            el('div', {
+              style: 'display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;padding:.55rem .7rem;border:1px solid var(--ds-line);border-radius:10px',
+              dataset: { teamSlug: tm.slug },
+            },
+              el('div', { style: 'display:grid;gap:.1rem' },
+                el('div', { style: 'display:flex;align-items:center;gap:.45rem;flex-wrap:wrap' },
+                  el('strong', tm.name),
+                  badge(`/@${tm.slug}`, 'info'),
+                  badge(tm.role, 'neutral'),
+                  el('span.ds-muted', { style: 'font-size:.82rem' }, `${tm.member_count} member${tm.member_count === 1 ? '' : 's'}`),
+                ),
+                tm.description ? el('span.ds-muted', { style: 'font-size:.84rem' }, tm.description) : null,
+              ),
+              el('div', { style: 'display:flex;gap:.4rem;flex-wrap:wrap' },
+                tm.home_open_url ? el('a.ds-btn.secondary.sm', { href: tm.home_open_url, target: '_blank', rel: 'noopener' }, icon('external'), el('span', 'Open Team Home')) : null,
+                copyButton({ text: tm.directory_url, label: 'Copy /@ link', className: 'ds-btn ghost sm' }),
+              ),
+            ),
+          ),
+        )
+      : el('p.ds-muted', { style: 'margin:0;font-size:.88rem' }, 'Create a Team to give your group a shared Team Home, /@team directory paths, and team-owned pages.'),
+    el('details.home-disclosure',
+      el('summary', '+ Create a team'),
+      el('div', { style: 'display:grid;gap:.5rem;margin-top:.5rem' },
+        el('div.home-inline-form', teamNameIn, teamSlugIn),
+        teamDescIn,
+        el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, createTeamBtn),
+      ),
+    ),
+  );
+
   // 6. Organization Homes (open existing + provision for manageable verified orgs)
   const orgHomes = accountOverview.homes?.orgs ?? [];
   const orgHomeScopes = new Set(orgHomes.map(o => o.scope));
@@ -1621,11 +2135,11 @@ function renderAccountTab() {
   );
 
   accountWrap.replaceChildren(
-    metersCard,
-    billingCard,
+    el('div.home-account-top', metersCard, billingCard),
     domainsCard,
     agentsCard,
     connectionsCard,
+    teamsCard,
     ...(orgSection ? [orgSection] : []),
     accountCard,
   );
@@ -1634,6 +2148,66 @@ function renderAccountTab() {
 function renderExtraPageSections() {
   if (!accountOverview) { extraPagesSlot.replaceChildren(); return; }
   const nodes = [];
+
+  const manageablePages = mergedPages.filter(p => p.accountPage && !p.isCurrentHome);
+  if (manageablePages.length > 0) {
+    const selectedIds = new Set();
+    const countLabel = el('strong', '0 selected');
+    const actionSel = el('select.ds-input', { 'aria-label': 'Bulk page action', style: 'width:auto;min-height:2rem;padding:.25rem 2rem .25rem .65rem;font-size:.84rem' },
+      el('option', { value: 'pin' }, 'Pin'),
+      el('option', { value: 'unpin' }, 'Unpin'),
+      el('option', { value: 'archive' }, 'Archive'),
+      el('option', { value: 'delete' }, 'Delete permanently'),
+    );
+    const applyBtn = el('button.ds-btn.secondary.sm', {
+      type: 'button',
+      disabled: true,
+      onclick: async () => {
+        const ids = [...selectedIds];
+        if (!ids.length) return;
+        const action = actionSel.value;
+        if (action === 'delete') {
+          const ok = await confirmInPlace(applyBtn, {
+            message: `Delete ${ids.length} ${ids.length === 1 ? 'page' : 'pages'} permanently from the host? Devices keep their local copy.`,
+            confirmLabel: `Delete ${ids.length}`,
+            cancelLabel: 'Cancel',
+          });
+          if (!ok) return;
+        }
+        applyBtn.disabled = true;
+        try {
+          await accountPost('./_tendril/account/pages/bulk', { action, ids, ...(action === 'delete' ? { confirm: 'DELETE' } : {}) });
+          toast(`Applied “${action}” to ${ids.length} ${ids.length === 1 ? 'page' : 'pages'}`);
+          await Promise.all([refreshAccountOverview(), renderDirectory()]);
+        } catch (err) {
+          toast(err?.message || 'Bulk action failed', { tone: 'danger' });
+          applyBtn.disabled = false;
+        }
+      },
+    }, 'Apply');
+    const checkboxes = manageablePages.map(p => {
+      const cb = el('input.ds-check', {
+        type: 'checkbox',
+        onchange: () => {
+          if (cb.checked) selectedIds.add(p.accountPage.id);
+          else selectedIds.delete(p.accountPage.id);
+          countLabel.textContent = `${selectedIds.size} selected`;
+          applyBtn.disabled = selectedIds.size === 0;
+        },
+      });
+      return el('label.home-check-row',
+        el('span', { style: 'display:flex;align-items:center;gap:.6rem;min-width:0' }, cb, el('strong', p.title)),
+        el('small.ds-muted', p.accountPage.pinned ? 'Pinned' : (p.accountPage.summary?.subdomain || p.accountPage.id)),
+      );
+    });
+    nodes.push(el('details.ds-card.home-disclosure',
+      el('summary', `Bulk manage pages (${manageablePages.length}) — Pin, Archive, or Delete multiple`),
+      el('div', { style: 'display:grid;gap:.65rem;margin-top:.6rem' },
+        el('div.home-bulk-bar', countLabel, el('div', { style: 'display:flex;gap:.5rem;align-items:center;flex-wrap:wrap' }, actionSel, applyBtn)),
+        el('div.home-bulk-list', ...checkboxes),
+      ),
+    ));
+  }
 
   if (activePagesCursor) {
     const moreBtn = el('button.ds-btn.secondary.sm', {
@@ -1778,16 +2352,19 @@ function rebuildMergedPages() {
     }
   }
   mergedPages = [...byId.values()];
+  pagesTabCount.textContent = String(mergedPages.length);
+  pagesTabCount.hidden = mergedPages.length === 0;
+  renderHero();
   if (admissionState && admissionState.phase !== 'admitted' && mergedPages.length === 0) {
     linksCollection.setEmpty({
-      icon: '🔒',
+      icon: 'shield',
       title: 'Unlock this device to see your pages',
       body: 'Approve this browser on another device, use your Passkey, or use Home recovery above.',
       action: { label: 'Devices & passkeys', icon: 'devices', run: () => systemSheet.open('devices') },
     });
   } else {
     linksCollection.setEmpty({
-      icon: '🏠',
+      icon: 'home',
       title: 'No pages here yet',
       body: 'Copy a starter prompt for your AI agent to build your first app, or bookmark any Tendril URL here.',
       action: { label: 'Build or link a page', icon: 'plus', run: () => addSheet.open('new') },
@@ -1805,10 +2382,15 @@ async function refreshAccountOverview() {
     activePagesCursor = accountOverview.pagesNextCursor || null;
     archivedPagesCursor = accountOverview.archivedNextCursor || null;
     tabButtons.account.hidden = false;
+    refreshSiteChrome();
+    renderHero();
     renderTopNotices();
     rebuildMergedPages();
     renderExtraPageSections();
     renderAccountTab();
+    if (accountOverview?.serviceOrigin && upstreamBanner) {
+      upstreamBanner.setServiceOrigin(accountOverview.serviceOrigin);
+    }
   } catch { /* offline or standalone test */ }
 }
 
@@ -1943,6 +2525,8 @@ try {
   shell.setSubtitle(scopeParam === 'account' ? 'Personal encrypted Home & app directory' : `${scopeParam} · Organization Home`);
   scopeBadge.textContent = scopeParam === 'account' ? 'Personal Home' : scopeParam;
   publishHint.textContent = `tendril template publish <name> --to ${scopeParam}`;
+  refreshSiteChrome();
+  renderHero();
   if (scopeParam !== 'account' && configuration?.serviceOrigin) {
     personalHomeLink.href = `${String(configuration.serviceOrigin).replace(/\/+$/u, '')}/`;
     personalHomeLink.hidden = false;
@@ -1985,6 +2569,21 @@ try {
   await renderDirectory();
   void refreshStewardStatus();
   void refreshAccountOverview();
+  rollbackControl = mountRollbackControl(rollbackControlSlot, {
+    session,
+    configuration,
+    pageBaseUrl: pageApiUrl('./'),
+  });
+  if (scopeParam === 'account' || configuration?.params?.upstream) {
+    upstreamBanner = mountUpstreamUpdateBanner(upstreamBannerSlot, {
+      session,
+      configuration,
+      serviceOrigin: configuration?.serviceOrigin || accountOverview?.serviceOrigin || null,
+      pageBaseUrl: pageApiUrl('./'),
+      slug: 'home',
+      paranoid: Boolean(admissionState?.paranoid),
+    });
+  }
 } catch (err) {
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
@@ -1996,4 +2595,9 @@ try {
       el('a.ds-btn.secondary.sm', { href: recoveryHref('boot'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Open Home recovery')),
     ),
   );
+  mountBootRollbackPrompt(recoveryBannerSlot, {
+    session,
+    configuration,
+    pageBaseUrl: pageApiUrl('./'),
+  });
 }
