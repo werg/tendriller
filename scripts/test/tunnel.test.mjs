@@ -211,12 +211,13 @@ test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/re
     announceTtlMs: 300,
     WebSocketImpl: MockWebSocket,
   });
+  t.after(() => tunnel.close());
 
   // 1. Watcher observes live tunnel announcement, then expires cleanly when TTL elapses or tunnel closes.
   const seenLists = [];
   const watcher = watchTunnels(writerSess, { onChange: list => seenLists.push(list) });
   t.after(() => watcher.close());
-  await new Promise(r => setTimeout(r, 40));
+  await until(() => watcher.list().length === 1, 'authenticated tunnel announcement arrived');
   assert.equal(watcher.list().length, 1);
   assert.equal(watcher.get('webapp').port, serverPort);
   assert.equal(watcher.get('webapp').handle, 'claude-ui');
