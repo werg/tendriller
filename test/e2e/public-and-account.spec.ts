@@ -187,8 +187,19 @@ test('Team dashboard: linked OAuth badges & custom domains lifecycle', async ({ 
     await expect(page).toHaveURL(/status=added/);
     await expect(page.locator('body')).toContainText(customHost);
     await expect(page.locator('body')).toContainText('Pending DNS');
-    await page.getByRole('button', { name: 'Remove' }).first().click();
+    const namedSubdomainLinks = page.locator('#subdomains .list-item-title a');
+    const namedSubdomainsBefore = await namedSubdomainLinks.evaluateAll(links => links.map(link => link.getAttribute('href')).sort());
+    expect(namedSubdomainsBefore.length).toBeGreaterThan(0);
+    const customDomainRemoval = page.locator('form[action="/dashboard/domains/delete"]').filter({
+      has: page.locator(`input[name="hostname"][value="${customHost}"]`),
+    });
+    await expect(customDomainRemoval).toHaveCount(1);
+    await customDomainRemoval.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(page).toHaveURL(/status=removed/);
+    await expect(customDomainRemoval).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText(customHost);
+    await expect(namedSubdomainLinks).toHaveCount(namedSubdomainsBefore.length);
+    expect(await namedSubdomainLinks.evaluateAll(links => links.map(link => link.getAttribute('href')).sort())).toEqual(namedSubdomainsBefore);
   } finally {
     await ctx.close();
     await deletePage(handle);
