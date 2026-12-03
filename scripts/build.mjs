@@ -260,7 +260,11 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     plugins: [tendrillerPackages],
     logLevel: "silent",
   });
-  copyFileSync(join(homeSrc, "index.html"), join(homeOut, "index.html"));
+  const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8");
+  const stampedHomeHtml = releaseSource
+    ? rawHomeHtml.replace("</head>", `  <meta name="tendriller-bundle-commit" content="${releaseSource}">\n</head>`)
+    : rawHomeHtml;
+  writeFileSync(join(homeOut, "index.html"), stampedHomeHtml, "utf8");
   const domainMod = await import(`${join(homeSrc, "domain.mjs")}?t=${Date.now()}`);
   const tendrilManifest = JSON.parse(readFileSync(join(homeSrc, "tendril.json"), "utf8"));
   writeJson(join(homeOut, "definition.json"), {

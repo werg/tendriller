@@ -4,7 +4,8 @@ export const clientCloseCode = code => code === 1000 || (Number.isInteger(code) 
 
 export const PEER_DISCOVERY_PROTOCOL = 'tendriller.discovery.v1';
 // `admittedBytes` bounds the one frame that carries state: an `admitted` push (see below).
-export const PEER_DISCOVERY_WATCH_LIMITS = Object.freeze({ messageBytes: 128, admittedBytes: 256 * 1024, openTimeoutMs: 15_000,
+// `hintBytes` bounds untrusted cross-log upstream wake-up hints (non-Paranoid only).
+export const PEER_DISCOVERY_WATCH_LIMITS = Object.freeze({ messageBytes: 128, hintBytes: 1024, admittedBytes: 256 * 1024, openTimeoutMs: 15_000,
   retryMs: 1000, maxRetryMs: 60_000 });
 export class PeerDiscoveryWatchError extends Error {
   constructor(code, message) { super(message); this.name = 'PeerDiscoveryWatchError'; this.code = code; this.retryable = false; }
@@ -30,8 +31,27 @@ function validateAdmittedNotification(value) {
   return Object.freeze({ type: 'admitted', rev: value.rev, publicOps: Object.freeze([...value.publicOps]),
     casNodes: Object.freeze(value.casNodes.map(node => Object.freeze({ hash: node.hash, bytes: node.bytes }))) });
 }
+function validateUpstreamHintNotification(value) {
+  if (Object.keys(value).sort().join() !== 'hint,type' || !value.hint || typeof value.hint !== 'object' || Array.isArray(value.hint))
+    throw fail('invalid_discovery_notification', 'Expected a bounded upstream_hint notification');
+  const h = value.hint;
+  const sourceId = typeof h.sourceId === 'string' && /^[a-z0-9._-]{1,64}$/iu.test(h.sourceId) ? h.sourceId : null;
+  if (!sourceId) throw fail('invalid_discovery_notification', 'Invalid upstream_hint sourceId');
+  return Object.freeze({
+    type: 'upstream_hint',
+    hint: Object.freeze({
+      sourceId,
+      ...(typeof h.latestRev === 'number' && Number.isInteger(h.latestRev) && h.latestRev >= 0 ? { latestRev: h.latestRev } : {}),
+      ...(typeof h.commitSha === 'string' && h.commitSha.length <= 64 ? { commitSha: h.commitSha } : {}),
+      ...(typeof h.treeRoot === 'string' && h.treeRoot.length <= 96 ? { treeRoot: h.treeRoot } : {}),
+      ...(typeof h.version === 'string' && h.version.length <= 64 ? { version: h.version } : {}),
+      ...(typeof h.observedAtMs === 'number' && Number.isFinite(h.observedAtMs) ? { observedAtMs: h.observedAtMs } : {}),
+    }),
+  });
+}
 export function validatePeerDiscoveryNotification(value) {
   if (value && typeof value === 'object' && !Array.isArray(value) && value.type === 'admitted') return validateAdmittedNotification(value);
+  if (value && typeof value === 'object' && !Array.isArray(value) && value.type === 'upstream_hint') return validateUpstreamHintNotification(value);
   const keys = value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value).sort().join() : '';
   if ((keys !== 'type' && keys !== 'rev,type') || !['ready', 'changed'].includes(value.type) ||
       keys === 'rev,type' && (typeof value.rev !== 'string' || !REVISION_VECTOR.test(value.rev)))
@@ -192,7 +212,8 @@ export function createPeerDiscoveryWatcher(openSocket, options = {}) {
         const size = typeof event.data === 'string' ? new TextEncoder().encode(event.data).byteLength : Infinity;
         if (size > PEER_DISCOVERY_WATCH_LIMITS.admittedBytes) throw fail('invalid_discovery_notification', 'Discovery accepts bounded JSON notifications only');
         const parsed = JSON.parse(event.data);
-        if (size > PEER_DISCOVERY_WATCH_LIMITS.messageBytes && parsed?.type !== 'admitted')
+        if (size > PEER_DISCOVERY_WATCH_LIMITS.messageBytes && parsed?.type !== 'admitted' &&
+            !(parsed?.type === 'upstream_hint' && size <= PEER_DISCOVERY_WATCH_LIMITS.hintBytes))
           throw fail('invalid_discovery_notification', 'Discovery accepts bounded JSON notifications only');
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.t === 'pong' && Object.keys(parsed).length === 1) {
           clearTimeout(pongTimer); pongTimer = undefined;

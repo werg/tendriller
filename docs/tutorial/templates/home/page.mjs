@@ -9,7 +9,7 @@ import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
 import { mountDiagnosticsPanel } from '@tendriller/kit/helpers/diagnostics-panel';
 import { attachHomeUnlockResponder } from '@tendriller/kit/helpers/home-unlock';
 import { mountRecoveryPanel } from '@tendriller/kit/ui/recovery-panel';
-import { mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
+import { mountBootRollbackPrompt, mountRollbackControl, mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
 import {
   adoptDesign, mountAppShell, mountSheet, mountCollection, mountFieldEditor, localSuggestions,
   badge, copyButton, confirmInPlace, toast, whatsThis, el, icon,
@@ -36,6 +36,8 @@ let mergedPages = [];
 let activeTab = 'pages';
 let activePagesCursor = null;
 let archivedPagesCursor = null;
+let upstreamBanner = null;
+let rollbackControl = null;
 
 // Eagerly mounted Devices & Access host so #invite=, #admit=, and Paranoid Mode
 // onAttention fire immediately on page load, then attach cleanly inside systemSheet.
@@ -950,9 +952,19 @@ function renderHero() {
     ? 'Your private app directory, templates, device keyring, and account controls — synced end-to-end across your devices.'
     : 'Your encrypted app directory, self-hosted templates, and instant device unlock keyring.';
 
+  const outdatedPages = (accountOverview?.pages ?? []).filter(p => p?.summary?.upstream?.hasUpdate && !p?.summary?.upstream?.paranoid);
   const actions = el('div.home-hero-actions',
     el('button.ds-btn.cta', { type: 'button', onclick: () => addSheet.open('new') }, icon('plus'), el('span', 'New page')),
   );
+  if (outdatedPages.length > 0) {
+    actions.append(
+      el('button.home-hero-btn-sec', {
+        type: 'button',
+        dataset: { action: 'open-updates-sheet' },
+        onclick: () => updatesSheet.open('all'),
+      }, icon('sparkles'), el('span', `Updates (${outdatedPages.length})`)),
+    );
+  }
   if (acct) {
     actions.append(
       el('button.home-hero-btn-sec', { type: 'button', onclick: () => switchTab('account') }, icon('sliders'), el('span', 'Manage plan')),
@@ -1083,6 +1095,9 @@ function pageCardTags(item) {
   if (isSubdomainPaused(item.accountPage)) {
     tags.push('Subdomain paused');
   }
+  if (s?.upstream?.hasUpdate && !s?.upstream?.paranoid) {
+    tags.push('Update available');
+  }
   return tags;
 }
 
@@ -1115,6 +1130,7 @@ const linksCollection = mountCollection(pagesWrap, {
   filters: [
     { id: 'all', label: 'All' },
     { id: 'pinned', label: 'Pinned', test: item => Boolean(item.accountPage?.pinned) },
+    { id: 'updates', label: 'Updates', test: item => Boolean(item.accountPage?.summary?.upstream?.hasUpdate && !item.accountPage?.summary?.upstream?.paranoid) },
     { id: 'unlock', label: 'Instant unlock', test: item => Boolean(item.log_id) },
     { id: 'tryouts', label: '24h Tryouts', test: item => item.accountPage?.lifetime === 'ephemeral' },
   ],
@@ -1167,7 +1183,61 @@ templatesWrap.prepend(el('section.ds-card',
 
 const stewardCardSlot = el('div');
 const keyringStatusSlot = el('span', badge('Checking…', 'neutral'));
+const rollbackControlSlot = el('div');
 const trustedContactsSlot = el('section.ds-card', el('div.ds-section-head', el('strong', 'Trusted Backup Contacts')));
+
+const updatesSheet = mountSheet({
+  path: '/updates',
+  title: () => 'Template updates',
+  render(_id, body, sheet) {
+    const outdated = (accountOverview?.pages ?? []).filter(p => p?.summary?.upstream?.hasUpdate && !p?.summary?.upstream?.paranoid);
+    const list = el('div', { style: 'display:grid;gap:.65rem' });
+    if (!outdated.length) {
+      list.append(el('p.ds-muted', { style: 'margin:0' }, 'All watched non-Paranoid pages are up to date with their upstream templates.'));
+    } else {
+      for (const p of outdated) {
+        const s = p.summary || {};
+        const up = s.upstream || {};
+        const rawHref = s.open_url || s.bare_url || '#';
+        const upgradeHref = rawHref === '#' ? '#' : `${rawHref}${rawHref.includes('#') ? '&' : '#'}upgrade-upstream=prompt`;
+        list.append(el('div', {
+          style: 'display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid var(--ds-line);border-radius:12px',
+          dataset: { updatePageId: p.id },
+        },
+          el('div', { style: 'display:grid;gap:.15rem' },
+            el('strong', p.name || s.name || p.id),
+            el('span.ds-muted', { style: 'font-size:.84rem' },
+              `Upstream ${up.latestVersion || (up.latestRev != null ? `v${up.latestRev}` : 'update')} ready · verified on page origin`),
+          ),
+          el('a.ds-btn.sm', {
+            href: upgradeHref,
+            target: '_blank',
+            rel: 'noopener',
+            dataset: { action: 'open-page-upgrade' },
+          }, icon('sparkles'), el('span', 'Open & upgrade →')),
+        ));
+      }
+    }
+    const batchCmd = 'tendril source propagate template-home';
+    body.append(el('div', { style: 'display:grid;gap:.9rem' },
+      el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
+        'Each page holds its own end-to-end signing keys on its isolated origin. Open any page below to verify and apply its fast-forward upgrade in one click, or run batch propagation from your workspace.'),
+      list,
+      el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
+        el('button.ds-btn.secondary.sm', {
+          type: 'button',
+          onclick: async () => {
+            await upstreamBanner?.checkNow?.();
+            await refreshAccountOverview();
+            toast('Checked upstream templates.');
+            sheet.close();
+          },
+        }, 'Check now'),
+        copyButton({ text: batchCmd, label: 'Copy batch CLI', className: 'ds-btn ghost sm' }),
+      ),
+    ));
+  },
+});
 
 unlockWrap.append(
   stewardCardSlot,
@@ -1189,6 +1259,13 @@ unlockWrap.append(
     el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
       el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => systemSheet.open('devices') }, icon('devices'), el('span', 'Manage devices & passkeys')),
     ),
+  ),
+  el('section.ds-card',
+    el('div.ds-section-head',
+      el('strong', 'Version history & rollback'),
+      whatsThis('Every Home upgrade is append-only on your log. Revert to any earlier signed release in one click without losing your encrypted data.'),
+    ),
+    rollbackControlSlot,
   ),
   trustedContactsSlot,
 );
@@ -2192,6 +2269,9 @@ async function refreshAccountOverview() {
     rebuildMergedPages();
     renderExtraPageSections();
     renderAccountTab();
+    if (accountOverview?.serviceOrigin && upstreamBanner) {
+      upstreamBanner.setServiceOrigin(accountOverview.serviceOrigin);
+    }
   } catch { /* offline or standalone test */ }
 }
 
@@ -2359,10 +2439,16 @@ try {
   await renderDirectory();
   void refreshStewardStatus();
   void refreshAccountOverview();
+  rollbackControl = mountRollbackControl(rollbackControlSlot, {
+    session,
+    configuration,
+    pageBaseUrl: pageApiUrl('./'),
+  });
   if (scopeParam === 'account' || configuration?.params?.upstream) {
-    mountUpstreamUpdateBanner(upstreamBannerSlot, {
+    upstreamBanner = mountUpstreamUpdateBanner(upstreamBannerSlot, {
       session,
       configuration,
+      serviceOrigin: configuration?.serviceOrigin || accountOverview?.serviceOrigin || null,
       pageBaseUrl: pageApiUrl('./'),
       slug: 'home',
       paranoid: Boolean(admissionState?.paranoid),
@@ -2379,4 +2465,9 @@ try {
       el('a.ds-btn.secondary.sm', { href: recoveryHref('boot'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Open Home recovery')),
     ),
   );
+  mountBootRollbackPrompt(recoveryBannerSlot, {
+    session,
+    configuration,
+    pageBaseUrl: pageApiUrl('./'),
+  });
 }

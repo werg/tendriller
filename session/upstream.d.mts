@@ -28,10 +28,21 @@ export interface UpstreamDescriptor {
   readonly derivation: string | null;
   readonly signer: string | null;
   readonly runtime: Record<string, unknown> | null;
+  readonly reducers?: Record<string, unknown> | null;
   readonly entry: string;
   readonly files: readonly { readonly path: string; readonly type: string; readonly size: number; readonly hash: string; readonly url: string }[];
   readonly changelog: readonly string[];
   readonly verified: boolean;
+}
+
+export interface ReducerMigrationReport {
+  readonly status: 'unchanged' | 'compatible' | 'sealed' | 'incompatible';
+  readonly compatible: boolean;
+  readonly changedTopics: readonly string[];
+  readonly addedTopics: readonly string[];
+  readonly blockedTopics: readonly string[];
+  readonly verifiedPackages: Record<string, unknown>;
+  readonly error: string | null;
 }
 
 export interface UpstreamInspection {
@@ -45,12 +56,28 @@ export interface UpstreamInspection {
   readonly changelog: readonly string[];
   readonly derivation?: string | null;
   readonly verified: boolean;
+  readonly reducerMigration?: ReducerMigrationReport | null;
 }
 
+export interface RollbackTarget {
+  readonly revision: number | null;
+  readonly treeRoot: string;
+  readonly entry: string;
+  readonly files: readonly unknown[];
+  readonly version: string | null;
+  readonly publishedAtMs: number | null;
+  readonly branch: string;
+  readonly encrypted: boolean;
+  readonly group: string;
+  readonly fromWatchdog?: boolean;
+}
+
+export declare const UPGRADE_WATCHDOG_TTL_MS: number;
 export declare function normalizeUpstreamSpec(raw: unknown): UpstreamSpec | null;
-export declare function resolveConfiguredUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null }): Promise<UpstreamSpec | null>;
+export declare function resolveConfiguredUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null; readonly serviceOrigin?: string | null }): Promise<UpstreamSpec | null>;
 export declare function fetchUpstreamDescriptor(upstream: UpstreamSpec, options?: { readonly fetcher?: typeof fetch; readonly signal?: AbortSignal }): Promise<UpstreamDescriptor>;
-export declare function inspectUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null; readonly fetcher?: typeof fetch; readonly signal?: AbortSignal }): Promise<UpstreamInspection>;
+export declare function dryRunReducerUpgrade(session: ApplicationSession | null, remoteReducers: Record<string, unknown> | null, options?: { readonly localReducers?: Record<string, unknown> | null; readonly localSeals?: Record<string, unknown> | null; readonly fetcher?: typeof fetch; readonly upstreamBaseUrl?: string | null; readonly signal?: AbortSignal }): Promise<ReducerMigrationReport>;
+export declare function inspectUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null; readonly serviceOrigin?: string | null; readonly fetcher?: typeof fetch; readonly signal?: AbortSignal }): Promise<UpstreamInspection>;
 export declare function applyFastForwardUpgrade(session: ApplicationSession, inspection: UpstreamInspection, options?: {
   readonly fetcher?: typeof fetch;
   readonly configuration?: Record<string, unknown> | null;
@@ -61,12 +88,24 @@ export declare function applyFastForwardUpgrade(session: ApplicationSession, ins
   readonly publishPublicRelease?: (ctx: unknown) => Promise<{ readonly revision?: number } | void>;
   readonly onProgress?: (step: { readonly step: string; readonly message: string }) => void;
   readonly signal?: AbortSignal;
-}): Promise<{ readonly upgraded: true; readonly mode: 'public' | 'encrypted'; readonly revision: number | null; readonly treeRoot: string | null; readonly bundleHash: string | null; readonly commitSha: string | null }>;
+}): Promise<{ readonly upgraded: true; readonly mode: 'public' | 'encrypted'; readonly revision: number | null; readonly treeRoot: string | null; readonly bundleHash: string | null; readonly commitSha: string | null; readonly previousRelease: RollbackTarget | null }>;
+export declare function armUpgradeWatchdog(appId: string, record: Record<string, unknown>, storage?: Storage | null): boolean;
+export declare function readUpgradeWatchdog(appId: string, options?: { readonly storage?: Storage | null; readonly nowMs?: number; readonly includeHealthy?: boolean }): Record<string, unknown> | null;
+export declare function markUpgradeHealthy(appId: string, storage?: Storage | null): boolean;
+export declare function clearUpgradeWatchdog(appId: string, storage?: Storage | null): void;
+export declare function listRollbackTargets(session: ApplicationSession, options?: { readonly branch?: string; readonly encrypted?: boolean; readonly group?: string; readonly appId?: string | null; readonly storage?: Storage | null }): Promise<readonly RollbackTarget[]>;
+export declare function rollbackToRelease(session: ApplicationSession, target: RollbackTarget, options?: { readonly branch?: string; readonly encrypted?: boolean; readonly group?: string; readonly appId?: string | null; readonly pageBaseUrl?: string | null; readonly fetcher?: typeof fetch; readonly publishPublicRelease?: (ctx: unknown) => Promise<{ readonly revision?: number } | void>; readonly storage?: Storage | null; readonly signal?: AbortSignal }): Promise<{ readonly rolledBack: true; readonly mode: 'public' | 'encrypted'; readonly branch: string; readonly treeRoot: string; readonly revision: number | null }>;
+export declare function detectActivePreviewBranch(options?: { readonly branch?: string | null; readonly location?: Location | { readonly hash?: string; readonly pathname?: string } }): { readonly name: string; readonly transport: 'explicit' | 'public' | 'confidential' } | null;
+export declare function inspectPreviewBranch(session: ApplicationSession, options: { readonly branch: string; readonly baseBranch?: string; readonly encrypted?: boolean; readonly group?: string }): Promise<{ readonly branch: string; readonly baseBranch: string; readonly release: Record<string, unknown> | null; readonly commits: readonly unknown[]; readonly diffFiles: readonly unknown[] }>;
+export declare function promotePreviewBranch(session: ApplicationSession, options: { readonly branch: string; readonly targetBranch?: string; readonly encrypted?: boolean; readonly group?: string; readonly appId?: string | null; readonly pageBaseUrl?: string | null; readonly fetcher?: typeof fetch; readonly publishPublicRelease?: (ctx: unknown) => Promise<{ readonly revision?: number } | void>; readonly storage?: Storage | null; readonly signal?: AbortSignal }): Promise<{ readonly promoted: true; readonly branch: string; readonly targetBranch: string; readonly treeRoot: string; readonly revision: number | null; readonly previousRelease: RollbackTarget | null }>;
+export declare function discardPreviewBranch(session: ApplicationSession, options: { readonly branch: string; readonly encrypted?: boolean; readonly group?: string }): Promise<{ readonly discarded: true; readonly branch: string; readonly deletedRef: boolean }>;
 export declare function createUpstreamWatcher(session: ApplicationSession, options?: {
   readonly upstream?: unknown;
   readonly configuration?: Record<string, unknown> | null;
+  readonly serviceOrigin?: string | null;
   readonly pageBaseUrl?: string | null;
   readonly paranoid?: boolean;
+  readonly autoWatch?: boolean;
   readonly pollIntervalMs?: number;
   readonly fetcher?: typeof fetch;
   readonly onState?: (state: unknown) => void;
@@ -76,5 +115,6 @@ export declare function createUpstreamWatcher(session: ApplicationSession, optio
   readonly checkNow: () => Promise<void>;
   readonly notifyHint: (hint: Record<string, unknown>) => void;
   readonly pullHostHints: () => Promise<readonly unknown[]>;
+  readonly ensureHostWatch: () => Promise<boolean>;
   readonly stop: () => void;
 };

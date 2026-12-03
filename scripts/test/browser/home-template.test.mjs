@@ -128,6 +128,18 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
   // Home and the capability-image service deliberately use different origins.
   const iconServer = createServer((req, res) => {
+    if (req.url === '/_tendril/home-bundle/manifest.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({
+        format: 'tendriller-home-bundle/v1',
+        version: '0.3.0-rc.18',
+        sourceCommit: 'f'.repeat(40),
+        bundleHash: '9'.repeat(64),
+        entry: 'index.html',
+        files: [],
+      }));
+      return;
+    }
     if (req.url !== '/_tendril/icon-blob/roadmap/authored') { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cross-Origin-Resource-Policy': 'cross-origin' });
     res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><path fill="#d54" d="M10 4h4v56h-4zM14 4l40 16-40 16z"/></svg>');
@@ -198,6 +210,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
               subdomain: 'roadmap',
               bare_url: 'https://roadmap.tendriller.site/',
               open_url: 'https://tendriller.dev/auth/page?tendril=note00000001',
+              upstream: { paranoid: false, watchCount: 1, hasUpdate: true, latestVersion: 'v4', latestRev: 4, upstreamUrl: 'https://template-roadmap.tendriller.site/' },
             },
           },
           {
@@ -242,6 +255,21 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     if (url.pathname === '/_tendril/account/connections') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ mcpPages: [], external: { connections: [], providers: [] }, oauthClients: [] }));
+      return;
+    }
+    if (url.pathname === '/_tendril/upstream/hints') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ paranoid: false, hints: [] }));
+      return;
+    }
+    if (url.pathname === '/_tendril/upstream/watches') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ paranoid: false, watches: [] }));
+      return;
+    }
+    if (url.pathname === '/_tendril/upstream/watch' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ watch: { id: 'upstream' }, watches: [] }));
       return;
     }
     res.writeHead(404);
@@ -294,6 +322,14 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
       // 1a. Verify restored Dashboard Hero, Tendriller.dev homepage link, semantic subdomain URL preservation, and 1-click open hrefs
       await page.waitForSelector('text=Welcome back, Owner');
+      // Verify retroactive Home upstream update banner + Updates (1) hero button + Template updates sheet!
+      await page.waitForSelector('[data-upstream-banner="1"] [data-action="apply-upstream-ff"]');
+      await page.waitForSelector('[data-action="open-updates-sheet"]');
+      await page.click('[data-action="open-updates-sheet"]');
+      await page.waitForSelector('dialog[open] [data-action="open-page-upgrade"]');
+      const upgradeHref = await page.getAttribute('dialog[open] [data-action="open-page-upgrade"]', 'href');
+      assert.ok(upgradeHref?.includes('#upgrade-upstream=prompt'), `expected upgrade deep link, got ${upgradeHref}`);
+      await page.keyboard.press('Escape');
       assert.ok((await page.locator(`a[href="${iconServiceOrigin}/"]`).count()) >= 2, 'links back to Tendriller.dev homepage in nav & footer');
       const cardHref = await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'href');
       assert.equal(cardHref, 'https://tendriller.dev/auth/page?tendril=note00000001', 'clicking card opens page directly in 1 click');
@@ -325,10 +361,11 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.click('button[role="tab"]:has-text("Templates")');
       await page.waitForSelector('text=Notes Pro');
 
-      // 4. Switch to Device access tab -> badge reflects Peer-only E2EE after removal + re-attach CTA
+      // 4. Switch to Device access tab -> badge reflects Peer-only E2EE after removal + re-attach CTA + Version history & rollback card
       await page.click('button[role="tab"]:has-text("Device access")');
       await page.waitForSelector('text=Peer-only E2EE');
       await page.waitForSelector('[data-action="reattach-steward"]');
+      await page.waitForSelector('[data-rollback-control="1"]');
 
       // 5. Switch to Account & billing tab -> Usage meters, Billing, Domains, @review-pilot, Acme Home, Sign out, /dashboard/recovery
       await page.click('button[role="tab"]:has-text("Account & billing")');

@@ -10,7 +10,8 @@
  */
 import { allows, hasAgentScope, type Principal } from './access';
 import { readControlState } from './control-replay';
-import { activeLogId, isParanoid, publicationsBranches } from './control-state';
+import { activeLogId, isParanoid, publicationsBranches, type ControlState } from './control-state';
+import { broadcastUpstreamHint } from './discovery';
 import type { Env } from './env';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { TENDRIL_ID_RE } from './ids';
@@ -19,15 +20,28 @@ import type { Tendril } from './tendril';
 import { parsePageHostLabel, publicBase } from './urls';
 
 const WATCHES_KEY = 'upstream_watches_v1';
+const SUBSCRIBERS_KEY = 'upstream_subscribers_v1';
+const LAST_HINTS_KEY = 'upstream_last_hints_v1';
 const MAX_UPSTREAM_WATCHES = 8;
+const MAX_UPSTREAM_SUBSCRIBERS = 256;
+const SUBSCRIBER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 const HEADERS = { 'Cache-Control': 'private, no-store' };
+
+interface UpstreamSubscriberRecord {
+  readonly watcherId: string;
+  readonly branch: string;
+  readonly updatedAt: number;
+}
 
 export interface UpstreamWatchRecord {
   readonly id: string;
   readonly url: string;
   readonly logId: string | null;
   readonly branch: string;
+  readonly baseReleaseRev?: number | null;
+  readonly baseTreeRoot?: string | null;
+  readonly baseBundleHash?: string | null;
   readonly createdAt: number;
 }
 
@@ -246,11 +260,267 @@ export async function handleUpstreamRequest(
     if (without.length >= MAX_UPSTREAM_WATCHES) {
       throw new HttpError(400, 'too_many_watches', `At most ${MAX_UPSTREAM_WATCHES} upstream watches are allowed per page.`);
     }
-    const record: UpstreamWatchRecord = { id, url: watchUrl, logId, branch, createdAt: t.now() };
+    const baseReleaseRev = typeof body.baseReleaseRev === 'number' && Number.isInteger(body.baseReleaseRev) && body.baseReleaseRev >= 0
+      ? body.baseReleaseRev
+      : null;
+    const baseTreeRoot = typeof body.baseTreeRoot === 'string' && body.baseTreeRoot.startsWith('cas:sha256-')
+      ? body.baseTreeRoot
+      : null;
+    const baseBundleHash = typeof body.baseBundleHash === 'string' && LOG_ID_RE.test(body.baseBundleHash)
+      ? body.baseBundleHash
+      : null;
+    const record: UpstreamWatchRecord = {
+      id,
+      url: watchUrl,
+      logId,
+      branch,
+      ...(baseReleaseRev !== null ? { baseReleaseRev } : {}),
+      ...(baseTreeRoot ? { baseTreeRoot } : {}),
+      ...(baseBundleHash ? { baseBundleHash } : {}),
+      createdAt: t.now(),
+    };
     const next = [...without, record];
     saveUpstreamWatches(t, next);
+    scheduleSameHostSubscribe(t, record);
     return json({ watch: record, watches: next }, 200, HEADERS);
   }
 
   throw new HttpError(404, 'not_found');
+}
+
+function scheduleSameHostSubscribe(t: Tendril, watch: UpstreamWatchRecord): void {
+  const work = (async () => {
+    try {
+      const parsed = new URL(watch.url);
+      const sameHostId = await resolveSameHostTendrilId(parsed, t.env);
+      if (!sameHostId || sameHostId === t.tid) return;
+      const stub = t.env.TENDRIL.get(t.env.TENDRIL.idFromName(sameHostId));
+      await stub.fetch(new Request('https://tendril.internal/upstream/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ watcherId: t.tid, branch: watch.branch }),
+        signal: AbortSignal.timeout(1500),
+      })).then(r => r.body?.cancel()).catch(() => {});
+    } catch { /* best-effort live push subscription */ }
+  })();
+  try { t.ctx.waitUntil(work); } catch { void work; }
+}
+
+/**
+ * Idempotently register a default upstream watch when provisioning a Home or forking a public
+ * template Tendril. Strictly skipped if the account defaults to Paranoid or the page is Paranoid.
+ */
+export async function registerDefaultUpstreamWatch(
+  t: Tendril,
+  watch: {
+    id?: string;
+    url: string;
+    logId?: string | null;
+    branch?: string;
+    baseReleaseRev?: number | null;
+    baseTreeRoot?: string | null;
+    baseBundleHash?: string | null;
+  },
+  options: { paranoid?: boolean } = {},
+): Promise<boolean> {
+  if (options.paranoid) return false;
+  const control = await readControlState(t).catch(() => null);
+  if (control && isParanoid(control)) return false;
+  let watchUrl: string;
+  try { watchUrl = normalizeWatchUrl(watch.url, t.env); } catch { return false; }
+  const id = typeof watch.id === 'string' && /^[a-z0-9._-]{1,64}$/iu.test(watch.id.trim()) ? watch.id.trim() : 'upstream';
+  const branch = typeof watch.branch === 'string' && /^[a-zA-Z0-9._/-]{1,80}$/u.test(watch.branch.trim()) ? watch.branch.trim() : 'main';
+  const logId = typeof watch.logId === 'string' && LOG_ID_RE.test(watch.logId) ? watch.logId : null;
+  const existing = listUpstreamWatches(t);
+  const without = existing.filter(w => w.id !== id);
+  if (without.length >= MAX_UPSTREAM_WATCHES) return false;
+  const record: UpstreamWatchRecord = {
+    id,
+    url: watchUrl,
+    logId,
+    branch,
+    ...(typeof watch.baseReleaseRev === 'number' && Number.isInteger(watch.baseReleaseRev) && watch.baseReleaseRev >= 0
+      ? { baseReleaseRev: watch.baseReleaseRev } : {}),
+    ...(typeof watch.baseTreeRoot === 'string' && watch.baseTreeRoot.startsWith('cas:sha256-')
+      ? { baseTreeRoot: watch.baseTreeRoot } : {}),
+    ...(typeof watch.baseBundleHash === 'string' && LOG_ID_RE.test(watch.baseBundleHash)
+      ? { baseBundleHash: watch.baseBundleHash } : {}),
+    createdAt: t.now(),
+  };
+  saveUpstreamWatches(t, [...without, record]);
+  scheduleSameHostSubscribe(t, record);
+  return true;
+}
+
+/** Internal: record a same-host watcher DO subscribing to live release hints on an openRead template. */
+export async function handleUpstreamSubscribe(t: Tendril, req: Request): Promise<Response> {
+  if (!t.db.get<boolean>('open_readers', false)) {
+    return json({ error: 'not_public' }, 403, HEADERS);
+  }
+  const body = await readJson(req, 2048);
+  if (!isPlainObject(body) || typeof body.watcherId !== 'string' || !TENDRIL_ID_RE.test(body.watcherId)) {
+    throw new HttpError(400, 'bad_request', 'Invalid watcherId.');
+  }
+  if (body.watcherId === t.tid) return json({ subscribed: false }, 200, HEADERS);
+  const branch = typeof body.branch === 'string' && /^[a-zA-Z0-9._/-]{1,80}$/u.test(body.branch.trim())
+    ? body.branch.trim()
+    : 'main';
+  const now = t.now();
+  const raw = t.db.get<unknown>(SUBSCRIBERS_KEY, []);
+  const current = (Array.isArray(raw) ? raw as UpstreamSubscriberRecord[] : [])
+    .filter(s => s && typeof s.watcherId === 'string' && now - (s.updatedAt ?? 0) <= SUBSCRIBER_TTL_MS && s.watcherId !== body.watcherId);
+  current.push({ watcherId: body.watcherId, branch, updatedAt: now });
+  const trimmed = current.slice(-MAX_UPSTREAM_SUBSCRIBERS);
+  t.db.set(SUBSCRIBERS_KEY, trimmed);
+  return json({ subscribed: true, count: trimmed.length }, 200, HEADERS);
+}
+
+/**
+ * Fan out lightweight untrusted wake-up hints to all subscribed same-host watcher DOs
+ * after a public `openRead` template commits a new `$publications` release.
+ */
+export async function notifyUpstreamSubscribers(t: Tendril, state: ControlState): Promise<void> {
+  if (!state.control.roster.openRead) return;
+  const now = t.now();
+  const raw = t.db.get<unknown>(SUBSCRIBERS_KEY, []);
+  const active = (Array.isArray(raw) ? raw as UpstreamSubscriberRecord[] : [])
+    .filter(s => s && typeof s.watcherId === 'string' && TENDRIL_ID_RE.test(s.watcherId) && now - (s.updatedAt ?? 0) <= SUBSCRIBER_TTL_MS);
+  if (!active.length) return;
+  const pubs = publicationsBranches(state);
+  const logId = activeLogId(t);
+  const currentVer = t.db.get<number>('current', 0);
+
+  await Promise.allSettled(active.map(async sub => {
+    const branchData = pubs?.branches?.[sub.branch] ?? (pubs ? pubs.branches[pubs.defaultBranch] : null);
+    const current = branchData?.current ?? null;
+    const payload = {
+      sourceTendrilId: t.tid,
+      logId,
+      branch: sub.branch,
+      latestRev: typeof branchData?.revision === 'number' ? branchData.revision : (currentVer || null),
+      treeRoot: typeof current?.treeRoot === 'string' ? current.treeRoot : null,
+      commitSha: typeof (current as unknown as Record<string, unknown> | null)?.commitSha === 'string'
+        ? String((current as unknown as Record<string, unknown>).commitSha)
+        : null,
+      version: currentVer ? `v${currentVer}` : null,
+      observedAtMs: now,
+    };
+    try {
+      const stub = t.env.TENDRIL.get(t.env.TENDRIL.idFromName(sub.watcherId));
+      const res = await stub.fetch(new Request('https://tendril.internal/upstream/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(1500),
+      }));
+      await res.body?.cancel();
+    } catch { /* best-effort fanout */ }
+  }));
+}
+
+/**
+ * Internal: receive a pushed untrusted wake-up hint from a watched same-host upstream DO,
+ * cache it for Home overview summaries, and broadcast to open discovery sockets.
+ * Strictly rejected & dropped if this watcher is in Paranoid Mode.
+ */
+export async function handleUpstreamNotify(t: Tendril, req: Request): Promise<Response> {
+  const control = await readControlState(t).catch(() => null);
+  if (control && isParanoid(control)) {
+    return json({ error: 'paranoid_mode_no_host_watches' }, 403, HEADERS);
+  }
+  const body = await readJson(req, 4096);
+  if (!isPlainObject(body)) throw new HttpError(400, 'bad_request', 'Expected JSON object.');
+  const watches = listUpstreamWatches(t);
+  if (!watches.length) return json({ delivered: 0, matched: false }, 200, HEADERS);
+
+  const incomingLogId = typeof body.logId === 'string' && LOG_ID_RE.test(body.logId) ? body.logId : null;
+  const sourceTid = typeof body.sourceTendrilId === 'string' && TENDRIL_ID_RE.test(body.sourceTendrilId) ? body.sourceTendrilId : null;
+  const incomingBranch = typeof body.branch === 'string' ? body.branch : 'main';
+
+  let matchedWatch: UpstreamWatchRecord | null = null;
+  for (const w of watches) {
+    if (w.branch !== incomingBranch) continue;
+    if (incomingLogId && w.logId && w.logId === incomingLogId) { matchedWatch = w; break; }
+    if (sourceTid) {
+      const resolved = await resolveSameHostTendrilId(new URL(w.url), t.env).catch(() => null);
+      if (resolved === sourceTid) { matchedWatch = w; break; }
+    }
+  }
+  if (!matchedWatch) return json({ delivered: 0, matched: false }, 200, HEADERS);
+
+  const hint: UpstreamHintRecord = {
+    sourceId: matchedWatch.id,
+    url: matchedWatch.url,
+    logId: incomingLogId ?? matchedWatch.logId,
+    branch: matchedWatch.branch,
+    latestRev: typeof body.latestRev === 'number' && Number.isInteger(body.latestRev) ? body.latestRev : null,
+    commitSha: typeof body.commitSha === 'string' ? body.commitSha.slice(0, 64) : null,
+    treeRoot: typeof body.treeRoot === 'string' ? body.treeRoot.slice(0, 96) : null,
+    bundleHash: typeof body.treeRoot === 'string' ? body.treeRoot.slice(0, 96) : null,
+    version: typeof body.version === 'string' ? body.version.slice(0, 64) : null,
+    observedAtMs: typeof body.observedAtMs === 'number' ? body.observedAtMs : t.now(),
+  };
+
+  const cached = t.db.get<Record<string, UpstreamHintRecord>>(LAST_HINTS_KEY, {});
+  t.db.set(LAST_HINTS_KEY, { ...cached, [matchedWatch.id]: hint });
+
+  const delivered = await broadcastUpstreamHint(t, {
+    sourceId: hint.sourceId,
+    ...(hint.latestRev !== null ? { latestRev: hint.latestRev } : {}),
+    ...(hint.commitSha ? { commitSha: hint.commitSha } : {}),
+    ...(hint.treeRoot ? { treeRoot: hint.treeRoot } : {}),
+    ...(hint.version ? { version: hint.version } : {}),
+    observedAtMs: hint.observedAtMs,
+  });
+
+  return json({ delivered, matched: true, sourceId: matchedWatch.id }, 200, HEADERS);
+}
+
+/**
+ * Lightweight per-page upstream update summary for Home's `/account/summary` aggregation.
+ * Strictly returns `{ paranoid: true, hasUpdate: false, hints: [] }` in Paranoid Mode.
+ */
+export async function readCachedUpstreamSummary(t: Tendril): Promise<{
+  paranoid: boolean;
+  watchCount: number;
+  hasUpdate: boolean;
+  latestVersion: string | null;
+  latestRev: number | null;
+  upstreamUrl: string | null;
+}> {
+  const control = await readControlState(t).catch(() => null);
+  if (control && isParanoid(control)) {
+    return { paranoid: true, watchCount: 0, hasUpdate: false, latestVersion: null, latestRev: null, upstreamUrl: null };
+  }
+  const watches = listUpstreamWatches(t);
+  if (!watches.length) {
+    return { paranoid: false, watchCount: 0, hasUpdate: false, latestVersion: null, latestRev: null, upstreamUrl: null };
+  }
+  const { hints } = await collectUpstreamHints(t);
+  const cached = t.db.get<Record<string, UpstreamHintRecord>>(LAST_HINTS_KEY, {});
+  for (const w of watches) {
+    const h = hints.find(x => x.sourceId === w.id) ?? cached[w.id] ?? null;
+    if (!h) continue;
+    const revNewer = typeof w.baseReleaseRev === 'number' && typeof h.latestRev === 'number' && h.latestRev > w.baseReleaseRev;
+    const treeChanged = Boolean(w.baseTreeRoot && h.treeRoot && w.baseTreeRoot !== h.treeRoot);
+    const bundleChanged = Boolean(w.baseBundleHash && h.bundleHash && w.baseBundleHash !== h.bundleHash);
+    if (revNewer || treeChanged || bundleChanged) {
+      return {
+        paranoid: false,
+        watchCount: watches.length,
+        hasUpdate: true,
+        latestVersion: h.version ?? (h.latestRev !== null ? `v${h.latestRev}` : null),
+        latestRev: h.latestRev,
+        upstreamUrl: w.url,
+      };
+    }
+  }
+  return {
+    paranoid: false,
+    watchCount: watches.length,
+    hasUpdate: false,
+    latestVersion: null,
+    latestRev: null,
+    upstreamUrl: watches[0]?.url ?? null,
+  };
 }

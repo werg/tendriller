@@ -40,6 +40,7 @@ import {
 import { commitControlState, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
 import { bootstrapControlCas, bootstrapControlSnapshot, controlSnapshotReferencedCas } from './control-snapshot';
 import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, queueAdmissionPush, type DiscoveryState } from './discovery';
+import { notifyUpstreamSubscribers } from './upstream-hints';
 import { closeHubSubscriber, listHubSubscribers, type HubSubscriber } from './hub-streams';
 import { closePeerHubStream, type PeerState } from './peers';
 import { hostAttestationKey, loadHostAttestationIdentity } from './host-attestation';
@@ -327,6 +328,9 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
     if (mapped !== null && mapped !== currentVersion) t.db.set('current', mapped);
   }
   if (branchVersionsChanged || t.ctx.getWebSockets('publication-watch').length > 0) notifyPublicationWatchers(t);
+  if (roster.openRead && branchVersionsChanged) {
+    t.afterCommit(() => notifyUpstreamSubscribers(t, state));
+  }
   reconcileWithdrawnVersions(t, state);
 
   const groupPolicy = admissionPolicy(state)?.groupPolicy;
