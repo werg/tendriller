@@ -120,20 +120,34 @@ const AVATAR_PALETTE = [
   ['#1f8c5e', '#145c3f'], ['#e07a45', '#b4542a'], ['#3a7bd5', '#24569e'], ['#8b5cf6', '#6334c9'],
   ['#d4a017', '#9c7208'], ['#d6456b', '#a12a4b'], ['#0f9fa6', '#0a6f74'], ['#5b6b2f', '#3c4a1a'],
 ];
-function pageCardIcon(item) {
+function pageCardFallback(item) {
   if (item.isCurrentHome) return icon('home');
-  const s = item.accountPage?.summary;
-  const imgSrc = s?.icon_url || (typeof s?.icon === 'string' && /^https:\/\//u.test(s.icon) ? s.icon : '');
-  if (imgSrc) {
-    return el('img.home-avatar-img', { src: imgSrc, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
-  }
-  if (typeof s?.icon === 'string' && s.icon.trim()) return s.icon.trim();
   const seed = String(item.id || item.title || 'T');
   let h = 0;
   for (const ch of seed) h = (h * 31 + ch.codePointAt(0)) >>> 0;
   const [a, b] = AVATAR_PALETTE[h % AVATAR_PALETTE.length];
   const letter = ([...String(item.title || 'T').trim()][0] || 'T').toUpperCase();
   return el('span.home-avatar', { style: `--av1:${a};--av2:${b}` }, letter);
+}
+// Account icon URLs are service-root capabilities. Resolve them against the service,
+// since Home runs on its own page origin; never interpret an image URL as an emoji.
+function pageCardIcon(item) {
+  if (item.isCurrentHome) return icon('home');
+  const raw = item.accountPage?.summary?.icon_url;
+  if (!raw) return pageCardFallback(item);
+  const baseOrigin = serviceOriginUrl();
+  let url;
+  try { url = new URL(raw, baseOrigin || undefined); } catch { return pageCardFallback(item); }
+  if (!['https:', 'http:'].includes(url.protocol)) return pageCardFallback(item);
+  return el('img.home-avatar-img', {
+    src: url.href,
+    alt: '',
+    width: 32,
+    height: 32,
+    loading: 'lazy',
+    referrerpolicy: 'no-referrer',
+    onerror: event => event.currentTarget.replaceWith(pageCardFallback(item)),
+  });
 }
 
 const addButton = el('button.ds-btn.sm', {

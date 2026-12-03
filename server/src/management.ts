@@ -8,9 +8,9 @@ import { renderQrSvg } from './qr';
 import { defaultBranch, listVersions, pointers, servedVersion } from './files';
 import { readControlState } from './control-replay';
 import { publicationsBranches } from './control-state';
-import { emojiIconSvg, escapeHtml, iconSvg } from './inject';
-import { dashboardIconUrl } from './page-icon';
-import { DEFAULT_THEME_COLOR, isEmojiIcon } from './pwa';
+import { escapeHtml, iconSvg } from './inject';
+import { pageIconUrl } from './page-icon';
+import { DEFAULT_THEME_COLOR } from './pwa';
 import { HttpError, readBody } from './http';
 import { avatar, icon, renderShell } from './accounts/ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from './site-copy';
@@ -23,7 +23,6 @@ import { deleteAgentGrant, mirroredAgents, pageAgents, putAgentGrant, setPrimary
 export interface PageManagementView {
   tid: string;
   rawName: string;
-  icon?: string | null;
   iconUrl?: string | null;
   themeColor?: string | null;
   base: string;
@@ -229,15 +228,11 @@ export function renderPageManagementHtml(view: PageManagementView): string {
     </div></details>
   </div>`;
 
-  const pageAvatar = view.icon && isEmojiIcon(view.icon)
-    ? `<span class="avatar favicon emoji" aria-hidden="true">${emojiIconSvg(view.icon)}</span>`
-    : view.iconUrl
-      ? `<span class="avatar favicon" aria-hidden="true"><img src="${text(view.iconUrl)}" alt="" width="44" height="44" referrerpolicy="no-referrer"></span>`
-      : view.icon && /^https:\/\//.test(view.icon)
-        ? `<span class="avatar favicon" aria-hidden="true"><img src="${text(view.icon)}" alt="" width="44" height="44" referrerpolicy="no-referrer"></span>`
-        : view.themeColor
-          ? `<span class="avatar favicon" aria-hidden="true">${iconSvg(view.rawName, view.themeColor)}</span>`
-          : avatar(view.rawName, view.tid);
+  const pageAvatar = view.iconUrl
+    ? `<span class="avatar favicon" aria-hidden="true"><img src="${text(view.iconUrl)}" alt="" width="44" height="44" referrerpolicy="no-referrer"></span>`
+    : view.themeColor
+      ? `<span class="avatar favicon" aria-hidden="true">${iconSvg(view.rawName, view.themeColor)}</span>`
+      : avatar(view.rawName, view.tid);
   const facts = view.owner ? `<div class="page-meta"><span>${icon('layers')} ${view.currentVersion ? `Version ${text(view.currentVersion)}` : 'Not published yet'}</span><span>${icon('bot')} ${view.rosterAgents.length} ${view.rosterAgents.length === 1 ? 'agent' : 'agents'}</span><span>${icon('link')} ${view.shareLinks.length} ${view.shareLinks.length === 1 ? 'link' : 'links'}</span></div>` : '';
   return renderShell({
     title: 'Manage page',
@@ -447,11 +442,10 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
   const subdomainUsable = !subdomain || subdomainAllowed || isSemanticPageSubdomain(subdomain, t.tid);
   const bareUrl = owner ? (subdomainUsable ? t.barePageUrl() : t.barePageUrl({ fallback: true })) : '';
   const fallbackBareUrl = owner ? t.barePageUrl({ fallback: true }) : '';
-  const iconUrl = await dashboardIconUrl(t);
+  const iconUrl = await pageIconUrl(t);
   const html = renderPageManagementHtml({
     tid: t.tid,
     rawName,
-    icon: t.db.get<string | null>('icon', null),
     iconUrl,
     themeColor: t.db.get<string | null>('theme_color', null) ?? t.db.get<string | null>('authored_theme_color', null) ?? DEFAULT_THEME_COLOR,
     base,

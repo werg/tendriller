@@ -633,8 +633,10 @@ tendril --page garden meta '{"icon":"🌱"}'
 ```
 
 The host converts a single emoji (including compound emoji) to an SVG. An HTTPS
-image URL is also accepted; `meta '{"icon":null}'` restores the default. Authored
-icon tags or manifests take precedence; see [page branding](../BROWSER_API.md#favicons-and-page-branding).
+image URL is also accepted. This is the fallback for pages without an authored
+favicon; `meta '{"icon":null}'` resets that fallback. A published favicon supplies
+Home, settings, and generated install artwork automatically. Authored manifests
+remain in charge of their own installation artwork; see [page branding](../BROWSER_API.md#favicons-and-page-branding).
 
 ## Local MCP and ordered command batches
 
