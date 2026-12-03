@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServerlessHostAdapter} from '../../contract/serverless.mjs';
-import {handleFor} from './serverless-fixtures.mjs';
-const id='c'.repeat(64),storage={get:async()=>null,put:async()=>{}};
+import {handleFor,serverlessStorage} from './serverless-fixtures.mjs';
+const id='c'.repeat(64),storage=serverlessStorage();
 const base={applicationId:id,storage,withLock:(_id,work)=>work(),authorize:()=>true,retainTask:()=>{},openSession:async()=>({session:{}})};
 const request=(path,body)=>new Request(`https://host.test/v1/apps/${id}/${path}`,body===undefined?{}:{method:'POST',body:JSON.stringify(body)});
 
@@ -63,13 +63,13 @@ test('retention registration failure prevents owner work',async()=>{
 });
 
 test('authorized end-to-end workflow: command stores durably, inspect reports facts, query is canonical',async()=>{
-  const ops=new Map(),kv=new Map();
+  const ops=new Map();
   const session={
     async query(){return{applicationId:id,revision:{digest:'d'.repeat(64),view:'local',executionManifestDigest:'e'.repeat(64),policyDigest:'f'.repeat(64)},value:{count:ops.size}};},
     async command(_name,_input,{operationId}){const handle=handleFor(id,operationId);ops.set(operationId,handle);return handle;},
     operations:{get:async operationId=>ops.get(operationId)??null},
   };
-  const adapter=createServerlessHostAdapter({...base,storage:{get:async key=>kv.get(key)??null,put:async(key,value)=>{kv.set(key,value);},list:async()=>[...kv.keys()]},
+  const adapter=createServerlessHostAdapter({...base,storage:serverlessStorage(),
     authorize:req=>req.headers.get('Authorization')==='Bearer ok',openSession:async()=>({session})});
   const call=(path,init={})=>adapter.handleRequest(new Request(`https://worker.test/v1/apps/${id}/${path}`,{...init,headers:{Authorization:'Bearer ok'}}));
   assert.equal((await adapter.handleRequest(new Request(`https://worker.test/v1/apps/${id}/health`))).status,401);

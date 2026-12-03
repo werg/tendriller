@@ -69,75 +69,92 @@ process.stdout.write(JSON.stringify({ handle, self, info, hubConnected }));
   return JSON.parse((await result).stdout);
 }
 
-async function onService(page, read, input) {
-  // Fetch inside Chromium so its certificate pin, DNS rules and real cookies
-  // apply. Home lives on a separate page origin; never resolve service routes
-  // against it or replace the browser's real cookie with a synthetic API token.
-  const servicePage = await page.context().newPage();
-  try {
-    const response = await servicePage.goto(running.serviceOrigin + '/auth/me');
-    assert(response?.ok(), 'The retained browser session authenticates on the service origin.');
-    return await servicePage.evaluate(read, input);
-  } finally { await servicePage.close(); }
-}
-
 async function service(page) {
-  const value = await onService(page, async () => {
-    const read = async path => {
-      const response = await fetch(path, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) });
-      if (!response.ok) throw Error('LOCAL_SERVICE_READ_FAILED');
-      return response.json();
-    };
-    return { me: await read('/auth/me'), readiness: await read('/api/readiness') };
-  });
+  // Fetch inside Chromium so its certificate pin, DNS rules and real cookies
+  // apply. Home is a separate origin, so use the explicit non-redirecting service
+  // page; Playwright's API request client does not use Chromium's network rules.
+  const probe = await page.context().newPage();
+  let value;
+  try {
+    const response = await probe.goto(running.serviceOrigin + '/?home=1', { waitUntil: 'domcontentloaded' });
+    assert(response?.ok(), 'The service probe document loads.');
+    value = await probe.evaluate(async () => {
+      const read = async path => {
+        const response = await fetch(path, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) });
+        if (!response.ok) throw Error('LOCAL_SERVICE_READ_FAILED');
+        return response.json();
+      };
+      return { me: await read('/auth/me'), readiness: await read('/api/readiness'), homes: await read('/dashboard/home') };
+    });
+  } finally { await probe.close(); }
   assert.equal(value.me.email, running.owner);
   assert.equal(value.readiness.serviceOrigin, running.serviceOrigin);
   assert.equal(value.readiness.creation.available, true);
   assert.equal(value.readiness.build.sourceCommit, manifest.source_commit);
   assert.equal(value.readiness.build.compositionId, manifest.composition.id);
   assert.equal(value.readiness.build.runtimeId, manifest.runtime);
-  return value.me.accountId;
+  const home = value.homes.home.account;
+  assert.match(home?.id ?? '', /^[a-z2-7]{12}$/, 'The signed-in owner has a canonical Personal Home.');
+  const homeUrl = new URL(home.bare_url);
+  assert.equal(homeUrl.protocol, 'https:');
+  assert(homeUrl.hostname.endsWith('.pages.localhost'), 'Personal Home stays on the pinned local page host.');
+  return { accountId: value.me.accountId, home: { id: home.id, origin: homeUrl.origin } };
 }
 
-async function home(page, accountId) {
-  // /dashboard redirects through page sign-in and may commit more than one
-  // navigation. Wait for the actual Home UI rather than an intermediate URL.
+function cleanLocalPage(url) {
+  return url.protocol === 'https:' && url.hostname.endsWith('.pages.localhost') &&
+    /^\/(?:s\/[a-z2-7]{26}\/)?$/.test(url.pathname) && url.search === '';
+}
+
+async function homeReady(page, account) {
+  // /dashboard redirects through page-session redemption. The returned document
+  // removes that one-use code with history.replaceState before other scripts run.
+  await page.waitForURL(url => url.origin === account.home.origin && cleanLocalPage(url), { waitUntil: 'domcontentloaded' });
   await page.getByRole('tablist', { name: 'Home sections', exact: true }).waitFor({ state: 'visible' });
-  assert(new URL(page.url()).hostname.endsWith('.pages.localhost'), 'The owner reaches the local Home page origin.');
-  const overview = await page.evaluate(async () => {
-    const response = await fetch('./_tendril/account/overview', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) });
-    if (!response.ok) throw Error('LOCAL_HOME_READ_FAILED');
-    return response.json();
+  await page.waitForFunction(id => globalThis.tendril?.identity?.page === id && globalThis.tendril?.identity?.role === 'owner', account.home.id);
+  const value = await page.evaluate(async () => {
+    const base = globalThis.tendril.identity.base;
+    const response = await fetch(new URL('_tendril/account/overview', base), {
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw Error('LOCAL_HOME_OWNER_READ_FAILED');
+    return { base, overview: await response.json() };
   });
-  assert.equal(overview.account.id, accountId, 'Home is authenticated to the same owner.');
-  assert.equal(overview.serviceOrigin, running.serviceOrigin);
+  assert.equal(value.overview.account.id, account.accountId, 'Home accepts the same owner browser session.');
+  assert.equal(value.overview.homes.account.id, account.home.id);
+  assert.equal(value.overview.serviceOrigin, running.serviceOrigin);
+  const expected = value.overview.pages.find(item => item.id === account.home.id)?.summary?.page_url;
+  assert.equal(typeof expected, 'string', 'The canonical Home reports its exact page destination.');
+  assert.equal(new URL(expected).origin, account.home.origin);
+  assert.equal(value.base, expected);
+  const actual = new URL(page.url()); actual.hash = '';
+  assert.equal(actual.href, expected, 'The login finishes on the exact canonical Home, without an exchange code.');
 }
 
-async function claimAndCheck(page, handle, accountId) {
+async function claimAndCheck(page, handle, account) {
   // People get open_url (the service's page sign-in step); the browser must end on page_url.
   assert.equal(typeof handle.open_url, 'string', 'Created pages report an open_url.');
-  const response = await page.goto(handle.open_url);
+  const response = await page.goto(handle.open_url, { waitUntil: 'commit' });
   assert(response?.ok(), 'The first-open link loads the page.');
+  await page.waitForURL(handle.page_url, { waitUntil: 'domcontentloaded' });
   assert.equal(page.url(), handle.page_url, 'The first-open link ends on the page URL.');
   const { self, info, hubConnected } = await sdk(handle);
   assert.equal(hubConnected, true, 'Agent hub Durable Object must accept local agent connections.');
   assert.equal(self.account.claimed, true, 'Owner sign-in to a created page claims its agent.');
   assert.equal(info.application.id, handle.application.id);
-  assert.equal(info.id, handle.id); assert.equal(info.owner_account_id, accountId);
-  await page.goto(running.serviceOrigin + '/dashboard');
-  await home(page, accountId);
-  const homeUrl = page.url();
+  assert.equal(info.id, handle.id); assert.equal(info.owner_account_id, account.accountId);
+  await page.goto(running.serviceOrigin + '/dashboard', { waitUntil: 'commit' });
+  await homeReady(page, account);
   const openLink = page.locator(`a[href="${handle.open_url}"]`).first();
   await openLink.waitFor({ state: 'visible', timeout: 15_000 });
-  // Home keeps itself open while its real page card enters the service's
-  // first-open sign-in route in a new tab.
+  // Home keeps its directory open and opens the actual page link in another tab.
   stage = 'Home page open after owner claim';
   const [opened] = await Promise.all([page.context().waitForEvent('page'), openLink.click()]);
   try {
-    await opened.waitForURL(handle.page_url);
-    assert.equal(opened.url(), handle.page_url, 'Home opens the exact claimed page.');
-    assert.equal(page.url(), homeUrl, 'Opening a page preserves Home.');
+    await opened.waitForURL(handle.page_url, { waitUntil: 'domcontentloaded' });
+    assert.equal(opened.url(), handle.page_url, 'The Home link opens the exact claimed page.');
   } finally { await opened.close(); }
+  await homeReady(page, account);
 }
 
 try {
@@ -145,29 +162,34 @@ try {
   stage = 'owner login';
   const [login] = await Promise.all([
     page.waitForResponse(response => response.url() === running.serviceOrigin + '/auth/test' && response.request().method() === 'POST'),
-    page.getByRole('button', { name: 'Open test account', exact: true }).click(),
+    page.getByRole('button', { name: 'Open test account', exact: true }).click({ noWaitAfter: true }),
   ]);
-  assert.equal(login.status(), 303, 'The ordinary owner login accepts the private test token.');
-  const accountId = await service(page);
-  await home(page, accountId);
+  assert.equal(login.status(), 303, 'The real owner login form is accepted.');
+  assert.equal(new URL(login.headers().location, running.serviceOrigin).href, running.serviceOrigin + '/dashboard');
+  await page.waitForURL(cleanLocalPage, { waitUntil: 'domcontentloaded' });
+  const account = await service(page);
+  await homeReady(page, account);
   stage = 'packed SDK creation and browser owner claim';
   const { handle } = await sdk();
-  await claimAndCheck(page, handle, accountId);
+  await claimAndCheck(page, handle, account);
   stage = 'public release documentation and assets';
-  const served = await onService(page, async runtime => Promise.all([
+  const servicePage = await page.context().newPage();
+  await servicePage.goto(running.serviceOrigin + '/?home=1', { waitUntil: 'domcontentloaded' });
+  const served = await servicePage.evaluate(async runtime => Promise.all([
     '/docs/BUILD_AN_APP.md', `/_tendril/runtime/${runtime}/kernel.mjs`,
   ].map(async path => {
     const response = await fetch(path, { redirect: 'error', signal: AbortSignal.timeout(5000) });
     return { status: response.status, bytes: (await response.arrayBuffer()).byteLength };
   })), manifest.runtime);
+  await servicePage.close();
   assert(served.every(value => value.status === 200 && value.bytes > 0));
   stage = 'persistent host restart';
   await running.close(); running = undefined;
   page = await start();
   // Before using the freshly printed login token, prove the original session
   // cookie, account and page survived both browser and host process restarts.
-  assert.equal(await service(page), accountId);
-  await claimAndCheck(page, handle, accountId);
+  assert.deepEqual(await service(page), account);
+  await claimAndCheck(page, handle, account);
   console.log('Local release host smoke passed: verified source/composition, synthetic owner login, packed SDK creation, browser claim, public assets, and retained account/page/browser state.');
   console.log('Pairing and signed publication are qualified separately by the exact first-app kit tests.');
 } catch (error) {

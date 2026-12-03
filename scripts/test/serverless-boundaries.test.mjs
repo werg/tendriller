@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServerlessHostAdapter,createTransactionalBytesStore} from '../../contract/serverless.mjs';
-import {accepted,handleFor,inspection} from './serverless-fixtures.mjs';
-const id='b'.repeat(64),storage={get:async()=>null,put:async()=>{}};
+import {accepted,handleFor,inspection,serverlessStorage} from './serverless-fixtures.mjs';
+const id='b'.repeat(64),storage=serverlessStorage();
 const base={applicationId:id,storage,retainTask:()=>{},authorize:()=>true,withLock:(_id,work)=>work(),openSession:async()=>({session:{}})};
 const request=(path,body)=>new Request(`https://host.test/v1/apps/${id}/${path}`,body===undefined?{}:{method:'POST',body:JSON.stringify(body)});
 const command=operationId=>({command:'add',input:null,operationId});
@@ -28,7 +28,7 @@ test('DO Map enumeration uses snapshot values; keys enumeration holds the same o
   const entries=await raw.entries();assert.deepEqual(entries.map(row=>[row.key,[...row.value]]),[['a',[1]],['b',[2]]]);assert.equal(reads,0);
   new Uint8Array(map.get('a'))[0]=9;assert.equal(entries[0].value[0],1);
   let locked=false,locks=0;
-  const adapter=createServerlessHostAdapter({...base,withLock:async(_id,work)=>{assert.equal(locked,false);locked=true;locks++;try{return await work();}finally{locked=false;}},storage:{
+  const adapter=createServerlessHostAdapter({...base,withLock:async(_id,work)=>{assert.equal(locked,false);locked=true;locks++;try{return await work();}finally{locked=false;}},storage:{...serverlessStorage(),
     put:async()=>{},list:async()=>{assert.equal(locked,true);return['b','a'];},get:async()=>{assert.equal(locked,true);return new Uint8Array([3]);},
   }});
   assert.equal((await adapter.store.entries()).length,2);assert.equal(locks,1);

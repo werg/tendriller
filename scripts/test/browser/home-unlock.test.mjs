@@ -34,34 +34,13 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     const peers=w.host.client({account:{accountId:'acct_owner',email:'owner@example.test'}});
     const sharing=await readFile(new URL('../../../session/home-sharing.mjs',import.meta.url),'utf8');
     const bundle=await build({stdin:{resolveDir:process.cwd(),sourcefile:'home-browser-fixture.mjs',contents:`
-      import {openApplicationDevice,createApplicationSession,defineApplication,defineCommand,defineQuery} from '@chronolog/peer-session';
+      import {createApplicationSession,defineApplication,defineCommand,defineQuery} from '@chronolog/peer-session';
+      import {openBrowserDevice} from '@chronolog/peer-session/worker';
       import {createAdmission,openPageGenesis} from './session/admission.mjs';
       import {requestHomeSharing} from './session/home-sharing.mjs';
-      const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('home-qualification',1);r.onupgradeneeded=()=>r.result.createObjectStore('bytes');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-      const transaction=(mode,action)=>new Promise((resolve,reject)=>{const tx=db.transaction('bytes',mode);const r=action(tx.objectStore('bytes'));tx.oncomplete=()=>resolve(r.result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});
-      const store={async get(k){const b=await transaction('readonly',s=>s.get(k));return b?new Uint8Array(b):null;},async put(k,b){await transaction('readwrite',s=>s.put(b.slice(),k));},async delete(k){await transaction('readwrite',s=>s.delete(k));},async keys(prefix=''){return (await transaction('readonly',s=>s.getAllKeys())).filter(k=>k.startsWith(prefix)).sort();}};
-      // The condition and every mutation share one real IDB write transaction,
-      // including across the independent browser documents in this test.
-      store.conditionalBatch=async(condition,changes,options={})=>{
-        if(changes.length>128)throw Error('BYTES_STORE_BATCH_LIMIT');
-        const key=condition.key,expected=condition.expected===null?null:condition.expected.slice();
-        const captured=changes.map(change=>({key:change.key,value:change.value===null?null:change.value.slice()}));
-        if(new Set(captured.map(change=>change.key)).size!==captured.length)throw Error('BYTES_STORE_DUPLICATE_KEY');
-        return new Promise((resolve,reject)=>{
-          const tx=db.transaction('bytes','readwrite',{durability:options.durability??'relaxed'}),table=tx.objectStore('bytes');
-          let written=false;const request=table.get(key);
-          request.onsuccess=()=>{
-            const current=request.result===undefined?null:new Uint8Array(request.result);
-            if(expected===null?current!==null:current===null||current.length!==expected.length||!expected.every((byte,i)=>byte===current[i]))return;
-            for(const change of captured)if(change.value===null)table.delete(change.key);else table.put(change.value,change.key);
-            written=true;
-          };
-          tx.oncomplete=()=>resolve(written);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
-        });
-      };
-      store.compareAndSwap=(key,expected,next,options)=>store.conditionalBatch({key,expected},[{key,value:next}],options);
+      const device=await openBrowserDevice({name:'home-qualification',create:true});
+      const store=device.store;
       const peers={...Object.fromEntries(['application','enroll','initialize','admissions'].map(name=>[name,(...args)=>window.hostCall(name,args)])),syncEndpoint:{baseUrl:'https://host.test/_tendril',async fetch(url,init){const r=new Request(url,init);const v=await window.hostFetch({url:r.url,method:r.method,headers:[...r.headers],body:r.method==='GET'?null:[...new Uint8Array(await r.arrayBuffer())]});return new Response(new Uint8Array(v.body),{status:v.status,headers:v.headers});}}};
-      const device=await openApplicationDevice({store,create:true});
       const genesis=await openPageGenesis({store,identity:device.identity,wrapKey:device.wrapKey,peers,applicationId:'${logId}',create:false});
       const definition=defineApplication({id:'keyring-test',version:'1',commands:{say:defineCommand({description:'Say',input:{type:'string'},prepare:text=>[{topic:'messages',input:text}]})},queries:{messages:defineQuery({description:'Messages',input:{type:'null'},read:view=>view.readEvents()})}});
       const session=window.session=await createApplicationSession({device,definition,genesis:genesis.genesisBytes,casNodes:genesis.casNodes,publicOps:genesis.publicOps});

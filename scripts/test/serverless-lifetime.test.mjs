@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServerlessHostAdapter} from '../../contract/serverless.mjs';
-import {handleFor} from './serverless-fixtures.mjs';
+import {handleFor,serverlessStorage} from './serverless-fixtures.mjs';
 const id='a'.repeat(64);
 const request=body=>new Request(`https://test/v1/apps/${id}/commands`,{method:'POST',body:JSON.stringify(body)});
-const storage={get:async()=>null,put:async()=>{}};
+const storage=serverlessStorage();
 function ownerLock(){let tail=Promise.resolve();return(_id,work)=>{const next=tail.then(work,work);tail=next.catch(()=>{});return next;};}
 
 test('failed/aborted materialization wait flushes the original stored intent before closing',async()=>{
