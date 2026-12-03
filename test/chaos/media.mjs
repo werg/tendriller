@@ -42,7 +42,7 @@ async function waitLobby(page, timeoutMs = 90_000) {
 
 async function recordCallDevice(runtime, page, profileId, slug) {
   const key = await poll(() => page.evaluate(() => window.tendril?.application?.backend?.identity?.publicKey ?? null),
-    value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 20_000 });
+    value => /^[a-f0-9]{3904}$/.test(value ?? ''), { timeoutMs: 20_000 });
   if (key.ok) runtime.callDevices.set(`${profileId}/${slug}`, key.value);
   return key.ok ? key.value : null;
 }
@@ -202,7 +202,7 @@ export const MEDIA_EXECUTORS = {
     runtime.entryUrl.set(id, invite.link);
     const started = Date.now();
     await gotoLikeAPerson(runtime, page, invite.link);
-    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
+    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{3904}$/.test(value ?? ''), { timeoutMs: 30_000 });
     // Admitted as a reader: in the member list, and the tab renders the page's live snapshot.
     const member = key.ok ? await poll(() => world.tendril(['page', 'devices', params.slug], { timeoutMs: 30_000 }),
       state => (state?.members ?? []).some(item => item.publicKey === key.value), { timeoutMs: 90_000, intervalMs: 2_000 }) : { ok: false };

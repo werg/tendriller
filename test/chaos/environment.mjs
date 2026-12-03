@@ -294,7 +294,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       // The call room renders its lobby once the local session is open (the browser-first owner created the page data).
       await waitFor(() => tab.getByRole('button', { name: 'Join call' }).isVisible(), Boolean, 90_000, `owner browser call lobby on ${page.slug}`);
       page.ownerDeviceId = await waitFor(() => tab.evaluate(() => window.tendril?.application?.backend?.identity?.publicKey ?? null),
-        value => /^[a-f0-9]{64}$/.test(value ?? ''), 30_000, `owner device key on ${page.slug}`);
+        value => /^[a-f0-9]{3904}$/.test(value ?? ''), 30_000, `owner device key on ${page.slug}`);
     }
 
     const events = [];
