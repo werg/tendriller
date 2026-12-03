@@ -14,7 +14,7 @@ import { DEFAULT_THEME_COLOR, isEmojiIcon } from './pwa';
 import { HttpError, readBody } from './http';
 import { avatar, icon, renderShell } from './accounts/ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from './site-copy';
-import { getPageSubdomain, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
+import { getPageSubdomain, isSemanticPageSubdomain, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
 import { getAccountEntitlements } from './billing/entitlements';
 import { hostApprovalBinding, requireHostApprovalBinding, requireHostApprovalPolicy } from './owner-review';
 import { listAccountAgents, type AccountAgent } from './agents';
@@ -444,7 +444,8 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
     : [null, null, null];
   const subdomain = subRow?.subdomain ?? t.activeSubdomain();
   const subdomainAllowed = Boolean(ent && subdomainPlanAllowed(ent));
-  const bareUrl = owner ? (subdomainAllowed ? t.barePageUrl() : t.barePageUrl({ fallback: true })) : '';
+  const subdomainUsable = !subdomain || subdomainAllowed || isSemanticPageSubdomain(subdomain, t.tid);
+  const bareUrl = owner ? (subdomainUsable ? t.barePageUrl() : t.barePageUrl({ fallback: true })) : '';
   const fallbackBareUrl = owner ? t.barePageUrl({ fallback: true }) : '';
   const iconUrl = await dashboardIconUrl(t);
   const html = renderPageManagementHtml({

@@ -45,9 +45,14 @@ test('public pages, interactive prompt builder, pricing toggle, platform guides,
     await expect(page.locator('main')).toBeVisible();
   }
 
-  // Signed-in `/` auto-provisions and redirects straight to Personal Home, while `/?home=1` stays on landing.
+  // Signed-in `/` stays on landing; its explicit Home action opens Personal Home.
   await signInFixture(context, PRO_TOKEN);
-  await page.goto(`${SERVICE}/`);
+  const signedInLanding = await page.goto(`${SERVICE}/`);
+  expect(signedInLanding?.status()).toBe(200);
+  await expect(page).toHaveURL(`${SERVICE}/`);
+  const openHome = page.locator('.home-welcome-banner a[href="/home"]');
+  await expect(openHome).toBeVisible();
+  await openHome.click();
   await expect(page.getByRole('tab', { name: 'Pages' })).toBeVisible({ timeout: 20_000 });
   await page.goto(`${SERVICE}/?home=1`);
   await expect(page).toHaveURL(`${SERVICE}/?home=1`);

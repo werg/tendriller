@@ -174,13 +174,52 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
           id: 'acct_1', email: 'owner@example.test', planName: 'Pro', planId: 'pro',
           defaultParanoid: false, autoDeleteArchived: true,
           subdomainAllowed: true, subdomainUsed: 1, subdomainLimit: 10,
-          linkedProviders: ['github'], providersConfigured: { github: true, google: true },
+          linkedProviders: ['github', 'google'], providersConfigured: { github: false, google: false },
           limits: { activePages: 25, agents: 10, storageBytes: 1073741824, mcpCallsPerMonth: 10000, relayMsPerMonth: 36000000 },
           usage: { active_pages: 2, agents: 1, storageBytes: 204800, mcpCalls: 42, relayMs: 60000 },
         },
         billing: { plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } },
         homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}${pagePath}` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
-        pages: [{ id: 'note00000001', name: 'Project Roadmap', pinned: true, last_active_at: Date.now(), grants: ['ag_1'], summary: { name: 'Project Roadmap', log_id: 'd'.repeat(64), version: 3, agents: 1, bytes: 204800, subdomain: 'roadmap', bare_url: 'https://roadmap.tendriller.site/', open_url: 'https://tendriller.dev/auth/page?tendril=note00000001' } }],
+        pages: [
+          {
+            id: 'note00000001',
+            name: 'Project Roadmap',
+            pinned: true,
+            last_active_at: Date.now(),
+            grants: ['ag_1'],
+            summary: {
+              name: 'Project Roadmap',
+              log_id: 'd'.repeat(64),
+              version: 3,
+              agents: 1,
+              bytes: 204800,
+              subdomain: 'roadmap',
+              bare_url: 'https://roadmap.tendriller.site/',
+              open_url: 'https://tendriller.dev/auth/page?tendril=note00000001',
+            },
+          },
+          {
+            id: 'znmjvcxlma46',
+            name: 'Tendriller Stack',
+            pinned: false,
+            last_active_at: Date.now() - 1000,
+            grants: ['ag_1'],
+            summary: {
+              name: 'Tendriller Stack',
+              log_id: 'e'.repeat(64),
+              version: 3,
+              agents: 1,
+              bytes: 102400,
+              subdomain: 'tendriller-hub-znmj',
+              subdomain_semantic: true,
+              subdomain_paused: false,
+              bare_url: 'https://tendriller-hub-znmj.tendriller.site/',
+              open_url: 'https://tendriller.dev/auth/page?tendril=znmjvcxlma46&key=k&host=tendriller-hub-znmj.tendriller.site',
+              fallback_page_url: 'https://znmjvcxlma46.tendriller.site/s/k/',
+              fallback_bare_url: 'https://znmjvcxlma46.tendriller.site/',
+            },
+          },
+        ],
         archived: [{ id: 'arch00000001', name: 'Old Draft' }],
         shared: [{ id: 'shrd00000001', name: 'Shared Board', open_url: 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1' }],
         agents: [{ id: 'ag_1', handle: 'review-pilot', bio: 'Reviews PRs', grants: 2 }],
@@ -245,17 +284,23 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       const removed = await page.evaluate(() => window.__TEST_HOME__.removedKeys);
       assert.deepEqual(removed, ['c'.repeat(3904)], 'browser removed Steward publicKey from $admission');
 
-      // 1a. Verify 1-click open href on Project Roadmap card and working Shared with you link!
+      // 1a. Verify restored Dashboard Hero, Tendriller.dev homepage link, semantic subdomain URL preservation, and 1-click open hrefs
+      await page.waitForSelector('text=Welcome back, Owner');
+      assert.ok((await page.locator('a[href="https://tendriller.dev/"]').count()) >= 2, 'links back to Tendriller.dev homepage in nav & footer');
       const cardHref = await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'href');
       assert.equal(cardHref, 'https://tendriller.dev/auth/page?tendril=note00000001', 'clicking card opens page directly in 1 click');
+      const stackHref = await page.getAttribute('a.ds-item:has-text("Tendriller Stack")', 'href');
+      assert.equal(stackHref, 'https://tendriller.dev/auth/page?tendril=znmjvcxlma46&key=k&host=tendriller-hub-znmj.tendriller.site', 'semantic subdomain preserves authorized origin open_url');
       const sharedHref = await page.getAttribute('a:has-text("Open")', 'href');
       assert.equal(sharedHref, 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1', 'Shared with you link is real, not #');
 
-      // 1b. Click ⋯ manage button on Project Roadmap card -> opens pageSheet with Instant unlock, Agent grants, Subdomain editor
-      await page.click('[data-action="manage-page"]');
+      // 1b. Click ⋯ manage button on Project Roadmap card -> opens pageSheet with Instant unlock, Agent grants, Subdomain editor, Share & Delete
+      await page.click('li:has-text("Project Roadmap") [data-action="manage-page"]');
       await page.waitForSelector('dialog[open] button:has-text("Enable instant unlock")');
       await page.waitForSelector('dialog[open] :text("Connected agents for this page")');
       await page.waitForSelector('dialog[open] input[aria-label="Named subdomain"]');
+      await page.waitForSelector('dialog[open] [data-action="delete-page"]');
+      await page.waitForSelector('dialog[open] summary:has-text("Share & invite someone")');
       await page.keyboard.press('Escape');
 
       // 2. Verify + Build or link sheet has starter prompt, NO raw 64-hex logId input, and saves cleanly
@@ -285,6 +330,11 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=@review-pilot');
       await page.waitForSelector('text=Acme Home');
       await page.waitForSelector('[data-action="account-sign-out"]');
+      await page.getByText('GitHub linked ✓', { exact: true }).waitFor();
+      await page.getByText('Google linked ✓', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('link', { name: 'Link GitHub', exact: true }).count(), 0);
+      assert.equal(await page.getByRole('link', { name: 'Link Google', exact: true }).count(), 0);
+      assert.equal(await page.getByRole('link', { name: 'Sync GitHub orgs', exact: true }).count(), 0);
       assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');
 
       // 6. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
@@ -304,6 +354,91 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
   assert(apiRequests.some(request => request.method === 'POST' && request.path === pagePath + '_tendril/participants/steward/exit'));
   assert(apiRequests.every(request => request.path.startsWith(pagePath + '_tendril/')),
     'Every Home API read and write retains the active page link and avoids the publication asset base.');
+
+  // A late background response must not close or clear an account confirmation
+  // the user has already opened and typed, or interrupt its focused selection.
+  const delayedContext = await browser.newContext();
+  const delayedPage = await delayedContext.newPage();
+  const delayedErrors = [];
+  delayedPage.on('pageerror', error => delayedErrors.push(error.message));
+  const connectionsHeld = Promise.withResolvers();
+  const connectionsRequested = Promise.withResolvers();
+  const billingHeld = Promise.withResolvers();
+  const deletionHeld = Promise.withResolvers();
+  const deletionRequested = Promise.withResolvers();
+  let deletionRequests = 0;
+  await delayedPage.route('**/_tendril/account/connections', async route => {
+    connectionsRequested.resolve();
+    await connectionsHeld.promise;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        mcpPages: [],
+        external: { connections: [{ id: 'delayed-app', provider: 'example', label: 'Delayed app connection' }], providers: [] },
+        oauthClients: [],
+      }),
+    });
+  });
+  await delayedPage.route('**/_tendril/account/billing', async route => {
+    await billingHeld.promise;
+    await route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({
+        plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false,
+        checkoutLive: true, portalLive: true,
+        payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 1234 },
+      }),
+    });
+  });
+  await delayedPage.route('**/_tendril/account/delete', async route => {
+    deletionRequests += 1;
+    assert.deepEqual(route.request().postDataJSON(), { confirm: 'DELETE' });
+    deletionRequested.resolve();
+    await deletionHeld.promise;
+    await route.fulfill({
+      status: 503, contentType: 'application/json',
+      body: JSON.stringify({ error: { message: 'Deletion failed in fixture' } }),
+    });
+  });
+  try {
+    await delayedPage.goto(baseUrl, { waitUntil: 'networkidle' });
+    await delayedPage.waitForSelector('text=Project Roadmap');
+    await delayedPage.getByRole('tab', { name: 'Account & billing', exact: true }).click();
+    await connectionsRequested.promise;
+    const deletion = delayedPage.locator('details', { hasText: 'Danger zone' });
+    const confirmation = delayedPage.getByLabel('Type DELETE to confirm account deletion');
+    await deletion.locator('summary').click();
+    await confirmation.fill('DELETE');
+    await confirmation.evaluate(input => input.setSelectionRange(1, 4));
+    connectionsHeld.resolve();
+    await delayedPage.getByText('Delayed app connection', { exact: true }).waitFor();
+    assert.equal(await deletion.evaluate(details => details.open), true, 'Background refresh preserves the open confirmation');
+    assert.equal(await confirmation.inputValue(), 'DELETE', 'Background refresh preserves the typed confirmation');
+    assert.equal(await confirmation.evaluate(input => document.activeElement === input), true, 'Background refresh preserves keyboard focus');
+    assert.deepEqual(await confirmation.evaluate(input => [input.selectionStart, input.selectionEnd]), [1, 4]);
+
+    const deleteButton = delayedPage.getByRole('button', { name: 'Delete account permanently', exact: true });
+    await deleteButton.click();
+    await deletionRequested.promise;
+    assert.equal(await deleteButton.isDisabled(), true);
+    billingHeld.resolve();
+    await delayedPage.getByText('Pay-as-you-go overage · Accrued this month: $12.34', { exact: true }).waitFor();
+    assert.equal(await deleteButton.isDisabled(), true, 'Background refresh cannot re-enable a pending deletion');
+    assert.equal(await deletion.evaluate(details => details.open), true);
+    assert.equal(await confirmation.inputValue(), 'DELETE');
+    assert.equal(deletionRequests, 1);
+    deletionHeld.resolve();
+    await delayedPage.getByText('Deletion failed in fixture', { exact: true }).waitFor();
+    assert.equal(await deleteButton.isDisabled(), false, 'A refused deletion remains available for an explicit retry');
+    assert.deepEqual(delayedErrors, [], 'Background refresh produces no page exceptions');
+  } finally {
+    connectionsHeld.resolve();
+    billingHeld.resolve();
+    deletionHeld.resolve();
+    await delayedPage.unrouteAll({ behavior: 'wait' });
+    await delayedContext.close();
+  }
 
   // A missing configuration must leave the real startup recovery UI usable,
   // including when the published document has a different asset base.
