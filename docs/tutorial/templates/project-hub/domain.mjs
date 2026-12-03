@@ -6,6 +6,7 @@ const pipe = agentPipe({ module: 'app/hub-events' });
 export const imports = projectHubImports;
 export const topics = projectHubTopics;
 export { deriveHubView };
+export { hubAgentAliases } from '@tendriller/kit/helpers/project-hub';
 
 export const definition = defineApplication({
   id: 'project-hub',
