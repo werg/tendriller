@@ -234,7 +234,9 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       const removed = await page.evaluate(() => window.__TEST_HOME__.removedKeys);
       assert.deepEqual(removed, ['c'.repeat(3904)], 'browser removed Steward publicKey from $admission');
 
-      // 1a. Verify 1-click open href on Project Roadmap card and working Shared with you link!
+      // 1a. Verify restored Dashboard Hero, Tendriller.dev homepage link, and 1-click open hrefs
+      await page.waitForSelector('text=Welcome back, Owner');
+      assert.ok((await page.locator('a[href="https://tendriller.dev/?home=1"]').count()) >= 2, 'links back to Tendriller.dev homepage in nav & footer');
       const cardHref = await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'href');
       assert.equal(cardHref, 'https://tendriller.dev/auth/page?tendril=note00000001', 'clicking card opens page directly in 1 click');
       const sharedHref = await page.getAttribute('a:has-text("Open")', 'href');
