@@ -1,6 +1,6 @@
 import { authorityCommandId } from '@chronolog/peer-session';
 
-/** One user intent, two independently governed changes. Never report pending votes as revocation. */
+/** Remove Home membership and direct grants for the same key; this is not physical-device discovery. Never report pending votes as revocation. */
 export async function removeHomeDevice(session, publicKey, removeMembership) {
   const policy = await session.authority.query({kind:'controllers'});
   if (publicKey === session.identity.publicKey) throw Error('ADMISSION_SELF_REMOVAL');
@@ -23,6 +23,7 @@ export async function removeHomeDevice(session, publicKey, removeMembership) {
   for(const generation of active) if(await session.authority.query({kind:'grant',generation})) remaining.push(generation);
   const notes=[removal.note];
   if(remaining.length) notes.push('Removal from connected pages still needs approval from another manager. The requests are listed below.');
-  else notes.push('Connected pages will remove this device’s Home-based access when they next connect. Previously downloaded content cannot be recalled.');
+  else if(active.length) notes.push('Connected-page permissions tied to this entry will end when those pages next connect.');
+  notes.push('Other browser entries are managed in Access to connected pages. Previously downloaded content cannot be recalled.');
   return {...removal, pendingAccess:remaining, note:notes.filter(Boolean).join(' ')};
 }

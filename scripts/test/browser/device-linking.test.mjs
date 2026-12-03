@@ -279,11 +279,11 @@ for (const [label, viewport, mobile] of [['desktop', { width: 1280, height: 800 
 }
 
 
-test('Home removal reviews membership and connected access as one intent',async()=>{
+test('Home removal reviews this entry’s scope without promising physical-device discovery',async()=>{
   const {context,page}=await mount(browser,{phase:'admitted',viewport:{width:390,height:844},configuration:{homeSetup:{kind:'account'}},state:{members:[...baseState('admitted').members,{publicKey:OTHER,label:'Old phone',subject:'device',reader:true,writer:true}]}});
   try{
-    await page.getByRole('button',{name:'Remove device',exact:true}).click();
-    await page.getByText('Remove Old phone from Home and pages connected to it?',{exact:false}).waitFor();
+    await page.getByRole('button',{name:'Remove Home access',exact:true}).click();
+    await page.getByText('Remove Old phone from Home?',{exact:false}).waitFor();
     assert.equal(await page.evaluate(()=>window.calls.some(c=>c.name==='admission.removeHomeDevice')),false);
     await page.locator('.ds-confirm button').filter({hasText:/Remove/}).click();
     await page.waitForFunction(()=>window.calls.some(c=>c.name==='admission.removeHomeDevice'));
