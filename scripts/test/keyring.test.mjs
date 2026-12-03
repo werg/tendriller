@@ -213,7 +213,9 @@ test('Home renews interrupted custody, preserves independent device grants, and 
     await child.admission.refresh();
     const late=await w.participant();
     await late.admission.refresh();
-    await until(()=>late.admission.state.phase==='waiting-admission' && late.session.topic('$admission')?.admission?.observationSources?.[home.logId],'new device receives Home policy after custody expiry');
+    await until(()=>late.admission.state.phase==='waiting-admission' && late.session.topic('$admission')?.admission?.observationSources?.[home.logId],'new device receives Home policy after custody expiry')
+      .catch(error => { throw new Error(`${error.message}; actual admission phase: ${late.admission.state.phase}`, { cause: error }); });
+    assert.equal(late.session.isReader(late.device.identity.publicKey), false, 'an online target administrator cannot automatically bypass maintained Home membership with a host attestation');
     const identity=await late.admission.call('admission.sharing.identity');
     const lateGrant=await home.observations.authorizeDevice({target:child.session.logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey});
     await assert.rejects(late.admission.call('admission.sharing.unlock',{secret:active.secret,...lateGrant,custodyPacket:(await prepareHomeCustody(home,child.session.logId)).packet}),{code:'SHARING_CUSTODY_UNAVAILABLE'});
@@ -225,10 +227,13 @@ test('Home renews interrupted custody, preserves independent device grants, and 
     const currentPacket=await home.observations.share('grant-'+lateGrant.generation,child.session.logId);
     const currentCustody=await prepareHomeCustody(home,child.session.logId);
     assert.equal((await late.admission.call('admission.sharing.unlock',{secret:renewed.secret,...lateGrant,packet:currentPacket,custodyPacket:currentCustody.packet})).phase,'admitted');
+    assert.equal(late.session.isReader(identity.publicKey), true, 'the current Home grant and renewed custody admit the waiting device');
     assert.equal(late.session.member(identity.publicKey).admittedBy,identity.publicKey);
+    assert.equal(late.session.member(identity.publicKey).observation.expected.generation, lateGrant.generation);
     await home.observations.revokeDevice(lateGrant.generation);
     await late.admission.call('admission.sharing.receive',await home.observations.share('grant-'+lateGrant.generation,child.session.logId),(await prepareHomeCustody(home,child.session.logId)).packet);
     assert.equal(late.admission.state.phase,'removed');
+    assert.equal(late.session.isReader(identity.publicKey), false, 'source revocation removes the maintained grant');
     assert.ok(late.admission.state.notices.some(n=>n.kind==='removed'&&n.self));
     await assert.rejects(late.admission.call('admission.sharing.unlock',{secret:renewed.secret,...lateGrant,packet:currentPacket,custodyPacket:currentCustody.packet}),{code:'ADMISSION_POLICY_REJECTED'});
     assert.equal(late.admission.state.phase,'removed','old proof with retained local keys cannot report successful unlock');
