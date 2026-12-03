@@ -26,14 +26,18 @@ test('old Home roots require explicit recreation rather than compatibility autho
   await assert.rejects(configureHomeAuthority({}),{code:'HOME_NATIVE_ROOT_REQUIRED'});
 });
 
-test('organization setup cannot silently choose one controller; existing roots never reprompt',async()=>{
+test('team setup waits for explicit consent, validates shared approval, and never reprompts an existing root',async()=>{
   const document=doc(),configuration={homeSetup:org,page_url:'https://home.example/'};
   const fetch=async()=>({ok:true,json:async()=>({homeSetup:org,genesis:null})});
   const pending=configureHomeAuthority(configuration,{document,fetch});
   await new Promise(resolve=>setImmediate(resolve));
-  const form=document.body.children[0],fields=form.children.flatMap(child=>child.children);
+  const form=document.body.children[0];
+  const descendants=node=>[node,...node.children.flatMap(descendants)];
+  const fields=descendants(form);
   const input=fields.find(field=>field.tag==='input'),keys=fields.find(field=>field.tag==='textarea');
-  assert.equal(input.value,'');
+  assert.equal(input.value,'1');
+  assert.equal(configuration.homeAuthority,undefined,'the default never authorizes setup without a click');
+  input.value='2';
   form.listeners.submit({preventDefault(){}});
   assert.equal(form.removed,undefined);
   keys.value=other;input.value='2';form.listeners.submit({preventDefault(){}});

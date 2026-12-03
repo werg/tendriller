@@ -67,12 +67,12 @@ and capability. The Home connection carries no bearer recovery secret. Revoked
 generations never revive through controller rotation; conflicting quorum-backed
 successors make authority unavailable until governance can be resolved.
 
-New Home roots are created by the owner's browser. Organization Homes explicitly
-select controller keys and a threshold. The host prepares the setup page and
+New Home roots are created by the owner's browser. Team Home setup offers an
+explicit Create team Home action using this device as its first manager; optional
+shared approval settings are available before creation. The host prepares the setup page and
 checks a signed initialization binding; its OAuth account mapping is not a native
 controller key. A personal Home starts with its owner device as its sole controller.
-An organization explicitly chooses its other full signing keys and threshold,
-including 1-of-1 if desired; OAuth group membership remains a separate classical
+A team can choose additional manager devices and an approval threshold; OAuth group membership remains a separate classical
 admission adapter. Initial device issuance carries the `member` capability and
 explicit `invitations`/`messages` outbox rights. The browser retains the exact
 proposal and endorsement operation ID before submitting. A threshold greater
@@ -85,14 +85,22 @@ immutable authority root in place: create an owner-founded Home and explicitly
 relink its targets. Existing host/account mappings never manufacture a replacement
 controller identity.
 
-Home's native authority panel shows current controllers, epoch, device grants,
-audiences and recorded endorsements. Import an exact source-bound proposal to
-review and endorse it on another controller. Revocation and controller rotation
-use that same editor; drafting never signs a command. Rotation explicitly lists
-the replacement keys, threshold and carried device generations (an empty carry
-list retires all current grants). The initial bootstrap proposal also opens in
-this editor. Retry IDs derive from the complete canonical command digest, so an
-uncertain reply cannot silently create a different proposal.
+Home's **Devices & access** screen brings Home membership and connected-page
+access together. **Remove device** requests native revocation of its active direct
+grants and removes Home membership in one user workflow. These remain separate
+signed changes, not an atomic cross-log transaction. Pending quorum approvals
+are shown explicitly; managers recover the exact pending requests from verified
+original source operations. A manager device must first be retired through an
+explicit manager-policy review. Lower-level `admission.remove` still removes
+only Home membership; independent target grants remain independent.
+
+Known devices can be selected by name when changing managers. Existing access
+is carried by default; explicitly clearing it previews the loss before signing.
+Approval reviews describe the scope and privilege level. Exact commands, raw
+keys, and imported requests remain available under technical settings. Retry IDs
+derive from the complete canonical command digest, preserving the same request
+after an uncertain reply. Closing a Home approval window settles the waiting
+page promptly; cancellation keeps already-saved approvals and allows retry.
 
 Home browser enrollment installs a **group receive bridge** on the target. An administrator verifies the Home root
 and the exact current epoch of its private `homeAccess` group. The bridge
