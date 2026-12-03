@@ -35,8 +35,8 @@ export interface DashboardPageSummary {
   visibility?: "private" | "public-read" | "public-write";
   /** `true` when the page enforces Paranoid Mode (admin approval per new device). */
   paranoid?: boolean;
-  /** PWA icon emoji or relative path, and theme color. */
-  icon?: string | null;
+  /** Canonical cookieless image URL, resolved from the published favicon or fallback. */
+  icon_url?: string | null;
   theme_color?: string | null;
   /** Lifecycle state mirrored on the page object. */
   lifecycle?: "active" | "archived" | "host_data_deleted";

@@ -16,8 +16,8 @@ import { readControlState } from "./control-replay";
 import { handleManagement } from "./management";
 import { handlePageBranches } from './page-branches';
 import { handleHistoryHead, handleHistorySegment } from './history-archive';
-import { currentIconRaster, iconRasterResponse, iconRasterTag, remoteIconSize, storeIconRaster } from "./icon-raster";
-import { buildManifestIcons, resolvedSvgResponse } from "./page-icon";
+import { currentIconRaster, iconRasterResponse, iconRasterTag, resolvedIconSize, storeIconRaster } from "./icon-raster";
+import { buildManifestIcons, pageIconUrl, resolvePageIcon, resolvedSvgResponse } from "./page-icon";
 import { addActivity } from "./activity";
 import { deleteAgentGrant, mirroredAgents, pageAgents, putAgentGrant, setPrimaryAgent } from "./agent-grants";
 import { createJoinCode, listAccountAgents } from "./agents";
@@ -562,9 +562,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === "manifest.webmanifest" && (m === "GET" || m === "HEAD")) {
     const meta = tendrilMeta(t);
     const name = t.db.get("name", "Tendril");
-    const customSize = meta.icon && /^https:\/\//.test(meta.icon)
-      ? await remoteIconSize(t, meta.icon, new URL(base, req.url).href)
-      : null;
+    const customSize = await resolvedIconSize(t, new URL(base, req.url).href);
     const icons = await buildManifestIcons(t, customSize);
     const authoredTheme = t.db.get<string | null>("authored_theme_color", null);
     const body: Record<string, unknown> = {
@@ -599,9 +597,9 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
 
   if ((sub === "icon" || sub === "icon.svg") && (m === "GET" || m === "HEAD")) {
-    const icon = t.db.get<string | null>("icon", null);
-    if (sub === "icon" && icon && /^https:\/\//.test(icon)) return new Response(null, { status: 302,
-      headers: { Location: icon, "Cache-Control": "private, no-cache" } });
+    const icon = resolvePageIcon(t);
+    if (sub === "icon" && (icon.kind === "published" || icon.kind === "data" || icon.kind === "external")) return new Response(null, { status: 302,
+      headers: { Location: await pageIconUrl(t), "Cache-Control": "private, no-cache" } });
     return resolvedSvgResponse(t, false, m === "HEAD");
   }
 

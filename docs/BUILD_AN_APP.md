@@ -204,9 +204,9 @@ Always give every page a distinctive favicon that fits what the app actually doe
    ```sh
    npx tendril --page notes meta '{"icon":"📝","theme_color":"#165c43"}'
    ```
-3. **Custom artwork in your bundle:** include `<link rel="icon" ...>` directly in `index.html` (and still set `meta.icon` so the owner's dashboard card matches).
+3. **Custom artwork in your bundle:** include `<link rel="icon" ...>` directly in `index.html`. The published favicon automatically supplies Home cards, page settings, and generated install icons; do not duplicate it in `meta.icon`.
 
-The host converts any single emoji to an SVG favicon and maskable PWA icon automatically; `icon: null` restores the default. See [favicons and page branding](BROWSER_API.md#favicons-and-page-branding).
+The host converts any single emoji to an SVG favicon and maskable PWA icon automatically. The creation/metadata `icon` is a fallback: a usable published `<link rel="icon">` supplies Home cards, page settings, and generated install artwork. Removing the authored favicon restores the fallback; `icon: null` resets only the fallback. Account summaries expose a single resolved `icon_url` (resolve relative URLs against `serviceOrigin`), never a competing raw icon. For encrypted releases, publish deliberate branding through `publication.publicBranding` and `publicAssets`; the host never inspects encrypted application HTML for branding. An authored manifest remains responsible for its own installation icons. See [favicons and page branding](BROWSER_API.md#favicons-and-page-branding).
 
 ### Continue after a lost credential or device
 
