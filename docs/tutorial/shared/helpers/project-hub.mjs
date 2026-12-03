@@ -673,6 +673,10 @@ export default {
           out[name] = db.query(ROWS[name], []).rows.map(row => row.map(v => v === undefined ? null : v));
         } catch { out[name] = []; }
       }
+      // The activity summary only needs a display identity. Keep the complete
+      // authenticated author in SQLite and the signed event, but do not repeat
+      // its 1952-byte public key in each of the latest 100 display rows.
+      out.events = out.events.map(row => [...row.slice(0, 9), sha256(String(row[9]))]);
       out.counts = {
         archivedSessions: count(db, 'SELECT COUNT(*) FROM sessions WHERE state = \'ended\'', []),
         events: count(db, 'SELECT COUNT(*) FROM events', []),
@@ -875,11 +879,11 @@ export function shapeHubView(raw = {}) {
       requestedBy: String(by), requestedAt: Number(ts),
       result: resultJson ? parseJsonSafe(String(resultJson), null) : null, updatedAt: Number(updatedTs),
     })),
-    events: (raw.events ?? []).map(([op, ts, kind, text, detail, repoId, sessionId, h, url, author]) => ({
+    events: (raw.events ?? []).map(([op, ts, kind, text, detail, repoId, sessionId, h, url, authorFingerprint]) => ({
       id: String(op), at: Number(ts), kind: String(kind), text: String(text),
       detail: detail ? String(detail) : null, repoId: repoId ? String(repoId) : null,
       sessionId: sessionId ? String(sessionId) : null, handle: h ? String(h) : null,
-      url: url ? String(url) : null, author: String(author),
+      url: url ? String(url) : null, authorFingerprint: String(authorFingerprint),
     })),
   };
 }

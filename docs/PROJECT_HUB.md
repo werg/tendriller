@@ -146,6 +146,13 @@ Instead, import `createPageRouter` from `@tendriller/kit/helpers/router`:
 
 ## Multi-repo worktrees, plans, widgets & per-conversation UI branches
 
+The `hubView` query returns plan previews, the latest 100 activity events, and up to
+50 archived sessions; load full plans or additional history through their dedicated
+queries. Activity rows expose `authorFingerprint`, the SHA-256 digest of the complete
+authenticated signing key, for display and correlation. The original signed event
+and SQLite record retain the full author key. Agent aliases, permissions, and host
+action authorization continue to use complete keys.
+
 ### 1. Multi-repo & Git worktree tracking (with orphan detection)
 
 Register linked repositories in `.tendriller/hub.json` or via CLI:

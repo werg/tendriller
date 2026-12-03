@@ -546,6 +546,7 @@ test('busy-codebase scale flood: 64 worktrees, 30 large plans, 80 sessions & 156
   // Verify hubView payload stays compact (< 120 KB) despite ~360 KB of plans + 1500 events!
   const viewBytes = Buffer.byteLength(JSON.stringify(view), 'utf8');
   assert.ok(viewBytes < 120_000, `Expected compact hubView < 120 KB, got ${viewBytes} bytes`);
+  assert.equal(view.events[0].authorFingerprint, createHash('sha256').update(dev.identity.publicKey).digest('hex'));
 
   // Verify paginated hubHistory retrieves all 65 archived sessions cleanly.
   const page1 = await hub.history({ state: 'ended', limit: 40, offset: 0 });
