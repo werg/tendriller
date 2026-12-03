@@ -2,7 +2,7 @@ import { servicePage } from "./ui";
 import { copyAttrs, escapeCopyHtml, renderCopyText, SITE_COPY } from "../site-copy";
 import type { Env } from "../env";
 import { errorResponse, json } from "../http";
-import { sha256Hex } from "../ids";
+import { safeEqual, sha256Hex } from "../ids";
 import { publicBase } from "../urls";
 import { routeTestAccess, testAccountEnabled } from './test-access';
 import { authFormAction, lastProviderCookieHeader, readSessionCookie, renderAuthControls, routeLocalAuth, sessionCookieHeader } from "./local-auth";
@@ -11,6 +11,34 @@ import { handleOutboundCallback } from "../oauth-outbound/routes";
 
 type Provider = "github" | "google";
 export interface AccountSession { accountId: string; email: string | null; createdAt: number; suspendedAt: number | null; deletingAt?: number | null }
+
+const OAUTH_STATE_COOKIE = "__Host-tendriller-oauth";
+const OAUTH_STATE_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+const MAX_CONCURRENT_OAUTH_STATES = 8;
+
+function readOAuthStates(req: Request): string[] {
+  const raw = /(?:^|;\s*)__Host-tendriller-oauth=([^;]+)/.exec(req.headers.get("Cookie") ?? "")?.[1];
+  if (!raw) return [];
+  const out: string[] = [];
+  for (const part of raw.split(".")) {
+    if (OAUTH_STATE_TOKEN_RE.test(part) && !out.includes(part)) out.push(part);
+  }
+  return out.slice(-MAX_CONCURRENT_OAUTH_STATES);
+}
+
+function hasOAuthState(states: readonly string[], candidate: string): boolean {
+  let matched = false;
+  for (const item of states) {
+    if (safeEqual(item, candidate)) matched = true;
+  }
+  return matched;
+}
+
+function oauthStateCookieHeader(states: readonly string[]): string {
+  const kept = states.slice(-MAX_CONCURRENT_OAUTH_STATES);
+  if (!kept.length) return `${OAUTH_STATE_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
+  return `${OAUTH_STATE_COOKIE}=${kept.join(".")}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`;
+}
 
 function randomUrlToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -141,7 +169,8 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     auth.searchParams.set("code_challenge_method", "S256");
     const orgSync = provider === "github" && url.searchParams.get("org_sync") === "1";
     auth.searchParams.set("scope", provider === "github" ? (orgSync ? "read:user user:email read:org" : "read:user user:email") : "openid email profile");
-    return redirect(auth.toString(), `__Host-tendriller-oauth=${state}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`);
+    const states = [...readOAuthStates(req).filter(item => item !== state), state];
+    return redirect(auth.toString(), oauthStateCookieHeader(states));
   }
 
   const callback = /^\/auth\/callback\/(github|google)$/.exec(path);
@@ -157,22 +186,22 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     const c = client(env, provider);
     const state = url.searchParams.get("state");
     const oauthError = url.searchParams.get("error");
+    const browserStates = readOAuthStates(req);
     if (oauthError) {
       let back = "/dashboard";
-      if (state) {
-        const browserState = /(?:^|;\s*)__Host-tendriller-oauth=([^;]+)/.exec(req.headers.get("Cookie") ?? "")?.[1];
-        if (browserState === state) {
-          const row = await db.prepare("DELETE FROM oauth_states WHERE hash = ? AND provider = ? RETURNING return_to")
-            .bind(await sha256Hex(state), provider).first<{ return_to: string }>().catch(() => null);
-          if (row?.return_to) back = safeReturn(row.return_to);
-        }
+      let remaining = browserStates;
+      if (state && hasOAuthState(browserStates, state)) {
+        remaining = browserStates.filter(item => !safeEqual(item, state));
+        const row = await db.prepare("DELETE FROM oauth_states WHERE hash = ? AND provider = ? RETURNING return_to")
+          .bind(await sha256Hex(state), provider).first<{ return_to: string }>().catch(() => null);
+        if (row?.return_to) back = safeReturn(row.return_to);
       }
-      return redirect(`/auth?error=cancelled&return_to=${encodeURIComponent(back)}`, "__Host-tendriller-oauth=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
+      return redirect(`/auth?error=cancelled&return_to=${encodeURIComponent(back)}`, oauthStateCookieHeader(remaining));
     }
     const code = url.searchParams.get("code");
     if (!c || !state || !code) return errorResponse(400, "bad_request", "Missing OAuth callback fields");
-    const browserState = /(?:^|;\s*)__Host-tendriller-oauth=([^;]+)/.exec(req.headers.get("Cookie") ?? "")?.[1];
-    if (browserState !== state) return errorResponse(403, "invalid_state", "Sign-in was started in another browser");
+    if (!hasOAuthState(browserStates, state)) return errorResponse(403, "invalid_state", "Sign-in was started in another browser");
+    const remainingStates = browserStates.filter(item => !safeEqual(item, state));
     const hash = await sha256Hex(state);
     const pending = await db.prepare("DELETE FROM oauth_states WHERE hash = ? AND provider = ? AND expires_at > ? RETURNING verifier, return_to, link_account")
       .bind(hash, provider, Date.now()).first<{ verifier: string; return_to: string; link_account: string | null }>();
@@ -234,6 +263,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
       .bind(await sha256Hex(session), accountId, Date.now(), Date.now() + 30 * 86_400_000).run();
     mark("account");
     const response = redirect(account?.suspended_at ? "/dashboard" : safeReturn(pending.return_to), sessionCookieHeader(session, 2592000, env));
+    response.headers.append("Set-Cookie", oauthStateCookieHeader(remainingStates));
     if (!pending.link_account) response.headers.append("Set-Cookie", lastProviderCookieHeader(provider, env));
     response.headers.set("Server-Timing", [...phases, `total;dur=${(performance.now() - started).toFixed(1)}`].join(", "));
     return response;
