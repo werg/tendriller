@@ -72,6 +72,44 @@ section[id]{scroll-margin-top:4.5rem}
 .section-head-copy{max-width:44rem}
 .section-head-copy p{font-size:1.06rem;color:var(--muted);text-wrap:pretty}
 
+/* Signed-in Personal Home banner on the homepage (no cross-domain auto-redirect) */
+.home-welcome-banner{
+  position:relative;overflow:hidden;
+  display:flex;align-items:center;justify-content:space-between;gap:1rem 1.5rem;flex-wrap:wrap;
+  margin-bottom:1.25rem;padding:1.1rem clamp(1.15rem,2.6vw,1.65rem);
+  border-radius:calc(var(--radius) + 4px);
+  background:linear-gradient(135deg,color-mix(in srgb,var(--green) 11%,var(--surface)),var(--surface));
+  border:1px solid color-mix(in srgb,var(--green) 34%,var(--line));
+  box-shadow:var(--shadow);
+}
+.home-welcome-copy{min-width:0;flex:1 1 18rem;display:grid;gap:.2rem}
+.home-welcome-kicker{
+  display:inline-flex;align-items:center;gap:.48rem;
+  font-size:.78rem;font-weight:760;letter-spacing:.06em;text-transform:uppercase;color:var(--green);
+}
+.home-welcome-copy strong{font-size:1.12rem;line-height:1.25;letter-spacing:-.02em;color:var(--ink)}
+.home-welcome-copy p{margin:0;font-size:.92rem;color:var(--muted)}
+.home-welcome-actions{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;flex:none}
+.home-welcome-cta{
+  display:inline-flex;align-items:center;justify-content:center;gap:.5rem;
+  min-height:3rem;padding:.68rem 1.35rem;border-radius:12px;border:1px solid transparent;
+  background:var(--green);color:#fff;text-decoration:none;
+  font-size:.98rem;font-weight:740;letter-spacing:-.01em;white-space:nowrap;
+  box-shadow:0 1px 0 rgba(255,255,255,.2) inset,0 8px 20px -8px color-mix(in srgb,var(--green) 65%,transparent);
+  transition:background .15s,transform .08s,box-shadow .15s;
+}
+.home-welcome-cta:hover{background:var(--green-2);transform:translateY(-1px)}
+.home-welcome-cta:active{transform:translateY(0)}
+.home-welcome-sec{
+  display:inline-flex;align-items:center;justify-content:center;gap:.4rem;
+  min-height:2.75rem;padding:.55rem .95rem;border-radius:11px;
+  border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);
+  font-size:.88rem;font-weight:640;text-decoration:none;white-space:nowrap;
+  transition:background .15s,border-color .15s;
+}
+.home-welcome-sec:hover{background:var(--surface-2);border-color:var(--green)}
+${darkCss(`.home-welcome-cta{color:#081b12}`)}
+
 /* Hero stage */
 .hero{
   position:relative;overflow:hidden;
@@ -588,11 +626,11 @@ ${darkCss(`
 `)}
 `;
 
-export function landingPage(publicBase: string, options?: { editable?: boolean; signedIn?: boolean; homeUrl?: string | null }): string {
+export function landingPage(publicBase: string, options?: { editable?: boolean; signedIn?: boolean; email?: string | null; homeUrl?: string | null }): string {
   const editable = Boolean(options?.editable);
   const signedIn = Boolean(options?.signedIn);
-  const homeHref = options?.homeUrl ? escapeHtml(options.homeUrl) : "/dashboard";
-  const homeLabel = options?.homeUrl ? "My Home" : "Dashboard";
+  const homeHref = "/home";
+  const homeLabel = signedIn ? "Open my Home" : "My Home";
   const base = escapeHtml(publicBase);
   const rawHost = hostFromBase(publicBase);
   const vars = { host: rawHost, base: publicBase };
@@ -628,7 +666,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     `<a href="/pricing">Pricing</a>` +
     `<a href="/self-host">Self-host</a>` +
     `<a href="${base}/agents">Platforms</a>` +
-    `<a href="/dashboard">Dashboard</a>` +
+    `<a href="/home">My Home</a>` +
     `<a href="${base}/docs/BUILD_AN_APP.md">${escapeHtml(h.hero.ctaAgent)}</a>` +
     `<a href="https://cookbooks.tendriller.dev/">Cookbooks</a>` +
     `<a href="https://github.com/werg/tendriller">GitHub</a>` +
@@ -637,7 +675,22 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     `<a href="/status">Status</a>` +
     `</span>`;
 
+  const signedInBanner = signedIn
+    ? `<section class="home-welcome-banner" aria-label="Your Personal Home">` +
+      `<div class="home-welcome-copy">` +
+      `<span class="home-welcome-kicker"><span class="live-dot" aria-hidden="true" style="width:.46rem;height:.46rem"></span>Signed in${options?.email ? ` · ${escapeHtml(options.email)}` : ""}</span>` +
+      `<strong>Your Personal Home</strong>` +
+      `<p>Open your Home for encrypted page links and device keys, alongside account controls for hosted pages, connected agents, and billing.</p>` +
+      `</div>` +
+      `<div class="home-welcome-actions">` +
+      `<a class="home-welcome-cta" href="/home">${icon("home")} Open my Home ${icon("arrow")}</a>` +
+      `<a class="home-welcome-sec" href="/dashboard/billing">${icon("sliders")} Billing &amp; plan</a>` +
+      `</div>` +
+      `</section>`
+    : "";
+
   const body = `
+  ${signedInBanner}
   <section class="hero" aria-labelledby="hero-title">
     <div class="hero-grid">
       <div class="hero-art">${brandLogo}</div>

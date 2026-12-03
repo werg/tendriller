@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { sha256Hex } from '../src/ids';
 import { createJoinCode } from '../src/agents';
-import { req, testPublicKey, testWrapKey } from './helpers';
+import { BASE, agentReq, create, createPage, inDO, req, testPublicKey, testWrapKey } from './helpers';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
   const accountId = crypto.randomUUID();
@@ -36,6 +36,79 @@ async function createClaimedAgent(accountId: string, handle = 'home-bot') {
 }
 
 describe('canonical Personal & Org Home Tendrils (/api/agent/home)', () => {
+  it('creates guest/display invitations only through the canonical Home owner browser and rechecks target ownership', async () => {
+    const home = await create({ name: 'Invitation Home' });
+    const target = await createPage(home, { name: 'Owned invitation target' });
+    const foreign = await create({ name: 'Foreign invitation target' });
+    expect((await agentReq(home.token, 'PUT', '/api/agent/home', { page_id: home.id })).status).toBe(200);
+
+    const openPage = async (accountCookie: string, pageId: string, pageUrl: string) => {
+      const key = new URL(pageUrl).pathname.split('/')[2]!;
+      const start = await req(`/auth/page?tendril=${pageId}&key=${key}`, {
+        anonymous: true, headers: { Cookie: accountCookie }, redirect: 'manual',
+      });
+      expect(start.status).toBe(303);
+      const finish = await req(start.headers.get('Location')!, { anonymous: true, redirect: 'manual' });
+      expect(finish.status).toBe(303);
+      return finish.headers.get('Set-Cookie')!.split(';')[0]!;
+    };
+    const homeCookie = await openPage(home.session!, home.id, home.page_url);
+    const post = (pageUrl: string, pageId: string, cookie: string | null, body: unknown, origin: string | null = new URL(pageUrl).origin) => req(`${pageUrl}_tendril/account/t/${pageId}/invite`, {
+      method: 'POST', anonymous: true,
+      headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...(origin ? { Origin: origin } : {}) },
+      body: JSON.stringify(body),
+    });
+    const assertDenied = async (response: Response, status: number, code: string) => {
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ error: { code } });
+    };
+    const linkCount = (id: string) => inDO(id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM links')!.n);
+    const initialTargetLinks = await linkCount(target.id);
+    const initialForeignLinks = await linkCount(foreign.id);
+
+    for (const origin of [null, 'https://evil.example']) {
+      await assertDenied(await post(home.page_url, target.id, homeCookie, { role: 'guest' }, origin), 403, 'bad_origin');
+    }
+    await assertDenied(await agentReq(home.token, 'POST', `${home.api}/account/t/${target.id}/invite`, { role: 'guest' }), 403, 'owner_browser_required');
+    const targetCookie = await openPage(home.session!, target.id, target.page_url);
+    await assertDenied(await post(target.page_url, target.id, targetCookie, { role: 'guest' }), 403, 'personal_home_required');
+    await assertDenied(await post(home.page_url, foreign.id, homeCookie, { role: 'guest' }), 404, 'not_found');
+
+    // A stale account index must not override the target object's current owner.
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_account = ? WHERE id = ?').bind(home.account!, foreign.id).run();
+    try {
+      await assertDenied(await post(home.page_url, foreign.id, homeCookie, { role: 'guest' }), 404, 'not_found');
+    } finally {
+      await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_account = ? WHERE id = ?').bind(foreign.account!, foreign.id).run();
+    }
+    expect(await linkCount(target.id)).toBe(initialTargetLinks);
+    expect(await linkCount(foreign.id)).toBe(initialForeignLinks);
+
+    const guest = await createAccountSession('home-invite-guest@example.test');
+    const guestResponse = await post(home.page_url, target.id, homeCookie, { role: 'guest', label: '  Reviewer  ', email: ' HOME-INVITE-GUEST@EXAMPLE.TEST ' });
+    expect(guestResponse.status).toBe(201);
+    expect(guestResponse.headers.get('Cache-Control')).toBe('no-store');
+    expect(await guestResponse.json()).toMatchObject({ role: 'guest', label: 'Reviewer', email: 'home-invite-guest@example.test' });
+    const displayResponse = await post(home.page_url, target.id, homeCookie, { role: 'display', label: 'Wallboard' });
+    expect(displayResponse.status).toBe(201);
+    expect(await displayResponse.json()).toMatchObject({ role: 'display', label: 'Wallboard', email: null });
+    await assertDenied(await post(home.page_url, target.id, homeCookie, { role: 'display', email: 'guest@example.test' }), 400, 'bad_request');
+    expect(await linkCount(target.id)).toBe(initialTargetLinks + 2);
+
+    // Exercise authenticated guest and anonymous display routes on the Home itself.
+    for (const role of ['guest', 'display'] as const) {
+      const invitation = await post(home.page_url, home.id, homeCookie, { role, ...(role === 'guest' ? { email: 'home-invite-guest@example.test' } : {}) });
+      expect(invitation.status).toBe(201);
+      const link = await invitation.json() as { url: string; role: string };
+      expect(link.role).toBe(role);
+      expect(new URL(link.url).origin).toBe(new URL(home.page_url).origin);
+      expect(new URL(link.url).origin).not.toBe(BASE);
+      const cookie = role === 'guest' ? await openPage(guest.cookie, home.id, link.url) : null;
+      await assertDenied(await post(link.url, target.id, cookie, { role: 'guest' }), 403, 'owner_required');
+    }
+    expect(await linkCount(target.id)).toBe(initialTargetLinks + 2);
+  });
+
   it('stores, exposes on /api/agent, renders on /dashboard, enforces org membership, and clears Home pointers', async () => {
     const owner = await createAccountSession('home-owner@example.test', 'gh-home-1');
     const agent = await createClaimedAgent(owner.accountId, 'home-bot');

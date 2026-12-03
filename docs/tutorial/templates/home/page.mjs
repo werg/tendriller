@@ -36,6 +36,7 @@ let mergedPages = [];
 let activeTab = 'pages';
 let activePagesCursor = null;
 let archivedPagesCursor = null;
+const bulkPageState = { selected: new Set(), action: 'pin', pending: false, results: [], error: '' };
 
 // Eagerly mounted Devices & Access host so #invite=, #admit=, and Paranoid Mode
 // onAttention fire immediately on page load, then attach cleanly inside systemSheet.
@@ -61,11 +62,24 @@ function fmtDollars(cents) {
   return `$${((Number(cents) || 0) / 100).toFixed(2)}`;
 }
 
+function isSemanticPageSubdomain(subdomain, tendrilId) {
+  if (typeof subdomain !== 'string' || typeof tendrilId !== 'string' || !/^[a-z2-7]{12}$/u.test(tendrilId)) return false;
+  const suffix = `-${tendrilId.slice(0, 4)}`;
+  return subdomain.endsWith(suffix) && subdomain.length >= suffix.length + 2;
+}
+
+function isSubdomainPaused(accountPage) {
+  const s = accountPage?.summary;
+  if (!s?.subdomain) return false;
+  if (typeof s.subdomain_paused === 'boolean') return s.subdomain_paused;
+  if (s.subdomain_semantic === true || isSemanticPageSubdomain(s.subdomain, accountPage?.id)) return false;
+  return accountOverview?.account?.subdomainAllowed === false;
+}
+
 function effectivePageUrl(accountPage, fallbackUrl = '') {
   const s = accountPage?.summary;
   if (!s) return fallbackUrl;
-  const subAllowed = accountOverview?.account?.subdomainAllowed !== false;
-  if (!subAllowed && s.subdomain) {
+  if (isSubdomainPaused(accountPage)) {
     return s.fallback_bare_url || s.fallback_page_url || s.bare_url || s.page_url || fallbackUrl;
   }
   return s.bare_url || s.page_url || fallbackUrl;
@@ -74,8 +88,7 @@ function effectivePageUrl(accountPage, fallbackUrl = '') {
 function effectiveOpenUrl(accountPage, fallbackUrl = '') {
   const s = accountPage?.summary;
   if (!s) return fallbackUrl;
-  const subAllowed = accountOverview?.account?.subdomainAllowed !== false;
-  if (!subAllowed && s.subdomain) {
+  if (isSubdomainPaused(accountPage)) {
     return s.fallback_page_url || s.fallback_bare_url || s.open_url || s.bare_url || fallbackUrl;
   }
   return s.open_url || s.bare_url || s.page_url || fallbackUrl;
@@ -180,7 +193,7 @@ function buildShellMenu(origin) {
     items.push(
       '-',
       { section: 'Tendriller' },
-      { label: 'Tendriller homepage', hint: 'About Tendriller & overview', icon: 'external', href: `${origin}/?home=1` },
+      { label: 'Tendriller homepage', hint: 'About Tendriller & overview', icon: 'external', href: `${origin}/` },
       { label: 'Pricing & plans', hint: 'Compare Free, Pro & Team', icon: 'sliders', href: `${origin}/pricing` },
       { label: 'Platform guides', hint: 'Connect Claude, Codex & more', icon: 'sparkles', href: `${origin}/agents` },
       { label: 'Service status', icon: 'pulse', href: `${origin}/status` },
@@ -258,6 +271,34 @@ async function accountPost(path, body, method = 'POST') {
   return data;
 }
 
+async function pageActionResults(action, ids) {
+  const data = await accountPost('./_tendril/account/pages/bulk', {
+    action, ids, ...(action === 'delete' ? { confirm: 'DELETE' } : {}),
+  });
+  const results = Array.isArray(data.results) ? data.results : [];
+  const byId = new Map(results.map(result => [result?.id, result]));
+  if (data.action !== action || results.length !== ids.length || byId.size !== ids.length ||
+      ids.some(id => typeof byId.get(id)?.ok !== 'boolean')) {
+    throw new Error('The service did not confirm every page result. Refresh page status before retrying.');
+  }
+  return ids.map(id => byId.get(id));
+}
+
+async function applyPageAction(trigger, action, id, success, { confirm, closeSheet = false } = {}) {
+  if (trigger.disabled) return;
+  trigger.disabled = true;
+  try {
+    if (confirm && !(await confirmInPlace(trigger, confirm))) return;
+    const [result] = await pageActionResults(action, [id]);
+    if (!result.ok) throw new Error(result.error?.message || 'The page action was not applied.');
+    toast(success);
+    await refreshAccountOverview();
+    if (closeSheet) pageSheet.close();
+  } catch (err) {
+    toast(err?.message || 'Could not confirm the page action', { tone: 'danger' });
+  } finally { trigger.disabled = false; }
+}
+
 async function accountGet(path) {
   const res = await homeFetch(path, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
   const data = await res.json().catch(() => ({}));
@@ -283,18 +324,7 @@ const pageSheet = mountSheet({
         : 'Expires after 24 hours unless kept';
       const keepBtn = el('button.ds-btn.sm', {
         type: 'button',
-        onclick: async () => {
-          keepBtn.disabled = true;
-          try {
-            await accountPost('./_tendril/account/pages/bulk', { action: 'keep', ids: [item.accountPage.id] });
-            toast(`Kept “${item.title}” permanently`);
-            await refreshAccountOverview();
-            pageSheet.close();
-          } catch (err) {
-            toast(err?.message || 'Could not keep page', { tone: 'danger' });
-            keepBtn.disabled = false;
-          }
-        },
+        onclick: () => applyPageAction(keepBtn, 'keep', item.accountPage.id, `Kept “${item.title}” permanently`, { closeSheet: true }),
       }, icon('check'), el('span', 'Keep this page'));
       stack.append(el('div.sheet-kv',
         el('small', '24-hour tryout'),
@@ -494,16 +524,13 @@ const pageSheet = mountSheet({
         subStatus,
       ));
 
-      // Manage actions: Pin, Fork, Archive, Settings, Activity
+      // Manage actions: Pin, Fork, Archive, Settings, Appeal (if held), Delete
       const manageRow = el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' });
       const pinBtn = el('button.ds-btn.secondary.sm', {
         type: 'button',
         onclick: async () => {
           const action = item.accountPage.pinned ? 'unpin' : 'pin';
-          await accountPost('./_tendril/account/pages/bulk', { action, ids: [pid] });
-          toast(action === 'pin' ? 'Pinned page' : 'Unpinned page');
-          await refreshAccountOverview();
-          pageSheet.close();
+          await applyPageAction(pinBtn, action, pid, action === 'pin' ? 'Pinned page' : 'Unpinned page', { closeSheet: true });
         },
       }, item.accountPage.pinned ? 'Unpin' : 'Pin');
 
@@ -526,17 +553,81 @@ const pageSheet = mountSheet({
 
       const archiveBtn = el('button.ds-btn.secondary.sm', {
         type: 'button',
-        onclick: async () => {
-          await accountPost('./_tendril/account/pages/bulk', { action: 'archive', ids: [pid] });
-          toast(`Archived “${item.title}”`);
-          await refreshAccountOverview();
-          pageSheet.close();
-        },
+        onclick: () => applyPageAction(archiveBtn, 'archive', pid, `Archived “${item.title}”`, { closeSheet: true }),
       }, 'Archive');
 
       const settingsLink = item.url ? el('a.ds-btn.ghost.sm', { href: `${item.url.replace(/\/?$/, '/')}_tendril/manage`, target: '_blank', rel: 'noopener' }, icon('settings'), el('span', 'Settings')) : null;
-      manageRow.append(pinBtn, forkBtn, archiveBtn, settingsLink);
+      const originForAppeal = serviceOriginUrl();
+      const appealLink = item.accountPage.summary?.held && originForAppeal
+        ? el('a.ds-btn.danger.sm', { href: `${originForAppeal}/appeal?tendril=${encodeURIComponent(pid)}`, target: '_blank', rel: 'noopener' }, 'Appeal hold')
+        : null;
+      const inlineDelBtn = el('button.ds-btn.danger.sm', {
+        type: 'button',
+        dataset: { action: 'delete-page' },
+        onclick: async () => {
+          if (!(await confirmInPlace(inlineDelBtn, { message: `Delete “${item.title}” permanently from the host? Your devices keep their local copy.`, confirmLabel: 'Delete permanently', cancelLabel: 'Keep' }))) return;
+          inlineDelBtn.disabled = true;
+          try {
+            await accountPost(`./_tendril/account/t/${pid}/delete`, {});
+            if (item.encryptedLink) {
+              await session.command('removeLink', { id: item.encryptedLink.id }).catch(() => {});
+            }
+            pageSheet.close();
+            toast(`Deleted “${item.title}”`);
+            await Promise.all([refreshAccountOverview(), renderDirectory()]);
+          } catch (err) {
+            toast(err?.message || 'Could not delete page', { tone: 'danger' });
+            inlineDelBtn.disabled = false;
+          }
+        },
+      }, icon('trash'), el('span', 'Delete page'));
+      manageRow.append(pinBtn, forkBtn, archiveBtn, settingsLink, appealLink, inlineDelBtn);
       stack.append(el('div.sheet-kv', el('small', 'Manage page'), manageRow));
+
+      // Share & create guest/display invite link directly from Home
+      const inviteLabelIn = el('input.ds-input', { type: 'text', placeholder: 'Label (e.g. Alex, Kitchen tablet)', 'aria-label': 'Invite label' });
+      const inviteEmailIn = el('input.ds-input', { type: 'email', placeholder: 'Restrict to email (optional)', 'aria-label': 'Restrict invite to email' });
+      const inviteRoleSel = el('select.ds-input', { 'aria-label': 'Invite role' },
+        el('option', { value: 'guest' }, 'Guest (interactive)'),
+        el('option', { value: 'display' }, 'Display (read-only screen)'),
+      );
+      const inviteOut = el('div.home-code-row', { hidden: true });
+      const inviteBtn = el('button.ds-btn.secondary.sm', {
+        type: 'button',
+        dataset: { action: 'create-page-invite' },
+        onclick: async () => {
+          inviteBtn.disabled = true;
+          try {
+            const res = await accountPost(`./_tendril/account/t/${pid}/invite`, {
+              role: inviteRoleSel.value,
+              ...(inviteLabelIn.value.trim() ? { label: inviteLabelIn.value.trim() } : {}),
+              ...(inviteEmailIn.value.trim() ? { email: inviteEmailIn.value.trim() } : {}),
+            });
+            const link = res.open_url || res.url || '';
+            inviteOut.hidden = false;
+            inviteOut.replaceChildren(
+              el('code', link || 'Invite created'),
+              link ? copyButton(link, { label: 'Copy invite' }) : null,
+            );
+            inviteLabelIn.value = '';
+            inviteEmailIn.value = '';
+            toast('Share invite link created');
+          } catch (err) {
+            toast(err?.message || 'Could not create invite link', { tone: 'danger' });
+          } finally { inviteBtn.disabled = false; }
+        },
+      }, icon('link'), el('span', 'Create invite link'));
+      stack.append(el('div.sheet-kv',
+        el('details.home-disclosure',
+          el('summary', 'Share & invite someone'),
+          el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
+            el('div.home-inline-form', inviteLabelIn, inviteRoleSel),
+            inviteEmailIn,
+            el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, inviteBtn),
+            inviteOut,
+          ),
+        ),
+      ));
 
       // Per-page Activity log (loaded on expand)
       const actBody = el('div.ds-muted', { style: 'font-size:.85rem' }, 'Open to load recent host activity…');
@@ -809,7 +900,7 @@ shell.main.append(navBar, recoveryBannerSlot, stewardBannerSlot, noticesBannerSl
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
   if (origin) {
-    const homeHref = `${origin}/?home=1`;
+    const homeHref = `${origin}/`;
     siteHomeLink.href = homeHref;
     siteHomeLink.hidden = false;
     navHomeLink.href = homeHref;
@@ -990,7 +1081,7 @@ function pageCardTags(item) {
   if (accountOverview?.account?.defaultParanoid && s && s.paranoid === false && !item.isCurrentHome) {
     tags.push('Not paranoid');
   }
-  if (s?.subdomain && accountOverview?.account?.subdomainAllowed === false) {
+  if (isSubdomainPaused(item.accountPage)) {
     tags.push('Subdomain paused');
   }
   return tags;
@@ -1859,7 +1950,93 @@ function renderAccountTab() {
 
 function renderExtraPageSections() {
   if (!accountOverview) { extraPagesSlot.replaceChildren(); return; }
+  // Keep the existing confirmation and exact request controls mounted until it
+  // settles, even if a background overview refresh arrives in the meantime.
+  if (bulkPageState.pending) return;
   const nodes = [];
+
+  const manageablePages = mergedPages.filter(p => p.accountPage && !p.isCurrentHome);
+  const availableIds = new Set(manageablePages.map(p => p.accountPage.id));
+  bulkPageState.selected = new Set([...bulkPageState.selected].filter(id => availableIds.has(id)));
+  if (manageablePages.length > 0 || bulkPageState.results.length || bulkPageState.error) {
+    const selectedIds = bulkPageState.selected;
+    const countLabel = el('strong', `${selectedIds.size} selected`);
+    const actionSel = el('select.ds-input', { 'aria-label': 'Bulk page action', style: 'width:auto;min-height:2rem;padding:.25rem 2rem .25rem .65rem;font-size:.84rem' },
+      el('option', { value: 'pin' }, 'Pin'),
+      el('option', { value: 'unpin' }, 'Unpin'),
+      el('option', { value: 'archive' }, 'Archive'),
+      el('option', { value: 'delete' }, 'Delete permanently'),
+    );
+    actionSel.value = bulkPageState.action;
+    actionSel.onchange = () => { bulkPageState.action = actionSel.value; };
+    const inputs = [];
+    const lockControls = () => {
+      applyBtn.disabled = bulkPageState.pending || selectedIds.size === 0;
+      actionSel.disabled = bulkPageState.pending;
+      for (const input of inputs) input.disabled = bulkPageState.pending;
+    };
+    const applyBtn = el('button.ds-btn.secondary.sm', {
+      type: 'button',
+      disabled: selectedIds.size === 0,
+      onclick: async () => {
+        if (bulkPageState.pending) return;
+        const ids = [...selectedIds];
+        if (!ids.length) return;
+        const action = bulkPageState.action;
+        const titles = new Map(manageablePages.map(p => [p.accountPage.id, p.title]));
+        bulkPageState.pending = true;
+        bulkPageState.results = [];
+        bulkPageState.error = '';
+        lockControls();
+        try {
+          if (action === 'delete' && !(await confirmInPlace(applyBtn, {
+            message: `Delete ${ids.length} ${ids.length === 1 ? 'page' : 'pages'} permanently from the host? Devices keep their local copy.`,
+            confirmLabel: `Delete ${ids.length}`, cancelLabel: 'Cancel',
+          }))) return;
+          const results = await pageActionResults(action, ids);
+          bulkPageState.results = results.map(result => ({ ...result, title: titles.get(result.id), action }));
+          bulkPageState.selected = new Set(results.filter(result => !result.ok).map(result => result.id));
+          const applied = results.filter(result => result.ok).length;
+          toast(`Applied “${action}” to ${applied} of ${ids.length} pages`, { tone: applied === ids.length ? 'ok' : 'danger' });
+          await Promise.all([refreshAccountOverview(), renderDirectory()]);
+        } catch (err) {
+          bulkPageState.error = `${err?.message || 'No complete result was received.'} Refresh page status before retrying.`;
+          toast(bulkPageState.error, { tone: 'danger' });
+        } finally { bulkPageState.pending = false; renderExtraPageSections(); }
+      },
+    }, 'Apply');
+    const checkboxes = manageablePages.map(p => {
+      const cb = el('input.ds-check', {
+        type: 'checkbox',
+        checked: selectedIds.has(p.accountPage.id),
+        onchange: () => {
+          if (bulkPageState.pending) return;
+          if (cb.checked) selectedIds.add(p.accountPage.id);
+          else selectedIds.delete(p.accountPage.id);
+          countLabel.textContent = `${selectedIds.size} selected`;
+          lockControls();
+        },
+      });
+      inputs.push(cb);
+      return el('label.home-check-row',
+        el('span', { style: 'display:flex;align-items:center;gap:.6rem;min-width:0' }, cb, el('strong', p.title)),
+        el('small.ds-muted', p.accountPage.pinned ? 'Pinned' : (p.accountPage.summary?.subdomain || p.accountPage.id)),
+      );
+    });
+    nodes.push(el('details.ds-card.home-disclosure', { open: selectedIds.size > 0 || bulkPageState.results.length > 0 || Boolean(bulkPageState.error) },
+      el('summary', `Bulk manage pages (${manageablePages.length}) — Pin, Archive, or Delete multiple`),
+      el('div', { style: 'display:grid;gap:.65rem;margin-top:.6rem' },
+        el('div.home-bulk-bar', countLabel, el('div', { style: 'display:flex;gap:.5rem;align-items:center;flex-wrap:wrap' }, actionSel, applyBtn)),
+        el('div.home-bulk-list', ...checkboxes),
+        el('div', { role: 'status', 'aria-live': 'polite' },
+          bulkPageState.error ? el('p', bulkPageState.error) : null,
+          ...bulkPageState.results.map(result => el('p', `${result.title || result.id}: ${result.ok
+            ? `Applied “${result.action}”`
+            : `Not applied — ${result.error?.message || 'The service rejected this action.'}`}`)),
+        ),
+      ),
+    ));
+  }
 
   if (activePagesCursor) {
     const moreBtn = el('button.ds-btn.secondary.sm', {
@@ -1905,20 +2082,13 @@ function renderExtraPageSections() {
       const hostDeleted = p.lifecycle === 'host_data_deleted' || p.state === 'host_data_deleted';
       const restoreBtn = el('button.ds-btn.secondary.sm', {
         type: 'button',
-        onclick: async () => {
-          await accountPost('./_tendril/account/pages/bulk', { action: 'restore', ids: [p.id] });
-          toast(`Restored “${p.name || p.id}”`);
-          await refreshAccountOverview();
-        },
+        onclick: () => applyPageAction(restoreBtn, 'restore', p.id, `Restored “${p.name || p.id}”`),
       }, 'Restore');
       const freeBtn = !hostDeleted ? el('button.ds-btn.ghost.sm', {
         type: 'button',
-        onclick: async () => {
-          if (!(await confirmInPlace(freeBtn, { message: `Free the host copy of “${p.name || p.id}”? Devices keep their local copy.`, confirmLabel: 'Free host copy', cancelLabel: 'Keep' }))) return;
-          await accountPost('./_tendril/account/pages/bulk', { action: 'delete_host_data', ids: [p.id] });
-          toast(`Freed host copy for “${p.name || p.id}”`);
-          await refreshAccountOverview();
-        },
+        onclick: () => applyPageAction(freeBtn, 'delete_host_data', p.id, `Freed host copy for “${p.name || p.id}”`, {
+          confirm: { message: `Free the host copy of “${p.name || p.id}”? Devices keep their local copy.`, confirmLabel: 'Free host copy', cancelLabel: 'Keep' },
+        }),
       }, 'Free host copy') : null;
       const delBtn = el('button.ds-btn.ghost.sm', {
         type: 'button',
