@@ -12,7 +12,7 @@ export function homeAuthorityProposal(source, raw) {
 }
 
 /** One review path for ordinary actions and advanced imported requests. */
-export async function mountHomeAuthority(session, configuration, {document:doc=globalThis.document, fetch:fetcher=globalThis.fetch, initialProposal, root, pageName}={}) {
+export async function mountHomeAuthority(session, configuration, {document:doc=globalThis.document, initialProposal, root, pageName}={}) {
   const { accessFeedback } = await import('./access-feedback.mjs');
   const el=(tag,text)=>{const n=doc.createElement(tag);if(text)n.textContent=text;return n;};
   const button=(text,action)=>{const n=el('button',text);n.type='button';n.className='ds-btn secondary sm';n.addEventListener('click',action);return n;};
@@ -44,8 +44,15 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
     try{
       if(!policy)throw Error('CONTROLLER_UNAVAILABLE');
       if(selectionEpoch!==policy.epoch)throw Error('CONTROLLER_CHANGED');
+      const selected=keys.value.split(/\s+/u).filter(Boolean), required=Number(threshold.value);
+      if(!selected.length||selected.length>16||!Number.isInteger(required)||required<1||required>selected.length){
+        feedback.textContent='Choose at least one manager and an approval count between one and the number selected.';return;
+      }
+      if(selected.some(key=>!/^[0-9a-f]{3904}$/u.test(key))||new Set(selected).size!==selected.length){
+        feedback.textContent='Check that each pasted device key is complete and appears once.';return;
+      }
       const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-      stage({source:session.logId,command:{action:'rotate',epoch:policy.epoch,nonce,policy:{controllers:keys.value.split(/\s+/u).filter(Boolean).sort(),threshold:Number(threshold.value)},carry:keep.checked?[...activeGenerations].sort():[]}});
+      stage({source:session.logId,command:{action:'rotate',epoch:policy.epoch,nonce,policy:{controllers:selected.sort(),threshold:required},carry:keep.checked?[...activeGenerations].sort():[]}});
     }catch(e){showError(e);}
   });
   rotation.append(el('p','Manager devices approve new access. Keep at least one device you can use. Existing access is kept unless you explicitly turn it off below.'),managerChoices,manualKeys,thresholdLabel,carryLabel,draft,button('Reload manager list',()=>{selectionDirty=false;selectionEpoch=null;void update().catch(showError);}));
@@ -63,7 +70,7 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
   const permissions = values => values.map(value => ({member:'the access configured for Home members', 'team:reader':'read-only team access', 'team:member':'read and edit team access', 'team:admin':'team administrator access'}[value] ?? `permission “${value}”`)).join(', ');
   function summary(p){const c=p.command;
     if(c.action==='revoke'){const row=view?.grants?.[c.generation];return `Remove ${row?name(row.grant.publicKey):'this team or device'}’s access to connected pages? Access to Home itself is managed in the device list. This needs ${policy?.threshold??1} approval(s).`;}
-    if(c.action==='issue')return `Allow ${name(c.grant.publicKey)} to open ${pages(c.grant.audiences)} with ${permissions(c.grant.capabilities)}? Only approve a device you recognize.`;
+    if(c.action==='issue')return `Allow ${name(c.grant.publicKey)} to open ${pages(c.grant.audiences)} with ${permissions(c.grant.capabilities)}?${c.grant.outbox.length?' It can also send '+c.grant.outbox.join(', ')+'.':''} Only approve a device you recognize.`;
     if(c.action==='delegate')return `Allow devices approved by another Home to use ${c.delegation.audiences==='any'?'all connected pages':c.delegation.audiences.length+' selected page(s)'} with ${permissions(c.delegation.capabilities)}? Only approve a Home you recognize; check its reference in Technical details.`;
     return `Require ${c.policy.threshold} approval(s) from ${c.policy.controllers.length} manager device(s). ${c.carry.length?'Keep '+c.carry.length+' existing access permission(s).':'Remove ALL existing connected-page access.'}`;
   }
@@ -134,16 +141,6 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
   const close=()=>{closed=true;revision++;stop?.();session.signal?.removeEventListener('abort',close);section.remove();};
   try{
     await update().catch(e=>{retry.hidden=false;showError(e);});
-    if(!initialProposal&&configuration?.homeSetup&&configuration.page_url){
-      try{
-        const [{authorityRecordBytes},{decodeLogGenesis,genesisLogId,bytesToHex},{homeInitialDeviceCommand}]=await Promise.all([import('@tendriller/core/authority'),import('@chronolog/peer-session'),import('@tendriller/core/admission')]);
-        const base=new URL(configuration.page_url);if(!base.pathname.endsWith('/'))base.pathname+='/';
-        const r=await fetcher(new URL('_tendril/application?bootstrap=1',base),{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(5000)});
-        if(!r.ok)throw Error('HISTORY_UNAVAILABLE');const bytes=authorityRecordBytes((await r.json()).genesis);
-        if(bytesToHex(genesisLogId(bytes))!==session.logId)throw Error('ROOT_MISMATCH');
-        initialProposal={source:session.logId,command:homeInitialDeviceCommand(decodeLogGenesis(bytes))};
-      }catch{ /* The current verified request list remains usable offline. */ }
-    }
     if(initialProposal&&policy){const p=homeAuthorityProposal(session.logId,initialProposal);if(canApprove(p))stage(p);}
     stop=session.onChange(()=>void update().catch(e=>{policy=null;approve.disabled=true;draft.disabled=true;retry.hidden=false;showError(e);}));
     session.signal?.addEventListener('abort',close,{once:true});return close;
