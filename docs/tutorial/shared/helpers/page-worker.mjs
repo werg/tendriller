@@ -288,6 +288,7 @@ export function servePageWorker({
                 groups: configuration.groups,
                 topics: effectiveTopics,
                 imports: effectiveImports,
+                wasmModule,
               }).then(async results => {
                 if (results.some(r => r.status === 'created' || r.status === 'updated')) {
                   await admission?.refresh?.().catch(() => {});

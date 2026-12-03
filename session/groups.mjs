@@ -80,7 +80,7 @@ export function declaredGroups(manifest) {
 export const groupedTopics = groups => new Set(Object.values(groups ?? {}).flatMap(group => group.topics));
 
 /** Resolve the authored reducer sources each partition needs, including transitive imports. */
-export async function partitionGroupReducers({ imports = {}, topics = {}, groups }) {
+export async function partitionGroupReducers({ imports = {}, topics = {}, groups, wasmModule }) {
   const grouped = groupedTopics(groups);
   const defaultTopics = Object.fromEntries(Object.entries(topics).filter(([topic]) => !grouped.has(topic)));
   const groupReducers = {};
@@ -97,7 +97,7 @@ export async function partitionGroupReducers({ imports = {}, topics = {}, groups
   const graphTopics = Object.fromEntries(Object.entries(topics).map(([name, { module }]) => [name, { module }]));
   const config = { runtime: CHRONOLOG_RUNTIME_INFO.runtime, topics: graphTopics, imports: refs };
   const usedImports = async names => {
-    const closure = await collectReducerModuleImports(config, names, cas);
+    const closure = await collectReducerModuleImports(config, names, cas, { wasmModule });
     return Object.fromEntries(Object.keys(closure.imports).filter(spec => Object.hasOwn(imports, spec)).map(spec => [spec, imports[spec]]));
   };
 
@@ -419,7 +419,7 @@ export async function declareLabeledGroup(session, store, decl, options = {}) {
  * browser visiting a Cloud-Steward-provisioned Home Tendril whose `recovery` group has
  * `agents: false` and could not be created by Steward at genesis). Idempotent.
  */
-export async function ensureDeclaredGroups(session, store, { groups, topics = {}, imports = {} } = {}) {
+export async function ensureDeclaredGroups(session, store, { groups, topics = {}, imports = {}, wasmModule } = {}) {
   if (!session?.genesis?.privateLog || !groups || typeof groups !== 'object') return [];
   const self = selfKey(session);
   if (!session.isAdministrator?.(self)) return [];
@@ -437,7 +437,7 @@ export async function ensureDeclaredGroups(session, store, { groups, topics = {}
     if (!allBound) need.push(decl);
   }
   if (!need.length) return [];
-  const partition = await partitionGroupReducers({ imports, topics, groups: declarations });
+  const partition = await partitionGroupReducers({ imports, topics, groups: declarations, wasmModule });
   const results = [];
   for (const decl of need) {
     const slice = partition.groupReducers[decl.label] ?? { bindings: {}, imports: {} };

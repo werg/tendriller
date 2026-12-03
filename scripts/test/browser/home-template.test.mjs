@@ -122,40 +122,49 @@ async function buildMockedHomeBundle() {
 
 test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with Steward exit, merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
   const bundleJs = await buildMockedHomeBundle();
-  const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home');
+  const pagePath = '/s/' + 'a'.repeat(26) + '/';
+  const publicationPath = pagePath + '_publications/7/';
+  const configuredPath = '/s/' + 'b'.repeat(26) + '/';
+  // Published documents have an asset base. Host requests must use the current
+  // page link, including when its key differs from the configuration's owner link.
+  const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home')
+    .replace('<head>', `<head><base href="${publicationPath}">`);
+  const apiRequests = [];
   let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
   let stewardExited = false;
 
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname === '/' || url.pathname === '/index.html') {
+    if (url.pathname.includes('/_tendril/')) apiRequests.push({ method: req.method, path: url.pathname });
+    const path = url.pathname.startsWith(pagePath) ? '/' + url.pathname.slice(pagePath.length) : url.pathname;
+    if (url.pathname === pagePath) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(indexHtml);
       return;
     }
-    if (url.pathname === '/page.mjs') {
+    if (url.pathname === publicationPath + 'page.mjs') {
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
       res.end(bundleJs);
       return;
     }
-    if (url.pathname === '/configuration.json') {
+    if (url.pathname === publicationPath + 'configuration.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), params: { title: 'My Home', scope: 'account' } }));
+      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), page_url: `http://127.0.0.1:${server.address().port}${configuredPath}`, params: { title: 'My Home', scope: 'account' } }));
       return;
     }
-    if (url.pathname === '/_tendril/participants/steward') {
+    if (path === '/_tendril/participants/steward') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(steward));
       return;
     }
-    if (url.pathname === '/_tendril/participants/steward/exit' && req.method === 'POST') {
+    if (path === '/_tendril/participants/steward/exit' && req.method === 'POST') {
       stewardExited = true;
       steward = { attached: false, onLog: false };
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ exited: true, removedKeys: true }));
       return;
     }
-    if (url.pathname === '/_tendril/account/overview') {
+    if (path === '/_tendril/account/overview') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         serviceOrigin: 'https://tendriller.dev',
@@ -170,7 +179,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
           usage: { active_pages: 2, agents: 1, storageBytes: 204800, mcpCalls: 42, relayMs: 60000 },
         },
         billing: { plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } },
-        homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}/` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
+        homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}${pagePath}` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
         pages: [{ id: 'note00000001', name: 'Project Roadmap', pinned: true, last_active_at: Date.now(), grants: ['ag_1'], summary: { name: 'Project Roadmap', log_id: 'd'.repeat(64), version: 3, agents: 1, bytes: 204800, subdomain: 'roadmap', bare_url: 'https://roadmap.tendriller.site/', open_url: 'https://tendriller.dev/auth/page?tendril=note00000001' } }],
         archived: [{ id: 'arch00000001', name: 'Old Draft' }],
         shared: [{ id: 'shrd00000001', name: 'Shared Board', open_url: 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1' }],
@@ -179,17 +188,17 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       }));
       return;
     }
-    if (url.pathname === '/_tendril/account/billing') {
+    if (path === '/_tendril/account/billing') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } }));
       return;
     }
-    if (url.pathname === '/_tendril/account/domains') {
+    if (path === '/_tendril/account/domains') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ domains: [], custom_domain_allowed: false, subdomains: [{ subdomain: 'roadmap', tendril_id: 'note00000001', bare_url: 'https://roadmap.tendriller.site/' }], subdomain_quota: { allowed: true, used: 1, limit: 10 }, fallback_origin: 'fallback.tendriller.site' }));
       return;
     }
-    if (url.pathname === '/_tendril/account/connections') {
+    if (path === '/_tendril/account/connections') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ mcpPages: [], external: { connections: [], providers: [] }, oauthClients: [] }));
       return;
@@ -202,7 +211,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
-  const baseUrl = `http://127.0.0.1:${server.address().port}/`;
+  const baseUrl = `http://127.0.0.1:${server.address().port}${pagePath}`;
 
   for (const [label, viewport, colorScheme] of [
     ['desktop-light', { width: 1280, height: 900 }, 'light'],
@@ -218,6 +227,8 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.waitForSelector('text=Project Roadmap');
+    assert.equal(await page.evaluate(() => new URL(document.baseURI).pathname), publicationPath);
+    assert.notEqual(new URL(baseUrl).pathname, configuredPath, 'The fixture exercises the current page link rather than the configured owner link.');
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     assert.equal(overflow, false, `${label}: no horizontal overflow`);
@@ -287,4 +298,10 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);
     await context.close();
   }
+  assert(apiRequests.some(request => request.method === 'GET' && request.path === pagePath + '_tendril/account/overview'));
+  assert(apiRequests.some(request => request.method === 'GET' && request.path === pagePath + '_tendril/account/billing'));
+  assert(apiRequests.some(request => request.method === 'GET' && request.path === pagePath + '_tendril/participants/steward'));
+  assert(apiRequests.some(request => request.method === 'POST' && request.path === pagePath + '_tendril/participants/steward/exit'));
+  assert(apiRequests.every(request => request.path.startsWith(pagePath + '_tendril/')),
+    'Every Home API read and write retains the active page link and avoids the publication asset base.');
 });

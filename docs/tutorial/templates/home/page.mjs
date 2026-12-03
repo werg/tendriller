@@ -2,6 +2,7 @@ import { attachHomeSharingResponder, prepareHomeCustody } from '@tendriller/core
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createSourceRepo } from '@tendriller/core/source';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
+import { pageApiBase } from '@tendriller/kit/helpers/browser-bootstrap';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -152,7 +153,7 @@ const systemSheet = mountSheet({
 });
 
 async function accountPost(path, body, method = 'POST') {
-  const res = await fetch(path, {
+  const res = await fetch(new URL(path, pageApiBase(configuration)), {
     method,
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     credentials: 'same-origin',
@@ -164,7 +165,7 @@ async function accountPost(path, body, method = 'POST') {
 }
 
 async function accountGet(path) {
-  const res = await fetch(path, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+  const res = await fetch(new URL(path, pageApiBase(configuration)), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.error?.message || `Request failed (${res.status})`);
   return data;
@@ -1044,7 +1045,7 @@ function renderStewardUi() {
 
 async function refreshStewardStatus() {
   try {
-    const res = await fetch('./_tendril/participants/steward', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    const res = await fetch(new URL('_tendril/participants/steward', pageApiBase(configuration)), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
     const raw = await res.json();
     stewardState = { ...raw, mode: raw?.config?.mode ?? raw?.mode ?? 'stay' };
@@ -1774,7 +1775,7 @@ function rebuildMergedPages() {
 async function refreshAccountOverview() {
   if (scopeParam !== 'account') return;
   try {
-    const res = await fetch('./_tendril/account/overview', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    const res = await fetch(new URL('_tendril/account/overview', pageApiBase(configuration)), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
     accountOverview = await res.json();
     activePagesCursor = accountOverview.pagesNextCursor || null;
