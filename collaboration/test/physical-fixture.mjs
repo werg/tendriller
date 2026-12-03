@@ -10,15 +10,8 @@ export const p = await import(peerModule(''));
 export const worker = await import(peerModule('worker'));
 export const browser = await import(peerModule('browser'));
 
-export function memoryStore() {
-  const values = new Map();
-  return {
-    async get(key) { return values.get(key)?.slice() ?? null; },
-    async put(key, bytes) { values.set(key, bytes.slice()); },
-    async delete(key) { values.delete(key); },
-    async entries() { return [...values.entries()].map(([key, value]) => ({ key, value: value.slice() })); },
-  };
-}
+const { MemoryBytesStore } = await import(peerModule('kernel'));
+export const memoryStore = () => new MemoryBytesStore();
 
 export const EVENT_EMITTER_REDUCER = `
 export default {
