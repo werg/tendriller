@@ -145,7 +145,7 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
     const created = await createLogGenesis({
       creator: { publicKey: exported.publicKey, wrapKey: wrap.publicKeyHex },
       privateLog: true,
-      snapshotTrust: 'none',
+      admission: { mode: 'paranoid' },
     });
     await inDO(page.id, async t => {
       const { authorityRecord } = await import('../../contract/authority.mjs');
