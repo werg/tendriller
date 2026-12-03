@@ -10,6 +10,7 @@ import { keyringWorld, until } from '../helpers/keyring-world.mjs';
 import { createPhysicalSession } from '../../../collaboration/test/physical-fixture.mjs';
 import * as domain from '../../../docs/tutorial/templates/home/domain.mjs';
 import { prepareHomeCustody } from '../../../session/home-sharing.mjs';
+import { waitFor } from '../../harness/wait-for.mjs';
 
 // Playwright's exposed functions serialize JSON; keep full replay packets as exact base64
 // rather than expanding every binary byte into a JSON number on this fixture-only bridge.
@@ -107,7 +108,10 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
       const revive=v=>typeof v?.$bytes==='string'?Uint8Array.from(atob(v.$bytes),c=>c.charCodeAt(0)):Array.isArray(v)?v.map(revive):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,revive(x)])):v;
       const call=async(name,args)=>revive(await window.homeCall(name,args));
       const listeners=new Set();window.homeChanged=()=>{for(const fn of listeners)fn();};
-      const session={query:(...args)=>call('query',args),groups:{visibility:(...args)=>call('visibility',args)},observations:Object.fromEntries(['share','authorizeDevice','defineExport'].map(n=>[n,(...args)=>call(n,args)])),extensions:{call:()=>Promise.resolve({logId:'${home.logId}'})},onChange(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
+      const session={query:(...args)=>call('query',args),groups:{visibility:(...args)=>call('visibility',args)},observations:{
+        share:(...args)=>call('share',args),authorizeDevice:(...args)=>call('authorizeDevice',args),
+        async defineExport(...args){const result=await call('defineExport',args);return{materialized:async()=>result};},
+      },extensions:{call:()=>Promise.resolve({logId:'${home.logId}'})},onChange(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
       window.responder=attachHomeSharingResponder({session,getPageSecret:()=> '${secret}',isAllowedOrigin:(origin,id)=>origin==='https://child.example'&&id==='${logId}'});window.ready=true;
     `;
     const tabs=[];
@@ -116,7 +120,23 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
       let offline=false;
       await context.exposeFunction('hostCall',async(name,args)=>{if(offline)throw Error('Host offline');return peers[name](...args);});
       await context.exposeFunction('hostFetch',async request=>{if(offline)throw Error('Host offline');const response=await peers.syncEndpoint.fetch(request.url,{method:request.method,headers:request.headers,...(request.body?{body:new Uint8Array(request.body)}:{})});return{status:response.status,headers:[...response.headers],body:[...new Uint8Array(await response.arrayBuffer())]};});
-      await context.exposeFunction('homeCall',async(name,args)=>{return wire(name==='query'?await home.query(...args):name==='visibility'?await home.groups.visibility(...args):await home.observations[name](...args));});
+      await context.exposeFunction('homeCall',async(name,args)=>{
+        if(name==='query')return wire(await home.query(...args));
+        if(name==='visibility')return wire(await home.groups.visibility(...args));
+        if(name==='share')return wire(await home.observations.share(...args));
+        if(name==='authorizeDevice'){
+          // A live ApplicationOperation owns a cyclic session graph. The responder
+          // needs only the public grant identity and obtains its packet via share.
+          const {source,generation}=await home.observations.authorizeDevice(...args);
+          return{source,generation};
+        }
+        if(name==='defineExport'){
+          const operation=await home.observations.defineExport(...args);
+          // Preserve prepareHomeCustody's real acceptance check across the JSON bridge.
+          return wire(await operation.materialized());
+        }
+        throw Error('Unknown Home fixture method: '+name);
+      });
       await context.route('https://*.example/**',async route=>{
         const u=new URL(route.request().url());
         if(u.pathname==='/quickjs.wasm')return route.fulfill({contentType:'application/wasm',body:await readFile(new URL('../../../node_modules/@jitl/quickjs-ng-wasmfile-release-sync/dist/emscripten-module.wasm',import.meta.url))});
@@ -142,26 +162,33 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     stop=home.onChange(()=>{for(const {popup} of tabs)if(!popup.isClosed())void popup.evaluate(()=>window.homeChanged?.()).catch(()=>{});});
     // Both targets consume genuine independent facts via the host, without a native agent.
     for(const {page}of tabs)await page.evaluate(()=>window.admission.refresh());
-    for(const {page}of tabs)await page.waitForFunction(async()=> (await window.messages()).length===2);
+    for(const {page}of tabs)await waitFor(()=>page.evaluate(async()=> (await window.messages()).length===2),'both browsers receive the two admitted messages',30_000);
     const first=tabs[0];await first.popup.close();first.setOffline(true);
     await first.page.evaluate(()=>window.admission.close());
     assert.equal(await first.page.evaluate(()=>window.say('offline durable')),'accepted');
     await first.page.evaluate(async()=>{window.sharing?.close();await window.attachment.detach();});
     await first.page.reload();await first.page.waitForFunction(()=>window.ready);
-    await first.page.waitForFunction(async()=>(await window.member()).writer).catch(async error=>{throw Error(error.message+' '+await first.page.evaluate(async()=>JSON.stringify({status:window.session.status,phase:(await window.admission.state()).phase})));});
+    await waitFor(()=>first.page.evaluate(async()=>(await window.member()).writer),'offline reopen retains writer authority',30_000).catch(error=>{throw Error(error.message+' '+first.errors.join('; '));});
     assert.ok((await first.page.evaluate(()=>window.messages())).includes('offline durable'),'IndexedDB restores encrypted offline write');
     console.log('Home offline IndexedDB reopen verified');
     assert.equal(await first.page.evaluate(()=>window.say('offline after reload')),'accepted');
     first.setOffline(false);await first.page.evaluate(()=>window.admission.refresh());
     await tabs[1].page.evaluate(()=>window.admission.refresh());
-    await tabs[1].page.waitForFunction(async()=> (await window.messages()).includes('offline after reload'));
+    await waitFor(()=>tabs[1].page.evaluate(async()=> (await window.messages()).includes('offline after reload')),'the second browser receives the retained offline message',30_000);
     // Changing Home's recovery tuple retires the old keyring. The second browser
     // receives it cross-origin; the first has no Home window and learns via host facts.
-    await home.rotateEpoch({group:custody.group,newEpochKey:crypto.getRandomValues(new Uint8Array(32))});
-    await tabs[1].page.waitForFunction(async pk=>!(await window.member(pk)).reader,keyring,{timeout:60_000});
+    const sourceBefore=(await home.query('$keys',{kind:'currentEpoch',group:custody.group})).value;
+    const rotation=await home.rotateEpoch({group:custody.group,newEpochKey:crypto.getRandomValues(new Uint8Array(32))});
+    assert.equal((await rotation.operation.materialized()).outcome,'accepted','the source accepts the custody rotation');
+    const sourceAfter=(await home.query('$keys',{kind:'currentEpoch',group:custody.group})).value;
+    assert.equal(sourceAfter.group,custody.group);
+    assert.equal(sourceAfter.epoch,rotation.epoch);
+    assert.ok(sourceAfter.epoch>sourceBefore.epoch,'the source custody epoch actually advances');
+    assert.notEqual(sourceAfter.keyCommitment,sourceBefore.keyCommitment,'the source publishes a new custody key commitment');
+    await waitFor(()=>tabs[1].page.evaluate(async pk=>!(await window.member(pk)).reader,keyring),'the second browser retires expired custody',60_000);
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await first.page.evaluate(()=>window.admission.refresh());
-    await first.page.waitForFunction(async pk=>!(await window.member(pk)).reader,keyring);
+    await waitFor(()=>first.page.evaluate(async pk=>!(await window.member(pk)).reader,keyring),'the first browser learns expired custody through the host',30_000);
     const expired=await first.page.evaluate(()=>window.session.keysNeedsRotation());
     assert.equal(expired.needsRotation,true);
     assert.ok(expired.staleMembers.includes(keyring));
@@ -170,11 +197,13 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     assert.ok(!Object.hasOwn(held.memberEpochs,String(held.currentEpoch)),'retired custodian receives no fresh epoch');
     await first.page.evaluate(()=>window.admission.refresh());
     const revoked=await first.page.evaluate(async()=>({key:window.session.identity.publicKey,generation:(await window.member()).record.observation.expected.generation}));
-    await home.observations.revokeDevice(revoked.generation);
-    await tabs[1].page.waitForFunction(async pk=>!(await window.member(pk)).reader,revoked.key,{timeout:60_000});
+    const revocation=await home.observations.revokeDevice(revoked.generation);
+    assert.equal((await revocation.materialized()).outcome,'accepted','the source accepts the device revocation');
+    assert.equal((await home.query('$devices',{generation:revoked.generation})).value,null,'the source grant is actually revoked');
+    await waitFor(()=>tabs[1].page.evaluate(async pk=>!(await window.member(pk)).reader,revoked.key),'the second browser learns the device revocation',60_000);
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await first.page.evaluate(()=>window.admission.refresh());
-    await first.page.waitForFunction(async()=>(await window.admission.state()).phase==='removed');
+    await waitFor(()=>first.page.evaluate(async()=>(await window.admission.state()).phase==='removed'),'the revoked browser reports removal',30_000);
     assert.equal(await first.page.evaluate(async()=>(await window.member()).writer),false,'source revocation retracts effective writer rights');
     assert.ok(await first.page.evaluate(async()=>(await window.admission.state()).notices.some(n=>n.kind==='removed'&&n.self)),'retained inactive row produces removal notice');
     for(const {errors}of tabs)assert.deepEqual(errors,[]);
