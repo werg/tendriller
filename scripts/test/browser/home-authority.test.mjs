@@ -22,6 +22,7 @@ test('Home native authority reviews revoke and rotation, rejects another root, a
           query:async q=>q.kind==='controllers'?{epoch:'root',controllers:[publicKey],threshold:1}:q.kind==='grant'?view.grants[q.generation]?.grant:null,
           endorse:async input=>{window.endorsements.push(input);if(window.networkUncertain){window.networkUncertain=false;throw Error('Reply uncertain; retry this exact proposal');}const id=homeAuthorityProposal(source,{source,command:input.command}).generation;view.votes[id]=[publicKey];if(input.command.action==='revoke')delete view.grants[input.command.generation];return{id,operation:{materialized:async()=>({outcome:'accepted'})}};},
         }};
+        window.authorityView=view;
         window.refreshPanel=()=>{for(const fn of listeners)fn();};
         window.closePanel=await mountHomeAuthority(session,null);
       });
@@ -64,6 +65,9 @@ test('Home native authority reviews revoke and rotation, rejects another root, a
       assert.equal(rotation.command.action,'rotate');assert.deepEqual(rotation.command.carry,[]);assert.deepEqual(rotation.command.policy,{controllers:['44'.repeat(1952)],threshold:1});
       assert.equal(await page.evaluate(()=>window.endorsements.length),2,'reviewing a manager replacement never signs it');
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'authority controls fit the viewport');
+      await page.evaluate(()=>{window.authorityView.grants['c'.repeat(64)]={epoch:'root',grant:{publicKey:'11'.repeat(1952),wrapKey:'22'.repeat(1184),nonce:'66'.repeat(16),capabilities:['member'],audiences:'any',outbox:[]}};window.refreshPanel();});
+      await page.getByRole('alert').filter({hasText:'Connected-page access changed'}).waitFor();
+      assert.equal(await page.getByRole('button',{name:'Approve change',exact:true}).isDisabled(),true,'a stale manager review cannot silently drop newly added access');
       await page.evaluate(()=>window.closePanel());assert.equal(await page.getByRole('region',{name:'Connected page access'}).count(),0);
       await page.close();
     }
