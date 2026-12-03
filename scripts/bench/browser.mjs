@@ -20,7 +20,7 @@ export const NOTES_SHOWN = 200;
 
 export const MILESTONES = ['runtimeDefined', 'applicationReady', 'sessionStatus', 'canAuthor', 'tendrilReady', 'firstItem', 'dataRendered'];
 
-function instrument({ expected }) {
+export function instrument({ expected }) {
   const bench = window.__bench = { marks: {}, expected, waiters: [] };
   const mark = name => { if (!(name in bench.marks)) bench.marks[name] = performance.now(); };
   try { performance.setResourceTimingBufferSize(10000); } catch {}
@@ -46,16 +46,23 @@ function instrument({ expected }) {
     if (items.length >= 1) mark('firstItem');
     if (items.length >= Math.max(1, bench.expected)) mark('dataRendered');
     if (bench.waiters.length) {
-      const texts = [...document.querySelectorAll('#notes a')].map(node => node.textContent);
+      const texts = [...document.querySelectorAll('#notes .ds-item-title > span')].map(node => node.textContent);
       bench.waiters = bench.waiters.filter(waiter => {
         if (!texts.includes(waiter.text)) return true;
-        waiter.resolve(Date.now()); return false;
+        clearTimeout(waiter.timer); waiter.resolve(Date.now()); return false;
       });
     }
   };
   new MutationObserver(check).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-  /** Resolve with the wall-clock time at which a note with exactly `text` is rendered. */
-  bench.waitForText = text => new Promise(resolve => { bench.waiters.push({ text, resolve }); check(); });
+  /** Benchmark notes have unique single-line titles; exclude card icons, authors and dates. */
+  bench.waitForText = (text, timeoutMs = 60_000) => new Promise((resolve, reject) => {
+    const waiter = { text, resolve, timer: null };
+    waiter.timer = setTimeout(() => {
+      bench.waiters = bench.waiters.filter(item => item !== waiter);
+      reject(new Error(`Note title did not render within ${timeoutMs} ms: ${text}`));
+    }, timeoutMs);
+    bench.waiters.push(waiter); check();
+  });
 }
 
 /** `frontPort`: reach the host through its HTTP/2 front (scripts/harness/h2-front.mjs), as browsers reach Cloudflare. */
@@ -115,7 +122,7 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   catch (error) { timedOut = String(error.message).split('\n')[0]; }
   // A persisted (stale-while-revalidate) first paint can render the data before the
   // session opens; still record when the page's current data is ready.
-  if (!timedOut && until !== 'tendrilReady') await waitForMark(page, 'tendrilReady', timeoutMs).catch(() => {});
+  if (!timedOut && until !== 'tendrilReady') await waitForMark(page, 'tendrilReady', timeoutMs).catch(error => { timedOut = String(error.message).split('\n')[0]; });
   const profiles = profiler ? await profiler.stop(cpuProfile).catch(error => ({ error: String(error?.message ?? error) })) : null;
   await page.waitForTimeout(settleMs);
   const snapshot = await page.evaluate(() => {

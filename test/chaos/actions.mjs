@@ -159,6 +159,16 @@ export const ACTIONS = ({
       for (const id of params.open) if (!early.has(id)) profile.tabs.push({ id, slug: params.slug, draft: '' });
     },
   },
+  'browser.detailNavigation': {
+    weight: 0,
+    description: 'Open and close a note detail without reloading the document or losing the draft.',
+    pre: model => onlineTabs(model).some(({ profile, tab }) => model.notes[tab.slug].some(note => note.status === 'saved' && note.profile === profile.id)),
+    plan(rng, model) {
+      const { profile, tab } = rng.pick(onlineTabs(model).filter(({ profile, tab }) => model.notes[tab.slug].some(note => note.status === 'saved' && note.profile === profile.id)));
+      return { profile: profile.id, tab: tab.id, slug: tab.slug };
+    },
+    effect() {},
+  },
   'browser.navigate': {
     weight: 2,
     description: 'Navigate a tab to the other page of the workspace (enrolling there first if needed).',
@@ -628,6 +638,7 @@ export const actionNames = () => Object.keys(ACTIONS);
  */
 export const PRESETS = Object.freeze({
   chaos: Object.freeze({}),
+  navigation: Object.freeze({ 'browser.detailNavigation': 12, 'browser.addNote': 8, 'browser.draftReload': 5, 'browser.reload': 3, 'publish': 2 }),
   membership: Object.freeze({ 'guest.join': 4, 'guest.approve': 5, 'guest.remove': 2.5, 'revoked.write': 3, 'browser.burst': 2,
     'agent.kill': 0.5, 'race.saveKill': 0.5, 'host.restart': 0.25 }),
   network: Object.freeze({ 'net.shape': 5, 'net.clear': 1.5, 'net.dropSockets': 3, 'agent.skew': 2, 'browser.enroll': 3, 'browser.burst': 3,
@@ -789,7 +800,7 @@ export function paramsStillValid(model, { name, params }) {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
     return Boolean(profile?.open && profile.online && tab?.slug && tab.slug !== params.slug && (model.agent === 'running' || profile.enrolled.includes(params.slug)));
   }
-  if (['browser.addNote', 'race.saveKill', 'browser.draftReload', 'browser.reload', 'browser.reopenTab', 'reducer.slow'].includes(name)) {
+  if (['browser.addNote', 'race.saveKill', 'browser.draftReload', 'browser.detailNavigation', 'browser.reload', 'browser.reopenTab', 'reducer.slow'].includes(name)) {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
     return Boolean(profile?.open && (name === 'browser.addNote' || name === 'race.saveKill' || profile.online) && tab?.slug
       && profile.enrolled.includes(tab.slug) && tab.slug === (params.slug ?? tab.slug));

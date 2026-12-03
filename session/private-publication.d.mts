@@ -4,7 +4,7 @@ import type { SignedClaim } from '@chronolog/peer-session/kernel';
 interface ReleaseProvenanceOptions {
   readonly derivation?: string;
   readonly runtime?: string;
-  readonly signer?: { readonly publicKey: string; readonly privateKey: import('@chronolog/peer-session').SigningPrivateKey };
+  readonly signer?: { readonly publicKey: string; readonly privateKey: import('@chronolog/authority').SigningPrivateKey };
 }
 
 export declare const PRIVATE_RELEASE_META: 'tendril-release.json';

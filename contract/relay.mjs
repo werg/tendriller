@@ -1,6 +1,6 @@
 /** Physical relay admission and flow control. Application bytes stay opaque. */
 export const PEER_RELAY_PROTOCOL = 'tendriller.relay.v1';
-export const PEER_RELAY_LIMITS = Object.freeze({ packetBytes: 64 * 1024, pendingPackets: 32,
+export const PEER_RELAY_LIMITS = Object.freeze({ controlBytes: 8192, packetBytes: 64 * 1024, pendingPackets: 32,
   pendingBytes: 512 * 1024, liveBufferedBytes: 64 * 1024, livePendingPackets: 8, liveQueueBytes: 1024 * 1024, liveQueuePackets: 64,
   // Page sessions: `sessions`, plus `sessionsPerParticipant` per participant online (discovery
   // presence), at most `maxSessions`: a peer links at most 8 neighbours (session/overlay.mjs), so
@@ -76,7 +76,7 @@ export function createPeerRelay(sockets, { peerId, remotePeerId, signal, timeout
       pendingPackets: this.#pending.length, queuedPackets: this.#queue.length, bufferedAmount: this.bufferedAmount }); }
     #message(data) {
       if (typeof data === 'string') {
-        assert(byteLength(data) <= 16 * 1024, 'Relay control exceeds its bound');
+        assert(byteLength(data) <= PEER_RELAY_LIMITS.controlBytes, 'Relay control exceeds its bound');
         const value = JSON.parse(data);
         assert(value && typeof value === 'object' && !Array.isArray(value), 'Invalid relay control');
         if (value.t === 'ready') {

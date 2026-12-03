@@ -29,7 +29,6 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
     token: 'ta_' + 'a'.repeat(32),
     publicKey: signer.publicKey,
     wrapKey: wrap.publicKey,
-
   }, null, 2));
   await writeFile(join(pageDir, 'device.sqlite'), 'retained-local-v1-bytes');
 
@@ -57,8 +56,8 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
   });
 
   assert.equal(result.reenrolled, true);
-  assert.equal(result.publicKey, signer.publicKey, 'ML-DSA-65 signing key must be preserved');
-  assert.equal(result.wrapKey, wrap.publicKey, 'X-Wing wrap key must be preserved');
+  assert.equal(result.publicKey, signer.publicKey, 'Ed25519 signing key must be preserved');
+  assert.equal(result.wrapKey, wrap.publicKey, 'X25519 wrap key must be preserved');
   assert.deepEqual(result.releasedPageSlugs, ['notes']);
   assert.ok(result.archivedCredential);
   assert.equal(result.archivedPagesFile, undefined, 'no migration archive is written');
@@ -71,11 +70,12 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
   assert.equal(nextCfg.agent.id, newAgentId);
   assert.deepEqual(nextCfg.pages, {});
   const nextCred = JSON.parse(await readFile(join(agentDir, 'credential.json'), 'utf8'));
+  assert.equal(nextCred.wrapKey, wrap.publicKey);
 });
 
-// A malformed retained X-Wing pair must fail before any registration mutation.
-async function workspaceWithKeys(t, wrapRecord) {
-  const dir = await mkdtemp(join(tmpdir(), 'ws-reenroll-keys-'));
+// A workspace stores one validated X-Wing public key and its private seed.
+async function workspaceWithWrapRecord(t, wrapRecord) {
+  const dir = await mkdtemp(join(tmpdir(), 'ws-reenroll-wrap-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const agentDir = join(dir, '.tendriller/agent');
   await mkdir(agentDir, { recursive: true });
@@ -105,11 +105,33 @@ const ownerReenroll = (dir, registered) => reenrollWorkspace(dir, {
   },
 });
 
-test('reenroll still refuses a damaged X-Wing wrap key without modifying it (#160)', async t => {
+test('reenroll retains one X-Wing pair and registers exactly its public key', async t => {
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const pair = await createWrapKeyPair();
+  const record = { publicKey: pair.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') };
+  const { dir, agentDir, signer } = await workspaceWithWrapRecord(t, record);
+  const registered = [];
+  const result = await ownerReenroll(dir, registered);
+  assert.equal(result.publicKey, signer.publicKey);
+  assert.equal(result.wrapKey, record.publicKey);
+  assert.match(result.wrapKey, /^[0-9a-f]{2432}$/);
+  const saved = JSON.parse(await readFile(join(agentDir, 'wrap-key.json'), 'utf8'));
+  assert.deepEqual(saved, record);
+  assert.equal((await stat(join(agentDir, 'wrap-key.json'))).mode & 0o777, 0o600);
+  assert.deepEqual((await readdir(agentDir)).filter(name => name.endsWith('.tmp')), []);
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].wrapKey, record.publicKey);
+  const credential = JSON.parse(await readFile(join(agentDir, 'credential.json'), 'utf8'));
+  assert.equal(credential.wrapKey, record.publicKey);
+  assert.deepEqual(await openAgentWrapKeys(join(agentDir, 'wrap-key.json')), record);
+  assert.equal((await ownerReenroll(dir, registered)).wrapKey, record.publicKey);
+});
+
+test('reenroll refuses mismatched X-Wing public and private keys without modifying storage', async t => {
   const { createWrapKeyPair } = await import('@chronolog/peer-session');
   const pair = await createWrapKeyPair(), other = await createWrapKeyPair();
   const damaged = { publicKey: other.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') };
-  const { dir, agentDir } = await workspaceWithKeys(t, damaged);
+  const { dir, agentDir } = await workspaceWithWrapRecord(t, damaged);
   const before = await readFile(join(agentDir, 'wrap-key.json'), 'utf8');
   await assert.rejects(ownerReenroll(dir, []), { code: 'agent_wrap_key_invalid' });
   assert.equal(await readFile(join(agentDir, 'wrap-key.json'), 'utf8'), before);

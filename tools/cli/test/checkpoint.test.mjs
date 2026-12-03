@@ -28,7 +28,7 @@ function temporary(t, prefix) {
 async function workspaceFixture(t) {
   const root = temporary(t, 'checkpoint-source-'), paths = workspacePaths(root);
   const signer = await openSharedSigner(paths.identity, { create: true }), wrap = await openAgentWrapKeys(paths.wrapKey, { create: true });
-  privateJson(paths.credential, { schemaVersion: 1, service: SERVICE, agent: AGENT, token: TOKEN, publicKey: signer.publicKey, wrapKey: wrap.publicKey,  accountState: null });
+  privateJson(paths.credential, { schemaVersion: 1, service: SERVICE, agent: AGENT, token: TOKEN, publicKey: signer.publicKey, wrapKey: wrap.publicKey, accountState: null });
   writeFileSync(paths.config, JSON.stringify({ schemaVersion: 1, service: SERVICE, agent: AGENT,
     pages: Object.fromEntries(Object.entries(PAGES).map(([slug, id]) => [slug, { id }])) }, null, 2) + '\n');
   for (const [slug, id] of Object.entries(PAGES)) {

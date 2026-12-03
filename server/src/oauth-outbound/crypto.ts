@@ -1,13 +1,13 @@
 /**
  * Zero-plaintext-at-rest cryptography for Issue #136 outbound OAuth connections:
- * - Tier A (agent-held): X-Wing + HKDF-SHA256 + AES-256-GCM sealing to the agent's wrapKey.
+ * - Tier A (agent-held): mandatory X-Wing HPKE sealing to the agent's wrapKey.
  * - Tier B (host-brokered): AES-256-GCM wrapping under a client-held 256-bit connection secret `K_conn`
  *   (personal custody or Chronolog page custody); host never stores `K_conn` or plaintext tokens.
  * - Inbound webhooks: constant-time HMAC-SHA256 verification without decrypting OAuth tokens.
  */
-import { sealWrapPayload, openWrapPayload } from '../../../contract/pq-crypto.mjs';
 import { base64url } from '../accounts/oauth-support';
-import { hexToBytes, unbase64url } from '../mcp-crypto';
+import { bytesToHex, hexToBytes, unbase64url } from '../mcp-crypto';
+import { sealKeyEnvelope, openKeyEnvelope } from '../../../contract/key-envelope.mjs';
 import { HttpError } from '../http';
 
 const encoder = new TextEncoder();
@@ -99,13 +99,12 @@ export async function unwrapConnectionTokens(
   return parsed;
 }
 
-/** X-Wing KEM + HKDF-SHA256 + AES-256-GCM, with an OAuth-specific context. */
+/** Purpose-bound X-Wing HPKE handoff for outbound connection secrets. */
 export async function sealXWingPayload(recipientPublicKeyHex: string, payload: unknown, aadContext: string): Promise<string> {
-  try { return JSON.stringify(await sealWrapPayload(recipientPublicKeyHex, payload, `agent-oauth:${aadContext}`)); }
-  catch { throw new HttpError(400, 'invalid_wrap_key', 'A valid X-Wing recipient key is required.'); }
+  return JSON.stringify(await sealKeyEnvelope(recipientPublicKeyHex, payload, 'tendriller-agent-oauth/v1', aadContext));
 }
 export async function unsealXWingPayload<T = unknown>(recipientPrivateKey: Uint8Array, recipientPublicKeyHex: string, sealedJson: string, aadContext: string): Promise<T> {
-  try { return await openWrapPayload(recipientPrivateKey, recipientPublicKeyHex, sealedJson, `agent-oauth:${aadContext}`) as T; }
+  try { return await openKeyEnvelope(recipientPrivateKey, recipientPublicKeyHex, sealedJson, 'tendriller-agent-oauth/v1', aadContext) as T; }
   catch { throw new HttpError(403, 'connection_key_invalid', 'This MCP grant cannot unseal the connection wrap key.'); }
 }
 export async function sealAgentTokens(agentWrapPublicKeyHex: string, tokens: OutboundTokenSet, aadContext: string): Promise<string> {

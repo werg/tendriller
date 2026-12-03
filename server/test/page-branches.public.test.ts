@@ -83,8 +83,7 @@ it('initializes an open page fork from its signed origin and relays original par
   let child: ApplicationSession | undefined;
   try {
     await source.rotateEpoch({ newEpochKey: parent.epoch0Key!, authorTimestampMs: 50n });
-    await source.admitMember({ publicKey: parentWriter.identity.publicKey, wrapKey: parentWriter.wrapKey.publicKey,
-       reader: true, writer: true, authorTimestampMs: 100n });
+    await source.admitMember({ publicKey: parentWriter.identity.publicKey, wrapKey: parentWriter.wrapKey.publicKey, reader: true, writer: true, authorTimestampMs: 100n });
     await peer.mergeFacts(await source.exportFacts());
     await (await peer.command('notes:set', { key: 'example', value: 'PRIVATE_PARENT_BRANCH_VALUE' },
       { operationId: 'parent-change', authorTimestampMs: 200n })).materialized();

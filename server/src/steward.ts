@@ -10,7 +10,7 @@
  * - Support both `stay` (ongoing multi-device admittance) and `exit-after-first` (admit first
  *   device, then user removes Steward from `$admission` in-browser and wipes host keys).
  */
-import { bytesToHex, createLogGenesis, createSigningIdentity, decodeRecord, exportSigningIdentity, destroySigningPrivateKey, type JsonValue, type LogTopicSeed } from '@chronolog/peer-session';
+import { bytesToHex, createLogGenesis, createSigningIdentity, decodeRecord, exportSigningIdentity, type JsonValue, type LogTopicSeed } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { addActivity } from './activity';
 import { admissionAccounts, pendingAdmissions, prunePendingAdmissions, type SignedHostAttestationV2 } from './admissions';
@@ -136,7 +136,6 @@ export async function admitAttestedDeviceViaSteward(
     await session.admitMember({
       publicKey: p.publicKey,
       wrapKey: p.wrapKey,
-
       label: p.label || 'Browser device',
       subject: p.subject,
       ...roleGrant,
@@ -271,7 +270,7 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   });
 
   const identity = await createSigningIdentity();
-  const exported = await exportSigningIdentity(identity).finally(() => destroySigningPrivateKey(identity.privateKey));
+  const exported = await exportSigningIdentity(identity);
   const wrap = await generateWrapKeyPair();
   const accounts = await admissionAccounts(t);
 

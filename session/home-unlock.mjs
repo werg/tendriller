@@ -1,3 +1,4 @@
+import { requestHomeSharing } from './home-sharing.mjs';
 // Zero-server cross-origin pre-cleared admission handoff between a canonical Personal/Org Home
 // Tendril and any child Tendril page.
 //
@@ -170,15 +171,16 @@ export function attachHomeUnlockResponder({
    * and waits for the child page's administrator session to enroll the credential and return
    * `{ keyring }` over `postMessage` from the exact expected origin.
    */
-  async function enrollPage(url, { logId, secret, timeoutMs = 25_000 } = {}) {
+  async function enrollPage(url, { logId, secret, source, custody, timeoutMs = 25_000 } = {}) {
     if (!HEX32.test(logId ?? '')) throw new Error('Valid 64-hex logId required.');
     if (!HEX32.test(secret ?? '')) throw new Error('Valid 64-hex secret required.');
+    if (!custody?.packet || custody.source !== source) throw new Error('Verified Home custody packet required.');
     const parsed = new URL(url);
     if (!normalizeHomeOrigin(parsed.href)) throw new Error('Expected a secure page origin.');
     const selfOrigin = normalizeHomeOrigin(targetWindow?.location?.origin);
     if (!selfOrigin) throw new Error('Home origin unavailable.');
     const nonce = toHex(crypto.getRandomValues(new Uint8Array(16)));
-    parsed.hash = `${HOME_ENROLL_HASH_PREFIX}${encodePayload({ logId, nonce, secret, homeOrigin: selfOrigin })}`;
+    parsed.hash = `${HOME_ENROLL_HASH_PREFIX}${encodePayload({ logId, nonce, secret, source, homeOrigin: selfOrigin })}`;
     const child = targetWindow.open?.(parsed.href, '_blank');
     if (!child) throw new Error('Allow pop-ups to enroll this page from your browser.');
     return new Promise((resolve, reject) => {
@@ -187,6 +189,10 @@ export function attachHomeUnlockResponder({
         if (event.origin !== parsed.origin || event.source !== child) return;
         const data = event.data;
         if (data?.source !== HOME_UNLOCK_SOURCE || data.logId !== logId || data.nonce !== nonce) return;
+        if (data.type === 'enroll-evidence-request') {
+          child.postMessage({ source: HOME_UNLOCK_SOURCE, type: 'enroll-evidence', logId, nonce, custody }, parsed.origin);
+          return;
+        }
         if (data.type === 'enrolled' && /^[0-9a-f]{3904}$/u.test(data.keyring ?? '')) {
           cleanup();
           resolve({ keyring: data.keyring });
@@ -305,22 +311,43 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
         try { targetWindow.opener?.postMessage?.({ source: HOME_UNLOCK_SOURCE, type: 'enroll-error', logId: enrollPayload.logId, nonce: enrollPayload.nonce, reason: 'Administrator access on this browser is required to enroll Home unlock.' }, targetHome); } catch {}
         return;
       }
-      void session.extensions.call('admission.keyring.enroll', [enrollPayload.secret, { scope: 'home' }])
+      void (async()=>{
+        if (!HEX32.test(enrollPayload.source??'')) throw new Error('A source Chronolog is required for Home enrollment.');
+        // An origin-bound opener proves where a request came from, not authority to
+        // choose this page's trusted source. Only an explicit target-side decision does.
+        if (typeof targetWindow.confirm !== 'function' || !targetWindow.confirm('Allow ' + targetHome + ' to manage this page’s devices and recovery keys? Continue only if this is your Home Tendril.')) throw new Error('Home enrollment was not approved on this page.');
+        const custody = await new Promise((resolve, reject) => {
+          const onEvidence = event => {
+            const d = event.data;
+            if (event.source !== targetWindow.opener || event.origin !== targetHome || d?.source !== HOME_UNLOCK_SOURCE ||
+                d.type !== 'enroll-evidence' || d.logId !== enrollPayload.logId || d.nonce !== enrollPayload.nonce) return;
+            cleanup(); resolve(d.custody);
+          };
+          const request = () => targetWindow.opener?.postMessage({source:HOME_UNLOCK_SOURCE,type:'enroll-evidence-request',logId:enrollPayload.logId,nonce:enrollPayload.nonce},targetHome);
+          const cleanup = () => {clearInterval(retry);clearTimeout(timer);targetWindow.removeEventListener('message',onEvidence);};
+          const retry = setInterval(request,1000),timer = setTimeout(()=>{cleanup();reject(new Error('Home custody evidence timed out.'));},20000);
+          targetWindow.addEventListener('message',onEvidence);request();
+        });
+        const enrolled=await session.extensions.call('admission.keyring.enroll', [enrollPayload.secret, { scope: 'home', custody }]);
+        await session.extensions.call('admission.sharing.configure',[{source:enrollPayload.source}]);
+        return enrolled;
+      })()
         .then(res => {
           try { targetWindow.opener?.postMessage?.({ source: HOME_UNLOCK_SOURCE, type: 'enrolled', logId: enrollPayload.logId, nonce: enrollPayload.nonce, keyring: res?.keyring }, targetHome); } catch {}
+          // Home activates the recovery record after this acknowledgement; the request retries until then.
+          if (res?.created) void requestHomeSharing(session,targetHome,{targetWindow,homeWindow:targetWindow.opener}).ready.catch(()=>{});
         })
         .catch(err => {
           try { targetWindow.opener?.postMessage?.({ source: HOME_UNLOCK_SOURCE, type: 'enroll-error', logId: enrollPayload.logId, nonce: enrollPayload.nonce, reason: err?.message || String(err) }, targetHome); } catch {}
         });
       return;
     }
-    if (state.phase !== 'waiting-admission' || !state.keyringUnlock ||
+    if (!['waiting-admission','admitted'].includes(state.phase) ||
         !state.keyrings?.some(keyring => keyring.scope === 'home')) return;
     attempted = true;
     stop();
-    void tryHomeUnlock({ logId: state.logId, targetWindow, fragment,
-      unlock: secret => session.extensions.call('admission.keyring.unlock', [secret]),
-    }).catch(() => {});
+    const homeOrigin=resolveHomeOriginHint({targetWindow});
+    if (homeOrigin && targetWindow.opener) void requestHomeSharing(session,homeOrigin,{targetWindow,homeWindow:targetWindow.opener}).ready.catch(()=>{});
   };
   let unsubscribe;
   const stop = () => { unsubscribe?.(); session.signal?.removeEventListener('abort', stop); };

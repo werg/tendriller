@@ -26,10 +26,10 @@ test('tendril.json groups: labels, selectors, one group per topic', () => {
 });
 
 test('visibility labels name people, never hidden members', () => {
-  const me = { publicKey: 'a'.repeat(64), accountId: 'acct_owner', agent: false, owner: true, self: true };
-  const phone = { publicKey: 'b'.repeat(64), accountId: 'acct_owner', agent: false, owner: true, self: false };
-  const agent = { publicKey: 'c'.repeat(64), agent: true, owner: true, self: false };
-  const bob = { publicKey: 'd'.repeat(64), accountId: 'acct_reader', agent: false, owner: false, self: false };
+  const me = { publicKey: 'a'.repeat(3904), accountId: 'acct_owner', agent: false, owner: true, self: true };
+  const phone = { publicKey: 'b'.repeat(3904), accountId: 'acct_owner', agent: false, owner: true, self: false };
+  const agent = { publicKey: 'c'.repeat(3904), agent: true, owner: true, self: false };
+  const bob = { publicKey: 'd'.repeat(3904), accountId: 'acct_reader', agent: false, owner: false, self: false };
   assert.equal(visibilityLabel({ canRead: true, everyone: false, members: [me, phone] }), 'Only you');
   assert.equal(visibilityLabel({ canRead: true, everyone: false, members: [me, phone, bob] }, { names }), 'You and Bob');
   assert.equal(visibilityLabel({ canRead: true, everyone: false, members: [me, agent, bob] }, { names }), 'You, Bob and your agent');

@@ -96,7 +96,6 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
       // This workspace is the transport: it retains the package before initializing the target.
       const prepared = await forkPage(source, {
         publicKey: context.signer.publicKey, wrapKey: context.wrapKey.publicKey,
-
         hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts, subject: 'agent',
         paranoidRequired: metadata.paranoidRequired === true,
       }, { mode, starter, label: request.name, keepParentWriters, signal });

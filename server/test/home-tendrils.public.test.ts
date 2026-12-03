@@ -28,7 +28,7 @@ async function createClaimedAgent(accountId: string, handle = 'home-bot') {
       code,
       handle,
       publicKey: 'A'.repeat(43),
-      wrapKey: '1'.repeat(64),
+      wrapKey: '1'.repeat(2432),
     }),
   });
   expect(joinRes.status).toBe(201);

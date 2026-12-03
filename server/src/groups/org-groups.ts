@@ -1,3 +1,4 @@
+import { readSocketAttachment } from '../socket-state';
 /**
  * GitHub Organization/Team & Google Workspace Domain identity tie-ins, companion
  * host group attestations, and seamless zero-trust org offboarding.
@@ -263,7 +264,7 @@ export async function enforceOrgDepartureOnPage(
     t.db.run("DELETE FROM guest_accounts WHERE account_id = ? AND link_id = '__org__'", input.accountId);
   });
   for (const ws of t.ctx.getWebSockets()) {
-    const att = ws.deserializeAttachment() as { principal?: { accountId?: string } } | null;
+    const att = readSocketAttachment<{ principal?: { accountId?: string } }>(t, ws);
     if (att?.principal?.accountId === input.accountId) {
       try { ws.close(4001, 'Organization membership ended'); } catch { /* gone */ }
     }

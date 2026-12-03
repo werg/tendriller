@@ -11,7 +11,7 @@
  */
 export const CONNECTIONS_PER_DEVICE = 8;
 export const PEER_DIRECTORY_LIMITS = Object.freeze({ peers: 256, peersPerPrincipal: 8, peersPerDevice: CONNECTIONS_PER_DEVICE, routes: 4,
-  advertisementBytes: 24 * 1024 });
+  advertisementBytes: 32_768 });
 export class PeerDiscoveryError extends Error {
   constructor(code, message) { super(message); this.name = 'PeerDiscoveryError'; this.code = code; this.retryable = false; }
 }
@@ -19,8 +19,9 @@ const invalid = message => { throw new PeerDiscoveryError('invalid_advertisement
 const object = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const exact = (value, fields) => object(value) && Object.keys(value).every(key => fields.includes(key));
 const identifier = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(value);
+const signingIdentity = value => typeof value === 'string' && /^[0-9a-f]{3904}$/u.test(value);
 export function validatePeerId(value) {
-  if (!(typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,3904}$/.test(value))) invalid('Expected a bounded peer identity');
+  if (!signingIdentity(value)) invalid('Expected a bounded peer identity');
   return value;
 }
 /**
@@ -34,7 +35,7 @@ export function validatePeerInstance(value) {
 /** The directory key of one connection: `peerId` plus `instance`. */
 export const peerAddress = (peerId, instance) => `${peerId}/${instance}`;
 export function validatePeerRoute(route) {
-  if (route?.kind === 'invitation' && exact(route, ['kind', 'peerId', 'instance']) && typeof route.peerId === 'string' && /^[A-Za-z0-9_.:-]{1,3904}$/.test(route.peerId))
+  if (route?.kind === 'invitation' && exact(route, ['kind', 'peerId', 'instance']) && signingIdentity(route.peerId))
     return Object.freeze({ kind: 'invitation', peerId: route.peerId, instance: validatePeerInstance(route.instance) });
   if (route?.kind === 'rendezvous' && exact(route, ['kind', 'channel']) && identifier(route.channel) && route.channel.length <= 160)
     return Object.freeze({ kind: 'rendezvous', channel: route.channel });
@@ -49,7 +50,7 @@ export function validatePeerRoute(route) {
 }
 export function validatePeerAdvertisement(value) {
   if (!exact(value, ['peerId', 'instance', 'storageId', 'routes']) ||
-      !(typeof value.peerId === 'string' && /^[A-Za-z0-9_.:-]{1,3904}$/.test(value.peerId)) || !identifier(value.storageId) ||
+      !signingIdentity(value.peerId) || !identifier(value.storageId) ||
       !Array.isArray(value.routes) || !value.routes.length || value.routes.length > PEER_DIRECTORY_LIMITS.routes)
     invalid('Expected a bounded peer advertisement');
   const routes = value.routes.map(validatePeerRoute);

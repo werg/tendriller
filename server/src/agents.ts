@@ -1,7 +1,7 @@
 /** Account-level maintenance agents: self-chosen @handle + bio, credentials, page grants, and service-origin agent API. */
 import type { Env } from './env';
 import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, agentScopes, type AgentScope } from './access';
-import { AGENT_HANDLE_RE,  AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, validAgentBio, validAgentHandle } from './agent-grants';
+import { AGENT_HANDLE_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, validAgentBio, validAgentHandle } from './agent-grants';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { AGENT_ID_RE, AGENT_TOKEN_RE, newAgentId, newAgentToken, newTendrilId, randomB32, sha256Hex, TENDRIL_ID_RE } from './ids';
 import { AGENT_JOIN_CODE_TTL, AGENT_PAGE_LIST_LIMIT, DAY } from './limits';
@@ -36,7 +36,7 @@ const AGENT_COLUMNS = 'a.id,a.account_id,a.owner_email,a.handle,a.bio,a.public_k
 
 export function agentView(row: AgentRow) {
   return {
-    id: row.id, handle: row.handle, bio: row.bio, public_key: row.public_key, wrap_key: row.wrap_key,  claimed: row.account_id !== null,
+    id: row.id, handle: row.handle, bio: row.bio, public_key: row.public_key, wrap_key: row.wrap_key, claimed: row.account_id !== null,
     ...(row.account_id === null ? { owner_email: row.owner_email } : {}), created_at: row.created_at, claimed_at: row.claimed_at,
   };
 }
@@ -56,7 +56,7 @@ function validOwner(value: unknown): string {
     throw new HttpError(400, 'bad_request', 'owner must be the owner’s email address');
   return value.trim().toLowerCase();
 }
-async function body(req: Request, limit = 16 * 1024): Promise<Record<string, unknown>> {
+async function body(req: Request, limit = 16384): Promise<Record<string, unknown>> {
   const value = await readJson(req, limit);
   if (!isPlainObject(value)) throw new HttpError(400, 'bad_request', 'Expected a JSON object');
   return value;
@@ -244,10 +244,10 @@ async function createUnclaimedAgent(req: Request, env: Env): Promise<Response> {
   const owner = validOwner(input.owner), handle = validAgentHandle(input.handle), bio = validAgentBio(input.bio), publicKey = validPublicKey(input.publicKey), wrapKey = validWrapKey(input.wrapKey);
   await pruneUnclaimed(env);
   const token = newAgentToken(), now = Date.now();
-  const row: AgentRow = { id: newAgentId(), account_id: null, owner_email: owner, handle, bio, public_key: publicKey, wrap_key: wrapKey,  created_at: now, claimed_at: null };
+  const row: AgentRow = { id: newAgentId(), account_id: null, owner_email: owner, handle, bio, public_key: publicKey, wrap_key: wrapKey, created_at: now, claimed_at: null };
   const inserted = await env.ACCOUNTS.prepare(`INSERT INTO agents(id,account_id,owner_email,handle,bio,token_hash,public_key,wrap_key,created_at)
     SELECT ?,NULL,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM agents WHERE account_id IS NULL AND owner_email=? AND revoked_at IS NULL) < ? RETURNING id`)
-    .bind(row.id, owner, handle, bio, await sha256Hex(token), publicKey, wrapKey,  now, owner, UNCLAIMED_AGENT_CAPACITY).first();
+    .bind(row.id, owner, handle, bio, await sha256Hex(token), publicKey, wrapKey, now, owner, UNCLAIMED_AGENT_CAPACITY).first();
   if (!inserted) throw new HttpError(429, 'agent_capacity', 'Too many unclaimed agents for this owner. Ask the owner to sign in or add the agent from their dashboard.');
   return json({
     agent: agentView(row), token, service: publicBase(env),
@@ -281,7 +281,7 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
       env.ACCOUNTS.prepare(`INSERT INTO agents(id,account_id,owner_email,handle,bio,token_hash,public_key,wrap_key,created_at,claimed_at)
         SELECT ?,account_id,NULL,?,?,?,?,?,?,? FROM agent_join_codes WHERE code_hash=? AND used_at=?
           AND (SELECT COUNT(*) FROM agents x WHERE x.account_id=agent_join_codes.account_id AND x.revoked_at IS NULL) < ?
-        RETURNING account_id`).bind(id, handle, bio, await sha256Hex(token), publicKey, wrapKey,  now, now, hash, now, effectiveCap),
+        RETURNING account_id`).bind(id, handle, bio, await sha256Hex(token), publicKey, wrapKey, now, now, hash, now, effectiveCap),
     ]);
   } catch (error) {
     if (String(error).includes('UNIQUE')) throw new HttpError(409, 'agent_handle_in_use', `Handle @${handle} is already in use in this account. Choose another handle.`);
@@ -317,7 +317,7 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
       localAlternative: 'One workspace agent can maintain many pages—reuse an existing agent or revoke an unused one from your dashboard.',
     });
   }
-  const row: AgentRow = { id, account_id: account, owner_email: null, handle, bio, public_key: publicKey, wrap_key: wrapKey,  created_at: now, claimed_at: now };
+  const row: AgentRow = { id, account_id: account, owner_email: null, handle, bio, public_key: publicKey, wrap_key: wrapKey, created_at: now, claimed_at: now };
   return json({
     agent: agentView(row), token, service: publicBase(env),
     next_step: 'Store this token privately. The owner grants existing pages from their dashboard; pages you create are granted to you automatically.',
@@ -684,7 +684,7 @@ export async function setAgentGrant(env: Env, accountId: string, agentId: string
   if (!TENDRIL_ID_RE.test(pageId) || !await env.ACCOUNTS.prepare("SELECT 1 FROM tendrils WHERE id=? AND owner_account=? AND state='active'").bind(pageId, accountId).first())
     throw new HttpError(404, 'not_found', 'No such page');
   const res = granted
-    ? await pageGrantCall(env, pageId, 'put', { agentId, handle: agent.handle, bio: agent.bio, publicKey: agent.public_key, wrapKey: agent.wrap_key,  scopes: [...AGENT_SCOPES] }, accountId)
+    ? await pageGrantCall(env, pageId, 'put', { agentId, handle: agent.handle, bio: agent.bio, publicKey: agent.public_key, wrapKey: agent.wrap_key, scopes: [...AGENT_SCOPES] }, accountId)
     : await pageGrantCall(env, pageId, 'delete', { agentId }, accountId);
   await res.body?.cancel();
 }
@@ -728,23 +728,23 @@ export async function registerAccountAgent(env: Env, accountId: string, rawHandl
   const existing = await env.ACCOUNTS.prepare(`SELECT ${AGENT_COLUMNS} FROM agents a WHERE a.account_id=? AND lower(a.handle)=lower(?) AND a.revoked_at IS NULL`)
     .bind(accountId, handle).first<AgentRow>();
   if (existing) {
-    await env.ACCOUNTS.prepare('UPDATE agents SET token_hash=?, public_key=?, wrap_key=?, bio=? WHERE id=? AND revoked_at IS NULL').bind(hash, publicKey, wrapKey,  bio, existing.id).run();
+    await env.ACCOUNTS.prepare('UPDATE agents SET token_hash=?, public_key=?, wrap_key=?, bio=? WHERE id=? AND revoked_at IS NULL').bind(hash, publicKey, wrapKey, bio, existing.id).run();
     await disconnectAgent(env, existing.id, 'Agent credential rotated');
     const grants = await env.ACCOUNTS.prepare(`SELECT g.page_id,g.scopes FROM agent_grants g JOIN tendrils t ON t.id=g.page_id
       WHERE g.agent_id=? AND t.owner_account=?`).bind(existing.id, accountId).all<{ page_id: string; scopes: string }>();
     await Promise.all(grants.results.map(grant => pageGrantCall(env, grant.page_id, 'put',
-      { agentId: existing.id, handle, bio, publicKey, wrapKey,  scopes: agentScopes(JSON.parse(grant.scopes)) }, accountId)
+      { agentId: existing.id, handle, bio, publicKey, wrapKey, scopes: agentScopes(JSON.parse(grant.scopes)) }, accountId)
       .then(r => r.body?.cancel()).catch(error => console.error('Agent key re-mirror failed', error))));
     return { agent: agentView({ ...existing, handle, bio, public_key: publicKey, wrap_key: wrapKey }), token, rotated: true, service: publicBase(env) };
   }
   const ent = await getAccountEntitlements(env, accountId, now);
   const effectiveCap = ent.quotas.agents ?? 1_000_000;
-  const row: AgentRow = { id: newAgentId(), account_id: accountId, owner_email: null, handle, bio, public_key: publicKey, wrap_key: wrapKey,  created_at: now, claimed_at: now };
+  const row: AgentRow = { id: newAgentId(), account_id: accountId, owner_email: null, handle, bio, public_key: publicKey, wrap_key: wrapKey, created_at: now, claimed_at: now };
   let inserted: unknown;
   try {
     inserted = await env.ACCOUNTS.prepare(`INSERT INTO agents(id,account_id,owner_email,handle,bio,token_hash,public_key,wrap_key,created_at,claimed_at)
       SELECT ?,?,NULL,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM agents WHERE account_id=? AND revoked_at IS NULL) < ? RETURNING id`)
-      .bind(row.id, accountId, handle, bio, hash, publicKey, wrapKey,  now, now, accountId, effectiveCap).first();
+      .bind(row.id, accountId, handle, bio, hash, publicKey, wrapKey, now, now, accountId, effectiveCap).first();
   } catch (error) {
     if (String(error).includes('UNIQUE')) throw new HttpError(409, 'agent_handle_in_use', 'Retry register_agent; another registration used this handle concurrently.');
     throw error;

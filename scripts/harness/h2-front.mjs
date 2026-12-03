@@ -24,12 +24,12 @@ const run = promisify(execFile);
 // Connection-specific headers (RFC 9113 §8.2.2) never cross the hop.
 const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'http2-settings', 'te', 'host']);
 
-/** A self-signed P-256 certificate for localhost, *.localhost and *.pages.localhost (2 days). */
+/** A self-signed P-384 certificate for localhost, *.localhost and *.pages.localhost (2 days). */
 export async function localhostCertificate() {
   const directory = await mkdtemp(join(tmpdir(), 'h2-front-'));
   try {
     const key = join(directory, 'key.pem'), cert = join(directory, 'cert.pem');
-    await run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2',
+    await run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1', '-nodes', '-days', '2',
       '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,DNS:*.localhost,DNS:*.pages.localhost',
       '-keyout', key, '-out', cert]);
     return { key: await readFile(key, 'utf8'), cert: await readFile(cert, 'utf8') };

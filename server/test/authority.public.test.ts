@@ -183,7 +183,7 @@ describe('host attestation key and published metadata', () => {
   });
 
   it('fails closed with attestation_unconfigured without a valid secret', async () => {
-    for (const secret of [undefined, '{}', JSON.stringify({ publicKey: '00'.repeat(32), privateKey: JSON.parse(env.HOST_ATTESTATION_KEY!).privateKey })]) {
+    for (const secret of [undefined, '{}', JSON.stringify({ publicKey: '00'.repeat(1952), privateKey: JSON.parse(env.HOST_ATTESTATION_KEY!).privateKey })]) {
       await expect(requireHostAttestationIdentity({ ...env, HOST_ATTESTATION_KEY: secret } as typeof env)).rejects.toMatchObject({ status: 503, code: 'attestation_unconfigured' });
     }
   });

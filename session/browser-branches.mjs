@@ -5,9 +5,9 @@ import { decodePageFork, encodePageFork, forkPage } from './branches.mjs';
 import { assertValid } from '../contract/index.mjs';
 
 const PROTOCOL = 'tendriller/page-fork/v1';
+const SIGNING = /^[0-9a-f]{3904}$/u;
+const WRAP = /^[0-9a-f]{2432}$/u;
 const HEX = /^[0-9a-f]{64}$/u;
-const SIGNING_KEY = /^[0-9a-f]{3904}$/u;
-const WRAP_KEY = /^[0-9a-f]{2432}$/u;
 const requestId = value => typeof value === 'string' && /^[A-Za-z0-9-]{8,96}$/u.test(value);
 const failure = (code, message = code) => Object.assign(Error(message), { code });
 const channelName = (applicationId, id) => `${PROTOCOL}:${applicationId}:${id}`;
@@ -58,7 +58,7 @@ export async function receiveBrowserPageFork({ configuration, device, metadata, 
   if (configuration.forkReceiverPresent !== true) throw failure('PAGE_FORK_SOURCE_REQUIRED', 'Return to the source page’s Forks and branches panel and retry this fork. Keep that page open until transfer completes.');
   const channel = new BroadcastChannel(channelName(configuration.applicationId, handoff.requestId));
   const keys = { type: 'keys', publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey,
-     hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts,
+    hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts,
     parentLogId: handoff.parentLogId };
   try {
     return await new Promise((resolve, reject) => {
@@ -90,11 +90,11 @@ export async function receiveBrowserPageFork({ configuration, device, metadata, 
 export function browserBranchExtensions({ session, opened }) {
   const inflight = new Map();
   const prepare = async request => {
-    if (!requestId(request?.requestId) || !HEX.test(request.applicationId ?? '') || !SIGNING_KEY.test(request.publicKey ?? '') ||
-        !WRAP_KEY.test(request.wrapKey ?? '') || !SIGNING_KEY.test(request.hostKey ?? '') || !['closed', 'open'].includes(request.mode) ||
+    if (!requestId(request?.requestId) || !HEX.test(request.applicationId ?? '') || !SIGNING.test(request.publicKey ?? '') ||
+        !WRAP.test(request.wrapKey ?? '') || !SIGNING.test(request.hostKey ?? '') || !['closed', 'open'].includes(request.mode) ||
         typeof request.name !== 'string' || request.name.length > 100 || !Array.isArray(request.accounts) || request.accounts.some(account => typeof account !== 'string')) throw failure('PAGE_FORK_HANDOFF_INVALID');
     const exact = { requestId: request.requestId, applicationId: request.applicationId, publicKey: request.publicKey,
-      wrapKey: request.wrapKey,  hostKey: request.hostKey,
+      wrapKey: request.wrapKey, hostKey: request.hostKey,
       accounts: request.accounts, mode: request.mode, name: request.name,
       starter: request.starter ?? (request.mode === 'open' ? 'follow' : 'state'),
       keepParentWriters: request.keepParentWriters === true };
@@ -108,12 +108,13 @@ export function browserBranchExtensions({ session, opened }) {
       const crossAccountPublicAllowed = session.genesis?.privateLog === false;
       if (host.hostAttestationKey !== request.hostKey || (!crossAccountPublicAllowed && !same([...(host.admissionAccounts ?? [])].sort(), [...request.accounts].sort()))) throw failure('PAGE_FORK_HOST_MISMATCH');
       const prepared = await forkPage(session, { publicKey: exact.publicKey, wrapKey: exact.wrapKey,
-         hostKey: exact.hostKey, accounts: exact.accounts,
+        hostKey: exact.hostKey, accounts: exact.accounts,
         paranoidRequired: host.paranoidRequired === true }, { mode: exact.mode, starter: exact.starter, keepParentWriters: exact.keepParentWriters, label: exact.name });
       record = { request: exact, bytes: encodePageFork(prepared) };
       await session.device.store.put(key, encodeRecord(record), { durability: 'strict' });
     }
-    const sealed = await session.sealFor([{ publicKey: exact.publicKey, wrapKey: exact.wrapKey }], record.bytes);
+    const sealed = await session.sealFor([{ publicKey: exact.publicKey, wrapKey: exact.wrapKey,
+      }], record.bytes);
     return { sealed, logId: decodePageFork(record.bytes).logId };
   };
   return {

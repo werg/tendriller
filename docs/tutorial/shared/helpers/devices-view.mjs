@@ -7,7 +7,7 @@
 // passkey lets the owner's new devices open the page with no other device online). All actions run in the owner
 // (its signer and keys); this page only calls them and re-renders the next coherent state.
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
-import { buildHomeBounceUrl } from '@tendriller/core/home-unlock';
+import { requestHomeSharing } from '@tendriller/core/home-sharing';
 import { adoptDesign, icon, avatar, toast, copyButton, badge } from '../ui/design.mjs';
 const short = key => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const roleOf = member => member.administrator ? 'Administrator' : member.writer ? 'Can edit' : 'Can read';
@@ -149,20 +149,20 @@ const STYLE = `
  * Mount into `root` (an empty section). Returns { close }.
  * `onAttention()` is called when the view needs the person's eyes even if it is tucked away in a sheet:
  * an opened "admit this device" code, an invite being presented, or a device waiting for approval.
+ * `onAttentionEnd()` reports completion; the page decides whether its sheet should close.
  */
 export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null, onAttentionEnd = null }) {
   adoptDesign(document, { page: false });
   if (!document.getElementById('dv-style')) document.head.append(element('style', { id: 'dv-style', textContent: STYLE }));
   const prefix = root.id || 'devices';
   const ids = { mode: `${prefix}-paranoid`, kind: `${prefix}-invite-kind`, role: `${prefix}-invite-role`, days: `${prefix}-invite-days`, owner: `${prefix}-owner-grant` };
-  const PENDING_ATTENTION_KEY = 'tendril:devices-pending-attention';
+  const PENDING_ATTENTION_KEY = `tendril:devices-pending-attention:${session.applicationId ?? pageUrl}:${prefix}`;
   const readPendingAttention = () => { try { return sessionStorage.getItem(PENDING_ATTENTION_KEY) === '1'; } catch { return false; } };
   const writePendingAttention = value => { try { if (value) sessionStorage.setItem(PENDING_ATTENTION_KEY, '1'); else sessionStorage.removeItem(PENDING_ATTENTION_KEY); } catch {} };
   const attention = () => { try { onAttention?.(); } catch { /* the page's own concern */ } };
   const dismissAttention = () => {
     try {
-      if (onAttentionEnd) onAttentionEnd();
-      else root.closest('dialog[open].ds-sheet')?.querySelector('.ds-sheet-head button[aria-label="Close"]')?.click();
+      onAttentionEnd?.();
     } catch { /* the page's own concern */ }
   };
   let inviteAttention = false, pendingAttention = readPendingAttention();
@@ -177,7 +177,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const homeUnlockCard = element('div', { className: 'home-unlock', dataset: { homeUnlock: 'none' } });
   const scope = passkeyScope(configuration), serviceOrigin = configuration?.serviceOrigin ?? null;
   let passkeyShown = null, passkeyControl = null, passkeyAllowed = false;
-  let homeUnlockShown = null, homeUnlockEditing = false;
+  let homeUnlockShown = null, homeUnlockEditing = false, homeSharing;
   void passkeySupported().then(value => { passkeyAllowed = value; if (state) renderPasskey(state); });
   let linkShown = null, invitePanel = null, waitingSince = null, graceTimer;
   const notices = element('ul', { className: 'admission-notices', ariaLabel: 'Device notices' });
@@ -397,17 +397,19 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         let parsed;
         try { parsed = new URL(rawUrl.trim()); } catch { note.textContent = 'Enter a valid https:// Home Tendril address.'; return; }
         try {
-          const bounce = buildHomeBounceUrl({ homeUrl: parsed.href, logId: value.logId, returnUrl: pageUrl });
+          homeSharing?.close();
+          const connection=homeSharing=requestHomeSharing(session,parsed.href);
           saveHomeUrl(parsed.href);
-          location.assign(bounce);
+          note.textContent='Waiting for your Home to authorize this device…';
+          void connection.ready.then(()=>{note.textContent='Device authorized.';}).catch(error=>{note.textContent=error.message;});
         } catch { note.textContent = 'Use a secure Home address and enable session storage.'; }
       };
       if (savedHome && !homeUnlockEditing) {
         const openBtn = button('Open via Home', () => launchBounce(savedHome), { className: 'ds-btn sm', iconName: 'key', dataset: { action: 'home-unlock' } });
         const changeBtn = button('Use another Home', () => { homeUnlockEditing = true; homeUnlockShown = null; renderHomeUnlock(state); }, { className: 'ds-btn ghost sm' });
         homeUnlockCard.replaceChildren(
-          cardHead('key', 'Open via your Home Tendril', 'No need to wait for another device or agent.'),
-          element('p', { textContent: 'This page is linked to your Home Tendril. Open it through Home to unlock this device in one round trip.' }),
+          cardHead('key', 'Open via your Home Tendril', 'Home verifies your device and current recovery keys.'),
+          element('p', { textContent: 'This page is linked to your Home Tendril. Home verifies a grant for this device and shares the keys it needs.' }),
           element('div', { className: 'row' }, openBtn, changeBtn),
           note,
         );
@@ -417,13 +419,13 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         form.addEventListener('submit', ev => { ev.preventDefault(); launchBounce(input.value); });
         homeUnlockCard.replaceChildren(
           cardHead('key', 'Open via your Home Tendril', 'Works in every browser with zero server trust.'),
-          element('p', { textContent: 'Open this page from your Home Tendril, or enter your Home address below to unlock this device right away.' }),
+          element('p', { textContent: 'Open this page from your Home Tendril, or enter your Home address below to authorize this device. Expired recovery keys require renewal by a current page administrator.' }),
           form,
           note,
         );
       }
     } else if (kind === 'on') {
-      homeUnlockCard.replaceChildren(cardHead('key', 'Home Tendril unlock is on', 'Devices logged into your Home Tendril open this page in one round trip.'));
+      homeUnlockCard.replaceChildren(cardHead('key', 'Home Tendril unlock is on', 'Home authorizes your devices while its recovery keys remain current.'));
     } else {
       homeUnlockCard.replaceChildren();
     }
@@ -433,7 +435,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const has = keyrings.length > 0;
     // A waiting device unlocks with the scope of a passkey keyring the page holds (the configured one first).
     const unlockScope = keyrings.some(k => k.scope === scope) ? scope : keyrings[0]?.scope ?? scope;
-    const canPasskeyUnlock = value.keyringUnlock && has;
+    const canPasskeyUnlock = (value.passkeyUnlock ?? value.keyringUnlock) && has;
     const kind = !passkeyAllowed || scope === 'off' && !canPasskeyUnlock ? 'none'
       : canPasskeyUnlock ? `unlock:${unlockScope}`
         : value.phase === 'admitted' && value.keyringEnroll && !keyrings.some(k => k.scope === scope) && scope !== 'off' ? `setup:${scope}`
@@ -569,5 +571,5 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     history.replaceState(history.state, '', location.pathname + location.search);
     void admitScanned(scanned[1]);
   }
-  return Object.freeze({ get state() { return state; }, close() { closed = true; clearTimeout(graceTimer); passkeyControl?.close(); stop(); } });
+  return Object.freeze({ get state() { return state; }, close() { closed = true; clearTimeout(graceTimer); homeSharing?.close(); passkeyControl?.close(); stop(); } });
 }

@@ -790,7 +790,7 @@ async function diagnoseUnseal(session) {
       ...(found.missing ? { boxMissingCas: found.missing } : {}),
       epoch,
       rosterWrapKeyMatches: self?.wrapKey ? self.wrapKey === deviceWrap : null,
-      boxSuite: box?.suite ?? 'unknown', epochSuite: entry?.suite ?? 'unknown',
+      boxSuite: box?.suite ?? 'invalid', epochSuite: entry?.suite ?? 'invalid',
       encapsulatedKeyBytes: typeof box?.encapsulatedKey === 'string' ? box.encapsulatedKey.length / 2 : null,
       ciphertextBytes: typeof box?.ciphertext === 'string' ? box.ciphertext.length / 2 : null,
       boxedMembers: entry?.boxesRef ? (entry.activeMembers ?? []).length : keyedMapKeys(entry?.boxes).length,

@@ -2,7 +2,7 @@
  * Zero-plaintext-at-rest key wrapping for hosted MCP participants.
  *
  * Each OAuth grant owns an X-Wing wrapping keypair:
- * - `wrap_public_key` (2432-hex) is stored in D1 so the owner's browser can seal
+ * - `wrap_public_key` (2432-hex) is stored in D1 so the owner's browser can HPKE-seal
  *   a page's revocable ML-DSA-65 signing seed + epoch keys at any later time.
  * - `wrap_private_key` (32 bytes) is NEVER stored in D1 or DO SQLite; it travels only
  *   inside the OAuth access & refresh tokens (encrypted under the Worker's OAUTH_SIGNING_JWK
@@ -11,7 +11,8 @@
 import { base64url } from './accounts/oauth-support';
 import { HttpError } from './http';
 
-import { generateWrapKeys, sealWrapPayload, openWrapPayload, signingPublicKey } from '../../contract/pq-crypto.mjs';
+import { createWrapKeyPair, isSigningPublicKeyHex, mldsa65PublicKeyFromSeedSync } from '@chronolog/peer-session';
+import { sealKeyEnvelope, openKeyEnvelope } from '../../contract/key-envelope.mjs';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -48,33 +49,38 @@ function asBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-/** Generate one X-Wing wrapping identity for an OAuth grant. */
+/** Generate the sole OAuth-grant wrapping key: X-Wing with a compact private seed. */
 export async function generateWrapKeyPair(): Promise<{ publicKeyHex: string; privateKeyBytes: Uint8Array }> {
-  const pair = generateWrapKeys();
+  const pair = await createWrapKeyPair();
   return { publicKeyHex: pair.publicKey, privateKeyBytes: pair.privateKey };
 }
-
 export interface HostedKeyMaterial {
-  /** 32-byte ML-DSA-65 key-generation seed, lowercase hex; only opened in RAM. */
+  /** 32-byte ML-DSA-65 seed, held only during the authenticated call. */
   signingSeedHex: string;
-  /** ML-DSA-65 public key: 1952 bytes / 3904 lowercase hex characters. */
+  /** Complete 1,952-byte ML-DSA-65 public key as lowercase hex. */
   signingPublicKey: string;
 }
-
-export async function sealHostedKeys(wrapPublicKeyHex: string, material: HostedKeyMaterial, aadContext: string): Promise<Uint8Array> {
-  return encoder.encode(JSON.stringify(await sealWrapPayload(wrapPublicKeyHex, material, `mcp-keys:${aadContext}`)));
+export function normalizeSigningSeedHex(hex: string): string {
+  if (typeof hex !== 'string' || !/^[0-9a-f]{64}$/u.test(hex)) throw new HttpError(400, 'invalid_wrapped_keys');
+  return hex;
 }
-
+function validateHostedKeyMaterial(material: HostedKeyMaterial): void {
+  if (!material || typeof material !== 'object' || Object.keys(material).sort().join() !== 'signingPublicKey,signingSeedHex' ||
+      !isSigningPublicKeyHex(material.signingPublicKey)) throw new HttpError(400, 'invalid_wrapped_keys');
+  const seed = hexToBytes(normalizeSigningSeedHex(material.signingSeedHex));
+  try {
+    if (bytesToHex(mldsa65PublicKeyFromSeedSync(seed)) !== material.signingPublicKey) throw new HttpError(400, 'invalid_wrapped_keys');
+  } finally { seed.fill(0); }
+}
+export async function sealHostedKeys(wrapPublicKeyHex: string, material: HostedKeyMaterial, aadContext: string): Promise<Uint8Array> {
+  validateHostedKeyMaterial(material);
+  return encoder.encode(JSON.stringify(await sealKeyEnvelope(wrapPublicKeyHex, material, 'tendriller-mcp-keys/v1', aadContext)));
+}
 export async function unsealHostedKeys(wrapPrivateKeyBytes: Uint8Array, wrapPublicKeyHex: string, sealedBytes: Uint8Array, aadContext: string): Promise<HostedKeyMaterial> {
   let parsed: HostedKeyMaterial;
-  try { parsed = await openWrapPayload(wrapPrivateKeyBytes, wrapPublicKeyHex, decoder.decode(sealedBytes), `mcp-keys:${aadContext}`) as HostedKeyMaterial; }
+  try { parsed = await openKeyEnvelope(wrapPrivateKeyBytes, wrapPublicKeyHex, decoder.decode(sealedBytes), 'tendriller-mcp-keys/v1', aadContext) as HostedKeyMaterial; }
   catch { throw new HttpError(403, 'mcp_key_unwrap_failed', 'The OAuth token could not unwrap this page’s hosted MCP keys.'); }
-  if (!parsed || typeof parsed.signingSeedHex !== 'string' || !/^[a-f0-9]{64}$/u.test(parsed.signingSeedHex) ||
-      typeof parsed.signingPublicKey !== 'string' || !/^[a-f0-9]{3904}$/u.test(parsed.signingPublicKey) ||
-      Object.keys(parsed).sort().join() !== 'signingPublicKey,signingSeedHex') throw new HttpError(400, 'invalid_wrapped_keys');
-  const seed = hexToBytes(parsed.signingSeedHex);
-  try { if (bytesToHex(signingPublicKey(seed)) !== parsed.signingPublicKey) throw new HttpError(400, 'invalid_wrapped_keys'); }
-  finally { seed.fill(0); }
+  validateHostedKeyMaterial(parsed);
   return parsed;
 }
 

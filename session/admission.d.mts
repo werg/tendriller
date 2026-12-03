@@ -1,6 +1,6 @@
 import type {
   ApplicationSession, ApplicationDevice, SigningIdentity, ApplicationOwnerExtensions,
-  LogGenesis, SessionCasNode, CreateLogGenesisOptions,
+  LogGenesis, SessionCasNode, CreateLogGenesisOptions, MemberRecord,
 } from '@chronolog/peer-session';
 /** Signed `$admission` history evidence (structurally the Chronolog authority record). */
 export interface AdmissionEvidence { readonly kind: string; readonly payload: unknown; readonly data: unknown }
@@ -21,7 +21,7 @@ export declare const SIGNAL_POLICIES: readonly SignalPolicyPreset[];
 export interface SignalRule {
   readonly topicPattern: string;
   readonly effect: 'allow' | 'deny';
-  /** `'*'`, a 3904-hex ML-DSA-65 public key, a capability (`reader`, `writer`, `agent`, `scope:<name>`, ...), or an array that must all hold. */
+  /** `'*'`, a 64-hex key, a capability (`reader`, `writer`, `agent`, `scope:<name>`, ...), or an array that must all hold. */
   readonly authors: readonly (string | readonly string[])[];
   readonly maxTtlMs: number;
   readonly allowRelay: boolean;
@@ -76,7 +76,7 @@ export type PageAuthorityConfig =
 type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'enableBranches' | 'builders' | 'topics' |
   'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
-  readonly identity: Pick<SigningIdentity, 'publicKey'>
+  readonly identity: Pick<SigningIdentity, 'publicKey'>;
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
   readonly agentGrant?: Partial<OwnerGrant>;
@@ -144,11 +144,14 @@ export type AdmissionPhase = 'admitted' | 'waiting-admission' | 'waiting-approva
 export interface AdmissionMember {
   readonly publicKey: string;
   readonly self: boolean;
+  readonly accountId?: string;
+  readonly membershipId?: string;
+  readonly observation?: MemberRecord['observation'];
   readonly reader: boolean;
   readonly writer: boolean;
   readonly administrator: boolean;
   readonly publisher: boolean;
-  readonly wrapKey?: string
+  readonly wrapKey?: string;
 }
 export interface AdmissionPending {
   readonly publicKey: string;
@@ -196,6 +199,8 @@ export interface AdmissionState {
   readonly keyrings: readonly AdmissionKeyring[];
   /** This waiting device can let itself in with a keyring's passkey (`admission.keyring.unlock`). */
   readonly keyringUnlock: boolean;
+  /** Ordinary passkey admission is available for this account (Home-governed accounts use verified sharing). */
+  readonly passkeyUnlock: boolean;
   /** This administrator device can register a passkey keyring (`admission.keyring.enroll`). */
   readonly keyringEnroll: boolean;
   readonly authorityMode: 'attested' | 'open' | 'multisig' | 'custom';
@@ -296,7 +301,7 @@ export declare function isFirstVisit(options: { readonly store?: BytesStore; rea
 export declare function enrollEarly(options: {
   readonly store?: BytesStore;
   readonly identity: SigningIdentity;
-  readonly wrapKey: string
+  readonly wrapKey: string;
   readonly peers: Pick<AuthorityClient, 'enroll'>;
   readonly applicationId: string;
   readonly now?: () => number;
@@ -311,7 +316,7 @@ export declare const HOME_KEYRING_LABEL: string;
 export interface KeyringKeys {
   readonly publicKey: string;
   readonly identity: SigningIdentity;
-  readonly wrapKey: DeviceWrapKey
+  readonly wrapKey: DeviceWrapKey;
   /** Zero the X-Wing seed. */
   wipe(): void;
 }
@@ -328,16 +333,19 @@ export declare function keyringMemberRecord(keys: KeyringKeys, scope?: KeyringSc
 };
 /** Open the keyring's lockboxes in every flat envelope group, checked against each epoch's `keyCommitment`. */
 export declare function openKeyringBoxes(keysState: unknown, keys: KeyringKeys, logId: string, getCas?: (hash: string) => Promise<Uint8Array | null>): Promise<{ readonly group: string; readonly epoch: number; readonly key: Uint8Array }[]>;
-/** Sign the keyring's self-admission of `device`: `$admission setMember` plus `$keys grantGroupBoxes` to it, in one public operation. */
+/** Sign ordinary attested admission + key delivery; with observed, deviceSigner signs only its own key receipt after verified self-admission. Null opBytes means every epoch box already exists. */
 export declare function signKeyringAdmission(options: {
   readonly logId: string;
   readonly keys: KeyringKeys;
   readonly keysState: unknown;
   /** Public CAS bytes by hash (CAS lockbox sets and grant nodes of large groups); null when not held. */
   readonly getCas?: (hash: string) => Promise<Uint8Array | null>;
-  readonly attestation: unknown;
+  readonly attestation?: unknown;
+  readonly observed?: { readonly source: string; readonly generation: string };
+  /** Required with observed; its public key must equal device.publicKey. */
+  readonly deviceSigner?: SigningIdentity;
   readonly device: { readonly publicKey: string; readonly wrapKey?: string; readonly label?: string; readonly subject?: string };
   readonly grant: OwnerGrant & { readonly publisher: boolean; readonly scopes?: readonly string[] };
-  readonly now?: number;
-}): Promise<{ readonly opBytes: Uint8Array; readonly keys: { readonly group: string; readonly epoch: number; readonly key: Uint8Array }[] }>;
+  readonly now?: number | bigint;
+}): Promise<{ readonly opBytes: Uint8Array | null; readonly exposures: readonly AdmissionEvidence[]; readonly keys: { readonly group: string; readonly epoch: number; readonly key: Uint8Array }[] }>;
 export declare function composeOwnerExtensions(...extensions: readonly ApplicationOwnerExtensions[]): ApplicationOwnerExtensions;

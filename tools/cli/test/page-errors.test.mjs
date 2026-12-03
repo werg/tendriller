@@ -16,7 +16,7 @@ test('attachPageErrorCollector verifies admitted senders, persists bounded page-
   const wakes = [];
   const push = item => { queue.push(item); wakes.splice(0).forEach(fn => fn()); };
   const session = {
-    identity: { publicKey: 'c'.repeat(64) },
+    identity: { publicKey: 'c'.repeat(3904) },
     async can(_cap, actor) { return actor === admittedKey; },
     signals: {
       subscribe({ signal }) {

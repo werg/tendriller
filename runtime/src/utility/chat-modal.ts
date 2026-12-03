@@ -27,7 +27,7 @@ const STATUS_LABELS: Record<NonNullable<RuntimeChatMessage["status"]>, string> =
   error: "Failed",
 };
 
-/** Normalize a 1952-byte ML-DSA-65 public key from hex or base64url/base64 to 3904 lowercase hex characters. */
+/** Normalize 3904-char hex or 1952-byte base64url/base64 ML-DSA-65 public key to lowercase hex. */
 function normalizeKeyHex(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();

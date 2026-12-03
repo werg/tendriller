@@ -298,13 +298,13 @@ test('openPageGenesis keys local records by applicationId and never opens an unc
 
 test('multisig genesis records the creator X-Wing key and openPageGenesis passes salt through to createPageGenesis', async () => {
   const dev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-
-  assert.match(dev.wrapKey.publicKey, /^[0-9a-f]{2432}$/u);
+  const wrapKey = dev.wrapKey.publicKey;
+  assert.match(wrapKey, /^[0-9a-f]{2432}$/u);
   const created = await createPageGenesis({
     identity: dev.identity, wrapKey: dev.wrapKey.publicKey,
     authority: { mode: 'multisig', threshold: 1 },
   });
-  assert.equal(created.genesis.initialTopics.$admission.members[dev.identity.publicKey].wrapKey, dev.wrapKey.publicKey);
+  assert.equal(created.genesis.initialTopics.$admission.members[dev.identity.publicKey].wrapKey, wrapKey);
   const host = salt => {
     let stored = null;
     return { async application() { return { selection: { id: 'cc'.repeat(32) }, genesis: stored, hostAttestationKey: '11'.repeat(1952), admissionAccounts: ['acct_1'] }; },

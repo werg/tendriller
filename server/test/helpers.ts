@@ -1,4 +1,4 @@
-import { generateWrapKeys } from '../../contract/pq-crypto.mjs';
+import { bytesToHex, generateXWingKeyPair } from '@chronolog/peer-session';
 // Shared test helpers: authenticated host requests and clock control.
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
@@ -57,9 +57,17 @@ export function testPublicKey(): string {
 
 /** A valid X-Wing public key (2432 canonical lowercase hex). */
 export function testWrapKey(): string {
-  const pair = generateWrapKeys();
-  pair.privateKey.fill(0);
-  return pair.publicKey;
+  const pair = generateXWingKeyPair();
+  pair.secretKey.fill(0);
+  return bytesToHex(pair.publicKey);
+}
+
+/** Full-size opaque routing identities deliberately differ only near their tails. */
+export function testPeerId(label: string): string {
+  if (/^[0-9a-f]{3904}$/.test(label)) return label;
+  const suffix = Array.from(new TextEncoder().encode(label), byte => byte.toString(16).padStart(2, '0')).join('');
+  if (!suffix.length || suffix.length > 3904) throw new Error('Invalid test peer label');
+  return suffix.padStart(3904, '0');
 }
 
 /** The host's base64url form of a Chronolog hex public key. */

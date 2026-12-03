@@ -1,4 +1,3 @@
-import { generateWrapKeys } from '../contract/pq-crypto.mjs';
 // Shared setup for isolated first-app harnesses (scripts/test-first-app.mjs and
 // scripts/test-chaos.mjs): loopback-only networking, the packed host under
 // Miniflare with synthetic account sessions, the agent program process and the
@@ -12,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { packedEngineModules } from './packed-engine-modules.mjs';
 import { createAttestationKey } from './attestation-key.mjs';
+import { createWrapKeyPair } from '@chronolog/peer-session';
 import { once } from 'node:events';
 import { connect as connectTls } from 'node:tls';
 import { Agent } from 'undici';
@@ -179,7 +179,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
   const signingInput = jwtPart({ alg: 'RS256', typ: 'JWT', kid: oauthJwk.kid }) + '.' + jwtPart({
     iss: SERVICE, aud: SERVICE + '/mcp', sub: 'e2e-owner', client_id: 'first-app-test', sid: oauthGrant,
     jti: oauthJti, scope: 'tendrils:create tendrils:list', exp: Math.floor((now + 86_400_000) / 1000) });
-  const oauthToken = fixture.oauthToken = signingInput + '.' + Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
+  const oauthToken = fixture.oauthToken = signingInput + '.' + Buffer.from(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' },
     oauthKey.privateKey, new TextEncoder().encode(signingInput))).toString('base64url');
   await accounts.batch([
     accounts.prepare("UPDATE service_state SET mode = 'open' WHERE id = 1"),
@@ -202,9 +202,9 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
 }
 
 async function syntheticWrapPublicKey() {
-  const keys = generateWrapKeys();
-  keys.privateKey.fill(0);
-  return keys.publicKey;
+  const pair = await createWrapKeyPair();
+  pair.privateKey.fill(0);
+  return pair.publicKey;
 }
 
 /**

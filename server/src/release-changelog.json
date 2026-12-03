@@ -12,6 +12,36 @@
   },
   "entries": [
     {
+      "slug": "2026-12-03-verified-information-sharing",
+      "date": "2026-12-03",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Verified information sharing and Home device authorization",
+      "summary": "Chronolog observations verify replay exports or a fixed transparent device proof, retain revocation evidence independently, and maintain target permissions. Home uses scoped device grants and epoch-bound key custody.",
+      "body": "The new session.observations API separates computation verification, source disclosure and target permissions. Source coverage joins across projections and can retract dependent outcomes. Home uses replay exports; the optional device-registry ZK profile has a real metered verifier and private witness. Recovery custody expires with its Home key epoch and requires a fresh secret on renewal. This is a prerelease deterministic runtime boundary: .1 logs need their old client or explicit recreation/migration to a new .2 root; installing this release does not silently reinterpret history. General recursive composition and arbitrary private QuickJS/SQL proving remain unsupported.",
+      "docs_path": "/docs/INFORMATION_SHARING.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_wpgalw2izhz5bdm334otuper2t",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Verified information sharing and Home device authorization",
+        "summary": "Chronolog observations verify replay exports or a fixed transparent device proof, retain revocation evidence independently, and maintain target permissions. Home uses scoped device grants and epoch-bound key custody.",
+        "body": "The new session.observations API separates computation verification, source disclosure and target permissions. Source coverage joins across projections and can retract dependent outcomes. Home uses replay exports; the optional device-registry ZK profile has a real metered verifier and private witness. Recovery custody expires with its Home key epoch and requires a fresh secret on renewal. This is a prerelease deterministic runtime boundary: .1 logs need their old client or explicit recreation/migration to a new .2 root; installing this release does not silently reinterpret history. General recursive composition and arbitrary private QuickJS/SQL proving remain unsupported.",
+        "docs_path": "/docs/INFORMATION_SHARING.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1798848000000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-03-post-quantum-application-crypto",
       "date": "2026-12-03",
       "category": "security",

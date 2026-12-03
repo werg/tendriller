@@ -27,7 +27,7 @@ const { values } = parseArgs({ options: {
   'no-browser': { type: 'boolean' }, 'phone-cpu': { type: 'string', default: '0' }, seed: { type: 'string', default: '1' },
   'min-text': { type: 'string' }, 'max-text': { type: 'string' }, 'large-every': { type: 'string' }, 'large-bytes': { type: 'string' },
   'admit-batch': { type: 'string', default: '25' }, 'admit-concurrency': { type: 'string', default: '1' }, 'probe-admissions': { type: 'string', default: '1' }, 'visit-timeout': { type: 'string', default: '600000' },
-  'checkpoint-every': { type: 'string', default: '0' }, 'no-checkpoint': { type: 'boolean' }, 'pq-members': { type: 'string', default: 'all' },
+  'checkpoint-every': { type: 'string', default: '0' }, 'no-checkpoint': { type: 'boolean' },
 } });
 // The measured product build (dist/, server/public); the harness itself always runs from this checkout.
 const root = resolve(values.root ?? join(import.meta.dirname, '../../..'));
@@ -151,11 +151,10 @@ try {
   const streams = Array.from({ length: authorCount }, (_, index) => authorStream(plan, index));
   if (state.streams) for (const [index, count] of state.streams.entries()) { let left = count; while (left > 0) { const n = Math.min(left, 10_000); streams[index].next(n); left -= n; } }
   const peerSession = await import(pathToFileURL(join(world.app, 'node_modules/@chronolog/peer-session/index.mjs')).href);
-  const pqMembers = values['pq-members'] === 'all';
   async function syntheticMember() {
     const identity = await peerSession.createSigningIdentity();
     const wrap = await peerSession.createWrapKeyPair();
-    return { publicKey: identity.publicKey, wrapKey: wrap.publicKey };
+    return { publicKey: identity.publicKey, wrapKey: wrap.publicKey, };
   }
   const saveState = async () => { state.streams = streams.map(stream => stream.state.emitted); await writeFile(statePath, JSON.stringify(state)); };
 

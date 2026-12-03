@@ -86,7 +86,7 @@ test('malformed controls, foreign sessions, repeated receipts and early binary c
   for (const invalid of [
     sockets => sockets.reliable.receive(packet(1)),
     sockets => sockets.live.receive({ t: 'ready', version: 1, session, lane: 'live', peerId, remotePeerId: peerId }),
-    sockets => sockets.reliable.receive('x'.repeat(513)),
+    sockets => sockets.reliable.receive('x'.repeat(PEER_RELAY_LIMITS.controlBytes + 1)),
   ]) {
     const { relay, sockets } = fixture(); invalid(sockets);
     await assert.rejects(relay.ready); assert.equal(relay.signal.aborted, true);

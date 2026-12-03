@@ -25,7 +25,7 @@ const seed = device => ({ publicKey: device.identity.publicKey, wrapKey: device.
 const { createPageGenesis } = await mod('@tendriller/core/session/admission.mjs');
 const hostKey = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
 const created = values.raw ? await ps.createLogGenesis({ creator: { ...seed(a), administrator: true, publisher: true }, members: [seed(b)], privateLog: true, imports, topics })
-  : await createPageGenesis({ identity: a.identity, wrapKey: a.wrapKey.publicKey,  hostKey, imports, topics });
+  : await createPageGenesis({ identity: a.identity, wrapKey: a.wrapKey.publicKey, hostKey, imports, topics });
 const open = device => ps.createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, definition, epochKeys: new Map([[0, created.epoch0Key]]) });
 const s = await open(a);
 if (values.fanin) {
@@ -35,7 +35,7 @@ if (values.fanin) {
   const writers = Number(values.fanin), chunk = Number(values.chunk);
   const devices = [];
   for (let i = 0; i < writers; i++) { const d = await openDevice(`w${i}`); devices.push(d);
-    await (await s.admitMember({ publicKey: d.identity.publicKey, wrapKey: d.wrapKey.publicKey,  reader: true, writer: true })).materialized(); }
+    await (await s.admitMember({ publicKey: d.identity.publicKey, wrapKey: d.wrapKey.publicKey, reader: true, writer: true })).materialized(); }
   const control = await s.exportFacts();
   const sessions = await Promise.all(devices.map(async d => { const w = await open(d); await w.mergeFacts({ ...control, retentions: [], evidence: [] }); return w; }));
   const streams = sessions.map((_, i) => authorStream({ seed: 1 }, i));
@@ -78,7 +78,7 @@ if (values.fanin) {
 if (values.interleave) {
   // Two writers author concurrently and exchange their new envelopes after every batch (as two
   // authors syncing through the host do): measures undo/redo of interleaved author timestamps.
-  await (await s.admitMember({ publicKey: b.identity.publicKey, wrapKey: b.wrapKey.publicKey,  reader: true, writer: true })).materialized();
+  await (await s.admitMember({ publicKey: b.identity.publicKey, wrapKey: b.wrapKey.publicKey, reader: true, writer: true })).materialized();
   const r = await open(b);
   const control = await s.exportFacts(); await r.mergeFacts({ ...control, retentions: [], evidence: [] });
   const streams = [authorStream({ seed: 1 }, 0), authorStream({ seed: 1 }, 1)], sessions = [s, r];
@@ -137,7 +137,7 @@ for (let done = 0; done < total; done += batch) {
 }
 console.log(JSON.stringify({ authored: total, ms: Math.round(performance.now() - t0), counters: ps.perfCounters?.() }));
 if (values.merge) {
-  if (!values.raw) await (await s.admitMember({ publicKey: b.identity.publicKey, wrapKey: b.wrapKey.publicKey,  reader: true, writer: true })).materialized();
+  if (!values.raw) await (await s.admitMember({ publicKey: b.identity.publicKey, wrapKey: b.wrapKey.publicKey, reader: true, writer: true })).materialized();
   const facts = await s.exportFacts();
   const r = await open(b);
   const m0 = performance.now();

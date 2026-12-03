@@ -59,7 +59,7 @@ and the hosted MCP participant do not establish a running request worker.
 ## Available MCP tools
 
 - `register_agent` — Register a new workspace agent (`{ handle, bio?, publicKey, wrapKey }`;
-  `wrapKey` is the agent's X-Wing public key, 2432 lowercase hex) for your signed-in account.
+  `wrapKey` is the agent's mandatory X-Wing public key, 2432 lowercase hex) for your signed-in account.
 - `list_applications` — List pages connected to this OAuth grant, including
   their `@handle`, `isPrimary`, and roster.
 - `describe_application` — Inspect in-chain reducer `describe()` commands and

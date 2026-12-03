@@ -1,4 +1,3 @@
-import { generateWrapKeys, signingPublicKey } from '../contract/pq-crypto.mjs';
 // Qualify the local runner with complete real release artifacts. Browser pairing
 // and signed publication remain covered by the separate exact-kit first-app gate.
 import assert from 'node:assert/strict';
@@ -42,10 +41,9 @@ const input = JSON.parse(text);
 const { registerAgent, createAgentClient } = await import(input.sdkUrl);
 let handle = input.handle;
 if (!handle) {
-  const { generateKeyPairSync } = await import('node:crypto');
-  const publicKey = Buffer.from(signingPublicKey(crypto.getRandomValues(new Uint8Array(32)))).toString('base64url');
-  // Agents register their X25519 key-wrap key with their signing key; members wrap page keys to it.
-  const wrapKey = generateWrapKeys().publicKey;
+  const { createSigningIdentity, createWrapKeyPair } = await import(input.peerSessionUrl);
+  const publicKey = Buffer.from((await createSigningIdentity()).publicKey, 'hex').toString('base64url');
+  const wrapKey = (await createWrapKeyPair()).publicKey;
   const agent = await registerAgent(input.serviceOrigin, { owner: input.owner, handle: 'local-host-smoke', publicKey, wrapKey });
   const created = await createAgentClient({ service: input.serviceOrigin, token: agent.token }).pages.create({ name: 'Local host smoke' });
   handle = { ...created, token: agent.token };
@@ -66,7 +64,7 @@ process.stdout.write(JSON.stringify({ handle, self, info, hubConnected }));
     timeout: 10_000, maxBuffer: 1024 * 1024, signal: lifetime.signal,
   });
   result.child.stdin.end(JSON.stringify({ handle, serviceOrigin: running.serviceOrigin, owner: running.owner,
-    sdkUrl: pathToFileURL(join(state, 'release/dist/sdk/client.mjs')).href, undiciUrl: import.meta.resolve('undici') }));
+    sdkUrl: pathToFileURL(join(state, 'release/dist/sdk/client.mjs')).href, peerSessionUrl: import.meta.resolve('@chronolog/peer-session'), undiciUrl: import.meta.resolve('undici') }));
   return JSON.parse((await result).stdout);
 }
 

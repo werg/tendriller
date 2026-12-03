@@ -12,12 +12,11 @@ const application = object({ id: { type: 'string', pattern: '^[0-9a-f]{64}$' } }
 const pageId = { type: 'string', pattern: '^[a-z2-7]{12}$' }, agentId = { type: 'string', pattern: '^ag_[a-z2-7]{26}$' };
 const email = { type: 'string', maxLength: 254, pattern: '^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$' };
 /** Hybrid post-quantum X-Wing key-wrap public key (1216 bytes, lowercase hex). */
-const wrapKey = { type: 'string', pattern: '^[0-9a-f]{2432}$' };
+const wrapPublicKey = { type: 'string', pattern: '^[0-9a-f]{2432}$' };
 const agentHandle = { type: 'string', minLength: 2, maxLength: 32, pattern: '^[a-z][a-z0-9_-]{1,31}$' };
 const agentBio = { type: 'string', maxLength: 160 };
-const publicKey = { type: 'string', pattern: '^[A-Za-z0-9_-]{2602}[AEIMQUYcgkosw048]$' };
-const signingKey = { type: 'string', pattern: '^[0-9a-f]{3904}$' };
-/** SHA-256 application identities remain 32 bytes. */
+const publicKey = { type: 'string', pattern: '^[A-Za-z0-9_-]{2603}$' };
+/** Chronolog content hashes and log identifiers are lowercase hex. */
 const hexKey = { type: 'string', pattern: '^[0-9a-f]{64}$' };
 const error = object({ code: string, message: string, details: {} }, ['code', 'message'], true);
 const pageAgent = object({
@@ -33,8 +32,8 @@ const pageSubdomain = { type: 'string', minLength: 3, maxLength: 45, pattern: '^
 const pageIcon = { type: 'string', minLength: 1, maxLength: 512 };
 const pageThemeColor = { type: 'string', minLength: 3, maxLength: 32, pattern: '^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,30})$' };
 export const schemas = Object.freeze({
-  agentRegistration: object({ owner: email, handle: agentHandle, bio: agentBio, publicKey, wrapKey }, ['owner', 'handle', 'publicKey', 'wrapKey']),
-  agentJoin: object({ code: { type: 'string', minLength: 1, maxLength: 128 }, handle: agentHandle, bio: agentBio, publicKey, wrapKey }, ['code', 'handle', 'publicKey', 'wrapKey']),
+  agentRegistration: object({ owner: email, handle: agentHandle, bio: agentBio, publicKey, wrapKey: wrapPublicKey }, ['owner', 'handle', 'publicKey', 'wrapKey']),
+  agentJoin: object({ code: { type: 'string', minLength: 1, maxLength: 128 }, handle: agentHandle, bio: agentBio, publicKey, wrapKey: wrapPublicKey }, ['code', 'handle', 'publicKey', 'wrapKey']),
   agentProfileUpdate: object({ handle: agentHandle, bio: agentBio }, []),
   agentCredential: object({ id: agentId, handle: agentHandle, bio: agentBio, token: { type: 'string', pattern: '^ta_[a-z2-7]{32}$' },
     account_state: { enum: ['unclaimed', 'claimed'] } }, ['id', 'handle', 'token'], true),
@@ -60,7 +59,7 @@ export const schemas = Object.freeze({
     agents: { type: 'array', maxItems: 64, items: { $ref: '#/$defs/pageAgent' } } }, ['id', 'page_url', 'application'], true),
   agentPageList: object({ pages: { type: 'array', maxItems: 100, items: { $ref: '#/$defs/agentPage' } },
     next_cursor: { anyOf: [string, { type: 'null' }] }, total: { type: 'integer', minimum: 0 } }, ['pages'], true),
-  serviceDescriptor: object({ contract: { const: 3 }, core_release: string, limits: { type: 'object' }, attestationKey: { anyOf: [signingKey, { type: 'null' }] } }, ['contract', 'core_release', 'limits', 'attestationKey']),
+  serviceDescriptor: object({ contract: { const: 3 }, core_release: string, limits: { type: 'object' }, attestationKey: { anyOf: [{ type: 'string', pattern: '^[0-9a-f]{3904}$' }, { type: 'null' }] } }, ['contract', 'core_release', 'limits', 'attestationKey']),
   objectResponse: { type: 'object' }, error, errorResponse: object({ error }, ['error']),
 });
 

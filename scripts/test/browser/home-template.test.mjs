@@ -54,7 +54,7 @@ async function buildMockedHomeBundle() {
           subscribe(fn) { extListeners.add(fn); return () => extListeners.delete(fn); },
           async call(name, args) {
             if (name === 'admission.remove') { removedKeys.push(args[0]); return { removed: args[0] }; }
-            if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
+            if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
             return {};
           },
         },
@@ -123,7 +123,7 @@ async function buildMockedHomeBundle() {
 test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with Steward exit, merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
   const bundleJs = await buildMockedHomeBundle();
   const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home');
-  let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(64), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
+  let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
   let stewardExited = false;
 
   const server = createServer((req, res) => {

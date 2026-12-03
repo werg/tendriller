@@ -2,6 +2,7 @@
 // opened world (environment.mjs). Executors return a JSON-serializable result
 // that feeds the action's model effect, and may return `violations` they observe
 // directly (for example a draft lost across reload).
+import { measureDetailNavigation } from '../../scripts/harness/detail-navigation.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expectedRetainedText } from './text.mjs';
@@ -691,6 +692,13 @@ async function addNoteIn(world, page, params) {
 }
 
 Object.assign(EXECUTORS, {
+  async 'browser.detailNavigation'(world, runtime, params) {
+    const page = tabPage(runtime, params.profile, params.tab);
+    const result = await measureDetailNavigation(page, { selector: isSqlWorld(world) ? '#stock a.ds-item' : '#notes a.ds-item' });
+    sample(runtime, 'detail.open', result.openMs); sample(runtime, 'detail.close', result.closeMs);
+    return result;
+  },
+
   async 'browser.draftReload'(world, runtime, params) {
     const page = tabPage(runtime, params.profile, params.tab);
     const field = isSqlWorld(world) ? '#bin-id' : '#note';
@@ -945,9 +953,13 @@ export async function readTabState(page) {
       const ready = c?.dataset.ready === 'author' ? 'Local signing and storage ready' : c?.dataset.ready === 'read' ? 'Read-only access (admitted)' : 'Not ready';
       return { peer: c ? `${ready} · ${c.dataset.peers ?? 0} connected peers · database ${c.dataset.database ?? ''}` : null,
         data: n?.dataset.snapshot ? `${n.textContent} · local snapshot ${n.dataset.snapshot} · ${n.dataset.current === 'true' ? 'revisable' : '— not current'}` : n?.textContent ?? null }; };
+    let publicationUpdate = null;
+    const offUpdate = window.tendril?.publication?.onUpdate?.(value => { publicationUpdate = value; });
+    offUpdate?.();
     const lines = notesLines(isSql);
     const peerEl = { textContent: lines.peer };
     return {
+      publicationUpdate,
       peer: lines.peer,
       data: lines.data,
       viewError: viewError && !viewError.hidden ? viewError.textContent : null,

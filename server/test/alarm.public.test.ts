@@ -1,3 +1,4 @@
+import { testPeerId } from './helpers';
 import { expect, it } from 'vitest';
 import { PEER_RELAY_PROTOCOL } from '../../contract/relay.mjs';
 import { advance, api, create, inDO } from './helpers';
@@ -5,7 +6,7 @@ import { DAY } from '../src/limits';
 
 it('leaves failed maintenance to the alarm retry and reconciles pending deadlines after recovery', async () => {
   const page = await create({ listener: false });
-  const query = new URLSearchParams({ channel: 'alarm-recovery', peerId: 'ab'.repeat(32), remotePeerId: 'cd'.repeat(32), lane: 'reliable' });
+  const query = new URLSearchParams({ channel: 'alarm-recovery', peerId: testPeerId('left'), remotePeerId: testPeerId('right'), lane: 'reliable' });
   const response = await api(page, 'GET', `peers/relay?${query}`, undefined,
     { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RELAY_PROTOCOL });
   expect(response.status).toBe(101);

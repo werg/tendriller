@@ -71,7 +71,7 @@ async function publisher(h: Handle) {
   const created = await createLogGenesis({
     creator: {
       publicKey: author.publicKey,
-      wrapKey: '11'.repeat(32),
+      wrapKey: '11'.repeat(1216),
       reader: true,
       writer: true,
       administrator: true,

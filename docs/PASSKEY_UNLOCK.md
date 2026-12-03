@@ -2,7 +2,12 @@
 
 A passkey lets the owner's new devices open a private page at once, even when the agent program and every other device are offline. It is optional and never required: without it (or in a browser without WebAuthn PRF), a new device waits for an online member, usually the agent, exactly as before.
 
-The design and its threat analysis are in [Self-admission of an owner's own devices](design/SELF_ADMISSION.md). This page describes what is implemented (v1, client-only, no Chronolog change).
+The design and its threat analysis are in [Self-admission of an owner's own devices](design/SELF_ADMISSION.md). The account/page passkey flow below remains client-driven. Home uses a separate verified sharing and custody protocol described at the end of this guide.
+
+The PRF-derived application keys are ML-DSA-65 and X-Wing. That does not change
+the authenticator's assertion algorithm or the passkey provider's synchronization
+and account-recovery security. The selected broker and authenticator remain
+inside the trust boundary; see [Post-quantum application security](POST_QUANTUM_SECURITY.md).
 
 ## What the person sees
 
@@ -21,7 +26,7 @@ The design and its threat analysis are in [Self-admission of an owner's own devi
 
    The `chronolog/admission` reducer already lets a reader admit a host-attested owner device with exactly the owner grant, and `chronolog/groups` lets the member's `admittedBy` (the keyring) write its boxes. The host replays the operation blind and serves the device's mailbox from then on.
 
-The new device then catches up on data like any admitted device. On loopback the admission took about 0.3 s after the tap (`scripts/test/browser/passkey-unlock.test.mjs`).
+The new device then catches up on data like any admitted device. Qualify admission latency with the exact current ML-DSA-65/X-Wing archives and browser; earlier loopback measurements do not measure this cryptographic format.
 
 ## Account-wide or per page
 
@@ -66,4 +71,10 @@ In the page owner the admission extension exposes `admission.keyring.status`, `a
 
 ## Personal Home recovery
 
-A personal Home stores one random recovery credential per enrolled child in a key group restricted to the Home owner and their agents. Organization Home links are directory bookmarks. Run `tendril home link <slug>` to enroll a child and `tendril home rotate <slug>` to replace its credential and revoke the previous reader keyring. Omit the slug to rotate all registered children. If a child is unavailable, the CLI identifies it so you can retry it individually. Removing a bookmark affects the directory only. To revoke Home access entirely, remove the child’s Home keyring through Devices and access.
+A personal Home stores a fresh child recovery credential in its owner-only encrypted recovery group. Home admission now requires independently verified, target-specific device evidence. The credential supplies key custody; it does not establish permission by itself.
+
+The child's Home keyring is conditional on the exact current recovery-group epoch and key commitment. A Home removal rotates that group and invalidates the old custodian. Fresh target epochs exclude the retired keyring after rotation repair. Renew Home unlock with a fresh secret from a currently authorized target administrator and Home device; never rebind an old credential to a new epoch. Until renewal, a brand-new child device may need a current target key holder. Admitted browsers keep their local reads, writes and offline behavior.
+
+Use `tendril home link <slug>`, `tendril home rotate <slug>`, or the Home page's enrollment/renewal action. Existing enrolled links also expose renewal. Organization Home links remain directory bookmarks. Removing a bookmark does not revoke a separate target relationship. Explicit target administrators, agents and independently configured recovery grants remain separately governed.
+
+See [verified information sharing](INFORMATION_SHARING.md) for proof, disclosure, revocation, source-coverage and prerelease runtime boundaries.

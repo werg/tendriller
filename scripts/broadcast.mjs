@@ -48,7 +48,7 @@ Set BROADCAST_ADMIN_TOKEN in the environment (or pass --token) for publish/revok
 }
 
 if (cmd === 'keygen') {
-  const { kid, publicKey, privateKey } = await generateBroadcastKeyPair({
+  const { kid, privateKey } = await generateBroadcastKeyPair({
     ...(typeof flags.kid === 'string' ? { kid: flags.kid } : {}),
   });
   console.log(JSON.stringify({

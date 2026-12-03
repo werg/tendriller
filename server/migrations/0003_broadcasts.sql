@@ -14,7 +14,7 @@ CREATE TABLE system_broadcasts (
   dismissible INTEGER NOT NULL DEFAULT 1,
   issuer TEXT NOT NULL,
   payload_json TEXT NOT NULL,
-  signature_alg TEXT NOT NULL,
+  signature_alg TEXT NOT NULL CHECK (signature_alg = 'ML-DSA-65'),
   signature_kid TEXT NOT NULL,
   signature_b64 TEXT NOT NULL,
   created_by TEXT NOT NULL,
@@ -28,8 +28,8 @@ CREATE INDEX system_broadcasts_active ON system_broadcasts(revoked_at, expires_a
 
 CREATE TABLE broadcast_keys (
   kid TEXT PRIMARY KEY,
-  public_key TEXT NOT NULL,
-  private_key TEXT,
+  public_key_json TEXT NOT NULL,
+  private_key_json TEXT,
   active INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   retired_at INTEGER

@@ -1,3 +1,6 @@
+import { readSocketAttachment } from '../src/socket-state';
+import { testPeerId, stub } from './helpers';
+import { evictDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import { advance, api, apiJson, create, inDO, req, runAlarm, type Handle } from './helpers';
 import { createPeerRendezvous, PEER_RENDEZVOUS_LIMITS as LIMITS, PEER_RENDEZVOUS_PROTOCOL } from '../../contract/peers.mjs';
@@ -15,8 +18,8 @@ it('exposes real authenticated rendezvous and observed host traffic to independe
     discoveryUpgrades: 0, discoverySentBytes: 0, discoveryReceivedBytes: 0, invitationUpgrades: 0, invitationSentBytes: 0, invitationReceivedBytes: 0, relayUpgrades: 0, relaySentBytes: 0, relayReceivedBytes: 0 });
   const bootstrap = { version: 2, endpoints: [] };
   expect((await page.ownerApi('PUT', 'peers/bootstrap', bootstrap)).status).toBe(200);
-  const a = createPeerRendezvous(page.rendezvousSocket('public-pair', 'agent'));
-  const b = createPeerRendezvous(guest.rendezvousSocket('public-pair', 'guest'));
+  const a = createPeerRendezvous(page.rendezvousSocket('public-pair', testPeerId('agent')));
+  const b = createPeerRendezvous(guest.rendezvousSocket('public-pair', testPeerId('guest')));
   try {
     const [ready] = await Promise.all([a.ready, b.ready]);
     const offerer = ready.role === 'offerer' ? a : b, answerer = offerer === a ? b : a;
@@ -38,7 +41,7 @@ it('exposes real authenticated rendezvous and observed host traffic to independe
   } finally { a.close(); b.close(); }
 });
 async function open(h: Handle, channel: string, peerId: string, page = false) {
-  const path = `peers/rendezvous?${new URLSearchParams({ channel, peerId })}`;
+  const path = `peers/rendezvous?${new URLSearchParams({ channel, peerId: testPeerId(peerId) })}`;
   const response = page ? await req(`${h.page_url}_tendril/${path}`, { headers }) : await api(h, 'GET', path, undefined, headers);
   expect(response.status).toBe(101);
   const socket = response.webSocket!;
@@ -79,6 +82,7 @@ it('requires the dedicated relay route and protocol for binary peer transport', 
     { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'tendriller.peer.v1' })).status).toBe(404);
   expect((await api(h, 'GET', 'peers/rendezvous?channel=x&peerId=y', undefined,
     { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'tendriller.peer.v1' })).status).toBe(400);
+  expect((await api(h, 'GET', 'peers/rendezvous?channel=x&peerId=y', undefined, headers)).status).toBe(400);
 });
 
 it('serves current resident introductions in peer HTML without exposing them to display links', async () => {
@@ -111,10 +115,10 @@ it('does not register hosted application devices or sockets for a peer page', as
 it('isolates pairs and closes an incomplete rendezvous when either participant leaves', async () => {
   const h = await create({ listener: false });
   const first = await open(h, 'channel', 'first');
-  expect((await api(h, 'GET', 'peers/rendezvous?channel=channel&peerId=first', undefined, headers)).status).toBe(409);
+  expect((await api(h, 'GET', `peers/rendezvous?channel=channel&peerId=${testPeerId('first')}`, undefined, headers)).status).toBe(409);
   const second = await open(h, 'channel', 'second');
   await Promise.all([first.connection.ready, second.connection.ready]);
-  expect((await api(h, 'GET', 'peers/rendezvous?channel=channel&peerId=third', undefined, headers)).status).toBe(409);
+  expect((await api(h, 'GET', `peers/rendezvous?channel=channel&peerId=${testPeerId('third')}`, undefined, headers)).status).toBe(409);
   first.connection.close(); expect((await second.closed).code).toBe(1013);
 });
 
@@ -160,6 +164,26 @@ it('rechecks the recipient host credential before forwarding an introduction', a
   page.connection.close();
 });
 
+it('resolves full rendezvous identities after hibernation and still fences revoked principals', async () => {
+  const h = await create({ listener: false });
+  const first = await open(h, 'hibernate', 'first'), second = await open(h, 'hibernate', 'second');
+  try {
+    await Promise.all([first.connection.ready, second.connection.ready]);
+    await evictDurableObject(stub(h.id));
+    await inDO(h.id, t => {
+      const sockets = t.ctx.getWebSockets('rendezvous');
+      expect(sockets.map(ws => readSocketAttachment(t, ws)?.peerId).sort()).toEqual([testPeerId('first'), testPeerId('second')].sort());
+      for (const ws of sockets) expect(new TextEncoder().encode(JSON.stringify(ws.deserializeAttachment())).byteLength).toBeLessThan(2048);
+    });
+    await first.connection.send(offer);
+    expect((await second.connection.messages[Symbol.asyncIterator]().next()).value).toEqual(offer);
+    await inDO(h.id, t => t.db.run('DELETE FROM agent_grants'));
+    await second.connection.send(answer);
+    expect((await second.closed).code).toBe(4003);
+    expect(first.connection.stats.receivedDescriptions).toBe(0);
+  } finally { first.connection.close(); second.connection.close(); }
+});
+
 it('expires stalled sessions through the Durable Object alarm without client heartbeats', async () => {
   const h = await create({ listener: false });
   const first = await open(h, 'expires', 'first');
@@ -174,7 +198,7 @@ it('ignores delayed messages and close events from a retired pair after channel 
   const oldFirst = await open(h, 'reused', 'first'), oldSecond = await open(h, 'reused', 'second');
   const [old] = await Promise.all([oldFirst.connection.ready, oldSecond.connection.ready]);
   let retired!: WebSocket;
-  await inDO(h.id, t => { retired = t.ctx.getWebSockets('rendezvous').find(ws => ws.deserializeAttachment().peerId === 'first')!; });
+  await inDO(h.id, t => { retired = t.ctx.getWebSockets('rendezvous').find(ws => readSocketAttachment(t, ws)?.peerId === testPeerId('first'))!; });
   oldFirst.connection.close(); await Promise.all([oldFirst.closed, oldSecond.closed]);
   const first = await open(h, 'reused', 'first'), second = await open(h, 'reused', 'second');
   const [current] = await Promise.all([first.connection.ready, second.connection.ready]);
@@ -194,7 +218,7 @@ it('bounds authorization work and forwards no pending description after a repeat
   const first = await open(h, 'pending', 'first'), second = await open(h, 'pending', 'second');
   const [a] = await Promise.all([first.connection.ready, second.connection.ready]);
   await inDO(h.id, async t => {
-    const sender = t.ctx.getWebSockets('rendezvous').find(ws => ws.deserializeAttachment().peerId === 'first')!;
+    const sender = t.ctx.getWebSockets('rendezvous').find(ws => readSocketAttachment(t, ws)?.peerId === testPeerId('first'))!;
     const frame = JSON.stringify({ t: 'description', session: a.session, description: offer });
     await Promise.all([t.webSocketMessage(sender, frame), t.webSocketMessage(sender, frame)]);
   });
@@ -209,7 +233,7 @@ it('retires both endpoints when asynchronous host authorization fails', async ()
   const [a] = await Promise.all([first.connection.ready, second.connection.ready]);
   await inDO(h.id, async t => {
     const original = t.env.ACCOUNTS;
-    const sender = t.ctx.getWebSockets('rendezvous').find(ws => ws.deserializeAttachment().peerId === 'first')!;
+    const sender = t.ctx.getWebSockets('rendezvous').find(ws => readSocketAttachment(t, ws)?.peerId === testPeerId('first'))!;
     t.env.ACCOUNTS = { prepare() { throw new Error('Injected account storage failure'); } } as unknown as D1Database;
     try { await t.webSocketMessage(sender, JSON.stringify({ t: 'description', session: a.session, description: offer })); }
     finally { t.env.ACCOUNTS = original; }
@@ -222,7 +246,7 @@ it('retires both endpoints when asynchronous host authorization fails', async ()
 it('delivers invitations to the replacement listener even while the previous socket is still half-open', async () => {
   const { createPeerInvitationListener, PEER_INVITATION_PROTOCOL } = await import('../../contract/invitations.mjs');
   const h = await create({ listener: false });
-  const peerA = 'a'.repeat(64), peerB = 'b'.repeat(64), instanceA = 'tab-aaaaaaaa', instanceB = 'tab-bbbbbbbb'; // the replacement is the same connection: same peer and instance
+  const peerA = testPeerId('a'), peerB = testPeerId('b'), instanceA = 'tab-aaaaaaaa', instanceB = 'tab-bbbbbbbb'; // the replacement is the same connection: same peer and instance
   const invHeaders = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_INVITATION_PROTOCOL };
   const r1 = await req(`${h.page_url}_tendril/peers/invitations?peerId=${peerA}&instance=${instanceA}`, { headers: invHeaders });
   expect(r1.status).toBe(101);

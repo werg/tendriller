@@ -9,7 +9,7 @@ const targetItem = { type: 'string', minLength: 1, maxLength: 3904 };
 export const agentRequestTopics = Object.freeze(['agent/message', 'agent/receipt']);
 export const agentBusTopics = agentRequestTopics;
 
-/** Normalize a 1952-byte ML-DSA-65 public key from hex or base64url/base64 to 3904 lowercase hex characters. */
+/** Normalize a 3904-char hex or 1952-byte base64url/base64 ML-DSA-65 public key to lowercase hex. */
 export function normalizePublicKeyHex(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -377,9 +377,7 @@ const positiveMs = value => Number.isSafeInteger(value) && value > 0;
  * Announcements are sent only while at least one peer is connected.
  */
 export function announceAgentPresence(session, {
-  // The authenticated frame already identifies the signer. Keep this worker-local
-  // label bounded instead of repeating its 1,952-byte public key in each payload.
-  consumerId = 'agent',
+  consumerId = session?.identity?.publicKey,
   runId = crypto.randomUUID(),
   role = 'agent',
   topics = ['chat'],
@@ -713,7 +711,7 @@ export async function streamAgentReply(session, {
   signal,
 }) {
   if (!session?.signals) throw Error('AGENT_STREAM_SESSION_REQUIRED');
-  if (typeof messageAuthor !== 'string' || !/^[a-f0-9]{3904}$/u.test(messageAuthor) || !presenceText(messageOperationId, 512)) throw Error('AGENT_STREAM_REFERENCE_INVALID');
+  if (!presenceText(messageAuthor) || !presenceText(messageOperationId, 512)) throw Error('AGENT_STREAM_REFERENCE_INVALID');
   const payload = {
     messageAuthor,
     messageOperationId,
@@ -723,7 +721,7 @@ export async function streamAgentReply(session, {
     atMs: Date.now(),
   };
   const encoder = new TextEncoder();
-  while (encoder.encode(JSON.stringify(payload)).length > 9 * 1024) {
+  while (encoder.encode(JSON.stringify(payload)).length > 12 * 1024) {
     if (!payload.text.length) throw Error('AGENT_STREAM_TOO_LARGE');
     payload.text = Array.from(payload.text).slice(0, Math.floor(Array.from(payload.text).length * 0.8)).join('');
   }

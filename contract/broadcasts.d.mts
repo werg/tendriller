@@ -26,12 +26,14 @@ export declare const BROADCAST_LIMITS: Readonly<{
 
 export interface BroadcastPublicKey {
   kid: string;
-  algorithm: 'ML-DSA-65';
+  alg: 'ML-DSA-65';
+  /** Canonical lowercase hex encoding of the 1,952-byte public key. */
   publicKey: string;
 }
 
 export interface BroadcastPrivateKey extends BroadcastPublicKey {
-  privateSeed: string;
+  /** Canonical lowercase hex encoding of the 32-byte private seed. */
+  seed: string;
 }
 
 export interface BroadcastAction {
@@ -143,7 +145,7 @@ export interface BroadcastFeedResult {
 
 export declare function canonicalizeBroadcastPayload(value: unknown): string;
 export declare function broadcastSigningBytes(payload: BroadcastPayload): Uint8Array;
-export declare function validateBroadcastKey(jwk: unknown): jwk is BroadcastPublicKey;
+export declare function validateBroadcastKey(key: unknown): key is BroadcastPublicKey;
 export declare function publicBroadcastKeyFromPrivate(privateKey: BroadcastPrivateKey): BroadcastPublicKey;
 export declare function generateBroadcastKeyPair(options?: { kid?: string }): Promise<{ kid: string; publicKey: BroadcastPublicKey; privateKey: BroadcastPrivateKey }>;
 export declare function signBroadcastPayload(payload: BroadcastPayload, privateKey: BroadcastPrivateKey): Promise<SignedBroadcast>;
