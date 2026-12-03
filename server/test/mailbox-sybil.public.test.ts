@@ -1,8 +1,6 @@
-// Open-write pages are free-for-all chronologs. Anonymous ops enter the log with full effect; hot
-// storage is protected by one pooled anonymous share with per-author sub-shares (anonymous writes
-// evict only inside the pool, spilling to the archive), and the archive is bounded by history
-// closing: a member device (never the host) periodically signs a closed frontier, behind which
-// anonymous op bytes are evicted from hot storage and from R2 segments. Member ops stay archived.
+// Open-write pages share bounded hot storage across anonymous authors. Spilled operations remain
+// retrievable in the archive: a member-signed history frontier controls late-operation inclusion,
+// never authorizes deleting original computation evidence or trusting a serialized state.
 import { describe, expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
@@ -11,8 +9,10 @@ import {
 } from '@chronolog/peer-session';
 import { decodeDerivationNode, decodeOperationCore, derivationInput, MemoryBytesStore, parseCasRef } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
+import { createPeersClient } from '../../contract/peers.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { closeHistoryOnce, restampExcluded } from '../../session/history-closing.mjs';
+import { acquireHostSync } from '../../session/host-sync.mjs';
 import { MAILBOX_SHARES } from '../src/capacity';
 import { readControlState } from '../src/control-replay';
 import type { ControlState } from '../src/control-state';
@@ -33,6 +33,24 @@ async function syncWithHost(h: Handle, session: ApplicationSession, { anonymous 
     })) as typeof fetch,
   });
   try { return await link.synchronize(); } finally { link.close(); }
+}
+
+/** Unlike raw Chronolog sync, the Tendriller link also retrieves archived originals. */
+async function syncRetainedHistory(h: Handle, session: ApplicationSession, anonymous = false) {
+  const base = `${h.page_url}_tendril`;
+  const transport = ((url: string, init?: RequestInit) => req(String(url), {
+    ...init, anonymous, headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: origin(h) },
+  })) as typeof fetch;
+  const peers = createPeersClient({ base, fetch: transport, request: async (path, options) => {
+    const response = await transport(`${base}/${path}`, {
+      method: options?.method ?? 'GET', signal: options?.signal,
+      ...(options?.body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options.body) }),
+    });
+    if (!response.ok) throw new Error(`Peer request ${path}: ${response.status}`);
+    return response.json();
+  } });
+  const link = acquireHostSync(session, peers);
+  try { await link.synchronize(); await link.synchronize(); } finally { link.release(); }
 }
 
 /** A public open-write page whose admin device signs the history-closing frontier. */
@@ -67,7 +85,7 @@ const count = (session: ApplicationSession, authorTimestampMs?: bigint) =>
 const authorOf = (bytes: Uint8Array) => bytesToHex(decodeOperationCore(decodeSignedOperation(bytes).coreBytes).author);
 
 describe('history closing on open-write pages', () => {
-  it('evicts a spammer\'s anonymous ops behind the member-signed frontier from hot storage and R2; member ops stay; late ops are refused and re-stamped; a fresh device converges', async () => {
+  it('retains anonymous and member originals across a signed frontier; late ops are refused and re-stamped; cold devices independently converge', async () => {
     const { h, admin, adminIdentity, adminKey, open } = await openWritePage();
     const { dev: spamDev, session: spam } = await open();
     const spamKey = spamDev.identity.publicKey;
@@ -119,16 +137,15 @@ describe('history closing on open-write pages', () => {
       // The frontier is signed by the member device, never by the host.
       expect(closed.evidence.some(e => e.includes(adminKey) && e.includes('coverageRef'))).toBe(true);
       if (closed.hostKey) expect(closed.evidence.some(e => e.includes(closed.hostKey!))).toBe(false);
-      // Anonymous bytes are gone from hot storage and R2 (segments rewritten, old objects deleted);
-      // their ids stay known.
+      // Closing history never destroys original computation evidence, including anonymous authors.
       expect(closed.spamRows).toHaveLength(5);
-      expect(closed.spamRows.every(row => row.spill === -1 && row.segment === null && new Uint8Array(row.raw).byteLength === 0)).toBe(true);
-      expect(closed.oldObjects.every(exists => !exists)).toBe(true);
-      expect(closed.authorsInR2).not.toContain(spamKey);
+      expect(closed.spamRows.every(row => row.spill !== -1 && (row.segment !== null || new Uint8Array(row.raw).byteLength > 0))).toBe(true);
+      expect(closed.oldObjects.every(exists => exists)).toBe(true);
+      expect(closed.authorsInR2.filter(author => author === spamKey)).toHaveLength(5);
       // Member ops are unaffected: all four still held, the three old ones still in R2.
       expect(closed.memberHeld).toBe(4);
       expect(closed.authorsInR2.filter(a => a === adminKey).length).toBeGreaterThanOrEqual(3);
-      expect(closed.coverage).toMatchObject({ dropped: 5, closedThroughMs: String(now - HOUR) });
+      expect(closed.coverage).toMatchObject({ dropped: 0, closedThroughMs: String(now - HOUR) });
 
       // A late anonymous op stamped before the frontier is refused by the host...
       await count(spam, BigInt(now - 2 * HOUR));
@@ -146,7 +163,7 @@ describe('history closing on open-write pages', () => {
       await syncWithHost(h, admin);
       expect(admin.topic('counter')).toBe(10);
 
-      // A fresh device boots from the admin's snapshot (the checkpoint) and converges.
+      // A fresh device receives a candidate snapshot, then independently replays retained originals.
       const snapshot = (await admin.exportMaterializedSnapshot())!;
       const uploaded = await req(`${h.page_url}_tendril/peers/snapshot`, {
         method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Origin: origin(h) }, body: snapshot,
@@ -157,22 +174,25 @@ describe('history closing on open-write pages', () => {
         const served = await req(`${h.page_url}_tendril/peers/snapshot`, { headers: { Origin: origin(h) } });
         expect(served.status).toBe(200);
         expect(await fresh.importMaterializedSnapshot(new Uint8Array(await served.arrayBuffer()))).toBe(true);
-        await syncWithHost(h, fresh, { anonymous: true });
+        await syncRetainedHistory(h, fresh, true);
         expect(fresh.topic('counter')).toBe(admin.topic('counter'));
       } finally { await fresh.close(); }
 
-      // A signer on a fresh device holds no covered signed facts. Its next checkpoint carries
-      // exactly the old set plus the suffix, using the admitted state as its replay input.
+      // A fresh signer must recover every covered original before it can extend the checkpoint.
+      // Prior signer assertions never become a state-only computation base.
       const resumedDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true, managedSigner: adminIdentity });
       const { session: resumed } = await open(resumedDevice);
       try {
         expect(await resumed.importMaterializedSnapshot(snapshot)).toBe(true);
-        expect(resumed.status.snapshot).toBeUndefined();
+        expect(resumed.status.snapshot).toBe('pending-verification');
         expect((await resumed.exportFacts()).publicOps).toHaveLength(0);
-        await syncWithHost(h, resumed);
+        await syncRetainedHistory(h, resumed);
         const first = resumed.admission.status();
         expect(first.includedOpIds.size).toBe(8);
-        expect((await resumed.exportFactsById('public', [...first.includedOpIds])).publicOps).toHaveLength(0);
+        expect((await resumed.exportFactsById('public', [...first.includedOpIds])).publicOps).toHaveLength(first.includedOpIds.size);
+        await resumed.settleProvisionalSnapshot();
+        expect(resumed.status.snapshot).toBeUndefined();
+        expect(resumed.topic('counter')).toBe(admin.topic('counter'));
         const timestamp = Date.now() + 1_000;
         expect((await count(resumed, BigInt(timestamp))).outcome).toBe('accepted');
         const next = await closeHistoryOnce(resumed, { now: timestamp + HOUR, lagMs: HOUR, cadenceMs: 1 });
@@ -182,10 +202,10 @@ describe('history closing on open-write pages', () => {
         expect(payload.coverageRef).toMatch(/^cas:sha256-/);
         const node = await resumed.cas.get(parseCasRef(payload.derivation.drvRef), 'public');
         const drv = decodeDerivationNode(node!.bytes);
-        expect(derivationInput(drv, 'state')).toMatch(/^cas:sha256-/);
+        expect(derivationInput(drv, 'state')).toBeUndefined();
         expect(derivationInput(drv, 'base')).toBeUndefined();
 
-        await syncWithHost(h, resumed);
+        await syncRetainedHistory(h, resumed);
         const host = await inDO(h.id, async t => {
           const state = (await readControlState(t))!;
           return { closed: state.control.admission.closedThroughMs, included: [...state.control.admission.includedOpIds] };

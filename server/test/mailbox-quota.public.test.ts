@@ -131,7 +131,7 @@ describe('a full private mailbox', () => {
       });
       const body = await upload.json() as any;
       expect(upload.status, JSON.stringify(body)).toBe(201);
-      expect(header.evidence).toEqual([]);
+      expect(header.evidence, 'history inclusion is retained for replay, not trusted as computed state').toEqual([evidence]);
       expect(body.compacted).toBe(0);
       const tombstoned = (await rows(h)).filter(row => !row.live).map(row => row.digest).sort();
       expect(tombstoned).toEqual([]);
