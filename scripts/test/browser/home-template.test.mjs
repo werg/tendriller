@@ -284,6 +284,8 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=@review-pilot');
       await page.waitForSelector('text=Acme Home');
       await page.waitForSelector('[data-action="account-sign-out"]');
+      assert.equal(await page.locator('a[data-action="account-sign-out"]').getAttribute('href'), 'https://tendriller.dev/auth/logout', 'account sign-out navigates to service confirmation');
+      assert.equal(await page.locator('form[action$="/auth/logout"]').count(), 0, 'Home never submits account logout across origins');
       assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');
 
       // 6. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
