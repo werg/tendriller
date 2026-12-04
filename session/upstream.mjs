@@ -13,7 +13,7 @@
 import { replayUpstreamRelease, bindUpstreamDescriptor, assertUpstreamApplicable } from './upstream-proof.mjs';
 import { createCrossLogWatcher } from '@chronolog/peer-session/browser';
 import { preparePublication, publicationFileHash } from './publication.mjs';
-import { publishPrivateRelease } from './private-publication.mjs';
+import { openPrivateRelease, publishPrivateRelease } from './private-publication.mjs';
 import { createSourceRepo, redactGitRemoteUrl } from './source.mjs';
 
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
@@ -21,6 +21,14 @@ const GIT_SHA_RE = /^[0-9a-f]{40}$/u;
 const HEX64_RE = /^[0-9a-f]{64}$/u;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const canonical=value=>JSON.stringify(value,(_key,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])):v);
+
+async function privateMirror(pageBaseUrl,fetcher,signal){
+  if(!pageBaseUrl)return undefined;
+  const {createCasMirrorClient}=await import('@chronolog/peer-session/mirror');
+  const base=new URL('_tendril',pageBaseUrl.endsWith('/')?pageBaseUrl:pageBaseUrl+'/').href;
+  return createCasMirrorClient(base,{fetch:(url,init)=>fetcher(url,{...init,credentials:'same-origin',...(signal?{signal}:{})})});
+}
 
 const fail = (code, message, detail = {}) => Object.assign(new Error(message), { code, ...detail });
 
@@ -246,9 +254,14 @@ export async function dryRunReducerUpgrade(session, remoteReducers, {
     const nextMod = binding?.module;
     const prevImp = prevMod ? localImports[prevMod] : null;
     const nextImp = nextMod ? remoteImports[nextMod] : null;
-    if (prevMod !== nextMod || prev.export !== binding?.export || prevImp !== nextImp) {
+    if (canonical(prev)!==canonical(binding) || prevImp !== nextImp) {
       changedTopics.push(topic);
     }
+  }
+  for(const topic of Object.keys(localTopics??{}))if(!topic.startsWith('$')&&!Object.hasOwn(remoteTopics,topic))changedTopics.push(topic);
+  // Dependencies can change behavior without changing a topic's direct binding.
+  if(canonical(localImports)!==canonical(remoteImports)||canonical(localReducers?.packages??{})!==canonical(remoteReducers?.packages??{})||canonical(localReducers?.bundle??null)!==canonical(remoteReducers?.bundle??null)){
+    for(const topic of Object.keys(remoteTopics))if(!topic.startsWith('$')&&!addedTopics.includes(topic)&&!changedTopics.includes(topic))changedTopics.push(topic);
   }
   if (!changedTopics.length && !addedTopics.length) {
     return { status: 'unchanged', compatible: true, changedTopics: [], addedTopics: [], blockedTopics: [], verifiedPackages: {}, error: null };
@@ -321,7 +334,7 @@ export async function dryRunReducerUpgrade(session, remoteReducers, {
         updates: [{topic:'$reducers',input:{
           imports: Object.fromEntries([...new Set([...changedTopics,...addedTopics].map(t=>remoteTopics[t]?.module).filter(Boolean))]
             .filter(module=>Object.hasOwn(remoteImports,module)).map(module=>[module,remoteImports[module]])),
-          topics: Object.fromEntries([...changedTopics,...addedTopics].map(topic=>[topic,remoteTopics[topic]])),
+          topics: Object.fromEntries([...changedTopics,...addedTopics].map(topic=>[topic,remoteTopics[topic]??null])),
         }}],
       });
       if (!sim || sim.ok !== true || sim.outcome !== 'accepted') {
@@ -438,7 +451,8 @@ export async function inspectUpstream(session, { upstream = null, configuration 
       reducerMigration,
     };
   }
-  if (!reducerMigration.compatible) {
+  // File-only updates cannot safely change the application reducer graph.
+  if (!reducerMigration.compatible || reducerMigration.status !== 'unchanged') {
     return {
       status: 'diverged',
       fastForwardEligible: false,
@@ -547,6 +561,12 @@ export async function applyFastForwardUpgrade(session, inspection, {
     throw fail(code, `Cannot fast-forward upgrade (status: ${inspection?.status ?? 'unknown'}).`);
   }
   const { remote, upstream } = inspection;
+  const assertReducerGraph=async()=>{
+    if(!remote.reducers)return;
+    const result=await dryRunReducerUpgrade(session,remote.reducers,{localReducers:await session.topic('$reducers'),localSeals:await session.topic('$seals')});
+    if(result.status!=='unchanged')throw fail('UPSTREAM_REDUCER_REVIEW_REQUIRED','Application code or schema changed. Prepare and review a complete update preview.');
+  };
+  await assertReducerGraph();
   await assertUpstreamApplicable(session, upstream, remote);
   onProgress({ step: 'fetch', message: `Downloading ${remote.files.length} verified release files…` });
 
@@ -620,6 +640,7 @@ export async function applyFastForwardUpgrade(session, inspection, {
   } catch { /* optional */ }
 
   await assertUpstreamApplicable(session, upstream, remote);
+  await assertReducerGraph();
   onProgress({ step: 'publish', message: encrypted ? 'Re-encrypting release for your key group…' : 'Signing and publishing verified release…' });
 
   const appId = configuration?.applicationId || session?.applicationId || null;
@@ -644,6 +665,7 @@ export async function applyFastForwardUpgrade(session, inspection, {
       entry: remote.entry || 'index.html',
       group,
       branch,
+      mirror:await privateMirror(pageBaseUrl,fetcher,signal),
       ...(remote.derivation ? { derivation: remote.derivation } : {}),
     });
     return finishWithWatchdog({
@@ -677,12 +699,14 @@ export async function applyFastForwardUpgrade(session, inspection, {
     treeRoot: prepared.treeRoot,
     ...(remote.derivation ? { derivation: remote.derivation } : {}),
   });
-  await pubOp?.materialized?.().catch(() => {});
+  const outcome=await pubOp.materialized();
+  if(outcome.outcome!=='accepted')throw fail('UPSTREAM_PUBLICATION_REJECTED',outcome.rejectionDetail||outcome.rejectionCode||'The page did not accept the update.');
 
   if (pageBaseUrl) {
-    const opBytes = pubOp?.opId && session.extensions?.call
-      ? await session.extensions.call('publication.publicOp', [pubOp.opId]).catch(() => null)
+    const opBytes = pubOp?.id && session.extensions?.call
+      ? await session.extensions.call('publication.publicOp', [pubOp.id])
       : null;
+    if(!opBytes)throw fail('UPSTREAM_PUBLICATION_BYTES_MISSING','The signed update is saved locally, but its upload bytes are unavailable. Retry after reconnecting.');
     if (opBytes) {
       const b64Op = typeof Buffer === 'function'
         ? Buffer.from(opBytes).toString('base64')
@@ -839,17 +863,11 @@ export async function rollbackToRelease(session, target, {
 } = {}) {
   if (!target?.treeRoot) throw fail('ROLLBACK_TARGET_INVALID', 'A rollback target with a verified treeRoot is required.');
   if (encrypted) {
-    const res = await session.publishPrivateRelease
-      ? await session.publishPrivateRelease({ branch, group, entry: target.entry || 'index.html', treeRoot: target.treeRoot, files: target.files ?? [] })
-      : await session.command?.(`chronolog.publications.${group}`, {
-          action: 'publish',
-          branch,
-          entry: target.entry || 'index.html',
-          treeRoot: target.treeRoot,
-          files: target.files ?? [],
-        });
-    if (appId) clearUpgradeWatchdog(appId, storage);
-    return { rolledBack: true, mode: 'encrypted', branch, treeRoot: target.treeRoot, revision: res?.revision ?? null };
+    const opened=await openPrivateRelease(session,target,{signal,eagerBytes:Infinity});
+    const files=[...opened.files].map(([path,file])=>({path,bytes:file.bytes,type:file.type}));
+    const result=await publishPrivateRelease(session,{files,entry:opened.entry,css:opened.css,params:opened.params,group,branch,mirror:await privateMirror(pageBaseUrl,fetcher,signal)});
+    if(appId)clearUpgradeWatchdog(appId,storage);
+    return {rolledBack:true,mode:'encrypted',branch,treeRoot:result.treeRoot,revision:result.revision};
   }
   if (typeof publishPublicRelease === 'function') {
     const receipt = await publishPublicRelease({ target, branch, rollback: true });
@@ -862,21 +880,24 @@ export async function rollbackToRelease(session, target, {
     files: Array.isArray(target.files) ? target.files : [],
     treeRoot: target.treeRoot,
   });
-  await pubOp?.materialized?.().catch(() => {});
-  if (pageBaseUrl && pubOp?.opId && session.extensions?.call) {
-    const opBytes = await session.extensions.call('publication.publicOp', [pubOp.opId]).catch(() => null);
+  const outcome=await pubOp.materialized();
+  if(outcome.outcome!=='accepted')throw fail('UPSTREAM_PUBLICATION_REJECTED',outcome.rejectionDetail||outcome.rejectionCode||'The page did not accept the restore.');
+  if (pageBaseUrl) {
+    const opBytes = pubOp?.id&&session.extensions?.call?await session.extensions.call('publication.publicOp', [pubOp.id]):null;
+    if(!opBytes)throw fail('UPSTREAM_PUBLICATION_BYTES_MISSING','The restore is saved locally, but its upload bytes are unavailable. Retry after reconnecting.');
     if (opBytes) {
       const b64Op = typeof Buffer === 'function'
         ? Buffer.from(opBytes).toString('base64')
         : btoa(String.fromCharCode(...new Uint8Array(opBytes)));
       const endpoint = new URL('_tendril/peers/publications', pageBaseUrl.endsWith('/') ? pageBaseUrl : `${pageBaseUrl}/`).href;
-      await fetcher(endpoint, {
+      const response=await fetcher(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({ action: 'publish', operation: b64Op, assets: {} }),
         signal,
-      }).catch(() => {});
+      });
+      if(!response.ok)throw fail('UPSTREAM_HOST_PUBLISH_FAILED',`The page saved the restore locally, but uploading it failed (${response.status}). Retry when connected.`);
     }
   }
   if (appId) clearUpgradeWatchdog(appId, storage);
@@ -997,42 +1018,40 @@ export async function promotePreviewBranch(session, {
       group,
     }, storage);
   }
-  // Best-effort: advance `refs/heads/<targetBranch>` and clean up preview ref in `chronolog/source`.
+  let sourceWarning=null;
   try {
-    const repo = createSourceRepo(session);
-    if (await repo.isInitialized()) {
-      const refs = await repo.refs();
-      const headSha = refs?.[`refs/heads/${branch}`];
-      if (headSha && typeof repo.updateRef === 'function') {
-        await repo.updateRef(`refs/heads/${targetBranch}`, headSha).catch(() => {});
-      }
-      if (typeof repo.deleteRef === 'function') {
-        await repo.deleteRef(`refs/heads/${branch}`).catch(() => {});
-      }
+    const repo=createSourceRepo(session);
+    if(await repo.isInitialized()){
+      const page=await repo.refs();
+      const preview=page.refs.find(ref=>ref.name===`refs/heads/${branch}`);
+      const target=page.refs.find(ref=>ref.name===`refs/heads/${targetBranch}`);
+      if(!preview)throw Error('Preview source branch is missing.');
+      if(preview.sha!==target?.sha)await repo.push({ref:`refs/heads/${targetBranch}`,newSha:preview.sha,expectedOldSha:target?.sha??null});
+      // Keep the preview ref as a recovery point; discarding is a separate reviewed action.
     }
-  } catch { /* optional */ }
+  }catch(error){sourceWarning=`Page published, but its source branch still needs attention: ${error.message}`;}
 
-  return { promoted: true, branch, targetBranch, treeRoot: info.release.treeRoot, revision: promoted.revision, previousRelease };
+  return { promoted: true, sourceWarning, branch, targetBranch, treeRoot: info.release.treeRoot, revision: promoted.revision, previousRelease };
 }
 
 /** Discard an `upgrade-*` preview branch (removes preview ref and unpublishes preview branch when supported). */
 export async function discardPreviewBranch(session, { branch, encrypted = false, group = 'default' } = {}) {
   if (!branch || branch === 'main') throw fail('PREVIEW_BRANCH_INVALID', 'Cannot discard main branch.');
-  let deletedRef = false;
-  try {
-    const repo = createSourceRepo(session);
-    if (await repo.isInitialized() && typeof repo.deleteRef === 'function') {
-      await repo.deleteRef(`refs/heads/${branch}`);
-      deletedRef = true;
+  const topicName=encrypted?`chronolog.publications.${group}`:'$publications';
+  const operation=await session.submit({updates:[{topic:topicName,input:{action:'deleteBranch',branch}}]});
+  const outcome=await operation.materialized();
+  if(outcome.outcome!=='accepted')throw fail('PREVIEW_DISCARD_REJECTED',outcome.rejectionCode||'The page refused to discard this preview.');
+  let deletedRef=false,sourceWarning=null;
+  try{
+    const repo=createSourceRepo(session);
+    if(await repo.isInitialized()){
+      const refs=await repo.refs();
+      const ref=refs.refs.find(item=>item.name===`refs/heads/${branch}`);
+      if(ref){await repo.deleteRef({ref:ref.name,expectedOldSha:ref.sha});deletedRef=true;}
     }
-  } catch { /* optional */ }
-  try {
-    const topicName = encrypted ? `chronolog.publications.${group}` : '$publications';
-    if (typeof session?.command === 'function') {
-      await session.command(topicName, { action: 'deleteBranch', branch }).catch(() => {});
-    }
-  } catch { /* optional */ }
-  return { discarded: true, branch, deletedRef };
+  }catch(error){sourceWarning=`Preview hidden, but its source ref still needs cleanup: ${error.message}`;}
+
+  return { discarded: true, branch, deletedRef, sourceWarning };
 }
 
 /**

@@ -83,6 +83,9 @@ test('a pinned official manifest permits fast-forward and rejects asset tamperin
   });
   assert.equal(inspection.status, 'fast-forward');
   assert.equal(inspection.fastForwardEligible, true);
+  await assert.rejects(applyFastForwardUpgrade({publishRelease:async()=>({materialized:async()=>({outcome:'rejected',rejectionCode:'publisher_required'})})},inspection,{fetcher:validFetcher}),error=>error.code==='UPSTREAM_PUBLICATION_REJECTED');
+  await assert.rejects(applyFastForwardUpgrade({publishRelease:async()=>({materialized:async()=>{throw Error('materialization disconnected');}})},inspection,{fetcher:validFetcher}),/materialization disconnected/);
+
 
   // Tampered file bytes MUST fail SHA-256 verification before publishing!
   await assert.rejects(
@@ -317,12 +320,9 @@ test('Item 3: preview branch detection, inspection, 1-click promote (with watchd
     },
     async publishRelease(payload) {
       publishedCalls.push(payload);
-      return { opId: '9'.repeat(64), revision: 4, materialized: async () => {} };
+      return { id: '9'.repeat(64), revision: 4, materialized: async () => ({outcome:'accepted'}) };
     },
-    async command(topic, payload) {
-      commands.push({ topic, payload });
-      return { ok: true };
-    },
+    async submit({updates}) { commands.push({topic:updates[0].topic,payload:updates[0].input});return {materialized:async()=>({outcome:'accepted'})}; },
   };
 
   const info = await inspectPreviewBranch(session, { branch: 'upgrade-upstream', baseBranch: 'main' });
@@ -380,7 +380,7 @@ test('Item 4: boot-failure watchdog lifecycle and append-only 1-click rollback',
     },
     async publishRelease(payload) {
       published.push(payload);
-      return { opId: '8'.repeat(64), revision: 3, materialized: async () => {} };
+      return { id: '8'.repeat(64), revision: 3, materialized: async () => ({outcome:'accepted'}) };
     },
   };
 
@@ -519,4 +519,52 @@ test('official creation arguments pass the real executable flag gate',()=>{
   const args=officialTemplateCreateArgs({id:'home',slug:'template-home',title:'Official Home'});
   try {execFileSync(process.execPath,['tools/cli/bin/tendril.mjs',...args,'--workspace','/nonexistent-official-publisher-test'],{stdio:'pipe'});assert.fail('expected absent workspace');}
   catch(error){assert.doesNotMatch(String(error.stderr),/does not accept|needs a value|Invalid arguments/);}
+});
+
+test('inspection escalates config-only reducer changes and removals instead of silently treating them as unchanged',async()=>{
+  const local={imports:{},topics:{notes:{module:'chronolog/sql',config:{mode:'one'}},extra:{module:'chronolog/sql'}}};
+  const remote={imports:{},topics:{notes:{module:'chronolog/sql',config:{mode:'two'}}}};
+  let input;
+  const result=await dryRunReducerUpgrade({simulate:async op=>{input=op;return {ok:true,outcome:'accepted'};}},remote,{localReducers:local});
+  assert.deepEqual(result.changedTopics,['notes','extra']);
+  assert.equal(input.updates[0].input.topics.extra,null);
+});
+
+
+test('a file-only update cannot replace application reducers or drop a local topic',async t=>{
+  const source=await upstreamProofWorld(t),target=await upstreamProofWorld(t);
+  const release=await source.publish('<title>Version two</title>');
+  const fetched=async url=>String(url).includes('_tendril/upstream/release')?jsonRes(release.descriptor):new Response(release.bytes);
+  const upstream={...source.spec,baseReleaseRev:1};
+  const inspection=await inspectUpstream(target.session,{upstream,fetcher:fetched});
+  assert.equal(inspection.fastForwardEligible,true,JSON.stringify({status:inspection.status,reason:inspection.blockedReason}));
+  const update=await target.session.updateReducers({topics:{notes:{module:'chronolog/sql'}}});
+  assert.equal((await update.materialized()).outcome,'accepted');
+  const changed=await inspectUpstream(target.session,{upstream,fetcher:fetched});
+  assert.equal(changed.fastForwardEligible,false);
+  assert.equal(changed.blockedReason,'reducer_migration_required');
+  await assert.rejects(applyFastForwardUpgrade(target.session,inspection,{fetcher:fetched}),error=>error.code==='UPSTREAM_REDUCER_REVIEW_REQUIRED');
+});
+
+test('restore checks acceptance, uploads operation.id, and keeps recovery available on upload failure',async()=>{
+  const target={treeRoot:'cas:sha256-'+ 'a'.repeat(64),entry:'index.html',files:[]};
+  await assert.rejects(rollbackToRelease({publishRelease:async()=>({materialized:async()=>({outcome:'rejected',rejectionCode:'publisher_required'})})},target),error=>error.code==='UPSTREAM_PUBLICATION_REJECTED');
+  let requested;
+  const session={publishRelease:async()=>({id:'b'.repeat(64),materialized:async()=>({outcome:'accepted'})}),extensions:{call:async(method,args)=>{requested={method,args};return new Uint8Array([1]);}}};
+  await assert.rejects(rollbackToRelease(session,target,{pageBaseUrl:'https://page.example/',fetcher:async()=>new Response('unavailable',{status:503})}),error=>error.code==='UPSTREAM_HOST_PUBLISH_FAILED');
+  assert.deepEqual(requested,{method:'publication.publicOp',args:['b'.repeat(64)]});
+});
+
+test('private restore uses the real private publication path and preserves verified file bytes',async t=>{
+  const {publishPrivateRelease,openPrivateRelease}=await import('../../session/private-publication.mjs');
+  const world=await upstreamProofWorld(t,{privateLog:true}),session=world.session;
+  await publishPrivateRelease(session,{files:[{path:'app.html',bytes:enc('<title>First</title>'),type:'text/html'}],entry:'app.html'});
+  const original=session.topic('chronolog.publications.default').branches.main.current;
+  await publishPrivateRelease(session,{files:[{path:'app.html',bytes:enc('<title>Second</title>'),type:'text/html'}],entry:'app.html'});
+  const restored=await rollbackToRelease(session,original,{encrypted:true});
+  assert.equal(restored.rolledBack,true);
+  const current=session.topic('chronolog.publications.default').branches.main.current;
+  const opened=await openPrivateRelease(session,current,{eagerBytes:Infinity});
+  assert.equal(new TextDecoder().decode(opened.files.get('app.html').bytes),'<title>First</title>');
+  assert.ok(Object.values(session.topic('$publications').retained).length>0);
 });

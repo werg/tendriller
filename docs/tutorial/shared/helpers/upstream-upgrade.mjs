@@ -105,7 +105,8 @@ export function mountUpgradePreviewBar(container, {
             pageBaseUrl: baseUrl,
             fetcher,
           });
-          toast(`Landed ${previewBranch} onto ${baseBranch} — opening ${baseBranch}…`);
+          if(res.sourceWarning){statusText.textContent=res.sourceWarning;toast(res.sourceWarning,{tone:'warn'});return;}
+          toast(`Published preview — opening ${baseBranch}…`);
           if (typeof onPromoted === 'function') await onPromoted(res);
           else setTimeout(() => navigateToMainBranch(detected.transport), 500);
         } catch (err) {
@@ -137,6 +138,7 @@ export function mountUpgradePreviewBar(container, {
             busy = true;
             try {
               const res = await discardPreviewBranch(session, { branch: previewBranch, encrypted, group });
+              if(res.sourceWarning){statusText.textContent=res.sourceWarning;toast(res.sourceWarning,{tone:'warn'});return;}
               toast(`Discarded ${previewBranch}`);
               if (typeof onDiscarded === 'function') await onDiscarded(res);
               else setTimeout(() => navigateToMainBranch(detected.transport), 350);
