@@ -28,7 +28,7 @@ Rather than inventing parallel mechanisms, this design connects primitives that 
 | Lossless Git commits, trees, refs, and `upstreamUrl` | `chronolog/source` (`createSourceRepo`, `git-remote-tendril`) | `session/source.mjs`, `docs/SELF_HOSTED_SOURCE.md` |
 | Fork lineage (`parentLogId`, clean/state/follow) | `forkPage`, `followParent` | `session/branches.mjs`, `docs/PAGE_BRANCHES.md` |
 | Attested build derivations & reusable outputs | `chronolog-drv/v2`, `$builders`, `chronolog-tree/v1` | `chronolog/docs/DERIVATIONS.md`, `/_tendril/cas/*` |
-| Safe in-place reducer upgrades & seal checks | `planReducerSync`, `dryRunReducerUpgrade`, `$seals` | `chronolog/docs/TEMPLATES.md` |
+| Reducer graph inspection & seal checks | `planReducerSync`, `dryRunReducerUpgrade`, `$seals` | `chronolog/docs/TEMPLATES.md` |
 | Private encrypted releases (in-browser Worker) | `preparePrivateRelease`, `publishPrivateRelease` | `session/private-publication.mjs` |
 | Verified cross-log projections | `session.observations`, `followObservation` | `chronolog/docs/SHARING.md`, `docs/INFORMATION_SHARING.md` |
 | Branch preview URLs over live state | `$publications` v2 (`P~<branch>/`, `#~<branch>`) | `docs/SELF_HOSTED_SOURCE.md` |
@@ -62,7 +62,7 @@ Every page tracking an upstream records an additive `upstream` object in `chrono
 - **Ancestry & divergence classification (`repo.isAncestor` / `inspectUpstream`):**
   - Walk `parents` in `chronolog/source` between local `refs/heads/<branch>` (`localHead`) and `baseCommitSha` / `upstreamHead`:
   - **`up-to-date`**: `localHead === upstreamHead` (or release revision & `treeRoot` already match when `source` has no commits yet).
-  - **`fast-forward`**: no local commits beyond `baseCommitSha` (or `localHead` is an ancestor of `upstreamHead`), `$reducers.runtime` is compatible with local `CHRONOLOG_RUNTIME_INFO`, and `planReducerSync` reports `blockedBySeals.length === 0`.
+  - **`fast-forward`**: no local commits beyond `baseCommitSha` (or `localHead` is an ancestor of `upstreamHead`), `$reducers.runtime` is compatible with local `CHRONOLOG_RUNTIME_INFO`, `planReducerSync` reports `blockedBySeals.length === 0`, and the complete reducer graph is unchanged (bindings, configuration, imports, packages and bundle).
   - **`diverged`**: `localHead` contains commits not in upstream's ancestry (`ahead > 0 && behind > 0`). Requires 3-way merge + rebuild (agent or CLI).
   - **`blocked`**: runtime incompatible (`$reducers.runtime` mismatch) or `$seals` locks a reducer that upstream changed. Surfaced honestly with actionable explanation.
 
@@ -78,17 +78,19 @@ When a page is **`fast-forward`** eligible, the browser upgrades it in-place wit
    - The result is provisional relative to unknown remote facts: evidence cannot prove that a disconnected source has no undisclosed later operation. Any participant can relay further evidence.
    - Official `home-bundle` manifests are a separate artifact adapter. Application requires an independently obtained `manifestHash` (SHA-256 of exact manifest bytes), then mandatory hashes for every downloaded file. A URL, self-reported `bundleHash`, or old installed baseline is not that pin. Without it, the UI shows the update but blocks automatic application.
    - Verify runtime compatibility (`$reducers.runtime` matches the local supported QuickJS manifest).
-2. **Dry-Run Reducer Upgrade Locally:**
-   - Compute `planReducerSync({ current, seals, ...upstreamReducers })`.
-   - For every changed reducer module, run `dryRunReducerUpgrade` inside the browser Worker's QuickJS-NG sandbox. Abort cleanly on any failure or seal block.
+2. **Inspect the Reducer Graph Locally:**
+   - Compute `planReducerSync({ current, seals, ...upstreamReducers })` and simulate the resulting registry operation, including topic removals and binding configuration changes.
+   - Registry acceptance establishes that the proposed binding update is allowed. It does not execute a schema migration or establish application-state compatibility.
+   - Browser fast-forward requires an unchanged reducer graph. Any graph change requires a reviewed migration and application-specific validation before publication. Recheck this condition immediately before publication.
 3. **Reuse Verified Build Output (Public *and* Private Releases):**
    - **Public UI (`publication: 'public'`):** Copy upstream's verified `chronolog-tree/v1` + file blobs by exact content hash into the child page's CAS/R2 publication (zero rebundling). Instance-specific values (`title`, `scope`, etc.) stay in runtime-loaded `configuration.json` `params`, keeping the compiled bundle 100% portable across instances!
    - **Private UI (`publication: 'encrypted'`):** Cannot reuse ciphertext hashes (different key group), **but still requires zero bundler or agent**: the browser Worker takes upstream's verified plaintext build files, re-encrypts them under the child's key group via `preparePrivateRelease()`, and preserves upstream's `derivation` reference as provenance.
 4. **Commit Ordered Signed Ops & Reload:**
    - Fast-forward `source` ref & update `upstream` (`baseCommitSha`, `baseReleaseRev`, `baseTreeRoot`).
-   - Submit `$reducers` upgrade op (only if `plan.input` is non-null).
+   - Reducer changes follow the separate reviewed migration path; file-only fast-forward never silently changes reducers.
    - Submit `$publications` release op referencing upstream's attested `derivation` & `treeRoot`.
-   - Reload cleanly into the new publication — preserving 100% of encrypted SQLite state, folders, notes, passkeys, devices, and instant-unlock keys.
+   - Wait for an accepted materialization and successful mirror upload before reporting success or reloading.
+   - Restore private releases through the same encrypted publication and retention path. Preview promotion retains its source ref as a recovery point; partial source-ref cleanup is reported explicitly.
 
 #### 3.3 Diverged Forks & Multi-Hop Team Templates
 
@@ -156,10 +158,8 @@ A small, composable watcher built directly on `session.observations` and `follow
 
 ---
 
-## 6. Repo Hygiene & Scope Discipline Notes
+## 6. Protocol and qualification boundaries
 
-When integrating concurrent work across `chronolog`, `tendriller`, and `tendriller-contrib`, keep breaking wire cutovers and speculative proving stacks cleanly separated from production S19 improvements:
+This protocol is pre-public: refactor shared mechanisms directly rather than retaining parallel compatibility paths. Protocol signatures use ML-DSA-65; key wrapping uses pure ML-KEM-768. Classical browser and external identity adapters have separate, explicit boundaries.
 
-- **Keep and land now (non-breaking, high value):** unified page icons (`70dc59d8` + contrib `e15e3d2`), `ClaimVerifier` fail-closed fix, QuickJS binary `sha256(Uint8Array)`, composed observation hardening, and Phases 1–3 above.
-- **Reign in / defer from `@chronolog/peer-session` core:** do **not** bundle the 3-guest RISC Zero STARK sequence-proof stack (3.3 MiB WASM + 1.5 MiB binary receipts + 4 Cargo lockfiles requiring 5–6 min / 9+ GiB RAM per scalar record) into `@chronolog/peer-session`; keep verifiable cross-log sharing on fast, universal signed replay + `$builders` derivations until a practical proving profile exists.
-- **Keep pure ML-KEM-768 (`crypto@4`, 2368-hex wrap keys) as an explicit coordinated S20 cutover:** do not push breaking `CHECK (length(wrap_key) = 2368)` migrations onto live S19 production without coordinated migration and fixed 64-byte seed docs/receipts.
+Routine authorization and messaging use independently replayed operation sequences. Optional STARK proofs retain their own pinned program identities and verification artifacts. A successful replay test or an older guest receipt does not qualify changed guest source. Reducer-registry simulation also does not qualify an application migration. Each claim needs evidence at its own boundary.
