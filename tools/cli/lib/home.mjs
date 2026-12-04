@@ -303,3 +303,101 @@ async function linkChild(workspace, home, slug, { rotate, signal, org, folder, n
     } finally { if(bridge.packet.transfer)await home.observations.releasePrepared(bridge.packet.transfer); }
   }, signal, attach);
 }
+
+/** First-class Teams CLI (`tendril team list|show|create|invite|mount|unmount|transfer`) via Personal Home agent grant. */
+export async function teamCommand(workspace, args, flags, { signal } = {}) {
+  const [action, slug, arg3, arg4] = args;
+  const usage = 'Use: tendril team list | show <slug> | create <slug> [--name "..."] [--description "..."] | invite <slug> [--role member|admin|billing|owner] [--email "..."] [--label "..."] | mount <slug> <path> <page-slug-or-id> [--kind page|template] | unmount <slug> <path> | transfer <slug> <page-slug-or-id> [--path <path>] [--kind page|template]';
+  const counts = { list: 1, show: 2, create: 2, invite: 2, mount: 4, unmount: 3, transfer: 3 };
+  if (!Object.hasOwn(counts, action) || args.length !== counts[action]) throw failure('invalid_arguments', usage);
+  if (flags.role !== undefined && !['member','admin','billing','owner'].includes(flags.role)) throw failure('invalid_arguments', 'Team role must be member, admin, billing, or owner.');
+  if (flags.kind !== undefined && !['page','template'].includes(flags.kind)) throw failure('invalid_arguments', 'Directory kind must be page or template.');
+
+  const homes = await resolveWorkspaceHomes(workspace, { signal });
+  const homeId = homes.account?.id;
+  if (!homeId) {
+    throw failure('home_not_configured', 'No Personal Home found for this agent. Grant your agent access to your Personal Home first.');
+  }
+  const token = (await workspace.credential()).token;
+  const serviceOrigin = String(workspace.config?.service || workspace.service || '').replace(/\/+$/u, '');
+  if (!token || !serviceOrigin) {
+    throw failure('agent_credential_required', 'Workspace agent credential and service URL are required.');
+  }
+
+  async function callTeamApi(subPath, { method = 'GET', body } = {}) {
+    const res = await fetch(`${serviceOrigin}/api/agent/pages/${encodeURIComponent(homeId)}/account/${subPath}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw failure(data?.error?.code || 'team_api_failed', data?.error?.message || `Team request failed (${res.status})`, 1);
+    }
+    return data;
+  }
+
+  async function resolvePageId(ref) {
+    if (/^[a-z2-7]{12}$/u.test(ref || '')) return ref;
+    const p = await workspace.page(ref);
+    return p.id;
+  }
+
+  if (action === 'list') return callTeamApi('teams');
+  if (action === 'show') {
+    if (!slug) throw failure('invalid_arguments', 'Use: tendril team show <slug>');
+    return callTeamApi(`teams/${encodeURIComponent(slug)}`);
+  }
+  if (action === 'create') {
+    if (!slug) throw failure('invalid_arguments', 'Use: tendril team create <slug> [--name "..."] [--description "..."]');
+    return callTeamApi('teams', {
+      method: 'POST',
+      body: {
+        slug,
+        ...(typeof flags.name === 'string' ? { name: flags.name } : {}),
+        ...(typeof flags.description === 'string' ? { description: flags.description } : {}),
+      },
+    });
+  }
+  if (action === 'invite') {
+    if (!slug) throw failure('invalid_arguments', 'Use: tendril team invite <slug> [--role member|admin|billing|owner] [--email "..."] [--label "..."]');
+    return callTeamApi(`teams/${encodeURIComponent(slug)}/invites`, {
+      method: 'POST',
+      body: {
+        ...(typeof flags.role === 'string' ? { role: flags.role } : {}),
+        ...(typeof flags.email === 'string' ? { email: flags.email } : {}),
+        ...(typeof flags.label === 'string' ? { label: flags.label } : {}),
+      },
+    });
+  }
+  if (action === 'mount') {
+    if (!slug || !arg3 || !arg4) throw failure('invalid_arguments', 'Use: tendril team mount <slug> <path> <page-slug-or-id> [--kind page|template]');
+    const tendrilId = await resolvePageId(arg4);
+    return callTeamApi(`teams/${encodeURIComponent(slug)}/routes`, {
+      method: 'POST',
+      body: { path: arg3, tendrilId, kind: flags.kind === 'template' ? 'template' : 'page' },
+    });
+  }
+  if (action === 'unmount') {
+    if (!slug || !arg3) throw failure('invalid_arguments', 'Use: tendril team unmount <slug> <path>');
+    return callTeamApi(`teams/${encodeURIComponent(slug)}/routes/${encodeURIComponent(arg3)}`, { method: 'DELETE' });
+  }
+  if (action === 'transfer') {
+    if (!slug || !arg3) throw failure('invalid_arguments', 'Use: tendril team transfer <slug> <page-slug-or-id> [--path <path>] [--kind page|template]');
+    const pageId = await resolvePageId(arg3);
+    return callTeamApi(`teams/${encodeURIComponent(slug)}/transfer`, {
+      method: 'POST',
+      body: {
+        pageId,
+        ...(typeof flags.path === 'string' ? { path: flags.path } : {}),
+        ...(flags.kind === 'template' ? { kind: 'template' } : {}),
+      },
+    });
+  }
+  throw failure('invalid_arguments', usage);
+}
