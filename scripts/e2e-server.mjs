@@ -19,6 +19,7 @@ const hash = createHash("sha256").update(token).digest("hex");
 const otherHash = createHash("sha256").update("tendriller-local-e2e-other-session").digest("hex");
 const guest2Hash = createHash("sha256").update("tendriller-local-e2e-guest2-session").digest("hex");
 const dashboardHash = createHash("sha256").update("tendriller-local-e2e-dashboard-session").digest("hex");
+const pairingHash = createHash("sha256").update("tendriller-local-e2e-pairing-session").digest("hex");
 const logoutHash = createHash("sha256").update("tendriller-local-e2e-logout-session").digest("hex");
 const proHash = createHash("sha256").update("tendriller-local-e2e-pro-session").digest("hex");
 const teamHash = createHash("sha256").update("tendriller-local-e2e-team-session").digest("hex");
@@ -97,6 +98,10 @@ async function main() {
     `INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES ('github', 'e2e-dashboard-subject', 'e2e-dashboard', 'e2e-dashboard', 'dashboard@example.test', ${now})`,
     `INSERT INTO identity_emails (provider, subject, email) VALUES ('github', 'e2e-dashboard-subject', 'dashboard@example.test')`,
     `INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES ('${dashboardHash}', 'e2e-dashboard', ${now}, ${now + 86_400_000})`,
+    `INSERT INTO accounts (id, created_at, email, access_mode) VALUES ('e2e-pairing', ${now}, 'pairing@example.test', 'setting-up')`,
+    `INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES ('github', 'e2e-pairing-subject', 'e2e-pairing', 'e2e-pairing', 'pairing@example.test', ${now})`,
+    `INSERT INTO identity_emails (provider, subject, email) VALUES ('github', 'e2e-pairing-subject', 'pairing@example.test')`,
+    `INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES ('${pairingHash}', 'e2e-pairing', ${now}, ${now + 86_400_000})`,
     // Existing page and dashboard fixtures have already made their access choice.
     "UPDATE accounts SET access_mode = 'separate' WHERE id IN ('e2e-owner', 'e2e-guest2', 'e2e-admin')",
     "UPDATE accounts SET access_mode = 'setting-up' WHERE id IN ('e2e-other', 'e2e-dashboard', 'e2e-pro', 'e2e-team', 'e2e-delete')",

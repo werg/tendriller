@@ -6,8 +6,8 @@ async function fixture(page:Page,registered=true,roster:any[]=[],admission:any=n
  await page.goto('https://inspector.test/');await page.addScriptTag({content:compiled.outputFiles[0].text});
  await page.evaluate(([registered,roster,admission])=>{
   const w=window as any;w.reads=0;w.hostReads=0;w.listeners=new Set();w.binding=w.Inspector.createTransportBinding();
-  w.source={status:{phase:'connected',connectedPeers:['a'.repeat(64)],connectionRevision:0},onStatus(fn:any){w.listeners.add(fn);fn(this.status);return()=>w.listeners.delete(fn);},async diagnostics(){w.reads++;return w.peers.map((peerId:string,index:number)=>({connectionId:'link-'+index,peerId,kind:w.kind??'relay',reason:'direct_timeout',sentReliableBytes:w.total??10,receivedReliableBytes:143_445,sentLiveBytes:2,receivedLiveBytes:1,token:'DO_NOT_DISPLAY',address:'DO_NOT_DISPLAY'}));},reconsiderConnections(){throw Error('MUST_NOT_RECONSIDER');}};
-  w.peers=['a'.repeat(64)];if(admission)w.source.extensions={async call(){return admission;},subscribe(){return()=>{};}};
+  w.source={status:{phase:'connected',connectedPeers:['a'.repeat(3904)],connectionRevision:0},onStatus(fn:any){w.listeners.add(fn);fn(this.status);return()=>w.listeners.delete(fn);},async diagnostics(){w.reads++;return w.peers.map((peerId:string,index:number)=>({connectionId:'link-'+index,peerId,kind:w.kind??'relay',reason:'direct_timeout',sentReliableBytes:w.total??10,receivedReliableBytes:143_445,sentLiveBytes:2,receivedLiveBytes:1,token:'DO_NOT_DISPLAY',address:'DO_NOT_DISPLAY'}));},reconsiderConnections(){throw Error('MUST_NOT_RECONSIDER');}};
+  w.peers=['a'.repeat(3904)];if(admission)w.source.extensions={async call(){return admission;},subscribe(){return()=>{};}};
   if(registered)w.binding.api.install(w.source);
   const noop=()=>()=>{};w.roster={primary_agent_id:null,agents:roster,live:{}};w.rosterListeners=new Set();
   const agents={snapshot:()=>w.roster,onChange(fn:any){w.rosterListeners.add(fn);return()=>w.rosterListeners.delete(fn);}};
@@ -29,7 +29,7 @@ test('Page options shows only authenticated local evidence and samples again onl
  const technical=inspector.getByText('Technical details');const lanes=inspector.getByText('reliable 10 B sent');
  await expect(lanes).toBeHidden();await technical.focus();await page.keyboard.press('Enter');await expect(lanes).toBeVisible();
  await expect(inspector).toContainText('live 2 B sent, 1 B received');await expect(inspector).toContainText('not billing figures');
- await expect(inspector).not.toContainText('DO_NOT_DISPLAY');await expect(inspector).not.toContainText('a'.repeat(64));await expect(inspector).not.toContainText('unavailable');
+ await expect(inspector).not.toContainText('DO_NOT_DISPLAY');await expect(inspector).not.toContainText('a'.repeat(3904));await expect(inspector).not.toContainText('unavailable');
  expect(await page.evaluate(()=>(window as any).reads)).toBe(1);await page.clock.fastForward(3600_000);expect(await page.evaluate(()=>(window as any).reads)).toBe(1);
  await inspector.getByRole('button',{name:'Refresh connection details'}).click();expect(await page.evaluate(()=>(window as any).reads)).toBe(2);
  await page.evaluate(()=>{const w=window as any;w.source.status={phase:'connecting',connectedPeers:[],connectionRevision:1};for(const fn of w.listeners)fn(w.source.status);});
@@ -39,17 +39,17 @@ test('Page options shows only authenticated local evidence and samples again onl
  await page.keyboard.press('Escape');await expect(page.getByRole('button',{name:'Page options',exact:true})).toBeFocused();
 });
 test('a link to a page agent shows its public handle, follows roster changes and never the key',async({page})=>{
- await fixture(page,true,[{id:'ag',handle:'notekeeper',bio:'',public_key:'a'.repeat(64),kind:'workspace',is_primary:true,granted_at:0}]);
+ await fixture(page,true,[{id:'ag',handle:'notekeeper',bio:'',public_key:'a'.repeat(3904),kind:'workspace',is_primary:true,granted_at:0}]);
  await page.evaluate(()=>{(window as any).kind='direct';});
  await openSync(page);
  const inspector=page.getByRole('region',{name:'Application connections'});
  await expect(inspector.getByRole('list',{name:'Connected devices'})).toContainText('@notekeeper');await expect(inspector).toContainText('Direct connection');
- await expect(inspector).not.toContainText('Via relay');await expect(inspector).not.toContainText('a'.repeat(64));
+ await expect(inspector).not.toContainText('Via relay');await expect(inspector).not.toContainText('a'.repeat(3904));
  await page.evaluate(()=>{const w=window as any;w.roster={...w.roster,agents:[]};for(const fn of w.rosterListeners)fn(w.roster);});
  await expect(inspector).toContainText('Device 1');await expect(inspector).not.toContainText('@notekeeper');expect(await page.evaluate(()=>(window as any).reads)).toBe(1);
 });
 test('admission state names the viewer\'s other devices and other members by verified email, never by key',async({page})=>{
- const own='a'.repeat(64),friend='b'.repeat(64),guest='c'.repeat(64),self='f'.repeat(64);
+ const own='a'.repeat(3904),friend='b'.repeat(3904),guest='c'.repeat(3904),self='f'.repeat(3904);
  await fixture(page,true,[],{accounts:['acct-owner'],members:[{publicKey:self,self:true,via:'attested',subject:'device',label:'Browser device',accountId:'acct-owner'},
   {publicKey:own,via:'attested',subject:'device',label:'Browser device',accountId:'acct-owner',email:'owner@example.test',activation:String(Date.UTC(2026,10,3,12)),administrator:true},
   {publicKey:friend,via:'invited',subject:'device',label:'Browser device',accountId:'acct-friend',email:'friend@example.test'},

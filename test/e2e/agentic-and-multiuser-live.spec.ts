@@ -17,6 +17,7 @@ import {
   OTHER_TOKEN,
   OWNER,
   OWNER_TOKEN,
+  provisionFixtureHome,
   requester,
   SERVICE,
   signInFixture,
@@ -108,7 +109,8 @@ test('join-code agent pairing works with the exact host-generated `--service` co
   const ws = await createAgentWorkspace('e2e-join-code-');
   const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
-    await signInFixture(ownerCtx, OWNER_TOKEN);
+    await signInFixture(ownerCtx, 'tendriller-local-e2e-pairing-session');
+    await provisionFixtureHome(ownerCtx);
     // Request a one-time join code from the dashboard API (same path as "Your agents -> Add agent").
     const res = await ownerCtx.request.post(`${SERVICE}/dashboard/agents/join`, {
       headers: { Origin: SERVICE },
@@ -140,6 +142,7 @@ test('multi-user on-log invite, live two-user + agent Chronolog convergence, and
   const pageIds: string[] = [];
   const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
   const collabCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
+  let agent: ReturnType<typeof ws.startAgent> | undefined;
   try {
     const handle = `collab-${Date.now().toString(36).slice(-6)}`;
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', handle);
@@ -154,7 +157,7 @@ test('multi-user on-log invite, live two-user + agent Chronolog convergence, and
     await signInFixture(ownerCtx, OWNER_TOKEN);
     await claim(ownerCtx, { page_url: pageUrl });
 
-    ws.startAgent();
+    agent = ws.startAgent();
     await ws.waitFor(e => e.page === pageId && e.canAuthor === true, 'notes page can author', 90_000);
     await ws.tendril('command', 'putNote', JSON.stringify({ noteId: 'agent-1', text: 'Note from the agent' }),
       '--operation', 'agent-seed-note', '--page', 'notes', '--wait', 'materialized');
@@ -200,9 +203,14 @@ test('multi-user on-log invite, live two-user + agent Chronolog convergence, and
     expect(hiddenInvite.restricted).toBe(true);
     expect(hiddenInvite.hidden).toBe(true);
     expect(hiddenInvite.readLinkToken).toBe(`invite:${hiddenInvite.inviteId}`);
+    await Promise.all([ownerPage.goto('about:blank'), collabPage.goto('about:blank')]);
   } finally {
-    await ownerCtx.close();
-    await collabCtx.close();
-    await ws.cleanup(pageIds);
+    await agent?.stop().catch(() => {});
+    try {
+      await ownerCtx.close();
+    } finally {
+      try { await collabCtx.close(); }
+      finally { await ws.cleanup(pageIds); }
+    }
   }
 });

@@ -1266,7 +1266,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 740 
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Sign out' });
     await expect(dialog).toBeVisible();
-    const keep = dialog.getByRole('button', { name: 'Sign out', exact: true });
+    const keep = dialog.getByRole('button', { name: 'Sign out of this page', exact: true });
     const remove = dialog.getByRole('button', { name: "Sign out and remove this page's data from this device" });
     await expect(keep).toBeVisible(); await expect(remove).toBeVisible();
     for (const box of [await keep.boundingBox(), await remove.boundingBox()]) expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
@@ -1279,7 +1279,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 740 
 
     await page.getByRole('button', { name: 'Page options', exact: true }).click();
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Sign out' }).getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Sign out' }).getByRole('button', { name: 'Sign out of this page', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Sign out' })).toBeHidden();
     await expect(page.getByRole('status', { name: 'Sign in to sync' })).toBeVisible();
     await page.getByRole('button', { name: 'Page options', exact: true }).click();
