@@ -676,8 +676,8 @@ test('raw authenticated publication uploads bound fragments, files and aggregate
 test('one workspace socket attaches to pages that share one managed signer but keep separate device stores', async t => {
   const root = await mkdtemp(join(tmpdir(), 'native-workspace-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const signerDevice = await native.openNativeDevice({ path: join(root, 'identity.sqlite'), create: true });
-  const signer = signerDevice.identity; await signerDevice.close();
+  const signer = await p.createSigningIdentity();
+  t.after(() => p.destroySigningPrivateKey(signer.privateKey));
   const openPage = async (applicationId, create) => {
     await mkdir(join(root, applicationId.slice(0, 4)), { recursive: true });
     return native.openNativeDevice({ path: join(root, applicationId.slice(0, 4), 'device.sqlite'), managedSigner: signer, ...(create ? { create: true } : {}) });

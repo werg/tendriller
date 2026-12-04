@@ -8,7 +8,7 @@ function inbox() {
     close() { closed = true; for (const waiter of waiters.splice(0)) waiter({ done: true }); },
     [Symbol.asyncIterator]() { return { next: () => values.length ? Promise.resolve({ value: values.shift(), done: false }) : closed ? Promise.resolve({ done: true }) : new Promise(resolve => waiters.push(resolve)) }; } };
 }
-const ids = ['ab'.repeat(32), 'cd'.repeat(32)], queues = [inbox(), inbox()];
+const ids = ['ab'.repeat(1952), 'cd'.repeat(1952)], queues = [inbox(), inbox()];
 const observations = [], sent = [], stop = new AbortController(); let relayCalls = 0;
 const unused = () => { throw Error('Discovery is owned by the session, outside this platform fixture'); };
 const peers = {

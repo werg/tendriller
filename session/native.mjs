@@ -116,6 +116,8 @@ export const OWNER_OPERATION_OPTIONS = Object.freeze({
   seal: 0, setKeysPolicy: 1, quarantine: 1, rotateEpoch: 0, rotateTreeEpoch: 0, rotateWrapKey: 0,
   setupSocialRecovery: 0, requestSocialRecovery: 0, approveSocialRecovery: 1,
   admitMember: 0, removeMember: 1,
+  prepareInvitation: null, acceptInvitation: null, revokeInvitation: null,
+  prepareReceiveBridge: null, openReceiveBridge: null, acceptReceiveBridge: null, revokeReceiveBridge: null,
   'groups.create': 0, 'groups.rotate': 1, 'groups.addMember': 2, 'groups.removeMember': 2, 'groups.setPolicy': 2, 'groups.reconcile': 0,
   'admission.schedulePolicy': 0, 'admission.pinCheckpoint': 0,
   'authority.endorse': 0, 'authority.join': 0, 'authority.trust': null,
