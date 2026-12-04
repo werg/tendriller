@@ -146,6 +146,7 @@ From Navigation Timing: `ttfb` (responseStart), `htmlDone`, `domContentLoaded`,
 | `sessionStatus` | `#connection-status` first shows a session status |
 | `canAuthor` | `#submit` enabled: device admitted, keys available |
 | `tendrilReady` | the page called `window.tendril.ready()` (live view's first snapshot) |
+| `usable` | current first-view readiness, expected records rendered and authoring enabled; the default load completion milestone |
 | `firstItem` / `dataRendered` | first / all expected `#notes li` rendered (a warm reload may paint this device's persisted snapshot before the session opens; `tendrilReady` is then the time to current data, always waited for) |
 
 Counters: `requests` (Playwright, page **and worker** requests started before
@@ -239,7 +240,7 @@ cd /path/to/tendriller && npm run bench -- --root /tmp/tendriller-baseline
   (the report records the node, Chromium and git state and the load average).
 - Every `cold`/`fresh-large` run admits another device, so membership grows by
   one per run.
-- Synthetic owner session; no OAuth provider.
+- Synthetic owner session with an explicit separate-page access choice before measurement; no OAuth provider or first-run Home setup latency.
 
 ## Scale harness (`scale/`)
 

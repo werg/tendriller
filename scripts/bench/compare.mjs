@@ -35,7 +35,7 @@ async function load(list) {
 }
 const [before, after] = await Promise.all(positionals.map(load));
 
-const HEADLINE = new Set(['ttfb', 'applicationReady', 'canAuthor', 'tendrilReady', 'dataRendered', 'requests', 'hostRequests',
+const HEADLINE = new Set(['ttfb', 'applicationReady', 'canAuthor', 'tendrilReady', 'dataRendered', 'usable', 'requests', 'hostRequests',
   'localMs', 'remoteMs', 'cliMs', 'afterCliMs', 'ms']);
 // Every bench metric (durations, request and byte counts) is lower-is-better.
 
