@@ -1335,11 +1335,11 @@ function renderTools(root, toolIdParam, queryObj = {}) {
   $('#view-title').textContent = `${active.icon ? `${active.icon} ` : ''}${active.title}`;
   $('#view-sub').textContent = active.description || `Interactive repo tool · topic ${active.topic || 'hub'}`;
 
-  const moduleKey = isBuiltinTunnel ? `builtin-tunnel:${active.id}` : `${active.id}:${active.viewSha || ''}:${active.facetModule || ''}:${active.executableApproved === true}`;
+  const moduleKey = isBuiltinTunnel ? `builtin-tunnel:${active.id}` : `${active.id}:${active.viewSha || ''}:${active.facetModule || ''}:${active.executableApproved === true}:${live?.snapshot?.revision?.basis?.state || 'replayed'}`;
   const reuse = mountedTool && mountedTool.key === moduleKey && root.contains(mountedTool.wrap);
 
   const buildCtx = () => ({
-    tool: active,
+    tool: mountedTool?.verifiedTool ?? active,
     hub,
     session,
     bridge: mountedTool?.bridge,
@@ -1469,6 +1469,13 @@ function renderTools(root, toolIdParam, queryObj = {}) {
     try {
       const loaded = await loadToolModule(session, active);
       if (gen !== toolMountSeq || !mountedTool) { loaded.dispose?.(); return; }
+      mountedTool.verifiedTool = loaded.tool;
+      mountedTool.bridge = createToolSessionBridge(session, {
+        toolId: loaded.tool.id,
+        topic: loaded.tool.topic || `tool/${loaded.tool.id}`,
+        defaultRoom: loaded.tool.channel || toolRoom,
+        defaultTargetHandle: pinnedSession?.handle ?? null,
+      });
       mountedTool.loaded = loaded;
       host.replaceChildren();
       const instance = await loaded.mod.mount(host, buildCtx());

@@ -333,6 +333,12 @@ p{margin:0;color:#4f5954;font-size:17px}
                   return { id: 'op', operationId: operationId || ('op-' + calls.length), stored: true, inspect: () => ({ stored: true }), materialized: async () => ({ outcome: 'accepted' }) };
                 },
                 async query(name, input) {
+                  if (name === 'hubView') {
+                    const { deriveHubView } = await import(${JSON.stringify(root + 'docs/tutorial/shared/helpers/project-hub.mjs')});
+                    const view = await this.readView({ provisional: false });
+                    try { return { revision: { ...revision(), basis: { state: 'replayed', control: 'replayed' } }, value: await deriveHubView(view) }; }
+                    finally { view.release(); }
+                  }
                   if (name === 'agentFeed') return { value: buildFeed() };
                   if (name === 'hubPlan') {
                     const row = raw.plans.find(p => p[1] === input?.slug || p[0] === input?.slug);

@@ -11,7 +11,9 @@ Non-paranoid browser sessions render candidate application data immediately and 
 edits over that provisional view. `status.presentation: 'provisional'` and the read revision's
 `basis.state: 'provisional'` distinguish it; the UI says “Checking in background…” without blocking edits.
 Reducers, source code, releases, permissions, keys, receipts, outgoing messages, derived exports and
-checkpoints still use verified history. Paranoid sessions render verified state only.
+checkpoints still use verified history. Paranoid sessions render verified state only. Executable tool descriptors stored in application
+tables also require verified reads: `loadToolModule` retrieves the publisher-approved catalog entry
+with `{ provisional: false }` before selecting code or configuring the tool bridge.
 
 A mismatch discards the candidate presentation and rederives from original facts. Local drafts and
 original signed edits are retained. The candidate never replaces the authoritative kernel, never
