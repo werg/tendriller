@@ -114,5 +114,5 @@ test('initial bootstrap proposal enters the same source-pinned native governance
     authority:{format:'chronolog-authority/v1',controllers:[owner.publicKey,controller.publicKey].sort(),threshold:2}});
   const command=homeInitialDeviceCommand(created.genesis),id=authorityCommandId(created.logId,command);
   assert.deepEqual(homeAuthorityProposal(created.logId,{source:created.logId,command}),{source:created.logId,generation:id,command});
-  assert.throws(()=>homeAuthorityProposal('00'.repeat(32),{source:created.logId,command}),/another Home root/);
+  assert.throws(()=>homeAuthorityProposal('00'.repeat(32),{source:created.logId,command}),/different Home/);
 });

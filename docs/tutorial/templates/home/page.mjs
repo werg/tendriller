@@ -2514,7 +2514,7 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
         el('strong', tm.name),
         badge(`/@${tm.slug}`, 'info'),
         badge(tm.my_role, 'neutral'),
-        badge(tm.home_log_id ? 'Verified root' : 'Setup needed', tm.home_log_id ? 'ok' : 'warn'),
+        badge(tm.home_log_id ? 'Home set up' : 'Home setup needed', tm.home_log_id ? 'ok' : 'warn'),
       ),
       el('div', { style: 'display:flex;gap:.4rem;flex-wrap:wrap' },
         tm.home_open_url ? el('a.ds-btn.secondary.sm', { href: tm.home_open_url, target: '_blank', rel: 'noopener' }, icon('external'), el('span', 'Open Team Home')) : null,
