@@ -3,7 +3,7 @@ import { mountDiagnosticsPanel, registerLifecycleFlush } from '@tendriller/kit/h
 import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 import { createOperationView } from '@tendriller/kit/helpers/operation-view';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
+import { createLiveView, createViewStore, createApplicationBackend, isSigningPublicKeyHex } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -491,7 +491,7 @@ $('#add-labels').addEventListener('click', () => void command('addLabels', null)
 $('#initialize').addEventListener('click', () => void command('initialize', null));
 $('#sql-grant').addEventListener('click', () => {
   const key = $('#sql-grantee').value.trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(key)) { toast('Pick someone above, or paste their 64-character key.', { tone: 'danger' }); return; }
+  if (!isSigningPublicKeyHex(key)) { toast('Pick someone above, or paste their complete device key.', { tone: 'danger' }); return; }
   void command('grantBinWrites', { publicKey: key }).then(ok => { if (ok) toast('They can change counts now.'); });
 });
 renderOutbox();
