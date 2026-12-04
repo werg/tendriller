@@ -15,7 +15,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const sha = /^[a-f0-9]{40}$/, digest = /^[a-f0-9]{64}$/;
 
-/** Cheap source/readiness gate for CI before installing or building packages. */
+/** Cheap source/readiness gate for CI before restoring the release and preparing fixtures. */
 export function reviewSource(root, { source = sourceIdentity(root) } = {}) {
   const pkg = json(resolve(root, 'package.json'));
   assert.equal(source.dirty, false, 'Live qualification needs a clean source checkpoint');

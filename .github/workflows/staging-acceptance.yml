@@ -27,6 +27,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
       - name: Verify selected live source and open readiness before fixture work
         run: node scripts/review/preflight.mjs --source-only --origin https://staging.tendriller.dev
 
