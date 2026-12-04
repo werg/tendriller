@@ -499,6 +499,7 @@ export interface ControlSyncResult {
   readonly addedOps: number;
   readonly addedCasNodes: number;
   readonly addedCheckpoints: number;
+  readonly unverifiedEvidence: readonly string[];
   /** Offered nodes not retained as control CAS, by hash. */
   readonly refusedCas: readonly CasRefusal[];
 }
@@ -522,7 +523,7 @@ export async function syncControlState(
   if (incomingOpsRaw.length > 256) throw new HttpError(400, 'too_many_operations');
   const incomingCheckpointsRaw = input.checkpoints ?? [];
   if (incomingCheckpointsRaw.length > 64) throw new HttpError(400, 'too_many_checkpoints');
-  const none = { state: current, addedOps: 0, addedCasNodes: 0, addedCheckpoints: 0, refusedCas: oversize };
+  const none = { state: current, addedOps: 0, addedCasNodes: 0, addedCheckpoints: 0, unverifiedEvidence: [], refusedCas: oversize };
 
   if (!incomingCas.length && !incomingOpsRaw.length && !incomingCheckpointsRaw.length) {
     await fresh();
@@ -581,25 +582,23 @@ export async function syncControlState(
   const limit = CONTROL_OP_LIMITS.total - (nonAdministrator ? CONTROL_OP_LIMITS.administratorReserve : 0);
   if (storedOpIds.size + newOps.length > limit) throw new HttpError(413, 'public_ops_limit');
 
-  const candidate = {
-    publicOps: newOps, publicCas: newCas,
-    checkpoints: decodedCheckpoints.map(d => ({ scopeId: d.scopeId, closedThroughMs: d.closedThroughMs, raw: d.raw, evidence: d.cp })),
-  };
   // Rejected ops from outside the membership carry no history worth retaining.
   const retain = (op: VerifiedControlOp, _outcome: unknown, judged: ControlAdmissionSummary) =>
     memberKey(current, op.author) || memberKey({ ...current, control: { ...current.control, roster: judged } }, op.author);
-  return withControlCandidate(t, genesisBytes, candidate, retain, async ({ state, acceptedOps, commit }) => {
-
-    const newCps: typeof decodedCheckpoints = [];
-    if (decodedCheckpoints.length > 0) {
-      if (state.control.admission.equivocations.length > 0) throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence triggered equivocation');
-      const verifiedDigests = new Set(await Promise.all([...state.control.admission.verifiedEvidence, ...state.control.verifiedFactEvidence].map(ev => evidenceDigest(ev))));
-      for (const item of decodedCheckpoints) {
-        if (!verifiedDigests.has(await evidenceDigest(item.cp))) {
-          throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence failed policy or handoff verification');
-        }
-        newCps.push(item);
+  const evaluate = (checkpoints: typeof decodedCheckpoints) => withControlCandidate(t, genesisBytes, {
+    publicOps: newOps, publicCas: newCas,
+    checkpoints: checkpoints.map(item => ({ ...item, evidence: item.cp })),
+  }, retain, async ({ state, acceptedOps, commit }) => {
+    const newCps = checkpoints;
+    if (newCps.length) {
+      const equivocated = state.control.admission.equivocations.length > 0;
+      const verified = new Set(await Promise.all([...state.control.admission.verifiedEvidence, ...state.control.verifiedFactEvidence].map(evidence => evidenceDigest(evidence))));
+      const invalid = new Map<Uint8Array, string>();
+      for (const item of newCps) {
+        const digest = await evidenceDigest(item.cp);
+        if (equivocated || !verified.has(digest)) invalid.set(item.raw, digest);
       }
+      if (invalid.size) return { invalid } as const;
     }
     const existingScopes = new Set(t.db.all<{ scope_id: string }>('SELECT DISTINCT scope_id FROM checkpoints').map(r => r.scope_id));
     for (const item of newCps) existingScopes.add(item.scopeId);
@@ -664,8 +663,20 @@ export async function syncControlState(
       // The replica holds every candidate node: drop those not stored, and the stale ones deleted.
       commit({ droppedCas: [...refusedCas.map(r => r.hash), ...staleCas] });
     });
-    return { state, addedOps: acceptedOps.length, addedCasNodes: acceptedNewCas.length, addedCheckpoints: newCps.length, refusedCas };
+    return { stored: { state, addedOps: acceptedOps.length, addedCasNodes: acceptedNewCas.length, addedCheckpoints: newCps.length, refusedCas } } as const;
   });
+
+  // Sync batches independent facts in arbitrary order. A proof whose inputs
+  // have not arrived must not mark unrelated signed operations as refused.
+  // Leaving the candidate uncommitted restores the replica before each replay.
+  let remaining = decodedCheckpoints;
+  const unverifiedEvidence = new Set<string>();
+  for (;;) {
+    const result = await evaluate(remaining);
+    if (result.stored) return { ...result.stored, unverifiedEvidence: [...unverifiedEvidence] };
+    for (const digest of result.invalid.values()) unverifiedEvidence.add(digest);
+    remaining = remaining.filter(item => !result.invalid.has(item.raw));
+  }
 }
 
 const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', 'publicOps', 'initializationProof', 'request', 'publicKey'];
