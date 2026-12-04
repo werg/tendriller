@@ -46,7 +46,8 @@ export function partitionGroupReducers<T extends { readonly module: string }>(op
   groupReducers: Record<string, { bindings: Record<string, T>; imports: Record<string, string> }>;
 }>;
 export function topicConflicts(session: unknown, id: string, decl: GroupDeclaration): NonNullable<GroupDeclareResult['conflicts']>;
-export function groupRequests(session: unknown): Record<string, { readonly box: unknown; readonly author: string }>;
+export function groupRequests(session: unknown): Record<string, { readonly box: unknown; readonly author: string; readonly removing?: string }>;
+export function pendingGroupRemovals(session: unknown): readonly string[];
 export function declareGroup(session: unknown, decl: GroupDeclaration, options?: GroupDeclareOptions): Promise<GroupDeclareResult>;
 export function declareLabeledGroup(session: unknown, store: unknown, decl: GroupDeclaration, options?: Omit<GroupDeclareOptions, 'id'>): Promise<GroupDeclareResult>;
 export function ensureDeclaredGroups(session: unknown, store: unknown, options?: {

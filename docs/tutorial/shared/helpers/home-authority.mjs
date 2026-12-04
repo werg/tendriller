@@ -70,7 +70,7 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
   const canApprove=p=>Boolean(!(p.command.action==='issue'&&view?.retiredDevices?.[p.command.grant.device??p.command.grant.publicKey])&&(p!==reviewed||p.command.action!=='rotate'||reviewedAccess===activeGenerations.join(','))&&policy?.controllers.includes(local)&&p.command.epoch===policy.epoch&&!(view?.votes?.[p.generation]??[]).includes(local)&&(view?.votes?.[p.generation]?.length??0)<policy.threshold);
   const permissions = values => values.map(value => ({member:'the access configured for Home members', 'team:reader':'read-only team access', 'team:member':'read and edit team access', 'team:admin':'team administrator access'}[value] ?? `permission “${value}”`)).join(', ');
   function summary(p){const c=p.command;
-    if(c.action==='retireDevice')return `Remove ${name(c.device)} and all of its grouped page entries? This permanently retires the group, including later grants to the same identity. Connected pages update when they next connect. Separate browser installations and independent page grants remain separate.`;
+    if(c.action==='retireDevice')return `Retire all connected-page access for ${name(c.device)}? This permanently retires the group, including later grants to the same identity. Connected pages update when they next connect. Separate browser installations and independent page grants remain separate.`;
     if(c.action==='revoke'){const row=view?.grants?.[c.generation];return `Remove ${row?name(row.grant.publicKey):'this team or device'}’s access to connected pages? Access to Home itself is managed in the device list. This needs ${policy?.threshold??1} approval(s).`;}
     if(c.action==='issue')return `Allow ${name(c.grant.publicKey)} to open ${pages(c.grant.audiences)} with ${permissions(c.grant.capabilities)}?${c.grant.device?' Group this entry with '+name(c.grant.device)+'.':''}${c.grant.outbox.length?' It can also send '+c.grant.outbox.join(', ')+'.':''} Only approve a device you recognize.`;
     if(c.action==='delegate')return `Allow devices approved by another Home to use ${c.delegation.audiences==='any'?'all connected pages':c.delegation.audiences.length+' selected page(s)'} with ${permissions(c.delegation.capabilities)}? Only approve a Home you recognize; check its reference in Technical details.`;
@@ -86,16 +86,23 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
   }
   input.addEventListener('input',()=>{reviewed=null;reviewBox.hidden=true;});
   async function submit(){
-    const p=reviewed;if(!p||submitting)return;submitting=true;approve.disabled=true;
+    const p=reviewed;if(!p||submitting)return;let required=policy?.threshold;submitting=true;approve.disabled=true;
     try{
       await update();if(closed||reviewed!==p||!canApprove(p))throw Error('CONTROLLER_CHANGED');
-      const required=policy.threshold;
+      required=policy.threshold;
       const result=await session.authority.endorse({operationId:'home-authority-'+p.generation,command:p.command});
       if((await result.operation.materialized()).outcome!=='accepted')throw Error('AUTHORITY_REJECTED');
       await update();const count=view?.votes?.[p.generation]?.length??0;
       feedback.textContent=count>=required?'Change approved. Connected pages will pick it up when they connect.':`Your approval is saved. ${count} of ${required} approvals received. Other managers can approve this request here in Home.`;
       reviewBox.hidden=true;reviewed=null;
-    }catch(e){showError(e);approve.textContent='Try again';}
+    }catch(e){
+      await update().catch(()=>{});
+      if((view?.votes?.[p.generation]??[]).includes(local)){
+        const count=view.votes[p.generation].length;
+        feedback.textContent=count>=required?'Change approved. Connected pages will pick it up when they connect.':`Your approval is saved. ${count} of ${required} approvals received. Other managers can approve this request here in Home.`;
+        reviewBox.hidden=true;reviewed=null;
+      }else{showError(e);approve.textContent='Try again';}
+    }
     finally{submitting=false;if(reviewed)approve.disabled=!canApprove(reviewed);}
   }
   async function update(){
@@ -138,7 +145,7 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
       const entries=el('details');entries.append(el('summary','Connected pages'));
       for(const row of group.grants)entries.append(el('p',`${pages(row.grant.audiences)} · ${active.includes(row.generation)?'Enabled':'Removed'}`));
       item.append(entries);
-      if(!view?.retiredDevices?.[group.key]&&policy?.controllers.includes(local))item.append(button('Remove browser group',()=>{
+      if(!view?.retiredDevices?.[group.key]&&policy?.controllers.includes(local))item.append(button('Retire page access',()=>{
         if(policy.controllers.includes(group.key)){feedback.textContent='This browser is a manager. Change who can approve access first, then remove its group.';return;}
         try{stage({source:session.logId,command:{action:'retireDevice',epoch:policy.epoch,device:group.key}});}catch(e){showError(e);}
       }));

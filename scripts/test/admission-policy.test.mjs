@@ -881,3 +881,19 @@ test('every page is metered by default (page code and control bindings); trusted
   assert.equal(tuned.limits.maxFuel, 50_000);
   await device.close();
 });
+
+test('removing a device reports a rejected signed change instead of claiming success',async()=>{
+  const w=await world();
+  try{
+    const admin=await w.participant({principal:owner});
+    const other=await openApplicationDevice({store:new MemoryStore(),create:true});
+    try{
+      const op=await admin.session.admitMember({publicKey:other.identity.publicKey,wrapKey:other.wrapKey.publicKey,reader:true});
+      assert.equal((await op.materialized()).outcome,'accepted');
+      const seal=await admin.session.submit({visibility:'public',updates:[{topic:'$seals',input:{action:'sealPath',topic:'$admission',path:'members',mode:'frozen'}}]});
+      assert.equal((await seal.materialized()).outcome,'accepted');
+      await assert.rejects(admin.admission.call('admission.remove',other.identity.publicKey),{code:'ADMISSION_POLICY_REJECTED'});
+      assert.equal(admin.session.isMember(other.identity.publicKey),true);
+    }finally{await other.close();}
+  }finally{await w.close();}
+});

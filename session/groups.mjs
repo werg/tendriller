@@ -176,11 +176,14 @@ async function ensureRequestsTopic(session) {
 /** Pending requests (`{ [id]: { box, author } }`). */
 export const groupRequests = session => session.topic(GROUP_REQUESTS_TOPIC)?.requests ?? {};
 
+/** Keep automatic key healing from undoing a pending distributed removal. */
+export const pendingGroupRemovals = session => [...new Set(Object.values(groupRequests(session)).map(request => request.removing).filter(pk => SIGNING.test(pk ?? '')))];
+
 async function putRequest(session, id, payload, recipients) {
   await ensureRequestsTopic(session);
   const to = [...new Set([selfKey(session), ...recipients])].filter(pk => pk === selfKey(session) || session.member(pk)?.wrapKey);
   const box = await session.sealFor(to, payload);
-  const op = await session.submit({ awaitMaterialized: true, updates: [{ topic: GROUP_REQUESTS_TOPIC, input: { action: 'put', id, box } }] });
+  const op = await session.submit({ awaitMaterialized: true, updates: [{ topic: GROUP_REQUESTS_TOPIC, input: { action: 'put', id, box, ...(payload.kind === 'remove' ? { removing: payload.publicKey } : {}) } }] });
   const outcome = await op.materialized();
   if (outcome.outcome !== 'accepted') throw failure('group_request_failed', `Writing the group request failed (${outcome.rejectionCode ?? outcome.outcome}).`);
   return to;
@@ -321,7 +324,7 @@ export async function groupDuties(session) {
   if (!session.genesis?.privateLog) return 0;
   const self = selfKey(session);
   let changes = 0;
-  const reconciled = await session.groups.reconcile().catch(() => ({ granted: 0, rotated: [] }));
+  const reconciled = await session.groups.reconcile({ excludeMembers: pendingGroupRemovals(session) }).catch(() => ({ granted: 0, rotated: [] }));
   changes += reconciled.granted + reconciled.rotated.length;
   if (!session.isAdministrator(self)) return changes;
   for (const [id, entry] of Object.entries(groupRequests(session))) {
@@ -347,9 +350,11 @@ export async function groupDuties(session) {
       } else if (payload.kind === 'remove' && SIGNING.test(payload.publicKey ?? '')) {
         if (!session.member(payload.publicKey)) { await resolveRequest(session, id); changes++; continue; }
         try {
-          await session.removeMember(payload.publicKey, { rotateEpoch: true });
-          await resolveRequest(session, id);
-          changes++;
+          const op = await session.removeMember(payload.publicKey, { rotateEpoch: true });
+          const res = await op.materialized();
+          // Do NOT resolve the removal request until a host sync confirms the removal survived
+          // any concurrent epoch rotation; the next pass resolves it on the `!session.member(...)` branch.
+          if (res?.outcome === 'accepted') changes++;
         } catch (error) {
           if (error?.code !== 'REMOVAL_NEEDS_GROUP_HOLDER') throw error;
           // Rotate the groups this device holds; whoever holds the rest (or the author) finishes.

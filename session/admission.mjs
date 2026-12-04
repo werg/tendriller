@@ -7,7 +7,7 @@ import { HOME_INITIALIZATION_DOMAIN, homeAuthorityPolicy, homeInitializationPayl
 // ML-DSA-65 attestation (`signHostAttestationV2`), and an online administrator admits it
 // atomically via `session.admitMember(...)` (which updates `$admission` AND seals
 // HPKE lockboxes into `$keys` in one public-control operation).
-import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, normalizeGroupDeclaration, removeMemberRotating } from './groups.mjs';
+import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, pendingGroupRemovals, normalizeGroupDeclaration, removeMemberRotating } from './groups.mjs';
 import {
   authorityCommandId, bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
   decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, isValidSemver, operationIdDigest,
@@ -1562,10 +1562,16 @@ export function createAdmission(session, {
         // pending `agents: false` group requests after admissions land).
         if (hasCurrentKey && session.genesis.privateLog) {
           const sealed = scopes.has('control') && typeof session.backfillMissingEpochBoxes === 'function'
-            ? await session.backfillMissingEpochBoxes().catch(() => 0)
+            ? await session.backfillMissingEpochBoxes({ excludeMembers: pendingGroupRemovals(session) }).catch(() => 0)
             : 0;
-          const grouped = await groupDuties(session).catch(() => 0);
+          let grouped = await groupDuties(session).catch(() => 0);
           if (sealed > 0 || grouped > 0) await syncWithHost().catch(() => {});
+          // After syncing, resolve confirmed removal requests or retry one that collided with a
+          // concurrent epoch rotation (bounded to 2 follow-up passes).
+          for (let pass = 0; pass < 2 && grouped > 0 && Object.keys(groupRequests(session)).length > 0; pass++) {
+            grouped = await groupDuties(session).catch(() => 0);
+            if (grouped > 0) await syncWithHost().catch(() => {});
+          }
         }
       }
       lastError = null;
@@ -1933,6 +1939,7 @@ export function createAdmission(session, {
         // group this device must not rotate (it does not hold it) defers the removal to its holders.
         const removal = await removeMemberRotating(session, publicKey, { rotateEpoch: session.genesis.privateLog });
         if (removal.pending) return { pending: publicKey, groups: removal.groups, note: removal.note };
+        await acceptedAccessChange(removal.operation);
         const epoch = session.currentEpoch();
         if (typeof onEpochRotated === 'function') {
           try { await onEpochRotated({ epoch, reason: 'removed', publicKey }); } catch {}
@@ -1957,6 +1964,7 @@ export function createAdmission(session, {
         for (const publicKey of devices) {
           const removal = await removeMemberRotating(session, publicKey, { rotateEpoch: session.genesis.privateLog });
           if (removal.pending) pending.push(publicKey);
+          else await acceptedAccessChange(removal.operation);
         }
         if (pending.length) return { accountId, removed: devices.filter(pk => !pending.includes(pk)), pending, note: 'Devices holding a key group this device must not rotate are removed on the owner\'s next visit.' };
         const epoch = session.currentEpoch();
@@ -2205,14 +2213,15 @@ export function createAdmission(session, {
     async 'admission.sharing.bridge'({id}) {
       return session.exportReceiveBridge(id);
     },
-    async 'admission.sharing.unlock'({capsule,sourcePacket,source,generation,packet}) {
+    async 'admission.sharing.unlock'({capsule,sourcePacket,source,generation,packet,requestId}) {
       // A newer authority packet may retract the grant while the encrypted capsule is in flight.
       if(packet)await session.observations.receive(packet);
       if(sourcePacket)await session.observations.receive(sourcePacket);
       if(capsule)await acceptedAccessChange(await session.acceptReceiveBridge(capsule));
       else {
         if(session.genesis.privateLog!==false)throw failure('SHARING_BRIDGE_REQUIRED','Home must supply a verified group receive bridge.');
-        await acceptedAccessChange(await session.authority.join({operationId:'home-join-'+generation,packet,source,generation}));
+        if(!/^[0-9a-f]{32}$/u.test(requestId??''))throw failure('SHARING_REQUEST_REQUIRED','Reconnect Home to authorize this device.');
+        await acceptedAccessChange(await session.authority.join({operationId:'home-join-'+requestId,packet,source,generation}));
       }
       await session.observations.reconcile();
       const member=roster().members.find(m=>m.publicKey===identity.publicKey);

@@ -1329,12 +1329,6 @@ unlockWrap.append(
       'Add a passkey or link a second device so you can always get back into Home even if you turn off Cloud Steward.'),
     el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
       el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => systemSheet.open('devices') }, icon('devices'), el('span', 'Manage devices & passkeys')),
-      el('button.ds-btn.secondary.sm', { type:'button', onclick: () => manageHomeRecovery('enable') }, 'Set up recovery code'),
-      el('button.ds-btn.secondary.sm', { type:'button', onclick: async () => {
-        if (!confirm('Disable recovery codes and rotate the Home keys they can open? You may need to renew linked pages.')) return;
-        try { await session.extensions.call('homeRecovery.disable', []); toast('Recovery codes disabled'); }
-        catch (error) { toast(error.message, { tone:'danger' }); }
-      } }, 'Disable recovery code'),
     ),
   ),
   el('section.ds-card',
@@ -2851,32 +2845,6 @@ function recoveryHref(reason = 'locked') {
   return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
 }
 
-async function manageHomeRecovery(mode) {
-  const dialog = el('dialog'), status = el('p', { role: 'status' });
-  const enable = mode === 'enable';
-  const code = el('input', { type: enable ? 'text' : 'password', autocomplete: 'off', spellcheck: false, ariaLabel: 'Home recovery code' });
-  if (enable) {
-    code.readOnly = true;
-    code.value = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('').match(/.{8}/gu).join('-');
-  }
-  const action = el('button.ds-btn', { type: 'button' }, enable ? 'I saved the code' : 'Recover Home');
-  action.onclick = async () => {
-    action.disabled = true;
-    try {
-      await session.extensions.call(enable ? 'homeRecovery.enable' : 'homeRecovery.open', [code.value.replace(/[-\s]/gu, '').toLowerCase()]);
-      dialog.close();
-      toast(enable ? 'Recovery code verified and enabled' : 'Home recovered. You can now open linked pages.');
-    } catch (error) { status.textContent = error.message; }
-    finally { action.disabled = false; }
-  };
-  dialog.append(el('h2', enable ? 'Save your Home recovery code' : 'Recover Home'),
-    el('p', enable ? 'Store this code in a safe place. It can unlock your Home and approve a replacement device. Enabling it replaces your previous kit.' : 'Enter the code you saved on your Home device.'),
-    code, status, action, el('button.ds-btn.secondary', { type: 'button', onclick: () => dialog.close() }, 'Close'));
-  dialog.addEventListener('close', () => { code.value = ''; dialog.remove(); }, { once: true });
-  document.body.append(dialog);
-  dialog.showModal();
-}
-
 function renderAdmissionRecoveryBanner(state) {
   admissionState = state;
   const phase = state?.phase;
@@ -2896,7 +2864,6 @@ function renderAdmissionRecoveryBanner(state) {
     el('strong', title),
     el('p.ds-muted', { style: 'margin:0' }, copy),
     el('div.home-bounce-actions',
-      el('button.ds-btn.sm', { type:'button', onclick: () => manageHomeRecovery('open') }, 'Use recovery code'),
       el('button.ds-btn.sm', { type: 'button', onclick: () => systemSheet.open('devices') }, icon('devices'), el('span', 'Devices & passkeys')),
       el('a.ds-btn.secondary.sm', { href: recoveryHref('locked'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Recover or replace Home')),
     ),

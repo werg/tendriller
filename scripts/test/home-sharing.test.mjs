@@ -54,6 +54,8 @@ test('consumes earlier evidence before admission and retains revocation arriving
     assert.deepEqual(calls.map(([m, a]) => [m.split('.').at(-1), m.endsWith('unlock') ? a[0].capsule.id : a[0].id]), [
       ['receive', 'early-incomparable'], ['unlock', 'admission'], ['receive', 'revocation'],
     ]);
+    assert.equal(calls.find(([m])=>m.endsWith('unlock'))[1][0].requestId,w.requests[0].nonce);
+    assert.match(w.requests[0].nonce,/^[0-9a-f]{32}$/u);
   } finally { transport.close(); }
 });
 
@@ -172,4 +174,12 @@ test('closed Home windows settle promptly and status callbacks cannot break veri
   await assert.rejects(transport.ready,/HOME_WINDOW_CLOSED/);
   assert.equal(states.at(-1),'error');
   transport.close();
+});
+
+test('session abort settles Home opening while identity is still unavailable',async()=>{
+  const w=windows(),abort=new AbortController();let release;
+  const transport=requestHomeSharing({signal:abort.signal,extensions:{call:()=>new Promise(resolve=>{release=resolve;})}},'https://home.example',{targetWindow:w.child,homeWindow:w.home});
+  abort.abort();
+  await assert.rejects(transport.ready,/cancelled/);
+  release(device);
 });

@@ -74,28 +74,28 @@ test('Home native authority reviews revoke and rotation, rejects another root, a
   }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
 });
 
-test('grouped browser entries have one reviewed removal on desktop and phone',async()=>{
+test('grouped browser removal recognizes a saved approval after a lost reply on desktop and phone',async()=>{
   const bundled=await build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/home-authority.mjs',import.meta.url).pathname],bundle:true,format:'esm',platform:'browser',write:false});
   const browser=await chromium.launch();
   try{for(const viewport of [{width:1280,height:900},{width:390,height:844}]){
     const page=await browser.newPage({viewport});await page.goto('about:blank');
     await page.evaluate(async code=>{
-      const {mountHomeAuthority}=await import(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
+      const {mountHomeAuthority,homeAuthorityProposal}=await import(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
       const local='11'.repeat(1952),device='22'.repeat(1952),view={votes:{},grants:{},retiredDevices:{}};
       for(const id of ['a','b'])view.grants[id.repeat(64)]={epoch:'root',grant:{device,publicKey:(id==='a'?'33':'44').repeat(1952),wrapKey:'55'.repeat(1184),nonce:'66'.repeat(16),capabilities:['member'],audiences:[id.repeat(64)],outbox:[]}};
       window.requests=[];
-      const session={logId:'c'.repeat(64),query:async()=>({value:view}),onChange:()=>()=>{},extensions:{call:async name=>name.endsWith('proposals')?[]:{publicKey:local,members:[{publicKey:device,label:'Travel laptop'}]}},authority:{query:async q=>q.kind==='controllers'?{epoch:'root',controllers:[local],threshold:1}:view.retiredDevices[device]?null:view.grants[q.generation]?.grant,endorse:async input=>{window.requests.push(input);view.retiredDevices[input.command.device]=true;return {operation:{materialized:async()=>({outcome:'accepted'})}};}}};
+      const session={logId:'c'.repeat(64),query:async()=>({value:view}),onChange:()=>()=>{},extensions:{call:async name=>name.endsWith('proposals')?[]:{publicKey:local,members:[{publicKey:device,label:'Travel laptop'}]}},authority:{query:async q=>q.kind==='controllers'?{epoch:'root',controllers:[local],threshold:1}:view.retiredDevices[device]?null:view.grants[q.generation]?.grant,endorse:async input=>{window.requests.push(input);view.retiredDevices[input.command.device]=true;const id=homeAuthorityProposal('c'.repeat(64),{source:'c'.repeat(64),command:input.command}).generation;view.votes[id]=[local];throw Error('Network failed after saving approval');}}};
       await mountHomeAuthority(session,null,{pageName:id=>id.startsWith('a')?'Notes':'Calendar'});
     },bundled.outputFiles[0].text);
     assert.equal(await page.locator('li strong').filter({hasText:'Travel laptop'}).count(),1);
     await page.getByText('2 active page entries',{exact:true}).waitFor();
-    await page.getByRole('button',{name:'Remove browser group',exact:true}).click();
+    await page.getByRole('button',{name:'Retire page access',exact:true}).click();
     assert.equal(await page.evaluate(()=>window.requests.length),0);
     await page.getByRole('region',{name:'Review access change'}).getByRole('button',{name:'Remove access',exact:true}).click();
     await page.getByText('0 active page entries · Retired',{exact:true}).waitFor();
     const [request]=await page.evaluate(()=>window.requests);
     assert.deepEqual(request.command,{action:'retireDevice',epoch:'root',device:'22'.repeat(1952)});
-    assert.equal(await page.getByRole('button',{name:'Remove browser group',exact:true}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'Retire page access',exact:true}).count(),0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.close();
   }}finally{await browser.close();}

@@ -226,11 +226,21 @@ test('public read access cannot turn a revoked observed member into a successful
     const identity=await child.admission.call('admission.sharing.identity');
     const grant=await authorizeHomeDevice(home,{target:child.session.logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey});
     grant.packet=await exportHomeGrant(home,{generation:grant.generation,target:child.session.logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey});
+    grant.requestId='11'.repeat(16);
     const unlocked=await child.admission.call('admission.sharing.unlock',grant);
     assert.equal(unlocked.phase,'admitted');
     assert.equal(child.session.isWriter(identity.publicKey),true,'public admission needs only verified source evidence, with original admission controller closed');
     await owner.session.observations.receive(grant.packet);
     await owner.session.observations.reconcile();
+    await owner.session.mergeFacts(await child.session.exportFacts());
+    const withdrawn=await owner.session.submit({awaitMaterialized:true,updates:[{topic:'$admission',input:{action:'setObservationSource',source:home.logId,policy:null}}]});
+    assert.equal((await withdrawn.materialized()).outcome,'accepted');
+    await child.session.mergeFacts(await owner.session.exportFacts());
+    assert.equal(child.session.member(identity.publicKey),null);
+    await owner.session.authority.trust({source:home.logId,accountId:'acct_owner',writer:true});
+    await child.session.mergeFacts(await owner.session.exportFacts());
+    grant.requestId='33'.repeat(16);
+    assert.equal((await child.admission.call('admission.sharing.unlock',grant)).phase,'admitted','a new connection can reuse an unchanged source grant after target access is restored');
     // An independent target administrator installs a maintained member record;
     // the record remains visible with false effective roles when its source revokes.
     const admitted=await owner.session.admitMember({publicKey:identity.publicKey,wrapKey:identity.wrapKey,reader:true,writer:true,
@@ -247,6 +257,7 @@ test('public read access cannot turn a revoked observed member into a successful
     assert.equal(child.session.isWriter(identity.publicKey),false);
     const fresh=await authorizeHomeDevice(home,{target:child.session.logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey});
     assert.notEqual(fresh.generation,grant.generation);
+    fresh.requestId='22'.repeat(16);
     assert.equal((await child.admission.call('admission.sharing.unlock',fresh)).phase,'admitted');
     assert.equal(child.session.isWriter(identity.publicKey),true,'a fresh source generation permits explicit readmission');
   }finally{await w.close();await home.close();}
