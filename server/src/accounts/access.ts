@@ -31,8 +31,10 @@ export function accessSetupUrl(destination: string) {
 export function afterSignIn(mode: AccessMode | null, value: string) {
   const next = safeReturn(value);
   const path = new URL(next, 'https://service.invalid').pathname;
-  const humanPage = ['/', '/auth/page', '/home', '/fork', '/dashboard', '/connections'].includes(path)
-    || path.startsWith('/invite/') || (path.startsWith('/dashboard/') && !path.startsWith(chooser));
+  // App access setup must not intercept billing, account recovery or other
+  // service controls the person explicitly came to use.
+  const humanPage = ['/', '/auth/page', '/home', '/fork', '/dashboard'].includes(path)
+    || path.startsWith('/invite/');
   if (!humanPage) return next;
   if (mode === 'unified' || mode === 'separate') return next;
   return accessSetupUrl(next);
