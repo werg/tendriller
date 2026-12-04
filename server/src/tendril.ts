@@ -1026,17 +1026,47 @@ export class Tendril extends DurableObject<Env> {
       const b = await readJson(req, 4096);
       if (typeof b.account_id !== "string" || typeof b.hash !== "string" || !/^[a-f0-9]{64}$/.test(b.hash)) throw new HttpError(403, "forbidden");
       const publicGuest = bare && b.role === "guest" && this.db.get<boolean>("open_readers", false);
-      if (bare && b.role !== "owner" && !publicGuest) throw new HttpError(403, "forbidden");
+      const orgApproved = link.role === "owner" && (accountIsPageMember(this, b.account_id) ||
+        Boolean(this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = '__org__' AND approved = 1", b.account_id)));
+      if (bare && b.role !== "owner" && !publicGuest && !(b.role === "guest" && orgApproved)) throw new HttpError(403, "forbidden");
       if (b.role === "owner" && (link.role !== "owner" || b.account_id !== this.db.get<string | null>("owner_account", null))) throw new HttpError(403, "forbidden");
       if (b.role === "guest") {
-        const orgApproved = link.role === "owner" && (accountIsPageMember(this, b.account_id) ||
-          this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = '__org__' AND approved = 1", b.account_id));
         const linkApproved = link.role === "guest" && this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = ? AND approved = 1", b.account_id, link.id);
         if (!publicGuest && !orgApproved && !linkApproved) throw new HttpError(403, "forbidden");
       }
       if (b.role !== "owner" && b.role !== "guest") throw new HttpError(403, "forbidden");
       this.db.run("INSERT INTO page_sessions (hash, account_id, role, expires_at) VALUES (?, ?, ?, ?)", b.hash, b.account_id, b.role, this.now() + 30 * DAY);
       return json({ ok: true });
+    }
+    if (url.pathname === "/claim/team" && req.method === "POST") {
+      const b = await readJson(req, 4096);
+      if (link.role !== "owner" || typeof b.account_id !== "string" || !this.env.ACCOUNTS) throw new HttpError(403, "forbidden");
+      const row = await this.env.ACCOUNTS.prepare(
+        `SELECT tm.role, tm.expires_at, t.owner_team_id
+         FROM tendrils t
+         JOIN team_members tm ON tm.team_id = t.owner_team_id AND tm.account_id = ?
+         WHERE t.id = ? AND t.owner_team_id IS NOT NULL`,
+      ).bind(b.account_id, this.tid).first<{ role: string; expires_at: number | null; owner_team_id: string }>().catch(() => null);
+      if (!row || (row.expires_at !== null && row.expires_at <= this.now())) {
+        throw new HttpError(403, "team_membership_required", "Your account is not an active member of this team.");
+      }
+      this.db.run("INSERT OR REPLACE INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, '__org__', 1, ?)",
+        b.account_id, this.now());
+      await this.recordVisitorSignal("guest", b.account_id);
+      if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled");
+      return json({
+        approved: true,
+        team_id: row.owner_team_id,
+        role: row.role,
+        page_role: b.account_id === this.db.get<string | null>("owner_account", null) ? "owner" : "guest",
+      });
+    }
+    if (url.pathname === "/claim/team-revoke" && req.method === "POST") {
+      const b = await readJson(req, 4096);
+      if (typeof b.account_id !== "string") throw new HttpError(400, "bad_request");
+      this.db.run("DELETE FROM guest_accounts WHERE account_id = ? AND link_id = '__org__'", b.account_id);
+      this.db.run("DELETE FROM page_sessions WHERE account_id = ?", b.account_id);
+      return json({ revoked: true });
     }
     if (url.pathname === "/claim/org" && req.method === "POST") {
       const b = await readJson(req, 4096);

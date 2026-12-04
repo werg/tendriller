@@ -19,6 +19,7 @@ import { getAccountEntitlements } from './billing/entitlements';
 import { hostApprovalBinding, requireHostApprovalBinding, requireHostApprovalPolicy } from './owner-review';
 import { listAccountAgents, type AccountAgent } from './agents';
 import { deleteAgentGrant, mirroredAgents, pageAgents, putAgentGrant, setPrimaryAgent } from './agent-grants';
+import { accountCanManageTeamPage } from './teams';
 
 export interface PageManagementView {
   tid: string;
@@ -249,7 +250,7 @@ const text = (value: unknown) => escapeHtml(String(value ?? ''));
 
 /** Service-owned page management works even when the authored page cannot execute. */
 export async function handleManagement(t: Tendril, req: Request, base: string, principal: PagePrincipal): Promise<Response> {
-  const owner = principal.role === 'owner' && !!principal.accountId;
+  const owner = !!principal.accountId && (principal.role === 'owner' || await accountCanManageTeamPage(t.env, principal.accountId, t.tid));
   let message = '';
   let tab: 'device' | 'person' | 'agent' = 'device';
   let createdLink: { url: string; role: string; email: string | null } | null = null;

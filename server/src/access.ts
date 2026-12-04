@@ -77,17 +77,18 @@ export function authenticateAgent(t: Tendril, req: Request): AgentPrincipal {
 /** Check page-owner and optional visitor account policy in one primary read. */
 export async function pagePolicy(t: Tendril, visitor: string | null = null): Promise<"active" | "page" | "visitor"> {
   if (t.db.get("disabled", false)) return "page";
-  const status = await t.env.ACCOUNTS.prepare(`SELECT t.state,t.owner_account,a.id AS owner_id,a.suspended_at,a.deleting_at,
-    CASE WHEN ?1 IS NULL OR ?1=t.owner_account THEN 1 ELSE EXISTS(
+  const status = await t.env.ACCOUNTS.prepare(`SELECT t.state,t.owner_account,t.owner_team_id,a.id AS owner_id,a.suspended_at,a.deleting_at,
+    CASE WHEN ?1 IS NULL THEN 1 ELSE EXISTS(
       SELECT 1 FROM accounts WHERE id=?1 AND suspended_at IS NULL AND deleting_at IS NULL
     ) END AS visitor_active
     FROM tendrils t LEFT JOIN accounts a ON a.id=t.owner_account WHERE t.id=?2`).bind(visitor, t.tid)
-    .first<{ state: string; owner_account: string | null; owner_id: string | null; suspended_at: number | null; deleting_at: number | null; visitor_active: number }>();
+    .first<{ state: string; owner_account: string | null; owner_team_id: string | null; owner_id: string | null; suspended_at: number | null; deleting_at: number | null; visitor_active: number }>();
   // An archived page is dormant, not held: its lifecycle gate (page-archive.ts) decides access.
+  // A team-owned page stays active independently of its original creator's personal account.
+  const teamOwned = Boolean(status?.owner_team_id);
+  const personalOwnerOk = !status?.owner_account || (Boolean(status.owner_id) && status.suspended_at === null && status.deleting_at === null);
   const pageActive = !t.db.get("disabled", false) && !!status && (status.state === "active" || status.state === "archived")
-    && status.owner_account === t.db.get<string | null>("owner_account", null)
-    && (!status.owner_account || !!status.owner_id)
-    && status.suspended_at === null && status.deleting_at === null;
+    && (teamOwned || (status.owner_account === t.db.get<string | null>("owner_account", null) && personalOwnerOk));
   return !pageActive ? "page" : status.visitor_active ? "active" : "visitor";
 }
 
@@ -190,6 +191,11 @@ export async function authenticateLocalPage(t: Tendril, req: Request, link: Link
       const principal = localPagePrincipal(t, { role: "owner", accountId: session.account_id,
         linkId: link.id, sessionHash: session.hash });
       if (principal) return { principal, session };
+    }
+    if (session?.role === "guest") {
+      const memberPrincipal = localPagePrincipal(t, { role: "guest", accountId: session.account_id,
+        linkId: link.id, sessionHash: session.hash });
+      if (memberPrincipal) return { principal: memberPrincipal, session };
     }
     if (t.db.get<boolean>("open_readers", false)) {
       const guest = session?.role === "guest" ? session : null;

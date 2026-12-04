@@ -1,6 +1,6 @@
 -- First-class Teams, Team Home Tendrils, Team Directory Routes (/@<team>/<path>),
 -- and Canonical Official Template Directory (/templates/<name>).
--- Additive, S19-compatible migration: zero breaking changes to existing accounts or pages.
+-- Pre-public schema: Team lifetime is independent of its creator account.
 
 CREATE TABLE IF NOT EXISTS teams (
   id TEXT PRIMARY KEY,
@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS teams (
   description TEXT NOT NULL DEFAULT '',
   home_tendril_id TEXT REFERENCES tendrils(id) ON DELETE SET NULL,
   home_log_id TEXT,
-  created_by_account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  created_by_account TEXT REFERENCES accounts(id) ON DELETE SET NULL,
   plan TEXT NOT NULL DEFAULT 'free' CHECK (plan IN ('free', 'team')),
   external_org_scope TEXT,
   created_at INTEGER NOT NULL,
@@ -55,3 +55,24 @@ CREATE TABLE IF NOT EXISTS official_templates (
 
 ALTER TABLE tendrils ADD COLUMN owner_team_id TEXT REFERENCES teams(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_tendrils_owner_team ON tendrils(owner_team_id);
+
+
+-- Keep an enduring owner even when two managers leave concurrently. Team deletion
+-- removes the parent first, so its cascade is deliberately exempt.
+CREATE TRIGGER IF NOT EXISTS team_last_owner_delete
+BEFORE DELETE ON team_members
+WHEN OLD.role = 'owner' AND EXISTS (SELECT 1 FROM teams WHERE id = OLD.team_id)
+ AND NOT EXISTS (SELECT 1 FROM team_members WHERE team_id = OLD.team_id
+   AND account_id != OLD.account_id AND role = 'owner' AND expires_at IS NULL)
+BEGIN
+ SELECT RAISE(ABORT, 'last_team_owner');
+END;
+
+CREATE TRIGGER IF NOT EXISTS team_last_owner_update
+BEFORE UPDATE OF role, expires_at ON team_members
+WHEN OLD.role = 'owner' AND (NEW.role != 'owner' OR NEW.expires_at IS NOT NULL)
+ AND NOT EXISTS (SELECT 1 FROM team_members WHERE team_id = OLD.team_id
+   AND account_id != OLD.account_id AND role = 'owner' AND expires_at IS NULL)
+BEGIN
+ SELECT RAISE(ABORT, 'last_team_owner');
+END;

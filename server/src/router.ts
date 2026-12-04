@@ -11,7 +11,7 @@ import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
 import { getAccountHomes } from "./home-tendrils";
-import { handleTeamsApiRoute, routeDirectoryUrl } from "./teams";
+import { handleTeamsApiRoute, registerOfficialTemplate, routeDirectoryUrl, routeTeamInvite } from "./teams";
 import { resolveOrProvisionPersonalHome } from "./steward";
 import { routeAccountPagesApi } from "./accounts/pages-api";
 import { allocateFork, forkLifetime, forkSourceName, type ForkLifetime } from "./owner-pages";
@@ -611,6 +611,10 @@ async function routeInner(
     }
   }
   if (path === "/passkey/broker") return passkeyBroker(req, env);
+  if (path.startsWith("/team/invite/")) {
+    const inviteRes = await routeTeamInvite(req, env, url);
+    if (inviteRes) return inviteRes;
+  }
   if (path === "/templates" || path.startsWith("/templates/") || path.startsWith("/@")) {
     const dirRes = await routeDirectoryUrl(req, env, url);
     if (dirRes) return dirRes;
@@ -912,6 +916,20 @@ async function api(req: Request, env: Env, url: URL, context?: CacheContext): Pr
         broadcasts: feed.broadcasts,
       }, 200, { ETag: feed.etag, 'Cache-Control': 'public, max-age=60', Link: onboardingLinks(publicBase(env)) });
       return req.method === 'HEAD' ? new Response(null, response) : response;
+    }
+    if (path === "/api/admin/templates" && req.method === "POST") {
+      const tokenAdmin = await checkBroadcastAdminToken(req, env);
+      const sessionAdmin = tokenAdmin ? null : await adminAccount(req, env);
+      if (!tokenAdmin && !sessionAdmin) return errorResponse(404, 'not_found', 'Not found');
+      const body = await readJson(req, 8192) as Record<string, unknown>;
+      const registered = await registerOfficialTemplate(env, {
+        name: String(body.name ?? ''),
+        tendrilId: String(body.tendrilId ?? body.tendril_id ?? ''),
+        logId: typeof body.logId === 'string' ? body.logId : typeof body.log_id === 'string' ? body.log_id : null,
+        title: typeof body.title === 'string' ? body.title : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
+      });
+      return json({ template: registered }, 200, { 'Cache-Control': 'no-store' });
     }
     if (path === "/api/admin/broadcasts" || /^\/api\/admin\/broadcasts\/[^/]+$/.test(path)) {
       const tokenAdmin = await checkBroadcastAdminToken(req, env);

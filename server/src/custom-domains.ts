@@ -11,6 +11,7 @@ import { serviceSession } from "./accounts/auth";
 import { accountNav, icon, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { cachedAccountEntitlements, getAccountEntitlements } from "./billing/entitlements";
+import { accountCanManageTeamPage } from "./teams";
 import { TtlCache } from "./isolate-cache";
 
 /**
@@ -487,9 +488,10 @@ export async function connectAccountCustomDomain(env: Env, accountId: string, te
     throw new HttpError(400, "invalid_hostname", "Enter a valid domain name (for example, app.yourteam.com).");
   }
   const page = await env.ACCOUNTS.prepare(
-    "SELECT id FROM tendrils WHERE id = ? AND owner_account = ? AND state = 'active'",
-  ).bind(tendrilId, accountId).first<{ id: string }>();
-  if (!page) throw new HttpError(404, "not_found", "Page not found in your account.");
+    "SELECT id, owner_account FROM tendrils WHERE id = ? AND state = 'active'",
+  ).bind(tendrilId).first<{ id: string; owner_account: string | null }>();
+  const canManage = !!page && (page.owner_account === accountId || await accountCanManageTeamPage(env, accountId, tendrilId));
+  if (!page || !canManage) throw new HttpError(404, "not_found", "Page not found in your account.");
   const existingHost = await env.ACCOUNTS.prepare("SELECT hostname FROM custom_domains WHERE hostname = ?")
     .bind(hostname).first();
   if (existingHost) throw new HttpError(409, "hostname_in_use", "That domain is already connected.");
