@@ -1,5 +1,6 @@
+import { declaredGroups, partitionGroupReducers } from '@tendriller/core/groups';
 import { createPeersClient } from '@tendriller/core/peers';
-import { createAdmission, initializeHomeAuthority, enrollEarly, isFirstVisit, openPageGenesis } from '@tendriller/core/admission';
+import { createAdmission, initializeHomeAuthority, installPrivateReducers, enrollEarly, isFirstVisit, openPageGenesis } from '@tendriller/core/admission';
 import { receiveBrowserPageFork } from '@tendriller/core/browser-branches';
 import { decodePageFork } from '@tendriller/core/branches';
 import { authorityRecordBytes } from '@tendriller/core/authority';
@@ -79,7 +80,7 @@ export async function readHostResponse(response) {
  * template's imports/topics or an embedded portable `configuration.blueprint`);
  * on an initialized page it pins the host's genesis and opens from local cache first.
  */
-export async function bootstrapBrowser({ configuration, device, imports, topics, authority, signal }) {
+export async function bootstrapBrowser({ configuration, device, imports, topics, authority, wasmModule, signal }) {
   const base = new URL('_tendril/', pageApiBase(configuration));
   if (base.origin !== globalThis.location.origin) throw Error('Open the signed page at its own authorized origin');
   const peers = createPeersClient({
@@ -160,6 +161,10 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     applicationId: configuration.applicationId,
     imports: effectiveImports,
     topics: effectiveTopics,
+    ...(configuration.groups && {prepareInitialReducers: async () => {
+      const partition = await partitionGroupReducers({groups:declaredGroups(configuration), imports:effectiveImports, topics:effectiveTopics, wasmModule:await wasmModule});
+      return {imports:partition.defaultImports, topics:partition.defaultTopics, privateReducers:true};
+    }}),
     ...(configuration.homeAuthority ? {homeAuthority:configuration.homeAuthority} : {}),
     ...(authority !== undefined || configuration.authority !== undefined ? { authority: authority ?? configuration.authority } : {}),
     signal,
@@ -177,6 +182,7 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
  */
 export async function finalizeFirstBrowserGenesis({ session, opened }) {
   if (opened?.homeSetup) await initializeHomeAuthority(session);
+  if (opened?.privateReducerSeed) await installPrivateReducers(session, opened.privateReducerSeed);
   if (!opened?.created) return;
   try {
     if (opened.seededVersion?.files?.length && typeof session.publishRelease === 'function') {

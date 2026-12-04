@@ -66,7 +66,7 @@ export async function initializePageData(context, { imports, topics, groups = nu
             for (const decl of Object.values(groups.declarations)) {
               await declareLabeledGroup(session, device.store, decl, partition.groupReducers[decl.label]);
             }
-            await synchronizeHost({ session, peers: context.host.peers, signal: context.signal }).catch(() => {});
+            await synchronizeHost(session, context.host.peers).catch(() => {});
           }
         } finally {
           await session.close();

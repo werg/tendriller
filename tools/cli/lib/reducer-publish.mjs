@@ -1,3 +1,4 @@
+import { pagePublicationBinding } from '@tendriller/core/publication';
 // One way to publish reducer code and topic bindings from a CLI action, whether the session is
 // opened in-process or attached to the running agent program.
 //
@@ -23,8 +24,16 @@ const expressibleByPackage = (specifier, topics) => Object.values(topics).every(
  */
 export async function publishReducers(session, { sources = {}, pkg, topics = {}, group = 'default', visibility, operationId, authorTimestampMs } = {}) {
   const identity = (id = operationId) => ({ ...(id ? { operationId: id } : {}), ...(authorTimestampMs === undefined ? {} : { authorTimestampMs }) });
-  const hasTopics = Object.keys(topics).length > 0;
   const pubReducers = await Promise.resolve(session.topic?.('$reducers'));
+  // Install the host's route policy atomically with a standard module upgrade on older pages.
+  if (topics.$publications || Object.hasOwn(sources, 'chronolog/publications') || pkg?.specifier === 'chronolog/publications') {
+    const current = topics.$publications ?? pubReducers?.topics?.$publications;
+    if (current) {
+      const updated = pagePublicationBinding(current);
+      if (updated !== current) topics = { ...topics, $publications: updated };
+    }
+  }
+  const hasTopics = Object.keys(topics).length > 0;
   const hasControlOrStd = Object.keys(topics).some(t => t.startsWith('$') || Boolean(pubReducers?.topics?.[t]))
     || Object.keys(sources).some(s => s.startsWith('chronolog/'))
     || Boolean(pkg?.specifier?.startsWith('chronolog/'));
@@ -60,6 +69,18 @@ export async function publishReducers(session, { sources = {}, pkg, topics = {},
   if (Object.keys(sources).length) throw Error('Publish ES Module sources and a packed package in separate calls.');
   const { specifier, ref, casNodes } = pkg;
   const together = !hasTopics || expressibleByPackage(specifier, topics);
+  if (!together && specifier === 'chronolog/publications' && pubReducers?.topics?.$publications) {
+    // A package can bind only its own exports. Protect an existing overlay before replacing
+    // the standard module it imports when the requested bindings require a second operation.
+    const current = pubReducers.topics.$publications;
+    const protectedBinding = pagePublicationBinding(current);
+    if (protectedBinding !== current) {
+      const policy = await session.updateReducers({
+        topics: { $publications: protectedBinding }, ...identity(operationId && `${operationId}-routes`),
+      });
+      if ((await policy.materialized()).outcome !== 'accepted') return policy;
+    }
+  }
   const installed = await session.installPackage({ ref, casNodes }, {
     alias: specifier,
     ...(together && hasTopics ? { topics: Object.fromEntries(Object.entries(topics).map(([topic, { export: exportName, config }]) =>

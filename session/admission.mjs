@@ -1,3 +1,4 @@
+import { pagePublicationBinding } from './publication.mjs';
 import { attachAttachments } from './attachments.mjs';
 import { homeRecoveryActions, setHomeRecoveryKey } from './home-recovery.mjs';
 import { removeHomeDevice } from './home-device-removal.mjs';
@@ -30,6 +31,7 @@ export {
   openKeyringBoxes, signKeyringAdmission,
 } from './keyring.mjs';
 
+const PENDING_REDUCERS = logId => `tendriller/admission/initial-reducers/${logId}`;
 const GENESIS = applicationId => `tendriller/admission/genesis/${applicationId}`;
 const INVITE = applicationId => `tendriller/admission/invite/${applicationId}`;
 const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
@@ -345,7 +347,7 @@ export async function createPageGenesis({
     : undefined;
   // The SQL-backed `source` repository is bound on first use (`createSourceRepo().init()`), so a
   // page that never stores source never needs SQLite to open.
-  const baseTopics = topics;
+  const baseTopics = { ...topics, $publications: pagePublicationBinding(topics?.$publications) };
   const resolvedTopics = builtAuthority && !callerAdmission
     ? { ...(baseTopics ?? {}), $admission: authorityState ? { ...builtAuthority.topic, initialState: authorityState } : builtAuthority.topic }
     : baseTopics;
@@ -484,7 +486,7 @@ export async function createPageGenesis({
  * locally without the host; an unconfirmed creation intent never opens as a live log.
  */
 export async function openPageGenesis({
-  store, identity, wrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, agentGrant, authority,
+  store, identity, wrapKey, peers, applicationId, create = true, prepareInitialReducers, subject = 'device', ownerGrant, agentGrant, authority,
   imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, privateReducers = false,
   admissionSchedule, seals, keysPolicy, signalPolicy, minClientVersion, fuel, limits, paranoid, frozenReducers, salt, signal, nativeAuthority, homeAuthority, outbox, groupPolicy,
 }) {
@@ -503,7 +505,9 @@ export async function openPageGenesis({
   // Background participation / admission sync will catch up control ops asynchronously.
   const cached = await readCached();
   if (cached?.initialized === true) {
+    const pending = await store.get(PENDING_REDUCERS(cached.logId));
     return {
+      ...(pending?.length ? {privateReducerSeed:decodeRecord(pending)} : {}),
       logId: cached.logId,
       genesis: decodeLogGenesis(cached.genesisBytes),
       genesisBytes: cached.genesisBytes,
@@ -569,7 +573,10 @@ export async function openPageGenesis({
     // A member-sealed control candidate: the session verifies the covered original history
     // before using any candidate state.
     const controlSnapshot = synced.snapshot?.bundle ? authorityRecordBytes(synced.snapshot.bundle, 8 * 1024 * 1024) : undefined;
+    const privateReducerSeed = retained?.logId === logId && retained.privateReducerSeed;
+    if (privateReducerSeed) await store?.put(PENDING_REDUCERS(logId), encodeRecord(privateReducerSeed));
     const opened = {
+      ...(privateReducerSeed ? {privateReducerSeed} : {}),
       logId, genesis, genesisBytes, casNodes, publicOps, checkpoints,
       ...(controlRevision ? { controlRevision } : {}),
       ...(controlSnapshot ? { controlSnapshot, controlSnapshotOps: Number(synced.snapshot.opCount) || 0 } : {}),
@@ -607,6 +614,7 @@ export async function openPageGenesis({
       topics,
       privateLog,
       privateReducers,
+      ...(prepareInitialReducers ? await prepareInitialReducers() : {}),
       admissionSchedule,
       seals,
       keysPolicy,
@@ -658,6 +666,7 @@ export async function openPageGenesis({
   const created = logId === intent.logId;
   if (!created && setup) throw failure('HOME_INITIALIZATION_CONFLICT','Another device initialized this Home with a different genesis. Reload to review its established controllers.');
   if (!created) return openHostedGenesis(metadata, cached);
+  if (intent.privateReducerSeed) await store?.put(PENDING_REDUCERS(logId), encodeRecord(intent.privateReducerSeed));
   await persistCached({
     initialized: true,
     logId,
@@ -713,17 +722,26 @@ export async function installPrivateReducers(session, seed, { group = 'default',
       updates: [{ topic, input: plan.input }],
     });
     const outcome = await op.materialized();
-    if (outcome.outcome !== 'accepted' && outcome.rejectionCode !== 'operation_conflict') {
+    if (outcome.outcome !== 'accepted') {
       throw failure('PRIVATE_REDUCERS_INSTALL_FAILED', `Installing private reducers failed (${outcome.rejectionCode ?? outcome.outcome})`);
     }
     installed = true;
   }
   if (seed.seals && typeof session.seal === 'function') {
     const sealOp = await session.seal({ ...seed.seals, operationId: `${operationId}:seals` });
-    await sealOp.materialized();
+    const outcome = await sealOp.materialized();
+    if (outcome.outcome !== 'accepted') {
+      throw failure('PRIVATE_REDUCERS_SEAL_FAILED', `Protecting private reducers failed (${outcome.rejectionCode ?? outcome.outcome})`);
+    }
   }
   if (peers) {
-    await synchronizeHost({ session, peers, signal }).catch(() => {});
+    // The local commit is durable. The shared sync link can upload it when the host returns.
+    await synchronizeHost(session, peers).catch(() => {});
+  }
+  if (group === 'default' && operationId === 'init-private-reducers' && session.device?.store) {
+    const store = session.device.store, key = PENDING_REDUCERS(session.logId);
+    if (store.delete) await store.delete(key);
+    else await store.put(key, new Uint8Array());
   }
   return { installed, changedImports: plan.changedImports, changedTopics: plan.changedTopics };
 }
@@ -1903,7 +1921,7 @@ export function createAdmission(session, {
       },
       enroll: bytes => actions['admission.keyring.enroll'](bytes, { scope: 'recovery' }),
       remove: publicKey => removeKeyrings('recovery', publicKey),
-      sync: syncWithHost,
+      sync: () => synchronizeHost(session, peers),
     }),
     /**
      * Declare a key group by label (`session/groups.mjs`): create or reconcile it, or, when this
