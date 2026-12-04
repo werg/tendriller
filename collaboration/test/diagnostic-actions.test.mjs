@@ -17,9 +17,9 @@ function catalog() {
   const sources = [];
   for (const directory of [chronolog, join(chronolog, 'chunks')])
     for (const name of readdirSync(directory)) if (name.endsWith('.mjs')) sources.push(readFileSync(join(directory, name), 'utf8'));
-  for (const directory of ['session', 'collaboration'])
+  for (const directory of ['session', 'collaboration', 'docs/tutorial/shared/helpers'])
     for (const name of readdirSync(join(root, directory))) if (name.endsWith('.mjs')) sources.push(readFileSync(join(root, directory, name), 'utf8'));
-  const patterns = [/check\(.*?,\s*"([A-Z][A-Z0-9_]{3,})"\)/gu, /new (?:Session)?Error\("([A-Z][A-Z0-9_]{3,})"/gu,
+  const patterns = [/\bcode:\s*['"]([A-Z][A-Z0-9_]{3,})['"]/gu, /check\(.*?,\s*"([A-Z][A-Z0-9_]{3,})"\)/gu, /new (?:Session)?Error\("([A-Z][A-Z0-9_]{3,})"/gu,
     /failure\('([A-Z][A-Z0-9_]{3,})'/gu, /(?:CollaborationError|SessionError)\('([A-Z][A-Z0-9_]{3,})'/gu];
   for (const source of sources) for (const line of source.split('\n')) for (const pattern of patterns) for (const match of line.matchAll(pattern)) codes.add(match[1]);
   return [...codes].sort();
@@ -57,4 +57,12 @@ test('the tables are well formed: no exact text duplicates the generic action, a
   assert.notEqual(specificNextAction('PEER_WEBSOCKET_ERROR'), specificNextAction('PEER_WEBSOCKET_ENDED'));
   assert.match(specificNextAction('APPLICATION_TOOL_KIND_INVALID'), /application tool kind was rejected as invalid/u);
   assert.match(specificNextAction('ENDPOINT_REQUEST_TIMEOUT'), /timed out/u, 'the state word wins over a broad subsystem family');
+});
+
+
+test('unqualified proofs remain rejected without an automatic privacy downgrade', () => {
+  const finding = diagnosticFinding({code:'OBSERVATION_AUTHORITY_PROOF_UNQUALIFIED'});
+  assert.equal(finding.retrySafe,false);
+  assert.match(finding.nextAction,/Keep it rejected/);
+  assert.match(finding.nextAction,/only if the source permits that disclosure/);
 });
