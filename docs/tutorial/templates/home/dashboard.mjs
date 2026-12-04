@@ -1559,6 +1559,37 @@ async function refreshConnectionsData() {
   } catch { /* optional in standalone mock */ }
 }
 
+function accountDeletionPanel(accountId, origin) {
+  const confirmation = el('input.ds-input', { type: 'text', placeholder: 'Type DELETE to confirm', 'aria-label': 'Type DELETE to confirm account deletion' });
+  const submit = el('button.ds-btn.danger.sm', {
+    type: 'button',
+    onclick: async () => {
+      if (confirmation.value.trim() !== 'DELETE') {
+        toast('Type DELETE in all caps to confirm.', { tone: 'danger' });
+        return;
+      }
+      submit.disabled = true;
+      try {
+        await accountPost('./_tendril/account/delete', { confirm: 'DELETE' });
+        toast('Account deleted. Redirecting…');
+        location.href = origin || '/';
+      } catch (err) {
+        toast(err?.message || 'Could not delete account', { tone: 'danger' });
+        submit.disabled = false;
+      }
+    },
+  }, 'Delete account permanently');
+  const panel = el('details.home-disclosure', { dataset: { deleteAccount: accountId, deleteAccountOrigin: origin } },
+    el('summary', 'Danger zone · Delete account'),
+    el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
+      el('p.ds-muted', { style: 'margin:0;font-size:.85rem' }, 'Permanently removes your Tendriller account and all hosted copies of your pages. Cancel any active subscription in Billing first.'),
+      el('div.home-inline-form', confirmation, submit),
+    ),
+  );
+  panel.addEventListener('toggle', () => { if (!panel.open) confirmation.value = ''; });
+  return panel;
+}
+
 function renderAccountTab() {
   if (!accountOverview) return;
   const acct = accountOverview.account;
@@ -2061,26 +2092,11 @@ function renderAccountTab() {
     )
     : null;
 
-  // Delete account (Danger zone)
-  const delConfirmInput = el('input.ds-input', { type: 'text', placeholder: 'Type DELETE to confirm', 'aria-label': 'Type DELETE to confirm account deletion' });
-  const delAcctBtn = el('button.ds-btn.danger.sm', {
-    type: 'button',
-    onclick: async () => {
-      if (delConfirmInput.value.trim() !== 'DELETE') {
-        toast('Type DELETE in all caps to confirm.', { tone: 'danger' });
-        return;
-      }
-      delAcctBtn.disabled = true;
-      try {
-        await accountPost('./_tendril/account/delete', { confirm: 'DELETE' });
-        toast('Account deleted. Redirecting…');
-        location.href = origin || '/';
-      } catch (err) {
-        toast(err?.message || 'Could not delete account', { tone: 'danger' });
-        delAcctBtn.disabled = false;
-      }
-    },
-  }, 'Delete account permanently');
+  // Billing, domains and connections can refresh while the confirmation is being typed.
+  const previousDeletion = accountWrap.querySelector('details[data-delete-account]');
+  const deletion = previousDeletion && previousDeletion.dataset.deleteAccount === acct.id && previousDeletion.dataset.deleteAccountOrigin === origin
+    ? previousDeletion : accountDeletionPanel(acct.id, origin);
+  const deletionFocus = deletion.contains(document.activeElement) ? document.activeElement : null;
 
   const accountCard = el('section.ds-card',
     el('div.ds-section-head',
@@ -2101,13 +2117,7 @@ function renderAccountTab() {
       origin ? el('a.ds-btn.ghost.sm', { href: `${origin}/dashboard/export`, target: '_blank', rel: 'noopener', title: 'Downloads host metadata and encrypted blobs. Export decrypted app data from an admitted device or CLI.' }, 'Export host archive') : null,
       el('a.ds-btn.ghost.sm', { href: recoveryHref('locked'), target: '_blank', rel: 'noopener' }, 'Home recovery'),
     ),
-    el('details.home-disclosure',
-      el('summary', 'Danger zone · Delete account'),
-      el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
-        el('p.ds-muted', { style: 'margin:0;font-size:.85rem' }, 'Permanently removes your Tendriller account and all hosted copies of your pages. Cancel any active subscription in Billing first.'),
-        el('div.home-inline-form', delConfirmInput, delAcctBtn),
-      ),
-    ),
+    deletion,
   );
 
   accountWrap.replaceChildren(
@@ -2118,6 +2128,7 @@ function renderAccountTab() {
     teamsCard,
     accountCard,
   );
+  deletionFocus?.focus({ preventScroll: true });
 }
 
 function renderExtraPageSections() {
