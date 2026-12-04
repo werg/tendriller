@@ -142,15 +142,19 @@ it('retracts a non-member\'s rejected op in the same pass and keeps the replica 
   });
 });
 
-it('restores the replica when a judged push is refused before it commits', async () => {
-  const { id, admitOp, logId } = await rootedPage();
+it('restores the replica when a judged push fails before it commits', async () => {
+  const { id, admitOp } = await rootedPage();
   const refused = await admitOp(), next = await admitOp();
-  const forged = encodeRecord({ kind: 'checkpoint', payload: { logId, scopeId: 'default', closedThroughMs: Date.now() }, data: { signatures: [] } });
   await inDO(id, async t => {
     const { syncControlState } = await import('../src/authority');
     const { readControlState } = await import('../src/control-replay');
     const before = (await readControlState(t))!;
-    await expect(syncControlState(t, null, { publicOps: [refused], checkpoints: [forged] })).rejects.toMatchObject({ status: 403 });
+    // Independent invalid evidence is refused individually. Exercise rollback
+    // with an actual storage failure after this candidate has been judged.
+    t.db.run("CREATE TRIGGER fail_control_commit BEFORE INSERT ON control_ops BEGIN SELECT RAISE(ABORT,'fixture_control_write_failed'); END");
+    try {
+      await expect(syncControlState(t, null, { publicOps: [refused] })).rejects.toThrow('fixture_control_write_failed');
+    } finally { t.db.run('DROP TRIGGER fail_control_commit'); }
     expect(t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')!.n).toBe(0);
     expect((await readControlState(t))!.control.stateRoot).toBe(before.control.stateRoot);
     // The refused op must not linger in the kept replica: the next push sees only what was stored.

@@ -1,4 +1,5 @@
 import type { Tendril } from './tendril';
+import { HttpError } from './http';
 
 interface Revocation { id: number; token: string; owner_account: string | null }
 
@@ -26,10 +27,14 @@ export async function applyPageSessionRevocation(t: Tendril, account: string, pe
 
 /** A delayed delivery must not revoke sessions issued after a completed withdrawal. */
 export async function reconcilePageSessionRevocation(t: Tendril, account: string, expectedToken?: string): Promise<boolean> {
+  const ownerAtRead = t.db.get<string|null>('owner_account',null);
   const pending = await t.env.ACCOUNTS.prepare(`SELECT r.id,r.token,t.owner_account FROM tendrils t
     LEFT JOIN page_session_revocations r ON r.page_id=t.id AND r.account_id=? WHERE t.id=?`)
     .bind(account,t.tid).first<{id:number|null;token:string|null;owner_account:string|null}>();
   if (!pending || (expectedToken !== undefined && expectedToken !== pending.token)) return false;
+  if (t.db.get('owner_account',null) !== ownerAtRead) {
+    throw new HttpError(409,'page_ownership_changed','Page ownership changed. Reopen the page to continue.');
+  }
   if (!pending.token || pending.id === null) { synchronizePageOwner(t, pending.owner_account); return false; }
   await applyPageSessionRevocation(t, account, {...pending,id:pending.id,token:pending.token});
   return true;
