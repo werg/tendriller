@@ -196,7 +196,7 @@ while keeping consent and review strictly local:
 
 ## Runnable reference and modality cookbooks
 
-The optional [observation reference](https://github.com/werg/tendriller/tree/master/docs/tutorial/shared/observation)
+The optional [observation reference](https://github.com/werg/tendriller/tree/main/docs/tutorial/shared/observation)
 combines a simulated source and a location adapter with a browser view, native
 receiver, correlated replies and explicit command retention. The maintained
 [observation reference guide](OBSERVATION_REFERENCE.md) explains the real-session

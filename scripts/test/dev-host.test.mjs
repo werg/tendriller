@@ -274,7 +274,7 @@ test('the listening host forwards to the packed Worker, serves assets and resume
 test('CLI rejects mutable release refs, invalid ports and incomplete browser options before creating state', async t => {
   const directory = await temporary(t), state = join(directory, 'unused'), command = resolve(import.meta.dirname, '../dev-host.mjs');
   for (const [args, message] of [
-    [['--release', 'master'], /full 40-character source commit SHA/],
+    [['--release', 'main'], /full 40-character source commit SHA/],
     [['--release', source, '--port', '65536'], /integer between 1024 and 65535/],
     [['--release', source, '--port', 'NaN'], /integer between 1024 and 65535/],
     [['--release', source, '--headless'], /--headless requires --open/],

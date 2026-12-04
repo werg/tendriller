@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -31,4 +31,4 @@ jobs:
       - name: Publish source-qualified immutable assets, manifest last
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/publish-release.mjs refs/heads/master SHA256SUMS
+        run: node scripts/publish-release.mjs "$GITHUB_REF" SHA256SUMS

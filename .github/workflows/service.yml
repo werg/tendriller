@@ -8,9 +8,9 @@ on:
 
 concurrency:
   # Qualify both branch and PR refs without cancelling checks at the same commit.
-  # Newer runs supersede their own ref; master push/manual promotions stay serialized.
+  # Newer runs supersede their own ref; main push/manual promotions stay serialized.
   group: public-service-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -306,7 +306,7 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [check, browser, performance, feedback-qualification, native-owner, sql-starter, network-qualification, speech-qualification, artifacts]
     permissions:
       contents: write
@@ -315,7 +315,7 @@ jobs:
       manifest_sha256: ${{ needs.artifacts.outputs.manifest_sha256 }}
 
   staging:
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master' && vars.STAGING_READY == 'true' && needs.check.outputs.storage_schema != '' && vars.STAGING_STORAGE_SCHEMA == needs.check.outputs.storage_schema
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.STAGING_READY == 'true' && needs.check.outputs.storage_schema != '' && vars.STAGING_STORAGE_SCHEMA == needs.check.outputs.storage_schema
     needs: [check, browser, performance, native-owner, artifacts, publish]
     runs-on: ubuntu-latest
     environment: staging
@@ -352,10 +352,10 @@ jobs:
       - run: node scripts/deployment-bundle.mjs
       - run: node scripts/check-deployment-artifacts.mjs
       - run: node scripts/check-legal.mjs
-      - name: Check for a newer master commit
+      - name: Check for a newer main commit
         id: current
         run: |
-          remote_sha=$(git ls-remote origin refs/heads/master | cut -f1)
+          remote_sha=$(git ls-remote origin refs/heads/main | cut -f1)
           test -n "$remote_sha"
           if [ "$remote_sha" = "$GITHUB_SHA" ]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
@@ -398,7 +398,7 @@ jobs:
     secrets: inherit
 
   production:
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master' && vars.PRODUCTION_READY == 'true' && needs.check.outputs.storage_schema != '' && vars.PRODUCTION_STORAGE_SCHEMA == needs.check.outputs.storage_schema
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.PRODUCTION_READY == 'true' && needs.check.outputs.storage_schema != '' && vars.PRODUCTION_STORAGE_SCHEMA == needs.check.outputs.storage_schema
     needs: [check, staging_acceptance, staging_mcp_qualification, native-owner, artifacts, publish]
     runs-on: ubuntu-latest
     environment: production
@@ -431,10 +431,10 @@ jobs:
       - run: node scripts/deployment-bundle.mjs
       - run: node scripts/check-deployment-artifacts.mjs
       - run: node scripts/check-legal.mjs
-      - name: Check for a newer master commit
+      - name: Check for a newer main commit
         id: current
         run: |
-          remote_sha=$(git ls-remote origin refs/heads/master | cut -f1)
+          remote_sha=$(git ls-remote origin refs/heads/main | cut -f1)
           test -n "$remote_sha"
           if [ "$remote_sha" = "$GITHUB_SHA" ]; then
             echo "current=true" >> "$GITHUB_OUTPUT"

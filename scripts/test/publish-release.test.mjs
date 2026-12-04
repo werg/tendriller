@@ -103,7 +103,7 @@ function fixture(t) {
     ? readFileSync(join(root, 'remote/commands.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
   return {
     root, source, manifest, commands, files: artifacts.map(item => item.file), composition,
-    publish: (ref = 'refs/heads/master', extraFiles = [], env = {}) => spawnSync(process.execPath, [join(root, 'publisher/publish-release.mjs'), ref, ...extraFiles], {
+    publish: (ref = 'refs/heads/main', extraFiles = [], env = {}) => spawnSync(process.execPath, [join(root, 'publisher/publish-release.mjs'), ref, ...extraFiles], {
       encoding: 'utf8', env: { ...process.env, TMPDIR: root, PATH: `${join(root, 'bin')}:${process.env.PATH}`, TEST_RELEASE_ROOT: join(root, 'remote'), GITHUB_SHA: source, ...env },
     }),
     setTag: (sha = source, type = 'commit') => writeFileSync(join(root, 'remote/ref.json'), JSON.stringify({ ref: `refs/tags/source-${source}`, object: { type, sha } })),
@@ -113,7 +113,7 @@ function fixture(t) {
   };
 }
 
-test('trusted master creates its absent tag at the exact checked-out source and publishes the manifest last', t => {
+test('trusted main creates its absent tag at the exact checked-out source and publishes the manifest last', t => {
   const f = fixture(t), result = f.publish();
   assert.equal(result.status, 0, result.stderr);
   const create = f.commands().find(command => command[1] === 'create');
@@ -159,7 +159,7 @@ test('release publication verifies existing assets and uploads only missing name
 test('additional release metadata is verified and uploaded before discovery', t => {
   const f = fixture(t);
   writeFileSync(join(f.root, 'dist/SHA256SUMS'), `${f.manifest.artifacts[0].sha256}  tool.mjs\n`);
-  const result = f.publish('refs/heads/master', ['SHA256SUMS']);
+  const result = f.publish('refs/heads/main', ['SHA256SUMS']);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(f.uploads(), [...f.files, 'SHA256SUMS', 'manifest.json']);
 });
@@ -229,9 +229,9 @@ test('publication refuses a mismatched graph even with matching manifest and com
   assert.deepEqual(f.commands(), []);
 });
 
-test('only trusted master can publish', t => {
+test('only trusted main can publish', t => {
   const f = fixture(t);
-  for (const ref of ['refs/tags/v1.2.3', 'refs/heads/release/v1.2.3', 'refs/heads/main', 'refs/heads/release/v1.2.4', 'refs/heads/release/v1.2.3/extra', 'refs/tags/v1.2.4', 'v1.2.3']) {
+  for (const ref of ['refs/tags/v1.2.3', 'refs/heads/release/v1.2.3', 'refs/heads/master', 'refs/heads/release/v1.2.4', 'refs/heads/release/v1.2.3/extra', 'refs/tags/v1.2.4', 'v1.2.3']) {
     const result = f.publish(ref);
     assert.notEqual(result.status, 0, ref);
     assert.match(result.stderr, /release ref must be/);
@@ -253,7 +253,7 @@ test('manifest and workflow source must both equal checked-out HEAD', t => {
   f.setManifest({ source_commit: 'a'.repeat(40) });
   assert.notEqual(f.publish().status, 0);
   f.setManifest({});
-  const result = f.publish('refs/heads/master', [], { GITHUB_SHA: 'b'.repeat(40) });
+  const result = f.publish('refs/heads/main', [], { GITHUB_SHA: 'b'.repeat(40) });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /exact checked-out source commit/);
   assert.deepEqual(f.commands(), []);

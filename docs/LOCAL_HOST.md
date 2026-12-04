@@ -34,7 +34,7 @@ manifest from that immutable source release, verifies the complete composition
 and every artifact's size and SHA-256, then extracts the sealed deployment and
 its matching first-app kit. Missing assets, mismatched identities or hashes, an
 unsupported storage baseline, or an occupied port stop startup. There is no
-fallback to `master` or a locally rebuilt Worker.
+fallback to `main` or a locally rebuilt Worker.
 
 The command prints the source, version, composition ID, service origin, owner
 email, local sign-in URL, kit directory, network preload path and state directory.

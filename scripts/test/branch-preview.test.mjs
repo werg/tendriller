@@ -30,8 +30,8 @@ test("preview success requires the selected source checkout's pinned deployment 
   await assert.rejects(verifyPreview(identity, source, { smoke }), /check-deployment.mjs failed/);
 });
 
-test("branch names cannot target master or collide after slug normalization", () => {
-  for (const branch of ["master", "", "refs/heads/main", "../master", "-main", "a..b", "x.lock", "a\nb", "x@{1}", "a//b"]) {
+test("branch names cannot target main or collide after slug normalization", () => {
+  for (const branch of ["main", "", "refs/heads/main", "../main", "-main", "a..b", "x.lock", "a\nb", "x@{1}", "a//b"]) {
     assert.throws(() => previewIdentity(branch));
   }
   const branches = ["fix/a-b", "fix-a/b", "Fix/a-b", "fix/a_b", "f/ü", "fix/$(echo-pwned)"];

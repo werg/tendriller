@@ -335,9 +335,9 @@ application facts still belong in Chronolog. `session.signals` are disposable
 peer messages while a session is available; foreground UI/Notification use
 needs a running page. Neither is a substitute for this opt-in closed-page path.
 
-The [runtime implementation](https://github.com/werg/tendriller/blob/master/runtime/src/notifications.ts),
-[host authorization](https://github.com/werg/tendriller/blob/master/server/src/page.ts),
-and [push validation/sending](https://github.com/werg/tendriller/blob/master/server/src/push.ts)
+The [runtime implementation](https://github.com/werg/tendriller/blob/main/runtime/src/notifications.ts),
+[host authorization](https://github.com/werg/tendriller/blob/main/server/src/page.ts),
+and [push validation/sending](https://github.com/werg/tendriller/blob/main/server/src/push.ts)
 define this contract. Source support and configured keys do not qualify a real
 device/provider pair; verify permission, saved subscription, send result and
 actual closed-page display/click behavior separately on the intended devices.

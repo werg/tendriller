@@ -126,9 +126,9 @@ and native jobs. Browser qualification runs the exact first-app kit in independe
 jobs have read-only permissions and never publish or deploy. Push and PR events
 both qualify, in separate full-ref concurrency groups, so one cannot cancel the
 other's checks at the same source commit. Newer runs supersede older runs for the
-same branch or PR; master push and manual promotion runs remain serialized without
+same branch or PR; main push and manual promotion runs remain serialized without
 cancelling an active promotion. Trusted branch qualification also supplies the
-successful push/dispatch evidence required by branch previews. Only trusted master
+successful push/dispatch evidence required by branch previews. Only trusted main
 
 ## Release changelog, sunsetting & deploy-synced broadcasts
 
@@ -153,7 +153,7 @@ manual/weekly MCP runs download and verify the checkpoint's public source-tagged
 graph. Service discovery and packed SDK navigation embed the exact source-tagged
 manifest/kit URLs. Do not move source tags or replace their assets. A workflow rerun
 must reproduce the existing bytes or fail; it cannot silently replace a release.
-The workflow's existing readiness, storage-schema, current-master and environment
+The workflow's existing readiness, storage-schema, current-main and environment
 gates still apply. No local check performs publication or deployment.
 
 Fresh deployments apply the D1 migrations in `server/migrations/` to a fresh account database and bind new Durable Object classes (storage revision 19: `TendrilS19`, `AdmissionS19`, `AgentHubS19`). `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
@@ -315,7 +315,7 @@ reviewer sample untouched. It does not establish ChatGPT web or model behavior.
 
 The [qualification workflow](../.github/workflows/plugin-qualification.yml)
 gates production promotion on staging, verifies production after successful
-master deployments, and runs weekly on both environments.
+main deployments, and runs weekly on both environments.
 Private account records live in each environment's `TENDRILLER_REVIEW_ACCESS_JSON`
 secret; the same account is renewed automatically. Reports, screenshots and video
 use an explicit artifact allowlist; private fixture credentials stay outside it.

@@ -111,7 +111,7 @@ test('source, version, runtime and composition must match expected artifact-job 
 test('release metadata cannot redirect component acquisition to arbitrary or mutable URLs', async t => {
   for (const url of ['https://example.test/package.tgz', 'http://github.com/file.tgz',
     'https://github.com/other/repository/releases/download/v1/file.tgz',
-    'https://github.com/werg/tendriller/archive/refs/heads/master.tar.gz',
+    'https://github.com/werg/tendriller/archive/refs/heads/main.tar.gz',
     'https://user:password@github.com/werg/tendriller/releases/download/v1/file.tgz']) await t.test(url, async () => {
     const f = fixture(); f.manifest.artifacts[0].url = url; f.saveManifest();
     await assert.rejects(f.check(), { code: 'release_metadata_invalid' });
@@ -131,7 +131,7 @@ test('unsafe redirects fail before the destination is requested', async t => {
   for (const destination of ['http://release-assets.githubusercontent.com/file', 'https://127.0.0.1/file',
     'https://release-assets.githubusercontent.com.example.test/file', 'https://example.test/file',
     'https://user:password@release-assets.githubusercontent.com/file', 'https://release-assets.githubusercontent.com:8443/file',
-    'https://github.com/werg/tendriller/archive/refs/heads/master.tar.gz', 'https://release-assets.githubusercontent.com/file#fragment'])
+    'https://github.com/werg/tendriller/archive/refs/heads/main.tar.gz', 'https://release-assets.githubusercontent.com/file#fragment'])
     await t.test(destination, async () => {
       const f = fixture();
       f.overrides.set(`${f.base}/manifest.json`, () => new Response(null, { status: 302, headers: { Location: destination } }));
@@ -211,7 +211,7 @@ test('manual manifest acquisition pins the exact source URL and omits credential
   const bytes = await readPublishedManifest(f.expected.sourceCommit, { fetcher: f.fetcher });
   assert.deepEqual(bytes, f.bytes.get('manifest.json'));
   assert.deepEqual(f.calls.map(call => call.url), [`${f.base}/manifest.json`]);
-  await assert.rejects(readPublishedManifest('master', { fetcher: f.fetcher }), { code: 'release_expectation_invalid' });
+  await assert.rejects(readPublishedManifest('main', { fetcher: f.fetcher }), { code: 'release_expectation_invalid' });
   assert.equal(f.calls.length, 1);
 });
 

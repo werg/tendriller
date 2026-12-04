@@ -101,8 +101,8 @@ gh api --method PATCH repos/werg/tendriller/actions/variables/STAGING_READY \
 
 Repeat for `PRODUCTION_READY`; inspect staging/production environment variables
 for overrides as well. Do not change the schema gates to bypass qualification.
-The hold allows immutable master publication while preventing a conflicting
-canonical deploy. A passing PR graph is not the published master graph. Keep
+The hold allows immutable main publication while preventing a conflicting
+canonical deploy. A passing PR graph is not the published main graph. Keep
 both READY values false until qualified-publication GO and the environment's
 preparation below; never race an external route change against automatic deploy.
 
@@ -112,12 +112,12 @@ Perform staging first. Keep production's READY gate false and its routes on s10
 until remote staging acceptance and MCP qualification pass for the selected
 source and manifest.
 
-1. Verify the exact final master source, public source-tagged manifest/hash,
+1. Verify the exact final main source, public source-tagged manifest/hash,
    complete artifact hashes and restored sealed deployment graph as described in
    [release composition](RELEASE_COMPOSITION.md). Run the existing public-release
    and deployment-artifact checks with the artifact job's exact expectations.
    Deployments consume those bytes with `--no-bundle`; do not rebuild or relabel
-   a PR/candidate graph as master. Abort if current master differs from the
+   a PR/candidate graph as main. Abort if current main differs from the
    qualified source.
 2. Check fresh D1's baseline journal and namespace inventories. Publish the
    verified immutable runtime/resources to that environment's new FILES bucket
@@ -176,16 +176,16 @@ After staging's uploaded engine and route ownership are verified, restore
 `PRODUCTION_READY=false`. Dispatch `.github/workflows/service.yml`:
 
 ```sh
-gh api repos/werg/tendriller/commits/master --jq .sha
+gh api repos/werg/tendriller/commits/main --jq .sha
 # Require that full SHA to equal the qualified, published source before dispatch.
 gh api --method POST repos/werg/tendriller/actions/workflows/service.yml/dispatches \
-  -f ref=master
+  -f ref=main
 ```
 
 The workflow has no dispatch inputs and its deployment condition requires
-`refs/heads/master`; dispatching a bare SHA does not satisfy that gate. Verify
+`refs/heads/main`; dispatching a bare SHA does not satisfy that gate. Verify
 the new run's `head_sha` and exact manifest/artifact identities rather than
-assuming it selected the intended source. A newer master needs its own qualified
+assuming it selected the intended source. A newer main needs its own qualified
 publication. Normal deployment must restore the sealed graph without rebuilding
 its bytes and find all selected routes already owned by s11.
 
@@ -196,7 +196,7 @@ release, publication and staging gates green, rerun its production job by its
 actual job ID (`POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun`). Verify
 that this creates a real production deployment with the original manifest and
 successful predecessors; a skipped job is not success. If the job cannot be
-rerun, dispatch the normal workflow again on unchanged master. Its own staging
+rerun, dispatch the normal workflow again on unchanged main. Its own staging
 acceptance and MCP gates still precede production. Verify production readiness
 source/runtime/composition, creation availability and the post-deployment MCP
 qualification; a READY flag alone proves none of them. All restored artifact
