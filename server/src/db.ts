@@ -130,6 +130,39 @@ export type CacheDeps = readonly string[];
 interface CachedRead { value: unknown; deps: CacheDeps | null }
 
 export class Db {
+  // Security fences observe metadata transitions independently of read-cache eviction.
+  // Only fixed, internal keys are registered, never arbitrary request identifiers.
+  private metadataFences = new Map<string, {raw: string | null; token: object}>();
+
+  /** A→B→A invalidates a read; unrelated writes, cache eviction and persistence do not. */
+  fenceMeta(key: string): () => boolean {
+    this.refreshMetadataFences(key);
+    let observed = this.metadataFences.get(key);
+    if (!observed) {
+      observed = {raw: this.rawMeta(key), token: {}};
+      this.metadataFences.set(key, observed);
+    }
+    const watched = observed, token = observed.token;
+    return () => {this.refreshMetadataFences(key); return watched.token === token;};
+  }
+
+  private rawMeta(key: string): string | null {
+    return this.sql.exec<{v:string}>('SELECT v FROM meta WHERE k=?',key).toArray()[0]?.v ?? null;
+  }
+
+  private refreshMetadataFences(key?: string): void {
+    for (const [name, observed] of this.metadataFences) {
+      if (key !== undefined && key !== name) continue;
+      try {
+        const raw = this.rawMeta(name);
+        if (raw !== observed.raw) {observed.raw = raw; observed.token = {};}
+      } catch {
+        // Missing or unreadable metadata cannot preserve an authorization fence.
+        observed.token = {};
+      }
+    }
+  }
+
   private cache = new Map<string, unknown>();
   private reads = new Map<string, CachedRead>();
   private readonly sql: SqlStorage;
@@ -202,6 +235,7 @@ export class Db {
     const table = SELECT_ONLY.test(query) && !query.includes(';') ? null : writeTarget(query);
     if (table === null) { this.clearCache(); return; }
     if (table === 'meta') {
+      this.refreshMetadataFences();
       // A raw metadata statement may touch any key.
       this.cache.clear();
       this.dropReads(deps => deps.some(dep => dep === 'meta' || dep.startsWith('meta:')));
@@ -300,6 +334,7 @@ export class Db {
     try {
       const cursor = this.sql.exec(query, ...args);
       cursor.toArray();
+      if (cursor.rowsWritten) this.refreshMetadataFences(String(args[0]));
       return cursor.rowsWritten > 0;
     } catch (error) {
       this.clearCache();
@@ -308,6 +343,7 @@ export class Db {
   }
 
   clearCache(): void {
+    this.refreshMetadataFences();
     this.cache.clear();
     this.reads.clear();
   }

@@ -7,7 +7,8 @@ exercise both, using independent expected results and successful histories.
 
 | Gap exposed by the review | Maintained check | What it establishes |
 | --- | --- | --- |
-| A stale asynchronous owner read could undo a handoff; comparing values missed A→B→A changes | `server/test/team-session-revocation.public.test.ts`, `peer-relay.public.test.ts` | Dependency identity fences every suspended ownership read; a changed or invalidated dependency forces a fresh request |
+| A stale asynchronous owner read could undo a handoff; comparing values missed A→B→A changes | `server/test/team-session-revocation.public.test.ts`, `peer-relay.public.test.ts` | Metadata transition fences protect every suspended ownership read; an ownership change or unreadable metadata forces a fresh request |
+| A fence tied to read-cache identity dropped valid admission notifications during cache persistence | Ownership-fence tests delay real reads while raw metadata cache writes, LRU churn and cache clearing run; the full admission-notification test also checks delivery | Cache maintenance cannot change authorization; both A→B→A detection and valid-read preservation are required |
 | Local withdrawal could partly delete approvals/sessions before its receipt failed | Real SQL abort triggers at session deletion and receipt insertion in `team-session-revocation.public.test.ts` | Approval deletion, session deletion, owner handoff and durable receipt commit together or roll back together |
 | Older D1 mirror writes could reopen public-read flags after a newer withdrawal | `control-mirror.public.test.ts`, `control-mirror-chaos.public.test.ts` | Remote revision fences prevent old writes from replacing newer state, including requests replayed after actual DO restart |
 | Successful remote writes and lost replies could discard a newer intent or strand work | Seeded mirror schedules, lost-ack and local-ack SQL fault injection | Only the matching revision retires an intent; failure leaves durable retry work; unrelated newer intents survive stale replies |
@@ -25,6 +26,12 @@ An acknowledgment retires only that exact local revision. Intent and revision
 are stored with the control facts; local acknowledgment writes are transactional.
 The alarm retries pending work after failure. The mirror supplies host routing
 and discovery metadata; it never replaces independent Chronolog authorization.
+
+Chronolog's `OwnershipFences.tla` checks stale-read rejection and cache
+non-interference in a finite two-transition model. Mutations refute both
+value-only comparison and cache-identity comparison. The implementation observes
+actual metadata transitions independently of read-cache residency, including raw
+SQL writes. Cache refresh alone cannot retire a valid discovery listener.
 
 Chronolog's `ControlMirrorDelivery.tla` exhaustively explores its finite
 three-revision model, including a value cycle, arbitrary delivery order,

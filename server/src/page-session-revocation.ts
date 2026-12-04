@@ -5,9 +5,7 @@ interface Revocation { id: number; token: string; owner_account: string | null }
 
 /** Capture dependency identity, not its value: ownership can change A→B→A while I/O waits. */
 export function pageOwnershipFence(t: Tendril): () => boolean {
-  const key = 'access:ownership-fence';
-  const token = t.db.cached(key, () => ({}), ['meta:owner_account']);
-  return () => t.db.peek(key) === token;
+  return t.db.fenceMeta('owner_account');
 }
 
 export function synchronizePageOwner(t: Tendril, owner: string | null): void {
