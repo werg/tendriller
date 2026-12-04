@@ -8,11 +8,9 @@ import {createRng} from '../../test/chaos/prng.mjs';
 
 // The oracle is a committed-intent history and a set of delivered revisions,
 // independent of the SQL fence and the production acknowledgment predicate.
-const policies: ControlMirrorValues[] = [
-  {openReaders:false,privateLog:true,paranoid:false},
-  {openReaders:true,privateLog:false,paranoid:false},
-  {openReaders:false,privateLog:false,paranoid:true},
-];
+const policies: ControlMirrorValues[] = Array.from({length:8},(_,bits) => ({
+  openReaders:Boolean(bits & 1), privateLog:Boolean(bits & 2), paranoid:Boolean(bits & 4),
+}));
 interface Job {revision:number; execute:()=>Promise<unknown>; result:ReturnType<typeof deferred<unknown>>; work?:Promise<void>}
 
 for (const seed of [0,1,7,31,255,0xc0ffee,0xdeadbeef,0xffffffff]) it(`control mirror chaos converges after reordering, loss, duplicates and rollback; seed=${seed}`, async () => {
@@ -82,6 +80,25 @@ for (const seed of [0,1,7,31,255,0xc0ffee,0xdeadbeef,0xffffffff]) it(`control mi
     } finally {
       for (const job of jobs) job.result.reject(Error('fixture cleanup'));
       await Promise.all(jobs.map(job => job.work)); restore();
+    }
+  });
+});
+
+
+it('mirrors all 64 flag transitions, including independent changes and exact duplicates', async () => {
+  const page = await createTestPage();
+  const {id} = await (await page.api('GET','')).json() as {id:string};
+  await inDO(id, async t => {
+    let desired: ControlMirrorValues | undefined, revision = 0;
+    for (const before of policies) for (const after of policies) {
+      for (const values of [before,after]) {
+        t.transaction(() => recordControlMirror(t,values));
+        if (JSON.stringify(desired) !== JSON.stringify(values)) {desired = values; revision++;}
+        await syncControlMirror(t);
+        expect(await env.ACCOUNTS.prepare('SELECT open_readers,private_log,paranoid,control_mirror_revision FROM tendrils WHERE id=?').bind(id).first())
+          .toMatchObject({open_readers:Number(values.openReaders),private_log:Number(values.privateLog),paranoid:Number(values.paranoid),control_mirror_revision:revision});
+        expect(t.db.get('control_mirror_wanted',null)).toBeNull();
+      }
     }
   });
 });
