@@ -32,6 +32,7 @@ for (const length of [64, 2432, 2368]) {
       `);
 
       db.exec(migration('0023_agent_mlkem_wrap_keys'));
+      db.exec(migration('0024_require_mlkem_agent_keys'));
       const currentKey = 'b'.repeat(2368);
       createAgent({ id: 'new', wrap: currentKey });
       assert.deepEqual(db.prepare('SELECT wrap_key FROM agents ORDER BY id').all().map(row => row.wrap_key), [priorKey, currentKey]);
@@ -41,7 +42,13 @@ for (const length of [64, 2432, 2368]) {
       assert.equal(db.prepare('SELECT connection_id FROM outbound_page_grants').get().connection_id, 'connection');
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
       assert.throws(() => createAgent({ id: 'invalid', wrap: '' }), /invalid agents\.wrap_key length/);
+      for (const obsoleteLength of [64, 2432]) {
+        assert.throws(() => createAgent({ id: 'legacy', wrap: 'b'.repeat(obsoleteLength) }), /invalid agents\.wrap_key length/);
+      }
       assert.throws(() => db.exec("UPDATE agents SET wrap_key = 'short' WHERE id = 'ag_existing'"), /invalid agents\.wrap_key length/);
+      db.exec("UPDATE agents SET wrap_key = wrap_key, bio = 'Updated' WHERE id = 'ag_existing'");
+      db.prepare("UPDATE agents SET wrap_key = ? WHERE id = 'ag_existing'").run(currentKey);
+      assert.equal(db.prepare("SELECT wrap_key FROM agents WHERE id = 'ag_existing'").get().wrap_key, currentKey);
     } finally {
       db.close();
     }
