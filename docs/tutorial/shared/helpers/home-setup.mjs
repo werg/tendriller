@@ -110,8 +110,8 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
     const policy=await session.authority.query({kind:'controllers'});
     const local=(await session.extensions.call('admission.state',[])).publicKey;
     if(!policy?.controllers?.includes(local))throw new Error('Open Home on a device you already use to manage access to approve this browser.');
-    const command=normalizeAuthorityCommand({action:'issue',epoch:policy.epoch,grant:{nonce,publicKey,wrapKey,capabilities:['member'],audiences:[logId],outbox:[]}});
-    const generation=authorityCommandId(session.logId,command);
+    let command=normalizeAuthorityCommand({action:'issue',epoch:policy.epoch,grant:{nonce,publicKey,wrapKey,capabilities:['member'],audiences:[logId],outbox:[]}});
+    let generation=authorityCommandId(session.logId,command);
     dialog = doc.createElement('dialog');
     dialog.setAttribute('aria-label', 'Allow this browser to open the page?');
     dialog.style.cssText = 'max-width:34rem;width:calc(100% - 2rem);box-sizing:border-box;background:var(--ds-surface,#fff);color:var(--ds-ink,#111);border:1px solid var(--ds-line,#d4d4d8);border-radius:16px;padding:1.35rem;box-shadow:0 20px 56px rgba(0,0,0,.22);overflow-wrap:anywhere';
@@ -133,6 +133,17 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
     proposal.setAttribute('aria-label', 'Exact device authorization proposal');
     proposal.value = JSON.stringify({ source: session.logId, command }, null, 2);
     details.append(summary, proposal);
+    const groupLabel=doc.createElement('label'), group=doc.createElement('input');
+    group.type='checkbox';group.checked=true;
+    groupLabel.append(group,doc.createTextNode(' Group this page with this Home browser'));
+    const groupHint=doc.createElement('p');groupHint.textContent='Keep this selected when you opened this page on this device. If you are approving another device, leave it separate. Grouped page entries can be removed together. The association is recorded in Home’s public authorization history.';
+    groupHint.style.cssText='font-size:.86rem;margin:.5rem 0';
+    const refreshCommand=()=>{
+      command=normalizeAuthorityCommand({action:'issue',epoch:policy.epoch,grant:{nonce,publicKey,wrapKey,...(group.checked?{device:local}:{}),capabilities:['member'],audiences:[logId],outbox:[]}});
+      generation=authorityCommandId(session.logId,command);
+      proposal.value=JSON.stringify({source:session.logId,command},null,2);
+    };
+    group.addEventListener('change',refreshCommand);refreshCommand();
     const status = doc.createElement('p'); status.setAttribute('role', 'status'); status.style.cssText = 'margin:.65rem 0;font-size:.88rem';
     const actions = doc.createElement('div');
     actions.style.cssText = 'display:flex;gap:.55rem;flex-wrap:wrap;justify-content:flex-end;margin-top:.85rem';
@@ -140,7 +151,7 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
     const approve = doc.createElement('button'); approve.type = 'button'; approve.className = 'ds-btn'; approve.textContent = 'Approve for this page';
     actions.append(reject, approve);
     details.append(target);
-    dialog.append(heading, explanation, details, status, actions);
+    dialog.append(heading, explanation, groupLabel, groupHint, details, status, actions);
     doc.body.append(dialog); dialog.showModal();
     return await new Promise((resolve,rejectPromise)=>{
       let settled=false,stop;
@@ -149,13 +160,15 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
       reject.addEventListener('click',cancel);dialog.addEventListener('cancel',event=>{event.preventDefault();cancel();});
       session.signal?.addEventListener('abort',cancel,{once:true});
       approve.addEventListener('click',async()=>{
-        approve.disabled=true;
+        approve.disabled=true;group.disabled=true;
         try {
+          if(group.checked&&(await session.query?.('$authority',null))?.value?.retiredDevices?.[local])throw Error('DEVICE_GROUP_RETIRED');
           const issued=await session.authority.endorse({operationId:'home-device-'+generation,command});
           if((await issued.operation.materialized()).outcome!=='accepted')throw new Error('Controller endorsement was rejected.');
           proposal.value=JSON.stringify({source:session.logId,generation:issued.id,command},null,2);
           const update=async()=>{
             if(settled)return;
+            if(group.checked&&(await session.query?.('$authority',null))?.value?.retiredDevices?.[local]){finish(new Error('DEVICE_GROUP_RETIRED'));return;}
             if(await session.authority.query({kind:'authorized',generation:issued.id,publicKey,wrapKey,target:logId,capability:'member'})===true){finish(null,issued.id);return;}
             status.textContent=`Your approval is saved. This Home needs ${policy.threshold} approvals. Ask another manager to open Devices & access in Home and review this request. Access will open here automatically when approved.`;
             reject.textContent='Close for now';

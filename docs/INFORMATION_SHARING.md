@@ -86,16 +86,29 @@ relink its targets. Existing host/account mappings never manufacture a replaceme
 controller identity.
 
 Home's **Devices & access** screen brings Home membership and connected-page
-access together. **Remove Home access** requests native revocation of active
-direct grants for the same key and removes Home membership in one user workflow.
-Browser identities are per origin: this does not discover other keys belonging to
-the same physical device. Other browser entries are managed explicitly in the
-connected-page list; verified device grouping is not implemented. These remain separate
-signed changes, not an atomic cross-log transaction. Pending quorum approvals
-are shown explicitly; managers recover the exact pending requests from verified
-original source operations. A manager device must first be retired through an
-explicit manager-policy review. Lower-level `admission.remove` still removes
-only Home membership; independent target grants remain independent.
+access together. A native grant may name `device`, the signing key of a Home
+browser. Its page key remains separate. Home managers approve that association
+as part of the exact signed grant; page callers cannot choose it implicitly.
+Approvals offer “Group this page with this Home browser”; remote approvals can
+leave the entry separate. Groups use signed keys, never labels, account metadata,
+IP addresses or browser fingerprints. Separate profiles and storage resets create
+separate browser identities. The association is a manager assertion, not hardware
+attestation or proof that two keys occupy the same machine.
+
+`retireDevice` needs the current native controller quorum. Its tombstone disables
+all grants naming that device, including later grants and grants carried across
+controller rotation. Ungrouped grants use their own signing key as their group.
+Reconnecting a retired group requires a new Home browser identity. Pending votes
+are visible and do not claim removal is complete. Native retirement affects
+conditional target authority when evidence reaches each target; independent
+target grants and previously learned plaintext remain independent.
+
+**Remove browser group** in the Home member list requests retirement and removes
+Home membership in one reviewed workflow. The changes are not atomic; retry uses
+the same native command. A manager device must first be retired through an
+explicit manager-policy review. The connected-page group list can also retire
+page access directly. Existing ungrouped entries stay separate until explicitly
+reissued with an approved association; names never silently merge entries.
 
 Known devices can be selected by name when changing managers. Existing access
 is carried by default; explicitly clearing it previews the loss before signing.

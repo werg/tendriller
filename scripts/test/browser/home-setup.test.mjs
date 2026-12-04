@@ -51,8 +51,8 @@ test('child device authority requires explicit Home approval and remains scoped 
         const {approveHomeDevice}=await import('/setup.mjs');
         window.endorsements=[];window.requests=[];
         const request={origin:'https://notes.example',logId:'a'.repeat(64),publicKey:'b'.repeat(3904),wrapKey:'c'.repeat(2368),nonce:'d'.repeat(32)};
-        const session={logId:'e'.repeat(64),extensions:{call:async()=>({publicKey:'controller'})},onChange:()=>()=>{},authority:{
-          query:async q=>q.kind==='controllers'?{epoch:'root',controllers:['controller'],threshold:1}:window.endorsements.length>0,
+        const session={logId:'e'.repeat(64),extensions:{call:async()=>({publicKey:'11'.repeat(1952)})},onChange:()=>()=>{},authority:{
+          query:async q=>q.kind==='controllers'?{epoch:'root',controllers:['11'.repeat(1952)],threshold:1}:window.endorsements.length>0,
           endorse:async input=>{window.endorsements.push(input);return {id:'f'.repeat(64),operation:{materialized:async()=>({outcome:'accepted'})}}},
         }};
         window.start=()=>{window.requests.push(approveHomeDevice(session,request).then(generation=>({generation}),error=>({error:error.message})));};
@@ -67,7 +67,7 @@ test('child device authority requires explicit Home approval and remains scoped 
       await page.getByRole('button',{name:'Approve for this page',exact:true}).click();
       assert.equal((await page.evaluate(()=>window.requests[1])).generation,'f'.repeat(64));
       const [input]=await page.evaluate(()=>window.endorsements);
-      assert.deepEqual(input.command.grant,{nonce:'d'.repeat(32),publicKey:'b'.repeat(3904),wrapKey:'c'.repeat(2368),capabilities:['member'],audiences:['a'.repeat(64)],outbox:[]});
+      assert.deepEqual(input.command.grant,{nonce:'d'.repeat(32),publicKey:'b'.repeat(3904),wrapKey:'c'.repeat(2368),device:'11'.repeat(1952),capabilities:['member'],audiences:['a'.repeat(64)],outbox:[]});
       assert.equal(await page.getByRole('dialog').count(),0);
       await page.close();
     }

@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-04-home-browser-groups",
+      "date": "2026-12-04",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Manage connected-page access by browser device",
+      "summary": "Home can group separate page keys under one browser identity and request their removal together.",
+      "body": "Managers approve each association as part of the signed native device grant. A quorum-approved retirement disables all grants for the browser group, including later issues and carried grants after manager rotation. Pending approvals remain visible. Separate browser installations remain separate identities; grouping does not fingerprint physical hardware. Independent page permissions and previously downloaded content are outside group retirement. Routine verification uses signed-history replay; changed proof images require new ZK receipts before release qualification.",
+      "docs_path": "/docs/INFORMATION_SHARING.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-03-verified-information-sharing",
       "date": "2026-12-03",
       "category": "feature",
