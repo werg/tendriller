@@ -320,14 +320,21 @@ describe('Owner-founded Home and optional Cloud Steward', () => {
     expect(archivedRecoveryHtml).toContain('Restore my archived Home');
   });
 
-  it('auto-provisions Personal Home on first /dashboard visit, exposes safe account APIs to Home-granted agents, and redirects OAuth cancel cleanly', async () => {
+  it('provisions Personal Home on opt-in, exposes safe account APIs to Home-granted agents, and redirects OAuth cancel cleanly', async () => {
     const owner = await createAccountSession('autoprovision@example.test');
 
-    // First GET /dashboard auto-provisions Personal Home and redirects straight into it.
     const firstVisit = await req('/dashboard', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
-    expect(firstVisit.status).toBe(302);
-    const firstDest = firstVisit.headers.get('Location') ?? '';
-    expect(firstDest).toContain('/auth/page?tendril=');
+    expect(firstVisit.headers.get('Location')).toBe('/dashboard/access');
+    const target = '/auth/page?tendril=abcdefghijkl&key=secret';
+    const consent = await req('/dashboard/access', {method:'POST', headers:{Cookie:owner.cookie,Origin:BASE},
+      body:new URLSearchParams({choice:'home',next:target}).toString(), redirect:'manual'});
+    const home = new URL(consent.headers.get('Location')!);
+    expect(home.href).not.toContain('secret');
+    const finish = '/dashboard/access/finish?flow=' + home.hash.slice('#access-setup='.length);
+    const setupCookie = consent.headers.get('Set-Cookie')!.split(';')[0];
+    const returned = await req(finish,{headers:{Cookie:owner.cookie + '; ' + setupCookie}, redirect:'manual'});
+    expect(returned.headers.get('Location')).toBe(target);
+    expect(returned.headers.get('Set-Cookie')).toContain('Max-Age=0');
 
     const homeInfo = await (await req('/dashboard/home', { headers: { Cookie: owner.cookie } })).json() as {
       home: { account: { id: string } | null };
@@ -376,4 +383,30 @@ describe('Owner-founded Home and optional Cloud Steward', () => {
     expect(cancelRes.status).toBe(302);
     expect(cancelRes.headers.get('Location')).toContain('/auth?error=cancelled');
   });
+});
+
+it('completed Home setup does not reopen a chooser whose separate-page action cannot apply', async () => {
+  const owner = await createAccountSession('finished-home-setup@example.test');
+  await env.ACCOUNTS.prepare("UPDATE accounts SET access_mode='unified' WHERE id=?").bind(owner.accountId).run();
+  const response = await req('/dashboard/access', {headers:{Cookie:owner.cookie},redirect:'manual'});
+  expect(response.status).toBe(303);
+  expect(response.headers.get('Location')).toBe('/dashboard/recovery');
+  const next = '/auth/page?tendril=abcdefghijkl&bare=1';
+  const resumed = await req('/dashboard/access?next='+encodeURIComponent(next), {headers:{Cookie:owner.cookie},redirect:'manual'});
+  expect(resumed.headers.get('Location')).toBe(next);
+  const pages = await env.ACCOUNTS.prepare('SELECT COUNT(*) AS n FROM tendrils WHERE owner_account=?').bind(owner.accountId).first<{n:number}>();
+  expect(pages?.n).toBe(0);
+});
+
+it('an explicit Home link opens the existing Home when the account normally opens its page list', async () => {
+  const owner = await createAccountSession('home-with-page-list@example.test');
+  const setup = await req('/dashboard/access', {method:'POST',headers:{Cookie:owner.cookie,Origin:BASE},
+    body:new URLSearchParams({choice:'home'}).toString(),redirect:'manual'});
+  expect(setup.status).toBe(303);
+  const home = new URL(setup.headers.get('Location')!); home.hash = '';
+  await env.ACCOUNTS.prepare("UPDATE accounts SET access_mode='separate' WHERE id=?").bind(owner.accountId).run();
+  const dashboard = await req('/dashboard',{headers:{Cookie:owner.cookie},redirect:'manual'});
+  expect(dashboard.headers.get('Location')).toBe('/dashboard/pages');
+  const explicitHome = await req('/home',{headers:{Cookie:owner.cookie},redirect:'manual'});
+  expect(explicitHome.headers.get('Location')).toBe(home.href);
 });

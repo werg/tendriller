@@ -1,7 +1,115 @@
 import { el, toast } from '../ui/design.mjs';
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
 
-export async function openHomeRecoveryDialog({mode, enabled, configuration, session}) {
+/** Set up one recovery method, keeping the seed in this dialog across retries. */
+async function setupHomeRecovery({enabled, configuration, session, logId, onComplete}) {
+  const call = (name, ...args) => session.extensions.call('homeRecovery.' + name, args);
+  const dialog = el('dialog.home-access-setup', {'aria-labelledby':'home-access-title'});
+  const title = el('h2', {id:'home-access-title', tabIndex:-1});
+  const body = el('div.home-access-body');
+  const status = el('p.ds-muted', {role:'status'});
+  const action = (label, work, secondary = false) => el('button.ds-btn' + (secondary ? '.secondary' : ''), {type:'button', onclick:work}, label);
+  const close = action(onComplete ? 'Continue later' : 'Close', () => dialog.close(), true);
+  dialog.append(title, body, status, close);
+  document.body.append(dialog);
+  dialog.showModal();
+  let seed, broker, busy = false, savedMethod, success = false;
+  const closed = new Promise(resolve => dialog.addEventListener('close', () => {
+    seed = undefined;
+    broker?.close();
+    dialog.remove();
+    resolve(success);
+  }, {once:true}));
+  dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+  function screen(heading, ...children) {
+    broker?.close();
+    broker = undefined;
+    title.textContent = heading;
+    body.replaceChildren(...children);
+    status.textContent = '';
+    title.focus();
+  }
+  async function save(method, operation) {
+    if (busy || !dialog.open) return;
+    busy = true;
+    body.inert = true;
+    close.disabled = true;
+    status.textContent = 'Saving your choice…';
+    try {
+      if (!savedMethod) {
+        await operation();
+        savedMethod = method;
+      }
+      await onComplete?.(savedMethod);
+      success = true;
+      dialog.close();
+      toast('Your Home recovery method is ready.');
+    } catch (error) {
+      if (savedMethod) screen('Finish setting up Home', action('Try again', () => save(savedMethod)));
+      status.textContent = error.message || 'Could not save your choice. Try again.';
+    } finally { busy = false; body.inert = false; close.disabled = false; }
+  }
+  const recoverySeed = () => seed ??= Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const enable = (method, options) => save(method, async () => {
+    await session.extensions.call('groups.ensureDeclared', []);
+    await call('enable', recoverySeed(), {...options, expectedEnrollment:methods.enrollment ?? null});
+  });
+  const back = callback => action('Back', callback, true);
+  let methods, canPasskey;
+  function showCode() {
+    const field = el('input.ds-input', {readOnly:true, ariaLabel:'Home recovery code', value:recoverySeed().match(/.{8}/gu).join('-')});
+    screen('Save your recovery code', el('p', 'Keep this code somewhere you can reach if you lose this device. Anyone with it can manage your Home and open its connected private pages.'),
+      field, action('I saved my code', () => enable('code', {})), back(privateMethods));
+  }
+  function privateMethods() {
+    screen('Keep your recovery key private', el('p', canPasskey
+      ? 'Use a synced passkey on your devices, or keep a recovery code yourself.'
+      : 'Keep a recovery code to open Home on another device.'));
+    if (canPasskey) {
+      broker = passkeyButton({ scope:passkeyScope(configuration), serviceOrigin:configuration.serviceOrigin, logId, mode:'setup',
+        onSecret:prf => enable('passkey', {passkey:prf}),
+        onError:() => { status.textContent = 'Passkey setup did not finish. Try again or choose a recovery code.'; },
+        onUnsupported:() => { status.textContent = 'Use a recovery code on this browser.'; }
+      });
+      body.append(broker.element);
+    }
+    body.append(action('Use a recovery code', showCode, canPasskey));
+    if (methods.accountStorage) body.append(back(chooseMethod));
+  }
+  function chooseMethod() {
+    if (!methods.accountStorage) return privateMethods();
+    screen('How would you like to open Home on a new device?',
+      el('p', 'Use your Tendriller sign-in for the simplest recovery. Tendriller will store your recovery key and can restore Home management and read private content connected to it.'),
+      action('Store recovery with my account', () => enable('hosted', {hosted:true})),
+      action('Keep my recovery key private', privateMethods, true));
+  }
+  async function load() {
+    screen('Choose your Home recovery', el('p', 'Checking available methods…'));
+    try {
+      methods = await call('methods');
+      canPasskey = methods.passkeyStorage && passkeyScope(configuration) !== 'off' && await passkeySupported();
+      if (!dialog.open) return;
+      if (!enabled && !methods.enrollment) return chooseMethod();
+      if (methods.hosted || methods.passkey) {
+        const method = methods.hosted ? 'hosted' : 'passkey';
+        screen('Your recovery is ready', el('p', methods.hosted ? 'Your account already has a recovery copy for this Home.' : 'Your passkey is already set up for this Home.'),
+          action('Continue', () => save(method, async () => {})));
+      } else {
+        const code = el('input.ds-input', {type:'password', ariaLabel:'Home recovery code', autocomplete:'off'});
+        screen('Finish your recovery setup', el('p', 'If you saved a recovery code, enter it here. You can also choose a new method from this device.'),
+          code, action('Continue', () => save('code', () => call('saveMethod', code.value.replace(/[-\s]/gu,'').toLowerCase(), {}))),
+          action('Choose a new recovery method', chooseMethod, true));
+      }
+    } catch (error) {
+      if (dialog.open) screen('Could not load recovery options', el('p', error.message || 'Check your connection.'), action('Try again', load));
+    }
+  }
+  void load();
+  return closed;
+}
+
+export async function openHomeRecoveryDialog({mode, enabled, configuration, session, logId, onComplete}) {
+  if (mode === 'setup' || (mode === 'settings' && !enabled)) return setupHomeRecovery({enabled, configuration, session, logId, onComplete});
   const inboxOnly = mode === 'inbox';
   const opening = mode === 'open' || inboxOnly;
   const call = (name, ...args) => session.extensions.call('homeRecovery.' + name, args);
@@ -20,12 +128,7 @@ export async function openHomeRecoveryDialog({mode, enabled, configuration, sess
   const buttons = el('div.home-bounce-actions');
   const code = el('input', { type: 'password', autocomplete: 'off', spellcheck: false, ariaLabel: 'Home recovery code' });
   const readCode = () => code.value.replace(/[-\s]/gu, '').toLowerCase();
-  if (!opening && !enabled) {
-    code.readOnly = true;
-    code.type = 'text';
-    code.value = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('').match(/.{8}/gu).join('-');
-  }
-  const save = (options, credential = readCode()) => call(enabled ? 'saveMethod' : 'enable', credential, options);
+  const save = (options, credential = readCode()) => call('saveMethod', credential, options);
   let busy = false, passkey, success = false;
   const closed = new Promise(resolve => dialog.addEventListener('close', () => resolve(success), {once:true}));
   const closeButton = el('button.ds-btn.ghost', {type: 'button', onclick: () => dialog.close()}, 'Close');
@@ -42,10 +145,7 @@ export async function openHomeRecoveryDialog({mode, enabled, configuration, sess
     finally { busy = false; buttons.inert = false; details.inert = false; closeButton.disabled = false; }
   }
   const button = (label, work, message) => el('button.ds-btn.secondary', { type: 'button', onclick: () => run(work, message) }, label);
-  const details = el('details', { open: !enabled && !opening },
-    el('summary', 'Recovery code'), el('p', code.readOnly
-      ? 'Save this code somewhere private. It restores full Home management, including access and recovery settings. It stays valid until you replace or disable it.'
-      : 'Enter your saved code to recover Home or add another method.'), code);
+  const details = el('details', el('summary', 'Recovery code'), el('p', 'Enter your saved code to recover Home or add another method.'), code);
   const accountInfo = el('p.ds-muted');
   dialog.append(el('h2', opening ? 'Recover Home' : 'Home recovery'), accountInfo, details, buttons, status, closeButton);
   dialog.addEventListener('close', () => { code.value = ''; passkey?.close(); dialog.remove(); }, {once: true});
@@ -67,10 +167,8 @@ export async function openHomeRecoveryDialog({mode, enabled, configuration, sess
   } else {
     if (methods?.accountStorage && !methods.hosted) {
       const storeAccount = button('Store recovery with my account', () => save({hosted: true}), stored);
-      (enabled ? details : buttons).append(storeAccount);
+      details.append(storeAccount);
     }
-    if (!enabled) details.append(button('I saved my code', () => save({}), stored));
-    if (!enabled && methods?.accountStorage) details.open = false;
     if (methods?.hosted) buttons.append(button('Delete account copy', () => call('removeHosted'), 'Account recovery copy deleted.'));
     if (enabled) {
       details.open = !methods?.hosted && !methods?.passkey;
@@ -85,7 +183,7 @@ export async function openHomeRecoveryDialog({mode, enabled, configuration, sess
   const scope = passkeyScope(configuration);
   const addAccountWithPasskey = !opening && enabled && methods?.passkey && !methods.hosted && methods.accountStorage;
   if (methods?.passkeyStorage && (opening ? methods.passkey : !methods.passkey || addAccountWithPasskey) && scope !== 'off' && await passkeySupported() && dialog.open) {
-    passkey = passkeyButton({ scope, serviceOrigin: configuration.serviceOrigin, logId: session.logId,
+    passkey = passkeyButton({ scope, serviceOrigin: configuration.serviceOrigin, logId,
       mode: opening || addAccountWithPasskey ? 'unlock' : 'setup',
       label: addAccountWithPasskey ? 'Store recovery with my account using my passkey' : undefined,
       onSecret: prf => run(() => {

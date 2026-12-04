@@ -12,7 +12,8 @@ import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
 import { getAccountHomes } from "./home-tendrils";
 import { handleTeamsApiRoute, registerOfficialTemplate, routeDirectoryUrl, routeTeamInvite } from "./teams";
-import { resolveOrProvisionPersonalHome } from "./steward";
+import { accountLanding } from "./accounts/access";
+import { resolvePersonalHome } from "./steward";
 import { routeAccountPagesApi } from "./accounts/pages-api";
 import { allocateFork, forkLifetime, forkSourceName, type ForkLifetime } from "./owner-pages";
 import { requireWritesOpen } from "./service-state";
@@ -683,7 +684,7 @@ async function routeInner(
     }
     const destination = (session.suspendedAt || session.deletingAt)
       ? "/dashboard"
-      : await resolveOrProvisionPersonalHome(env, session.accountId);
+      : (await resolvePersonalHome(env, session.accountId)) ?? await accountLanding(env, session.accountId);
     return new Response(null, {
       status: 302,
       headers: { Location: destination, "Cache-Control": "private, no-store", Vary: "Cookie" },

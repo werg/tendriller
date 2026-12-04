@@ -20,6 +20,14 @@ import {
   badge, copyButton, confirmInPlace, toast, whatsThis, el, icon,
 } from '@tendriller/kit/ui/design';
 
+// The fragment carries only a continuation ID. The original claim stays on the service origin.
+const setupFragment = /^#access-setup=([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u.exec(location.hash);
+let setupFlow = setupFragment?.[1];
+try {
+  if (setupFlow) sessionStorage.setItem('home-setup-flow', setupFlow);
+  else setupFlow = sessionStorage.getItem('home-setup-flow');
+} catch { /* The fragment also works when session storage is disabled. */ }
+let setupPrompted = false;
 adoptDesign(document);
 
 let session = null;
@@ -422,23 +430,7 @@ const pageSheet = mountSheet({
       const canBrowserEnroll = Boolean(admissionState?.administrator) && /^[0-9a-f]{64}$/u.test(candidateLogId) && Boolean(responder?.enrollPage);
       if (canBrowserEnroll) {
         const enrollLabel = item.log_id ? 'Renew instant unlock' : 'Enable instant unlock';
-        const enrollBtn = el('button.ds-btn.secondary.sm', {
-          type: 'button',
-          dataset: { action: 'enroll-home-unlock' },
-          onclick: async () => {
-            enrollBtn.disabled = true;
-            try {
-              await enrollChildInBrowser(item, candidateLogId);
-              toast(`Instant unlock ready for “${item.title}”`);
-              pageSheet.close();
-              await renderDirectory();
-            } catch (err) {
-              toast(`Could not enable instant unlock: ${err?.message || err}`, { tone: 'danger' });
-            } finally {
-              enrollBtn.disabled = false;
-            }
-          },
-        }, icon('key'), el('span', enrollLabel));
+        const enrollBtn = connectPageButton(item, candidateLogId, enrollLabel);
         stack.append(el('div.sheet-kv',
           el('small', 'Unlock from your devices'),
           el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'Opens this page for administrator approval. It will share encrypted keys with Home and accept devices explicitly authorized by Home.'),
@@ -934,6 +926,7 @@ const scopeBadge = badge('Personal Home', 'accent');
 const navEnd = el('div.home-nav-end', navHomeLink, scopeBadge);
 navBar.append(tabList, navEnd);
 
+const setupSlot = el('div.home-bounce-card');
 const recoveryBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Admission and recovery status' });
 const stewardBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Cloud Steward status' });
 const upstreamBannerSlot = el('div');
@@ -947,7 +940,7 @@ const teamWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
-shell.main.append(navBar, recoveryBannerSlot, stewardBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
+shell.main.append(navBar, setupSlot, recoveryBannerSlot, stewardBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
 
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
@@ -1311,6 +1304,7 @@ const updatesSheet = mountSheet({
   },
 });
 
+const connectionsSlot = el('div');
 unlockWrap.append(
   stewardCardSlot,
   el('section.ds-card',
@@ -1322,7 +1316,8 @@ unlockWrap.append(
       bridgeStatusSlot,
     ),
     el('p.ds-muted', { style: 'margin:0' },
-      'Enable instant unlock via ⋯ on a page card. A device authorized by Home can then open it without another participant online. Unknown devices require approval in Home.'),
+      'Connect the private pages you want to open from your Home devices. Each page asks its administrator to approve the connection.'),
+    connectionsSlot,
   ),
   el('section.ds-card',
     el('div.ds-section-head', el('strong', 'Devices & passkeys')),
@@ -1360,7 +1355,27 @@ async function refreshTrustedContacts() {
   }
 }
 
-async function enrollChildInBrowser(item, logId) {
+function connectPageButton(item, logId, label) {
+  const button = el('button.ds-btn.secondary.sm', {type:'button', dataset:{action:'enroll-home-unlock'}, onclick:async () => {
+    const child = window.open('about:blank', '_blank');
+    if (!child) return toast('Allow pop-ups to connect this Tendril.', {tone:'danger'});
+    child.document.title = item.title;
+    child.document.body.textContent = `Preparing to connect ${item.title}…`;
+    button.disabled = true;
+    try {
+      await enrollChildInBrowser(item, logId, child);
+      toast(`Instant unlock ready for “${item.title}”`);
+      pageSheet.close();
+      await renderDirectory();
+    } catch (error) {
+      try { if (child.location.href === 'about:blank') child.close(); } catch { /* The target is already open. */ }
+      toast(`Could not connect this Tendril: ${error.message || error}`, {tone:'danger'});
+    } finally { button.disabled = false; }
+  }}, icon('key'), el('span', label));
+  return button;
+}
+
+async function enrollChildInBrowser(item, logId, child) {
   await session.extensions?.call?.('groups.ensureDeclared', []).catch(() => {});
   let visibility = await session.groups?.visibility?.('homeAccess');
   if (!visibility?.canRead || !/^[0-9a-f]{64}$/u.test(visibility.group ?? '') || visibility.everyone) {
@@ -1384,7 +1399,7 @@ async function enrollChildInBrowser(item, logId) {
   }
   if (!entry?.pending || !entry.bridgeId) throw new Error('Could not prepare the Home connection.');
   // An uncertain target reply retains the same identifier for an exact retry.
-  const enrollment = await responder.enrollPage(item.url, { logId, id: entry.bridgeId, ...bridge });
+  const enrollment = await responder.enrollPage(item.url, { child, logId, id: entry.bridgeId, ...bridge });
   const { bridgeId } = enrollment;
   if (bridgeId !== entry.bridgeId) throw new Error('The target returned a different Home connection.');
   await writeAccess({ action: 'activate', expected: entry.version, bridgeId });
@@ -2441,6 +2456,19 @@ function rebuildMergedPages() {
     });
   }
   linksCollection.setItems(mergedPages);
+  const candidates = mergedPages.filter(item => !item.isCurrentHome && !item.log_id && /^[0-9a-f]{64}$/u.test(item.accountPage?.summary?.log_id ?? ''));
+  connectionsSlot.replaceChildren();
+  if (accountOverview?.account?.accessMode === 'unified' && admissionState?.administrator && candidates.length) {
+    const select = el('select.ds-input', {ariaLabel:'Tendril to connect'}, candidates.map(item => el('option', {value:item.id}, item.title)));
+    const buttonSlot = el('span');
+    const selectPage = () => {
+      const item = candidates.find(row => row.id === select.value);
+      buttonSlot.replaceChildren(connectPageButton(item, item.accountPage.summary.log_id, 'Connect to Home'));
+    };
+    select.addEventListener('change', selectPage);
+    selectPage();
+    connectionsSlot.append(el('div.home-inline-form', select, buttonSlot));
+  }
 }
 
 async function refreshAccountOverview() {
@@ -2449,6 +2477,7 @@ async function refreshAccountOverview() {
     const res = await fetch(pageApiUrl('./_tendril/account/overview'), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
     accountOverview = await res.json();
+    updateAccessSetup();
     activePagesCursor = accountOverview.pagesNextCursor || null;
     archivedPagesCursor = accountOverview.archivedNextCursor || null;
     tabButtons.account.hidden = false;
@@ -2847,13 +2876,45 @@ function recoveryHref(reason = 'locked') {
   return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
 }
 
+function updateAccessSetup() {
+  if (scopeParam !== 'account' || !accountOverview || !session) return;
+  const finish = setupFlow && new URL('/dashboard/access/finish?flow=' + setupFlow, accountOverview.serviceOrigin).href;
+  const leave = () => {
+    try { sessionStorage.removeItem('home-setup-flow'); } catch {}
+    if (finish) location.replace(finish);
+  };
+  const pending = accountOverview.account?.accessMode === 'setting-up';
+  if (!pending) {
+    setupSlot.replaceChildren();
+    if (finish && !setupPrompted) leave();
+    return;
+  }
+  const ready = admissionState?.phase === 'admitted' && admissionState.administrator;
+  const start = () => {
+    setupPrompted = true;
+    void openHomeRecoveryDialog({mode:'setup', enabled:admissionState.homeRecoveryEnabled, configuration, session, logId:admissionState.logId,
+      onComplete:async method => {
+        await accountPost('./_tendril/account/access/complete', {method});
+        accountOverview.account.accessMode = 'unified';
+        setupSlot.replaceChildren();
+      },
+    }).then(leave);
+  };
+  setupSlot.replaceChildren(el('strong', 'Finish setting up your Personal Home'),
+    ready ? el('button.ds-btn.secondary.sm', {type:'button', onclick:start}, 'Choose recovery method')
+      : el('p.ds-muted', 'Recovery setup will be ready when this device has Home access.'),
+    ...(finish ? [el('a', {href:finish, onclick:event => { event.preventDefault(); leave(); }}, 'Continue to your destination')] : []));
+  if (ready && finish && !setupPrompted) start();
+}
+
 function manageHomeRecovery(mode) {
   if (scopeParam !== 'account' || !session) return;
-  return openHomeRecoveryDialog({mode, enabled:admissionState?.homeRecoveryEnabled, configuration, session});
+  return openHomeRecoveryDialog({mode, enabled:admissionState?.homeRecoveryEnabled, configuration, session, logId:admissionState?.logId});
 }
 
 function renderAdmissionRecoveryBanner(state) {
   admissionState = state;
+  updateAccessSetup();
   const phase = state?.phase;
   renderStewardUi();
   if (!['waiting-admission','waiting-approval','waiting-keys','removed'].includes(phase)) {

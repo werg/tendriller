@@ -34,7 +34,7 @@ export function isLoopbackOrigin(origin: string): boolean {
 }
 
 /** Plain HTTP loopback uses a non-Secure cookie name so Safari/WebKit also accepts it locally. */
-function usesPlainHttpLoopback(env: Env): boolean {
+export function usesPlainHttpLoopback(env: Env): boolean {
   const base = publicBase(env);
   return base.startsWith("http://") && isLoopbackOrigin(base);
 }

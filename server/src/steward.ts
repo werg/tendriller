@@ -487,12 +487,9 @@ async function provisionHomeWithStewardInner(
   };
 }
 
-/**
- * Resolve a signed-in account's Personal Home destination, auto-provisioning a fresh Personal Home
- * with Cloud Steward on first visit when the account has none yet.
- */
-export async function resolveOrProvisionPersonalHome(env: Env, accountId: string): Promise<string> {
-  const homes = await getAccountHomes(env, accountId).catch(() => ({ account: null, orgs: [] }));
+/** Resolve an existing Personal Home without allocating pages during navigation. */
+export async function resolvePersonalHome(env: Env, accountId: string): Promise<string | null> {
+  const homes = await getAccountHomes(env, accountId);
   if (homes.account) {
     const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(homes.account.id)).fetch(new Request('https://tendril.internal/account/summary', {
       headers: { 'x-account-id': accountId },
@@ -506,12 +503,7 @@ export async function resolveOrProvisionPersonalHome(env: Env, accountId: string
     if (summary.lifecycle === 'archived' || summary.lifecycle === 'host_data_deleted') return '/dashboard/recovery?reason=archived';
     return summary.open_url || homes.account.bare_url;
   }
-  try {
-    const created = await provisionHomeWithSteward(env, { accountId, mode: 'stay', replaceExisting: false });
-    return created.open_url || created.bare_url;
-  } catch {
-    return '/dashboard/recovery?reason=provision_failed';
-  }
+  return null;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { accessPage, accountLanding } from "./access";
 import type { Env } from "../env";
 import { errorResponse, HttpError, isPlainObject, json, readBody, toErrorResponse } from "../http";
 import { publicBase } from "../urls";
@@ -13,7 +14,7 @@ import { createJoinCode, revokeAgent, setAgentGrant, setPagePrimaryAgent } from 
 import { dashboardPagesForm, removeOwnedPage } from "./pages-api";
 import { bulkLifecycle, listAccountPages } from "../page-lifecycle";
 import { clearHomeTendril, getAccountHomes, listVerifiedOrgs, setHomeTendril, type AccountHomes } from "../home-tendrils";
-import { provisionHomeWithSteward, resolveOrProvisionPersonalHome, type StewardMode } from "../steward";
+import { provisionHomeWithSteward, type StewardMode } from "../steward";
 
 export interface DashboardPageSummary {
   name: string;
@@ -130,7 +131,7 @@ export function renderRecoveryBody(view: RecoveryView): { body: string; script: 
         <input type="hidden" name="action" value="set">
         <div style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center"><select name="page_id">${options}</select><button class="secondary sm" type="submit" data-busy-label="Saving…">Set as Personal Home</button></div>
       </form>` : ""}
-      ${view.homes.account ? `<form method="post" action="/dashboard/home" class="inline-form" style="margin-top:.25rem" data-confirm="Clear your Personal Home pointer? The page itself is not deleted, and visiting Tendriller again will provision a fresh Home unless you point to an existing one."><input type="hidden" name="action" value="clear"><button class="ghost sm" type="submit" data-busy-label="Clearing…">Clear Personal Home pointer</button></form>` : ""}
+      ${view.homes.account ? `<form method="post" action="/dashboard/home" class="inline-form" style="margin-top:.25rem" data-confirm="Clear your Personal Home pointer? The page itself is not deleted, and you can choose another Home from account settings."><input type="hidden" name="action" value="clear"><button class="ghost sm" type="submit" data-busy-label="Clearing…">Clear Personal Home pointer</button></form>` : ""}
     </section>
     <section class="card stack-sm">
       <h3>Account &amp; billing</h3>
@@ -163,7 +164,7 @@ export function renderRecoveryHtml(view: RecoveryView): string {
 export async function dashboard(req: Request, env: Env, url: URL): Promise<Response> {
   const session = await serviceSession(req, env, true, true);
   if (!session || !env.ACCOUNTS) {
-    return new Response(null, { status: 302, headers: { Location: `/auth?return_to=${encodeURIComponent(url.pathname)}` } });
+    return new Response(null, { status: 302, headers: { Location: `/auth?return_to=${encodeURIComponent(url.pathname + url.search)}` } });
   }
   const db = env.ACCOUNTS;
   const signOut = `<form class="inline-form" method="post" action="/auth/logout"><button class="secondary sm" type="submit">Sign out</button></form>`;
@@ -211,6 +212,11 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
     if (!isPlainObject(body)) throw new HttpError(400, "bad_request");
     return body;
   };
+
+  if (url.pathname === "/dashboard/pages" || url.pathname === "/dashboard/access" || url.pathname === "/dashboard/access/finish") {
+    try { return await accessPage(req, env, session.accountId, url, sameOrigin); }
+    catch (error) { return toErrorResponse(error); }
+  }
 
   const qrMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/qr\.svg$/.exec(url.pathname);
   if (qrMatch && req.method === "GET") {
@@ -509,7 +515,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   }
 
   if (req.method === "GET" && url.pathname === "/dashboard") {
-    const dest = await resolveOrProvisionPersonalHome(env, session.accountId);
+    const dest = await accountLanding(env, session.accountId);
     return new Response(null, { status: 302, headers: { Location: dest, "Cache-Control": "private, no-store", Vary: "Cookie" } });
   }
 

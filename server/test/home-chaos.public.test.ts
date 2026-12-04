@@ -30,7 +30,7 @@ import { clearHomeTendril, getAccountHomes, setHomeTendril } from '../src/home-t
 import { sha256Hex } from '../src/ids';
 import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { archiveForHeadroom, archivePage, runQuotaCheck } from '../src/page-lifecycle';
-import { provisionHomeWithSteward, resolveOrProvisionPersonalHome } from '../src/steward';
+import { provisionHomeWithSteward, resolvePersonalHome } from '../src/steward';
 import { BASE, agentReq, inDO, req, testPublicKey, testWrapKey } from './helpers';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
@@ -312,9 +312,9 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     await expect(clearHomeTendril(env, { accountId: owner.accountId, agentId: null, org: 'github-org:ephemeral-org' }))
       .rejects.toMatchObject({ status: 403 });
 
-    // Archive owner's Personal Home -> resolveOrProvisionPersonalHome sends user to /dashboard/recovery?reason=archived
+    // Archive owner's Personal Home -> resolvePersonalHome sends user to /dashboard/recovery?reason=archived
     await archivePage(env, owner.accountId, home.id, { reason: 'owner', by: `owner:${owner.accountId}` });
-    expect(await resolveOrProvisionPersonalHome(env, owner.accountId)).toBe('/dashboard/recovery?reason=archived');
+    expect(await resolvePersonalHome(env, owner.accountId)).toBe('/dashboard/recovery?reason=archived');
 
     // /dashboard/recovery renders cleanly and POST /dashboard/recovery/restore brings Home back!
     const recPage = await req('/dashboard/recovery?reason=archived', { headers: { Cookie: owner.cookie } });
@@ -326,16 +326,12 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
       redirect: 'manual',
     });
     expect(restoreRes.status).toBe(303);
-    const restoredDest = await resolveOrProvisionPersonalHome(env, owner.accountId);
+    const restoredDest = await resolvePersonalHome(env, owner.accountId);
     expect(restoredDest).toContain(home.id);
 
-    // Clear Personal Home pointer -> next resolveOrProvisionPersonalHome auto-provisions a fresh Home!
     await clearHomeTendril(env, { accountId: owner.accountId, agentId: null });
-    const freshDest = await resolveOrProvisionPersonalHome(env, owner.accountId);
-    expect(freshDest).toContain('/auth/page?tendril=');
-    const afterHomes = await getAccountHomes(env, owner.accountId);
-    expect(afterHomes.account).not.toBeNull();
-    expect(afterHomes.account!.id).not.toBe(home.id);
+    expect(await resolvePersonalHome(env, owner.accountId)).toBeNull();
+    expect((await getAccountHomes(env, owner.accountId)).account).toBeNull();
   });
 
   it('H7: Home shell queues concurrent enrollments, accepts only owner-signed authority genesis, and preserves pointer CAS', async () => {

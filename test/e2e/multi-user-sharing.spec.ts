@@ -17,6 +17,7 @@ import {
   PRO_OWNER,
   PRO_TOKEN,
   publish,
+  provisionFixtureHome,
   SERVICE,
   signInFixture,
 } from './local-helpers';
@@ -101,6 +102,7 @@ test('multi-user host invites: email lock, wrong-account recovery, pending appro
     }
 
     // Collaborator sees the page under "Shared with you" inside Home Tendril WITH a real working Open link!
+    await provisionFixtureHome(guestCtx);
     await guestPage.goto(`${SERVICE}/dashboard`);
     const sharedSection = guestPage.locator('section.ds-card', { hasText: 'Shared with you' });
     if (await sharedSection.count()) {
@@ -167,6 +169,7 @@ test('public starter /fork: unauthenticated redirect preserves fork intent, styl
     await forkPage.unroute('**/auth/page**');
 
     // Verify tryout appears in Home Tendril with "24h Tryout", open ⋯ manage sheet and click "Keep this page"!
+    await provisionFixtureHome(forkCtx);
     await forkPage.goto(`${SERVICE}/dashboard`);
     const cardRow = forkPage.locator('li.has-action', { hasText: 'My 24h Tryout' });
     await expect(cardRow).toBeVisible({ timeout: 15_000 });

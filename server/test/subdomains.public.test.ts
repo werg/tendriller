@@ -231,7 +231,8 @@ describe("Named page subdomains & bare-domain routing", () => {
     }), env);
     expect(stillWorksFallback.status).toBe(200);
 
-    // Dashboard auto-provisions Personal Home and redirects; Home's /_tendril/account/overview reports paused subdomain + fallback URL
+    await route(new Request(`${BASE}/dashboard/home/provision`, {method:"POST", headers:{Cookie:h.session!,Origin:BASE,"Content-Type":"application/json"},body:"{}"}), env);
+    // Dashboard opens the chosen Home; Home's /_tendril/account/overview reports paused subdomain + fallback URL
     const dashRes = await route(new Request(`${BASE}/dashboard`, { headers: { Cookie: h.session! } }), env);
     expect(dashRes.status).toBe(302);
     const loc = dashRes.headers.get("Location") ?? "";

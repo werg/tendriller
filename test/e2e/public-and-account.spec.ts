@@ -13,6 +13,7 @@ import {
   PRO_OWNER,
   PRO_TOKEN,
   publish,
+  provisionFixtureHome,
   SERVICE,
   signInFixture,
   SUSPENDED_TOKEN,
@@ -45,16 +46,16 @@ test('public pages, interactive prompt builder, pricing toggle, platform guides,
     await expect(page.locator('main')).toBeVisible();
   }
 
-  // Signed-in `/` auto-provisions and redirects straight to Personal Home, while `/?home=1` stays on landing.
+  // The signed-in landing page opens the account without provisioning a Home.
   await signInFixture(context, PRO_TOKEN);
   await page.goto(`${SERVICE}/`);
-  await expect(page.getByRole('tab', { name: 'Pages' })).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('.home-welcome-cta')).toHaveAttribute('href','/home');
   await page.goto(`${SERVICE}/?home=1`);
   await expect(page).toHaveURL(`${SERVICE}/?home=1`);
   await expect(page.locator('#prompt-text')).toBeVisible();
 });
 
-test('/auth/test strips token fragment, signs in, and lands on Home Tendril', async ({ browser }) => {
+test('/auth/test strips token fragment, signs in, and offers the account access choice', async ({ browser }) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const page = await ctx.newPage();
@@ -62,7 +63,7 @@ test('/auth/test strips token fragment, signs in, and lands on Home Tendril', as
     await expect(page).toHaveURL(`${SERVICE}/auth/test`);
     await expect(page.locator('input[name="token"]')).toHaveValue(TEST_ACCESS_TOKEN);
     await page.getByRole('button', { name: 'Open test account' }).click();
-    await expect(page.getByRole('tab', { name: 'Pages' })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole('button', {name:'Use one Personal Home'})).toBeVisible();
   } finally {
     await ctx.close();
   }
@@ -74,6 +75,7 @@ test('Pro Home Tendril: pages-first IA, Account settings, PAYG billing, named su
   let blueprintPageId: string | null = null;
   try {
     await signInFixture(ctx, PRO_TOKEN);
+    await provisionFixtureHome(ctx);
     await claim(ctx, handle);
     await publish(handle, '<h1>Pro App</h1>');
 
@@ -162,6 +164,7 @@ test('Team dashboard: linked OAuth badges & custom domains lifecycle', async ({ 
   const handle = await createPage(TEAM_OWNER);
   try {
     await signInFixture(ctx, TEAM_TOKEN);
+    await provisionFixtureHome(ctx);
     await claim(ctx, handle);
     const page = await ctx.newPage();
 
@@ -199,6 +202,7 @@ test('Admin console publishes a signed system broadcast visible on /status, /das
   try {
     await signInFixture(adminCtx, ADMIN_TOKEN);
     await signInFixture(userCtx, PRO_TOKEN);
+    await provisionFixtureHome(userCtx);
     await publish(handle, '<h1>Broadcast Check</h1>');
 
     const adminPage = await adminCtx.newPage();
@@ -291,6 +295,7 @@ test('GDPR account data export and permanent account deletion work cleanly', asy
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     await signInFixture(ctx, DELETE_TOKEN);
+    await provisionFixtureHome(ctx);
     const exportRes = await ctx.request.get(`${SERVICE}/dashboard/export`);
     expect(exportRes.status()).toBe(200);
     const exported = await exportRes.json() as { account: { email: string } };

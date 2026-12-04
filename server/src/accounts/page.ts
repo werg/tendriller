@@ -1,3 +1,5 @@
+import { accessSetupUrl } from './access';
+import { isCanonicalPersonalHome } from '../home-tendrils';
 import { ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from "../limits";
 import { accountLimits } from "../service-state";
 import type { Env } from "../env";
@@ -184,6 +186,14 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
     ownerRow(),
   ]);
   const customOrigin = verifiedHost ? pageOriginForHost(env, verifiedHost) : null;
+
+  // Resume an interrupted first sign-in when the person opens another agent link.
+  if (infoRes.ok && session?.accessMode === null && req.method === 'GET' && url.searchParams.get('silent') !== '1' &&
+      req.headers.get('Sec-Fetch-Mode') === 'navigate' && req.headers.get('Sec-Fetch-Dest') === 'document' &&
+      !await isCanonicalPersonalHome(env, session.accountId, id)) {
+    await infoRes.body?.cancel();
+    return redirect(accessSetupUrl(url.pathname + url.search));
+  }
 
   if (bare) {
     if (!infoRes.ok) {

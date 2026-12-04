@@ -1,3 +1,4 @@
+import { afterSignIn, safeReturn, type AccessMode } from "./access";
 import { servicePage } from "./ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
 import type { Env } from "../env";
@@ -10,7 +11,7 @@ import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from "../groups/org-
 import { handleOutboundCallback } from "../oauth-outbound/routes";
 
 type Provider = "github" | "google";
-export interface AccountSession { accountId: string; email: string | null; createdAt: number; suspendedAt: number | null; deletingAt?: number | null }
+export interface AccountSession { accessMode: AccessMode | null; accountId: string; email: string | null; createdAt: number; suspendedAt: number | null; deletingAt?: number | null }
 
 const OAUTH_STATE_COOKIE = "__Host-tendriller-oauth";
 const OAUTH_STATE_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
@@ -57,11 +58,6 @@ function client(env: Env, provider: Provider): { id: string; secret: string } | 
   return id && secret ? { id, secret } : null;
 }
 
-function safeReturn(value: string | null): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/dashboard";
-  return value;
-}
-
 function safeLogoutReturn(value: string | null): string {
   if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\") || /[\r\n]/.test(value)) return "/";
   return value;
@@ -73,10 +69,10 @@ export async function serviceSession(req: Request, env: Env, includeSuspended = 
   if (!cookie) return null;
   const hash = await sha256Hex(cookie);
   const sql = includeDeleting
-    ? `SELECT a.id AS accountId, a.email, a.created_at AS createdAt, a.suspended_at AS suspendedAt, a.deleting_at AS deletingAt
+    ? `SELECT a.id AS accountId, a.email, a.access_mode AS accessMode, a.created_at AS createdAt, a.suspended_at AS suspendedAt, a.deleting_at AS deletingAt
       FROM sessions s JOIN accounts a ON a.id = s.account_id
       WHERE s.hash = ? AND s.expires_at > ?`
-    : `SELECT a.id AS accountId, a.email, a.created_at AS createdAt, a.suspended_at AS suspendedAt, a.deleting_at AS deletingAt
+    : `SELECT a.id AS accountId, a.email, a.access_mode AS accessMode, a.created_at AS createdAt, a.suspended_at AS suspendedAt, a.deleting_at AS deletingAt
       FROM sessions s JOIN accounts a ON a.id = s.account_id
       WHERE s.hash = ? AND s.expires_at > ? AND a.deleting_at IS NULL`;
   const row = await env.ACCOUNTS.prepare(sql).bind(hash, Date.now()).first<AccountSession>();
@@ -101,7 +97,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     const returnTo = safeReturn(url.searchParams.get("return_to") ?? url.searchParams.get("next"));
     if (!url.searchParams.get("error")) {
       const existing = await serviceSession(req, env, true);
-      if (existing) return redirect(existing.suspendedAt ? "/dashboard" : returnTo);
+      if (existing) return redirect(existing.suspendedAt ? "/dashboard" : afterSignIn(existing.accessMode, returnTo));
     }
     return servicePage("Sign in", signInBody(returnTo, false, env, url.searchParams.get("error")), "", 200, { formAction: authFormAction(env) });
   }
@@ -111,8 +107,8 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
       const subject = email;
       const existing = await db.prepare("SELECT account_id FROM identities WHERE provider = ? AND subject = ?")
         .bind(provider, subject).first<{ account_id: string }>();
-      const account = existing ? await db.prepare("SELECT suspended_at, deleting_at FROM accounts WHERE id = ?").bind(existing.account_id)
-        .first<{ suspended_at: number | null; deleting_at: number | null }>() : null;
+      const account = existing ? await db.prepare("SELECT suspended_at, deleting_at, access_mode FROM accounts WHERE id = ?").bind(existing.account_id)
+        .first<{ suspended_at: number | null; deleting_at: number | null; access_mode: AccessMode | null }>() : null;
       const blocked = await db.prepare("SELECT 1 FROM blocks WHERE kind = 'identity' AND value = ? AND (expires_at IS NULL OR expires_at > ?)")
         .bind(`${provider}:${subject}`, Date.now()).first();
       if (blocked && !account?.suspended_at) return errorResponse(403, "blocked", "This identity cannot sign in");
@@ -137,7 +133,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
       const session = randomUrlToken();
       await db.prepare("INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
         .bind(await sha256Hex(session), accountId, now, now + 30 * 86_400_000).run();
-      return redirect(account?.suspended_at ? "/dashboard" : safeReturn(returnTo), sessionCookieHeader(session, 2592000, env));
+      return redirect(account?.suspended_at ? "/dashboard" : afterSignIn(account?.access_mode ?? null, returnTo), sessionCookieHeader(session, 2592000, env));
     },
   });
   if (localResp) return localResp;
@@ -226,8 +222,8 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     mark("profile");
     const existing = await db.prepare("SELECT account_id FROM identities WHERE provider = ? AND subject = ?")
       .bind(provider, profile.subject).first<{ account_id: string }>();
-    const account = existing ? await db.prepare("SELECT suspended_at, deleting_at FROM accounts WHERE id = ?").bind(existing.account_id)
-      .first<{ suspended_at: number | null; deleting_at: number | null }>() : null;
+    const account = existing ? await db.prepare("SELECT suspended_at, deleting_at, access_mode FROM accounts WHERE id = ?").bind(existing.account_id)
+      .first<{ suspended_at: number | null; deleting_at: number | null; access_mode: AccessMode | null }>() : null;
     const blocked = await db.prepare("SELECT 1 FROM blocks WHERE kind = 'identity' AND value = ? AND (expires_at IS NULL OR expires_at > ?)")
       .bind(`${provider}:${profile.subject}`, Date.now()).first();
     if (blocked && !account?.suspended_at) return errorResponse(403, "blocked", "This identity cannot sign in");
@@ -262,7 +258,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     await db.prepare("INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
       .bind(await sha256Hex(session), accountId, Date.now(), Date.now() + 30 * 86_400_000).run();
     mark("account");
-    const response = redirect(account?.suspended_at ? "/dashboard" : safeReturn(pending.return_to), sessionCookieHeader(session, 2592000, env));
+    const response = redirect(account?.suspended_at ? "/dashboard" : pending.link_account ? safeReturn(pending.return_to) : afterSignIn(account?.access_mode ?? null, pending.return_to), sessionCookieHeader(session, 2592000, env));
     response.headers.append("Set-Cookie", oauthStateCookieHeader(remainingStates));
     if (!pending.link_account) response.headers.append("Set-Cookie", lastProviderCookieHeader(provider, env));
     response.headers.set("Server-Timing", [...phases, `total;dur=${(performance.now() - started).toFixed(1)}`].join(", "));

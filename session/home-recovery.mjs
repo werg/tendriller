@@ -9,13 +9,16 @@ async function recoveryEnrollment(session) {
   return (await session.query('$authority', null)).value?.recovery;
 }
 
-export async function setHomeRecoveryKey(session, key) {
+export async function setHomeRecoveryKey(session, key, expectedEnrollment) {
   const policy = await session.authority.query({ kind: 'controllers' });
   if (policy?.threshold !== 1 || !policy.controllers.includes(session.identity.publicKey)) {
     throw Error('A Personal Home manager must change the recovery code.');
   }
   const active = await recoveryEnrollment(session);
   if ((active?.epoch === policy.epoch ? active.key : null) === key) return;
+  if (expectedEnrollment !== undefined && (active?.enrollment ?? null) !== expectedEnrollment) {
+    throw Error('Recovery changed on another device. Reopen setup to use the current method.');
+  }
   const command = { action: 'setRecovery', epoch: policy.epoch, nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))), key };
   const { operation } = await session.authority.endorse({ command, operationId: authorityCommandId(session.logId, command) });
   if ((await operation.materialized()).outcome !== 'accepted') throw Error('Home refused the recovery credential.');
@@ -189,7 +192,7 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
       await controllers();
       return withKit(seed, async (bytes, keys) => {
         await trustRecoveredOwner();
-        await setHomeRecoveryKey(session, keys.publicKey);
+        await setHomeRecoveryKey(session, keys.publicKey, options.expectedEnrollment);
         await enroll(bytes);
         await repairExposure();
         const opened = await openKeyringBoxes(session.keysState(), keys, session.logId, sessionCasReader(session));

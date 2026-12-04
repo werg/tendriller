@@ -38,6 +38,19 @@
       "broadcast": null
     },
     {
+      "slug": "2026-12-04-account-access-setup",
+      "date": "2026-12-04",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Choose how to access your Tendrils at signup",
+      "summary": "New accounts can open pages individually or set up a Personal Home for unified access. Both paths return the user to the Tendril they came to open.",
+      "body": "Home guides the owner through account recovery, a compatible passkey, or a saved recovery code. Each private page retains control over the groups it connects to Home.",
+      "docs_path": "/docs/PASSKEY_UNLOCK.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-03-verified-information-sharing",
       "date": "2026-12-03",
       "category": "feature",
