@@ -19,7 +19,7 @@ test('ordinary Home agent attachment directs enrollment to the authorized browse
   assert.equal(detached,true);
 });
 
-test('Home replaces interrupted bridges, supports peerless device admission and retracts access after revocation', {timeout:120_000},async()=>{
+test('Home replaces interrupted bridges, supports peerless device admission and retracts access after revocation', {timeout:120_000},async t=>{
   const {homeCommand}=await import('../../tools/cli/lib/home.mjs');
   const {createPhysicalSession}=await import('../../collaboration/test/physical-fixture.mjs');
   const {prepareHomeBridge}=await import('../../session/home-sharing.mjs');
@@ -61,7 +61,15 @@ test('Home replaces interrupted bridges, supports peerless device admission and 
         if (capsule.packet.transfer) await target.session.observations.releasePrepared(capsule.packet.transfer);
       }
     }
+    const exportBridge = late.session.exportReceiveBridge.bind(late.session);
+    let exportAttempts = 0;
+    const pendingEvidence = t.mock.method(late.session, 'exportReceiveBridge', id => {
+      if (++exportAttempts === 1) throw Error('OBSERVATION_CONTRIBUTOR_NOT_ADMITTED');
+      return exportBridge(id);
+    });
     const capsule=await openBridge(late,{...identity,generation:grant.generation});
+    assert.equal(exportAttempts, 2, 'missing contributor evidence triggers a fresh sync and one verified export');
+    pendingEvidence.mock.restore();
     const raced=await w.participant();await raced.admission.refresh();
     const racedIdentity=await raced.admission.call('admission.sharing.identity');
     const racedGrant=await authorizeHomeDevice(home,{target:child.session.logId,...racedIdentity});

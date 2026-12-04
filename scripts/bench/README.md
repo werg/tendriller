@@ -246,6 +246,10 @@ cd /path/to/tendriller && npm run bench -- --root /tmp/tendriller-baseline
   (the report records the node, Chromium and git state and the load average).
 - Every `cold`/`fresh-large` run admits another device, so membership grows by
   one per run.
+- Match the release gate's five runs and scenario order when comparing counter
+  budgets. The settled `warm` reloads reuse the small page after `cold` has
+  admitted five devices. `cold-agent` also reuses that page before admitting
+  five more devices. A single trial measures a smaller membership history.
 - Synthetic owner session with an explicit separate-page access choice before measurement; no OAuth provider or first-run Home setup latency.
 
 ## Scale harness (`scale/`)

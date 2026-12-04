@@ -2267,7 +2267,10 @@ export function createAdmission(session, {
     async 'admission.sharing.bridge'({id}) {
       try { return await session.exportReceiveBridge(id); }
       catch (error) {
-        if ((error?.code ?? error?.message) !== 'RECEIVE_BRIDGE_EPOCH_CHANGED') throw error;
+        const code = error?.code ?? error?.message;
+        // A joining device may have received a contributor's control operations
+        // before the independent Home evidence that admits that contributor.
+        if (code !== 'RECEIVE_BRIDGE_EPOCH_CHANGED' && code !== 'OBSERVATION_CONTRIBUTOR_NOT_ADMITTED') throw error;
         await syncWithHost();
         return session.exportReceiveBridge(id);
       }
