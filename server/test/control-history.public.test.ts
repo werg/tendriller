@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, connectHttpSync, createApplicationSession, genesisLogId, openApplicationDevice, type ApplicationSession,
+  bytesToHex, connectHttpSync, createApplicationSession, encodeSignedOperation, genesisLogId, hexToBytes, openApplicationDevice, operationIdDigest, signOperationCore, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
@@ -62,21 +62,42 @@ async function privatePage() {
   return { h, alice, logId: bytesToHex(genesisLogId(created.genesisBytes)), genesisBytes: created.genesisBytes };
 }
 
+const controlUpdate = (i: number) => ({topic:'$admission',input:{action:'setAgentGrant',grant:{writer:(i & 1) === 0}}});
+
 /** One cheap administrator control op. */
 const controlOp = (alice: ApplicationSession, i: number, authorTimestampMs?: bigint) => alice.submit({
   visibility: 'public',
-  updates: [{ topic: '$admission', input: { action: 'setAntiSpam', antiSpam: { minIntervalMs: 100 + i, maxPayloadBytes: 4096 } } }],
+  updates: [controlUpdate(i)],
   ...(authorTimestampMs === undefined ? {} : { authorTimestampMs }),
 } as any);
+
+/** Batch original signed fixture operations; each receiver still replays the complete history. */
+async function populateControlHistory(alice: ApplicationSession, count: number): Promise<string> {
+  let batch: Uint8Array[] = [], last = '';
+  for (let i = 0; i < count; i++) {
+    const signed = await signOperationCore({
+      version: 1, logId: hexToBytes(alice.logId), author: hexToBytes(alice.identity.publicKey),
+      authorTimestampMs: BigInt(10_000 + i * 10), operationId: `control-history-${i}`,
+      nonce: crypto.getRandomValues(new Uint8Array(16)), visibility: 'public',
+      updates: [controlUpdate(i)],
+    }, alice.device.identity.privateKey);
+    batch.push(encodeSignedOperation(signed));
+    last = bytesToHex(operationIdDigest(signed.coreBytes));
+    if (batch.length === 128 || i === count - 1) {
+      await alice.mergeFacts({publicOps:batch,encryptedEnvelopes:[],casNodes:[],retentions:[],evidence:[]});
+      batch = [];
+    }
+  }
+  return last;
+}
 
 describe('control history is never compacted away', () => {
   it('keeps every control op past the old compaction threshold: settled sync, complete cold boot, snapshot coverage, late earlier op', async () => {
     const { h, alice, logId, genesisBytes } = await privatePage();
     try {
       const total = OLD_COMPACTION_THRESHOLD + 40;
-      let last;
-      for (let i = 0; i < total; i++) last = await controlOp(alice, i);
-      await last!.materialized({ timeoutMs: 300_000 });
+      const last = await alice.operations.get(await populateControlHistory(alice,total));
+      expect(await last!.materialized({timeoutMs:300_000})).toMatchObject({outcome:'accepted',rejectionCode:null});
       expect(await syncWithHost(h, alice)).toBeGreaterThan(OLD_COMPACTION_THRESHOLD);
 
       // Settled: a second synchronization offers nothing (no re-offer of ids the host forgot).
@@ -99,7 +120,7 @@ describe('control history is never compacted away', () => {
 
       // A late op stamped before everything else is folded by the host in author-time order.
       const early = await controlOp(alice, -1, 1_000n);
-      await early.materialized({ timeoutMs: 300_000 });
+      expect((await early.materialized({timeoutMs:300_000})).outcome).toBe('accepted');
       expect(await syncWithHost(h, alice)).toBe(1);
       const after = await inDO(h.id, async t => {
         const kept = (await readControlState(t))!;
