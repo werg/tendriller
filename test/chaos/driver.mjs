@@ -75,10 +75,10 @@ async function timed(work, limit) {
 const AUTHOR_READY = /^(?:Local signing(?: and |\/)storage ready|Read-only access \(admitted\)) · /;
 export const CONNECTED = /^(?:Local signing(?: and |\/)storage ready|Read-only access \(admitted\)) · [1-9]\d* (?:connected )?peers/;
 const SNAPSHOT_CURRENT = /local snapshot [0-9a-f]{12} (?:· revisable|\(revisable\))/;
-/** Heal liveness: local author+storage ready, at least one connected peer, and a current rendered snapshot. */
-export const isConnectedAndReady = view => !view.error && CONNECTED.test(view.peer ?? '') && SNAPSHOT_CURRENT.test(view.data ?? '') && !view.viewError;
-/** Ready without the peer requirement: local signing and storage, and a current rendered snapshot. */
-export const isLocallyReady = view => !view.error && AUTHOR_READY.test(view.peer ?? '') && SNAPSHOT_CURRENT.test(view.data ?? '') && !view.viewError;
+/** Heal liveness: local author+storage ready, at least one connected peer, current rendered snapshot, and not stuck syncing/catching up. */
+export const isConnectedAndReady = view => !view.error && CONNECTED.test(view.peer ?? '') && SNAPSHOT_CURRENT.test(view.data ?? '') && !view.viewError && (view.pendingOperations ?? 0) === 0 && view.syncPillKind !== 'syncing';
+/** Ready without the peer requirement: local signing and storage, current rendered snapshot, and no stuck pending operations/syncing pill. */
+export const isLocallyReady = view => !view.error && AUTHOR_READY.test(view.peer ?? '') && SNAPSHOT_CURRENT.test(view.data ?? '') && !view.viewError && (view.pendingOperations ?? 0) === 0 && view.syncPillKind !== 'syncing';
 /** At least one connected peer (only the profile's network leader tab participates). */
 export const hasConnectedPeers = view => !view?.error && CONNECTED.test(view?.peer ?? '');
 const isSqlWorld = world => world?.golden?.profile === 'sql';
@@ -958,10 +958,17 @@ export async function readTabState(page) {
     offUpdate?.();
     const lines = notesLines(isSql);
     const peerEl = { textContent: lines.peer };
+    const syncPill = document.querySelector('.ds-sync') ?? document.getElementById('sync-chip');
+    const syncPillText = syncPill?.textContent?.trim() ?? null;
+    const syncPillKind = syncPill?.dataset?.kind ?? (syncPillText && /catching up|syncing/i.test(syncPillText) ? 'syncing' : null);
+    const pendingOperations = window.tendril?.application?.backend?.status?.pendingOperations ?? null;
     return {
       publicationUpdate,
       peer: lines.peer,
       data: lines.data,
+      pendingOperations,
+      syncPillKind,
+      syncPillText,
       viewError: viewError && !viewError.hidden ? viewError.textContent : null,
       submission: document.getElementById('submission-status')?.textContent ?? null,
       connection: peerEl?.textContent?.trim().slice(0, 200) ?? null,
