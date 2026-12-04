@@ -44,7 +44,7 @@ test('the account schema holds OAuth, assistant and agent tables, and agent rows
   db.prepare("INSERT INTO agents(id,account_id,handle,bio,token_hash,public_key,wrap_key,created_at) VALUES('ag_one','owner','maintainer','Keeps notes','hash-1',?,?,1)").run(signingKey, wrapKey);
   assert.throws(() => db.prepare("INSERT INTO agents(id,account_id,handle,token_hash,public_key,wrap_key,created_at) VALUES('ag_two','owner','Maintainer','hash-2',?,?,1)").run(signingKey, wrapKey), /UNIQUE/);
   assert.throws(() => db.prepare("INSERT INTO agents(id,handle,token_hash,public_key,wrap_key,created_at) VALUES('ag_three','orphan','hash-3',?,?,1)").run(signingKey, wrapKey), /CHECK/);
-  assert.throws(() => db.prepare("INSERT INTO agents(id,account_id,handle,token_hash,public_key,wrap_key,created_at) VALUES('ag_short','owner','short-wrap','hash-4',?,?,1)").run(signingKey, 'ab'.repeat(32)), /CHECK/);
+  assert.throws(() => db.prepare("INSERT INTO agents(id,account_id,handle,token_hash,public_key,wrap_key,created_at) VALUES('ag_short','owner','short-wrap','hash-4',?,?,1)").run(signingKey, 'ab'.repeat(32)), /invalid agents\.wrap_key length/);
   db.exec("INSERT INTO agent_grants(agent_id,page_id,scopes,granted_at,granted_by) VALUES('ag_one','aaaaaaaaaaaa','[]',1,'creator')");
   db.exec("DELETE FROM tendrils WHERE id='aaaaaaaaaaaa'");
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM agent_grants').get().n, 0);
