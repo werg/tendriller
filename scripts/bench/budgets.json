@@ -58,7 +58,7 @@
         "sha256Sync": 3401,
         "vm.admit": 53,
         "vm.bridge.host": 56,
-        "vm.bridge.view": 80,
+        "vm.bridge.view": 350,
         "vm.image.capture": 53,
         "vm.native.accept": 53,
         "vm.native.call": 53,

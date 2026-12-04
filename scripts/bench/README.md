@@ -146,8 +146,14 @@ From Navigation Timing: `ttfb` (responseStart), `htmlDone`, `domContentLoaded`,
 | `sessionStatus` | `#connection-status` first shows a session status |
 | `canAuthor` | `#submit` enabled: device admitted, keys available |
 | `tendrilReady` | the page called `window.tendril.ready()` (live view's first snapshot) |
-| `usable` | current first-view readiness, expected records rendered and authoring enabled; the default load completion milestone |
-| `firstItem` / `dataRendered` | first / all expected `#notes li` rendered (a warm reload may paint this device's persisted snapshot before the session opens; `tendrilReady` is then the time to current data, always waited for) |
+| `usable` | expected records rendered and authoring enabled; the default load completion milestone |
+| `firstItem` / `dataRendered` | first / all expected `#notes li` rendered. Retained or provisional data can render before background verification completes. |
+
+The warm scenario waits for a verified current view before each measured reload.
+Chronolog still replays original signed operations on reopen. Three settled
+reloads of the default ten-note page each recorded 264 `vm.bridge.view` calls
+during boot, including control and history replay. The 350-call warm budget
+covers that work while continuing to detect an extra replay pass.
 
 Counters: `requests` (Playwright, page **and worker** requests started before
 `dataRendered`), `transferBytes` (Resource Timing, page only), `requestBytes`
