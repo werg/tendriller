@@ -106,10 +106,10 @@ async function claimAndCheck(page, handle, accountId) {
   await page.goto(running.serviceOrigin + '/dashboard');
   const openLink = page.locator(`a[href="/auth/page?tendril=${handle.id}&bare=1"]`);
   await openLink.waitFor({ state: 'visible', timeout: 15_000 });
-  // Dashboard links enter through the service's first-open sign-in route. Verify
-  // that actual link takes the owner back to the exact claimed page.
+  // The account list opens the same page at its authenticated bare origin.
   stage = 'dashboard page open after owner claim';
-  await Promise.all([page.waitForURL(handle.page_url), openLink.click()]);
+  const barePageUrl = new URL('/', handle.page_url).href;
+  await Promise.all([page.waitForURL(barePageUrl), openLink.click()]);
   await page.goto(running.serviceOrigin + '/dashboard');
 }
 
