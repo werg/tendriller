@@ -17,6 +17,28 @@ const postForm = (url: string, body: Record<string, string>, target: Env, header
   }), target);
 
 describe("local dev and self-hosted password sign-in", () => {
+  it("keeps an invitation on the service origin and remembers separate access across sign-ins", async () => {
+    const origin = "http://localhost:8787";
+    const local = { ...env, PUBLIC_BASE: origin, LOCAL_DEV_AUTH: "1" };
+    const next = "/invite/abcdabcdefgh/invitation";
+    const login = () => postForm(origin + "/auth/local", {email:"invited@localhost",return_to:next}, local);
+    const signedIn = await login();
+    const cookie = signedIn.headers.get("Set-Cookie")!.split(";")[0]!;
+    const choice = new URL(signedIn.headers.get("Location")!, origin);
+    expect(choice.searchParams.get("next")).toBe(next);
+    const get = (path: string) => route(new Request(new URL(path, origin), {headers:{Cookie:cookie}}), local);
+    const body = await (await get(choice.href)).text();
+    expect(body).toContain("Use one Personal Home");
+    expect(body).not.toContain("Store recovery with my account");
+    const submit = (headers: Record<string,string>) => postForm(origin + "/dashboard/access", {choice:"separate",next}, local, {Cookie:cookie,...headers});
+    expect((await submit({Origin:"https://another.example"})).status).toBe(403);
+    expect((await submit({})).headers.get("Location")).toBe(next);
+    expect((await login()).headers.get("Location")).toBe(next);
+    expect((await get("/dashboard")).headers.get("Location")).toBe("/dashboard/pages");
+    expect(await (await get("/dashboard/home")).json()).toMatchObject({home:{account:null}});
+    expect(await (await get("/dashboard/pages")).text()).toContain("Set up Personal Home");
+  });
+
   it("allows no-password local dev sign-in on localhost and fails closed on non-loopback origins", async () => {
     const localOrigin = "http://localhost:8787";
     const localEnv: Env = { ...env, PUBLIC_BASE: localOrigin, LOCAL_DEV_AUTH: "1", GITHUB_CLIENT_ID: undefined, GITHUB_CLIENT_SECRET: undefined, GOOGLE_CLIENT_ID: undefined, GOOGLE_CLIENT_SECRET: undefined };
@@ -36,7 +58,7 @@ describe("local dev and self-hosted password sign-in", () => {
     // Valid local dev sign-in issues a local cookie and authenticates /auth/me + /dashboard.
     const login = await postForm(`${localOrigin}/auth/local`, { email: "dev@localhost", return_to: "/dashboard" }, localEnv);
     expect(login.status).toBe(302);
-    expect(login.headers.get("Location")).toBe("/dashboard");
+    expect(login.headers.get("Location")).toBe("/dashboard/access?next=%2Fdashboard");
     const setCookie = login.headers.get("Set-Cookie") ?? "";
     expect(setCookie).toContain("tendriller_local=");
     expect(setCookie).not.toContain("Secure");

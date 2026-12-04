@@ -97,6 +97,9 @@ async function main() {
     `INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES ('github', 'e2e-dashboard-subject', 'e2e-dashboard', 'e2e-dashboard', 'dashboard@example.test', ${now})`,
     `INSERT INTO identity_emails (provider, subject, email) VALUES ('github', 'e2e-dashboard-subject', 'dashboard@example.test')`,
     `INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES ('${dashboardHash}', 'e2e-dashboard', ${now}, ${now + 86_400_000})`,
+    // Existing page and dashboard fixtures have already made their access choice.
+    "UPDATE accounts SET access_mode = 'separate' WHERE id IN ('e2e-owner', 'e2e-guest2', 'e2e-admin')",
+    "UPDATE accounts SET access_mode = 'setting-up' WHERE id IN ('e2e-other', 'e2e-dashboard', 'e2e-pro', 'e2e-team', 'e2e-delete')",
     // Archived session-page tombstones for that account's dashboard list check.
     ...Array.from({ length: 45 }, (_, i) => `INSERT INTO tendrils (id, owner_account, created_at, claimed_at, lifetime, state, name, slug, last_active_at, archived_at, archive_reason, host_data_deleted_at, host_bytes)
       VALUES ('arch${"abcdefgh"[i % 8]}${"abcdefgh"[Math.floor(i / 8)]}aaaaaa', 'e2e-dashboard', ${now - (i + 2) * 86_400_000}, ${now - (i + 2) * 86_400_000}, 'resident', 'archived',
@@ -118,6 +121,7 @@ async function main() {
   worker = spawn("npx", ["wrangler", "dev", ...entry, ...bundle, "--config", config, "--ip", "127.0.0.1", "--port", String(LOCAL_WORKER_PORT),
     "--local-protocol", "https", "--persist-to", state, "--var", `PUBLIC_BASE:${LOCAL_WORKER_SERVICE}`,
     "--var", "PAGE_BASE_DOMAIN:pages.localhost",
+    "--var", "LOCAL_DEV_AUTH:1",
     "--var", `HOST_ATTESTATION_KEY:${JSON.stringify(createAttestationKey())}`,
     "--var", "ADMIN_IDENTITIES:github:e2e-admin-subject",
     "--var", `TEST_ACCESS_JSON:${testAccessJson}`,

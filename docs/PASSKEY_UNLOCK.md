@@ -1,6 +1,6 @@
 # Passkey unlock: new devices open the page instantly
 
-A passkey lets the owner's new devices open a private page at once, even when the agent program and every other device are offline. It is optional and never required: without it (or in a browser without WebAuthn PRF), a new device waits for an online member, usually the agent, exactly as before.
+A synced passkey is one way to open a private Tendril on a new device when every other device is offline. For pages connected to a Personal Home, the owner can also recover through their Tendriller account or with a saved recovery code. A page managed separately can have its own passkey or use admission from an existing key holder.
 
 The design and its threat analysis are in [Self-admission of an owner's own devices](design/SELF_ADMISSION.md). The account/page passkey flow below remains client-driven. Home uses a separate verified sharing protocol described at the end of this guide.
 
@@ -70,6 +70,8 @@ In the page owner the admission extension exposes `admission.keyring.status`, `a
 - **Clock bound.** The keyring-signed admission carries the new device's own clock. The reducer checks only that the attestation has not expired, so the device could date its admission back by up to the attestation lifetime (10 minutes). Chronolog's admission reducer is gaining a lower bound (`issuedAt - 2 min`) for every attested admission; nothing in Tendriller needs to change for it.
 
 ## Home authorization and encrypted key access
+
+At first sign-in, choose a Personal Home for unified access or manage each Tendril separately. Separate access opens the requested page immediately. The account dashboard lists your pages and lets you add Home later. With Home, choose whether Tendriller may store recovery, or keep the recovery key private with a compatible passkey or a saved code. Account recovery gives the service the ability to restore Home management and read private content linked to recovery. After setup the browser continues to the original page or invitation. A visit from the website opens your dashboard.
 
 Personal and organization Homes use native controller-authorized device grants and group receive bridges. Home stores target descriptors in its encrypted `homeAccess` directory; it stores no per-page bearer secret or Home keyring signing identity. Account and page passkeys above remain independent standards adapters.
 

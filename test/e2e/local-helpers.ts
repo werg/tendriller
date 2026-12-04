@@ -100,6 +100,11 @@ export function localPageUrl(handle: Pick<PageHandle, 'page_url'>) {
 export async function signInFixture(context: BrowserContext, token = OWNER_TOKEN) {
   await context.addCookies([{ name: '__Host-tendriller', value: token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
 }
+/** Give a dashboard fixture an explicitly provisioned Home before exercising its management UI. */
+export async function provisionFixtureHome(context: BrowserContext) {
+  const response = await context.request.post(`${SERVICE}/dashboard/home/provision`, {headers:{Origin:SERVICE}, data:{}});
+  expect(response.status(), await response.text()).toBe(201);
+}
 export async function claim(context: Pick<BrowserContext, 'request'>, handle: Pick<PageHandle, 'page_url'>) {
   const initial = await context.request.get(localPageUrl(handle), { maxRedirects: 0 });
   if (initial.status() === 200) return initial;

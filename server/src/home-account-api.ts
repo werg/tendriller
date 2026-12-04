@@ -12,7 +12,7 @@
  *   (checkout, portal, PAYG), agent credential management, Home pointer reassignment, OAuth/MCP
  *   revocation, and account deletion remain strictly owner-browser-only.
  */
-import { homeRecoveryBackup } from './home-recovery';
+import { completeHomeAccess, homeRecoveryBackup } from './home-recovery';
 import { hasAgentScope, type Principal } from './access';
 import { deleteAccountWithChecks } from './accounts/data';
 import { removeOwnedPage, setAutoDeleteArchived, setDefaultParanoid } from './accounts/pages-api';
@@ -96,6 +96,11 @@ export async function handleHomeAccountRequest(
   const actor = isOwnerBrowser ? `owner:${accountId}` : `agent:${(principal as Extract<Principal, { kind: 'agent' }>).agentId}`;
   const origin = publicBase(t.env);
 
+  if (sub === 'account/access/complete' && m === 'POST') {
+    requireOwnerBrowser();
+    const { method } = await readJson(req, 4096);
+    return completeHomeAccess(t, accountId, method);
+  }
   if (sub === 'account/recovery-backup') {
     requireOwnerBrowser();
     return homeRecoveryBackup(t, req, accountId);
@@ -120,8 +125,8 @@ export async function handleHomeAccountRequest(
       getAccountHomes(t.env, accountId),
       listVerifiedOrgs(t.env, accountId).catch(() => []),
       listAccountTeams(t.env, accountId).catch(() => []),
-      t.env.ACCOUNTS.prepare('SELECT email, default_paranoid, auto_delete_archived FROM accounts WHERE id = ?')
-        .bind(accountId).first<{ email: string | null; default_paranoid: number; auto_delete_archived: number }>().catch(() => null),
+      t.env.ACCOUNTS.prepare('SELECT email, access_mode, default_paranoid, auto_delete_archived FROM accounts WHERE id = ?')
+        .bind(accountId).first<{ email: string | null; access_mode: string | null; default_paranoid: number; auto_delete_archived: number }>().catch(() => null),
       t.env.ACCOUNTS.prepare('SELECT DISTINCT provider FROM identities WHERE account_id = ?')
         .bind(accountId).all<{ provider: string }>().catch(() => ({ results: [] })),
       t.env.ACCOUNTS.prepare('SELECT kind, tendril_id, reason, created_at FROM account_notices WHERE account_id = ? ORDER BY created_at DESC LIMIT 25')
@@ -167,6 +172,7 @@ export async function handleHomeAccountRequest(
       starterPrompt: starterAgentPrompt(origin),
       account: {
         id: accountId,
+        accessMode: acctRow?.access_mode ?? null,
         email: acctRow?.email ?? null,
         planName: billing?.planName ?? 'Free',
         planId: billing?.plan ?? 'free',

@@ -50,6 +50,18 @@ Managers approve each association as part of the signed native device grant. A q
 
 Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
 
+<a id="2026-12-04-account-access-setup"></a>
+
+### 2026-12-04 · [Feature] Choose how to access your Tendrils at signup
+
+Core `0.3.0-rc.17` · Slug `2026-12-04-account-access-setup` · Changelog only
+
+New accounts can open pages individually or set up a Personal Home for unified access. Both paths return the user to the Tendril they came to open.
+
+Home guides the owner through account recovery, a compatible passkey, or a saved recovery code. Each private page retains control over the groups it connects to Home.
+
+Reference: [/docs/PASSKEY_UNLOCK.md](https://tendriller.dev/docs/PASSKEY_UNLOCK.md)
+
 <a id="2026-12-03-verified-information-sharing"></a>
 
 ### 2026-12-03 · [Feature] Verified information sharing and Home device authorization

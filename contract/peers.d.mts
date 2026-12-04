@@ -47,7 +47,7 @@ export interface PeerSyncEndpoint {
 
 export interface PeersClient extends AuthorityClient {
   readonly syncEndpoint: PeerSyncEndpoint;
-  recoveryBackup(): Promise<{ readonly accountStorage: boolean; readonly passkeyStorage: boolean; readonly hosted: boolean; readonly passkey: boolean }>;
+  recoveryBackup(): Promise<{ readonly enrollment: string | null; readonly accountStorage: boolean; readonly passkeyStorage: boolean; readonly hosted: boolean; readonly passkey: boolean }>;
   recoveryBackup(input:
     | { action:'forget' | 'remove-hosted' | 'open-passkey'; enrollment:string }
     | { action:'save-passkey'; enrollment:string; sealed:string }

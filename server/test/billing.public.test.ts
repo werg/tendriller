@@ -531,7 +531,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(rootRes.status).toBe(200);
     expect(rootRes.headers.get("Vary")).toBe("Cookie");
     const rootHtml = await rootRes.text();
-    expect(rootHtml).toContain("Open my Home");
+    expect(rootHtml).toContain("Open my Tendrils");
     expect(rootHtml).toContain('href="/home"');
 
     // Signed-out GET /home -> 302 to /auth?return_to=%2Fhome
@@ -539,13 +539,13 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(anonHome.status).toBe(302);
     expect(anonHome.headers.get("Location")).toBe("/auth?return_to=%2Fhome");
 
-    // Signed-in GET /home -> 302 auto-provisioned Personal Home (or recovery fallback), with Vary: Cookie
+    // Signed-in GET /home -> 302 to the account access choice, with Vary: Cookie
     const homeRedirect = await route(new Request(`${BASE}/home`, {
       method: "GET",
       headers: { Cookie: h.session! },
     }), env);
     expect(homeRedirect.status).toBe(302);
-    expect(homeRedirect.headers.get("Location")).toBeTruthy();
+    expect(homeRedirect.headers.get("Location")).toBe("/dashboard/access");
     expect(homeRedirect.headers.get("Vary")).toBe("Cookie");
 
     // Signed-in GET /?home=1 -> still renders 200 landing page cleanly

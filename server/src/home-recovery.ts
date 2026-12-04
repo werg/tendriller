@@ -5,7 +5,7 @@ import { sealKeyBytes } from '../../contract/key-envelope.mjs';
 import { deriveKeyringKeys } from '../../session/keyring.mjs';
 import { decodeRequestAuthorityRecord, withAuthorityMutation } from './authority';
 import { readControlState } from './control-replay';
-import { admissionPolicy, isBlocked, isParanoid } from './control-state';
+import { admissionPolicy, isBlocked, isParanoid, isReader } from './control-state';
 import { hostAttestationKey } from './host-attestation';
 import { HttpError, json, readJson } from './http';
 import { sealHostConfigSecret, unsealHostConfigSecret } from './oauth-outbound/crypto';
@@ -15,6 +15,22 @@ import { activeBackupEnrollment, HOME_RECOVERY_SLOT, homeRecoveryAuthority, type
 
 const headers = { 'Cache-Control': 'private, no-store' };
 const seedBytes = (hex: string) => Uint8Array.from(hex.match(/../gu)!, value => parseInt(value, 16));
+
+export async function completeHomeAccess(t: Tendril, account: string, method: unknown): Promise<Response> {
+  if (method !== 'hosted' && method !== 'passkey' && method !== 'code') throw new HttpError(400, 'invalid_method');
+  return withAuthorityMutation(t, async () => {
+    const state = await readControlState(t);
+    const authority = homeRecoveryAuthority(state);
+    const recovery = authority?.recovery;
+    const saved = t.db.get<RecoveryBackup | null>(HOME_RECOVERY_SLOT, null);
+    if (!state || !authority?.available || !recovery || !isReader(state, recovery.key) ||
+      (method !== 'code' && (!activeBackupEnrollment(state) || saved?.enrollment !== recovery.enrollment || !saved[method]))) {
+      throw new HttpError(409, 'recovery_pending', 'Your recovery method is still syncing. Try again in a moment.');
+    }
+    await t.env.ACCOUNTS.prepare("UPDATE accounts SET access_mode = 'unified' WHERE id = ? AND access_mode = 'setting-up'").bind(account).run();
+    return json({ok:true}, 200, headers);
+  });
+}
 
 export async function homeRecoveryBackup(t: Tendril, req: Request, account: string): Promise<Response> {
   const input = req.method === 'POST' ? await readJson(req, 32 * 1024) : null;
@@ -26,7 +42,7 @@ export async function homeRecoveryBackup(t: Tendril, req: Request, account: stri
     const active = activeBackupEnrollment(state);
     const saved = t.db.get<RecoveryBackup | null>(HOME_RECOVERY_SLOT, null);
     const backup = active && saved?.enrollment === active.enrollment ? saved : null;
-    if (req.method === 'GET') return json({ accountStorage, passkeyStorage, hosted: Boolean(backup?.hosted), passkey: Boolean(backup?.passkey) }, 200, headers);
+    if (req.method === 'GET') return json({ accountStorage, passkeyStorage, enrollment:authority?.recovery?.enrollment ?? null, hosted: Boolean(backup?.hosted), passkey: Boolean(backup?.passkey) }, 200, headers);
     if (!input || !state) throw new HttpError(400, 'recovery_request_invalid');
     if (input.action === 'forget') {
       if (saved && input.enrollment === saved.enrollment) t.db.del(HOME_RECOVERY_SLOT);

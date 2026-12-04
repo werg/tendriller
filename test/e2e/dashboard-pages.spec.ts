@@ -1,9 +1,9 @@
 // Owner Home Tendril page list at scale (issue #168): active pages as 1-click cards, archived
 // pages in a collapsible section, and Usage & Quotas meters at desktop and phone widths.
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { claim, createPage, deletePage, SERVICE, DASHBOARD_OWNER, DASHBOARD_TOKEN, type Handle } from './local-helpers';
+import { claim, createPage, localPageUrl, provisionFixtureHome, publish, deletePage, SERVICE, DASHBOARD_OWNER, DASHBOARD_TOKEN, type Handle } from './local-helpers';
 
 const shots = process.env.DASHBOARD_SHOTS ?? join(process.cwd(), 'test-results', 'dashboard-pages');
 const ownerCookie = { name: '__Host-tendriller', value: DASHBOARD_TOKEN, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' as const };
@@ -20,6 +20,7 @@ test('the owner Home Tendril shows active cards, archived pages, and usage meter
     const active = (await (await page.request.get(`${SERVICE}/api/account/pages?state=active&limit=1`)).json() as { total: number }).total;
     expect(active).toBeGreaterThanOrEqual(2);
 
+    await provisionFixtureHome(context);
     await page.goto(`${SERVICE}/dashboard`);
     await expect(page.getByRole('tab', { name: 'Pages' })).toBeVisible({ timeout: 20_000 });
     await expect(page.locator('a.ds-item').first()).toBeVisible({ timeout: 15_000 });
@@ -48,4 +49,86 @@ test('the owner Home Tendril shows active cards, archived pages, and usage meter
     for (const handle of pages) await deletePage(handle).catch(() => undefined);
     await context.close();
   }
+});
+
+async function saveRecoveryCode(dialog: Locator) {
+  await dialog.getByRole('button', {name:'Use a recovery code'}).click();
+  expect(await dialog.getByLabel('Home recovery code').inputValue()).toMatch(/^(?:[0-9a-f]{8}-){7}[0-9a-f]{8}$/);
+  await dialog.getByRole('button', {name:'I saved my code'}).click();
+}
+
+for (const choice of ['home', 'separate', 'passkey', 'code'] as const) {
+  test(`new account returns to its agent's Tendril after choosing ${choice} access`, async ({page}) => {
+    test.setTimeout(120_000);
+    const email = `first-${choice}@example.test`;
+    const target = await createPage(email);
+    try {
+      if (choice === 'passkey') {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('WebAuthn.enable');
+        await cdp.send('WebAuthn.addVirtualAuthenticator', {options:{
+          protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,hasPrf:true,automaticPresenceSimulation:true,
+        }});
+      }
+      await publish(target, '<h1>My requested Tendril</h1>');
+      await page.setViewportSize({width:choice === 'home' ? 390 : 1280, height:844});
+      const entry = localPageUrl(target);
+      await page.goto(entry);
+      await page.getByLabel('Local dev email (no password)').fill(email);
+      await page.getByRole('button', {name:'Continue locally'}).click();
+      await expect(page.getByRole('heading', {name:'How would you like to access your Tendrils?'})).toBeVisible();
+      await expect(page.getByText('Store recovery with my account')).toHaveCount(0);
+      if (choice !== 'separate') {
+        await page.getByRole('button', {name:'Use one Personal Home'}).click();
+        const account = page.getByRole('button', {name:'Store recovery with my account'});
+        await expect(account).toBeVisible({timeout:45_000});
+        await expect(page.getByLabel('Home recovery code')).toHaveCount(0);
+        if (choice === 'passkey') {
+          await page.getByRole('button', {name:'Keep my recovery key private'}).click();
+          const broker = page.frameLocator('dialog[open] iframe').locator('#passkey');
+          await broker.click();
+          await expect(broker).toHaveText('Create a passkey');
+          await broker.click();
+        } else if (choice === 'code') {
+          const dialog = page.getByRole('dialog');
+          await dialog.getByRole('button', {name:'Keep my recovery key private'}).click();
+          await saveRecoveryCode(dialog);
+        } else {
+          await page.reload();
+          await expect(account).toBeVisible({timeout:25_000});
+          await account.click();
+        }
+      } else {
+        await page.goto(entry);
+        await page.getByRole('button', {name:'Manage each Tendril separately'}).click();
+      }
+      await expect(page.getByRole('heading', {name:'My requested Tendril'})).toBeVisible({timeout:45_000});
+      expect(new URL(page.url()).hostname).toBe(new URL(target.page_url).hostname);
+      const info = await (await page.request.get(`${SERVICE}/dashboard/home`)).json();
+      expect(Boolean(info.home.account)).toBe(choice !== 'separate');
+    } finally { await deletePage(target); }
+  });
+}
+
+test('website signup opens Home after private recovery setup and remembers the choice', async ({page}) => {
+  test.setTimeout(90_000);
+  await page.goto(`${SERVICE}/home`);
+  await page.getByLabel('Local dev email (no password)').fill('website-home@example.test');
+  await page.getByRole('button', {name:'Continue locally'}).click();
+  await page.getByRole('button', {name:'Use one Personal Home'}).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', {name:'Keep my recovery key private'}).click({timeout:40_000});
+  await saveRecoveryCode(dialog);
+  await expect(page.getByRole('heading', {name:'My Home',exact:true}).first()).toBeVisible();
+  await expect.poll(async () => {
+    const endpoint = new URL('_tendril/account/overview', page.url());
+    const res = await page.request.get(endpoint.href);
+    return res.ok() ? (await res.json()).account?.accessMode : null;
+  }, {timeout:25_000}).toBe('unified');
+  await page.goto(`${SERVICE}/dashboard`);
+  await expect(page.getByRole('tab', {name:/Pages/})).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const methods = await (await page.request.get(new URL('_tendril/account/recovery-backup', page.url()).href)).json();
+  expect(methods.hosted).toBe(false);
+  expect(methods.passkey).toBe(false);
 });

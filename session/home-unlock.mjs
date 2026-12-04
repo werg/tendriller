@@ -103,7 +103,8 @@ export function attachHomeUnlockResponder({ isAllowedOrigin, confirmOrigin, read
     if (!normalizeHomeOrigin(parsed.href) || !homeOrigin) throw new Error('Expected secure Home and target origins.');
     const requestNonce = nonce();
     parsed.hash = HOME_ENROLL_HASH_PREFIX + encodePayload({ version: 2, logId, id, source, sourceGroup, nonce: requestNonce, homeOrigin });
-    const child = targetWindow.open?.(parsed.href, '_blank');
+    const child = options.child ?? targetWindow.open?.(parsed.href, '_blank');
+    if (options.child) child.location.replace(parsed.href);
     if (!child) throw new Error('Allow pop-ups to enroll this page from your browser.');
     return new Promise((resolve, reject) => {
       const cas=createEvidenceExchange({post:payload=>child.postMessage({source:HOME_UNLOCK_SOURCE,logId,nonce:requestNonce,...payload},parsed.origin),readNodes});

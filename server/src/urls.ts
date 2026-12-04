@@ -28,13 +28,7 @@ export function pageHostForLabel(env: Env, label: string): string {
 
 /** Origin (scheme + host + optional loopback port) for a page label (ID or custom subdomain). */
 export function pageOriginForLabel(env: Env, label: string): string {
-  const host = pageHostForLabel(env, label);
-  const base = publicBase(env);
-  if (base.startsWith("http://") && isLoopbackOrigin(base)) {
-    const port = new URL(base).port;
-    return `http://${host}${port ? `:${port}` : ""}`;
-  }
-  return `https://${host}`;
+  return pageOriginForHost(env, pageHostForLabel(env, label));
 }
 
 /** Origin for a verified page host (either a standard/named subdomain or custom domain). */
@@ -42,9 +36,9 @@ export function pageOriginForHost(env: Env, host: string): string {
   const cleanHost = host.toLowerCase();
   const base = publicBase(env);
   const pageBase = (env.PAGE_BASE_DOMAIN || "").toLowerCase();
-  if (base.startsWith("http://") && isLoopbackOrigin(base) && pageBase && cleanHost.endsWith("." + pageBase)) {
-    const port = new URL(base).port;
-    return `http://${cleanHost}${port ? `:${port}` : ""}`;
+  if (isLoopbackOrigin(base) && pageBase && cleanHost.endsWith("." + pageBase)) {
+    const { protocol, port } = new URL(base);
+    return `${protocol}//${cleanHost}${port ? `:${port}` : ""}`;
   }
   return `https://${cleanHost}`;
 }
@@ -62,7 +56,7 @@ export function pageUrl(env: Env, id: string, key: string, subdomain?: string | 
  * passed as `host`, which `/auth/page` verifies before redirecting there.
  */
 export function openPageUrl(env: Env, id: string, key: string, subdomain?: string | null): string {
-  const host = subdomain ? `&host=${encodeURIComponent(new URL(pageOriginForLabel(env, subdomain)).host)}` : "";
+  const host = subdomain ? `&host=${encodeURIComponent(new URL(pageOriginForLabel(env, subdomain)).hostname)}` : "";
   return `${publicBase(env)}/auth/page?tendril=${id}&key=${key}${host}`;
 }
 

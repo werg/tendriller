@@ -630,7 +630,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
   const editable = Boolean(options?.editable);
   const signedIn = Boolean(options?.signedIn);
   const homeHref = "/home";
-  const homeLabel = signedIn ? "Open my Home" : "My Home";
+  const homeLabel = signedIn ? options?.homeUrl ? "Open my Home" : "Open my Tendrils" : "Get started";
   const base = escapeHtml(publicBase);
   const rawHost = hostFromBase(publicBase);
   const vars = { host: rawHost, base: publicBase };
@@ -666,7 +666,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     `<a href="/pricing">Pricing</a>` +
     `<a href="/self-host">Self-host</a>` +
     `<a href="${base}/agents">Platforms</a>` +
-    `<a href="/home">My Home</a>` +
+    `<a href="/home">${homeLabel}</a>` +
     `<a href="${base}/docs/BUILD_AN_APP.md">${escapeHtml(h.hero.ctaAgent)}</a>` +
     `<a href="https://cookbooks.tendriller.dev/">Cookbooks</a>` +
     `<a href="https://github.com/werg/tendriller">GitHub</a>` +
@@ -676,14 +676,14 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     `</span>`;
 
   const signedInBanner = signedIn
-    ? `<section class="home-welcome-banner" aria-label="Your Personal Home">` +
+    ? `<section class="home-welcome-banner" aria-label="Your Tendriller account">` +
       `<div class="home-welcome-copy">` +
       `<span class="home-welcome-kicker"><span class="live-dot" aria-hidden="true" style="width:.46rem;height:.46rem"></span>Signed in${options?.email ? ` · ${escapeHtml(options.email)}` : ""}</span>` +
-      `<strong>Your encrypted Personal Home is ready</strong>` +
-      `<p>Open your private Home site to manage your pages, templates, connected agents, billing, and device keyring.</p>` +
+      `<strong>${options?.homeUrl ? "Your Personal Home" : "Your Tendrils"}</strong>` +
+      `<p>${options?.homeUrl ? "Open Home to manage pages, connected devices, and recovery." : "Open your pages or choose how to manage access."}</p>` +
       `</div>` +
       `<div class="home-welcome-actions">` +
-      `<a class="home-welcome-cta" href="/home">${icon("home")} Open my Home ${icon("arrow")}</a>` +
+      `<a class="home-welcome-cta" href="/home">${icon("home")} ${homeLabel} ${icon("arrow")}</a>` +
       `<a class="home-welcome-sec" href="/dashboard/billing">${icon("sliders")} Billing &amp; plan</a>` +
       `</div>` +
       `</section>`
