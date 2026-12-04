@@ -270,6 +270,9 @@ setInterval(() => {
     if (scenarios.includes('warm')) {
       const loads = [];
       for (let index = 0; index < runs; index++) {
+        // A provisional view can be usable before the device has verified its history.
+        // Start each retained reload after the preceding visit has caught up.
+        await warm.page.locator('#count[data-sync="current"][data-current="true"]').waitFor({ state: 'attached', timeout: 120_000 });
         log(`bench: warm reload ${index + 1}/${runs}`);
         await sleep(500);
         loads.push(await measureLoad({ profile: warm.fresh, page: warm.page, reload: true, hostLog }));

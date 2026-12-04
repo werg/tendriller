@@ -124,8 +124,8 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   let timedOut = null;
   try { await waitForMark(page, until, timeoutMs); }
   catch (error) { timedOut = String(error.message).split('\n')[0]; }
-  // A persisted (stale-while-revalidate) first paint can render the data before the
-  // session opens; still record when the page's current data is ready.
+  // A persisted first paint can render before the session opens. Still record
+  // when the live view first becomes available.
   if (!timedOut && until !== 'tendrilReady') await waitForMark(page, 'tendrilReady', timeoutMs).catch(error => { timedOut = String(error.message).split('\n')[0]; });
   const profiles = profiler ? await profiler.stop(cpuProfile).catch(error => ({ error: String(error?.message ?? error) })) : null;
   await page.waitForTimeout(settleMs);

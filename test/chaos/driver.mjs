@@ -204,7 +204,7 @@ export async function waitReady(page, timeoutMs = 60_000) {
 
 async function recordDevice(runtime, page, profileId, slug) {
   const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
-  if (/^[a-f0-9]{64}$/.test(key)) {
+  if (/^[a-f0-9]{3904}$/.test(key)) {
     runtime.knownDevices.add(key);
     runtime.deviceOf.set(`${profileId}/${slug}`, key);
   }
@@ -245,7 +245,7 @@ async function openSlug(world, runtime, page, profileId, slug, { enrollMs = 90_0
   await gotoLikeAPerson(runtime, page, entryUrl(world, runtime, profileId, slug));
   const known = runtime.deviceOf.has(`${profileId}/${slug}`);
   if (!known) {
-    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
+    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{3904}$/.test(value ?? ''), { timeoutMs: 30_000 });
     if (!key.ok) throw Error('Browser device key did not appear');
     // A brand-new device on this page origin cannot author until an online member admits it.
     const authorized = await poll(() => readyState(page), value => AUTHOR_READY.test(value.connection ?? ''), { timeoutMs: 5_000 });
@@ -293,7 +293,7 @@ const entryUrl = (world, runtime, profileId, slug) => runtime.entryUrl.get(`${pr
  */
 async function openPending(world, runtime, page, profileId, slug, url = entryUrl(world, runtime, profileId, slug)) {
   await gotoLikeAPerson(runtime, page, url);
-  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
+  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{3904}$/.test(value ?? ''), { timeoutMs: 30_000 });
   if (!key.ok) return '';
   const id = `${profileId}/${slug}`;
   if (!runtime.pendingOf.get(id) && !runtime.deviceOf.get(id)) runtime.pendingOf.set(id, key.value);
@@ -307,7 +307,7 @@ async function openRefused(world, runtime, page, url) {
   const loaded = await page.evaluate(() => Boolean(window.tendril?.application)).catch(() => false);
   const text = (await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
   const key = await page.locator('#public-key').inputValue({ timeout: 1_000 }).catch(() => '');
-  if (/^[a-f0-9]{64}$/.test(key)) runtime.strangerDevices.add(key);
+  if (/^[a-f0-9]{3904}$/.test(key)) runtime.strangerDevices.add(key);
   return { loaded, status: response?.status?.() ?? null, text };
 }
 
