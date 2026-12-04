@@ -619,8 +619,19 @@ export const EXECUTORS = {
   },
 };
 
+// Membership actions can leave a modal open on the same tab. Dismiss it
+// before typing so Chromium sends input to the editor behind it.
+async function dismissComposerOverlay(page) {
+  const modal = page.locator('dialog[open]:modal');
+  if (await modal.count()) {
+    await page.keyboard.press('Escape');
+    await modal.first().waitFor({ state: 'hidden' });
+  }
+}
+
 /** Type and save one note in a tab (the notes or SQL inventory template). */
 async function addNoteIn(world, page, params) {
+  await dismissComposerOverlay(page);
   if (isSqlWorld(world)) {
     const addBtn = page.locator('#bin-form button[value="add"]');
     const enabled = await poll(() => addBtn.isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
@@ -703,7 +714,9 @@ Object.assign(EXECUTORS, {
     const page = tabPage(runtime, params.profile, params.tab);
     const field = isSqlWorld(world) ? '#bin-id' : '#note';
     const draftText = isSqlWorld(world) ? params.text.replace(/\s+/g, ' ').slice(0, 100) : params.text;
+    await dismissComposerOverlay(page);
     await page.locator(field).fill(draftText);
+    if (await page.locator(field).inputValue() !== draftText) throw Error('The editor did not receive the draft before reload');
     await sleep(100);
     await page.reload({ timeout: 60_000 });
     const kept = await poll(() => page.locator(field).inputValue({ timeout: 2_000 }), value => value === draftText, { timeoutMs: 20_000 });
