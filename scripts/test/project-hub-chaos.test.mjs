@@ -463,7 +463,10 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
   }
 });
 
-test('busy-codebase scale flood: 64 worktrees, 30 large plans, 80 sessions & 1560 events stay within fuel, size & FTS5 invariants', { timeout: 120_000 }, async t => {
+// CPU qualification workload: includes 1,560 separately signed/encrypted events
+// and their SQL/FTS commits. The budget permits its measured ~203-second run;
+// operation fuel and the exact population/eviction assertions remain below.
+test('busy-codebase scale flood: 64 worktrees, 30 large plans, 80 sessions & 1560 events stay within fuel, size & FTS5 invariants', { timeout: 300_000 }, async t => {
   const dev = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await p.createLogGenesis({
     creator: { publicKey: dev.identity.publicKey, wrapKey: dev.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
