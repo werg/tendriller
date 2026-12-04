@@ -175,7 +175,7 @@ offered a host-attested passkey path that the target policy would reject.
 
 The `risc0-sequence/v1` observation profile links reusable ML-DSA authentication receipts to a bounded attribute, authorization or records-snapshot projection. It uses a locally pinned transparent STARK verifier. The old device-only observation proof profile is rejected. Authenticating signed inputs does not by itself prove acceptance by arbitrary reducers; the selected profile determines that claim.
 
-Fresh authentication, authorization and native-authority snapshot receipts for the current native-authority images have been produced and independently verified as a linked bundle. Remaining records receipts, proof-system review and the full Node/browser/Worker verification matrix remain pending. Historical receipts do not qualify changed images. The clean Home integration package does not by itself establish complete ZK or release qualification.
+The shipped native-authority receipts describe older guest semantics. Current authority proof observations fail with `OBSERVATION_AUTHORITY_PROOF_UNQUALIFIED`, including authority programs wrapped in generic sequence projections. Updated recovery, device retirement and delegation need new images and receipts before that path is enabled. Qualified closed records and signed-update proof profiles remain available. Historical receipts do not qualify changed images, and a clean Home integration package does not establish complete ZK or release qualification.
 
 Home uses the isolated native authority sequence and general signed-history replay exports for group and bridge queries. Its admission, accepted writes, source revocation and rejection of stale evidence remain separate positive tests. Full replay discloses its verification witness; it does not offer private-witness confidentiality. Enabling the optional proof path requires real ML-DSA-65 receipts, a pinned verifier, equivalent replay results, malformed-proof rejection, proof-system parameter review and measured Node/browser/workerd verification with fuel and memory bounds.
 
@@ -203,8 +203,10 @@ union even when incomplete, then require a result covering that union. `verify`
 also checks an explicit coverage requirement for one-shot callers. No clock or
 individual checkpoint authority supplies completeness.
 
-The profiles cover authored-content predicates, bounded records queries and
-snapshots, and native authority queries and snapshots.
+Qualified observation profiles cover authored-content predicates and bounded
+records queries and snapshots. Native authority guest source implements queries
+and snapshots, but that proof admission path awaits current receipt qualification;
+current native authorization uses independent replay.
 Authored signatures alone do not prove source acceptance. Record snapshots are
 not native execution checkpoints. These standalone APIs do not automatically
 activate Home admission, replace key custody, or accept arbitrary QuickJS/SQLite
