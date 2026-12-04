@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { chromium } from '@playwright/test';
 import { setGlobalDispatcher } from 'undici';
 import {
-  createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
+  chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 
 // Reloads with the runtime's Worker prestart (runtime/src/prestart.ts): the packed host under
@@ -112,7 +112,8 @@ test('every reload adopts the pre-started Worker and resumes sync: history curre
   context.on('weberror', error => errors.push(String(error.error()?.message ?? error.error())));
   const tab = await context.newPage();
   await tab.goto(w.pageUrl);
-  await tab.waitForFunction(() => !document.getElementById('submit')?.disabled, null, { timeout: 120_000 });
+  await chooseSeparateAccess(tab);
+  await tab.waitForFunction(() => document.getElementById('submit')?.disabled === false, null, { timeout: 120_000 });
   await tab.locator('#note').fill('Before the reloads');
   await tab.locator('#submit').click();
   await tab.locator('#notes li', { hasText: 'Before the reloads' }).waitFor({ timeout: 60_000 });

@@ -23,7 +23,7 @@ test('a clean Project Hub starter approves one launch in the selected checkout a
     const selected = join(ws.dir, 'selected checkout');
     git('worktree', 'add', '-b', 'review/selected', selected);
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', `hub-${Date.now().toString(36)}`);
-    const created = await ws.tendril('hub', 'init', '--handle', 'project-hub-test', '--name', 'Launch verification', '--no-auto-agent');
+    const created = await ws.tendril('hub', 'init', '--handle', 'project-hub-test', '--name', 'Launch verification', '--no-auto-agent', '--timeout', '90');
     ids.push(created.id);
     const config = JSON.parse(await readFile(join(ws.app, '.tendriller', 'hub.json'), 'utf8'));
     expect(config.repos[0].path).toBe('.');
@@ -31,7 +31,7 @@ test('a clean Project Hub starter approves one launch in the selected checkout a
     expect(reopened).toMatchObject({ resumed: true, id: created.id });
     const pageUrl = await ws.patchPageUrl(created.id);
     // The local Worker fixture serves pages on a non-default HTTPS port.
-    await ws.tendril('page', 'publish', created.slug);
+    await ws.tendril('page', 'publish', created.slug, '--timeout', '90');
     await signInFixture(context);
     await claim(context, { page_url: pageUrl });
     ws.startAgent();

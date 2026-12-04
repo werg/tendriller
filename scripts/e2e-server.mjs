@@ -127,6 +127,8 @@ async function main() {
     "--local-protocol", "https", "--persist-to", state, "--var", `PUBLIC_BASE:${LOCAL_WORKER_SERVICE}`,
     "--var", "PAGE_BASE_DOMAIN:pages.localhost",
     "--var", "LOCAL_DEV_AUTH:1",
+    "--var", "GITHUB_CLIENT_ID:e2e-github", "--var", "GITHUB_CLIENT_SECRET:e2e-placeholder",
+    "--var", "GOOGLE_CLIENT_ID:e2e-google", "--var", "GOOGLE_CLIENT_SECRET:e2e-placeholder",
     "--var", `HOST_ATTESTATION_KEY:${JSON.stringify(createAttestationKey())}`,
     "--var", "ADMIN_IDENTITIES:github:e2e-admin-subject",
     "--var", `TEST_ACCESS_JSON:${testAccessJson}`,
