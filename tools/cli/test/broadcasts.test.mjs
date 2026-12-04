@@ -133,7 +133,8 @@ test('default broadcasts view keeps verified unacknowledged notices with full te
   const notice = (letter, seq, extra = {}) => signBroadcastPayload({ schema_version: 1, id: 'bc_' + letter.repeat(26), seq, issuer: 'https://service.test',
     kind: 'announcement', severity: 'urgent', audiences: ['agents'], title: `Notice ${seq}`, summary: `Summary ${seq}`, body: `Full body text ${seq}.`,
     docs_url: null, action: null, match: null, dismissible: true, created_at: Date.now() - 1000, expires_at: null, superseded_by: null, ...extra }, privateKey);
-  const feed = [await notice('p', 1), await notice('q', 2), await notice('r', 3, { expires_at: Date.now() + 200 })];
+  const now = Date.now();
+  const feed = [await notice('p', 1), await notice('q', 2), await notice('r', 3, { expires_at: now + 200 })];
   const seen = [];
   const fetcher = async url => {
     const u = new URL(url);
@@ -146,10 +147,10 @@ test('default broadcasts view keeps verified unacknowledged notices with full te
   };
   const workspace = await openWorkspace({ root: dir, fetch: fetcher });
   // `tendril agent run` (or the bridge, or `tendril status`) fetches first and advances the cursor.
-  const first = await syncWorkspaceBroadcasts(workspace);
+  const first = await syncWorkspaceBroadcasts(workspace, {now});
   assert.equal(first.active.length, 3);
   // The ordinary inspect command afterwards: nothing new arrives, but every active notice is still shown in full.
-  const inspect = await syncWorkspaceBroadcasts(workspace);
+  const inspect = await syncWorkspaceBroadcasts(workspace, {now});
   assert.equal(seen.at(-1), 3, 'the incremental cursor is still used for fetching');
   assert.deepEqual(inspect.active.map(item => item.id), first.active.map(item => item.id));
   assert.equal(inspect.active[0].body, 'Full body text 1.');
@@ -157,8 +158,7 @@ test('default broadcasts view keeps verified unacknowledged notices with full te
   assert.equal(inspect.active[0].acknowledged, false);
   // Acknowledgement is separate from delivery; an expired notice drops out.
   await acknowledgeWorkspaceBroadcast(workspace, feed[0].payload.id);
-  await new Promise(resolve => setTimeout(resolve, 250));
-  const later = await syncWorkspaceBroadcasts(workspace);
+  const later = await syncWorkspaceBroadcasts(workspace, {now:now + 250});
   assert.deepEqual(later.active.map(item => item.id), [feed[1].payload.id]);
   // A cached notice that no longer verifies is never shown.
   const statePath = join(dir, '.tendriller/agent/broadcasts.json');
@@ -166,6 +166,6 @@ test('default broadcasts view keeps verified unacknowledged notices with full te
   const state = JSON.parse(readFileSync(statePath, 'utf8'));
   state.items = state.items.map(item => ({ ...item, signed: { ...item.signed, payload: { ...item.signed.payload, body: 'TAMPERED' } } }));
   writeFileSync(statePath, JSON.stringify(state));
-  const tampered = await syncWorkspaceBroadcasts(workspace);
+  const tampered = await syncWorkspaceBroadcasts(workspace, {now:now + 250});
   assert.deepEqual(tampered.active, []);
 });
