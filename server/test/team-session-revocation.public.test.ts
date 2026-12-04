@@ -152,3 +152,44 @@ for (const lostAfterCommit of [false,true]) it(`retries withdrawal after ${lostA
     expect(await env.ACCOUNTS.prepare('SELECT 1 FROM page_session_revocations WHERE page_id=? AND account_id=?').bind(page,member).first()).toBeNull();
   });
 });
+
+for (const route of ['policy','reconcile'] as const) it(`preserves a valid ${route} read through unrelated metadata persistence and cache eviction`, async () => {
+  const {owner,page} = await teamFixture();
+  await inDO(page, async t => {
+    const started = deferred(), release = deferred();
+    const restore = interceptD1(t, async (method, sql, _bindings, execute) => {
+      const result = await execute();
+      if (method === 'first' && (sql.includes('AS visitor_active') || sql.includes('LEFT JOIN page_session_revocations'))) {
+        started.resolve(); await release.promise;
+      }
+      return result;
+    });
+    const work = route === 'policy' ? pagePolicy(t,owner) : reconcilePageSessionRevocation(t,owner);
+    try {
+      await started.promise;
+      // Actual control-replica maintenance writes raw meta SQL. LRU pressure
+      // and an explicit cache reset must also remain authorization-neutral.
+      t.db.set('control_replica_part:0','checkpoint');
+      t.db.run("DELETE FROM meta WHERE k LIKE 'control_replica_part:%'");
+      for (let n=0; n<300; n++) t.db.cached(`unrelated-${n}`,()=>n,['control_ops']);
+      t.db.clearCache();
+      release.resolve();
+      expect(await work).toBe(route === 'policy' ? 'active' : false);
+    } finally {release.resolve(); await work.catch(()=>{}); restore();}
+  });
+});
+
+it('fences raw metadata A-to-B-to-A writes independently of read-cache residency', async () => {
+  const {owner,member,page} = await teamFixture();
+  await inDO(page, t => {
+    const before = t.db.fenceMeta('owner_account');
+    t.db.run('UPDATE meta SET v=? WHERE k=?',JSON.stringify(member),'owner_account');
+    t.db.clearCache();
+    t.db.run('UPDATE meta SET v=? WHERE k=?',JSON.stringify(owner),'owner_account');
+    expect(before()).toBe(false);
+    const current = t.db.fenceMeta('owner_account');
+    t.db.run("DELETE FROM meta WHERE k LIKE 'control_replica_part:%'");
+    t.db.clearCache();
+    expect(current()).toBe(true);
+  });
+});
