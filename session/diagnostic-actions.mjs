@@ -11,6 +11,15 @@
 const words = value => value.toLowerCase().replaceAll('_', ' ');
 
 export const EXACT = Object.freeze({
+  AGENT_CONSUMER_LOCKED: 'Another worker holds this saved event cursor. Stop the previous worker and retry with the same cursor. Remove a stale lock only after verifying that its owning process has stopped.',
+  CODEX_RPC_AUTH_INSECURE: 'Use TLS for an authenticated remote Codex endpoint, or a loopback address for a local endpoint. Do not send the credential over an unencrypted remote connection.',
+  CODEX_RPC_PROTOCOL: 'The selected Codex endpoint returned an unsupported protocol response. Check that the endpoint and client versions agree, then reconnect while retaining existing session and request identifiers.',
+  CODEX_RPC_TRANSPORT: 'The selected Codex endpoint disconnected or could not be reached. Restore that connection and inspect existing request status before reissuing uncertain work.',
+  EEXIST: 'The destination already exists. Reuse its retained state or choose a new empty destination; do not overwrite saved identity, cursor or application data to retry creation.',
+  OBSERVATION_AUTHORITY_PROOF_UNQUALIFIED: 'This authority proof is not qualified for the current program. Keep it rejected. Request independently replayed authorization only if the source permits that disclosure, or obtain a qualified current proof.',
+  HOME_AUTHORITY_SOURCE_MISMATCH: 'This approval request belongs to a different Home. Ask for a request prepared for the Home you are managing.',
+  HOME_AUTHORITY_FORMAT_INVALID: 'This approval request has unsupported fields. Ask for a new copy rather than editing the request to bypass review.',
+  HOME_AUTHORITY_COMMAND_MISMATCH: 'This approval request changed after preparation. Ask for a new copy and review its details before approving it.',
   HOME_NATIVE_ROOT_REQUIRED: 'This Home uses an older founding root. Create an owner-controlled Home from Home recovery and explicitly relink targets; the immutable genesis cannot be silently upgraded.',
   HOME_AUTHORITY_POLICY_INVALID: 'Choose distinct full controller signing keys and an explicit threshold. The initializing owner device must be a controller; organization sign-in does not choose controller keys.',
   HOME_AUTHORITY_RUNTIME_REQUIRED: 'This Home requires the native authority runtime and its exact selected controller policy. Update the client before retrying the retained initialization.',
