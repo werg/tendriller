@@ -16,6 +16,7 @@ import { HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, type HomeSetup }
 import { sha256Hex } from '../src/ids';
 import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { createOwnerPage } from '../src/owner-pages';
+import { createVersion, storeContent } from '../src/files';
 import { accountCanManageTeamPage, registerOfficialTemplate } from '../src/teams';
 import { inDO, req } from './helpers';
 
@@ -88,6 +89,59 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     const privRes = await req(`${privOrigin}/_tendril/upstream/release?branch=main`, { anonymous: true });
     expect([401, 403]).toContain(privRes.status);
     expect(privRes.headers.get('Access-Control-Allow-Origin')).toBeNull();
+
+    // P0 Security Regression: directory-tree proxied `_publications/*` and `_tendril/upstream/release`
+    // on the main service origin MUST NEVER serve executable HTML/JS same-origin with tendriller.dev!
+    const xssHtml = '<!doctype html><script>window.__xss=location.origin;fetch("/api/teams")</script>';
+    const xssJs = 'window.__xss_script=location.origin;';
+    await inDO(pubPage.id, async t => {
+      const map = new Map();
+      for (const [path, type, text] of [['index.html', 'text/html', xssHtml], ['evil.js', 'text/javascript', xssJs]] as const) {
+        const stored = await storeContent(t, new TextEncoder().encode(text).buffer as ArrayBuffer, type);
+        map.set(path, { path, type, ...stored });
+      }
+      await createVersion(t, map, null, null, { entry: 'index.html', beforeCommit: async () => {}, commit: () => {} });
+    });
+    const xssTeamRes = await req('/api/teams', {
+      method: 'POST',
+      headers: { Cookie: owner.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug: 'xss-review', name: 'XSS Review' }),
+    });
+    expect(xssTeamRes.status).toBe(201);
+    const mountXssRes = await req('/api/teams/xss-review/routes', {
+      method: 'POST',
+      headers: { Cookie: owner.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'demo', tendrilId: pubPage.id, kind: 'template' }),
+    });
+    expect(mountXssRes.status).toBe(200);
+    await registerOfficialTemplate(env, { name: 'xss-demo', tendrilId: pubPage.id, logId: created.logId, title: 'XSS Demo' });
+
+    for (const proxyPath of ['/@xss-review/demo/_publications/1/index.html', '/@xss-review/demo/_publications/1/evil.js', '/templates/xss-demo/_publications/1/index.html']) {
+      const res = await req(proxyPath, { anonymous: true });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Content-Type')).toBe('application/octet-stream');
+      expect(res.headers.get('Content-Disposition')).toBe('attachment');
+      expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      expect(res.headers.get('Cross-Origin-Resource-Policy')).toBe('cross-origin');
+      expect(res.headers.get('Set-Cookie')).toBeNull();
+      const csp = res.headers.get('Content-Security-Policy') || '';
+      expect(csp).toContain('sandbox');
+      expect(csp).toContain("default-src 'none'");
+      expect(csp).toContain("script-src 'none'");
+      expect(csp).toContain("frame-ancestors 'none'");
+      // Raw bytes are served verbatim (zero __TENDRIL_BOOT__ injection!) so upstream SHA-256 verification matches bit-for-bit.
+      const body = new TextDecoder().decode(await res.arrayBuffer());
+      expect(body).toBe(proxyPath.endsWith('evil.js') ? xssJs : xssHtml);
+      expect(body).not.toContain('__TENDRIL_BOOT__');
+    }
+
+    const dirRelRes = await req('/@xss-review/demo/_tendril/upstream/release?branch=main', { anonymous: true });
+    expect(dirRelRes.status).toBe(200);
+    expect(dirRelRes.headers.get('Content-Type')).toBe('application/json; charset=utf-8');
+    expect(dirRelRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(dirRelRes.headers.get('Content-Security-Policy')).toContain('sandbox');
+    expect(dirRelRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
   });
 
   it('creates first-class Teams with Team Home, manages members/last-admin, transfers pages, and resolves /@team & /templates directory URLs', async () => {
@@ -391,5 +445,84 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     // And Bob (surviving admin) can STILL open Eve's transferred page cleanly!
     const bobOpensEvePage = await req(`/auth/page?tendril=${evePage.id}&bare=1`, { headers: { Cookie: bob.cookie }, redirect: 'manual' });
     expect(bobOpensEvePage.status).toBe(303);
+
+    // 15. Deleting a Team revokes former teammates' active page_sessions & cleans child rows
+    const delTeamRes = await req('/api/teams', {
+      method: 'POST',
+      headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug: 'del-team', name: 'Disposable Team' }),
+    });
+    expect(delTeamRes.status).toBe(201);
+    const delTeam = await delTeamRes.json() as { team: { id: string; home_tendril_id: string; home_open_url: string } };
+    const delInvRes = await req('/api/teams/del-team/invites', {
+      method: 'POST',
+      headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin', email: eve.email, label: 'Eve Temp' }),
+    });
+    expect(delInvRes.status).toBe(201);
+    const delInv = await delInvRes.json() as { invite: { invite_url: string } };
+    expect((await req(new URL(delInv.invite.invite_url).pathname, {
+      method: 'POST',
+      headers: { Cookie: eve.cookie, Origin: 'https://tendriller.dev', Accept: 'application/json' },
+    })).status).toBe(200);
+    // Eve signs into del-team's Home and holds a live page session cookie
+    const eveDelAuth = await req(delTeam.team.home_open_url, { headers: { Cookie: eve.cookie }, redirect: 'manual' });
+    expect(eveDelAuth.status).toBe(303);
+    const eveDelSession = await req(eveDelAuth.headers.get('Location')!, { redirect: 'manual' });
+    const eveDelCookie = eveDelSession.headers.get('Set-Cookie')!.split(';')[0]!;
+    const delHomeOrigin = new URL(eveDelAuth.headers.get('Location')!).origin;
+    expect((await req(`${delHomeOrigin}/_tendril/team/overview`, { headers: { Cookie: eveDelCookie } })).status).toBe(200);
+    // Bob deletes @del-team -> Eve's live page_session MUST be revoked immediately & child rows deleted!
+    const deleteRes = await req('/api/teams/del-team', {
+      method: 'DELETE',
+      headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev' },
+    });
+    expect(deleteRes.status).toBe(200);
+    const eveAfterDelete = await req(`${delHomeOrigin}/_tendril/application?bootstrap=1`, {
+      headers: { Cookie: eveDelCookie },
+      redirect: 'manual',
+    });
+    expect(eveAfterDelete.status).toBe(302);
+    expect(eveAfterDelete.headers.get('Location')).toContain('/auth/page?');
+    const eveReauthAfterDelete = await req(delTeam.team.home_open_url, {
+      headers: { Cookie: eve.cookie },
+      redirect: 'manual',
+    });
+    expect(eveReauthAfterDelete.status).toBe(403);
+    const leftoverMembers = await env.ACCOUNTS.prepare('SELECT COUNT(*) as n FROM team_members WHERE team_id = ?').bind(delTeam.team.id).first<{ n: number }>();
+    const leftoverInvites = await env.ACCOUNTS.prepare('SELECT COUNT(*) as n FROM team_invites WHERE team_id = ?').bind(delTeam.team.id).first<{ n: number }>();
+    expect(leftoverMembers?.n).toBe(0);
+    expect(leftoverInvites?.n).toBe(0);
+
+    // 16. Deleting a page cleans up dangling team_routes and official_templates entries
+    const doomedPage = await createOwnerPage(env, bob.accountId, { name: 'Doomed Page' });
+    expect((await req('/api/teams/acme-studio/routes', {
+      method: 'POST',
+      headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'doomed', tendrilId: doomedPage.id, kind: 'page' }),
+    })).status).toBe(200);
+    await registerOfficialTemplate(env, { name: 'doomed-tpl', tendrilId: doomedPage.id, title: 'Doomed' });
+    await inDO(doomedPage.id, async t => { await t.destroy(); });
+    expect((await req('/@acme-studio/doomed', { anonymous: true })).status).toBe(404);
+    expect((await req('/templates/doomed-tpl', { anonymous: true })).status).toBe(404);
+
+    // 17. Rate limits return 429 across /templates, /@team, /team/invite, and /api/teams
+    const { handleTeamsApiRoute, routeDirectoryUrl, routeTeamInvite } = await import('../src/teams');
+    const denyRate = { limit: async () => ({ success: false }) } as RateLimit;
+    const rateLimitedEnv = { ...env, AUTH_RATE: denyRate, ACCOUNT_RATE: denyRate, PAGE_RATE: denyRate, CREATE_RATE: denyRate };
+    const dirLimited = await routeDirectoryUrl(new Request('https://tendriller.dev/templates'), rateLimitedEnv, new URL('https://tendriller.dev/templates'));
+    expect(dirLimited?.status).toBe(429);
+    const invLimited = await routeTeamInvite(
+      new Request('https://tendriller.dev/team/invite/acme-studio/aaaaaaaaaaaaaaaaaaaaaaaa', { headers: { Accept: 'application/json' } }),
+      rateLimitedEnv,
+      new URL('https://tendriller.dev/team/invite/acme-studio/aaaaaaaaaaaaaaaaaaaaaaaa'),
+    );
+    expect(invLimited?.status).toBe(429);
+    const apiLimited = await handleTeamsApiRoute(
+      new Request('https://tendriller.dev/api/teams', { headers: { Cookie: bob.cookie } }),
+      rateLimitedEnv,
+      new URL('https://tendriller.dev/api/teams'),
+    );
+    expect(apiLimited?.status).toBe(429);
   });
 });

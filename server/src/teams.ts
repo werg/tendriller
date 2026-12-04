@@ -21,10 +21,15 @@ import { renderAuthControls } from './accounts/local-auth';
 import { servicePage } from './accounts/ui';
 import { requireWritesOpen } from './service-state';
 import { provisionTeamHomeWithSteward, type StewardMode } from './steward';
-import { PUBLIC_CORS_HEADERS, withPublicCors } from './upstream-hints';
+import { PUBLIC_CORS_HEADERS } from './upstream-hints';
 import { pageOriginForLabel, publicBase } from './urls';
 
 const PAGE_ACCESS_HEADER_NAME = 'x-tendril-page-access';
+const clientIp = (req: Request): string => req.headers.get('CF-Connecting-IP') ?? 'unknown';
+async function checkRate(limiter: RateLimit | undefined, key: string): Promise<boolean> {
+  if (!limiter) return true;
+  return (await limiter.limit({ key })).success;
+}
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const randomInviteToken = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
   .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -372,8 +377,12 @@ export async function removeTeamMember(env: Env, actorAccountId: string, slug: s
   if (adminIds.includes(targetAccountId) && adminIds.length <= 1) {
     throw new HttpError(409, 'last_team_admin', 'Cannot remove the last remaining team owner/admin.');
   }
-  await env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ? AND account_id = ?')
-    .bind(team.id, targetAccountId).run().catch(teamMembershipFailure);
+  const revocationToken = crypto.randomUUID();
+  await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare(`INSERT OR REPLACE INTO page_session_revocations(page_id,account_id,token)
+      SELECT id,?,? FROM tendrils WHERE owner_team_id=?`).bind(targetAccountId,revocationToken,team.id),
+    env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ? AND account_id = ?').bind(team.id,targetAccountId),
+  ]).catch(teamMembershipFailure);
 
   // Hand off any team-owned pages or team creator pointer still referencing the removed member
   // to a surviving team owner/admin so the removed member retains zero owner privilege.
@@ -398,7 +407,7 @@ export async function removeTeamMember(env: Env, actorAccountId: string, slug: s
     env.TENDRIL.get(env.TENDRIL.idFromName(p.id)).fetch(new Request('https://tendril.internal/claim/team-revoke', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-tendril-bare': '1' },
-      body: JSON.stringify({ account_id: targetAccountId }),
+      body: JSON.stringify({ account_id: targetAccountId, token:revocationToken }),
     })),
   ));
 
@@ -421,14 +430,55 @@ export async function updateTeam(
   return { updated: true, slug: team.slug, name, description };
 }
 
-/** Delete a Team (owner only; detaches subsidiary pages back to personal ownership or fails if confirm missing). */
+/** Delete a Team (owner only; detaches subsidiary pages back to personal ownership and revokes former teammates' page sessions). */
 export async function deleteTeam(env: Env, actorAccountId: string, slug: string) {
   const { team } = await requireTeamRole(env, slug, actorAccountId, ['owner']);
-  // Detach any subsidiary pages back to their personal owner_account so no data is lost.
+  const [pagesRes, membersRes] = await Promise.all([
+    env.ACCOUNTS.prepare('SELECT id, owner_account FROM tendrils WHERE owner_team_id = ?')
+      .bind(team.id).all<{ id: string; owner_account: string | null }>().catch(() => ({ results: [] })),
+    env.ACCOUNTS.prepare('SELECT account_id FROM team_members WHERE team_id = ?')
+      .bind(team.id).all<{ account_id: string }>().catch(() => ({ results: [] })),
+  ]);
+  const detachedPages = new Map<string, string | null>();
+  for (const p of pagesRes.results ?? []) detachedPages.set(p.id, p.owner_account);
+  if (team.home_tendril_id && !detachedPages.has(team.home_tendril_id)) {
+    const homeRow = await env.ACCOUNTS.prepare('SELECT owner_account FROM tendrils WHERE id = ? LIMIT 1')
+      .bind(team.home_tendril_id).first<{ owner_account: string | null }>().catch(() => null);
+    detachedPages.set(team.home_tendril_id, homeRow?.owner_account ?? null);
+  }
+  const formerMembers = (membersRes.results ?? []).map(r => r.account_id);
+  const revocationToken = crypto.randomUUID();
+
+  // Detach any subsidiary pages back to their personal owner_account, delete the parent team first
+  // (exempting the team_last_owner_delete trigger), and explicitly clean up child rows in case
+  // SQLite FK cascades are disabled.
   await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare(`INSERT OR REPLACE INTO page_session_revocations(page_id,account_id,token)
+      SELECT p.id,m.account_id,? FROM tendrils p JOIN team_members m ON m.team_id=?
+      WHERE (p.owner_team_id=? OR p.id=?) AND (p.owner_account IS NULL OR p.owner_account!=m.account_id)`)
+      .bind(revocationToken,team.id,team.id,team.home_tendril_id),
     env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id = NULL WHERE owner_team_id = ?').bind(team.id),
     env.ACCOUNTS.prepare('DELETE FROM teams WHERE id = ?').bind(team.id),
+    env.ACCOUNTS.prepare('DELETE FROM team_routes WHERE team_id = ?').bind(team.id),
+    env.ACCOUNTS.prepare('DELETE FROM team_invites WHERE team_id = ?').bind(team.id),
+    env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ?').bind(team.id),
   ]);
+
+  // Immediately revoke host page sessions for every former teammate who is not the page's personal owner.
+  const revocations: Promise<unknown>[] = [];
+  for (const [pageId, ownerAccount] of detachedPages) {
+    const stub = env.TENDRIL.get(env.TENDRIL.idFromName(pageId));
+    for (const memberId of formerMembers) {
+      if (memberId === ownerAccount) continue;
+      revocations.push(stub.fetch(new Request('https://tendril.internal/claim/team-revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-tendril-bare': '1' },
+        body: JSON.stringify({ account_id: memberId, token:revocationToken }),
+      })));
+    }
+  }
+  await Promise.allSettled(revocations);
+
   return { deleted: true, slug: team.slug };
 }
 
@@ -671,7 +721,34 @@ async function resolveTendrilBareOrigin(env: Env, tendrilId: string): Promise<st
   return `${pageOriginForLabel(env, sub?.subdomain || tendrilId)}/`;
 }
 
-/** Proxy a read-only public (`openRead`) sub-request from a directory route to the target DO with CORS. */
+const DIRECTORY_PROXY_CSP = "sandbox; default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+/**
+ * Harden any proxied tenant/upstream response served from a directory route on the main service
+ * origin (`/@<team>/<path>/*`, `/templates/<name>/*`) so tenant bytes can NEVER execute scripts,
+ * load workers, be framed, or send service cookies (`__Host-tendriller`) same-origin with the host.
+ */
+function hardenDirectoryProxyResponse(res: Response, { jsonOnly = false }: { jsonOnly?: boolean } = {}): Response {
+  const headers = new Headers();
+  for (const name of ['Cache-Control', 'ETag', 'Content-Length', 'Last-Modified']) {
+    const val = res.headers.get(name);
+    if (val) headers.set(name, val);
+  }
+  for (const [k, v] of Object.entries(PUBLIC_CORS_HEADERS)) headers.set(k, v);
+  headers.set('Content-Security-Policy', DIRECTORY_PROXY_CSP);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+  headers.set('Referrer-Policy', 'no-referrer');
+  if (jsonOnly) {
+    headers.set('Content-Type', 'application/json; charset=utf-8');
+  } else {
+    headers.set('Content-Type', 'application/octet-stream');
+    headers.set('Content-Disposition', 'attachment');
+  }
+  return new Response(res.body, { status: res.status, headers });
+}
+
+/** Proxy a read-only public (`openRead`) sub-request from a directory route to the target DO with inert sandboxed CORS headers. */
 async function proxyPublicDirectorySubpath(env: Env, req: Request, url: URL, tendrilId: string, subPath: string): Promise<Response> {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: { ...PUBLIC_CORS_HEADERS, 'Cache-Control': 'public, max-age=600' } });
@@ -679,11 +756,12 @@ async function proxyPublicDirectorySubpath(env: Env, req: Request, url: URL, ten
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     throw new HttpError(405, 'method_not_allowed', 'Directory proxy endpoints are read-only.');
   }
-  const allowedSub = subPath === '_tendril/upstream/release'
-    || subPath === '_tendril/application'
-    || subPath.startsWith('_publications/')
-    || subPath.startsWith('_tendril/cas/');
-  if (!allowedSub) throw new HttpError(404, 'not_found');
+  const isJsonSub = subPath === '_tendril/upstream/release' || subPath === '_tendril/application';
+  const isByteSub = subPath.startsWith('_publications/') || subPath.startsWith('_tendril/cas/');
+  if (!isJsonSub && !isByteSub) throw new HttpError(404, 'not_found');
+  if (!(await checkRate(env.PAGE_RATE, tendrilId))) {
+    throw new HttpError(429, 'rate_limited', 'Too many requests for this page.');
+  }
 
   const bareOrigin = await resolveTendrilBareOrigin(env, tendrilId);
   const stub = env.TENDRIL.get(env.TENDRIL.idFromName(tendrilId));
@@ -697,13 +775,21 @@ async function proxyPublicDirectorySubpath(env: Env, req: Request, url: URL, ten
       'x-tendril-rest': encodeURIComponent(subPath),
       'x-tendril-id': tendrilId,
       'x-tendril-kind': 'page',
+      ...(subPath.startsWith('_publications/') ? { 'x-tendril-raw-asset': '1' } : {}),
     },
   }));
-  if (res.headers.get(PAGE_ACCESS_HEADER_NAME) || res.status === 401 || res.status === 403) {
+  if (res.headers.get(PAGE_ACCESS_HEADER_NAME) || res.status === 401 || res.status === 403 || (res.status >= 300 && res.status < 400)) {
     await res.body?.cancel();
     return json({ error: { code: 'not_found', message: 'Not found' } }, 404, { 'Cache-Control': 'no-store' });
   }
-  return withPublicCors(res);
+  if (isJsonSub && res.ok) {
+    const ct = (res.headers.get('Content-Type') || '').toLowerCase();
+    if (!ct.startsWith('application/json')) {
+      await res.body?.cancel();
+      return json({ error: { code: 'not_found', message: 'Not found' } }, 404, { 'Cache-Control': 'no-store' });
+    }
+  }
+  return hardenDirectoryProxyResponse(res, { jsonOnly: isJsonSub });
 }
 
 /**
@@ -712,6 +798,11 @@ async function proxyPublicDirectorySubpath(env: Env, req: Request, url: URL, ten
  */
 export async function routeDirectoryUrl(req: Request, env: Env, url: URL): Promise<Response | null> {
   const path = url.pathname;
+  const isDirectoryPath = path === '/templates' || path.startsWith('/templates/') || path.startsWith('/@');
+  if (!isDirectoryPath) return null;
+  if (req.method !== 'OPTIONS' && !(await checkRate(env.PAGE_RATE, `dir:${clientIp(req)}`))) {
+    return json({ error: { code: 'rate_limited', message: 'Too many directory requests.' } }, 429, HEADERS);
+  }
 
   // 1. Canonical Official Template Directory (`/templates` and `/templates/<name>[/...]`)
   if (path === '/templates' || path === '/templates/') {
@@ -757,7 +848,7 @@ export async function routeDirectoryUrl(req: Request, env: Env, url: URL): Promi
         }
         if (env.ASSETS) {
           const res = await env.ASSETS.fetch(new Request(`${origin}/_tendril/home-bundle/manifest.json`));
-          return withPublicCors(res);
+          return hardenDirectoryProxyResponse(res, { jsonOnly: true });
         }
       }
       return json({ error: { code: 'template_not_found', message: `Official template "${name}" is not registered.` } }, 404, PUBLIC_CORS_HEADERS);
@@ -828,6 +919,9 @@ export async function handleTeamsApiRoute(req: Request, env: Env, url: URL): Pro
   const session = await serviceSession(req, env).catch(() => null);
   if (!session) return json({ error: { code: 'auth_required', message: 'Sign in to manage teams.' } }, 401, HEADERS);
   if (session.suspendedAt) return json({ error: { code: 'suspended' } }, 403, HEADERS);
+  if (!(await checkRate(env.ACCOUNT_RATE, `teams:${session.accountId}`))) {
+    return json({ error: { code: 'rate_limited', message: 'Too many team API requests.' } }, 429, HEADERS);
+  }
   const m = req.method;
   if (m !== 'GET' && m !== 'HEAD') {
     if (req.headers.get('Origin') && req.headers.get('Origin') !== url.origin) {
@@ -849,6 +943,9 @@ export async function dispatchTeamsAction(env: Env, req: Request, sub: string, a
     return json({ teams: await listAccountTeams(env, accountId) }, 200, HEADERS);
   }
   if (sub === 'teams' && m === 'POST') {
+    if (!(await checkRate(env.CREATE_RATE, `team-create:${accountId}`))) {
+      throw new HttpError(429, 'rate_limited', 'Too many teams created recently. Try again shortly.');
+    }
     const body = await readJson(req, 4096);
     if (!isPlainObject(body)) throw new HttpError(400, 'bad_request', 'Expected JSON object.');
     const created = await createTeam(env, accountId, {
@@ -981,6 +1078,13 @@ export async function routeTeamInvite(req: Request, env: Env, url: URL): Promise
   const m = /^\/team\/invite\/([a-z0-9][a-z0-9-]{1,39})\/([A-Za-z0-9_-]{16,96})$/u.exec(url.pathname);
   if (!m) return null;
   if (!env.ACCOUNTS) return json({ error: { code: 'unavailable' } }, 503);
+  const ip = clientIp(req);
+  if (!(await checkRate(env.AUTH_RATE, `team-invite:${ip}`))) {
+    if (req.headers.get('Accept')?.includes('application/json')) {
+      return json({ error: { code: 'rate_limited', message: 'Too many invitation requests. Try again shortly.' } }, 429, HEADERS);
+    }
+    return servicePage('Too many requests', '<section class="card"><h1>Too many requests</h1><p class="lead">Please wait a moment and try this invitation link again.</p></section>', '', 429);
+  }
   const slug = m[1]!;
   const token = m[2]!;
   const session = await serviceSession(req, env).catch(() => null);
@@ -998,6 +1102,9 @@ export async function routeTeamInvite(req: Request, env: Env, url: URL): Promise
       if (req.headers.get('Accept')?.includes('application/json')) return json(joined, 200, HEADERS);
       return new Response(null, { status: 303, headers: { Location: `/@${encodeURIComponent(joined.team_slug)}`, 'Cache-Control': 'no-store' } });
     } catch (err) {
+      if (err instanceof HttpError && (err.status === 404 || err.status === 403 || err.status === 410)) {
+        await checkRate(env.FAILED_AUTH_RATE, `team-invite:${ip}`);
+      }
       if (req.headers.get('Accept')?.includes('application/json')) return toErrorResponse(err);
       const msg = err instanceof HttpError ? err.message : 'Could not accept this team invitation.';
       const status = err instanceof HttpError ? err.status : 500;
@@ -1025,6 +1132,7 @@ export async function routeTeamInvite(req: Request, env: Env, url: URL): Promise
     return servicePage(`Open ${invite.name}`, `<section class="card"><h1>You’ve joined ${escapeHtml(invite.name)}</h1><p class="lead">Your invitation has already been accepted.</p><div class="actions"><a class="button" href="/@${encodeURIComponent(invite.slug)}">Open Team Home</a><a class="button ghost" href="/home">My Home</a></div></section>`);
   }
   if (!invite || invite.revoked_at !== null || invite.redeemed_at !== null || invite.expires_at <= now) {
+    await checkRate(env.FAILED_AUTH_RATE, `team-invite:${ip}`);
     return servicePage('Team invitation', `<section class="card"><span class="eyebrow">Team invitation</span><h1>This invitation is no longer active</h1><p class="lead">Ask a team admin for a fresh invite link.</p><div class="actions"><a class="button" href="/home">Go to My Home</a></div></section>`, '', 410);
   }
   const emailHint = invite.expected_email

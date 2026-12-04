@@ -4,6 +4,7 @@ import type { Link, Tendril } from "./tendril";
 import { HttpError } from "./http";
 import { AGENT_ID_RE, sha256Hex } from "./ids";
 import { readPageSessionCookie } from "./accounts/local-auth";
+import { applyPageSessionRevocation, synchronizePageOwner } from './page-session-revocation';
 
 export const AGENT_SCOPES = ['host:read', 'host:manage', 'participants:connect', 'control:write', 'publication:write', 'notifications:send'] as const;
 export type AgentScope = typeof AGENT_SCOPES[number];
@@ -78,15 +79,21 @@ export function authenticateAgent(t: Tendril, req: Request): AgentPrincipal {
 export async function pagePolicy(t: Tendril, visitor: string | null = null): Promise<"active" | "page" | "visitor"> {
   if (t.db.get("disabled", false)) return "page";
   const status = await t.env.ACCOUNTS.prepare(`SELECT t.state,t.owner_account,t.owner_team_id,a.id AS owner_id,a.suspended_at,a.deleting_at,
+    (SELECT token FROM page_session_revocations WHERE page_id=t.id AND account_id=?1) AS revocation_token,
+    (SELECT id FROM page_session_revocations WHERE page_id=t.id AND account_id=?1) AS revocation_id,
     CASE WHEN ?1 IS NULL THEN 1 ELSE EXISTS(
       SELECT 1 FROM accounts WHERE id=?1 AND suspended_at IS NULL AND deleting_at IS NULL
     ) END AS visitor_active
     FROM tendrils t LEFT JOIN accounts a ON a.id=t.owner_account WHERE t.id=?2`).bind(visitor, t.tid)
-    .first<{ state: string; owner_account: string | null; owner_team_id: string | null; owner_id: string | null; suspended_at: number | null; deleting_at: number | null; visitor_active: number }>();
+    .first<{ state: string; owner_account: string | null; owner_team_id: string | null; owner_id: string | null; suspended_at: number | null; deleting_at: number | null; visitor_active: number; revocation_token: string | null;revocation_id:number|null }>();
+  if (visitor && status?.revocation_token) {
+    if (await applyPageSessionRevocation(t, visitor, {id:status.revocation_id!,token:status.revocation_token,owner_account:status.owner_account})) return 'visitor';
+  }
   // An archived page is dormant, not held: its lifecycle gate (page-archive.ts) decides access.
   // A team-owned page stays active independently of its original creator's personal account.
   const teamOwned = Boolean(status?.owner_team_id);
   const personalOwnerOk = !status?.owner_account || (Boolean(status.owner_id) && status.suspended_at === null && status.deleting_at === null);
+  if (status?.owner_account && (teamOwned || personalOwnerOk)) synchronizePageOwner(t,status.owner_account);
   const pageActive = !t.db.get("disabled", false) && !!status && (status.state === "active" || status.state === "archived")
     && (teamOwned || (status.owner_account === t.db.get<string | null>("owner_account", null) && personalOwnerOk));
   return !pageActive ? "page" : status.visitor_active ? "active" : "visitor";

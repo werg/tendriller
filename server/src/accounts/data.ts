@@ -91,7 +91,10 @@ export async function deleteAccountWithChecks(env: Env, account: string, confirm
   if (results.some(result => result.status === "rejected")) {
     throw new HttpError(503, "retry", "Some tendrils could not be deleted. Retry account deletion.");
   }
-  await env.ACCOUNTS.prepare("DELETE FROM accounts WHERE id = ?").bind(account).run();
+  await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare('DELETE FROM page_session_revocations WHERE account_id=?').bind(account),
+    env.ACCOUNTS.prepare("DELETE FROM accounts WHERE id = ?").bind(account),
+  ]);
 }
 
 export async function accountData(req: Request, env: Env, url: URL): Promise<Response> {
