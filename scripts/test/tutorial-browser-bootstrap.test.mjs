@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
+import { publicCorePlugin } from './helpers/public-core-plugin.mjs';
 import { fileURLToPath } from 'node:url';
 import * as peer from '@chronolog/peer-session';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
-import { createPageGenesis } from '../../session/admission.mjs';
+import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
 import { createPageFork, encodePageFork, initializePageFork } from '../../session/branches.mjs';
 import { authorityRecord } from '../../contract/authority.mjs';
 
@@ -17,17 +18,7 @@ const built = await build({
   format: 'esm',
   logLevel: 'silent',
   external: ['@chronolog/peer-session', '@chronolog/peer-session/mirror'],
-  plugins: [{
-    name: 'public-core',
-    setup(builder) {
-      builder.onResolve({ filter: /^@tendriller\/core\/peers$/ }, () => ({ path: root + 'contract/peers.mjs' }));
-      builder.onResolve({ filter: /^@tendriller\/core\/admission$/ }, () => ({ path: root + 'session/admission.mjs' }));
-      builder.onResolve({ filter: /^@tendriller\/core\/authority$/ }, () => ({ path: root + 'contract/authority.mjs' }));
-      builder.onResolve({ filter: /^@tendriller\/core\/branches$/ }, () => ({ path: root + 'session/branches.mjs' }));
-      builder.onResolve({ filter: /^@tendriller\/core\/(browser-branches|home-unlock|home-sharing)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
-      builder.onResolve({ filter: /^@tendriller\/core\/publication$/ }, () => ({ path: root + 'session/publication.mjs' }));
-    },
-  }],
+  plugins: [publicCorePlugin],
 });
 const { bootstrapBrowser, admitBrowserSession, pageApiBase, readHostResponse } = await import(
   'data:text/javascript;base64,' + Buffer.from(
@@ -144,6 +135,35 @@ async function setup() {
   };
 }
 const owner = { account: { accountId: 'acct_owner', email: 'owner@example.test' } };
+
+test('browser-first private reducers survive a lost initialization reply and a cached reopen until installed', async () => {
+  const {host,configuration} = await setup();
+  configuration.groups = {access:{members:['owner'],agents:false,topics:['vault']}};
+  configuration.topics.vault = {module:'app/messages'};
+  const store = memoryStore(), device = await peer.openApplicationDevice({store,create:true});
+  const client = host.client(owner);
+  const bootstrap = () => bootstrapBrowser({configuration,device,signal:new AbortController().signal});
+  await withBrowser(fetchFor(client,{loseInitializeReplies:1}), async () => {
+    await assert.rejects(bootstrap(), /reply lost/);
+  });
+  const resumed = await withBrowser(fetchFor(client),bootstrap);
+  assert.ok(resumed.privateReducerSeed?.topics.messages);
+  assert.equal(resumed.genesis.initialTopics.$reducers.topics.messages,undefined);
+  assert.equal(resumed.genesis.initialTopics.$reducers.topics.vault,undefined);
+  const offline = work => withBrowser(()=>{throw Error('offline');},work);
+  const cached = await offline(bootstrap);
+  assert.equal(cached.fromCache,true);
+  assert.deepEqual(cached.privateReducerSeed,resumed.privateReducerSeed);
+  const session = await peer.createApplicationSession({device,genesis:cached.genesisBytes,casNodes:cached.casNodes,
+    epochKeys:new Map([[0,cached.epoch0Key]])});
+  try {
+    await installPrivateReducers(session,cached.privateReducerSeed);
+    const operation = await session.submit({updates:[{topic:'messages',input:{text:'after restart'}}]});
+    assert.equal((await operation.materialized()).outcome,'accepted');
+    const reopened = await offline(bootstrap);
+    assert.equal(reopened.privateReducerSeed,undefined);
+  } finally { await session.close(); }
+});
 
 async function prepareBrowserFork(device, metadata) {
   const sourceDevice = await peer.openApplicationDevice({ store: memoryStore(), create: true });

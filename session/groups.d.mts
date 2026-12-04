@@ -40,6 +40,7 @@ export function partitionGroupReducers<T extends { readonly module: string }>(op
   readonly imports?: Readonly<Record<string, string>>;
   readonly topics?: Readonly<Record<string, T>>;
   readonly groups: Readonly<Record<string, GroupDeclaration>>;
+  readonly wasmModule?: WebAssembly.Module;
 }): Promise<{
   defaultTopics: Record<string, T>;
   defaultImports: Readonly<Record<string, string>>;
@@ -51,6 +52,7 @@ export function declareGroup(session: unknown, decl: GroupDeclaration, options?:
 export function declareLabeledGroup(session: unknown, store: unknown, decl: GroupDeclaration, options?: Omit<GroupDeclareOptions, 'id'>): Promise<GroupDeclareResult>;
 export function ensureDeclaredGroups(session: unknown, store: unknown, options?: {
   readonly groups?: Readonly<Record<string, unknown>> | null;
+  readonly wasmModule?: WebAssembly.Module;
   readonly topics?: Readonly<Record<string, { readonly module: string; readonly export?: string; readonly config?: unknown }>>;
   readonly imports?: Readonly<Record<string, string>>;
 }): Promise<GroupDeclareResult[]>;

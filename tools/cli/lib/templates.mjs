@@ -1,3 +1,4 @@
+import { pagePublicationBinding } from '@tendriller/core/publication';
 // Page templates and template instances: volume production of pages from templates kept in
 // the workspace repository.
 //
@@ -1046,7 +1047,10 @@ async function syncReducers(slug, template, { attach, declared, stdModules = fal
       imports: { ...(pubLive?.imports ?? {}), ...(privLive?.imports ?? {}) },
       topics: { ...(pubLive?.topics ?? {}), ...(privLive?.topics ?? {}) },
     };
-    const plan = await planReducerSync({ current: live, imports, topics: declared.defaultTopics ?? domain.topics, seals: mergedSeals });
+    const declaredTopics = declared.defaultTopics ?? domain.topics;
+    const topicsToSync = declaredTopics?.$publications
+      ? { ...declaredTopics, $publications: pagePublicationBinding(declaredTopics.$publications) } : declaredTopics;
+    const plan = await planReducerSync({ current: live, imports, topics: topicsToSync, seals: mergedSeals });
     const blockedBySeals = new Set(plan.blockedBySeals);
 
     let stdResult = null;
@@ -1059,7 +1063,7 @@ async function syncReducers(slug, template, { attach, declared, stdModules = fal
         const stdOp = await publishReducers(owned.session, {
           sources: stdSources,
           visibility: 'public',
-          operationId: `std-sync-${template.digest.slice(0, 16)}`,
+          operationId: `std-sync-${sha256(JSON.stringify(stdPlan.input))}`,
         });
         const stdMat = await stdOp.materialized({ signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
         stdResult = {

@@ -147,6 +147,7 @@ test("fuel: 'trusted' opts a page in: std control unmetered, the page's own redu
 test("a new page's genesis is metered by default: no fuel policy, every binding at genesis maxFuel", async () => {
   const created = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), imports, topics });
   const reducers = created.genesis.initialTopics.$reducers;
+  assert.deepEqual(reducers.topics.$publications.config.reservedPathRoots, ['_tendril', '_publications', '~*']);
   assert.equal(reducers.fuelPolicy, undefined);
   assert.equal(reducers.unmetered, undefined);
   for (const binding of Object.values(reducers.topics)) assert.equal(binding.fuel, undefined);
@@ -187,4 +188,24 @@ test('removing a device reports a rejected signed change instead of claiming suc
       assert.equal(admin.session.isMember(other.identity.publicKey),true);
     }finally{await other.close();}
   }finally{await w.close();}
+});
+
+test('upgrading a page preserves overlay options and reserves host routes for the new standard module', async () => {
+  const { publishReducers } = await import('../../tools/cli/lib/reducer-publish.mjs');
+  const current = { module: 'app/releases', config: { theme: 'blue', reservedPathRoots: ['assets'] } };
+  const expected = { ...current, config: { theme: 'blue', reservedPathRoots: ['_tendril', '_publications', '~*', 'assets'] } };
+  const calls = [];
+  const operation = { materialized: async () => ({ outcome: 'accepted' }) };
+  const session = {
+    topic: name => name === '$reducers' ? { topics: { $publications: current } } : null,
+    updateReducers: async options => { calls.push(options); return operation; },
+    installPackage: async (_pkg, options) => { calls.push(options); return { operation }; },
+  };
+  const sources = { 'chronolog/publications': 'export default {}' };
+  await publishReducers(session, { sources });
+  assert.deepEqual(calls.splice(0), [{ imports: sources, topics: { $publications: expected } }]);
+  await publishReducers(session, { pkg: { specifier: 'chronolog/publications', ref: 'ref', casNodes: [] }, operationId: 'upgrade' });
+  assert.deepEqual(calls.map(call => call.operationId), ['upgrade-routes', 'upgrade-package', 'upgrade']);
+  assert.deepEqual(calls[0].topics, { $publications: expected });
+  assert.deepEqual(calls[2].topics, calls[0].topics);
 });

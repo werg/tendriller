@@ -101,6 +101,7 @@ export declare function openPageGenesis(options: Omit<PageGenesisOptions, 'ident
   readonly peers: AuthorityClient;
   readonly applicationId: string;
   readonly create?: boolean;
+  readonly prepareInitialReducers?: () => Promise<Pick<PageGenesisOptions, 'topics' | 'imports' | 'privateReducers'>>;
   readonly signal?: AbortSignal;
 }): Promise<CreatedPageGenesis & {
   /** Fresh private branch keys retained by the creating device; never host metadata. */

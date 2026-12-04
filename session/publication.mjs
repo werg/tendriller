@@ -8,6 +8,16 @@
 //   DAG refs): the release as content-addressed data, which the CAS mirror serves and a
 //   derivation names as its output.
 
+const PAGE_RESERVED_ROOTS = ['_tendril', '_publications', '~*'];
+
+/** Preserve an overlay's configuration while reserving the host API and branch routes. */
+export function pagePublicationBinding(binding = { module: 'chronolog/publications', export: 'signedReleases' }) {
+  const configured = binding.config?.reservedPathRoots ?? [];
+  if (!Array.isArray(configured)) throw new TypeError('reservedPathRoots must be an array');
+  if (PAGE_RESERVED_ROOTS.every(root => configured.includes(root))) return binding;
+  return { ...binding, config: { ...binding.config, reservedPathRoots: [...new Set([...PAGE_RESERVED_ROOTS, ...configured])] } };
+}
+
 const TYPES = Object.freeze({
   html: 'text/html; charset=utf-8', mjs: 'text/javascript', js: 'text/javascript', json: 'application/json', wasm: 'application/wasm',
   css: 'text/css', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', txt: 'text/plain; charset=utf-8',

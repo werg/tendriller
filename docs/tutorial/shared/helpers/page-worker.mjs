@@ -137,9 +137,10 @@ export function servePageWorker({
           const reducerHost = nestedWorkers ? createBrowserReducerHost({ deferStart: true }) : null;
           let session, participation, admission, history;
           try {
+            quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
             const [opened, wasmModule] = await Promise.all([
-              span('worker:genesis', () => bootstrapBrowser({ configuration, device, imports, topics, signal: openSignal })),
-              (quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl))),
+              span('worker:genesis', () => bootstrapBrowser({ configuration, device, imports, topics, wasmModule:quickJsWasmPromise, signal: openSignal })),
+              quickJsWasmPromise,
             ]);
             mark('worker:genesis-opened', { from: opened.created ? 'created' : opened.fromCache ? 'cache' : 'host',
               ops: opened.publicOps.length, cas: opened.casNodes.length, controlRevision: Boolean(opened.controlRevision) });
@@ -285,7 +286,7 @@ export function servePageWorker({
               if (!configuration?.groups || typeof configuration.groups !== 'object') return Promise.resolve([]);
               if (declaredGroupsPromise) return declaredGroupsPromise;
               declaredGroupsPromise = ensureDeclaredGroups(session, device.store, {
-                groups: configuration.groups,
+                groups: configuration.groups, wasmModule,
                 topics: effectiveTopics,
                 imports: effectiveImports,
               }).then(async results => {
@@ -293,7 +294,7 @@ export function servePageWorker({
                   await admission?.refresh?.().catch(() => {});
                 }
                 return results;
-              }).catch(() => []).finally(() => { declaredGroupsPromise = null; });
+              }).finally(() => { declaredGroupsPromise = null; });
               return declaredGroupsPromise;
             };
             const groupsEnsureExtension = Object.freeze({
@@ -303,7 +304,7 @@ export function servePageWorker({
               },
             });
             if (configuration?.groups && typeof configuration.groups === 'object') {
-              const maybeEnsure = st => { if (st?.phase === 'admitted') void runEnsureDeclaredGroups(); };
+              const maybeEnsure = st => { if (st?.phase === 'admitted') void runEnsureDeclaredGroups().catch(() => {}); };
               admission.extensions.subscribe?.(msg => { if (msg?.topic === 'admission') maybeEnsure(msg.state); });
               void admission.extensions.call('admission.state', []).then(maybeEnsure).catch(() => {});
             }
