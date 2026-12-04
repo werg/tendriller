@@ -137,6 +137,17 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
       await sync();
     });
   }
+  async function repairExposure() {
+    // Native withdrawal can roll old atomic admissions and boxes out of replay.
+    // Exposure evidence survives: rotate those keys even when no old row remains.
+    const debt = await session.keysNeedsRotation(), pending = [];
+    for (const group of debt.staleGroups) {
+      if (!session.groups.hasKey(group, session.currentEpoch(group))) { pending.push(group); continue; }
+      const {operation} = await session.rotateEpoch({group});
+      if ((await operation.materialized()).outcome !== 'accepted') throw Error('This device could not finish updating its Home keys. Open Home again to retry.');
+    }
+    return pending;
+  }
   async function saveMethod(bytes, enrollment, options) {
     if (options.hosted === true) await backup({action: 'save-hosted', enrollment, seed: bytesToHex(bytes)});
     if (options.passkey) await backup({action: 'save-passkey', enrollment, sealed: await wrapWithPasskey(bytes, options.passkey, enrollment)});
@@ -176,6 +187,7 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
         await trustRecoveredOwner();
         await setHomeRecoveryKey(session, keys.publicKey);
         await enroll(bytes);
+        await repairExposure();
         const opened = await openKeyringBoxes(session.keysState(), keys, session.logId, sessionCasReader(session));
         try {
           for (const id of ['default', group]) {
@@ -197,8 +209,10 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
       await setHomeRecoveryKey(session, null);
       session.lockRecoveryInbox();
       for (const m of recordedKeyrings()) if (m.scopes?.includes('keyring:recovery')) await remove(m.publicKey);
+      const pendingRotations = await repairExposure();
       await sync();
       if (prior && backup) await backup({ action: 'forget', enrollment: prior.enrollment });
+      return {pendingRotations};
     },
     'homeRecovery.open': open,
     'homeRecovery.methods': () => backup(),

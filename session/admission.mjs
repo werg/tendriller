@@ -1999,10 +1999,10 @@ export function createAdmission(session, {
       return administer(async () => {
         if (on && paranoidOf(roster().admission)) return { paranoid: true };
         if (on && (roster().mode ?? 'attested') === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
-        if (on && session.topic('$authority')?.recovery) {
-          const policy = await session.authority.query({kind:'controllers'});
-          if (!policy.controllers.includes(identity.publicKey)) throw Error('A Home manager must retire the existing recovery methods before switching to Paranoid Mode.');
-        }
+        const recovery = on && session.topic('$authority')?.recovery;
+        // Retire the existing credential before committing the stricter mode. An interruption
+        // can then be retried without leaving an old account-held code active on a strict Home.
+        const retirement = recovery ? await actions['homeRecovery.disable']() : null;
         const updates = on
           ? [{ topic: '$admission', input: { action: 'setMode', mode: PARANOID_ON_LOG } }]
           : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }];
@@ -2022,10 +2022,12 @@ export function createAdmission(session, {
         }
         if (refused) throw failure('ADMISSION_POLICY_REJECTED', `The page refused this access change (${refused}).`, { rejectionCode: refused });
         const removed = on ? await removeKeyrings() : [];
+        if (recovery) removed.push(recovery.key);
         return {
           paranoid: on,
           ...(fuel ? { fuel } : {}),
           ...(removed.length ? { keyringsRemoved: removed } : {}),
+          ...(retirement?.pendingRotations?.length ? { pendingRotations: retirement.pendingRotations } : {}),
           ...(on ? { note: 'Members admitted before stay; review them with tendril page devices.' } : { note: 'Unmetered reducers stay metered.' }),
         };
       });
