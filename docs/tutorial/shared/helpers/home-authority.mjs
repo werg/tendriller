@@ -61,6 +61,7 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
   for(const label of [inputLabel,keysLabel,thresholdLabel])label.style.cssText='display:grid;gap:.3rem;margin:.5rem 0';
   for(const field of [input,keys])field.style.cssText='width:100%;box-sizing:border-box';
   const retry=button('Check again',()=>void update().catch(showError));
+  status.textContent='Checking connected-page access…';retry.hidden=true;approve.disabled=true;draft.disabled=true;
   section.append(el('h2','Access to connected pages'),el('p','Manage browser groups and their connected pages. Grouping is approved in Home; separate browsers and browser profiles remain separate devices. Removing access here takes effect on those pages when they next connect. Previously downloaded content cannot be recalled.'),status,retry,el('h3','Devices and teams'),grants,el('h3','Requests needing approval'),pending,reviewBox,feedback,rotation,advanced);
   (root??doc.body).append(section);
   let closed=false,policy=null,local=null,view=null,reviewed=null,reviewedAccess=null,submitting=false,revision=0,stop,activeGenerations=[],members=[];
@@ -127,16 +128,24 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
       }
     }
     const items=[],active=[];
-    for(const [generation,row]of Object.entries({...view?.grants,...view?.delegations}).sort()){
-      const grant=row.grant??row.delegation;
-      const available=await session.authority.query({kind:row.grant?'grant':'delegation',generation});
-      if(closed||seq!==revision)return;if(available)active.push(generation);
-      const item=el('li');item.dataset.request=generation;item.style.cssText='padding:.7rem;border:1px solid var(--ds-line,#ddd);border-radius:10px';
-      item.append(el('strong',row.grant?name(grant.publicKey):'Connected Home'),el('p',`${available?'Access enabled':'Access removed'} · ${pages(grant.audiences)}`));
-      const details=el('details');details.append(el('summary','Permission details'));
-      const code=el('pre',JSON.stringify({generation,...grant},null,2));code.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem';details.append(code);item.append(details);
-      if(available&&policy?.controllers.includes(local))item.append(button('Remove access',()=>{try{stage({source:session.logId,command:{action:'revoke',epoch:policy.epoch,generation}});}catch(e){showError(e);}}));
-      items.push(item);
+    const rows=Object.entries({...view?.grants,...view?.delegations}).sort();
+    // Independent checks can overlap; keep both request pressure and publication
+    // bounded. A superseded refresh must never publish its partial result.
+    for(let offset=0;offset<rows.length;offset+=4){
+      const batch=rows.slice(offset,offset+4);
+      const availability=await Promise.all(batch.map(([generation,row])=>session.authority.query({kind:row.grant?'grant':'delegation',generation})));
+      if(closed||seq!==revision)return;
+      for(const [index,[generation,row]]of batch.entries()){
+        const grant=row.grant??row.delegation;
+        const available=availability[index];
+        if(available)active.push(generation);
+        const item=el('li');item.dataset.request=generation;item.style.cssText='padding:.7rem;border:1px solid var(--ds-line,#ddd);border-radius:10px';
+        item.append(el('strong',row.grant?name(grant.publicKey):'Connected Home'),el('p',`${available?'Access enabled':'Access removed'} · ${pages(grant.audiences)}`));
+        const details=el('details');details.append(el('summary','Permission details'));
+        const code=el('pre',JSON.stringify({generation,...grant},null,2));code.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem';details.append(code);item.append(details);
+        if(available&&policy?.controllers.includes(local))item.append(button('Remove access',()=>{try{stage({source:session.logId,command:{action:'revoke',epoch:policy.epoch,generation}});}catch(e){showError(e);}}));
+        items.push(item);
+      }
     }
     const grouped=collectDeviceGroups(view?.grants,members).filter(group=>group.grants.some(({grant})=>grant.device));
     const groupKeys=new Set(grouped.map(group=>group.key));
@@ -169,9 +178,11 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
   }
   const close=()=>{closed=true;revision++;stop?.();session.signal?.removeEventListener('abort',close);section.remove();};
   try{
-    await update().catch(e=>{retry.hidden=false;showError(e);});
-    if(initialProposal&&policy){const p=homeAuthorityProposal(session.logId,initialProposal);if(canApprove(p))stage(p);}
     stop=session.onChange(()=>void update().catch(e=>{policy=null;approve.disabled=true;draft.disabled=true;retry.hidden=false;showError(e);}));
-    session.signal?.addEventListener('abort',close,{once:true});return close;
+    session.signal?.addEventListener('abort',close,{once:true});
+    if(session.signal?.aborted){close();return close;}
+    await update().catch(e=>{retry.hidden=false;showError(e);});
+    if(!closed&&initialProposal&&policy){const p=homeAuthorityProposal(session.logId,initialProposal);if(canApprove(p))stage(p);}
+    return close;
   }catch(e){close();throw e;}
 }

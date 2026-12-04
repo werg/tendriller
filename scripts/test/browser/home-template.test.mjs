@@ -42,12 +42,20 @@ async function buildMockedHomeBundle() {
     const removedKeys = [];
     window.__TEST_HOME__ = {
       removedKeys,
+      templateReads: [],
+      templateTrees: 0,
       emitAdmission(state) { for (const fn of extListeners) fn({ topic: 'admission', state }); },
     };
     export async function openBrowserOwner() {
       const session = {
         logId: 'd'.repeat(64),
-        authority: { query: async input => input.kind === 'controllers' ? {epoch:'root',controllers:['a'.repeat(3904)],threshold:1} : null },
+        authority: { query: async input => {
+          if (input.kind !== 'controllers') return null;
+          if (window.__HOLD_AUTHORITY__) await new Promise(resolve => {
+            window.__TEST_HOME__.releaseAuthority = () => { window.__HOLD_AUTHORITY__ = false; resolve(); };
+          });
+          return {epoch:'root',controllers:['a'.repeat(3904)],threshold:1};
+        } },
         onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         onStatus(fn) { fn({ extensions: { history: 'current' }, pendingOperations: 0 }); return () => {}; },
         groups: {
@@ -91,10 +99,16 @@ async function buildMockedHomeBundle() {
     export function createSourceRepo() {
       return {
         async tree() {
-          return { commitSha: 'abc123', files: [{ path: 'templates/notes-pro/template.json' }] };
+          window.__TEST_HOME__.templateTrees++;
+          return { commitSha: 'abc123', files: ['notes-pro', 'calendar', 'inventory', 'tasks', 'recipes', 'journal'].map(name => ({ path: 'templates/' + name + '/template.json' })) };
         },
-        async read() {
-          return { bytes: new TextEncoder().encode(JSON.stringify({ name: 'notes-pro', title: 'Notes Pro', version: '1.2.0', description: 'Private encrypted notes starter.', tags: ['notes'] })) };
+        async read(commit, path) {
+          window.__TEST_HOME__.templateReads.push({commit, path});
+          await new Promise(resolve => {
+            (window.__TEST_HOME__.releaseTemplates ??= []).push(resolve);
+          });
+          const name = path.split('/')[1];
+          return { bytes: new TextEncoder().encode(JSON.stringify({ name, title: name === 'notes-pro' ? 'Notes Pro' : name, version: '1.2.0', description: 'Private encrypted starter.', tags: ['notes'] })) };
         },
       };
     }
@@ -310,6 +324,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
   ]) {
     const context = await browser.newContext({ viewport, colorScheme });
     const page = await context.newPage();
+    await page.addInitScript(() => { window.__HOLD_AUTHORITY__ = true; });
     const errors = [];
     page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
     page.on('pageerror', err => errors.push(err.message));
@@ -317,13 +332,17 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     page.on('dialog', dialog => { errors.push(`Unexpected browser dialog: ${dialog.message()}`); void dialog.dismiss(); });
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=Project Roadmap');
+    await page.waitForSelector('text=Project Roadmap', {timeout: 5000});
+    assert.equal(await page.evaluate(() => typeof window.__TEST_HOME__.releaseAuthority), 'function', `${label}: access panel is still waiting while pages are usable`);
+    await page.evaluate(() => window.__TEST_HOME__.releaseAuthority());
 
     const pageIcon = page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon img');
     assert.equal(await pageIcon.getAttribute('src'), new URL('/_tendril/icon-blob/roadmap/authored', iconServiceOrigin).href, `${label}: icon uses service origin, not Home path`);
     await pageIcon.evaluate(img => img.decode());
     assert.equal(await pageIcon.evaluate(img => img.naturalWidth), 64, `${label}: published image renders`);
     await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('text=Project Roadmap', {timeout: 5000});
+    await page.evaluate(() => window.__TEST_HOME__.releaseAuthority());
     await pageIcon.evaluate(img => img.decode());
     assert.equal(await pageIcon.evaluate(img => img.naturalWidth), 64, `${label}: image survives reload`);
 
@@ -396,7 +415,15 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
       // 3. Switch to Templates tab -> verifies Notes Pro template from source repo
       await page.click('button[role="tab"]:has-text("Templates")');
+      await page.waitForFunction(() => window.__TEST_HOME__.templateReads.length === 4, null, {timeout: 5000});
+      await page.click('button[role="tab"]:has-text("Templates")');
+      assert.equal(await page.evaluate(() => window.__TEST_HOME__.templateTrees), 1, 'repeated tab selection shares the pending template load');
+      assert.equal(await page.evaluate(() => window.__TEST_HOME__.templateReads.length), 4, 'manifest reads stay bounded while the first batch is blocked');
+      await page.evaluate(() => window.__TEST_HOME__.releaseTemplates.splice(0).reverse().forEach(resolve => resolve()));
+      await page.waitForFunction(() => window.__TEST_HOME__.templateReads.length === 6, null, {timeout: 5000});
+      await page.evaluate(() => window.__TEST_HOME__.releaseTemplates.splice(0).forEach(resolve => resolve()));
       await page.waitForSelector('text=Notes Pro');
+      assert.equal(await page.evaluate(() => window.__TEST_HOME__.templateReads.every(read => read.commit === 'abc123')), true, 'all manifest reads remain pinned to the same commit');
 
       // 4. Switch to Device access tab -> badge reflects Peer-only E2EE after removal + re-attach CTA + Version history & rollback card
       await page.click('button[role="tab"]:has-text("Device access")');
