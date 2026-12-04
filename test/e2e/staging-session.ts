@@ -25,7 +25,7 @@ export async function stagingSession({ preflight = preflightStaging, write = wri
     (SELECT 1 FROM tendrils WHERE owner_account = '${id}');`);
   try {
     write(`
-    INSERT INTO accounts (id, created_at, email) VALUES ('${id}', ${started}, '${email}');
+    INSERT INTO accounts (id, created_at, email, access_mode) VALUES ('${id}', ${started}, '${email}', 'separate');
     INSERT INTO identities (provider, subject, account_id, login, email, created_at)
       VALUES ('e2e', '${id}', '${id}', 'Staging test account', '${email}', ${started});
     INSERT INTO identity_emails (provider, subject, email) VALUES ('e2e', '${id}', '${email}');

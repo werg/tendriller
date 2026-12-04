@@ -16,7 +16,7 @@ import { setGlobalDispatcher } from 'undici';
 import { chromium } from '@playwright/test';
 import { verifyFirstAppComposition } from '../../scripts/first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from '../../scripts/release-composition.mjs';
-import { createLocalDispatcher, startPackedHost, writeLocalNetworkPreload, startAgentProgram,
+import { chooseSeparateAccess, createLocalDispatcher, startPackedHost, writeLocalNetworkPreload, startAgentProgram,
   fixtureBrowserOptions, FIXTURE_OWNER, serviceOrigin } from '../../scripts/first-app-fixture.mjs';
 import { CONTRACT_VERSION } from '../../contract/index.mjs';
 import { frontWorkerSource, hostControl } from '../../scripts/harness/front-worker.mjs';
@@ -54,7 +54,7 @@ export async function seedAccounts(accounts, now = Date.now()) {
   for (const [name, account] of Object.entries(ACCOUNTS)) {
     if (name === 'owner') continue;
     statements.push(
-      accounts.prepare('INSERT OR IGNORE INTO accounts (id, created_at, email) VALUES (?, ?, ?)').bind(account.id, now, account.email),
+      accounts.prepare("INSERT OR IGNORE INTO accounts (id, created_at, email, access_mode) VALUES (?, ?, ?, 'separate')").bind(account.id, now, account.email),
       accounts.prepare('INSERT OR IGNORE INTO identities (provider, subject, account_id, login, email, created_at) VALUES (?, ?, ?, ?, ?, ?)')
         .bind('github', `${account.id}-subject`, account.id, account.id, account.email, now),
       accounts.prepare('INSERT OR IGNORE INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)').bind('github', `${account.id}-subject`, account.email),
@@ -276,6 +276,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       tab.on('requestfailed', request => { if (messages.length < 40) messages.push(`requestfailed: ${request.url()} ${request.failure()?.errorText}`); });
       try {
       await tab.goto(page.page_url, { timeout: 60_000 });
+      await chooseSeparateAccess(tab);
       if (isSql) {
         await waitFor(() => tab.locator('#initialize').isEnabled(), Boolean, 180_000, `owner browser ready on ${page.slug}`);
         // The setup button lives in ⋯ → Developer tools on the inventory page.
@@ -291,10 +292,11 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     for (const page of Object.values(media)) {
       const tab = await owner.newPage(); tabs.push(tab);
       await tab.goto(page.page_url, { timeout: 60_000 });
+      await chooseSeparateAccess(tab);
       // The call room renders its lobby once the local session is open (the browser-first owner created the page data).
       await waitFor(() => tab.getByRole('button', { name: 'Join call' }).isVisible(), Boolean, 90_000, `owner browser call lobby on ${page.slug}`);
       page.ownerDeviceId = await waitFor(() => tab.evaluate(() => window.tendril?.application?.backend?.identity?.publicKey ?? null),
-        value => /^[a-f0-9]{64}$/.test(value ?? ''), 30_000, `owner device key on ${page.slug}`);
+        value => /^[a-f0-9]{3904}$/.test(value ?? ''), 30_000, `owner device key on ${page.slug}`);
     }
 
     const events = [];
