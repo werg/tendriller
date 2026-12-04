@@ -32,7 +32,7 @@ test('derivation: access, control, state, history, keys, settled', () => {
   const session = fakeSession({ status: { controlSnapshot: 'pending-verification', keyState: 'missing-lockbox' } });
   assert.deepEqual(deriveReadiness(session), {
     access: 'awaiting', role: 'peer', control: 'pending-verification', state: 'own', history: 'current', keys: 'missing-lockbox',
-    canAuthor: true, fold: 'idle', basis: null, settled: false, waitingHistory: 0, excluded: 0,
+    presentation: 'replayed', canAuthor: true, fold: 'idle', basis: null, settled: false, waitingHistory: 0, excluded: 0,
   });
   session.roles = { reader: true, writer: true };
   session.status = { ...session.status, controlSnapshot: undefined, snapshot: 'pending-verification', extensions: { history: 'catching-up' } };
@@ -46,6 +46,19 @@ test('derivation: access, control, state, history, keys, settled', () => {
   assert.equal(deriveReadiness(session).settled, true, 'independent replay settles the candidate');
   session.roles.administrator = true;
   assert.equal(deriveReadiness(session).access, 'administrator');
+});
+
+test('provisional presentation is usable while state verification is pending', () => {
+  const session = fakeSession({ roles: { reader: true, writer: true }, status: { snapshot: 'pending-verification', presentation: 'provisional' } });
+  const readiness = readinessOf(session), seen = [];
+  assert.equal(readiness.value.presentation, 'provisional');
+  assert.equal(readiness.value.canAuthor, true);
+  assert.equal(readiness.value.access, 'writer');
+  assert.equal(readiness.value.settled, false);
+  const stop = readiness.subscribe(value => seen.push(value.presentation), { fields: ['presentation'] });
+  session.setStatus({ presentation: undefined, snapshot: undefined });
+  assert.deepEqual(seen, ['replayed']);
+  stop();
 });
 
 test('a late op waiting for history or an excluded op never makes the fold pending; real dependencies do', () => {

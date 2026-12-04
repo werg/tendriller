@@ -1,5 +1,5 @@
-// Cold devices render only independently replayed signed facts. Snapshot candidates remain
-// pending until their original history arrives; forged candidates never enter live views.
+// Non-paranoid cold devices render provisional snapshot data immediately. Original signed
+// facts independently verify or correct it; permissions and persistent verified caches stay separate.
 // A reload preserves pending verification and previously computed local views separately.
 // Real Chronolog sessions, participation and history tracking use an in-memory sync-v3 host;
 // delayed reads exercise the same asynchronous boundary as a browser Worker.
@@ -44,6 +44,7 @@ function memoryHost() {
   const handler = createHttpSyncHandler({ store, basePath: '/_tendril' });
   const fetch = async (url, init) => {
     state.requests++;
+    if (state.gate) await state.gate;
     if (state.delayMs) await new Promise(resolve => setTimeout(resolve, state.delayMs));
     return handler(new Request(url, init));
   };
@@ -133,7 +134,7 @@ async function firstVisitWorld(t) {
 }
 const ALL_NOTES = [...Array.from({ length: 12 }, (_, i) => `covered ${i}`), ...Array.from({ length: 6 }, (_, i) => `newer ${i}`)];
 
-test('a cold device renders independently replayed originals and eventually verifies its snapshot candidate', { timeout: 60_000 }, async t => {
+test('a cold device renders snapshot data while originals verify in the background', { timeout: 60_000 }, async t => {
   const { genesis, snapshot, host, admit, controlOps } = await firstVisitWorld(t);
   const admission = fakeAdmission('waiting-admission');
   const { device, session } = await openCold(t, { genesis, host, bundle: async () => snapshot, admission, controlOps });
@@ -145,7 +146,7 @@ test('a cold device renders independently replayed originals and eventually veri
   // A busy tab: its first read crosses the port 40 ms after the adoption's change notice, after
   // the prefetched suffix started folding.
   const live = createLiveView(acrossPort(session, 40), derive, { persistKey: 'tendril-live:notes:test', storage, onError: error => liveErrors.push({ message: error?.message ?? String(error), code: error?.code ?? null }) });
-  live.subscribe(snap => results.push({ count: snap.value.length, history: session.status.extensions?.history ?? null, snapshot: session.status.snapshot ?? null, held: session.factIds('private').size, digest: snap.revision.digest, error: live.error ? { message: live.error.message ?? String(live.error), code: live.error.code ?? null } : null }));
+  live.subscribe(snap => results.push({ count: snap.value.length, history: session.status.extensions?.history ?? null, snapshot: session.status.snapshot ?? null, basis: snap.revision.basis?.state, held: session.factIds('private').size, digest: snap.revision.digest, error: live.error ? { message: live.error.message ?? String(live.error), code: live.error.code ?? null } : null }));
   t.after(() => live.close());
 
   // Waiting for admission: the snapshot and the newer envelopes are fetched, still ciphertext.
@@ -161,15 +162,15 @@ test('a cold device renders independently replayed originals and eventually veri
   await until(() => results.some(r => r.count > 0), 'first data');
   const first = results.find(r => r.count > 0);
   const firstDataMs = Date.now() - admittedAt;
-  assert.ok(first.count <= first.held, 'every displayed note is backed by a held signed operation');
-  assert.ok(firstDataMs < 3_000, `first replayed data arrives within the recovery budget (${firstDataMs} ms)`);
+  assert.ok(first.basis === 'provisional' || first.count <= first.held, 'candidate data is explicitly distinguished from replayed data');
+  assert.ok(firstDataMs < 3_000, `first usable data arrives within the recovery budget (${firstDataMs} ms)`);
 
   await until(() => results.at(-1).count === 18, () => `the suffix folds: ${JSON.stringify({ results: results.slice(-6), status: session.status, liveErrors, liveError: live.error ? { message: live.error.message ?? String(live.error), code: live.error.code ?? null } : null, held: session.factIds('private').size, notes: session.topic('notes') })}`);
   await until(() => session.status.extensions?.history === 'current', 'current after a converged round');
   assert.deepEqual(live.snapshot.value, ALL_NOTES, 'the view converges on the agent\'s notes, in order');
   assert.deepEqual(liveErrors, [], 'asynchronous read captures complete without retention or replay errors');
   assert.ok(statuses.lastIndexOf('catching-up') < statuses.indexOf('current'), 'history went from catching-up to current');
-  assert.equal(JSON.parse(storage.items.get('tendril-live:notes:test')).value.length, 18, 'the saved copy follows the live view');
+  await until(() => JSON.parse(storage.items.get('tendril-live:notes:test') ?? 'null')?.value?.length === 18, 'the verified saved copy follows replay');
 });
 
 test('a disproved snapshot re-derives the view and the saved copy from signed operations', { timeout: 60_000 }, async t => {
@@ -198,7 +199,9 @@ test('a disproved snapshot re-derives the view and the saved copy from signed op
   });
   const host = memoryHost();
   await synchronizeHost(agent, { syncEndpoint: host.syncEndpoint });
-  host.state.delayMs = 150;
+  let releaseHistory;
+  host.state.gate = new Promise(resolve => { releaseHistory = resolve; });
+  t.after(() => releaseHistory());
 
   const { session } = await openCold(t, { genesis, host, bundle: async () => forged, admission: fakeAdmission('admitted') });
   const storage = memoryStorage();
@@ -208,7 +211,9 @@ test('a disproved snapshot re-derives the view and the saved copy from signed op
   t.after(() => live.close());
 
   await until(() => session.snapshotProvisional || (session.status.snapshotRejections?.length ?? 0) > 0, 'candidate staged or rejected');
-  assert.ok(values.every(value => !value.includes('forged')), 'candidate bytes never supply live values');
+  await until(() => values.some(value => value.includes('forged')), 'provisional data is usable before original facts arrive');
+  assert.ok([...storage.items.values()].every(value => !value.includes('forged')), 'provisional data never enters the verified view cache');
+  releaseHistory();
   await until(() => (session.status.snapshotRejections?.length ?? 0) === 1, 'the background replay disproves it');
   await until(() => live.snapshot?.value.length === 8 && live.snapshot.value.every(note => note.startsWith('real')), 'the view re-derives from signed operations');
   assert.equal(session.status.snapshotRejections[0].sealer, forgerDevice.identity.publicKey);
@@ -228,8 +233,8 @@ test('a reload during the first visit, before the snapshot was verified, keeps i
   await admit(first.device, first.session);
   admission.set('admitted');
   await until(() => first.session.snapshotProvisional, 'candidate waits for original history');
-  assert.ok(live.snapshot.value.length <= 6, 'unverified covered notes are not served');
-  const savedCount = live.snapshot.value.length;
+  await until(() => live.snapshot?.revision.basis?.state === 'provisional' && live.snapshot.value.length >= 12, 'candidate data is presented');
+  const savedCount = JSON.parse(storage.items.get('tendril-live:notes:reload') ?? 'null')?.value?.length ?? 0;
   assert.equal(first.session.snapshotProvisional, true, 'still unverified at the reload');
   live.close();
   await first.close();
@@ -251,7 +256,7 @@ test('a reload during the first visit, before the snapshot was verified, keeps i
 
   await until(() => painted.some(p => !p.stale), 'a live read after the reload');
   assert.deepEqual(painted[0], { count: savedCount, stale: true }, 'only the previously verified local view is restored as stale presentation');
-  assert.ok(painted.every(p => p.count <= 6), `no unverified covered notes: ${JSON.stringify(painted)}`);
+  await until(() => reloaded.snapshot?.revision.basis?.state === 'provisional' && reloaded.snapshot.value.length >= 12, 'the saved pending candidate supplies live presentation before the host responds');
   assert.equal(session.status.snapshot, 'pending-verification', 'restaged without authorizing candidate state');
   releaseHost();
   // Verified in the background once the covered history arrives; Chronolog's stored bundle goes with it.
@@ -265,4 +270,5 @@ test('syncState reports pending independent snapshot verification', () => {
   assert.equal(syncState(current).kind, 'current');
   assert.equal(syncState({ ...current, snapshot: 'pending-verification' }).kind, 'syncing');
   assert.equal(syncState({ extensions: { history: 'catching-up' } }).kind, 'syncing');
+  assert.deepEqual(syncState({ ...current, snapshot: 'pending-verification', presentation: 'provisional' }), { kind: 'checking', syncing: true, text: 'Checking in background…' });
 });

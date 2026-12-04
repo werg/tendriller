@@ -5,9 +5,9 @@
 // database `chronolog-views:<profileId>`. A page reads that copy at startup and paints it,
 // marked stale, before its Worker, WASM and local database are open; the live view then
 // replaces it with a current snapshot. Staleness window: from page start until the first
-// current read. A first visit waits for independently verified original history; foreign
-// snapshot candidates never supply UI state. Reloads may paint this device's own previously
-// derived view while its owner opens. `syncState(status)` marks pending verification or history
+// current read. Non-paranoid sessions may render received snapshot data immediately, then
+// verify original history in the background. Controls and executable code remain verified.
+// Reloads may also paint this device's own previously derived view while its owner opens. `syncState(status)` marks pending verification or history
 // synchronization. The copy is device-local
 // derived data, keyed by publication (a new release never renders an older release's value
 // shape). `wipeBrowserProfile` deletes it with the rest of the profile when this device is
@@ -53,7 +53,7 @@ export async function persistedSnapshot(key, profileId) {
     const raw = await liveViewStorage(profileId).getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.revision?.digest !== 'string') return null;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.revision?.digest !== 'string' || parsed.revision?.basis?.state === 'provisional') return null;
     return { revision: parsed.revision, value: parsed.value, stale: true };
   } catch { return null; }
 }
@@ -63,6 +63,7 @@ export function syncState(status, { stale = false } = {}) {
   const history = typeof status?.extensions?.history === 'string' ? status.extensions.history : null;
   if (stale) return { kind: 'saved', syncing: true, text: 'Saved on this device · refreshing…' };
   if (history === 'awaiting-admission') return { kind: 'joining', syncing: true, text: 'Joining — waiting for approval' };
+  if (status?.presentation === 'provisional') return { kind: 'checking', syncing: true, text: 'Checking in background…' };
   if (history === 'unknown') return { kind: 'offline', syncing: false, text: 'Offline · showing what this device holds' };
   if (history !== 'current' || status?.snapshot === 'pending-verification') return { kind: 'syncing', syncing: true, text: 'Syncing…' };
   return { kind: 'current', syncing: false, text: '' };
@@ -78,6 +79,7 @@ export function syncState(status, { stale = false } = {}) {
 export function zeroRecordState(history, { empty = 'Nothing here yet.' } = {}) {
   if (history === 'current') return { kind: 'empty', text: empty };
   if (history === 'awaiting-admission') return { kind: 'joining', text: 'Joining — waiting for approval' };
+  if (status?.presentation === 'provisional') return { kind: 'checking', syncing: true, text: 'Checking in background…' };
   if (history === 'unknown') return { kind: 'unknown', text: 'Offline — existing records may not be on this device yet. New ones you add are saved here.' };
   return { kind: 'syncing', text: 'Syncing existing records…' };
 }

@@ -152,6 +152,7 @@ export function servePageWorker({
               genesis: opened.genesisBytes,
               casNodes: opened.casNodes,
               casMirrors: [mirrorBase],
+              backgroundReplay: true,
               wasmModule,
               ...(sqliteWasmLoader ? { sqliteWasmLoader } : {}),
               ...(reducerHost ? { reducerHost } : {}),
