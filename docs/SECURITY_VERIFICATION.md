@@ -60,6 +60,12 @@ For authorization, storage and sync changes:
    schedules and bounded model checks there too. Larger network/browser campaigns
    supplement these checks. Keep trace contents free of credentials and plaintext.
 
+The Node CI gate serializes test files, while each fixture still exercises its
+concurrent peers and controlled race schedules. This keeps independent expensive
+histories from consuming one another's finite deadlines; no workload or timeout
+is reduced or raised. Chronolog's `test:fast` also enforces its documented serial
+execution, including when release jobs do not append scheduling flags.
+
 `npm run test:server` includes the D1/DO checks and fixed seeded schedules.
 Chronolog's normal test gate includes the TLA checks and their mutations; its
 Node/Chromium determinism and Lean gates remain separate checks. The browser
