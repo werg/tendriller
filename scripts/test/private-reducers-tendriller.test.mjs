@@ -162,6 +162,9 @@ describe('Tendriller private reducers + private releases', () => {
     assert.ok(pubHtml.includes('"@tendriller/kit":"./kit.mjs"'));
     assert.ok(pubHtml.includes('"@chronolog/peer-session/browser":"./chronolog-browser.mjs"'));
     assert.ok(pubHtml.includes('"@tendriller/core/browser-owner":"./browser-owner.mjs"'));
+    const bootHints = JSON.parse(decoder.decode(built.publicFiles.get('tendriller-boot.json')));
+    assert.equal(bootHints.modules.includes('kit.mjs'), false, 'the broad helper kit stays available without competing with owner boot');
+    assert.equal(pubHtml.includes('rel="modulepreload" href="./kit.mjs"'), false);
 
     // Encrypted files carry app.html (with interpolated private params) and compact app.mjs (externalizing shared deps).
     const encMap = new Map(built.encryptedFiles.map(f => [f.path, f]));

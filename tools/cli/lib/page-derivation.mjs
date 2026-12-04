@@ -564,13 +564,11 @@ import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
 servePageWorker({ sqliteWasmUrl: sqliteCasWasmUrl });
 `;
 
-const PRIVATE_SHELL_SOURCE = `import * as kit from '@tendriller/kit';
-import { openBrowserOwner } from '@tendriller/core/browser-owner';
+const PRIVATE_SHELL_SOURCE = `import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { bootPrivateApp, waitForEncryptedPublication } from '@tendriller/kit/helpers/private-app-loader';
-
-window.__TENDRIL_SHARED__ = { '@tendriller/kit': kit };
+import { observeAdmission } from '@tendriller/kit/connection';
 
 function setShellStatus(heading, detail) {
   const root = document.getElementById('app') || document.body;
@@ -616,7 +614,9 @@ async function start() {
   const root = document.getElementById('app') || document.body;
   let unlockDevicesHandle = null;
   let unlockDevicesHost = null;
+  let unlockRequested = false, unlockDevicesLoading = null;
   const cleanupUnlockDevices = () => {
+    unlockRequested = false;
     try { unlockDevicesHandle?.close?.(); } catch {}
     unlockDevicesHandle = null;
     unlockDevicesHost?.remove?.();
@@ -628,19 +628,24 @@ async function start() {
       cleanupUnlockDevices();
       return;
     }
-    if (unlockDevicesHandle || typeof kit.mountDevices !== 'function') return;
-    const shell = root.querySelector('#tendril-private-shell') || root;
-    unlockDevicesHost = document.createElement('div');
-    unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;text-align:left';
-    shell.append(unlockDevicesHost);
-    unlockDevicesHandle = kit.mountDevices({
-      root: unlockDevicesHost,
-      session: attachment.session,
-      pageUrl: configuration?.page_url || location.href,
-      configuration,
-    });
+    unlockRequested = true;
+    if (unlockDevicesHandle || unlockDevicesLoading) return;
+    unlockDevicesLoading = import('@tendriller/kit/helpers/devices-view').then(({mountDevices}) => {
+      if (!unlockRequested || attachment.session.signal?.aborted) return;
+      const shell = root.querySelector('#tendril-private-shell') || root;
+      unlockDevicesHost = document.createElement('div');
+      unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;text-align:left';
+      shell.append(unlockDevicesHost);
+      unlockDevicesHandle = mountDevices({root:unlockDevicesHost, session:attachment.session, pageUrl:configuration?.page_url || location.href, configuration});
+    }).catch(() => {
+      if (!unlockRequested) return;
+      setShellStatus('Access controls could not load', 'Reload to try again. Your saved page data stays on this device.');
+      const retry = document.createElement('button');
+      retry.textContent = 'Reload'; retry.type = 'button'; retry.onclick = () => location.reload();
+      (root.querySelector('.tendril-shell-card') || root).append(retry);
+    }).finally(() => { unlockDevicesLoading = null; });
   };
-  const unsubUnlock = kit.observeAdmission(attachment.session, maybeMountUnlockDevices);
+  const unsubUnlock = observeAdmission(attachment.session, maybeMountUnlockDevices);
   try {
     while (!attachment.session.signal?.aborted) {
       const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
@@ -811,7 +816,9 @@ export async function buildTwoLayerPrivatePage({
     publicFiles.set('worker.mjs', encoder.encode(eager.map(p => `import"./${p}";`).join('') + decoder.decode(publicFiles.get('worker.mjs'))));
   }
   const shellModules = firstLevelImports(pubOutputs, 'shell.mjs');
-  const preloadedShared = Object.values(importMap).map(p => p.replace(/^\.\//u, ''));
+  // The broad kit remains importable by app code, but loading every optional
+  // helper before the owner can open competes with the actual boot graph.
+  const preloadedShared = Object.entries(importMap).filter(([spec]) => spec !== '@tendriller/kit').map(([,path]) => path.replace(/^\.\//u, ''));
   const allPreloads = [...new Set([...shellModules, ...preloadedShared])];
   const graph = staticGraph(workerOutputs, 'worker.mjs', eager);
   publicFiles.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify({

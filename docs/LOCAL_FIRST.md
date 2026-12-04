@@ -17,6 +17,23 @@ A page module script that fails to load (a 5xx, a truncated response, a dropped 
 
 ## First visit and catch-up
 
+A usable page needs its current first view and the permissions and keys for its
+ordinary actions; a painted cached view alone does not establish that. The load
+benchmark's `usable` milestone requires current-view readiness, the expected
+records and an enabled authoring control. Its cold and warm scenarios run after
+the synthetic owner has explicitly chosen separate page access; account setup
+and real identity-provider latency are separate qualifications.
+
+Keep optional work outside that path. The genesis/control bootstrap does no
+upstream update polling; updates use their own endpoint and discovery pushes.
+The encrypted shell imports its required helpers directly, leaving the broad
+helper kit importable without preloading it. Service Worker readiness starts
+beside release selection and verified content retrieval, and keeps the Blob
+fallback when no controller is available. The private shell loads device-management
+controls only while access is needed, and discards a late load after admission.
+These shortcuts retain signature,
+history, membership, content-hash and key checks.
+
 A first visit has no local copy. The device is admitted, receives the page keys, and then fetches the existing history. Nothing in that path waits for the session to be ready:
 
 1. At boot, beside the genesis bootstrap, the device enrolls (its keys and a fresh single-use proof, for the host's attestation) and starts downloading the sealed snapshot. A device that already holds the page's genesis does neither.

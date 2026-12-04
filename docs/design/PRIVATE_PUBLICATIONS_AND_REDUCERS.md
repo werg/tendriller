@@ -114,14 +114,14 @@ The host learns the number of opaque objects a release has and their sizes; it n
 
 ### 4.4 Browser Boot & Decrypted App Mounting
 
-1. Browser navigates to the private page URL → Worker serves the generic public shell `index.html` with `Link` 103 Early Hints for `tendril.js`, `worker.mjs`, WASM, `@tendriller/kit`, and shared public deps.
-2. `shell.mjs` boots the session Worker in parallel with auth/admission. While waiting for approval or sign-in, only generic Tendriller chrome is visible (no leaked app branding unless `publicBranding` was opted in).
+1. Browser navigates to the private page URL → Worker serves the generic public shell `index.html` with hints for its critical modules, configuration and WASM. The runtime starts the Worker early. The broad `@tendriller/kit` remains importable but is not eagerly imported or preloaded by the shell; the shell imports its required helpers directly.
+2. `shell.mjs` boots the session Worker in parallel with auth/admission. Device-management controls load only when access is needed; a late import cannot remount them after admission. While waiting for approval or sign-in, only generic Tendriller chrome is visible (no leaked app branding unless `publicBranding` was opted in).
 3. As soon as the session holds the group epoch key and decrypts `chronolog.publications.<g>`:
    - The Worker (`privatePub.open`) checks the release's `treeRoot` against its files and reads every file up to 512 KiB (larger ones on demand, `privatePub.readFile`) through `session.content`, from peers or the host's CAS mirror, verifying each file's SHA-256. Epoch keys never leave the Worker.
    - **Mount path:**
-     - Registers the decrypted files with the Service Worker under `/_tendril/private/<treeRoot hash>/<path>` (in-memory SW map, cleared on sign-out and removal).
+     - Waits for Service Worker readiness in parallel with release selection and content retrieval, then registers decrypted files under `/_tendril/private/<treeRoot hash>/<path>` (in-memory SW map, cleared on sign-out and removal).
      - Injects decrypted stylesheets and updates `document.title` locally.
-     - Imports the entry module (`/_tendril/private/<treeRoot hash>/app.mjs` when the SW is active, or an ESM `Blob` URL referencing the shell's `<script type="importmap">` / `window.__TENDRIL_SHARED__` when the SW is not yet controlling on cold first visit).
+     - Imports the entry module (`/_tendril/private/<treeRoot hash>/app.mjs` when the SW is active, or an ESM `Blob` URL using the shell's `<script type="importmap">` when the SW is not yet controlling on cold first visit).
      - Exposes `window.tendril.privateApp` (`params`, `branch`, `files`, `lazy`, `readAsset(path)`, `assetUrl(path)`).
 4. When a newer release arrives over Chronolog sync, `shell.mjs` opens and remounts it without a server round-trip for HTML.
 
