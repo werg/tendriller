@@ -37,7 +37,7 @@ export async function openHomeRecoveryDialog({mode, enabled, configuration, sess
     buttons.inert = true;
     details.inert = true;
     status.textContent = 'Working…';
-    try { await work(); success = true; dialog.close(); toast(message); }
+    try { const result = await work(); success = true; dialog.close(); toast(typeof message === 'function' ? message(result) : message); }
     catch (error) { status.textContent = error.message || 'Recovery failed. Try again.'; }
     finally { busy = false; buttons.inert = false; details.inert = false; closeButton.disabled = false; }
   }
@@ -76,7 +76,10 @@ export async function openHomeRecoveryDialog({mode, enabled, configuration, sess
       details.open = !methods?.hosted && !methods?.passkey;
       buttons.append(el('details', el('summary', 'Turn off Home recovery'),
         el('p', 'Your recovery methods will stop working. This rotates their Home keys and deletes any account and passkey copies.'),
-        button('Disable all recovery methods', () => call('disable'), 'Home recovery disabled.')));
+        button('Disable all recovery methods', () => call('disable'), result =>
+          result?.pendingRotations?.length
+            ? 'Home recovery is off. Open the remaining private areas on an authorized device to finish updating their keys.'
+            : 'Home recovery disabled.')));
     }
   }
   const scope = passkeyScope(configuration);
