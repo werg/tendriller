@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-04-offline-private-access",
+      "date": "2026-12-04",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Recover private pages with every previous device offline",
+      "summary": "Personal Home can restore a manager with account sign-in, a passkey, or a saved recovery code, with scoped access to linked private pages. Lost-device removal takes effect while confidential groups await rotation.",
+      "body": "Group rotations preserve encrypted releases by rewrapping their release keys. Private attachments retain ciphertext through independent signed references, resume uploads after shutdown and report when another device can fetch the full object.",
+      "docs_path": "/docs/MEMBERSHIP.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-04-home-browser-groups",
       "date": "2026-12-04",
       "category": "feature",

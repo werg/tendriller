@@ -11,7 +11,7 @@ export const HOME_ENROLL_HASH_PREFIX = '#home-enroll=';
 const HOME_ORIGIN_SESSION_KEY = 'tendril:home-origin';
 const HEX32 = /^[0-9a-f]{64}$/u;
 const NONCE_RE = /^[0-9a-f]{32}$/u;
-const groupId = value => value === 'default' || HEX32.test(value ?? '');
+const groupId = value => value === 'default' || value === 'recovery' || HEX32.test(value ?? '');
 const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
 function normalizeHomeOrigin(raw) {
@@ -161,6 +161,13 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
       if (!state.administrator) { reply('enroll-error', { reason: 'Administrator access on this browser is required to enroll a Home receive bridge.' }); return; }
       void (async () => {
         if (typeof targetWindow.confirm !== 'function' || !targetWindow.confirm(`Allow ${homeOrigin} to deliver this page’s keys to devices authorized by Home root ${enrollment.source}? Holders of Home’s selected access-group key can decrypt the shared keys; controller voting does not make decryption require a quorum. Continue only if this is your Home Tendril.`)) throw new Error('Home enrollment was not approved on this page.');
+        // The target selects custody locally. The opener cannot request additional private groups.
+        const groups = ['default'];
+        for (const group of await session.extensions.call('groups.status', [])) {
+          if (group.id === 'default' || !group.homeShareable) continue;
+          if (targetWindow.confirm(`Also allow holders of the Home access key at ${homeOrigin} to read “${group.label}” and its shared history?`)) groups.push(group.id);
+        }
+        if (groups.length > 8) throw new Error('Choose up to seven additional groups per Home connection.');
         const cas=createEvidenceExchange({post:payload=>reply(payload.type,payload),readNodes:hashes=>session.extensions.call('admission.sharing.readNodes',[hashes])});
         const onCas=event=>{const data=event.data;if(!closed && event.source===targetWindow.opener && event.origin===homeOrigin && data?.source===HOME_UNLOCK_SOURCE && data.logId===enrollment.logId && data.nonce===enrollment.nonce)cas.accept(data);};
         targetWindow.addEventListener('message',onCas);
@@ -180,7 +187,7 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
           targetWindow.addEventListener('message', onEvidence); request();
         });
         if (closed) throw new Error('Home enrollment cancelled.');
-        const result = await hydrateObservation(bridge.packet,{step:(packet,options)=>session.extensions.call('admission.sharing.verifyStep',[packet,options]),cancelVerification:token=>session.extensions.call('admission.sharing.cancelVerification',[token]),requestNodes:hashes=>cas.requestNodes(hashes),closed:()=>closed},()=>session.extensions.call('admission.sharing.enroll', [bridge]));
+        const result = await hydrateObservation(bridge.packet,{step:(packet,options)=>session.extensions.call('admission.sharing.verifyStep',[packet,options]),cancelVerification:token=>session.extensions.call('admission.sharing.cancelVerification',[token]),requestNodes:hashes=>cas.requestNodes(hashes),closed:()=>closed},()=>session.extensions.call('admission.sharing.enroll', [{ ...bridge, groups }]));
         stopCas?.();
         if (result?.bridgeId !== enrollment.id) throw new Error('Home bridge acknowledgement mismatch.');
         if (closed) return;

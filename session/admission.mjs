@@ -1,3 +1,5 @@
+import { attachAttachments } from './attachments.mjs';
+import { homeRecoveryActions, setHomeRecoveryKey } from './home-recovery.mjs';
 import { removeHomeDevice } from './home-device-removal.mjs';
 import { pendingAuthorityProposals } from './authority-proposals.mjs';
 import { HOME_INITIALIZATION_DOMAIN, homeAuthorityPolicy, homeInitializationPayload, validHomeAuthorityPolicy, validHomeOutbox } from '../contract/home-setup.mjs';
@@ -7,7 +9,7 @@ import { HOME_INITIALIZATION_DOMAIN, homeAuthorityPolicy, homeInitializationPayl
 // ML-DSA-65 attestation (`signHostAttestationV2`), and an online administrator admits it
 // atomically via `session.admitMember(...)` (which updates `$admission` AND seals
 // HPKE lockboxes into `$keys` in one public-control operation).
-import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, pendingGroupRemovals, normalizeGroupDeclaration, removeMemberRotating } from './groups.mjs';
+import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, normalizeGroupDeclaration } from './groups.mjs';
 import {
   authorityCommandId, bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
   decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, isValidSemver, operationIdDigest,
@@ -1045,8 +1047,10 @@ export function createAdmission(session, {
       denied: me === null && !wasMember && removedOnLog(),
       keyrings,
       /** A passkey this page knows (a keyring member) could let this waiting device in now. */
-      keyringUnlock: keyringPolicy && keyrings.length > 0 && phase === 'waiting-admission',
-      passkeyUnlock: keyringPolicy && !sharingAccount && keyrings.length>0 && phase==='waiting-admission',
+      homeRecoveryEnabled: rawMembers.some(m => m.subject === 'keyring' && m.reader &&
+        m.publicKey === session.topic('$authority')?.recovery?.key),
+      keyringUnlock: keyringPolicy && keyrings.some(k => k.scope !== 'recovery') && phase === 'waiting-admission',
+      passkeyUnlock: keyringPolicy && !sharingAccount && keyrings.some(k=>k.scope!=='recovery') && phase==='waiting-admission',
       /** Configured receive route; its current source proof is still checked at unlock. */
       homeSharing: sharingSources.length>0 && Object.values(session.topic('$keys')?.receiveBridges ?? {}).some(row=>!row.revoked && admission.observationSources?.[row.bridge.source]),
       /** This administrator device can set up passkey unlock (attested private page, not paranoid, flat keys). */
@@ -1562,16 +1566,11 @@ export function createAdmission(session, {
         // pending `agents: false` group requests after admissions land).
         if (hasCurrentKey && session.genesis.privateLog) {
           const sealed = scopes.has('control') && typeof session.backfillMissingEpochBoxes === 'function'
-            ? await session.backfillMissingEpochBoxes({ excludeMembers: pendingGroupRemovals(session) }).catch(() => 0)
+            ? await session.backfillMissingEpochBoxes().catch(() => 0)
             : 0;
-          let grouped = await groupDuties(session).catch(() => 0);
+          const grouped = await groupDuties(session).catch(() => 0);
           if (sealed > 0 || grouped > 0) await syncWithHost().catch(() => {});
-          // After syncing, resolve confirmed removal requests or retry one that collided with a
-          // concurrent epoch rotation (bounded to 2 follow-up passes).
-          for (let pass = 0; pass < 2 && grouped > 0 && Object.keys(groupRequests(session)).length > 0; pass++) {
-            grouped = await groupDuties(session).catch(() => 0);
-            if (grouped > 0) await syncWithHost().catch(() => {});
-          }
+
         }
       }
       lastError = null;
@@ -1751,21 +1750,25 @@ export function createAdmission(session, {
     throw failure('KEYRING_SECRET_INVALID', 'The passkey returned no usable secret.');
   }
 
+  // The effective roster omits a disabled recovery credential. Its membership record and
+  // old boxes still need removal and rotation when replacing or disabling the credential.
+  const recordedKeyrings = () => keyedMapEntries(session.topic('$admission')?.members ?? {})
+    .map(([publicKey, member]) => ({ ...member, publicKey })).filter(isKeyringMember);
+
   async function removeKeyrings(scope = null, publicKey = null) {
     if (publicKey !== null) {
       if (!SIGNING.test(publicKey)) throw failure('MEMBER_KEY_INVALID');
-      const current = roster().members.find(member => member.publicKey === publicKey);
+      const current = recordedKeyrings().find(member => member.publicKey === publicKey);
       if (!current && roster().admission?.removed?.includes(publicKey)) return [publicKey];
       if (!current || !isKeyringMember(current) || (scope !== null && keyringScopeOf(current) !== scope)) {
         throw failure('KEYRING_NO_MATCH', 'The recorded keyring is missing from this page.');
       }
     }
     const removed = [];
-    for (const member of roster().members.filter(isKeyringMember)) {
+    for (const member of recordedKeyrings()) {
       if ((publicKey !== null && member.publicKey !== publicKey) || (scope !== null && keyringScopeOf(member) !== scope)) continue;
-      const removal = await removeMemberRotating(session, member.publicKey, { rotateEpoch: session.genesis.privateLog });
-      if (removal.pending) throw failure('KEYRING_REMOVAL_PENDING', removal.note);
-      await acceptedAccessChange(removal.operation);
+      if (session.topic('$authority')?.recovery?.key === member.publicKey) await setHomeRecoveryKey(session, null);
+      await acceptedAccessChange(await session.removeMember(member.publicKey, { rotateEpoch: session.genesis.privateLog }));
       removed.push(member.publicKey);
     }
     if (removed.length && typeof onEpochRotated === 'function') {
@@ -1797,6 +1800,7 @@ export function createAdmission(session, {
       if (!keyring) { await syncWithHost().catch(() => {}); keyring = roster().members.find(m => m.publicKey === keys.publicKey && isKeyringMember(m)); }
       if (session.isMember(identity.publicKey)) return state;
       if (!keyring) throw failure('KEYRING_NO_MATCH', 'This passkey does not unlock this page. Use the passkey you set up for it, or wait for your agent or another device.');
+      if (keyringScopeOf(keyring) === 'recovery') throw failure('KEYRING_RECOVERY_FLOW_REQUIRED', 'Use Home recovery to restore this browser.');
       const policy = roster().admission ?? {};
       if (paranoidOf(policy)) throw failure('KEYRING_PARANOID', 'This page is in paranoid mode: an administrator approves each device.');
       if ((policy.removed ?? []).includes(identity.publicKey)) throw failure('KEYRING_REMOVED', 'This browser was removed from the page.');
@@ -1888,6 +1892,19 @@ export function createAdmission(session, {
   }
 
   const actions = {
+    ...(session.genesis.privateLog && peers.syncEndpoint && store?.keys
+      ? attachAttachments(session, { endpoint: peers.syncEndpoint, sync: syncWithHost, signal: lifetime.signal }) : {}),
+    ...homeRecoveryActions(session, {
+      recordedKeyrings, backup: peers.recoveryBackup,
+      ownerAttestation: async () => {
+        if (subject !== 'device') throw failure('KEYRING_OWNER_ONLY');
+        const proof = await enrollmentProof({pageId: session.applicationId ?? applicationId, identity, wrapKey: wrapKey.publicKey, now});
+        return verifiedAttestation(await peers.enroll(record(proof)));
+      },
+      enroll: bytes => actions['admission.keyring.enroll'](bytes, { scope: 'recovery' }),
+      remove: publicKey => removeKeyrings('recovery', publicKey),
+      sync: syncWithHost,
+    }),
     /**
      * Declare a key group by label (`session/groups.mjs`): create or reconcile it, or, when this
      * device may not hold it, leave a sealed request that materializes on the owner's next visit.
@@ -1935,16 +1952,14 @@ export function createAdmission(session, {
     async 'admission.remove'(publicKey) {
       return administer(async () => {
         if (publicKey === identity.publicKey) throw failure('ADMISSION_SELF_REMOVAL', 'Remove this device from another administrator device.');
-        // `removeMember` records the key in `$admission.admission.removed` itself (item-level). A key
-        // group this device must not rotate (it does not hold it) defers the removal to its holders.
-        const removal = await removeMemberRotating(session, publicKey, { rotateEpoch: session.genesis.privateLog });
-        if (removal.pending) return { pending: publicKey, groups: removal.groups, note: removal.note };
-        await acceptedAccessChange(removal.operation);
+        await acceptedAccessChange(await session.removeMember(publicKey, { rotateEpoch: session.genesis.privateLog }));
+        const pendingRotations = Object.entries(session.keysState().groups)
+          .filter(([, group]) => group.minimumWriteEpoch > group.currentEpoch).map(([id]) => id);
         const epoch = session.currentEpoch();
         if (typeof onEpochRotated === 'function') {
           try { await onEpochRotated({ epoch, reason: 'removed', publicKey }); } catch {}
         }
-        return { removed: publicKey, epoch };
+        return { removed: publicKey, epoch, pendingRotations };
       });
     },
     /**
@@ -1960,13 +1975,9 @@ export function createAdmission(session, {
           (m.subject || 'device') === 'device').map(m => m.publicKey);
         if (devices.includes(identity.publicKey)) throw failure('ADMISSION_SELF_REMOVAL', 'Remove your own account\'s devices from another administrator\'s device.');
         if (!devices.length) throw failure('ACCOUNT_UNKNOWN', 'No device of that account is a member of this page.');
-        const pending = [];
         for (const publicKey of devices) {
-          const removal = await removeMemberRotating(session, publicKey, { rotateEpoch: session.genesis.privateLog });
-          if (removal.pending) pending.push(publicKey);
-          else await acceptedAccessChange(removal.operation);
+          await acceptedAccessChange(await session.removeMember(publicKey, { rotateEpoch: session.genesis.privateLog }));
         }
-        if (pending.length) return { accountId, removed: devices.filter(pk => !pending.includes(pk)), pending, note: 'Devices holding a key group this device must not rotate are removed on the owner\'s next visit.' };
         const epoch = session.currentEpoch();
         if (typeof onEpochRotated === 'function') {
           try { await onEpochRotated({ epoch, reason: 'removed', publicKey: devices.at(-1) }); } catch {}
@@ -1986,7 +1997,12 @@ export function createAdmission(session, {
       if (on === undefined || on === null) return { paranoid: paranoidOf(roster().admission) };
       if (typeof on !== 'boolean') throw failure('PARANOID_INPUT_INVALID', 'Paranoid mode takes on or off.');
       return administer(async () => {
+        if (on && paranoidOf(roster().admission)) return { paranoid: true };
         if (on && (roster().mode ?? 'attested') === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
+        if (on && session.topic('$authority')?.recovery) {
+          const policy = await session.authority.query({kind:'controllers'});
+          if (!policy.controllers.includes(identity.publicKey)) throw Error('A Home manager must retire the existing recovery methods before switching to Paranoid Mode.');
+        }
         const updates = on
           ? [{ topic: '$admission', input: { action: 'setMode', mode: PARANOID_ON_LOG } }]
           : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }];
@@ -2190,15 +2206,24 @@ export function createAdmission(session, {
         return {source};
       });
     },
-    async 'admission.sharing.enroll'({id,source,sourceGroup,packet}) {
+    async 'admission.sharing.enroll'({id,source,sourceGroup,packet,groups = ['default']}) {
+      if (!Array.isArray(groups) || !groups.includes('default') || groups.length > 8 ||
+          new Set(groups).size !== groups.length || groups.some(group =>
+            typeof group !== 'string' || (group !== 'default' && (!/^[0-9a-f]{64}$/u.test(group) ||
+              !session.groups.hasKey(group, session.groups.currentEpoch(group)))) ||
+            session.keysPolicy(group).history === 'from-join')) {
+        throw failure('SHARING_GROUP_UNAVAILABLE', 'Select up to seven private groups with shared history that this device can unlock.');
+      }
       await actions['admission.sharing.configure']({source});
       return administer(async()=>{
         const existing=session.topic('$keys')?.receiveBridges || {};
-        for(const row of Object.values(existing))if(!row.revoked && row.bridge.id!==id && row.bridge.source===source && row.bridge.sourceEpoch.group===sourceGroup)
+        for(const row of Object.values(existing))if(!row.revoked && row.bridge.id!==id && row.bridge.source===source && (row.bridge.sourceRecipient.enrollment ? 'recovery' : row.bridge.sourceRecipient.group)===sourceGroup)
           await acceptedAccessChange(await session.revokeReceiveBridge(row.bridge.id));
         const debt=await session.keysNeedsRotation();
-        for(const group of debt.staleGroups || [])await acceptedAccessChange((await session.rotateEpoch({group})).operation);
-        await session.prepareReceiveBridge({id,source,sourceGroup,packet,groups:['default']});
+        for (const group of debt.staleGroups ?? []) {
+          if (session.groups.hasKey(group)) await acceptedAccessChange((await session.rotateEpoch({group})).operation);
+        }
+        await session.prepareReceiveBridge({id,source,sourceGroup,packet,groups});
         await syncWithHost().catch(()=>{});
         return {bridgeId:id};
       });
@@ -2211,7 +2236,12 @@ export function createAdmission(session, {
     'admission.sharing.releasePrepared': transfer=>session.observations.releasePrepared(transfer),
     'admission.sharing.readNodes': hashes => session.observations.readNodes(hashes),
     async 'admission.sharing.bridge'({id}) {
-      return session.exportReceiveBridge(id);
+      try { return await session.exportReceiveBridge(id); }
+      catch (error) {
+        if ((error?.code ?? error?.message) !== 'RECEIVE_BRIDGE_EPOCH_CHANGED') throw error;
+        await syncWithHost();
+        return session.exportReceiveBridge(id);
+      }
     },
     async 'admission.sharing.unlock'({capsule,sourcePacket,source,generation,packet,requestId}) {
       // A newer authority packet may retract the grant while the encrypted capsule is in flight.
@@ -2251,9 +2281,14 @@ export function createAdmission(session, {
           const existing=roster().members.find(member=>member.publicKey===keys.publicKey);
           if(existing) {
             if(!isKeyringMember(existing) || keyringScopeOf(existing)!==which)throw failure('KEYRING_SCOPE_MISMATCH');
+            if (which === 'recovery') await addKeyringToGroups(keys.publicKey);
             return {keyring:keys.publicKey,scope:which,created:false};
           }
-          if(!state.keyringEnroll) {
+          // A recovery kit is enrolled by a native Home manager. It does not use host-attested
+          // passkey admission, so a private Home may keep a user-held code in Paranoid Mode.
+          const nativeRecovery = which === 'recovery' && state.privateLog && state.administrator &&
+            session.topic('$authority')?.recovery?.key === keys.publicKey;
+          if(!state.keyringEnroll && !nativeRecovery) {
             requireAdmin();
             throw failure('KEYRING_UNAVAILABLE','Passkey unlock needs an attested private page outside paranoid mode, with flat key distribution.');
           }

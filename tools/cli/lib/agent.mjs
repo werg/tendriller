@@ -551,9 +551,8 @@ export async function runAgent(workspace, {
       entry.releaseRetainer = attachReleaseRetainer(owner.session, {
         ...(typeof context.page?.directory === 'string' ? { spool: fileReleaseSpool(releaseSpoolDirectory(context.page.directory)) } : {}),
         ...(hostMirror ? { mirror: hostMirror } : {}), signal: pageSignal });
-      // Private releases: pinned here, and republished under a rotated epoch (a removed member cannot open the next one).
+      // Keep locally held confidential releases available over the peer link.
       entry.privateReleaseKeeper = attachPrivateReleaseKeeper(owner.session, {
-        ...(hostMirror ? { mirror: hostMirror } : {}),
         signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) });
       // As the page's signed-frontier signer, close history over each published release so the host serves it.
       entry.frontierCloser = attachFrontierCloser(owner.session, { signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) });

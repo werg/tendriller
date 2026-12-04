@@ -1,7 +1,5 @@
 // Unified lazy-pull P2P media & attachment helper over Chronolog `session.content`.
-// Never stuffs large blobs into eager CAS or host R2 storage: chunks are encrypted under
-// epoch keys (for private logs) or hash-addressed (for public logs) and pulled on demand
-// from local OPFS/SQLite cache or connected peers.
+// Private attachments retain ciphertext on the blind mirror. Bytes are pulled on demand.
 
 const HEX_SHA256 = /^[0-9a-f]{64}$/u;
 
@@ -31,12 +29,18 @@ export async function putMedia(session, input, {
   mediaType,
   name,
   pin = false,
+  group,
+  durability = 'mirrored',
   signal,
 } = {}) {
   if (typeof session?.content?.put !== 'function') {
     throw Object.assign(new Error('Session does not expose unified session.content.put'), { code: 'CONTENT_UNSUPPORTED' });
   }
   const effectiveVisibility = visibility ?? (session?.genesis?.privateLog === false ? 'public' : 'private');
+  const attachmentId = effectiveVisibility === 'private' && durability === 'mirrored' && session.extensions
+    ? Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('')
+    : undefined;
+  const retention = attachmentId ? { durability, attachmentId } : { durability: 'peer-only' };
   let ref, byteLength, effectiveType, effectiveName;
   if (typeof Blob !== 'undefined' && input instanceof Blob && typeof input.stream === 'function' && effectiveVisibility === 'private' && !deduplicate) {
     // Private, non-deduplicated content streams the Blob's chunks without holding the whole file
@@ -45,7 +49,8 @@ export async function putMedia(session, input, {
     effectiveName = name ?? (typeof input.name === 'string' && input.name ? input.name : undefined);
     byteLength = input.size;
     ref = await session.content.put(input.stream(), {
-      visibility: effectiveVisibility,
+      ...retention, visibility: effectiveVisibility,
+      ...(group ? { group } : {}),
       mediaType: effectiveType,
       totalBytes: byteLength,
       ...(signal ? { signal } : {}),
@@ -56,7 +61,8 @@ export async function putMedia(session, input, {
     effectiveName = name ?? normalized.name ?? undefined;
     byteLength = normalized.bytes.byteLength;
     ref = await session.content.put(normalized.bytes, {
-      visibility: effectiveVisibility,
+      ...retention, visibility: effectiveVisibility,
+      ...(group ? { group } : {}),
       deduplicate,
       mediaType: effectiveType,
       ...(signal ? { signal } : {}),
@@ -66,6 +72,7 @@ export async function putMedia(session, input, {
     await session.content.pin(ref);
   }
   return Object.freeze({
+    ...(attachmentId ? { attachmentId } : {}),
     v: 1,
     visibility: effectiveVisibility,
     mediaType: effectiveType,
@@ -216,7 +223,7 @@ export function mountMediaGallery({
     status.textContent = `Storing ${file.name} locally (${Math.ceil(file.size / 1024)} KiB)…`;
     try {
       const mediaRef = await putMedia(session, file, { visibility, name: file.name, mediaType: file.type || 'application/octet-stream' });
-      status.textContent = `Stored ${file.name} (${mediaRef.visibility === 'private' ? 'encrypted P2P' : 'public hash-addressed P2P'}).`;
+      status.textContent = `Saved ${file.name} on this device.`;
       await onUpload?.(mediaRef);
     } catch (err) {
       status.textContent = `Upload failed: ${err?.message ?? String(err)}`;
@@ -225,7 +232,16 @@ export function mountMediaGallery({
     }
   });
 
+  let revision = 0;
+  const timers = new Set();
+  function stopStatusUpdates() {
+    revision++;
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+  }
   async function render(nextRefs) {
+    stopStatusUpdates();
+    const currentRevision = revision;
     const items = Array.isArray(nextRefs) ? nextRefs : [];
     const frag = document.createDocumentFragment();
     for (const ref of items) {
@@ -234,6 +250,35 @@ export function mountMediaGallery({
       title.textContent = ref.name || mediaCacheKey(ref).slice(0, 16);
       const meta = document.createElement('small');
       meta.textContent = ` · ${ref.visibility === 'private' ? 'Encrypted P2P' : 'Public P2P'} · ${Math.ceil((ref.bytes ?? 0) / 1024)} KiB`;
+      if (ref.attachmentId) {
+        const size = Math.ceil((ref.bytes ?? 0) / 1024);
+        const label = { 'storage-full': 'Page storage is full · saved on this device', 'access-required': 'Upload needs write access · saved on this device', available: 'Ready for your other devices', 'saved-locally': 'Saved on this device · upload pending', unconfirmed: 'Availability unconfirmed', unretained: 'Released' };
+        const retry = document.createElement('button');
+        retry.type = 'button'; retry.textContent = 'Retry upload'; retry.hidden = true;
+        retry.onclick = async () => {
+          retry.disabled = true;
+          try { await session.extensions.call('attachments.retry', [ref.attachmentId]); await refresh(); }
+          catch (error) { status.textContent = error.message; }
+          finally { retry.disabled = false; }
+        };
+        card.append(retry);
+        async function refresh(delay = 1000) {
+          let value;
+          try { value = await session.extensions.call('attachments.status', [ref.attachmentId]); }
+          catch { value = 'unconfirmed'; }
+          if (currentRevision !== revision) return;
+          meta.textContent = ` · ${label[value] ?? label.unconfirmed} · ${size} KiB`;
+          retry.hidden = value !== 'storage-full' && value !== 'access-required';
+          if (value === 'saved-locally' || value === 'unconfirmed' || !retry.hidden) {
+            const timer = setTimeout(() => {
+              timers.delete(timer);
+              void refresh(Math.min(60000, delay * 2));
+            }, delay);
+            timers.add(timer);
+          }
+        }
+        void refresh();
+      }
       const loadBtn = document.createElement('button');
       loadBtn.type = 'button';
       loadBtn.textContent = 'Load';
@@ -269,7 +314,14 @@ export function mountMediaGallery({
         const rm = document.createElement('button');
         rm.type = 'button';
         rm.textContent = 'Remove';
-        rm.onclick = () => void onRemove(ref);
+        rm.onclick = async () => {
+          rm.disabled = true;
+          try {
+            await onRemove(ref);
+            if (ref.attachmentId) await session.extensions.call('attachments.release', [ref.attachmentId]);
+          } catch (error) { status.textContent = error.message; }
+          finally { rm.disabled = false; }
+        };
         card.append(rm);
       }
       card.append(preview);
@@ -282,6 +334,6 @@ export function mountMediaGallery({
   return Object.freeze({
     element: wrap,
     update: render,
-    destroy() { cache.destroy(); wrap.remove(); },
+    destroy() { stopStatusUpdates(); cache.destroy(); wrap.remove(); },
   });
 }

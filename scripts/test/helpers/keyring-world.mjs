@@ -31,21 +31,25 @@ export const until = async (predicate, label, timeoutMs = 20_000) => {
   }
 };
 
-export async function keyringWorld({ privateLog = true } = {}) {
+export async function keyringWorld({ privateLog = true, nativeHome = false, recoveryBackup } = {}) {
   const host = await createAdmissionHost();
   const opened = [];
   async function participant({ principal = owner, subject = 'device', create = true, signer, admissionOptions = {} } = {}) {
     const store = new MemoryStore();
     const device = await openApplicationDevice({ store, create: true, ...(signer ? { managedSigner: signer } : {}) });
-    const peers = host.client(principal);
+    const peers = { ...host.client(principal), ...(recoveryBackup ? {recoveryBackup} : {}) };
     const genesis = await openPageGenesis({
       store: device.store, identity: device.identity, wrapKey: device.wrapKey,
       peers, applicationId: host.state.applicationId, create, imports, topics, privateLog,
+      ...(nativeHome ? { nativeAuthority: { format: 'chronolog-authority/v1', threshold: 1, controllers: [device.identity.publicKey] } } : {}),
     });
     const session = await createApplicationSession({
-      device, definition, genesis: genesis.genesisBytes, casNodes: genesis.casNodes, publicOps: genesis.publicOps,
+      device, definition, genesis: genesis.genesisBytes, casNodes: genesis.casNodes,
       ...(genesis.epoch0Key ? { epochKeys: new Map([[0, genesis.epoch0Key]]) } : {}),
     });
+    if (genesis.publicOps.length || genesis.checkpoints?.length) {
+      await session.mergeFacts({publicOps:genesis.publicOps, evidence:genesis.checkpoints ?? [], encryptedEnvelopes:[], casNodes:[], retentions:[]});
+    }
     const admission = createAdmission(session, { peers, wrapKey: device.wrapKey, store: device.store, subject, memberIntervalMs: 50, waitingIntervalMs: 20, ...admissionOptions });
     const value = { device, session, admission, peers, close: async () => { admission.close(); await session.close(); } };
     opened.push(value);

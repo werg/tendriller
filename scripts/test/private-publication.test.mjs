@@ -9,7 +9,7 @@ import { MemoryBytesStore, verifyClaim } from '@chronolog/peer-session/kernel';
 import { createBytesStoreCasMirrorStore, createCasMirrorClient, createCasMirrorHandler } from '@chronolog/peer-session/mirror';
 import {
   attachPrivateReleaseKeeper, collectDecryptedPublications, openPrivateRelease, privateReleaseRoots, privateReleaseTreeRoot,
-  publishPrivateRelease, republishPrivateReleases, resolveEncryptedBranch,
+  publishPrivateRelease, resolveEncryptedBranch,
 } from '../../session/private-publication.mjs';
 
 const enc = s => new TextEncoder().encode(s);
@@ -123,7 +123,7 @@ describe('private releases', () => {
     }
   });
 
-  it('after a removal rotates the epoch, the agent republishes and the removed member cannot open the next release', async () => {
+  it('removal wraps the current release key without changing the branch or uploading ciphertext', async () => {
     const mirror = await startMirror();
     const { gen, agent, member, other } = await page();
     let sMember, sOther;
@@ -139,16 +139,12 @@ describe('private releases', () => {
 
       const removed = await agent.removeMember(member.identity.publicKey, { rotateEpoch: true });
       assert.equal((await removed.materialized()).outcome, 'accepted');
-      const keeper = attachPrivateReleaseKeeper(agent, { mirror: mirror.client });
-      const kept = await keeper.keepNow();
-      keeper.close();
-      assert.equal(kept.republished, 1);
-      assert.deepEqual(await republishPrivateReleases(agent, { mirror: mirror.client }), []);
       await sync();
 
       const next = sOther.topic(privatePublicationsTopic('default')).branches.main.current;
-      assert.notEqual(next.treeRoot, first.treeRoot);
-      assert.ok(next.files.every(f => f.content.epoch === agent.currentEpoch('default')));
+      assert.equal(next.treeRoot, first.treeRoot);
+      assert.equal(next.opId, first.opId);
+      assert.ok(agent.keysState().groups.default.releaseKeys[first.files[0].content.epoch + '/' + first.files[0].content.releaseKey]);
       // A remaining member opens it; the removed member holds no key for the new epoch.
       assert.equal(dec((await openPrivateRelease(sOther, next)).files.get('app.mjs').bytes), dec(APP[1].bytes));
       await assert.rejects(openPrivateRelease(sMember, next), /CONTENT_READER_REQUIRED|CONTENT_KEY_MISSING/u);

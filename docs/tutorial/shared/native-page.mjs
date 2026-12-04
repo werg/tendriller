@@ -1,6 +1,7 @@
 // One optional page inside the workspace's single agent program.
 // Portable QuickJS-NG + sqlite-cas.wasm, and atomic `$admission` + `$keys` admission.
 import { bytesToHex, createApplicationSession, describeApplication, encodeSignedOperation, genesisLogId, hexToBytes, verifySignedOperation } from '@chronolog/peer-session';
+import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { createApplicationOwner } from '@chronolog/peer-session/worker';
 import { createNodeReducerHost } from '@chronolog/peer-session/native';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
@@ -125,10 +126,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
       signal: context.signal,
     });
     const epochKeys = opened.epoch0Key ? new Map([[0, opened.epoch0Key]]) : undefined;
-    const pageUrl = context.page?.pageUrl ?? context.page?.page_url ?? null;
-    const mirrorUrl = pageUrl
-      ? new URL('_tendril', pageUrl).href.replace(/\/+$/u, '')
-      : null;
+    const endpoint = context.host.peers.syncEndpoint;
     const hostForSession = acquireReducerHost();
     acquiredHost = true;
     session = await createApplicationSession({
@@ -136,7 +134,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
       applicationId: context.page.applicationId,
       genesis: opened.genesisBytes,
       casNodes: opened.casNodes,
-      ...(mirrorUrl ? { casMirrors: [mirrorUrl] } : {}),
+      ...(endpoint ? { casMirrors: [createCasMirrorClient(endpoint.baseUrl, {fetch: endpoint.fetch})] } : {}),
       ...(epochKeys ? { epochKeys } : {}),
       definition,
       reducerHost: hostForSession,

@@ -1,6 +1,7 @@
 import { createEvidenceExchange, hydrateObservation, withObservationEvidence } from './evidence-exchange.mjs';
 // Cross-origin delivery of verified group receive bridges. Keys stay in their owner Workers.
 const CHANNEL = 'tendriller-sharing/v1';
+const epochChanged = error => (error?.code ?? error?.message ?? error) === 'RECEIVE_BRIDGE_EPOCH_CHANGED';
 const HEX = /^[0-9a-f]{64}$/u;
 const SIGNING_KEY = /^[0-9a-f]{3904}$/u, WRAP_KEY = /^[0-9a-f]{2368}$/u;
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
@@ -10,26 +11,35 @@ const secureOrigin = raw => {
   return u.origin;
 };
 
+const recipientProjection = sourceGroup => sourceGroup === 'recovery'
+  ? {kind:'query',topic:'$admission',input:{kind:'recoveryRecipient'}}
+  : {kind:'query',topic:'$keys',input:{kind:'currentEpoch',group:sourceGroup}};
+
 /** Public epoch evidence; the source group secret and recipient private key never leave the Worker. */
 export async function prepareHomeBridge(session, target) {
   if(!HEX.test(target))throw new Error('Target log required.');
   const visibility=await session.groups.visibility('homeAccess');
   if(!visibility?.canRead || visibility.everyone || !HEX.test(visibility.group??''))throw new Error('Private Home access group required.');
-  const sourceGroup=visibility.group;
-  const packet=await session.observations.prepare({kind:'query',topic:'$keys',input:{kind:'currentEpoch',group:sourceGroup}});
-  const epoch=packet.certificate.result?.value;
-  if(epoch?.group!==sourceGroup || epoch.rotateOnRemove!==true || !WRAP_KEY.test(epoch.recipientKey??'')){if(packet.transfer)await session.observations.releasePrepared(packet.transfer);throw new Error('Home access group must support rotating group receive keys.');}
+  const kit = (await session.query('$admission', {kind:'recoveryRecipient'}))?.value;
+  const sourceGroup = kit?.enrollment ? 'recovery' : visibility.group;
+  const packet = await session.observations.prepare(recipientProjection(sourceGroup));
+  const recipient = packet.certificate.result?.value;
+  const valid = sourceGroup === 'recovery' ? recipient?.enrollment === kit.enrollment : recipient?.group === sourceGroup && recipient.rotateOnRemove === true;
+  if (!valid || !WRAP_KEY.test(recipient?.recipientKey ?? '')) {
+    if (packet.transfer) await session.observations.releasePrepared(packet.transfer);
+    throw new Error('The Home recipient changed. Open Home and link this page again.');
+  }
   return {source:packet.certificate.source,sourceGroup,packet};
 }
 
-export function attachHomeSharingResponder({session,getPageBridge,isAllowedOrigin,requestDeviceAuthorization,targetWindow=globalThis}) {
+export function attachHomeSharingResponder({session,getPageBridge,isAllowedOrigin,requestDeviceAuthorization,unlockRecoveryInbox,targetWindow=globalThis}) {
   const peers=new Map();let closed=false,sending=false,again=false,sourceRevision=0,retryTimer;
   const post=(peer,payload)=>{if(!closed && !peer.cancelled && !peer.window.closed)peer.window.postMessage({channel:CHANNEL,nonce:peer.nonce,logId:peer.logId,...payload},peer.origin);};
   const forget=(id,peer)=>{peer.cancelled=true;peer.cas.close();peers.delete(id);};
   async function evidence(peer) {
     const packet=peer.cas.retain(await session.authority.prepare({kind:'authorized',generation:peer.generation,publicKey:peer.publicKey,wrapKey:peer.wrapKey,target:peer.logId,capability:'member'}));
     try {
-    const sourcePacket=peer.cas.retain(await session.observations.prepare({kind:'query',topic:'$keys',input:{kind:'currentEpoch',group:peer.sourceGroup}}));
+    const sourcePacket=peer.cas.retain(await session.observations.prepare(recipientProjection(peer.sourceGroup)));
     return {packet,sourcePacket};
     } catch(error) {await peer.cas.release(packet);throw error;}
   }
@@ -37,11 +47,11 @@ export function attachHomeSharingResponder({session,getPageBridge,isAllowedOrigi
     if(!SIGNING_KEY.test(d.device?.publicKey??'') || !WRAP_KEY.test(d.device?.wrapKey??''))return;
     if(!await isAllowedOrigin(event.origin,d.logId) || closed)return;
     const descriptor=await getPageBridge(event.origin,d.logId);
-    if(!descriptor || !HEX.test(descriptor.bridgeId??'') || !HEX.test(descriptor.sourceGroup??''))throw new Error('Enable this page’s Home receive bridge first.');
+    if(!descriptor || !HEX.test(descriptor.bridgeId??'') || !(descriptor.sourceGroup === 'recovery' || HEX.test(descriptor.sourceGroup??'')))throw new Error('Enable this page’s Home receive bridge first.');
     const key=event.origin+':'+d.nonce,old=peers.get(key);
     if(old) {
       if(old.window!==event.source || old.publicKey!==d.device.publicKey || old.wrapKey!==d.device.wrapKey)return;
-      if(!old.pending)post(old,{type:'bridge-request',id:old.bridgeId});
+      if(!old.pending && !old.delivery)post(old,{type:'bridge-request',id:old.bridgeId});
       return;
     }
     for(const [id,p] of peers)if(p.window.closed || p.window===event.source)forget(id,p);
@@ -74,7 +84,15 @@ export function attachHomeSharingResponder({session,getPageBridge,isAllowedOrigi
         const revision=sourceRevision;
         const projection=d.capsule?.packet?.certificate?.projection;
         if(projection?.kind!=='query' || projection.topic!=='$keys' || projection.input?.kind!=='receiveBridge' || projection.input.id!==peer.bridgeId)throw new Error('Unexpected receive bridge.');
-        const capsule=await hydrateObservation(d.capsule.packet,{step:(packet,options)=>session.observations.verifyStep(packet,options),cancelVerification:token=>session.observations.cancelVerification(token),requestNodes:hashes=>peer.cas.requestNodes(hashes),closed:()=>closed || peer.cancelled || peer.window.closed},()=>session.openReceiveBridge({target:peer.logId,capsule:d.capsule,device:{publicKey:peer.publicKey,wrapKey:peer.wrapKey,generation:peer.generation}}));
+        const deliver=()=>hydrateObservation(d.capsule.packet,{step:(packet,options)=>session.observations.verifyStep(packet,options),cancelVerification:token=>session.observations.cancelVerification(token),requestNodes:hashes=>peer.cas.requestNodes(hashes),closed:()=>closed || peer.cancelled || peer.window.closed},()=>session.openReceiveBridge({target:peer.logId,capsule:d.capsule,device:{publicKey:peer.publicKey,wrapKey:peer.wrapKey,generation:peer.generation}}));
+        let capsule;
+        try { capsule = await deliver(); }
+        catch (error) {
+          if (!String(error?.message).includes('RECEIVE_BRIDGE_RECOVERY_LOCKED') || !unlockRecoveryInbox) throw error;
+          post(peer,{type:'pending'});
+          if (!await unlockRecoveryInbox()) throw Error('Open Home recovery to unlock this linked page.');
+          capsule = await deliver();
+        }
         peer.cas.retain(capsule.authority);
         peer.cas.acknowledge(d.capsule.packet);
         post(peer,{type:'admission',capsule,...await evidence(peer)});
@@ -148,7 +166,16 @@ export function requestHomeSharing(session,homeUrl,{targetWindow=globalThis,home
               if(closed)throw new Error('Home authorization cancelled.');
               return session.extensions.call('admission.sharing.unlock',[{capsule:d.capsule,packet:d.packet,sourcePacket:d.sourcePacket,requestId:nonce}]);
             });
-          } catch(error){reportError(error);retryWork=setTimeout(()=>{retryWork=undefined;void drain();},1000);break;}
+          } catch(error) {
+            if (d.type === 'admission' && epochChanged(error)) {
+              cas.acknowledge(d.packet,d.sourcePacket,d.capsule?.authority);
+              queue.splice(index,1);
+              report('checking');
+              request();
+              continue;
+            }
+            reportError(error);retryWork=setTimeout(()=>{retryWork=undefined;void drain();},1000);break;
+          }
           cas.acknowledge(d.packet,d.sourcePacket,d.capsule?.authority);
           queue.splice(index,1);
           if(!admitted && d.type==='admission'){admitted=true;clearTimeout(timer);clearInterval(retry);report('ready');resolve({received:true});}
@@ -159,10 +186,17 @@ export function requestHomeSharing(session,homeUrl,{targetWindow=globalThis,home
         if(closed || event.source!==peer || event.origin!==origin || d?.channel!==CHANNEL || d.nonce!==nonce || d.logId!==logId)return;
         if(cas.accept(d))return;
         if(d.type==='pending'){report('waiting-approval');return;}
-        if(d.type==='error'){fail(new Error(d.message || 'Home authorization failed.'));return;}
+        if(d.type==='error'){
+          if (epochChanged(d.message)) report('checking');
+          else fail(new Error(d.message || 'Home authorization failed.'));
+          return;
+        }
         if(d.type==='bridge-request' && HEX.test(d.id??'')) {
           if(exporting)return;exporting=true;
-          void session.extensions.call('admission.sharing.bridge',[{id:d.id}]).then(async capsule=>{if(closed){if(capsule.packet?.transfer)await session.extensions.call('admission.sharing.releasePrepared',[capsule.packet.transfer]);return;}cas.retain(capsule.packet);peer.postMessage({channel:CHANNEL,type:'bridge',nonce,logId,capsule},origin);}).catch(fail).finally(()=>{exporting=false;});
+          void session.extensions.call('admission.sharing.bridge',[{id:d.id}]).then(async capsule=>{if(closed){if(capsule.packet?.transfer)await session.extensions.call('admission.sharing.releasePrepared',[capsule.packet.transfer]);return;}cas.retain(capsule.packet);peer.postMessage({channel:CHANNEL,type:'bridge',nonce,logId,capsule},origin);}).catch(error=>{
+            if (epochChanged(error)) report('checking');
+            else fail(error);
+          }).finally(()=>{exporting=false;});
           return;
         }
         if(!['admission','evidence'].includes(d.type) || !d.packet || !d.sourcePacket)return;

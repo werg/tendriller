@@ -12,6 +12,7 @@
  *   (checkout, portal, PAYG), agent credential management, Home pointer reassignment, OAuth/MCP
  *   revocation, and account deletion remain strictly owner-browser-only.
  */
+import { homeRecoveryBackup } from './home-recovery';
 import { hasAgentScope, type Principal } from './access';
 import { deleteAccountWithChecks } from './accounts/data';
 import { removeOwnedPage, setAutoDeleteArchived, setDefaultParanoid } from './accounts/pages-api';
@@ -95,6 +96,10 @@ export async function handleHomeAccountRequest(
   const actor = isOwnerBrowser ? `owner:${accountId}` : `agent:${(principal as Extract<Principal, { kind: 'agent' }>).agentId}`;
   const origin = publicBase(t.env);
 
+  if (sub === 'account/recovery-backup') {
+    requireOwnerBrowser();
+    return homeRecoveryBackup(t, req, accountId);
+  }
   if (sub === 'account/overview' && m === 'GET') {
     const limitParam = Number(url.searchParams.get('limit') || PAGE_LIST_MAX);
     const limit = Number.isFinite(limitParam) ? Math.max(1, Math.min(PAGE_LIST_MAX, Math.floor(limitParam))) : PAGE_LIST_MAX;

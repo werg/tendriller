@@ -47,6 +47,14 @@ export interface PeerSyncEndpoint {
 
 export interface PeersClient extends AuthorityClient {
   readonly syncEndpoint: PeerSyncEndpoint;
+  recoveryBackup(): Promise<{ readonly accountStorage: boolean; readonly passkeyStorage: boolean; readonly hosted: boolean; readonly passkey: boolean }>;
+  recoveryBackup(input:
+    | { action:'forget' | 'remove-hosted' | 'open-passkey'; enrollment:string }
+    | { action:'save-passkey'; enrollment:string; sealed:string }
+    | { action:'save-hosted'; enrollment:string; seed:string }
+    | { action:'open-hosted'; enrollment:string; attestation:import('./authority.mjs').AuthorityRecord }
+  ): Promise<{readonly saved?:boolean; readonly removed?:boolean; readonly sealed?:string; readonly box?:import('./key-envelope.mjs').KeyEnvelope}>;
+
   /** Immutable initial-page snapshot; reading it performs no host request. Null for clients without an injected snapshot. */
   readonly initialBootstrap: PeerBootstrap | null;
   /** Explicitly fetch current host configuration. Ordinary peer connection/recovery uses initialBootstrap. */

@@ -67,6 +67,7 @@ export interface ControlAdmissionPolicy {
   /** The std policy mode; `'paranoid'` is paranoid mode (docs/design/PARANOID_MODE.md). */
   readonly mode?: 'attested' | 'paranoid';
   readonly accounts?: readonly string[];
+  readonly removed?: readonly string[];
   readonly grant?: { readonly reader: boolean; readonly writer: boolean; readonly administrator: boolean };
   readonly invites?: readonly ControlInvite[];
   readonly groupPolicy?: { readonly revision?: number; readonly rules: readonly ControlGroupRule[] } | null;

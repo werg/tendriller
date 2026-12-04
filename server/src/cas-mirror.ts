@@ -31,7 +31,7 @@ import { fileKey } from './files';
 import { errorResponse, HttpError } from './http';
 import { immutableObject } from './immutable-cache';
 import { guessType } from './mime';
-import { getRetainedNode, hasRetainedNode, putRetainedNode } from './retained-cas';
+import { attachmentAvailable, attachmentRoot, getRetainedNode, hasRetainedNode, putRetainedNode } from './retained-cas';
 import { createTendrilBlindSyncStore } from './sync-store';
 import type { Tendril } from './tendril';
 
@@ -47,7 +47,7 @@ const MAX_MIRROR_CAS_NODES = CONTROL_CAS_LIMITS.maxNodes;
 const MAX_MIRROR_CAS_TOTAL_BYTES = CONTROL_CAS_LIMITS.maxTotalBytes;
 /** One sync-v3 request body (Chronolog's handler default): bounded so one call cannot monopolize the object. */
 const MAX_SYNC_REQUEST_BYTES = 8 * 1024 * 1024;
-export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox))$/u;
+export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:attachments|batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox))$/u;
 
 const SAFE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
@@ -94,7 +94,7 @@ function casNodePublic(t: Tendril, state: ControlState | null, hash: string): bo
     .some(row => (branches[row.branch || 'main']?.policy?.read?.mode ?? 'all') === 'all');
 }
 
-function createTendrilMirrorStore(t: Tendril, state: ControlState | null, principal: Principal): CasMirrorStore {
+function createTendrilMirrorStore(t: Tendril, state: ControlState | null, principal: Principal, attachment?: string): CasMirrorStore {
   const mailboxCas = state !== null && !state.genesis.privateLog && principalHasRole(t, state, principal, 'read');
   // Retained opaque nodes (a group's private release ciphertext, `retained-cas.ts`): readers only.
   const retainedReadable = state !== null && principalHasRole(t, state, principal, 'read');
@@ -126,7 +126,8 @@ function createTendrilMirrorStore(t: Tendril, state: ControlState | null, princi
 
     async putNode(hash, encodedNode) {
       // A node the retained sets reach goes to R2, never into the replayed control CAS.
-      if (await putRetainedNode(t, state, hash, encodedNode)) return;
+      if (await putRetainedNode(t, state, hash, encodedNode, attachment)) return;
+      if (attachment !== undefined) throw new HttpError(403, 'attachment_node_unreachable');
       if (t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) return;
       const stats = t.db.one<{ n: number; total: number }>('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(bytes)), 0) AS total FROM control_cas');
       if ((stats?.n ?? 0) >= MAX_MIRROR_CAS_NODES || (stats?.total ?? 0) + encodedNode.byteLength > MAX_MIRROR_CAS_TOTAL_BYTES) {
@@ -218,14 +219,25 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
   }
 
   const state = await readControlState(t);
+  const attachment = orig.searchParams.get('attachment') ?? undefined;
+  if (attachment !== undefined) {
+    if (!/^[0-9a-f]{64}$/u.test(attachment) || !state?.genesis.privateLog ||
+        (req.method !== 'HEAD' && principal.kind === 'page' && !allows(principal, 'page.write')) ||
+        !principalHasRole(t, state, principal, req.method === 'HEAD' ? 'read' : 'write') ||
+        !attachmentRoot(state, attachment)) return hardened(new Response(null, { status: 403 }), 'no-store');
+    if (req.method === 'HEAD' && sub === 'cas/attachments') {
+      return hardened(new Response(null, { status: attachmentAvailable(t, state, attachment) ? 200 : 404 }), 'no-store');
+    }
+    if (req.method !== 'POST' || sub !== 'cas/batch') return hardened(new Response(null, { status: 405 }), 'no-store');
+  }
   const servedTrees = readableServedTreeHashes(t, state, principal);
   const handler = createCasMirrorHandler({
-    store: createTendrilMirrorStore(t, state, principal),
+    store: createTendrilMirrorStore(t, state, principal, attachment),
     resolveMediaType: path => guessType(path),
     // Only a readable served `$publications` branch release tree renders as web content; others stay inert.
     isServableTree: treeHash => servedTrees.has(treeHash),
     authorizeWrite: (_r, kind) => kind === 'cas'
-      ? principalCanPublish(t, state, principal)
+      ? attachment !== undefined || principalCanPublish(t, state, principal)
       // Build and audit attestations are self-verifying signed records.
       : allows(principal, 'page.write') && !isAnonymousPrincipal(t, principal),
   });

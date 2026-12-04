@@ -95,6 +95,42 @@ describe('retained CAS', () => {
     } finally { await session.close(); }
   }, 180_000);
 
+  it('acknowledges a complete attachment and collects shared chunks after the last signed reference is released', async () => {
+    const { h, session } = await privatePage();
+    const base = h.page_url + '_tendril', fetcher = hostFetch(h);
+    const peers = { syncEndpoint: { baseUrl: base, fetch: fetcher } };
+    const id = '1'.repeat(64), other = '2'.repeat(64);
+    const head = (lease: string) => fetcher(base + '/cas/attachments?attachment=' + lease, { method: 'HEAD' });
+    const mirror = createCasMirrorClient(base, { fetch: (url, init) => fetcher(String(url) + '?attachment=' + id, init) });
+    try {
+      const ref = await session.content.put(new Uint8Array(180000), { visibility: 'private', deduplicate: true });
+      const nodes = await contentNodes(session, ref.id);
+      async function change(action: string, lease: string, root = ref.id) {
+        const op = await session.submit({ visibility: 'public', updates: [{ topic: '$retention', input: { action, id: lease, root } }] });
+        expect((await op.materialized()).outcome).toBe('accepted');
+        await synchronizeHost(session, peers);
+      }
+      await change('retain', id);
+      await change('retain', other);
+      expect((await head(id)).status).toBe(404);
+      expect(await mirror.pushSubgraph(ref.id, nodes.slice(0, 1))).toBe(true);
+      expect((await head(id)).status).toBe(404);
+      expect(await mirror.pushSubgraph(ref.id, nodes)).toBe(true);
+      expect((await head(id)).status).toBe(200);
+      // An already mirrored chunk cannot serve as an attachment manifest or keep itself alive.
+      const invalid = '3'.repeat(64), chunk = nodes[1]!.hash;
+      await change('retain', invalid, chunk);
+      expect((await head(invalid)).status).toBe(404);
+      await change('release', id);
+      expect((await head(id)).status).toBe(403);
+      expect((await head(other)).status).toBe(200);
+      await change('release', other);
+      await inDO(h.id, async t => { await collectRetainedCas(t, (await readControlState(t))!); });
+      expect((await where(h, ref.id)).retained).toBe(false);
+      expect((await where(h, chunk)).retained).toBe(false);
+    } finally { await session.close(); }
+  }, 180_000);
+
   it('keeps retained ciphertext in R2, serves it to readers only, and drops it when no set names it', async () => {
     const { h, session } = await privatePage();
     const peers = { syncEndpoint: { baseUrl: `${h.page_url}_tendril`, fetch: hostFetch(h) } };

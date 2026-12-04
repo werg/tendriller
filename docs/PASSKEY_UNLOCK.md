@@ -73,7 +73,7 @@ In the page owner the admission extension exposes `admission.keyring.status`, `a
 
 Personal and organization Homes use native controller-authorized device grants and group receive bridges. Home stores target descriptors in its encrypted `homeAccess` directory; it stores no per-page bearer secret or Home keyring signing identity. Account and page passkeys above remain independent standards adapters.
 
-An administrator explicitly links the target to Home's private access-group epoch. An authorized device can then verify the target bridge, receive keys encrypted to its exact wrapping key, and sign its own admission and durable key receipts while target peers are offline. An unknown device requires explicit controller approval in Home. Linking a child origin never authorizes that child to mint Home grants.
+An administrator links the target groups to Home. With Home recovery enabled, the link uses the enrolled recovery recipient and survives Home device rotation. A passkey, saved code, or opt-in account copy can unlock that recipient. An authorized device can then verify the target bridge, receive keys encrypted to its exact wrapping key, and sign its own admission and durable key receipts while target peers are offline. An unknown device requires explicit controller approval in Home. Linking a child origin never authorizes that child to mint Home grants.
 
 After Home's access-group epoch changes, the old bridge becomes unusable when participants learn the update. Renew the connection from a target administrator and Home device. Target rotation excludes retired receive permissions. Already delivered keys and plaintext remain disclosed; existing admitted browsers keep their local behavior under the maintained authority policy.
 

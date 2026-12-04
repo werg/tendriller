@@ -222,6 +222,9 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
     // The one fact path to the host: Chronolog sync-v3 (`connectHttpSync`) at `<base>/sync/{control,mailbox}`.
     syncEndpoint: Object.freeze({ baseUrl: prefix, ...(typeof syncFetch === 'function' ? { fetch: syncFetch } : {}) }),
     initialBootstrap: initialBootstrap === undefined ? null : validatePeerBootstrap(initialBootstrap),
+    recoveryBackup(input) {
+      return request('account/recovery-backup', input ? { method: 'POST', body: input } : undefined);
+    },
     async bootstrap() { return validatePeerBootstrap(await request('peers/bootstrap')); },
     async setBootstrap(value) { return validatePeerBootstrap(await request('peers/bootstrap', { method: 'PUT', body: validatePeerBootstrap(value) })); },
     async fetchSnapshot(options = {}) {

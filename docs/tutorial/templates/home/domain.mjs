@@ -321,7 +321,7 @@ export default {
     if (!input || !hex.test(input.logId)) return { ok: false, code: 'invalid_child' };
     const current = state?.[input.logId] ?? null;
     if ((current?.version ?? null) !== input.expected) return { ok: false, code: 'home_access_changed' };
-    if (input.action === 'prepare' && hex.test(input.bridgeId) && hex.test(input.sourceGroup) &&
+    if (input.action === 'prepare' && hex.test(input.bridgeId) && (input.sourceGroup === 'recovery' || hex.test(input.sourceGroup)) &&
         typeof input.origin === 'string' && originRe.test(input.origin) &&
         typeof input.pageId === 'string' && pageIdRe.test(input.pageId)) {
       const next = {

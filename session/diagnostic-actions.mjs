@@ -41,6 +41,7 @@ export const EXACT = Object.freeze({
   OBSERVATION_SOURCE_NOT_CONFIGURED: 'The target has no admission policy for this source. A target administrator must explicitly configure its allowed device source and roles before admission.',
   SHARING_SOURCE_NOT_CONFIGURED: 'This page has no maintained Home device policy for the supplied source. Link it from an authorized target administrator and the intended Home.',
   SHARING_BRIDGE_REQUIRED: 'Link this private page from Home using a verified receive bridge before requesting Home unlock.',
+  RECEIVE_BRIDGE_RECOVERY_LOCKED: 'Open Home and unlock the enrolled recovery method to finish opening this linked page.',
   RECEIVE_BRIDGE_UNAVAILABLE: 'The Home receive bridge is no longer live. Review its source authorization and renew the link with an authorized target administrator and Home key holder.',
   RECEIVE_BRIDGE_SOURCE_EPOCH_CHANGED: 'Home has rotated its access group. Renew the receive bridge with an authorized target administrator and a holder of the current Home access key.',
   RECEIVE_BRIDGE_DEVICE_UNAUTHORIZED: 'This exact device has no current Home authorization for the target. Review and endorse its device proposal in Home before unlocking.',

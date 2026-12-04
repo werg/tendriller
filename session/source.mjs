@@ -382,7 +382,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     const isPriv = await isPrivateLog();
     const group = isPriv ? await sourceGroup() : 'default';
     const ref = await session.content.put(bytes, isPriv
-      ? { visibility: 'private', deduplicate: true, mediaType, ...(group !== 'default' ? { group } : {}) }
+      ? { visibility: 'private', durability: 'peer-only', deduplicate: true, mediaType, ...(group !== 'default' ? { group } : {}) }
       : { visibility: 'public', mediaType });
     if (!isPriv) fresh.add(ref.hash);
     return ref;

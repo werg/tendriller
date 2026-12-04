@@ -8,6 +8,7 @@ import { createSourceRepo } from '@tendriller/core/source';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
+import { openHomeRecoveryDialog } from '@tendriller/kit/helpers/home-recovery';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
 import { mountDiagnosticsPanel } from '@tendriller/kit/helpers/diagnostics-panel';
@@ -1326,9 +1327,10 @@ unlockWrap.append(
   el('section.ds-card',
     el('div.ds-section-head', el('strong', 'Devices & passkeys')),
     el('p.ds-muted', { style: 'margin:0' },
-      'Add a passkey or link a second device so you can always get back into Home even if you turn off Cloud Steward.'),
+      'Set up Home recovery to open Home on a new device when your other devices are offline.'),
     el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
       el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => systemSheet.open('devices') }, icon('devices'), el('span', 'Manage devices & passkeys')),
+      el('button.ds-btn.secondary.sm', { type: 'button', id: 'personal-home-recovery', hidden: true, onclick: () => manageHomeRecovery('settings') }, 'Home recovery'),
     ),
   ),
   el('section.ds-card',
@@ -1490,7 +1492,7 @@ function renderStewardUi() {
     const stayBtn = el('button.ds-btn.ghost.sm', { type: 'button', dataset: { action: 'keep-steward-banner' }, onclick: () => void keepCloudSteward(stayBtn) }, 'Keep on board instead');
     stewardBannerSlot.replaceChildren(
       el('strong', 'Cloud Steward admitted this browser — ready to go peer-only E2EE?'),
-      el('p.ds-muted', { style: 'margin:0' }, 'Before removing Cloud Steward, we recommend adding a Passkey or a second device so you cannot lock yourself out. Removing it rotates Home keys in your browser so the host cannot read Home or auto-admit new devices.'),
+      el('p.ds-muted', { style: 'margin:0' }, 'Before removing Cloud Steward, we recommend adding a Passkey or a second device so you cannot lock yourself out. Removing it rotates Home keys in your browser. You can manage account recovery separately in Home recovery.'),
       el('div.home-bounce-actions', passkeyBtn, exitNowBtn, stayBtn),
     );
   } else {
@@ -1528,7 +1530,7 @@ function renderStewardUi() {
         badge('Peer-only E2EE', 'ok'),
       ),
       el('p.ds-muted', { style: 'margin:0' },
-        'Cloud Steward is off. The host cannot read Home or admit new devices for you — new devices join via Passkey, another online device, Trusted Backup Contacts, or your local agent.'),
+        'Cloud Steward is off. Use the recovery methods you enabled, another admitted device or your local agent to open Home on a new device.'),
       el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, reattachBtn),
     ));
   }
@@ -2845,11 +2847,16 @@ function recoveryHref(reason = 'locked') {
   return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
 }
 
+function manageHomeRecovery(mode) {
+  if (scopeParam !== 'account' || !session) return;
+  return openHomeRecoveryDialog({mode, enabled:admissionState?.homeRecoveryEnabled, configuration, session});
+}
+
 function renderAdmissionRecoveryBanner(state) {
   admissionState = state;
   const phase = state?.phase;
   renderStewardUi();
-  if (phase !== 'waiting-admission' && phase !== 'waiting-approval' && phase !== 'removed') {
+  if (!['waiting-admission','waiting-approval','waiting-keys','removed'].includes(phase)) {
     recoveryBannerSlot.replaceChildren();
     rebuildMergedPages();
     return;
@@ -2859,11 +2866,13 @@ function renderAdmissionRecoveryBanner(state) {
     : 'Waiting for access to your Home';
   const copy = phase === 'removed'
     ? 'This device no longer has access to Home. Re-open on another device, use your Passkey, or recover/replace Home.'
-    : 'Open Home on another already-admitted device, use your Passkey, or bring your local agent online. If you removed Cloud Steward and no longer have any device or Passkey, you can recover or replace Home.';
+    : state.homeRecoveryEnabled ? 'Choose Recover Home to use a recovery method you set up. Your other devices can stay offline.'
+    : 'Approve this browser on another Home device, use a configured passkey, or bring your local agent online.';
   recoveryBannerSlot.replaceChildren(
     el('strong', title),
     el('p.ds-muted', { style: 'margin:0' }, copy),
     el('div.home-bounce-actions',
+      ...(scopeParam === 'account' && state.homeRecoveryEnabled && phase !== 'removed' ? [el('button.ds-btn.sm', { type:'button', onclick: () => manageHomeRecovery('open') }, 'Recover Home')] : []),
       el('button.ds-btn.sm', { type: 'button', onclick: () => systemSheet.open('devices') }, icon('devices'), el('span', 'Devices & passkeys')),
       el('a.ds-btn.secondary.sm', { href: recoveryHref('locked'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Recover or replace Home')),
     ),
@@ -2908,6 +2917,7 @@ try {
   });
   window.addEventListener('pagehide', event => { if (!event.persisted) closeAuthorityStatus(); });
   scopeParam = configuration?.params?.scope || 'account';
+  document.getElementById('personal-home-recovery').hidden = scopeParam !== 'account';
   const bootTeamSlug = configuration?.params?.teamSlug || (scopeParam.startsWith('team:') ? scopeParam.slice('team:'.length) : '');
   shell.setSubtitle(
     scopeParam === 'account'
@@ -2936,6 +2946,15 @@ try {
     storage: pageStorage,
     pageUrl: configuration?.page_url || location.href,
     configuration,
+    onHomeRecovery: async () => {
+      const policy = await session.authority.query({kind:'controllers'});
+      const manager = policy?.controllers.includes(admissionState?.publicKey);
+      if (!manager && !admissionState?.homeRecoveryEnabled) {
+        toast('Set up recovery from another Home manager device first.');
+        return;
+      }
+      return manageHomeRecovery(manager && admissionState?.phase === 'admitted' ? 'settings' : 'open');
+    },
     onAttention: () => systemSheet.open('devices'),
     onAttentionEnd: () => { if (systemSheet.current === 'devices') systemSheet.close(); },
   });
@@ -2948,6 +2967,7 @@ try {
   attachHomeSharingResponder({
     session,
     getPageBridge,
+    unlockRecoveryInbox: () => manageHomeRecovery('inbox'),
     requestDeviceAuthorization,
     isAllowedOrigin: (origin, logId) => cachedLinks.some(item => item.origin === origin && item.log_id === logId),
   });

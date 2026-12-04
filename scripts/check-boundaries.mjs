@@ -14,7 +14,7 @@ const tooling = /(?:^|[/\\])tools(?:[/\\]|$)|(?:node_modules[/\\])(?:ws|@modelco
 // `@chronolog/peer-session` + deterministic `sqlite-cas.wasm` + QuickJS-NG WASM
 // without storing plaintext keys or plaintext application data at rest.
 const authorityImports = new Set([
-  'server/src/authority.ts', 'server/src/admissions.ts', 'server/src/host-attestation.ts',
+  'server/src/home-recovery.ts', 'server/src/authority.ts', 'server/src/admissions.ts', 'server/src/host-attestation.ts',
   'server/src/peer-publications.ts', 'server/src/sync-store.ts', 'server/src/cas-mirror.ts',
   'server/src/control-state.ts', 'server/src/control-replay.ts', 'server/src/control-snapshot.ts', 'server/src/mailbox.ts', 'server/src/bytes.ts',
   'server/src/app-snapshot.ts', 'server/src/history-archive.ts', 'server/src/retained-cas.ts', 'server/src/release-tree.ts',
