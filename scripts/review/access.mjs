@@ -20,7 +20,11 @@ export async function authorizeReview(context, access) {
   await page.goto(access.loginUrl);
   await page.locator('input[name="token"]').fill(access.code);
   await page.getByRole('button', { name: 'Open test account' }).click();
-  await page.waitForURL(origin + '/dashboard');
+  await page.waitForURL(url => url.origin === origin && ['/dashboard', '/dashboard/access'].includes(url.pathname));
+  if (new URL(page.url()).pathname === '/dashboard/access') {
+    await page.getByRole('button', { name: 'Manage each Tendril separately', exact: true }).click();
+    await page.waitForURL(url => url.origin === origin && url.pathname === '/dashboard');
+  }
   const discovery = await context.request.get(origin + '/.well-known/oauth-protected-resource/mcp');
   if (!discovery.ok()) throw Error('Protected resource discovery failed');
   const metadata = await discovery.json(), resource = origin + '/mcp';
