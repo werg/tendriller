@@ -28,7 +28,7 @@ import {
   readUpgradeWatchdog,
   rollbackToRelease,
 } from '../../session/upstream.mjs';
-import { buildOfficialTemplateManifest, listOfficialTemplates } from '../publish-official-templates.mjs';
+import { officialTemplateCreateArgs, buildOfficialTemplateManifest, listOfficialTemplates } from '../publish-official-templates.mjs';
 import { publicationFileHash } from '../../session/publication.mjs';
 import { analyzeTemplatePropagation, mergeUpstreamInGit } from '../../tools/cli/lib/upstream-merge.mjs';
 import { upstreamProofWorld } from './helpers/upstream-proof-world.mjs';
@@ -233,9 +233,9 @@ test('Phase 3: analyzeTemplatePropagation discovers multi-hop Official -> Org Te
   mkdirSync(join(wsDir, 'pages/official-hub'), { recursive: true });
   mkdirSync(join(wsDir, 'pages/acme-hub-template'), { recursive: true });
   mkdirSync(join(wsDir, 'pages/acme-app-1'), { recursive: true });
-  mkdirSync(join(wsDir, '.tendriller/pages'), { recursive: true });
+  mkdirSync(join(wsDir, '.tendriller/pages/official-id'), { recursive: true });
 
-  writeFileSync(join(wsDir, '.tendriller/pages/official-hub.json'), JSON.stringify({ bare_url: 'https://official-hub.tendriller.site/' }));
+  writeFileSync(join(wsDir, '.tendriller/pages/official-id/page.json'), JSON.stringify({ bare_url: 'https://official-hub.tendriller.site/' }));
   writeFileSync(join(wsDir, '.tendriller/pages/acme-hub-template.json'), JSON.stringify({ bare_url: 'https://acme-template.tendriller.site/' }));
   writeFileSync(join(wsDir, '.tendriller/pages/acme-app-1.json'), JSON.stringify({ bare_url: 'https://acme-app-1.tendriller.site/' }));
 
@@ -251,7 +251,7 @@ test('Phase 3: analyzeTemplatePropagation discovers multi-hop Official -> Org Te
 
   const descriptorFor = url => new URL(url).hostname === 'official-hub.tendriller.site'
     ? officialRelease.descriptor : organizationRelease.descriptor;
-  const prop = await analyzeTemplatePropagation({ dir: wsDir }, 'official-hub', {
+  const prop = await analyzeTemplatePropagation({ root: wsDir,config:{pages:{'official-hub':{id:'official-id'}}} }, 'official-hub', {
     fetcher: async url => jsonRes(descriptorFor(url)),
   });
   assert.equal(prop.downstreamCount, 2);
@@ -264,7 +264,7 @@ test('Phase 3: analyzeTemplatePropagation discovers multi-hop Official -> Org Te
 
   // Discovery remains useful, but neither an upstream URL nor an asserted revision
   // can authorize propagation when its independently replayable history is omitted.
-  const withheld = await analyzeTemplatePropagation({ dir: wsDir }, 'official-hub', {
+  const withheld = await analyzeTemplatePropagation({ root: wsDir,config:{pages:{'official-hub':{id:'official-id'}}} }, 'official-hub', {
     fetcher: async url => jsonRes({ ...descriptorFor(url), witness: undefined }),
   });
   assert.equal(withheld.downstreamCount, 2);
@@ -416,12 +416,12 @@ test('Item 5: QuickJS reducer dry-run blocks sealed topics, allows compatible up
   assert.deepEqual(sealed.blockedTopics, ['todos']);
 
   // 2. Compatible simulation -> compatible
-  const compat = await dryRunReducerUpgrade({ simulate: async () => ({ ok: true }) }, updatedReducers, { localReducers });
+  const compat = await dryRunReducerUpgrade({ simulate: async input => { assert.equal(input.updates[0].topic,'$reducers'); assert.deepEqual(input.updates[0].input.topics,updatedReducers.topics); return {ok:true,outcome:'accepted'}; } }, updatedReducers, { localReducers });
   assert.equal(compat.status, 'compatible');
   assert.equal(compat.compatible, true);
 
   // 3. Failing simulation -> incompatible (escalates to agent)
-  const incompat = await dryRunReducerUpgrade({ simulate: async () => ({ ok: false, error: 'column rename required' }) }, updatedReducers, { localReducers });
+  const incompat = await dryRunReducerUpgrade({ simulate: async () => ({ ok: false, outcome:'rejected', rejectionDetail: 'column rename required' }) }, updatedReducers, { localReducers });
   assert.equal(incompat.status, 'incompatible');
   assert.equal(incompat.compatible, false);
   assert.match(incompat.error, /column rename required/);
@@ -480,4 +480,43 @@ test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', ()
   assert.equal(normalizeUpstreamSpec({ url: 'file:///etc/passwd' }), null);
   const clean = normalizeUpstreamSpec({ url: 'https://user:secret@template.tendriller.site/path?token=1#frag' });
   assert.equal(clean?.url, 'https://template.tendriller.site/path');
+});
+
+test('reducer upgrade inspection uses real operation simulation and never changes the live registry',async t=>{
+  const {createApplicationSession,openApplicationDevice,createLogGenesis}=await import('@chronolog/peer-session');
+  const {MemoryBytesStore}=await import('@chronolog/peer-session/kernel');
+  const device=await openApplicationDevice({store:new MemoryBytesStore(),create:true});
+  const created=await createLogGenesis({creator:{publicKey:device.identity.publicKey},privateLog:false});
+  const session=await createApplicationSession({device,genesis:created.genesisBytes,casNodes:created.casNodes});
+  t.after(()=>session.close());
+  const original=session.topic('$reducers');
+  const result=await dryRunReducerUpgrade(session,{topics:{notes:{module:'chronolog/sql'}}},{localReducers:original});
+  assert.equal(result.compatible,true,result.error);
+  assert.deepEqual(session.topic('$reducers'),original);
+  const rejected=await dryRunReducerUpgrade(session,{topics:{notes:{module:'unavailable/module'}}},{localReducers:original});
+  assert.equal(rejected.compatible,false);
+});
+
+test('official publisher uses supported creation options and canonical workspace page records',async()=>{
+  const {officialTemplateCreateArgs,readOfficialPageMetadata}=await import('../publish-official-templates.mjs');
+  const {parseArgs}=await import('../../tools/cli/lib/args.mjs');
+  const args=officialTemplateCreateArgs({id:'home',slug:'template-home',title:'Official Home'});
+  const parsed=parseArgs(args);
+  assert.equal(parsed.cmd,'page');assert.deepEqual(parsed.args,['new','template-home']);
+  assert.equal(parsed.flags['open-write'],'false');assert.equal(parsed.flags.authority,'open');
+  const dir=mkdtempSync(join(tmpdir(),'official-record-'));
+  try{
+    writeFileSync(join(dir,'tendriller.json'),JSON.stringify({pages:{'template-home':{id:'abcdefgh2345'}}}));
+    mkdirSync(join(dir,'.tendriller/pages/abcdefgh2345'),{recursive:true});
+    const meta={id:'abcdefgh2345',page_url:'https://template.example/',application:{id:'a'.repeat(64)}};
+    writeFileSync(join(dir,'.tendriller/pages/abcdefgh2345/page.json'),JSON.stringify(meta));
+    assert.deepEqual(readOfficialPageMetadata(dir,'template-home'),meta);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+
+test('official creation arguments pass the real executable flag gate',()=>{
+  const args=officialTemplateCreateArgs({id:'home',slug:'template-home',title:'Official Home'});
+  try {execFileSync(process.execPath,['tools/cli/bin/tendril.mjs',...args,'--workspace','/nonexistent-official-publisher-test'],{stdio:'pipe'});assert.fail('expected absent workspace');}
+  catch(error){assert.doesNotMatch(String(error.stderr),/does not accept|needs a value|Invalid arguments/);}
 });
