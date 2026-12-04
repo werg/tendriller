@@ -7,9 +7,9 @@ test('Home proposals bind the exact source, canonical command and optional diges
   const parsed=homeAuthorityProposal(source,JSON.stringify(value));
   assert.match(parsed.generation,/^[0-9a-f]{64}$/u);
   assert.deepEqual(homeAuthorityProposal(source,parsed),parsed);
-  assert.throws(()=>homeAuthorityProposal('c'.repeat(64),value),/another Home/);
-  assert.throws(()=>homeAuthorityProposal(source,{...parsed,generation:'d'.repeat(64)}),/digest/);
-  assert.throws(()=>homeAuthorityProposal(source,{...value,unreviewed:true}),/Unexpected/);
+  assert.throws(()=>homeAuthorityProposal('c'.repeat(64),value),{code:'HOME_AUTHORITY_SOURCE_MISMATCH'});
+  assert.throws(()=>homeAuthorityProposal(source,{...parsed,generation:'d'.repeat(64)}),{code:'HOME_AUTHORITY_COMMAND_MISMATCH'});
+  assert.throws(()=>homeAuthorityProposal(source,{...value,unreviewed:true}),{code:'HOME_AUTHORITY_FORMAT_INVALID'});
   assert.throws(()=>homeAuthorityProposal(source,{source,command:{...value.command,unreviewed:true}}),/AUTHORITY_INVALID/);
 });
 test('controller rotation must explicitly name full distinct sorted keys and carried generations',()=>{
