@@ -13,7 +13,13 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { createSigningIdentity, encodeRecord, signRecord } from '@chronolog/authority';
-import { bytesToHex, createLogGenesis } from '@chronolog/peer-session';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
+import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { openKeyBytes } from '../../contract/key-envelope.mjs';
+import { synchronizeHost } from '../../session/host-sync.mjs';
+import { deriveKeyringKeys } from '../../session/keyring.mjs';
+import { bytesToHex, createApplicationSession, openApplicationDevice, createLogGenesis } from '@chronolog/peer-session';
 import { HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, type HomeSetup } from '../../contract/home-setup.mjs';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createJoinCode, setAgentGrant } from '../src/agents';
@@ -134,6 +140,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
 
     // ATTACK 3: Full owner-browser-only mutation matrix MUST return 403 owner_browser_required for Home agent!
     const forbiddenForAgent: Array<[string, Record<string, unknown>]> = [
+      [`/api/agent/pages/${home.id}/account/recovery-backup`, {action:'open-hosted'}],
       [`/api/agent/pages/${home.id}/account/billing/checkout`, { plan: 'pro', interval: 'monthly' }],
       [`/api/agent/pages/${home.id}/account/billing/portal`, {}],
       [`/api/agent/pages/${home.id}/account/billing/payg`, { enabled: true }],
@@ -341,7 +348,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     const cfgRes = await req(`${pageOrigin}/configuration.json`, { headers: { Cookie: pageCookie } });
     expect(cfgRes.status).toBe(200);
     const cfg = await cfgRes.json() as { applicationId: string; homeSetup: HomeSetup; groups:{access:{members:string[];agents:boolean}} };
-    expect(cfg.groups.access).toMatchObject({members:['owner'],agents:false});
+    expect(cfg.groups.access).toMatchObject({members:['owner','home-recovery'],agents:false});
 
     // Fire 5 concurrent browser enrollments simultaneously!
     const proofs = await Promise.all(Array.from({ length: 5 }, () => makeEnrollmentProof(cfg.applicationId)));
@@ -381,6 +388,50 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     expect((await initialize(correct)).status).toBe(200);
     const admittedKeys = await inDO(home.id, async t => rosterMembers((await readControlState(t))!).map(m=>m.publicKey));
     expect(admittedKeys).toEqual([initializer.identity.publicKey]);
+
+    const api = pageOrigin + '/_tendril/account/recovery-backup';
+    const headers = {Cookie:pageCookie,Origin:pageOrigin,'Content-Type':'application/json'};
+    const backup = (body:Record<string,unknown>) => req(api,{method:'POST',headers,body:JSON.stringify(body)});
+    const device = await openApplicationDevice({store:new MemoryBytesStore(),create:true,managedSigner:initializer.identity,
+      managedWrapKey:{publicKey:initializer.wrap.publicKeyHex,privateKey:initializer.wrap.privateKeyBytes}});
+    const session = await createApplicationSession({device,genesis:created.genesisBytes,casNodes:created.casNodes,epochKeys:new Map([[0,created.epoch0Key!]]),
+      wasmModule:quickJsWasm,sqliteWasmModule:sqliteCasWasm});
+    const seed = crypto.getRandomValues(new Uint8Array(32));
+    const kit = await deriveKeyringKeys(seed,created.logId);
+    try {
+      const {id:enrollment} = await session.authority.endorse({operationId:'store-kit',command:{action:'setRecovery',epoch:'root',nonce:'ad'.repeat(16),key:kit.publicKey}});
+      const member = await session.admitMember({publicKey:kit.publicKey,wrapKey:kit.wrapKey.publicKey,subject:'keyring',scopes:['keyring:recovery'],reader:true});
+      expect((await member.materialized()).outcome).toBe('accepted');
+      const fetcher = (url:string|URL|Request,init?:RequestInit) => req(String(url),{...init,headers:{...Object.fromEntries(new Headers(init?.headers)),Cookie:pageCookie,Origin:pageOrigin}});
+      await synchronizeHost(session,{syncEndpoint:{baseUrl:pageOrigin + '/_tendril',fetch:fetcher}});
+      expect(await (await req(api,{headers})).json()).toMatchObject({hosted:false,passkey:false,accountStorage:true});
+      expect((await backup({action:'save-hosted',enrollment,seed:'00'.repeat(32)})).status).toBe(409);
+      const saved = await backup({action:'save-hosted',enrollment,seed:bytesToHex(seed)});
+      expect(saved.status,await saved.clone().text()).toBe(200);
+      const stored = await inDO(home.id,t=>t.db.get<{hosted:string}|null>('home_recovery_backup',null));
+      expect(stored?.hosted).toMatch(/^enc:v1:/);
+      expect(stored?.hosted).not.toContain(bytesToHex(seed));
+      const newDevice = await makeEnrollmentProof(cfg.applicationId);
+      const res = await req(pageOrigin + '/_tendril/peers/enrollment',{method:'POST',headers,body:JSON.stringify({action:'enroll',proof:newDevice.proof})});
+      const {attestation} = await res.json() as {attestation:string};
+      const recovered = await backup({action:'open-hosted',enrollment,attestation});
+      expect(recovered.status,await recovered.clone().text()).toBe(200);
+      const {box} = await recovered.json() as {box:string};
+      const context = JSON.stringify([created.logId,enrollment,newDevice.identity.publicKey]);
+      const open = (d:typeof newDevice) => openKeyBytes(d.wrap.privateKeyBytes,d.wrap.publicKeyHex,box,'tendriller/home-recovery/v1',context);
+      expect(bytesToHex(await open(newDevice))).toBe(bytesToHex(seed));
+      await expect(open(initializer)).rejects.toThrow();
+      expect((await backup({action:'save-passkey',enrollment,sealed:'34'.repeat(60)})).status).toBe(200);
+      expect((await backup({action:'remove-hosted',enrollment})).status).toBe(200);
+      expect((await backup({action:'open-hosted',enrollment,attestation})).status).toBe(404);
+      expect(await (await req(api,{headers})).json()).toMatchObject({hosted:false,passkey:true});
+      expect((await backup({action:'save-hosted',enrollment,seed:bytesToHex(seed)})).status).toBe(200);
+      const strict = await session.submit({visibility:'public',updates:[{topic:'$admission',input:{action:'setMode',mode:'paranoid'}}]});
+      expect((await strict.materialized()).outcome).toBe('accepted');
+      await synchronizeHost(session,{syncEndpoint:{baseUrl:pageOrigin + '/_tendril',fetch:fetcher}});
+      expect(await inDO(home.id,t=>t.db.get('home_recovery_backup',null))).toBeNull();
+      expect(await (await req(api,{headers})).json()).toMatchObject({accountStorage:false,passkeyStorage:false,hosted:false,passkey:false});
+    } finally {kit.wipe();seed.fill(0);await session.close();}
 
     // Intruder cannot toggle Steward mode
     const intruderMode = await req(`${pageOrigin}/_tendril/participants/steward/mode`, {

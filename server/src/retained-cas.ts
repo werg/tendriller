@@ -1,5 +1,5 @@
 /**
- * Retained CAS: opaque nodes the page's public `$publications.retained` names, kept in R2.
+ * Retained CAS: opaque nodes named by signed publications and attachment leases, kept in R2.
  *
  * A key group's private release is group content (`content.put(..., { visibility: 'private',
  * group })`): an `chronolog-enc-blob/v1` manifest whose links are the ciphertext chunks, both
@@ -14,10 +14,11 @@
  *
  * Bytes count against the page's storage quota (`pageStorageBytes`) and the global byte budget.
  */
-import { decodeCasNode } from '@chronolog/peer-session/kernel';
+import { decodeCasNode, decodeEncBlobManifest } from '@chronolog/peer-session/kernel';
 import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
 import { cachedAccountEntitlements } from './billing/entitlements';
 import { publications, type ControlState } from './control-state';
+import { readControlState } from './control-replay';
 import { immutableObject } from './immutable-cache';
 import type { Tendril } from './tendril';
 
@@ -40,14 +41,22 @@ function mutateRetainedCas<T>(t: Tendril, work: () => Promise<T>): Promise<T> {
 interface RetainedMeta {
   readonly size: number;
   readonly links: readonly string[];
+  readonly encryptedManifest: boolean;
 }
 
 export function retainedCasKey(t: Tendril, hash: string): string {
   return `t/${t.tid}/rcas/${hash}`;
 }
 
+/** Attachment leases contain only opaque identifiers on the public control partition. */
+export function attachmentRoot(state: ControlState | null, id: string): string | null {
+  const leases = state?.control.topics.$retention as Record<string, { root: string }> | undefined;
+  const root = leases?.[id]?.root;
+  return root && HEX32.test(root) ? root : null;
+}
+
 /** Every root of every retained set of `$publications.retained`. */
-export function retainedRoots(state: ControlState | null): Set<string> {
+function publicationRoots(state: ControlState | null): Set<string> {
   const out = new Set<string>();
   const retained = (state ? (publications(state) as { retained?: unknown }).retained : null) as Record<string, { sets?: unknown }> | null | undefined;
   if (!retained || typeof retained !== 'object') return out;
@@ -105,7 +114,18 @@ function retainedBytes(t: Tendril): number {
   return total;
 }
 
-async function keep(t: Tendril, hash: string, encodedNode: Uint8Array, links: readonly string[]): Promise<void> {
+function describeNode(encoded: Uint8Array): RetainedMeta {
+  const { bytes, links } = decodeCasNode(encoded);
+  let encryptedManifest = false;
+  try {
+    const manifest = decodeEncBlobManifest(bytes);
+    const chunks = [...new Set(manifest.chunks.map(chunk => chunk.hash))].sort();
+    encryptedManifest = links.length === chunks.length && chunks.every((hash, i) => links[i] === hash);
+  } catch { /* Publication nodes and ciphertext chunks need no manifest. */ }
+  return { size: encoded.byteLength, links, encryptedManifest };
+}
+
+async function keep(t: Tendril, hash: string, encodedNode: Uint8Array, description: RetainedMeta): Promise<void> {
   const currentTotal = retainedBytes(t);
   if (currentTotal + encodedNode.byteLength > await pageStorageLimit(t)) {
     throw Object.assign(new Error('RETAINED_CAS_QUOTA_EXCEEDED'), { status: 413 });
@@ -118,7 +138,7 @@ async function keep(t: Tendril, hash: string, encodedNode: Uint8Array, links: re
     throw error;
   }
   t.transaction(() => {
-    t.db.set(`${META_PREFIX}${hash}`, { size: encodedNode.byteLength, links: [...links] } satisfies RetainedMeta);
+    t.db.set(`${META_PREFIX}${hash}`, description);
     t.db.set(TOTAL_BYTES_KEY, currentTotal + encodedNode.byteLength);
   });
 }
@@ -128,15 +148,27 @@ async function keep(t: Tendril, hash: string, encodedNode: Uint8Array, links: re
  * sets reach it: it is a retained root, or a link of a retained node already kept (upload a root
  * before its links). Returns false for any other node (the caller falls back to its own store).
  */
-export async function putRetainedNode(t: Tendril, state: ControlState | null, hash: string, encodedNode: Uint8Array): Promise<boolean> {
+export async function putRetainedNode(t: Tendril, state: ControlState | null, hash: string, encodedNode: Uint8Array, attachment?: string): Promise<boolean> {
   if (!t.env.FILES || !HEX32.test(hash)) return false;
-  const roots = retainedRoots(state);
   return mutateRetainedCas(t, async () => {
+    const current = await readControlState(t);
+    const root = attachment === undefined ? null : attachmentRoot(current, attachment);
+    if (attachment !== undefined && !root) return false;
+    let description: RetainedMeta;
+    try { description = describeNode(encodedNode); } catch { return false; }
+    if (root) {
+      if (hash === root) {
+        if (!description.encryptedManifest) return false;
+      } else {
+        const manifest = meta(t, root);
+        if (!manifest?.encryptedManifest || description.links.length || !manifest.links.includes(hash)) return false;
+      }
+    } else {
+      const roots = publicationRoots(current ?? state);
+      if (!roots.has(hash) && !retainedClosure(t, roots).has(hash)) return false;
+    }
     if (meta(t, hash) !== null) return true;
-    if (roots.size === 0 || (!roots.has(hash) && !retainedClosure(t, roots).has(hash))) return false;
-    let links: readonly string[];
-    try { links = decodeCasNode(encodedNode).links; } catch { return false; }
-    await keep(t, hash, encodedNode, links);
+    await keep(t, hash, encodedNode, description);
     return true;
   });
 }
@@ -157,8 +189,10 @@ async function promoteFromControl(t: Tendril, roots: ReadonlySet<string>): Promi
       const row = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash);
       if (!row) continue;
       const bytes = row.bytes instanceof Uint8Array ? row.bytes : new Uint8Array(row.bytes);
-      try { links = decodeCasNode(bytes).links; } catch { continue; }
-      await keep(t, hash, bytes, links);
+      let description: RetainedMeta;
+      try { description = describeNode(bytes); } catch { continue; }
+      await keep(t, hash, bytes, description);
+      links = description.links;
     }
     for (const link of links) if (!seen.has(link)) stack.push(link);
   }
@@ -169,16 +203,24 @@ async function promoteFromControl(t: Tendril, roots: ReadonlySet<string>): Promi
  * and drop every kept node they no longer reach. Cheap when nothing changed.
  */
 export function collectRetainedCas(t: Tendril, state: ControlState): Promise<number> {
-  return mutateRetainedCas(t, () => collect(t, state));
+  return mutateRetainedCas(t, async () => collect(t, await readControlState(t) ?? state));
 }
 
 async function collect(t: Tendril, state: ControlState): Promise<number> {
-  const roots = retainedRoots(state);
-  const digest = [...roots].sort().join(',');
+  const roots = publicationRoots(state);
+  const attachments = new Set(Object.keys(state.control.topics.$retention ?? {})
+    .map(id => attachmentRoot(state, id)).filter((root): root is string => root !== null));
+  const digest = JSON.stringify([[...roots].sort(), [...attachments].sort()]);
   const complete = [...roots].every(root => meta(t, root) !== null);
   if (complete && t.db.get<string | null>(ROOTS_DIGEST_KEY, null) === digest) return 0;
   if (t.env.FILES) await promoteFromControl(t, roots).catch(error => { console.error('Retained CAS promotion failed', error); });
   const reachable = retainedClosure(t, roots);
+  for (const root of attachments) {
+    const manifest = meta(t, root);
+    if (!manifest?.encryptedManifest) continue;
+    reachable.add(root);
+    for (const link of manifest.links) if (meta(t, link)?.links.length === 0) reachable.add(link);
+  }
   let total = retainedBytes(t);
   let dropped = 0;
   for (const hash of storedHashes(t)) {
@@ -195,4 +237,10 @@ async function collect(t: Tendril, state: ControlState): Promise<number> {
   }
   t.db.set(ROOTS_DIGEST_KEY, digest);
   return dropped;
+}
+
+export function attachmentAvailable(t: Tendril, state: ControlState, id: string): boolean {
+  const root = attachmentRoot(state, id);
+  const manifest = root && meta(t, root);
+  return Boolean(manifest && manifest.encryptedManifest && manifest.links.every(hash => meta(t, hash)?.links.length === 0));
 }

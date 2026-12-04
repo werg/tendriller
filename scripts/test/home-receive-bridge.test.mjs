@@ -1,6 +1,7 @@
 // Full Home receive-bridge lifecycle: no stored bearer secret or shared member principal.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {hydrateObservation} from '../../session/evidence-exchange.mjs';
 import {keyringWorld,until} from './helpers/keyring-world.mjs';
 import {authorizeHomeDevice,exportHomeGrant,revokeHomeDevice} from './helpers/native-home.mjs';
 
@@ -48,11 +49,23 @@ test('Home replaces interrupted bridges, supports peerless device admission and 
     const grant=await authorizeHomeDevice(home,{target:child.session.logId,...identity});
     const source=await prepareHomeBridge(home,child.session.logId);
     // Any witness holder can export target ciphertexts; only the held source key opens them.
-    const capsule=await home.openReceiveBridge({target:child.session.logId,capsule:await late.admission.call('admission.sharing.bridge',{id:active.bridgeId}),device:{publicKey:identity.publicKey,wrapKey:identity.wrapKey,generation:grant.generation}});
+    async function openBridge(target, {publicKey, wrapKey, generation}) {
+      const capsule = await target.admission.call('admission.sharing.bridge',{id:active.bridgeId});
+      try {
+        return await hydrateObservation(capsule.packet, {
+          step:(packet,options)=>home.observations.verifyStep(packet,options),
+          cancelVerification:token=>home.observations.cancelVerification(token),
+          requestNodes:hashes=>target.session.observations.readNodes(hashes),
+        }, () => home.openReceiveBridge({target:target.session.logId,capsule,device:{publicKey,wrapKey,generation}}));
+      } finally {
+        if (capsule.packet.transfer) await target.session.observations.releasePrepared(capsule.packet.transfer);
+      }
+    }
+    const capsule=await openBridge(late,{...identity,generation:grant.generation});
     const raced=await w.participant();await raced.admission.refresh();
     const racedIdentity=await raced.admission.call('admission.sharing.identity');
     const racedGrant=await authorizeHomeDevice(home,{target:child.session.logId,...racedIdentity});
-    const racedCapsule=await home.openReceiveBridge({target:child.session.logId,capsule:await raced.admission.call('admission.sharing.bridge',{id:active.bridgeId}),device:{publicKey:racedIdentity.publicKey,wrapKey:racedIdentity.wrapKey,generation:racedGrant.generation}});
+    const racedCapsule=await openBridge(raced,{...racedIdentity,generation:racedGrant.generation});
     await revokeHomeDevice(home,racedGrant.generation);
     const racedRevocation=await exportHomeGrant(home,{generation:racedGrant.generation,target:child.session.logId,...racedIdentity});
     const racedEpoch=await prepareHomeBridge(home,child.session.logId);
@@ -71,7 +84,7 @@ test('Home replaces interrupted bridges, supports peerless device admission and 
     await late.admission.call('admission.sharing.receive',await exportHomeGrant(home,{generation:grant.generation,target:child.session.logId,...identity}),changed.packet);
     assert.equal(late.session.isAdministrator(identity.publicKey),true,'device authorization does not depend on continued bridge availability');
     assert.ok((await late.session.keysNeedsRotation()).staleMembers.includes(label));
-    await assert.rejects(home.openReceiveBridge({target:child.session.logId,capsule:await late.admission.call('admission.sharing.bridge',{id:active.bridgeId}),device:{publicKey:identity.publicKey,wrapKey:identity.wrapKey,generation:grant.generation}}),/RECEIVE_BRIDGE_UNAVAILABLE/u);
+    await assert.rejects(openBridge(late,{...identity,generation:grant.generation}),/RECEIVE_BRIDGE_UNAVAILABLE/u);
     assert.equal((await (await late.session.command('say','after bridge retirement')).materialized()).outcome,'accepted');
     const held=(await late.session.query('$keys',{member:label})).value;
     assert.equal(Object.hasOwn(held.memberEpochs,String(held.currentEpoch)),false,'fresh target epochs exclude old bridge');

@@ -4,10 +4,10 @@ import { authorityCommandId } from '@chronolog/peer-session';
 export async function removeHomeDevice(session, publicKey, removeMembership) {
   const policy = await session.authority.query({kind:'controllers'});
   if (publicKey === session.identity.publicKey) throw Error('ADMISSION_SELF_REMOVAL');
-  // Removing membership cannot retire a controller: require an explicit policy review.
-  if (policy?.controllers.includes(publicKey)) throw Error('HOME_MANAGER_REMOVAL');
+  const manager = policy?.controllers.includes(publicKey);
+  if (manager && policy.controllers.length <= policy.threshold) throw Error('Add another Home manager before removing this device.');
   if(!policy?.controllers.includes(session.identity.publicKey)) throw Error('CONTROLLER_REQUIRED');
-  const command={action:'retireDevice',epoch:policy.epoch,device:publicKey};
+  const command={action:manager ? 'retireController' : 'retireDevice',epoch:policy.epoch,device:publicKey};
   const id=authorityCommandId(session.logId,command);
   const view=(await session.query('$authority',null)).value;
   if(!view?.retiredDevices?.[publicKey] && !(view?.votes?.[id]??[]).includes(session.identity.publicKey)) {

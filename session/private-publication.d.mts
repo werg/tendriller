@@ -17,6 +17,7 @@ export interface PrivateContentReference {
   readonly applicationId: string;
   readonly id: string;
   readonly epoch: number;
+  readonly releaseKey: string;
   readonly bytes: number;
   readonly mediaType: string;
   readonly group?: string;
@@ -70,13 +71,6 @@ export declare function preparePrivateRelease(session: unknown, options: Release
   readonly retain: { readonly key: string; readonly roots: readonly string[] };
 }>;
 
-export declare function privateReleaseNodes(session: unknown, roots: readonly string[]): Promise<Array<{ hash: string; bytes: Uint8Array }>>;
-export declare function uploadPrivateReleaseNodes(
-  mirror: Pick<CasMirrorClient, 'pushSubgraph'>,
-  nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[],
-  options?: { readonly maxBatchBytes?: number; readonly maxBatchNodes?: number },
-): Promise<void>;
-
 export interface PublishedPrivateRelease {
   readonly opId: string;
   readonly retainOpId: string | null;
@@ -97,14 +91,10 @@ export declare function publishPrivateRelease(session: unknown, options: Release
   readonly branch?: string;
   readonly mirror?: Pick<CasMirrorClient, 'pushSubgraph'>;
   readonly operationId?: string;
+  readonly expectedRevision?: number;
   /** Retain this opaque key with an exact first-publication intent for deterministic retries. */
   readonly retainKey?: string;
 }): Promise<PublishedPrivateRelease>;
-
-export declare function republishPrivateReleases(session: unknown, options?: {
-  readonly group?: string;
-  readonly mirror?: Pick<CasMirrorClient, 'pushSubgraph'>;
-}): Promise<PublishedPrivateRelease[]>;
 
 export interface OpenedPrivateRelease {
   readonly treeRoot: string;
@@ -137,7 +127,6 @@ export declare function resolveEncryptedBranch(options: {
 }): ResolvedEncryptedBranch | null;
 
 export declare function attachPrivateReleaseKeeper(session: unknown, options?: {
-  readonly mirror?: Pick<CasMirrorClient, 'pushSubgraph'>;
   readonly signal?: AbortSignal;
   readonly report?: (value: Record<string, unknown>) => void;
-}): { keepNow(): Promise<{ pinned: number; unpinned: number; republished: number }>; close(): void };
+}): { keepNow(): Promise<{ pinned: number; unpinned: number }>; close(): void };

@@ -46,8 +46,7 @@ export function partitionGroupReducers<T extends { readonly module: string }>(op
   groupReducers: Record<string, { bindings: Record<string, T>; imports: Record<string, string> }>;
 }>;
 export function topicConflicts(session: unknown, id: string, decl: GroupDeclaration): NonNullable<GroupDeclareResult['conflicts']>;
-export function groupRequests(session: unknown): Record<string, { readonly box: unknown; readonly author: string; readonly removing?: string }>;
-export function pendingGroupRemovals(session: unknown): readonly string[];
+export function groupRequests(session: unknown): Record<string, { readonly box: unknown; readonly author: string }>;
 export function declareGroup(session: unknown, decl: GroupDeclaration, options?: GroupDeclareOptions): Promise<GroupDeclareResult>;
 export function declareLabeledGroup(session: unknown, store: unknown, decl: GroupDeclaration, options?: Omit<GroupDeclareOptions, 'id'>): Promise<GroupDeclareResult>;
 export function ensureDeclaredGroups(session: unknown, store: unknown, options?: {
@@ -55,12 +54,11 @@ export function ensureDeclaredGroups(session: unknown, store: unknown, options?:
   readonly topics?: Readonly<Record<string, { readonly module: string; readonly export?: string; readonly config?: unknown }>>;
   readonly imports?: Readonly<Record<string, string>>;
 }): Promise<GroupDeclareResult[]>;
-export function removeMemberRotating(session: unknown, publicKey: string, options?: { readonly rotateEpoch?: boolean }): Promise<{ readonly removed: boolean; readonly pending?: boolean; readonly groups?: readonly string[]; readonly note?: string }>;
 export function groupDuties(session: unknown): Promise<number>;
 export function readGroupLabels(store: unknown, applicationId: string): Promise<Record<string, string>>;
 export function groupIdForLabel(session: unknown, store: unknown, label: string): Promise<string | null>;
 export function groupStatus(session: unknown, store: unknown): Promise<readonly {
-  readonly label: string; readonly id: string; readonly exists: boolean; readonly held: boolean; readonly holders: number;
+  readonly label: string; readonly id: string; readonly exists: boolean; readonly held: boolean; readonly homeShareable: boolean; readonly holders: number;
   readonly policy?: { readonly label?: string; readonly members: readonly string[]; readonly agents?: false };
   readonly plan?: GroupDeclareResult['plan']; readonly pending?: string;
 }[]>;

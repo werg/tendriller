@@ -886,8 +886,16 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           : (session.genesis?.privateLog === false ? 'public' : 'private');
       const mediaType = typeof options.type === 'string' && options.type.trim() ? options.type.trim() : 'application/octet-stream';
       const deduplicate = options['no-dedup'] !== true;
-      const ref = await session.content.put(bytes, { visibility, deduplicate, mediaType, ...(signal ? { signal } : {}) });
-      return { visibility, mediaType, bytes: bytes.byteLength, deduplicate, ref };
+      const attachmentId = visibility === 'private' && !options['peer-only']
+        ? createHash('sha256').update(crypto.randomUUID()).digest('hex') : undefined;
+      const ref = await session.content.put(bytes, { visibility, deduplicate, mediaType,
+        ...(attachmentId ? { attachmentId, durability: 'mirrored' } : { durability: 'peer-only' }),
+        ...(signal ? { signal } : {}) });
+      return { visibility, mediaType, bytes: bytes.byteLength, deduplicate, ref, ...(attachmentId ? { attachmentId } : {}) };
+    }
+    if (sub === 'status' || sub === 'release') {
+      const id = required(args[1], 'an attachment ID');
+      return session.extensions.call('attachments.' + sub, [id]);
     }
     if (sub === 'get') {
       const rawTarget = required(args[1], 'a SHA-256 hex hash or JSON ContentReference/BlobReference');
@@ -904,7 +912,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       }
       return { bytes: bytes.byteLength, sha256, base64: Buffer.from(bytes).toString('base64') };
     }
-    throw Error('Use content put <file> [--visibility public|private] [--no-dedup] [--type mime] or content get <hash|ref-json> [outPath]');
+    throw Error('Use content put <file> [--visibility public|private] [--peer-only] [--no-dedup] [--type mime], get <hash|ref-json> [outPath], status <attachment-id> or release <attachment-id>');
   }
   if (command === 'publication-recover') {
     const target = required(args[0], 'a revision number or publication opId');

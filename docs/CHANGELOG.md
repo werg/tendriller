@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-04-offline-private-access"></a>
+
+### 2026-12-04 · [Feature] Recover private pages with every previous device offline
+
+Core `0.3.0-rc.17` · Slug `2026-12-04-offline-private-access` · Changelog only
+
+Personal Home can restore a manager with account sign-in, a passkey, or a saved recovery code, with scoped access to linked private pages. Lost-device removal takes effect while confidential groups await rotation.
+
+Group rotations preserve encrypted releases by rewrapping their release keys. Private attachments retain ciphertext through independent signed references, resume uploads after shutdown and report when another device can fetch the full object.
+
+Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
+
 <a id="2026-12-04-home-browser-groups"></a>
 
 ### 2026-12-04 · [Feature] Manage connected-page access by browser device

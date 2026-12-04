@@ -70,6 +70,7 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
   const canApprove=p=>Boolean(!(p.command.action==='issue'&&view?.retiredDevices?.[p.command.grant.device??p.command.grant.publicKey])&&(p!==reviewed||p.command.action!=='rotate'||reviewedAccess===activeGenerations.join(','))&&policy?.controllers.includes(local)&&p.command.epoch===policy.epoch&&!(view?.votes?.[p.generation]??[]).includes(local)&&(view?.votes?.[p.generation]?.length??0)<policy.threshold);
   const permissions = values => values.map(value => ({member:'the access configured for Home members', 'team:reader':'read-only team access', 'team:member':'read and edit team access', 'team:admin':'team administrator access'}[value] ?? `permission “${value}”`)).join(', ');
   function summary(p){const c=p.command;
+    if(c.action==='retireController')return `Remove ${name(c.device)} as a Home manager and retire this device’s connected-page access?`;
     if(c.action==='retireDevice')return `Retire all connected-page access for ${name(c.device)}? This permanently retires the group, including later grants to the same identity. Connected pages update when they next connect. Separate browser installations and independent page grants remain separate.`;
     if(c.action==='revoke'){const row=view?.grants?.[c.generation];return `Remove ${row?name(row.grant.publicKey):'this team or device'}’s access to connected pages? Access to Home itself is managed in the device list. This needs ${policy?.threshold??1} approval(s).`;}
     if(c.action==='issue')return `Allow ${name(c.grant.publicKey)} to open ${pages(c.grant.audiences)} with ${permissions(c.grant.capabilities)}?${c.grant.device?' Group this entry with '+name(c.grant.device)+'.':''}${c.grant.outbox.length?' It can also send '+c.grant.outbox.join(', ')+'.':''} Only approve a device you recognize.`;
@@ -80,7 +81,7 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
     const p=homeAuthorityProposal(session.logId,value);
     if(!policy||p.command.epoch!==policy.epoch)throw Error('CONTROLLER_CHANGED');
     reviewed=p;reviewedAccess=activeGenerations.join(',');input.value=JSON.stringify(p,null,2);exact.textContent=input.value;description.textContent=summary(p);
-    approve.textContent=['revoke','retireDevice'].includes(p.command.action)?'Remove access':'Approve change';approve.disabled=submitting||!canApprove(p);reviewBox.hidden=false;
+    approve.textContent=['revoke','retireDevice','retireController'].includes(p.command.action)?'Remove access':'Approve change';approve.disabled=submitting||!canApprove(p);reviewBox.hidden=false;
     feedback.textContent=p.command.action==='issue'&&view?.retiredDevices?.[p.command.grant.device??p.command.grant.publicKey]?accessFeedback(Error('DEVICE_GROUP_RETIRED')):canApprove(p)?'Review the change, then confirm.':'This request is already approved, or needs approval from another manager device.';
     reviewBox.scrollIntoView?.({block:'nearest'});approve.focus();
   }

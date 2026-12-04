@@ -151,7 +151,7 @@ const STYLE = `
  * an opened "admit this device" code, an invite being presented, or a device waiting for approval.
  * `onAttentionEnd()` reports completion; the page decides whether its sheet should close.
  */
-export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null, onAttentionEnd = null }) {
+export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null, onAttentionEnd = null, onHomeRecovery = null }) {
   adoptDesign(document, { page: false });
   if (!document.getElementById('dv-style')) document.head.append(element('style', { id: 'dv-style', textContent: STYLE }));
   const prefix = root.id || 'devices';
@@ -295,11 +295,24 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     summary.textContent = `${value.members.length} with access · ${admins} administrator${admins === 1 ? '' : 's'}${value.administrator ? ' (including this one)' : ''}`;
     renderList(members, value.members, member => member.publicKey, member => {
       const kindWord = member.subject === 'agent' ? 'agent' : 'device';
-      const remove = value.administrator && !member.self ? button(isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove browser group' : `Remove ${kindWord}`, async () => {
-        const message = isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
+      const recoveryKit = isKeyring(member) && member.scopes?.includes('keyring:recovery');
+      const remove = value.administrator && !member.self ? button(recoveryKit ? 'Turn off Home recovery' : isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove browser group' : `Remove ${kindWord}`, async () => {
+        const message = recoveryKit ? 'Turn off all Home recovery methods, including the account copy, and rotate their Home keys?'
+          : isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
           : configuration?.homeSetup ? `Remove ${member.label} from Home and retire all its grouped page entries? Other managers may also need to approve. Separate browsers and independent page grants are not included. Previously downloaded content cannot be recalled.`
             : `Remove ${member.label}? It stops getting new changes; the page key is rotated.`;
-        if (await ask(remove, { message, action: 'remove' })) void call(configuration?.homeSetup ? 'admission.removeHomeDevice' : 'admission.remove', member.publicKey).then(result => toast(result?.pending || result?.pendingAccess?.length ? 'Removal requested — see the status below' : `Removed ${member.label}`)).catch(() => {});
+        if (!await ask(remove, { message, action: 'remove' })) return;
+        try {
+          if (recoveryKit) {
+            await call('homeRecovery.disable');
+            toast('Home recovery is off.');
+            return;
+          }
+          const result = await call(configuration?.homeSetup && !isKeyring(member) ? 'admission.removeHomeDevice' : 'admission.remove', member.publicKey);
+          if (result?.pendingRotations?.length) toast('Access removed. Private areas will finish updating when an authorized device opens them.');
+          else if (result?.pendingAccess?.length) toast('Home membership removed. Connected-page removal needs another manager’s approval.');
+          else toast(`Removed ${member.label}`);
+        } catch { /* The action error is displayed by call(). */ }
       }, { className: 'ds-btn ghost sm', iconName: 'trash', dataset: { action: 'remove' } }) : null;
       // An account's role lasts while any of its devices is a member: removing all of them ends it.
       const account = member.attested?.accountId;
@@ -313,7 +326,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
       return person({ key: member.publicKey, name: member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
         badges: [member.administrator ? adminBadge() : null],
-        detail: isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
+        detail: recoveryKit ? 'Home recovery · restores Home management and connected-page access' : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
             : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject} · key ${short(member.publicKey)}${member.email ? ` · ${member.email}` : ''}`,
         acts: [remove, removeAll], dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } });
     });
@@ -439,7 +452,24 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     }
   }
   function renderPasskey(value) {
-    const keyrings = value.keyrings ?? [];
+    if (configuration?.homeSetup?.kind === 'personal' && onHomeRecovery) {
+      const kind = `home-recovery:${value.phase}:${value.homeRecoveryEnabled}`;
+      if (kind === passkeyShown) return;
+      passkeyShown = kind;
+      passkeyControl?.close(); passkeyControl = null;
+      const waiting = value.phase === 'waiting-admission' || value.phase === 'waiting-approval';
+      const shown = value.phase === 'admitted' || waiting && value.homeRecoveryEnabled;
+      passkeyCard.classList.toggle('card', shown);
+      passkeyCard.dataset.passkey = 'home-recovery';
+      passkeyCard.replaceChildren();
+      if (shown) passkeyCard.append(
+        cardHead('key', 'Recover full Home access', 'Restore Home management and the private pages linked to recovery.'),
+        element('p', {textContent:'Use a passkey, an account recovery copy or a saved code. Set up recovery before you lose access to your devices.'}),
+        button(waiting ? 'Recover Home' : value.homeRecoveryEnabled ? 'Manage Home recovery' : 'Set up Home recovery',
+          () => { void Promise.resolve(onHomeRecovery()).catch(error => toast(error.message)); }, {className:'ds-btn secondary sm'}));
+      return;
+    }
+    const keyrings = (value.keyrings ?? []).filter(k => k.scope !== 'recovery');
     const has = keyrings.length > 0;
     // A waiting device unlocks with the scope of a passkey keyring the page holds (the configured one first).
     const unlockScope = keyrings.some(k => k.scope === scope) ? scope : keyrings[0]?.scope ?? scope;

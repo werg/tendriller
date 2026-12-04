@@ -109,9 +109,10 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
   try {
     const policy=await session.authority.query({kind:'controllers'});
     const local=(await session.extensions.call('admission.state',[])).publicKey;
-    if(!policy?.controllers?.includes(local))throw new Error('Open Home on a device you already use to manage access to approve this browser.');
-    let command=normalizeAuthorityCommand({action:'issue',epoch:policy.epoch,grant:{nonce,publicKey,wrapKey,capabilities:['member'],audiences:[logId],outbox:[]}});
-    let generation=authorityCommandId(session.logId,command);
+    const manager = policy?.controllers?.includes(local);
+    const parent = manager ? null : (await session.authority.query({kind:'devices',publicKey:local,target:session.logId})).find(g=>g.capabilities.includes('link-device'));
+    if (!manager && !parent) throw Error('Recover this Home browser or ask a Home manager to approve the page.');
+    let command, generation;
     dialog = doc.createElement('dialog');
     dialog.setAttribute('aria-label', 'Allow this browser to open the page?');
     dialog.style.cssText = 'max-width:34rem;width:calc(100% - 2rem);box-sizing:border-box;background:var(--ds-surface,#fff);color:var(--ds-ink,#111);border:1px solid var(--ds-line,#d4d4d8);border-radius:16px;padding:1.35rem;box-shadow:0 20px 56px rgba(0,0,0,.22);overflow-wrap:anywhere';
@@ -131,15 +132,16 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
     const proposal = doc.createElement('textarea');
     proposal.readOnly = true; proposal.rows = 8; proposal.style.cssText = 'width:100%;box-sizing:border-box;font-family:monospace;font-size:.78rem';
     proposal.setAttribute('aria-label', 'Exact device authorization proposal');
-    proposal.value = JSON.stringify({ source: session.logId, command }, null, 2);
+
     details.append(summary, proposal);
     const groupLabel=doc.createElement('label'), group=doc.createElement('input');
-    group.type='checkbox';group.checked=true;
+    group.type='checkbox';group.checked=true;group.disabled=!manager;
     groupLabel.append(group,doc.createTextNode(' Group this page with this Home browser'));
     const groupHint=doc.createElement('p');groupHint.textContent='Keep this selected when you opened this page on this device. If you are approving another device, leave it separate. Grouped page entries can be removed together. The association is recorded in Home’s public authorization history.';
     groupHint.style.cssText='font-size:.86rem;margin:.5rem 0';
     const refreshCommand=()=>{
-      command=normalizeAuthorityCommand({action:'issue',epoch:policy.epoch,grant:{nonce,publicKey,wrapKey,...(group.checked?{device:local}:{}),capabilities:['member'],audiences:[logId],outbox:[]}});
+      command=normalizeAuthorityCommand(parent ? {action:'linkDevice',epoch:policy.epoch,parent:parent.generation,target:logId,publicKey,wrapKey}
+        : {action:'issue',epoch:policy.epoch,grant:{nonce,publicKey,wrapKey,...(group.checked?{device:local}:{}),capabilities:['member'],audiences:[logId],outbox:[]}});
       generation=authorityCommandId(session.logId,command);
       proposal.value=JSON.stringify({source:session.logId,command},null,2);
     };

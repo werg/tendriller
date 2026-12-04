@@ -5,7 +5,8 @@
   "groups": {
     "access": {
       "members": [
-        "owner"
+        "owner",
+        "home-recovery"
       ],
       "agents": false,
       "topics": [

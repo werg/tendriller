@@ -63,9 +63,13 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
       const device=await openApplicationDevice({store,create:true});
       const genesis=await openPageGenesis({store,identity:device.identity,wrapKey:device.wrapKey,peers,applicationId:'${logId}',create:false});
       const definition=defineApplication({id:'keyring-test',version:'1',commands:{say:defineCommand({description:'Say',input:{type:'string'},prepare:text=>[{topic:'messages',input:text}]})},queries:{messages:defineQuery({description:'Messages',input:{type:'null'},read:view=>view.readEvents()})}});
-      const session=window.session=await createApplicationSession({device,definition,genesis:genesis.genesisBytes,casNodes:genesis.casNodes,publicOps:genesis.publicOps});
+      const session=window.session=await createApplicationSession({device,definition,genesis:genesis.genesisBytes,casNodes:genesis.casNodes});
+      await session.mergeFacts({publicOps:genesis.publicOps,evidence:genesis.checkpoints ?? [],encryptedEnvelopes:[],casNodes:[],retentions:[]});
       const admission=window.admission=createAdmission(session,{peers,wrapKey:device.wrapKey,store,memberIntervalMs:5000,waitingIntervalMs:1000});
-      const facade={extensions:{call:(name,args)=>admission.call(name,...args)}};
+      const facade={extensions:{call:async(name,args)=>{
+        try { return await admission.call(name,...args); }
+        catch(error) { window.sharingErrors?.push(name+' '+error.message); throw error; }
+      }}};
       document.querySelector('button').onclick=()=>{window.sharingErrors=[];window.sharing=requestHomeSharing(facade,'https://home.example/',{onError:e=>window.sharingErrors.push(e.message)});window.sharing.ready.then(()=>document.querySelector('output').value='admitted').catch(e=>document.querySelector('output').value=e.message);};
       window.say=async text=>(await (await session.command('say',text)).materialized()).outcome;
       window.messages=async()=>(await session.readEvents({topics:['message']})).events.map(e=>e.payload);

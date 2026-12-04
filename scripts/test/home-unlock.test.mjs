@@ -19,6 +19,7 @@ function world({approve=true,administrator=true}={}){
   child.opener=home;
   const session={extensions:{subscribe(){return()=>{};},async call(name,args){
     if(name==='admission.state')return{phase:'admitted',administrator,logId};
+    if(name==='groups.status')return [{ id:sourceGroup, label:"journal", homeShareable:true }];
     if(name==='admission.sharing.verifyStep')return {status:'verified'};
     calls.push({name,args});if(name==='admission.sharing.identity')return {logId,publicKey:'11'.repeat(1952),wrapKey:'22'.repeat(1184)};assert.equal(name,'admission.sharing.enroll');return{bridgeId:id};
   }}};
@@ -57,7 +58,7 @@ test('receive-bridge enrollment confirms exact Home root and keeps proof out of 
   assert.equal(Object.hasOwn(payload,'secret'),false);assert.equal(Object.hasOwn(payload,'packet'),false);
   const attached=attachChildHomeUnlock(w.session,w.child,fragment);
   assert.equal((await pending).bridgeId,id);
-  assert.deepEqual(w.calls,[{name:'admission.sharing.enroll',args:[{id,source,sourceGroup,packet}]}]);
+  assert.deepEqual(w.calls,[{name:'admission.sharing.enroll',args:[{id,source,sourceGroup,packet,groups:['default',sourceGroup]}]}]);
   assert.match(w.messages[0],new RegExp(source));assert.ok(w.messages[0].includes(w.homeOrigin));
   attached.close();w.responder.close();
 });

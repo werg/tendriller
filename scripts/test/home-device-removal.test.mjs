@@ -36,6 +36,13 @@ for(const threshold of [1,2]) test(`Home removal revokes connected access with $
   const retry=await removeHomeDevice(home,member.identity.publicKey,removeMembership);
   assert.deepEqual(retry.pendingAccess,[]);
   let mutated=false;
-  await assert.rejects(removeHomeDevice(home,other.identity.publicKey,async()=>{mutated=true;}),/HOME_MANAGER_REMOVAL/);
-  assert.equal(mutated,false,'a manager must be explicitly retired before device removal');
+  const removeManager = () => removeHomeDevice(home,other.identity.publicKey,async()=>{mutated=true;return {};});
+  if (threshold === 2) {
+    await assert.rejects(removeManager(), /Add another Home manager/);
+    assert.equal(mutated,false);
+  } else {
+    await removeManager();
+    assert.equal(mutated,true);
+    assert.deepEqual((await home.authority.query({kind:'controllers'})).controllers,[owner.identity.publicKey]);
+  }
 });

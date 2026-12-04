@@ -80,9 +80,12 @@ export async function world({ owner } = {}) {
       definition,
       genesis: openedGenesis.genesisBytes,
       casNodes: openedGenesis.casNodes,
-      publicOps: openedGenesis.publicOps,
       ...(openedGenesis.epoch0Key ? { epochKeys: new Map([[0, openedGenesis.epoch0Key]]) } : {}),
     });
+    if (openedGenesis.publicOps.length || openedGenesis.checkpoints?.length) {
+      await session.mergeFacts({publicOps:openedGenesis.publicOps, evidence:openedGenesis.checkpoints ?? [],
+        encryptedEnvelopes:[], casNodes:[], retentions:[]});
+    }
     const admission = createAdmission(session, {
       peers,
       wrapKey,

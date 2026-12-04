@@ -333,6 +333,9 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     await page.evaluate(()=>{location.hash='#/system/devices';});
     await page.getByRole('heading',{name:'Access to connected pages',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Open authority',exact:true}).count(),0,'membership and connected access share one screen');
+    assert.equal(await page.getByRole('button',{name:'Set up Home recovery',exact:true}).isVisible(),true,'Home offers full recovery even without passkey support');
+    assert.equal(await page.locator('.passkey-unlock').getAttribute('data-passkey'),'home-recovery','Home uses its full-management recovery flow');
+    assert.equal(await page.getByText('Open this page instantly on new devices',{exact:true}).count(),0,'Home does not offer a parallel page-only passkey flow');
     assert.equal(await page.getByLabel('Import an access request').isVisible(),false,'routine access does not require JSON');
     await page.locator('dialog[open]').evaluate(async node=>{await Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{})));});
     if(process.env.UX_SCREENSHOT_DIR) await page.screenshot({path:join(process.env.UX_SCREENSHOT_DIR,`home-access-${label}.png`)});

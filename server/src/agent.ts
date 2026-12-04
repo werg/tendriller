@@ -60,8 +60,8 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
     return handleCasMirror(t, req, rest, principal);
   }
   // The page's CAS mirror: an agent uploads what it publishes or retains (`$publications` retain).
-  if (/^cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})$/u.test(rest)) {
-    requireAgentScope(principal, method === 'GET' ? 'participants:connect' : 'publication:write');
+  if (/^cas\/(?:attachments|batch|(?:sha256-)?[0-9a-f]{64})$/u.test(rest)) {
+    requireAgentScope(principal, method === 'GET' || method === 'HEAD' || url.searchParams.has('attachment') ? 'participants:connect' : 'publication:write');
     return handleCasMirror(t, req, rest, principal);
   }
   if (rest === 'push' && method === 'POST') {

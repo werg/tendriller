@@ -25,7 +25,7 @@ import {
 
 export const KEYRING_SUBJECT = 'keyring';
 /** How a passkey secret is obtained: the account broker or the page origin. */
-export const KEYRING_SCOPES = Object.freeze(['account', 'page']);
+export const KEYRING_SCOPES = Object.freeze(['account', 'page', 'recovery']);
 export const KEYRING_LABEL = 'Passkey unlock';
 const SCOPE_PREFIX = 'keyring:';
 const DEFAULT_GROUP = 'default';
@@ -95,7 +95,7 @@ export function keyringMemberRecord(keys, scope = 'account') {
     publicKey: keys.publicKey,
     wrapKey: keys.wrapKey.publicKey,
     subject: KEYRING_SUBJECT,
-    label: KEYRING_LABEL,
+    label: checked === 'recovery' ? 'Home recovery kit' : KEYRING_LABEL,
     scopes: [`${SCOPE_PREFIX}${checked}`],
     reader: true, writer: false, administrator: false, publisher: false,
   };

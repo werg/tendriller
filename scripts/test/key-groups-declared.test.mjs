@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSigningIdentity } from '@chronolog/peer-session';
-import { declareLabeledGroup, groupIdForLabel, groupRequests, normalizeGroupDeclaration, pendingGroupRemovals, declaredGroups, partitionGroupReducers } from '../../session/groups.mjs';
+import { declareLabeledGroup, groupIdForLabel, groupRequests, normalizeGroupDeclaration, declaredGroups, partitionGroupReducers } from '../../session/groups.mjs';
 import { deriveReadiness } from '../../session/readiness.mjs';
 import { syncPillState } from '../../docs/tutorial/shared/ui/design.mjs';
 import { visibilityLabel, visibilityTarget } from '../../docs/tutorial/shared/helpers/visibility.mjs';
@@ -103,11 +103,13 @@ test('a journal only the owner reads and stats shared with a reader account: gra
   const w = await world();
   try {
     // The agent creates the page; it is the owner's agent (the page's creator).
+    // Drive membership changes at each scenario step, as an idle admitted browser would.
+    const admissionOptions = { memberIntervalMs: 0 };
     const signer = await createSigningIdentity();
-    const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, genesisOptions: { subject: 'agent' } });
+    const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, admissionOptions, genesisOptions: { subject: 'agent' } });
     assert.equal(agent.session.member(signer.publicKey).subject, 'agent');
-    const laptop = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0 } });
-    await until(async () => { await laptop.admission.refresh(); return laptop.admission.state.phase === 'admitted'; }, 'owner laptop admitted');
+    const laptop = await w.participant({ principal: owner, admissionOptions });
+    await until(async () => { await agent.admission.refresh(); await laptop.admission.refresh(); return laptop.admission.state.phase === 'admitted'; }, 'owner laptop admitted');
 
     // stats: the owner (agents included by default) and the reader's account. The agent is one
     // of its members and an administrator, so it creates the group itself.
@@ -137,7 +139,7 @@ test('a journal only the owner reads and stats shared with a reader account: gra
 
     // The owner's second device (phone) is admitted by the agent BEFORE the laptop comes online
     // to hand off the `agents: false` journal key — exact Daily Anchor phone scenario!
-    const phone = await w.participant({ principal: owner });
+    const phone = await w.participant({ principal: owner, admissionOptions });
     await until(async () => {
       await agent.admission.refresh();
       await relay(agent, phone);
@@ -166,7 +168,7 @@ test('a journal only the owner reads and stats shared with a reader account: gra
 
     // The reader account (an invitee) reads stats, never the journal, and never stays stuck Catching up…
     const invite = await laptop.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'reader' });
-    const bob = await w.participant({ principal: reader });
+    const bob = await w.participant({ principal: reader, admissionOptions });
     await bob.admission.call('admission.redeem', invite.fragment);
     await until(async () => {
       await laptop.admission.refresh(); await agent.admission.refresh();
@@ -214,12 +216,13 @@ test('a journal only the owner reads and stats shared with a reader account: gra
     await relay(laptop, agent); await relay(phone, agent);
     assert.equal(agent.session.groups.hasKey(journal.id), false);
     assert.equal(agent.session.groups.key(journal.id, 0), null);
-    // And it cannot remove a journal holder by itself: the removal waits for the owner's device.
+    // Revocation is immediate. The returning laptop rotates the journal.
     const removal = await agent.admission.call('admission.remove', pkOf(phone));
-    assert.equal(removal.pending, pkOf(phone));
-    assert.deepEqual(pendingGroupRemovals(agent.session), [pkOf(phone)]);
+    assert.equal(removal.removed, pkOf(phone));
+    assert.equal(agent.session.isReader(pkOf(phone)), false);
+    assert.deepEqual(removal.pendingRotations, [journal.id]);
     await relay(agent, laptop);
-    await until(async () => { await relay(agent, laptop); await laptop.admission.refresh(); await relay(laptop, agent); await agent.admission.refresh(); return !agent.session.member(pkOf(phone)); }, 'removal completes once the laptop rotated the journal');
+    await until(async () => { await relay(agent, laptop); await laptop.admission.refresh(); await relay(laptop, agent); await agent.admission.refresh(); return agent.session.groups.currentEpoch(journal.id) >= agent.session.groups.get(journal.id).minimumWriteEpoch; }, 'laptop repaired the journal');
     assert.equal(agent.session.groups.hasKey(journal.id), false, 'still never held');
   } finally { await w.close(); }
 });

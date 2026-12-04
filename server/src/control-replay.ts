@@ -25,6 +25,7 @@
  * state) is written after the response. A read before that write uses the memo,
  * or, if the memo is gone, finds the persisted fingerprint stale and rederives.
  */
+import { pruneHomeRecoveryBackup } from './home-recovery-storage';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { bytesToHex, decodeRecord, hexToBytes, type AdmissionEvidence } from '@chronolog/authority';
 import {
@@ -454,6 +455,7 @@ export function withControlCandidate<T>(
       return await work({
         state, acceptedOps, outcomes,
         commit({ droppedCas = [] } = {}) {
+          pruneHomeRecoveryBackup(t, state);
           t.afterCommit(() => {
             committed = true;
             replica.evidence = evidence;
@@ -583,6 +585,7 @@ export function readControlState(t: Tendril): Promise<ControlState | null> {
  * Inputs committed this way, outside `withControlCandidate`, rebuild the replica.
  */
 export function commitControlState(t: Tendril, state: ControlState): void {
+  pruneHomeRecoveryBackup(t, state);
   t.afterCommit(() => adoptControlState(t, state));
 }
 

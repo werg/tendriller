@@ -192,6 +192,7 @@ export interface AdmissionState {
   readonly keyrings: readonly AdmissionKeyring[];
   /** This waiting device can let itself in with a keyring's passkey (`admission.keyring.unlock`). */
   readonly keyringUnlock: boolean;
+  readonly homeRecoveryEnabled: boolean;
   /** A receive bridge is configured; current source evidence is checked separately. */
   readonly homeSharing: boolean;
   /** Ordinary passkey admission is available for this account (Home-governed accounts use verified sharing). */
@@ -301,7 +302,7 @@ export declare function enrollEarly(options: {
 }): Promise<EarlyEnrollment | null>;
 // ---- passkey keyrings (session/keyring.mjs) ----
 /** `account`: service passkey broker; `page`: page-origin passkey. */
-export type KeyringScope = 'account' | 'page';
+export type KeyringScope = 'account' | 'page' | 'recovery';
 export declare const KEYRING_SCOPES: readonly KeyringScope[];
 export declare const KEYRING_SUBJECT: 'keyring';
 export declare const KEYRING_LABEL: string;

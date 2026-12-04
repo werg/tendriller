@@ -23,7 +23,7 @@ import { keyedMapKeys, matchesPolicy, ownerAccountsOf, policyHolders, privateRed
 export const GROUP_REQUESTS_TOPIC = 'groups.requests';
 export const GROUP_REQUESTS_BINDING = Object.freeze({ module: 'chronolog/groups', export: 'groupRequests' });
 const LABEL = /^[a-z][a-z0-9-]{0,63}$/u;
-const SELECTOR = /^(?:owner|agents|role:(?:admin|writer|reader)|account:[A-Za-z0-9._:@+-]{1,128}|pk:[0-9a-f]{3904})$/u;
+const SELECTOR = /^(?:owner|agents|home-recovery|role:(?:admin|writer|reader)|account:[A-Za-z0-9._:@+-]{1,128}|pk:[0-9a-f]{3904})$/u;
 const SIGNING = /^[0-9a-f]{3904}$/u;
 const WRAP = /^[0-9a-f]{2368}$/u;
 const HEX = /^[0-9a-f]{64}$/u;
@@ -176,14 +176,11 @@ async function ensureRequestsTopic(session) {
 /** Pending requests (`{ [id]: { box, author } }`). */
 export const groupRequests = session => session.topic(GROUP_REQUESTS_TOPIC)?.requests ?? {};
 
-/** Keep automatic key healing from undoing a pending distributed removal. */
-export const pendingGroupRemovals = session => [...new Set(Object.values(groupRequests(session)).map(request => request.removing).filter(pk => SIGNING.test(pk ?? '')))];
-
 async function putRequest(session, id, payload, recipients) {
   await ensureRequestsTopic(session);
   const to = [...new Set([selfKey(session), ...recipients])].filter(pk => pk === selfKey(session) || session.member(pk)?.wrapKey);
   const box = await session.sealFor(to, payload);
-  const op = await session.submit({ awaitMaterialized: true, updates: [{ topic: GROUP_REQUESTS_TOPIC, input: { action: 'put', id, box, ...(payload.kind === 'remove' ? { removing: payload.publicKey } : {}) } }] });
+  const op = await session.submit({ awaitMaterialized: true, updates: [{ topic: GROUP_REQUESTS_TOPIC, input: { action: 'put', id, box } }] });
   const outcome = await op.materialized();
   if (outcome.outcome !== 'accepted') throw failure('group_request_failed', `Writing the group request failed (${outcome.rejectionCode ?? outcome.outcome}).`);
   return to;
@@ -293,29 +290,6 @@ const holdersOf = (session, id) => {
 };
 
 /**
- * Remove a member, rotating every key group it holds. When a group it holds is one this replica
- * does not hold (an agent excluded from a journal), the removal waits: a request sealed to that
- * group's administrator holders asks them to rotate it, and the removal completes on a later
- * pass (`groupDuties`) once they have, typically on the owner's next visit.
- */
-export async function removeMemberRotating(session, publicKey, options = {}) {
-  try {
-    return { removed: true, operation: await session.removeMember(publicKey, options) };
-  } catch (error) {
-    if (error?.code !== 'REMOVAL_NEEDS_GROUP_HOLDER' && !String(error?.message).startsWith('REMOVAL_NEEDS_GROUP_HOLDER')) throw error;
-    const groups = error.groups ?? String(error.message).split(':')[1]?.split(',') ?? [];
-    const recipients = groups.flatMap(g => holdersOf(session, g)).filter(pk => pk !== publicKey && session.isAdministrator(pk));
-    await putRequest(session, await removalId(publicKey), { kind: 'remove', publicKey, groups }, recipients);
-    return { removed: false, pending: true, groups, note: 'The removal completes on the owner\'s next visit: a group this member holds is one this device must not rotate.' };
-  }
-}
-
-async function removalId(publicKey) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`tendriller/group-removal:${publicKey}`));
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-/**
  * One pass of group duties for an admitted member, after a control sync: heal and rotate held
  * groups to their policies, act on the requests sealed to it, and keep its own pending requests
  * addressed to the devices that can act on them. Returns how many changes it made.
@@ -324,7 +298,16 @@ export async function groupDuties(session) {
   if (!session.genesis?.privateLog) return 0;
   const self = selfKey(session);
   let changes = 0;
-  const reconciled = await session.groups.reconcile({ excludeMembers: pendingGroupRemovals(session) }).catch(() => ({ granted: 0, rotated: [] }));
+  if (session.isAdministrator(self)) {
+    for (const [group, state] of Object.entries(session.keysState().groups)) {
+      if (!(state.minimumWriteEpoch > state.currentEpoch) || !session.groups.hasKey(group, state.currentEpoch)) continue;
+      const plan = session.groups.plan(group);
+      if (plan && !plan.desired.includes(self)) continue;
+      const rotation = await session.rotateEpoch({ group });
+      if ((await rotation.operation.materialized()).outcome === 'accepted') changes++;
+    }
+  }
+  const reconciled = await session.groups.reconcile().catch(() => ({ granted: 0, rotated: [] }));
   changes += reconciled.granted + reconciled.rotated.length;
   if (!session.isAdministrator(self)) return changes;
   for (const [id, entry] of Object.entries(groupRequests(session))) {
@@ -346,24 +329,6 @@ export async function groupDuties(session) {
           const want = state ? holdersOf(session, id).filter(pk => session.isAdministrator(pk)) : actingRecipients(session, payload.decl);
           const have = Object.keys(entry.box?.boxes ?? {});
           if (want.some(pk => !have.includes(pk))) { await putRequest(session, id, payload, want); changes++; }
-        }
-      } else if (payload.kind === 'remove' && SIGNING.test(payload.publicKey ?? '')) {
-        if (!session.member(payload.publicKey)) { await resolveRequest(session, id); changes++; continue; }
-        try {
-          const op = await session.removeMember(payload.publicKey, { rotateEpoch: true });
-          const res = await op.materialized();
-          // Do NOT resolve the removal request until a host sync confirms the removal survived
-          // any concurrent epoch rotation; the next pass resolves it on the `!session.member(...)` branch.
-          if (res?.outcome === 'accepted') changes++;
-        } catch (error) {
-          if (error?.code !== 'REMOVAL_NEEDS_GROUP_HOLDER') throw error;
-          // Rotate the groups this device holds; whoever holds the rest (or the author) finishes.
-          for (const group of Object.keys(session.keysState().groups)) {
-            if (group === 'default' || !holdersOf(session, group).includes(payload.publicKey)) continue;
-            if (!session.groups.hasKey(group, session.groups.currentEpoch(group))) continue;
-            await (await session.groups.rotate(group, { excludeMembers: [payload.publicKey] })).operation.materialized();
-            changes++;
-          }
         }
       }
     } catch { /* retried on the next pass */ }
@@ -468,6 +433,8 @@ export async function groupStatus(session, store) {
     const policy = held ? session.groups.policy(id) : null;
     return {
       label, id, exists, held,
+      homeShareable: held && session.keysPolicy(id).history !== 'from-join' && !(session.groups.get(id).minimumWriteEpoch > session.groups.currentEpoch(id)),
+      ...(session.groups.get(id)?.minimumWriteEpoch > session.groups.currentEpoch(id) ? { pending: 'Access removed; an authorized device must reconnect to finish updating this private area.' } : {}),
       ...(policy ? { policy, plan: session.groups.plan(id) } : {}),
       ...(requests[id] ? { pending: 'materializes on the owner\'s next visit' } : {}),
       holders: holdersOf(session, id).length,
