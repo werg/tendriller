@@ -60,3 +60,11 @@ it('hands physical page ownership to the surviving owner before issuing a new ow
   await deleteTeam(disconnected,member,team.slug);
   await inDO(page,async t => { expect(await pagePolicy(t,member)).toBe('active'); });
 });
+
+it('rolls back ownership and withdrawal when the database refuses removal of its last enduring owner',async () => {
+  const {owner,team,page} = await teamFixture();
+  await expect(removeTeamMember(env,owner,team.slug,owner)).rejects.toMatchObject({code:'last_team_owner'});
+  expect(await env.ACCOUNTS.prepare('SELECT owner_account FROM tendrils WHERE id=?').bind(page).first('owner_account')).toBe(owner);
+  expect(await env.ACCOUNTS.prepare('SELECT created_by_account FROM teams WHERE id=?').bind(team.id).first('created_by_account')).toBe(owner);
+  expect(await env.ACCOUNTS.prepare('SELECT 1 FROM page_session_revocations WHERE page_id=?').bind(page).first()).toBeNull();
+});

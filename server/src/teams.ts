@@ -378,27 +378,17 @@ export async function removeTeamMember(env: Env, actorAccountId: string, slug: s
     throw new HttpError(409, 'last_team_admin', 'Cannot remove the last remaining team owner/admin.');
   }
   const revocationToken = crypto.randomUUID();
+  const successor = `SELECT account_id FROM team_members WHERE team_id=? AND account_id!=?
+    AND role='owner' AND expires_at IS NULL ORDER BY joined_at,account_id LIMIT 1`;
   await env.ACCOUNTS.batch([
     env.ACCOUNTS.prepare(`INSERT OR REPLACE INTO page_session_revocations(page_id,account_id,token)
       SELECT id,?,? FROM tendrils WHERE owner_team_id=?`).bind(targetAccountId,revocationToken,team.id),
+    env.ACCOUNTS.prepare(`UPDATE teams SET created_by_account=(${successor}),updated_at=?
+      WHERE id=? AND created_by_account=?`).bind(team.id,targetAccountId,now,team.id,targetAccountId),
+    env.ACCOUNTS.prepare(`UPDATE tendrils SET owner_account=(${successor})
+      WHERE owner_team_id=? AND owner_account=?`).bind(team.id,targetAccountId,team.id,targetAccountId),
     env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ? AND account_id = ?').bind(team.id,targetAccountId),
   ]).catch(teamMembershipFailure);
-
-  // Hand off any team-owned pages or team creator pointer still referencing the removed member
-  // to a surviving team owner/admin so the removed member retains zero owner privilege.
-  const successor = await env.ACCOUNTS.prepare(
-    `SELECT account_id FROM team_members
-     WHERE team_id = ? AND role IN ('owner', 'admin') AND (expires_at IS NULL OR expires_at > ?)
-     ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, joined_at ASC LIMIT 1`,
-  ).bind(team.id, now).first<{ account_id: string }>();
-  if (successor) {
-    await env.ACCOUNTS.batch([
-      env.ACCOUNTS.prepare('UPDATE teams SET created_by_account = ?, updated_at = ? WHERE id = ? AND created_by_account = ?')
-        .bind(successor.account_id, now, team.id, targetAccountId),
-      env.ACCOUNTS.prepare('UPDATE tendrils SET owner_account = ? WHERE owner_team_id = ? AND owner_account = ?')
-        .bind(successor.account_id, team.id, targetAccountId),
-    ]);
-  }
 
   // Immediately revoke ALL host page sessions (owner + guest) for the removed member across team pages.
   const teamPages = await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE owner_team_id = ?')
