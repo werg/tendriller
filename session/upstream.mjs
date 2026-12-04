@@ -187,7 +187,7 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
   const revision = branch.revision;
   const assetVersion = Number.isSafeInteger(rel.servedVersion) && rel.servedVersion > 0 ? rel.servedVersion : revision;
   const files = current.files.map(f => ({ path: f.path, type: f.type, size: f.size, hash: f.hash,
-    url: new URL(`_publications/${encodeURIComponent(String(assetVersion))}/${f.path}`, baseUrl).href }));
+    url: new URL(`_publications/${encodeURIComponent(String(assetVersion))}/${f.path}?raw=1`, baseUrl).href }));
   return bindUpstreamDescriptor({ kind: 'tendril', logId: upstream.logId, branch: upstream.branch, revision,
     version: current.version ?? null, sourceCommit: current.commitSha ?? null,
     bundleHash: current.treeRoot ?? null, treeRoot: current.treeRoot ?? null,

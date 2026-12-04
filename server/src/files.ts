@@ -653,8 +653,13 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" } });
   }
 
-  headers.set("Content-Type", file.type);
-  if (!isHtmlType(file.type)) {
+  const rawPinnedAsset = pinned !== null && (req.headers.get("x-tendril-raw-asset") === "1" || new URL(req.url).searchParams.get("raw") === "1");
+  headers.set("Content-Type", rawPinnedAsset ? "application/octet-stream" : file.type);
+  if (!isHtmlType(file.type) || rawPinnedAsset) {
+    if (rawPinnedAsset) {
+      headers.set("Content-Disposition", "attachment");
+      headers.set("Content-Security-Policy", "sandbox; default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    }
     headers.set("ETag", `"${file.hash}"`);
     if (etagMatches(req.headers.get("If-None-Match"), headers.get("ETag")!)) return new Response(null, { status: 304, headers });
     // Admission, publication retention, risk review, and file membership have all

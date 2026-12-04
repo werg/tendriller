@@ -1,0 +1,36 @@
+import type { Tendril } from './tendril';
+
+interface Revocation { id: number; token: string; owner_account: string | null }
+
+export function synchronizePageOwner(t: Tendril, owner: string | null): void {
+  if (t.db.get('owner_account',null) === owner) return;
+  t.db.set('owner_account', owner);
+  t.db.run("DELETE FROM page_sessions WHERE role = 'owner' AND (? IS NULL OR account_id != ?)", owner, owner);
+}
+
+/** Local withdrawal precedes its acknowledgment. A later withdrawal has a new token. */
+export async function applyPageSessionRevocation(t: Tendril, account: string, pending: Revocation): Promise<boolean> {
+  const key = `page-session-revocation:${account}`;
+  const applied = pending.id > t.db.get<number>(key,0);
+  if (applied) {
+    t.db.run("DELETE FROM guest_accounts WHERE account_id = ? AND link_id = '__org__'", account);
+    t.db.run('DELETE FROM page_sessions WHERE account_id = ?', account);
+    // The directory may have handed physical ownership to a surviving Team owner.
+    synchronizePageOwner(t, pending.owner_account);
+    t.db.set(key,pending.id);
+  }
+  await t.env.ACCOUNTS.prepare('DELETE FROM page_session_revocations WHERE page_id=? AND account_id=? AND token=?')
+    .bind(t.tid, account, pending.token).run();
+  return applied;
+}
+
+/** A delayed delivery must not revoke sessions issued after a completed withdrawal. */
+export async function reconcilePageSessionRevocation(t: Tendril, account: string, expectedToken?: string): Promise<boolean> {
+  const pending = await t.env.ACCOUNTS.prepare(`SELECT r.id,r.token,t.owner_account FROM tendrils t
+    LEFT JOIN page_session_revocations r ON r.page_id=t.id AND r.account_id=? WHERE t.id=?`)
+    .bind(account,t.tid).first<{id:number|null;token:string|null;owner_account:string|null}>();
+  if (!pending || (expectedToken !== undefined && expectedToken !== pending.token)) return false;
+  if (!pending.token || pending.id === null) { synchronizePageOwner(t, pending.owner_account); return false; }
+  await applyPageSessionRevocation(t, account, {...pending,id:pending.id,token:pending.token});
+  return true;
+}

@@ -1,4 +1,5 @@
 import { readSocketAttachment, pruneSocketAttachments } from './socket-state';
+import { reconcilePageSessionRevocation } from './page-session-revocation';
 import { cleanupPageCustomDomain } from './custom-domains';
 import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeDiscoveryHubStream, type DiscoveryState } from './discovery';
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot, versionTreeRoot } from './release-tree';
@@ -1025,6 +1026,7 @@ export class Tendril extends DurableObject<Env> {
     if (url.pathname === "/claim/session" && req.method === "POST") {
       const b = await readJson(req, 4096);
       if (typeof b.account_id !== "string" || typeof b.hash !== "string" || !/^[a-f0-9]{64}$/.test(b.hash)) throw new HttpError(403, "forbidden");
+      await reconcilePageSessionRevocation(this,b.account_id);
       const publicGuest = bare && b.role === "guest" && this.db.get<boolean>("open_readers", false);
       const orgApproved = link.role === "owner" && (accountIsPageMember(this, b.account_id) ||
         Boolean(this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = '__org__' AND approved = 1", b.account_id)));
@@ -1041,6 +1043,7 @@ export class Tendril extends DurableObject<Env> {
     if (url.pathname === "/claim/team" && req.method === "POST") {
       const b = await readJson(req, 4096);
       if (link.role !== "owner" || typeof b.account_id !== "string" || !this.env.ACCOUNTS) throw new HttpError(403, "forbidden");
+      await reconcilePageSessionRevocation(this,b.account_id);
       const row = await this.env.ACCOUNTS.prepare(
         `SELECT tm.role, tm.expires_at, t.owner_team_id
          FROM tendrils t
@@ -1063,10 +1066,8 @@ export class Tendril extends DurableObject<Env> {
     }
     if (url.pathname === "/claim/team-revoke" && req.method === "POST") {
       const b = await readJson(req, 4096);
-      if (typeof b.account_id !== "string") throw new HttpError(400, "bad_request");
-      this.db.run("DELETE FROM guest_accounts WHERE account_id = ? AND link_id = '__org__'", b.account_id);
-      this.db.run("DELETE FROM page_sessions WHERE account_id = ?", b.account_id);
-      return json({ revoked: true });
+      if (typeof b.account_id !== "string" || typeof b.token !== 'string') throw new HttpError(400, "bad_request");
+      return json({ revoked: await reconcilePageSessionRevocation(this,b.account_id,b.token) });
     }
     if (url.pathname === "/claim/org" && req.method === "POST") {
       const b = await readJson(req, 4096);
@@ -1548,7 +1549,12 @@ export class Tendril extends DurableObject<Env> {
       } while (cursor);
     }
     if (id) {
-      await this.env.ACCOUNTS.prepare("DELETE FROM tendrils WHERE id = ?").bind(id).run();
+      await this.env.ACCOUNTS.batch([
+        this.env.ACCOUNTS.prepare("DELETE FROM page_session_revocations WHERE page_id = ?").bind(id),
+        this.env.ACCOUNTS.prepare("DELETE FROM team_routes WHERE tendril_id = ?").bind(id),
+        this.env.ACCOUNTS.prepare("DELETE FROM official_templates WHERE tendril_id = ?").bind(id),
+        this.env.ACCOUNTS.prepare("DELETE FROM tendrils WHERE id = ?").bind(id),
+      ]);
     }
     if (releaseAdmission) {
       const releasedAdmission = await this.env.ADMISSION.get(this.env.ADMISSION.idFromName("global")).fetch(new Request("https://admission.internal/release", {
