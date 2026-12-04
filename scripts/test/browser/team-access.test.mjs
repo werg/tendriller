@@ -25,7 +25,7 @@ test('team access preserves drafts on refresh and retries the reviewed device re
     await page.getByRole('status').filter({hasText:'Team access saved'}).waitFor();
     const trusts=await page.evaluate(()=>window.trustAttempts);
     assert.equal(trusts.length,2);assert.deepEqual(trusts[0],trusts[1]);
-    assert.equal(trusts[0].capability,'team:reader');assert.equal(trusts[0].administrator,false);
+    assert.deepEqual(trusts[0].capabilities,{'team:reader':{writer:false,administrator:false,publisher:false},'team:member':{writer:false,administrator:false,publisher:false},'team:admin':{writer:false,administrator:false,publisher:false}});
     assert.equal(await page.getByLabel('Teammate device public signing key').isVisible(),false);
     await page.getByText('Advanced: enter device keys',{exact:true}).click();
     await page.getByLabel('Teammate device public signing key').fill('22'.repeat(1952));
