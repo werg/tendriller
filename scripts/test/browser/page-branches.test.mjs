@@ -316,6 +316,37 @@ test('uncertain and restored panel requests keep their exact choices and cannot 
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('page-fork-pending'))), original);
 });
 
+test('private release retrieval overlaps service-worker readiness before mounting the app', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const scripts = {
+    '/loader.mjs': await readFile(new URL('../../../docs/tutorial/shared/helpers/private-app-loader.mjs', import.meta.url), 'utf8'),
+    '/release.mjs': await bundle("export * from './session/private-publication.mjs';", 'private-release.mjs'),
+  };
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+    <main id="app"></main><script type="module">
+    import {bootPrivateApp} from './loader.mjs';
+    let controllerChanged;
+    Object.defineProperty(navigator,'serviceWorker',{value:{controller:null,ready:new Promise(()=>{}),
+      addEventListener(type,listener){controllerChanged=listener;window.controllerWaitStarted=true;},removeEventListener(){}}});
+    const release={entry:'app.mjs',files:[],treeRoot:'cas:sha256-'+ '1'.repeat(64)};
+    const session={extensions:{call:async()=>new Promise(resolve=>{window.finishContent=()=>{
+      controllerChanged?.();
+      resolve({...release,files:[{path:'app.mjs',bytes:new TextEncoder().encode('export function mount(root){root.textContent="Usable";}'),type:'text/javascript'}],params:{},css:[],lazy:[]});
+    };})}};
+    window.boot=bootPrivateApp({session,publicationsByGroup:{default:{defaultBranch:'main',branches:{main:{current:release}}}}});
+    </script>`;
+  await page.route('https://private-startup.test/**', route => {
+    const script = scripts[new URL(route.request().url()).pathname];
+    return route.fulfill({contentType:script?'text/javascript':'text/html',body:script??html});
+  });
+  await page.goto('https://private-startup.test/');
+  await page.waitForFunction(()=>typeof window.finishContent==='function');
+  assert.equal(await page.evaluate(()=>window.controllerWaitStarted),true,'SW readiness already overlaps the blocked content read');
+  await page.evaluate(async()=>{window.finishContent();await window.boot;});
+  await page.getByText('Usable',{exact:true}).waitFor();
+});
+
 test('a participant routed to supervisor can explicitly open main and reload it', async t => {
   const page = await browser.newPage();
   t.after(() => page.close());

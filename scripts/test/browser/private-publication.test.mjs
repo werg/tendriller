@@ -54,6 +54,15 @@ async function world(directory) {
   await run('tar', ['-xzf', archive('engine'), '-C', engine]);
   const host = await startPackedHost({ root, engine, directory, port: PORT });
   try {
+    // This fixture qualifies page boot after the owner has selected its access
+    // model; the first-run choice itself has separate browser coverage.
+    const choice = await fetch(host.service + '/dashboard/access', {
+      method:'POST', redirect:'manual',
+      headers:{Cookie:`__Host-tendriller=${FIXTURE_OWNER.token}`, Origin:host.service, 'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({choice:'separate',next:'/dashboard/pages'}),
+    });
+    assert.ok([302,303].includes(choice.status), 'fixture owner chose separate page access');
+    await choice.body?.cancel();
     const source = await fetch(`${host.service}/downloads/tendriller-first-app.tgz`);
     assert.equal(source.status, 200);
     await writeFile(join(directory, 'first-app.tgz'), new Uint8Array(await source.arrayBuffer()));
@@ -117,12 +126,14 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
     GIT_COMMITTER_NAME: 'Agent',
     GIT_COMMITTER_EMAIL: 'agent@example.test',
     GIT_CONFIG_NOSYSTEM: '1',
-    HOME: tmpdir(),
+    GIT_CONFIG_GLOBAL: join(directory, 'gitconfig'),
     PATH: `${join(w.app, 'node_modules/.bin')}:${process.env.PATH}`,
   };
   await w.run('git', ['checkout', '-q', '-b', 'secret-ops'], { cwd: workDir, env: gitEnv });
   const origHtml = await readFile(join(workDir, 'index.html'), 'utf8');
-  await writeFile(join(workDir, 'index.html'), origHtml.replace(/<h1>Shared notes<\/h1>/u, '<h1 id="secret-branch-heading">Confidential Ops Deck</h1>'));
+  const branchHtml = origHtml.replace('<title>Shared notes</title>', '<title>Confidential Ops Deck</title>');
+  assert.notEqual(branchHtml, origHtml, 'the branch fixture must actually change the current template');
+  await writeFile(join(workDir, 'index.html'), branchHtml);
   await w.run('git', ['add', '-A'], { cwd: workDir, env: gitEnv });
   await w.run('git', ['commit', '-q', '-m', 'Add secret-ops confidential branch'], { cwd: workDir, env: gitEnv });
   await w.run('git', ['push', '-q', 'origin', 'secret-ops'], { cwd: workDir, env: gitEnv });
@@ -194,7 +205,7 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
 
   // Switch to the confidential encrypted branch `#~secret-ops` (fragment never hits the server!).
   await tab.goto(`${w.pageUrl}#~secret-ops`);
-  await tab.locator('#secret-branch-heading', { hasText: 'Confidential Ops Deck' }).waitFor({ timeout: 60_000 });
+  await tab.getByRole('heading', {name:'Confidential Ops Deck',exact:true}).waitFor({ timeout: 60_000 });
   await tab.locator('#notes li', { hasText: 'Zero-leak encrypted note #1' }).waitFor({ timeout: 60_000 });
 
   const privMeta = await tab.evaluate(() => ({
@@ -210,8 +221,14 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   await tab.evaluate(() => window.tendril.publication.saveOffline());
   await context.setOffline(true);
   await tab.reload({ waitUntil: 'domcontentloaded' });
-  await tab.locator('#secret-branch-heading', { hasText: 'Confidential Ops Deck' }).waitFor({ timeout: 60_000 });
+  await tab.getByRole('heading', {name:'Confidential Ops Deck',exact:true}).waitFor({ timeout: 60_000 });
   await tab.locator('#notes li', { hasText: 'Zero-leak encrypted note #1' }).waitFor({ timeout: 60_000 });
+  await tab.waitForFunction(() => !document.getElementById('submit')?.disabled, null, {timeout:60_000});
+  await tab.locator('#note').fill('Usable offline after authenticated reload');
+  await tab.locator('#submit').click();
+  await tab.locator('#notes li', {hasText:'Usable offline after authenticated reload'}).waitFor({timeout:60_000});
+  await tab.reload({waitUntil:'domcontentloaded'});
+  await tab.locator('#notes li', {hasText:'Usable offline after authenticated reload'}).waitFor({timeout:60_000});
   await context.setOffline(false);
 
   assert.deepEqual(pageErrors, [], `unexpected browser page errors: ${pageErrors.join('; ')}`);

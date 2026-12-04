@@ -108,7 +108,7 @@ Cryptographic verification (Layer 1) is identical for all pages. **How a page le
 
 | Mode | How updates are discovered | What the host learns | Trust in host |
 |---|---|---|---|
-| **Standard (non-Paranoid)** | Admin registers public upstream watch (`POST _tendril/upstream/watch`). Host checks upstream head metadata on bootstrap/sync and returns lightweight **untrusted wake-up hints** (`GET _tendril/upstream/hints` + `bootstrap=1`). | Only that page P watches public upstream U. Never sees private data or private org templates. | **Zero** — hint only triggers Layer 1 verification. |
+| **Standard (non-Paranoid)** | Admin registers public upstream watch (`POST _tendril/upstream/watch`). Optional upstream polling uses `GET _tendril/upstream/hints`, supplemented by discovery pushes. Genesis/control bootstrap never waits for these lookups. | Only that page P watches public upstream U. Never sees private data or private org templates. | **Zero** — hint only triggers Layer 1 verification. |
 | **Paranoid (`paranoid: true`)** | Host watch registration is **rejected (`403`)** and zero host hints are emitted. Browser Worker or local `tendril agent run` polls upstreams directly on open / explicit check via `createCrossLogWatcher({ mode: 'poll' })`. | **Nothing** — host never learns which upstreams or peer logs this page watches. | **Zero** |
 | **Private → Private (Org Template / Cross-Log Sharing)** | Shared member browser or local `tendril agent run` / Home Tendril bridges both logs via `createCrossLogWatcher` + `followObservation`, syncing encrypted commits/observations directly. | **Zero** (blind ciphertext only). | **Zero** |
 
@@ -146,7 +146,7 @@ A small, composable watcher built directly on `session.observations` and `follow
 
 ### Phase 2 — Generalized Cross-Log Awareness & Untrusted Host Hints
 - `chronolog/packages/peer-session/src/cross-log.ts`: `createCrossLogWatcher()` unifying observation-based and release-head cross-log watching with monotonic state, hint wakeup, backoff, and clean lifecycle.
-- `server/src/upstream-hints.ts` + `server/src/tendril.ts`: `POST/DELETE _tendril/upstream/watch`, `GET _tendril/upstream/hints`, and lightweight `upstream_hints` on `bootstrap=1` for non-Paranoid pages (strictly `403` / disabled on Paranoid pages).
+- `server/src/upstream-hints.ts` + `server/src/tendril.ts`: `POST/DELETE _tendril/upstream/watch`, `GET _tendril/upstream/hints`, and discovery push notifications for non-Paranoid pages (strictly `403` / disabled on Paranoid pages). Bootstrap carries authorization facts without optional upstream lookups.
 - `session/upstream.mjs`: integrate `createCrossLogWatcher()` + automatic hint-driven (non-Paranoid) vs. direct polling (Paranoid) discovery.
 
 ### Phase 3 — Multi-Hop Org Templates & Agent-Assisted Preview Merges

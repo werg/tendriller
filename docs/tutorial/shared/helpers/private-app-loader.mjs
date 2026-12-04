@@ -39,8 +39,10 @@ async function ensureServiceWorkerController(timeoutMs = 350) {
   });
 }
 
-async function mountInServiceWorker(releaseId, filesMap) {
-  const sw = await ensureServiceWorkerController();
+async function mountInServiceWorker(releaseId, filesMap, controller) {
+  // Content can take longer than the bounded claim wait. Prefer a controller
+  // that arrived meanwhile instead of needlessly choosing the Blob fallback.
+  const sw = (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) || await controller;
   if (!sw) return false;
   const files = [...filesMap.entries()].map(([path, entry]) => ({
     path,
@@ -245,11 +247,14 @@ export async function bootPrivateApp({
   configuration = null,
   root = typeof document !== 'undefined' ? document.getElementById('app') || document.body : null,
   baseUrl = typeof window !== 'undefined' ? resolveAbsoluteBase(window.__TENDRIL__?.base || './') : './',
-  sharedModules = typeof window !== 'undefined' ? (window.__TENDRIL_SHARED__ || {}) : {},
+  sharedModules = {},
   context = {},
   publicationsByGroup: providedPublications = null,
 } = {}) {
   const absBaseUrl = resolveAbsoluteBase(baseUrl);
+  // A cold service worker can claim this tab while publication selection and
+  // verified content reads run, rather than adding a fresh wait after them.
+  const controller = ensureServiceWorkerController();
   const publicationsByGroup = providedPublications ?? await readDecryptedPublications(session);
   const selfPublicKey = typeof session.identity?.publicKey === 'string' ? session.identity.publicKey : undefined;
   const resolved = resolveEncryptedBranch({
@@ -262,7 +267,7 @@ export async function bootPrivateApp({
   const { group, branch, record: release, available } = resolved;
   const opened = await openReleaseViaSession({ session, release });
 
-  const swMounted = await mountInServiceWorker(opened.rootHash, opened.files);
+  const swMounted = await mountInServiceWorker(opened.rootHash, opened.files, controller);
   const blobUrls = new Map();
   const styleNodes = [];
 
