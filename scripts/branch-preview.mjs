@@ -15,11 +15,11 @@ const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const SHA = /^[a-f0-9]{40}$/;
 
 export function previewIdentity(branch, sha) {
-  if (typeof branch !== "string" || !branch || branch.length > 255 || branch === "master" || branch === "@"
+  if (typeof branch !== "string" || !branch || branch.length > 255 || branch === "main" || branch === "@"
     || branch.startsWith("-") || branch.startsWith("refs/") || /[\x00-\x20\x7f~^:?*\[\\]/.test(branch)
     || branch.includes("..") || branch.includes("@{")
     || branch.split("/").some(part => !part || part.startsWith(".") || part.endsWith(".") || part.endsWith(".lock"))) {
-    throw new Error("Pass a valid non-master branch name, not a ref or revision expression");
+    throw new Error("Pass a feature branch name instead of the default branch, a ref, or a revision expression");
   }
   if (sha !== undefined && !SHA.test(sha)) throw new Error("Pass a complete lowercase commit SHA");
   const key = createHash("sha256").update(branch).digest("hex").slice(0, 12);

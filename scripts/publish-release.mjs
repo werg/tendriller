@@ -10,8 +10,8 @@ const dist = join(root, 'dist');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const manifest = JSON.parse(readFileSync(join(dist, 'manifest.json'), 'utf8'));
 if (manifest.version !== pkg.version) throw new Error('The release manifest version must match package.json.');
-if (process.argv[2] !== 'refs/heads/master') {
-  throw new Error('The release ref must be refs/heads/master.');
+if (process.argv[2] !== 'refs/heads/main') {
+  throw new Error('The release ref must be refs/heads/main.');
 }
 const source = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
 if (manifest.source_commit !== source || (process.env.GITHUB_SHA && process.env.GITHUB_SHA !== source)) {

@@ -78,7 +78,7 @@ for operator recovery. `--no-video` explicitly skips recording for diagnostics.
 
 [Native MCP live qualification](../.github/workflows/plugin-qualification.yml)
 gates production promotion with a staging run, checks production after successful
-master deployment, and runs on both environments weekly and on demand. Each environment supplies `CLOUDFLARE_API_TOKEN`,
+main deployment, and runs on both environments weekly and on demand. Each environment supplies `CLOUDFLARE_API_TOKEN`,
 `CLOUDFLARE_ACCOUNT_ID` and private `TENDRILLER_REVIEW_ACCESS_JSON`. Qualification
 renews the same dedicated account for 90 days without rotating its code. Only
 the allowlisted sanitized report, screenshot and video are uploaded. Missing

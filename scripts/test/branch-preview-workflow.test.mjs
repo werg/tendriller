@@ -6,13 +6,13 @@ const sha = 'a'.repeat(40);
 const newerSha = 'b'.repeat(40);
 const branch = 'preview/live-previews';
 
-function fixture({ eventName = 'workflow_run', latest = sha, run = {}, inputs = {}, ref = 'refs/heads/master', refError } = {}) {
+function fixture({ eventName = 'workflow_run', latest = sha, run = {}, inputs = {}, ref = 'refs/heads/main', refError } = {}) {
   const calls = [];
   const outputs = {};
   const context = {
     eventName, ref, repo: { owner: 'werg', repo: 'tendriller' }, runId: 42, serverUrl: 'https://github.com',
     payload: {
-      repository: { default_branch: 'master' }, ref: branch, ref_type: 'branch', inputs,
+      repository: { default_branch: 'main' }, ref: branch, ref_type: 'branch', inputs,
       workflow_run: {
         status: 'completed', conclusion: 'success', event: 'push', head_sha: sha, path: '.github/workflows/service.yml',
         head_branch: branch, head_repository: { full_name: 'werg/tendriller' }, ...run,
@@ -80,7 +80,7 @@ test('forks and unsuccessful or unsupported CI events never access a privileged 
   const runs = [
     { head_repository: { full_name: 'outsider/tendriller' }, event: 'pull_request' },
     { head_repository: null }, { conclusion: 'failure' }, { status: 'in_progress' }, { path: '.github/workflows/other.yml' },
-    { event: 'pull_request' }, { event: 'pull_request_target' }, { event: 'schedule' }, { head_sha: 'invalid' }, { head_branch: 'master' },
+    { event: 'pull_request' }, { event: 'pull_request_target' }, { event: 'schedule' }, { head_sha: 'invalid' }, { head_branch: 'main' },
   ];
   for (const run of runs) {
     const f = fixture({ run });
@@ -156,8 +156,8 @@ test('manual controller cannot run from an arbitrary branch or deploy the defaul
   const f = fixture({ eventName: 'workflow_dispatch', ref: `refs/heads/${branch}`, inputs: { branch, action: 'deploy' } });
   await assert.rejects(preview.select({ ...f, env: {} }), /from the default branch/);
   assert.deepEqual(f.calls, []);
-  f.context.ref = 'refs/heads/master';
-  f.context.payload.inputs.branch = 'master';
+  f.context.ref = 'refs/heads/main';
+  f.context.payload.inputs.branch = 'main';
   await assert.rejects(preview.select({ ...f, env: {} }), /non-default/);
   assert.deepEqual(f.calls, []);
 });
@@ -195,8 +195,8 @@ test('branch identity preserves slash, punctuation and case without collisions',
   await preview.select({ ...f, env: {} });
   assert.equal(f.outputs.branch, literal);
   assert.equal(f.calls.find(call => call[0] === 'getRef')[1].ref, `heads/${literal}`);
-  for (const invalid of ['master', '', '@', 'a'.repeat(256), 'refs/heads/feature', '../production', 'feature\nproduction', 'feature a', '-production', 'feature//a', 'feature./a', 'feature.lock']) {
-    assert.throws(() => preview.validateBranch(invalid, 'master'), /valid non-default/);
+  for (const invalid of ['main', '', '@', 'a'.repeat(256), 'refs/heads/feature', '../production', 'feature\nproduction', 'feature a', '-production', 'feature//a', 'feature./a', 'feature.lock']) {
+    assert.throws(() => preview.validateBranch(invalid, 'main'), /valid non-default/);
   }
 });
 

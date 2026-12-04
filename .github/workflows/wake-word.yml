@@ -3,7 +3,7 @@ name: Foreground wake word
 on:
   workflow_dispatch:
   push:
-    branches: [master]
+    branches: [main]
     paths:
       - "runtime/**"
       - "contract/voice.d.mts"

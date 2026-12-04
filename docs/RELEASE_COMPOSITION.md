@@ -61,7 +61,7 @@ composition is not itself qualification; assess the recorded checks and limits.
 
 Release uploads verify exact tag/source identity and existing asset bytes before
 uploading anything. They never move tags or overwrite differing same-name
-assets, and publish `manifest.json` last. Trusted master publishes under
+assets, and publish `manifest.json` last. Trusted main publishes under
 `source-<full commit SHA>`; package versions do not select the release graph.
 Each source checkpoint gets its own immutable manifest and deployment bundle,
 including workflow or documentation changes without a package-version bump.
@@ -87,7 +87,7 @@ public release manifest to match the artifact job's SHA-256, then verifies every
 referenced artifact, including the exact versioned first-app kit and companion
 packages. Missing or different bytes stop deployment. Publish the qualified
 immutable release first, then rerun the service workflow against that same
-current master commit; a newer source revision requires a new release identity.
+current main commit; a newer source revision requires a new release identity.
 Intentional unpublished branch previews use their separate workflow.
 
 The deployment jobs also run `check-deployment-artifacts.mjs`: the checkout must still be

@@ -6,7 +6,7 @@ on:
   schedule:
     - cron: "20 5 * * 1"
   push:
-    branches: [master]
+    branches: [main]
     paths:
       - "runtime/src/voice/**"
       - "runtime/src/utility/**"
@@ -67,7 +67,7 @@ permissions:
   contents: read
 concurrency:
   group: pinned-speech-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   real-model:
