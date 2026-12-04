@@ -97,7 +97,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     const returnTo = safeReturn(url.searchParams.get("return_to") ?? url.searchParams.get("next"));
     if (!url.searchParams.get("error")) {
       const existing = await serviceSession(req, env, true);
-      if (existing) return redirect(existing.suspendedAt ? "/dashboard" : afterSignIn(existing.accessMode, returnTo));
+      if (existing) return redirect(existing.suspendedAt ? "/dashboard" : returnTo);
     }
     return servicePage("Sign in", signInBody(returnTo, false, env, url.searchParams.get("error")), "", 200, { formAction: authFormAction(env) });
   }
