@@ -331,7 +331,7 @@ test('unrelated peers and duplicate browser links cannot qualify the single-peer
 });
 
 test('old, reused or incomplete operation evidence cannot prove a fresh browser command', () => {
-  const peer = 'ab'.repeat(32);
+  const peer = 'ab'.repeat(1952);
   // The note's receipt: its own operation, stored and materialized locally, and a retention receipt from a peer.
   const status = (id, { materialized = 'accepted', retained = peer } = {}) => ({ operationId: id, stored: 'true', outcome: materialized, retainedBy: retained });
   assert.equal(currentOperationApplied('old', 'old', status('old')), false, 'a reused operation ID is never fresh');
@@ -340,8 +340,8 @@ test('old, reused or incomplete operation evidence cannot prove a fresh browser 
   assert.equal(currentOperationApplied('old', 'new', { ...status('new'), stored: 'false' }), false, 'the operation must be stored locally');
   assert.equal(currentOperationApplied('old', 'new', status('new', { materialized: 'pending' })), false, 'local materialization must be accepted');
   assert.equal(currentOperationApplied('old', 'new', status('new', { materialized: 'rejected' })), false);
-  assert.equal(currentOperationApplied('old', 'new', status('new', { retained: 'none' })), false, 'peer retention must be an observed 64-hex signer');
-  assert.equal(currentOperationApplied('old', 'new', status('new', { retained: 'ab'.repeat(16) })), false, 'a truncated retention signer is not evidence');
+  assert.equal(currentOperationApplied('old', 'new', status('new', { retained: 'none' })), false, 'peer retention must name an ML-DSA-65 signer');
+  assert.equal(currentOperationApplied('old', 'new', status('new', { retained: 'ab'.repeat(32) })), false, 'a truncated retention signer is not evidence');
   assert.equal(currentOperationApplied('old', 'new', status('new', { retained: '' })), false, 'no retention evidence');
   assert.equal(currentOperationApplied('old', '', status('')), false);
   assert.equal(currentOperationApplied('old', undefined, status('new')), false);
