@@ -15,16 +15,25 @@ export function readReviewAccess(path) {
 }
 
 /** Static password form and real PKCE consent; authorization codes never leave this test's callback interceptor. */
-export async function authorizeReview(context, access) {
+export async function authorizeReview(context, access, { step = () => {} } = {}) {
   const page = await context.newPage(), origin = access.origin;
-  await page.goto(access.loginUrl);
+  step('open reviewer login');
+  const login = await page.goto(access.loginUrl);
+  if (!login?.ok()) throw Object.assign(Error('Reviewer login unavailable'), { status: login?.status() });
   await page.locator('input[name="token"]').fill(access.code);
-  await page.getByRole('button', { name: 'Open test account' }).click();
-  await page.waitForURL(url => url.origin === origin && ['/dashboard', '/dashboard/access'].includes(url.pathname));
+  step('submit reviewer login');
+  const [submitted] = await Promise.all([
+    page.waitForResponse(response => response.url() === access.loginUrl && response.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Open test account' }).click(),
+  ]);
+  if (submitted.status() !== 303) throw Object.assign(Error('Reviewer login rejected'), { status: submitted.status() });
+  step('open reviewer account pages');
+  await page.waitForURL(url => url.origin === origin && ['/dashboard/pages', '/dashboard/access'].includes(url.pathname));
   if (new URL(page.url()).pathname === '/dashboard/access') {
     await page.getByRole('button', { name: 'Manage each Tendril separately', exact: true }).click();
-    await page.waitForURL(url => url.origin === origin && url.pathname === '/dashboard');
+    await page.waitForURL(url => url.origin === origin && url.pathname === '/dashboard/pages');
   }
+  step('discover OAuth resource');
   const discovery = await context.request.get(origin + '/.well-known/oauth-protected-resource/mcp');
   if (!discovery.ok()) throw Error('Protected resource discovery failed');
   const metadata = await discovery.json(), resource = origin + '/mcp';
@@ -42,15 +51,18 @@ export async function authorizeReview(context, access) {
     await route.fulfill({ response, headers: { ...response.headers(), location: callbackUri } });
   });
   await page.route(url => url.origin + url.pathname === callbackUri, route => route.fulfill({ contentType: 'text/plain', body: 'OAuth consent completed. Preparing the live MCP walkthrough.' }));
+  step('open OAuth consent');
   await page.goto(origin + '/oauth/authorize?' + params);
+  step('approve OAuth consent');
   await page.getByRole('button', { name: 'Allow access' }).click();
   await page.waitForURL(callbackUri);
   const callback = new URL(redirect);
   if (callback.origin + callback.pathname !== callbackUri || callback.searchParams.get('state') !== state || callback.searchParams.get('iss') !== origin)
     throw Error('OAuth callback binding did not verify');
+  step('exchange OAuth authorization code');
   const response = await context.request.post(origin + '/oauth/token', { form: { grant_type: 'authorization_code', client_id: clientId,
     resource, redirect_uri: callbackUri, code: callback.searchParams.get('code'), code_verifier: verifier } });
-  if (!response.ok()) throw Error('PKCE token exchange failed');
+  if (!response.ok()) throw Object.assign(Error('PKCE token exchange failed'), { status: response.status() });
   const result = await response.json();
   return { token: result.access_token, page };
 }
