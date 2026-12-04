@@ -25,6 +25,7 @@
  * state) is written after the response. A read before that write uses the memo,
  * or, if the memo is gone, finds the persisted fingerprint stale and rederives.
  */
+import { recordControlMirror, syncControlMirror } from './control-mirror';
 import { pruneHomeRecoveryBackup } from './home-recovery-storage';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { bytesToHex, decodeRecord, hexToBytes, type AdmissionEvidence } from '@chronolog/authority';
@@ -456,6 +457,7 @@ export function withControlCandidate<T>(
         state, acceptedOps, outcomes,
         commit({ droppedCas = [] } = {}) {
           pruneHomeRecoveryBackup(t, state);
+          recordControlMirrorState(t, state);
           t.afterCommit(() => {
             committed = true;
             replica.evidence = evidence;
@@ -586,67 +588,18 @@ export function readControlState(t: Tendril): Promise<ControlState | null> {
  */
 export function commitControlState(t: Tendril, state: ControlState): void {
   pruneHomeRecoveryBackup(t, state);
+  recordControlMirrorState(t, state);
   t.afterCommit(() => adoptControlState(t, state));
 }
 
-const PARANOID_MIRROR_KEY = 'paranoid_mirrored';
-const PUBLIC_READ_MIRROR_KEY = 'public_read_mirrored';
+/** Record delivery intent atomically with the facts whose state it mirrors. */
+function recordControlMirrorState(t: Tendril, state: ControlState): void {
+  recordControlMirror(t, {openReaders: state.control.roster.openRead,
+    privateLog: state.genesis.privateLog === true, paranoid: isParanoid(state)});
+}
 
 function adoptControlState(t: Tendril, state: ControlState): void {
   t.db.remember(MEMO, Promise.resolve(state), CONTROL_STATE_DEPS);
   persistLater(t, state);
-  mirrorParanoid(t, state);
-  mirrorPublicRead(t, state);
-}
-
-/** Mirror the page's paranoid mode into D1 `tendrils.paranoid` (the dashboard reads it) when it changes. */
-function mirrorParanoid(t: Tendril, state: ControlState): void {
-  const value = isParanoid(state) ? 1 : 0;
-  if (t.db.get<number | null>(PARANOID_MIRROR_KEY, null) === value || !t.env.ACCOUNTS) return;
-  t.db.set(PARANOID_MIRROR_KEY, value);
-  t.ctx.waitUntil(t.env.ACCOUNTS.prepare('UPDATE tendrils SET paranoid = ? WHERE id = ?').bind(value, t.tid).run()
-    .then(() => undefined, () => { t.db.del(PARANOID_MIRROR_KEY); }));
-}
-
-/**
- * Mirror `open_readers` and `private_log` into D1 `tendrils` so the Worker can edge-serve public
- * history without waking the DO. The wanted value is recorded first and confirmed only after D1
- * took it: a failed update is retried from the page alarm (`syncPublicReadMirror`) until D1
- * matches, so a page that stopped being public never stays edge-served on a lost write.
- */
-const PUBLIC_READ_WANT_KEY = 'public_read_mirror_want';
-const PUBLIC_READ_RETRY_KEY = 'public_read_mirror_retry_at';
-const PUBLIC_READ_RETRY_MS = 30_000;
-function mirrorPublicRead(t: Tendril, state: ControlState): void {
-  const key = `${state.control.roster.openRead ? 1 : 0}:${state.genesis.privateLog ? 1 : 0}`;
-  if (!t.env.ACCOUNTS) return;
-  if (t.db.get<string | null>(PUBLIC_READ_WANT_KEY, null) === null && t.db.get<string | null>(PUBLIC_READ_MIRROR_KEY, null) === key) return;
-  if (t.db.get<string | null>(PUBLIC_READ_WANT_KEY, null) === key) return;
-  t.db.set(PUBLIC_READ_WANT_KEY, key);
-  t.ctx.waitUntil(syncPublicReadMirror(t));
-}
-
-/** Push the wanted public-read mirror to D1; on failure, schedule a retry from the page alarm. */
-export async function syncPublicReadMirror(t: Tendril): Promise<void> {
-  const want = t.db.get<string | null>(PUBLIC_READ_WANT_KEY, null);
-  if (want === null || !t.env.ACCOUNTS) return;
-  const [openReaders, privateLog] = want.split(':').map(Number);
-  try {
-    await t.env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers = ?, private_log = ? WHERE id = ?').bind(openReaders, privateLog, t.tid).run();
-    // A newer want recorded meanwhile keeps its own push.
-    if (t.db.get<string | null>(PUBLIC_READ_WANT_KEY, null) !== want) return;
-    t.db.set(PUBLIC_READ_MIRROR_KEY, want);
-    t.db.del(PUBLIC_READ_WANT_KEY);
-    t.db.del(PUBLIC_READ_RETRY_KEY);
-  } catch (error) {
-    console.error('Public-read mirror update failed; retrying from the page alarm', error);
-    t.db.set(PUBLIC_READ_RETRY_KEY, t.now() + PUBLIC_READ_RETRY_MS);
-    t.scheduleAlarm();
-  }
-}
-
-/** When the page alarm should retry the public-read mirror, or null when D1 matches. */
-export function publicReadMirrorDeadline(t: Tendril): number | null {
-  if (t.db.get<string | null>(PUBLIC_READ_WANT_KEY, null) === null) return null;
-  return t.db.get<number | null>(PUBLIC_READ_RETRY_KEY, null) ?? t.now() + PUBLIC_READ_RETRY_MS;
+  t.ctx.waitUntil(syncControlMirror(t));
 }

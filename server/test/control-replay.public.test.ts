@@ -65,7 +65,7 @@ async function rootedPage() {
     } }]);
   };
   const id = (await body(await page.api('GET', ''))).id as string;
-  return { page, id, admitOp, signAs, logId };
+  return { page, id, admitOp, sign, signAs, logId };
 }
 
 /** The `stateRoot` of the persisted control cache, or null. */
@@ -162,6 +162,33 @@ it('restores the replica when a judged push fails before it commits', async () =
     expect(pushed.addedOps).toBe(1);
     expect(pushed.state.control.roster.members.length).toBe(2);
     sameControl(pushed.state.control, await reference(t));
+  });
+});
+
+it('rolls back signed control facts and their mirror revision when the delivery journal write fails', async () => {
+  const {id,sign} = await rootedPage();
+  const operation = await sign([{topic:'$admission',input:{action:'setMode',mode:'paranoid'}}]);
+  await inDO(id, async t => {
+    const {syncControlState} = await import('../src/authority');
+    const {readControlState} = await import('../src/control-replay');
+    const {syncControlMirror} = await import('../src/control-mirror');
+    await syncControlMirror(t);
+    const before = (await readControlState(t))!;
+    const revision = t.db.get('control_mirror_revision',0);
+    t.db.run("CREATE TRIGGER fail_mirror_journal BEFORE INSERT ON meta WHEN NEW.k='control_mirror_wanted' BEGIN SELECT RAISE(ABORT,'mirror_journal_failed'); END");
+    try {await expect(syncControlState(t,null,{publicOps:[operation]})).rejects.toThrow('mirror_journal_failed');}
+    finally {t.db.run('DROP TRIGGER fail_mirror_journal');}
+    expect(t.db.one<{n:number}>('SELECT COUNT(*) AS n FROM control_ops')!.n).toBe(0);
+    expect(t.db.get('control_mirror_revision',0)).toBe(revision);
+    expect(t.db.get('control_mirror_wanted',null)).toBeNull();
+    expect((await readControlState(t))!.control.stateRoot).toBe(before.control.stateRoot);
+    sameControl((await readControlState(t))!.control,await reference(t));
+    const retried = await syncControlState(t,null,{publicOps:[operation]});
+    expect(retried.addedOps).toBe(1);
+    expect(t.db.get('control_mirror_revision',0)).toBe(revision+1);
+    await syncControlMirror(t);
+    expect(await env.ACCOUNTS.prepare('SELECT paranoid FROM tendrils WHERE id=?').bind(id).first('paranoid')).toBe(1);
+    sameControl(retried.state.control,await reference(t));
   });
 });
 

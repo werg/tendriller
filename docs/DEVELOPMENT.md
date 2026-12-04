@@ -96,6 +96,8 @@ physical connection starts; canonical participation instead owns bounded
 connection failures and backoff during asymmetric startup. This fixture check
 does not replace qualification of that controller or rebuild deployed bytes.
 
+See [authorization and storage verification](SECURITY_VERIFICATION.md) for the invariant-to-test map, required failure boundaries, mutation controls and the scope of the bounded models.
+
 ## Public Worker fixture
 
 `@tendriller/engine/testing` initializes fresh synthetic accounts and pages inside the Cloudflare Vitest pool. `createTestPage({application:{id}})` exposes authenticated `api`, `ownerApi`, `exchange`, `ownerExchange`, `asset(path)`, participant access, invitation/rendezvous sockets, clock advance and actual Durable Object restart.

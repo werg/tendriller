@@ -6,7 +6,8 @@ import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot, versionTreeRoot } 
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
-import { persistControlReplica, publicReadMirrorDeadline, readControlState, syncPublicReadMirror, takeReplicaBuilds } from './control-replay';
+import {controlMirrorDeadline, syncControlMirror} from './control-mirror';
+import { persistControlReplica, readControlState, takeReplicaBuilds } from './control-replay';
 import { historyDeadline, historyMaintenance } from './history-archive';
 import { activeLogId, isParanoid, publicationsBranches, resolveBranchDeliveryForAccount, versionFinalized } from './control-state';
 import { requireParanoidFor } from './paranoid';
@@ -1460,8 +1461,8 @@ export class Tendril extends DurableObject<Env> {
     if (peerDue !== null) times.push(peerDue);
     const relayDue = nextRelayDeadline(this);
     if (relayDue !== null) times.push(relayDue);
-    // Retries of the history archive and of the edge's public-read mirror (history-archive.ts).
-    for (const due of [historyDeadline(this), publicReadMirrorDeadline(this)]) if (due !== null) times.push(due);
+    // Retries of the history archive and of the derived control metadata mirror (history-archive.ts).
+    for (const due of [historyDeadline(this), controlMirrorDeadline(this)]) if (due !== null) times.push(due);
     if (lifetimeChangePending(this)) times.push(now + 5000);
     else if (expires !== null) times.push(expires);
     return this.alarms.ensure(Math.max(Math.min(...times) - this.skew, Date.now() + 1));
@@ -1482,7 +1483,7 @@ export class Tendril extends DurableObject<Env> {
       await expireRelays(this);
       try { await persistControlReplica(this); }
       catch (error) { console.error('Control replica persistence failed', error); }
-      if ((publicReadMirrorDeadline(this) ?? Infinity) <= this.now()) await syncPublicReadMirror(this);
+      if ((controlMirrorDeadline(this) ?? Infinity) <= this.now()) await syncControlMirror(this);
       await historyMaintenance(this);
       if (this.db.get<number>('next_cleanup', 0) <= this.now()) await this.cleanup();
       const expires = this.expiresAt();
