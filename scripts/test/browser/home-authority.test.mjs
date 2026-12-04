@@ -4,6 +4,57 @@ import {createServer} from 'node:http';
 import {build} from 'esbuild';
 import {chromium} from '@playwright/test';
 
+test('Home checks grants in bounded batches without exposing unchecked removal controls',async()=>{
+  const bundled=await build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/home-authority.mjs',import.meta.url).pathname],bundle:true,format:'esm',platform:'browser',write:false});
+  const browser=await chromium.launch({headless:true});
+  try{
+    const page=await browser.newPage();
+    await page.goto('about:blank');
+    await page.evaluate(async code=>{
+      const {mountHomeAuthority}=await import(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
+      const local='11'.repeat(1952),grants={};
+      for(let i=1;i<=9;i++)grants[i.toString(16).padStart(64,'0')]={grant:{publicKey:'22'.repeat(1952),wrapKey:'33'.repeat(1184),audiences:[i.toString(16).padStart(64,'0')],capabilities:['member'],outbox:[]}};
+      window.checks=[];window.releases=[];window.checked=[];
+      let view={grants};
+      window.dropGrants=()=>{view={grants:{}};window.refreshPanel();};
+      window.restoreGrants=()=>{view={grants};window.refreshPanel();};
+      const session={logId:'a'.repeat(64),query:async()=>({value:view}),extensions:{call:async name=>name.endsWith('proposals')?[]:{publicKey:local,members:[]}},onChange(fn){window.refreshPanel=fn;return()=>{};},authority:{query:async q=>{
+        if(q.kind==='controllers')return{epoch:'root',controllers:[local],threshold:1};
+        window.checks.push(q.generation);
+        await new Promise(resolve=>window.releases.push(()=>{window.checked.push(q.generation);resolve();}));
+        return grants[q.generation].grant;
+      }}};
+      window.panel=mountHomeAuthority(session,null,{pageName:id=>'Page '+Number.parseInt(id,16)});
+    },bundled.outputFiles[0].text);
+    await page.waitForFunction(()=>window.checks.length===4,null,{timeout:5000});
+    assert.equal(await page.evaluate(()=>typeof window.refreshPanel),'function','changes are observed before the first grant batch completes');
+    await page.evaluate(()=>window.dropGrants());
+    await page.getByText('No connected-page access yet.',{exact:false}).waitFor();
+    await page.evaluate(()=>window.releases.splice(0).forEach(release=>release()));
+    await page.evaluate(async()=>{window.closePanel=await window.panel;});
+    assert.equal(await page.getByRole('button',{name:'Remove access',exact:true}).count(),0,'changes during the initial read supersede its older list');
+    await page.evaluate(()=>{window.checks=[];window.checked=[];window.restoreGrants();});
+    for(const count of [4,8,9]){
+      await page.waitForFunction(count=>window.checks.length===count,count,{timeout:5000});
+      assert.equal(await page.getByRole('button',{name:'Remove access',exact:true}).count(),0,'no partial grant list is actionable');
+      await page.evaluate(()=>window.releases.splice(0).reverse().forEach(release=>release()));
+    }
+    await page.getByRole('button',{name:'Remove access',exact:true}).first().waitFor();
+    assert.equal(await page.getByRole('button',{name:'Remove access',exact:true}).count(),9);
+    assert.equal(await page.evaluate(()=>window.checked.length),9,'every grant is checked before rendering');
+    assert.deepEqual(await page.locator('li[data-request] > p').allTextContents(),Array.from({length:9},(_,i)=>'Access enabled · Page '+(i+1)),'completion order does not reorder the list');
+    await page.evaluate(()=>window.refreshPanel());
+    await page.waitForFunction(()=>window.checks.length===13,null,{timeout:5000});
+    await page.evaluate(()=>window.dropGrants());
+    await page.getByText('No connected-page access yet.',{exact:false}).waitFor();
+    await page.evaluate(()=>window.releases.splice(0).forEach(release=>release()));
+    await page.waitForFunction(()=>window.checked.length===13,null,{timeout:5000});
+    assert.equal(await page.getByRole('button',{name:'Remove access',exact:true}).count(),0,'a late batch cannot restore the superseded grant list');
+    assert.equal(await page.evaluate(()=>window.checks.length),13,'superseded refresh does not start another batch');
+    await page.evaluate(()=>window.closePanel());
+  }finally{await browser.close();}
+});
+
 test('Home native authority reviews revoke and rotation, rejects another root, and retains exact retry IDs on desktop and phone',async()=>{
   const bundled=await build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/home-authority.mjs',import.meta.url).pathname],bundle:true,format:'esm',platform:'browser',write:false,external:['@tendriller/core/authority','@tendriller/core/admission']});
   const server=createServer((req,res)=>{res.setHeader('content-type',req.url==='/authority.mjs'?'text/javascript':'text/html');res.end(req.url==='/authority.mjs'?bundled.outputFiles[0].text:'<!doctype html><meta name="viewport" content="width=device-width"><title>Home authority</title>');});

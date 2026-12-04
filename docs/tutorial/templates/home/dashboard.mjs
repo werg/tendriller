@@ -2784,7 +2784,14 @@ async function readDirectory() {
   }
 }
 
-async function renderTemplates() {
+let templateRead;
+function renderTemplates() {
+  if (!session) return Promise.resolve();
+  templateRead ??= readTemplates().finally(() => { templateRead = undefined; });
+  return templateRead;
+}
+
+async function readTemplates() {
   if (!session) return;
   try {
     const repo = createSourceRepo(session);
@@ -2801,9 +2808,13 @@ async function renderTemplates() {
     }
     const manifests = files.filter(f => /^templates\/[a-z][a-z0-9-]{0,47}\/template\.json$/u.test(f.path));
     const found = [];
-    for (const file of manifests) {
-      const read = await repo.read(commit, file.path);
-      found.push(JSON.parse(new TextDecoder().decode(read.bytes)));
+    // Keep requests bounded, pinned to one commit and in tree order even if reads
+    // complete out of order. Reopening the tab shares this pending load.
+    for (let offset = 0; offset < manifests.length; offset += 4) {
+      found.push(...await Promise.all(manifests.slice(offset, offset + 4).map(async file => {
+        const read = await repo.read(commit, file.path);
+        return JSON.parse(new TextDecoder().decode(read.bytes));
+      })));
     }
     cachedTemplates = found;
     templatesCollection.setItems(found);
@@ -2892,10 +2903,18 @@ try {
   }));
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
-  const closeAuthorityStatus = await mountHomeAuthority(session, configuration, { root: eagerAuthorityHost, pageName: id => cachedLinks.find(page => page.log_id === id)?.name }).catch(error => {
-    toast(`Controller status unavailable: ${error.message}`); return () => {};
+  // The access panel verifies its own controls. Directory reads and responders
+  // can start immediately without waiting for every saved grant to be checked.
+  let leaving = false, closeAuthorityStatus;
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) { leaving = true; closeAuthorityStatus?.(); }
   });
-  window.addEventListener('pagehide', event => { if (!event.persisted) closeAuthorityStatus(); });
+  void mountHomeAuthority(session, configuration, { root: eagerAuthorityHost, pageName: id => cachedLinks.find(page => page.log_id === id)?.name }).then(close => {
+    if (leaving || session.signal?.aborted) close();
+    else closeAuthorityStatus = close;
+  }).catch(error => {
+    if (!leaving) toast(`Access settings unavailable: ${error.message}`);
+  });
   scopeParam = configuration?.params?.scope || 'account';
   document.getElementById('personal-home-recovery').hidden = scopeParam !== 'account';
   const bootTeamSlug = configuration?.params?.teamSlug || (scopeParam.startsWith('team:') ? scopeParam.slice('team:'.length) : '');
