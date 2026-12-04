@@ -224,9 +224,15 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     }
     return null;
   };
+  // Keep the browser's lazy routes and shared device session as publication files.
+  // Dependency-internal dynamic imports stay bundled (every file costs a host reservation).
+  const homeModules = ["first-run", "dashboard", "connect-arrival", "home-session"];
+  const homeImports = new Set(homeModules.map(name => `./${name}.mjs`));
   const tendrillerPackages = {
     name: "tendriller-packages",
     setup(builder) {
+      builder.onResolve({ filter: /^\.\/.*\.mjs$/ }, args =>
+        args.resolveDir === homeSrc && homeImports.has(args.path) ? {path:args.path, external:true} : undefined);
       builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: "shared-sqlite-wasm", namespace: "runtime-wasm" }));
       builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: "shared-qjs-wasm", namespace: "runtime-wasm" }));
       builder.onLoad({ filter: /^shared-sqlite-wasm$/, namespace: "runtime-wasm" }, () => ({
@@ -246,7 +252,7 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     },
   };
   await build({
-    entryPoints: [join(homeSrc, "page.mjs"), join(homeSrc, "worker.mjs")],
+    entryPoints: ["page", "worker", ...homeModules].map(name => join(homeSrc, name + ".mjs")),
     outdir: homeOut,
     bundle: true,
     format: "esm",

@@ -84,63 +84,52 @@ export async function readDecryptedPublications(session) {
  * (or until `timeoutMs` elapses). Emits status hints via `onStatus` while waiting for admission/sync.
  */
 export async function waitForEncryptedPublication(session, { timeoutMs = 60_000, onStatus } = {}) {
-  const check = async () => {
-    const byGroup = await readDecryptedPublications(session);
-    return Object.keys(byGroup).length > 0 ? byGroup : null;
-  };
-  const immediate = await check();
-  if (immediate) return immediate;
-
   return new Promise(resolve => {
-    let settled = false;
-    let checking = false;
-    let stopChange = null;
-    let stopStatus = null;
-    let stopExt = null;
-    let poll = null;
+    let settled = false, checking = false, dirty = false;
+    const stops = [];
+    const submit = stop => { if (typeof stop === 'function') stops.push(stop); };
     const finish = value => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      clearInterval(poll);
-      try { stopChange?.(); } catch {}
-      try { stopStatus?.(); } catch {}
-      try { stopExt?.(); } catch {}
+      for (const stop of stops) stop();
       resolve(value);
     };
     const probe = async () => {
-      if (settled || checking) return;
+      if (settled) return;
+      if (checking) { dirty = true; return; }
       checking = true;
-      try {
-        const found = await check();
-        if (found) finish(found);
-      } catch { /* retry on next change */ } finally {
-        checking = false;
-      }
+      do {
+        dirty = false;
+        try {
+          const publicationsByGroup = await readDecryptedPublications(session);
+          if (resolveEncryptedBranch({publicationsByGroup, selfPublicKey:session.identity?.publicKey, fragmentBranch:parseFragmentBranch()})) {
+            finish(publicationsByGroup);
+          }
+        } catch { /* Retry when state or connectivity changes. */ }
+      } while (dirty && !settled);
+      checking = false;
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
-    poll = setInterval(() => { void probe(); }, 1500);
-    if (typeof session.onChange === 'function') stopChange = session.onChange(() => { void probe(); });
-    if (typeof session.onStatus === 'function') {
-      stopStatus = session.onStatus(status => {
-        if (status?.phase === 'awaiting-keys') onStatus?.('Admitted — waiting for encrypted group keys…');
-        else if (status?.canAuthor === false && status?.connectedPeers === 0) onStatus?.('Connecting to peers to unlock this encrypted page…');
-        else if (status?.canAuthor === false && status?.connectedPeers > 0) onStatus?.('Connected to peer — completing admission and syncing keys…');
-        void probe();
-      });
-    }
-    if (typeof session.extensions?.subscribe === 'function') {
-      stopExt = session.extensions.subscribe(msg => {
-        if (msg?.topic === 'admission' && msg.state) {
-          const phase = msg.state.phase;
-          if (phase === 'waiting-approval') onStatus?.('Waiting for device approval in Paranoid Mode…');
-          else if (phase === 'waiting-keys') onStatus?.('Device admitted — waiting for encrypted page keys…');
-          else if (phase === 'waiting-admission' || phase === 'pending') onStatus?.('Waiting for an online device or agent to admit this browser…');
-          else if (phase === 'removed') onStatus?.('This device was removed from the page.');
-        }
-      });
-    }
-    void probe();
+    const poll = setInterval(probe, 5000);
+    submit(() => { clearTimeout(timer); clearInterval(poll); });
+    submit(session.onChange?.(probe));
+    submit(session.onStatus?.(probe));
+    submit(session.extensions?.subscribe?.(message => {
+      if (message?.topic !== 'admission') return;
+      const hint = {
+        'waiting-approval':'Approve this device to open the encrypted page.',
+        'waiting-keys':'Device admitted. Retrieving the encrypted page keys…',
+        'waiting-admission':'Checking access for this browser…',
+        removed:'This device was removed from the page.',
+      }[message.state?.phase];
+      if (hint) onStatus?.(hint);
+      void probe();
+    }));
+    const abort = () => finish(null);
+    session.signal?.addEventListener('abort', abort, {once:true});
+    submit(() => session.signal?.removeEventListener('abort', abort));
+    if (session.signal?.aborted) abort();
+    else void probe();
   });
 }
 
@@ -408,5 +397,6 @@ export async function bootPrivateApp({
     blobUrls.clear();
   };
 
+  if (typeof document !== 'undefined') document.dispatchEvent(new Event('tendril:private-ready'));
   return { ...api, unmount };
 }

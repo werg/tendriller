@@ -39,21 +39,41 @@ export function describeAdmissionStatus(status, admission = null) {
 
 function describeAccess(status, admission) {
   const phase = admission?.phase ?? null;
-  if (phase === 'waiting-admission') return { phase: 'key-required', admissionPhase: phase, title: 'Device attached; waiting for admission', detail: 'Waiting for one of your already-admitted devices or your agent to come online to admit this browser. Other admitted devices can keep writing offline. With a passkey, your new devices open this page instantly.' };
+  if (phase === 'waiting-admission') {
+    const detail = admission.homeSharing ? 'Open Devices and access to unlock this Tendril with your Home.'
+      : admission.passkeyUnlock ? 'Open Devices and access to use your passkey on this browser.'
+      : 'An admitted device or agent can approve this browser. The page opens automatically when access arrives.';
+    return {phase:'key-required', admissionPhase:phase, title:'Waiting for device access', detail};
+  }
   if (phase === 'waiting-approval') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for approval', detail: 'This page uses paranoid mode. Approve this browser in Devices and access on one of your already-admitted devices (or via your agent).' };
-  if (phase === 'waiting-keys') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for page keys', detail: 'This browser is already admitted and is fetching or waiting for the latest encrypted page key from another admitted device or agent.' };
+  if (phase === 'waiting-keys') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for page keys', detail: 'This browser is admitted. It will open the page as soon as it receives its encrypted key.' };
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
-  if (status?.keyState === 'missing-keys') {
+  if (!phase && status?.keyState === 'missing-keys') {
     return { phase: 'key-required', admissionPhase: 'waiting-keys', title: 'Waiting for page keys', detail: 'This browser is admitted and waiting for an online key holder to seal the latest encrypted page key.' };
   }
   const self = admission?.members?.find(member => member.self);
   if (phase === 'admitted' && ((self && self.writer === false) || status?.canAuthorData === false)) {
     return { phase: 'connected', admissionPhase: phase, readOnly: true, title: 'Read-only access', detail: 'This browser is admitted with read-only access. It can read and sync locally, but cannot save new edits.' };
   }
-  if (status?.canAuthor === false && status?.keyState !== 'ready' && status?.keyState !== 'public') {
+  if (!phase && status?.canAuthor === false && status?.keyState !== 'ready' && status?.keyState !== 'public') {
     return { phase: 'key-required', title: 'Device attached; waiting for admission', detail: 'An online admitted device or agent that holds the page keys admits this device automatically (or an administrator device approves it in paranoid mode). Other admitted devices can keep writing; account access alone cannot decrypt data.' };
   }
   return { phase: 'connected', ...(phase ? { admissionPhase: phase } : {}), title: 'Local session ready', detail: 'Save can store signed work with zero peers. Network delivery and optional history admission are separate.' };
+}
+
+/** Subscribe before reading the initial snapshot so a delayed reply cannot undo a live change. */
+export function observeAdmission(session, listener, onError = () => {}) {
+  let live = false, closed = false;
+  const stop = session.extensions?.subscribe?.(message => {
+    if (!closed && message?.topic === 'admission' && message.state) {
+      live = true;
+      listener(message.state);
+    }
+  });
+  if (!live) void session.extensions?.call?.('admission.state', []).then(snapshot => {
+    if (!live && !closed) listener(snapshot);
+  }).catch(error => { if (!live && !closed) onError(error); });
+  return () => { closed = true; stop?.(); };
 }
 
 export function createOwnerConnection({ configuration, connect, onState = () => {}, appName = 'this app' }) {
@@ -74,22 +94,17 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
         const connected = await connect({ signal: lifetime.signal, onRetry }); lifetime.signal.throwIfAborted();
         const session = connected?.session ?? connected;
         let lastStatus = session?.status, admission = null;
-        const render = () => emit(describeAdmissionStatus(lastStatus, admission));
-        const observe = status => { lastStatus = status; render(); };
+        let awaitingAdmission = typeof session?.extensions?.call === 'function';
+        const render = () => { if (!awaitingAdmission) emit(describeAdmissionStatus(lastStatus, admission)); };
         stopStatus(); stopAdmission();
-        stopStatus = session?.onStatus?.(observe) ?? (() => {});
-        stopAdmission = session?.extensions?.subscribe?.(message => {
-          if (message?.topic === 'admission' && message.state) { admission = message.state; render(); }
-        }) ?? (() => {});
+        stopStatus = session?.onStatus?.(status => { lastStatus = status; render(); }) ?? (() => {});
+        stopAdmission = observeAdmission(session, next => {
+          admission = next;
+          awaitingAdmission = false;
+          render();
+        }, () => { awaitingAdmission = false; render(); });
         if (closed) { stopStatus(); stopAdmission(); }
-        else {
-          observe(session?.status);
-          if (typeof session?.extensions?.call === 'function') {
-            void session.extensions.call('admission.state', []).then(next => {
-              if (!closed && next) { admission = next; render(); }
-            }).catch(() => {});
-          }
-        }
+        else render();
         return connected;
       } catch (error) {
         if (!closed) {

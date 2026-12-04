@@ -196,7 +196,7 @@ function apply(db, input, tx, ctx) {
   const action = String(input?.action ?? '');
   const isAdmin = ctx.can('administrator');
 
-  if (action === 'upsert_link') {
+  if (action === 'upsert_link' || action === 'connect_link') {
     const id = String(input?.id ?? '').trim();
     const title = String(input?.title ?? '').trim();
     const url = String(input?.url ?? '').trim();
@@ -206,6 +206,20 @@ function apply(db, input, tx, ctx) {
     if (logId && !HEX32.test(logId)) throw new Error('invalid logId');
     if (!id || id.length > 64 || !title || title.length > 200) {
       throw new Error('id, title, url and origin are required');
+    }
+    if (action === 'connect_link') {
+      if (!isAdmin || !HEX32.test(logId)) throw new Error('an administrator and exact log ID are required');
+      // Linking grants access. Preserve the user's bookmark, including a custom
+      // title, deep link, folder and pin, even if another device just edited it.
+      const bookmark = rowsToObjects(db.query(
+        'SELECT id, origin FROM home_links WHERE origin = ? OR id = ? ORDER BY (origin = ?) DESC, (id = ?) DESC, id LIMIT 1',
+        [origin, id, origin, id],
+      ))[0];
+      if (bookmark) {
+        if (bookmark.origin !== origin) throw new Error('this bookmark already points to another origin');
+        db.exec('UPDATE home_links SET log_id = ?, updated_at = ? WHERE id = ?', [logId, now, bookmark.id]);
+        return {ok:true, id:bookmark.id};
+      }
     }
     const existing = rowsToObjects(db.query('SELECT origin, log_id, created_by FROM home_links WHERE id = ?', [id]))[0] ?? null;
     if (existing) {
@@ -411,6 +425,13 @@ export const definition = defineApplication({
       description: 'Upsert link in the home page.',
       input: { type: 'object', properties: { id: { type: 'string', maxLength: 64 }, slug: { type: 'string', maxLength: 80 }, title: { type: 'string', maxLength: 200 }, url: { type: 'string', maxLength: 2048 }, origin: { type: 'string', maxLength: 256 }, logId: { type: 'string', maxLength: 64 }, folder: { type: 'string', maxLength: 64 }, notes: { type: 'string', maxLength: 2000 }, pinned: { type: 'boolean' } }, required: ['id', 'title', 'url', 'origin'], additionalProperties: false },
       prepare: input => [{ topic: 'home', input: { ...input, action: 'upsert_link' } }],
+    }),
+    connectLink: defineCommand({
+      description: 'Record a connected Tendril and preserve existing bookmarks.',
+      input: {type:'object', properties:{id:{type:'string',maxLength:64}, title:{type:'string',maxLength:200},
+        url:{type:'string',maxLength:2048}, origin:{type:'string',maxLength:256}, logId:{type:'string',maxLength:64}},
+        required:['id','title','url','origin','logId'], additionalProperties:false},
+      prepare: input => [{topic:'home', input:{...input, action:'connect_link'}}],
     }),
     removeLink: defineCommand({
       description: 'Remove link in the home page.',

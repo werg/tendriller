@@ -1,15 +1,18 @@
-import { el, toast } from '../ui/design.mjs';
+import { el, toast, copyButton } from '../ui/design.mjs';
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
 
 /** Set up one recovery method, keeping the seed in this dialog across retries. */
-async function setupHomeRecovery({enabled, configuration, session, logId, onComplete}) {
+async function setupHomeRecovery({enabled, configuration, session, logId, onComplete, methods, continueLabel, getDevice}) {
+  async function readyDevice() {
+    if (!session) ({session, configuration, logId} = await getDevice());
+  }
   const call = (name, ...args) => session.extensions.call('homeRecovery.' + name, args);
   const dialog = el('dialog.home-access-setup', {'aria-labelledby':'home-access-title'});
   const title = el('h2', {id:'home-access-title', tabIndex:-1});
   const body = el('div.home-access-body');
   const status = el('p.ds-muted', {role:'status'});
   const action = (label, work, secondary = false) => el('button.ds-btn' + (secondary ? '.secondary' : ''), {type:'button', onclick:work}, label);
-  const close = action(onComplete ? 'Continue later' : 'Close', () => dialog.close(), true);
+  const close = action(continueLabel || (onComplete ? 'Continue later' : 'Close'), () => dialog.close(), true);
   dialog.append(title, body, status, close);
   document.body.append(dialog);
   dialog.showModal();
@@ -20,7 +23,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     dialog.remove();
     resolve(success);
   }, {once:true}));
-  dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+  dialog.addEventListener('cancel', event => { if (close.disabled) event.preventDefault(); });
   function screen(heading, ...children) {
     broker?.close();
     broker = undefined;
@@ -33,9 +36,12 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     if (busy || !dialog.open) return;
     busy = true;
     body.inert = true;
-    close.disabled = true;
-    status.textContent = 'Saving your choice…';
+    status.textContent = session ? 'Saving your choice…' : 'Opening your Home to save this choice…';
     try {
+      await readyDevice();
+      if (!dialog.open) return;
+      close.disabled = true;
+      status.textContent = 'Saving your choice…';
       if (!savedMethod) {
         await operation();
         savedMethod = method;
@@ -55,23 +61,29 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     await call('enable', recoverySeed(), {...options, expectedEnrollment:methods.enrollment ?? null});
   });
   const back = callback => action('Back', callback, true);
-  let methods, canPasskey;
+  let canPasskey;
   function showCode() {
     const field = el('input.ds-input', {readOnly:true, ariaLabel:'Home recovery code', value:recoverySeed().match(/.{8}/gu).join('-')});
     screen('Save your recovery code', el('p', 'Keep this code somewhere you can reach if you lose this device. Anyone with it can manage your Home and open its connected private pages.'),
-      field, action('I saved my code', () => enable('code', {})), back(privateMethods));
+      field, copyButton(() => field.value, {label:'Copy code'}), action('I saved my code', () => enable('code', {})), back(privateMethods));
   }
   function privateMethods() {
     screen('Keep your recovery key private', el('p', canPasskey
       ? 'Use a synced passkey on your devices, or keep a recovery code yourself.'
       : 'Keep a recovery code to open Home on another device.'));
     if (canPasskey) {
-      broker = passkeyButton({ scope:passkeyScope(configuration), serviceOrigin:configuration.serviceOrigin, logId, mode:'setup',
-        onSecret:prf => enable('passkey', {passkey:prf}),
-        onError:() => { status.textContent = 'Passkey setup did not finish. Try again or choose a recovery code.'; },
-        onUnsupported:() => { status.textContent = 'Use a recovery code on this browser.'; }
-      });
-      body.append(broker.element);
+      const slot = el('span.ds-muted', {role:'status'}, 'Preparing passkey…');
+      body.append(slot);
+      void (async () => {
+        await readyDevice();
+        if (!dialog.open || !slot.isConnected) return;
+        broker = passkeyButton({ scope:passkeyScope(configuration), serviceOrigin:configuration.serviceOrigin, logId, mode:'setup',
+          onSecret:prf => enable('passkey', {passkey:prf}),
+          onError:() => { status.textContent = 'Passkey setup did not finish. Try again or choose a recovery code.'; },
+          onUnsupported:() => { status.textContent = 'Use a recovery code on this browser.'; }
+        });
+        slot.replaceWith(broker.element);
+      })().catch(error => { if (slot.isConnected) slot.textContent = error.message || 'Passkey unavailable.'; });
     }
     body.append(action('Use a recovery code', showCode, canPasskey));
     if (methods.accountStorage) body.append(back(chooseMethod));
@@ -86,7 +98,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   async function load() {
     screen('Choose your Home recovery', el('p', 'Checking available methods…'));
     try {
-      methods = await call('methods');
+      methods ??= await call('methods');
       canPasskey = methods.passkeyStorage && passkeyScope(configuration) !== 'off' && await passkeySupported();
       if (!dialog.open) return;
       if (!enabled && !methods.enrollment) return chooseMethod();
@@ -108,8 +120,9 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   return closed;
 }
 
-export async function openHomeRecoveryDialog({mode, enabled, configuration, session, logId, onComplete}) {
-  if (mode === 'setup' || (mode === 'settings' && !enabled)) return setupHomeRecovery({enabled, configuration, session, logId, onComplete});
+export async function openHomeRecoveryDialog(options) {
+  const {mode, enabled, configuration, session, logId} = options;
+  if (mode === 'setup' || (mode === 'settings' && !enabled)) return setupHomeRecovery(options);
   const inboxOnly = mode === 'inbox';
   const opening = mode === 'open' || inboxOnly;
   const call = (name, ...args) => session.extensions.call('homeRecovery.' + name, args);

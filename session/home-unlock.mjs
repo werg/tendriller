@@ -104,7 +104,8 @@ export function attachHomeUnlockResponder({ isAllowedOrigin, confirmOrigin, read
     const requestNonce = nonce();
     parsed.hash = HOME_ENROLL_HASH_PREFIX + encodePayload({ version: 2, logId, id, source, sourceGroup, nonce: requestNonce, homeOrigin });
     const child = options.child ?? targetWindow.open?.(parsed.href, '_blank');
-    if (options.child) child.location.replace(parsed.href);
+    if (options.arrivalNonce && (!options.child || !NONCE_RE.test(options.arrivalNonce))) throw new Error('Invalid connection request.');
+    if (options.child && !options.arrivalNonce) child.location.replace(parsed.href);
     if (!child) throw new Error('Allow pop-ups to enroll this page from your browser.');
     return new Promise((resolve, reject) => {
       const cas=createEvidenceExchange({post:payload=>child.postMessage({source:HOME_UNLOCK_SOURCE,logId,nonce:requestNonce,...payload},parsed.origin),readNodes});
@@ -128,6 +129,8 @@ export function attachHomeUnlockResponder({ isAllowedOrigin, confirmOrigin, read
       const timer = setTimeout(() => { cleanup(); reject(new Error('Timed out waiting for the child page to confirm enrollment.')); }, timeoutMs);
       pending.add(cancel);
       targetWindow.addEventListener?.('message', onMessage);
+      if (options.arrivalNonce) child.postMessage({source:HOME_UNLOCK_SOURCE, type:'enroll-start',
+        arrivalNonce:options.arrivalNonce, fragment:parsed.hash, logId}, parsed.origin);
     });
   }
   return { openPage, enrollPage, handleBounceHash, close() { closed = true; for (const cancel of [...pending]) cancel(); } };
@@ -142,7 +145,7 @@ export function buildHomeBounceUrl({ homeUrl, logId, returnUrl }) {
 }
 
 /** Enrollment prompts the target administrator. Opening an existing page only requests verified bridge data. */
-export function attachChildHomeUnlock(session, targetWindow = globalThis, fragment = takeHomeUnlockFragment(targetWindow)) {
+export function attachChildHomeUnlock(session, targetWindow = globalThis, fragment = takeHomeUnlockFragment(targetWindow), {homeWindow = targetWindow.opener, expectedHomeOrigin, onConnected, onError} = {}) {
   if ((!fragment && !peekHomeUnlockHint(targetWindow)) || !session.extensions) return;
   let attempted = false, closed = false, unsubscribe, sharing, cancelEvidence, cancelReady, stopCas;
   const stop = () => { unsubscribe?.(); };
@@ -154,8 +157,9 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
     if (enrollment && state.phase === 'admitted') {
       attempted = true; stop();
       const homeOrigin = normalizeHomeOrigin(enrollment.homeOrigin);
-      const reply = (type, extra) => { try { targetWindow.opener?.postMessage({ source: HOME_UNLOCK_SOURCE, type, logId: enrollment.logId, nonce: enrollment.nonce, ...extra }, homeOrigin); } catch {} };
-      if (enrollment.version !== 2 || !homeOrigin || !targetWindow.opener || ![enrollment.logId, enrollment.id, enrollment.source].every(value => HEX32.test(value ?? '')) ||
+      const reply = (type, extra) => { try { homeWindow?.postMessage({ source: HOME_UNLOCK_SOURCE, type, logId: enrollment.logId, nonce: enrollment.nonce, ...extra }, homeOrigin); } catch {} };
+      if (expectedHomeOrigin && homeOrigin !== expectedHomeOrigin) { onError?.(Error('The Home origin changed.')); return; }
+      if (enrollment.version !== 2 || !homeOrigin || !homeWindow || ![enrollment.logId, enrollment.id, enrollment.source].every(value => HEX32.test(value ?? '')) ||
           !groupId(enrollment.sourceGroup) || !NONCE_RE.test(enrollment.nonce ?? '') || state.logId !== enrollment.logId || Object.hasOwn(enrollment, 'secret') || Object.hasOwn(enrollment, 'custody')) {
         reply('enroll-error', { reason: 'Invalid or retired Home enrollment request.' }); return;
       }
@@ -170,19 +174,19 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
         }
         if (groups.length > 8) throw new Error('Choose up to seven additional groups per Home connection.');
         const cas=createEvidenceExchange({post:payload=>reply(payload.type,payload),readNodes:hashes=>session.extensions.call('admission.sharing.readNodes',[hashes])});
-        const onCas=event=>{const data=event.data;if(!closed && event.source===targetWindow.opener && event.origin===homeOrigin && data?.source===HOME_UNLOCK_SOURCE && data.logId===enrollment.logId && data.nonce===enrollment.nonce)cas.accept(data);};
+        const onCas=event=>{const data=event.data;if(!closed && event.source===homeWindow && event.origin===homeOrigin && data?.source===HOME_UNLOCK_SOURCE && data.logId===enrollment.logId && data.nonce===enrollment.nonce)cas.accept(data);};
         targetWindow.addEventListener('message',onCas);
         stopCas=()=>{targetWindow.removeEventListener('message',onCas);cas.close();stopCas=undefined;};
         const bridge = await new Promise((resolve, reject) => {
           const cleanup = () => { clearInterval(retry); clearTimeout(timer); cancelEvidence = undefined; targetWindow.removeEventListener('message', onEvidence); };
           const onEvidence = event => {
             const data = event.data;
-            if (event.source !== targetWindow.opener || event.origin !== homeOrigin || data?.source !== HOME_UNLOCK_SOURCE || data.type !== 'enroll-evidence' || data.logId !== enrollment.logId || data.nonce !== enrollment.nonce) return;
+            if (event.source !== homeWindow || event.origin !== homeOrigin || data?.source !== HOME_UNLOCK_SOURCE || data.type !== 'enroll-evidence' || data.logId !== enrollment.logId || data.nonce !== enrollment.nonce) return;
             const value = data.bridge;
             if (value?.id !== enrollment.id || value.source !== enrollment.source || value.sourceGroup !== enrollment.sourceGroup || value.packet?.certificate?.source !== enrollment.source) return;
             cleanup(); resolve({ id: enrollment.id, source: enrollment.source, sourceGroup: enrollment.sourceGroup, packet: value.packet });
           };
-          const request = () => targetWindow.opener.postMessage({ source: HOME_UNLOCK_SOURCE, type: 'enroll-evidence-request', logId: enrollment.logId, nonce: enrollment.nonce }, homeOrigin);
+          const request = () => homeWindow.postMessage({ source: HOME_UNLOCK_SOURCE, type: 'enroll-evidence-request', logId: enrollment.logId, nonce: enrollment.nonce }, homeOrigin);
           const retry = setInterval(request, 1000), timer = setTimeout(() => { cleanup(); reject(new Error('Home bridge evidence timed out.')); }, 20_000);
           cancelEvidence = () => { cleanup(); reject(new Error('Home enrollment cancelled.')); };
           targetWindow.addEventListener('message', onEvidence); request();
@@ -196,24 +200,25 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
         // native self-admission; otherwise the first bridge request would race it.
         const onReady = event => {
           const data = event.data;
-          if (closed || event.source !== targetWindow.opener || event.origin !== homeOrigin || data?.source !== HOME_UNLOCK_SOURCE ||
+          if (closed || event.source !== homeWindow || event.origin !== homeOrigin || data?.source !== HOME_UNLOCK_SOURCE ||
               data.type !== 'enroll-ready' || data.logId !== enrollment.logId || data.nonce !== enrollment.nonce ||
               data.bridgeId !== enrollment.id || data.homeSource !== enrollment.source) return;
           cancelReady?.();
-          sharing = requestHomeSharing(session, homeOrigin, { targetWindow, homeWindow: targetWindow.opener });
+          if (onConnected) { onConnected(); return; }
+          sharing = requestHomeSharing(session, homeOrigin, { targetWindow, homeWindow: homeWindow });
           void sharing.ready.catch(() => {});
         };
         cancelReady = () => { targetWindow.removeEventListener('message', onReady); cancelReady = undefined; };
         targetWindow.addEventListener('message', onReady);
         reply('enrolled', { bridgeId: result.bridgeId });
-      })().catch(error => { stopCas?.(); if (!closed) reply('enroll-error', { reason: error?.message || String(error) }); });
+      })().catch(error => { stopCas?.(); if (!closed) { reply('enroll-error', { reason:error.message }); onError?.(error); } });
       return;
     }
     if (enrollment || !['waiting-admission', 'admitted', 'removed'].includes(state.phase)) return;
     const homeOrigin = resolveHomeOriginHint(targetWindow);
-    if (!homeOrigin || !targetWindow.opener) return;
+    if (!homeOrigin || !homeWindow) return;
     attempted = true; stop();
-    sharing = requestHomeSharing(session, homeOrigin, { targetWindow, homeWindow: targetWindow.opener });
+    sharing = requestHomeSharing(session, homeOrigin, { targetWindow, homeWindow: homeWindow });
     void sharing.ready.catch(() => {});
   };
   unsubscribe = session.extensions.subscribe(message => { if (message.topic === 'admission') check(message.state); });

@@ -1,3 +1,4 @@
+import {offerHomeConnection} from './home-connection-offer.mjs';
 import {
   connectTabWorkerOwner,
   createTabWorkerIdentity,
@@ -107,6 +108,7 @@ export async function openBrowserOwner(options) {
       try {
         const opened = await openOwnerOnce(configured);
         attachChildHomeUnlock(opened.session, globalThis, fragment);
+        if (!fragment) offerHomeConnection(opened.session, options.configuration);
         if (handoff) handoff.complete(await opened.session.branchInfo());
         const def = options.definition ?? priv?.definition ?? null;
         return def ? Object.freeze({ ...opened, session: wrapSessionWithDefinition(opened.session, def) }) : opened;

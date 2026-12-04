@@ -160,6 +160,8 @@ Cryptographic membership (`reader`, `writer`, `administrator`, `publisher`, scop
 
 ## Getting into a private page with every other device offline
 
+When a new account chooses Personal Home, recovery setup opens independently of the directory. The continuation names the requested Tendril when the account can see its name. Completing or deferring recovery returns to that destination. Once admitted as an administrator on an owned private page, choose **Connect to Home** to link it from the current tab. Home and the page confirm the signed connection before it appears as connected.
+
 In Personal Home, open **Home recovery** on a manager device. Choose **Store recovery with my account**, register a passkey, or save the displayed recovery code somewhere private. Account storage is optional. When enabled, the service holds an encrypted copy of the recovery secret and can restore a Home manager after account sign-in. Turning on Paranoid Mode retires existing recovery methods. A Home manager can then enroll a new saved code. The service cannot store that code.
 
 On a page, enable instant unlock and choose the private groups to link to Home. Each selected group seals its keys to Home’s enrolled recovery recipient. A page with a from-join history policy cannot share prior history this way. Set up recovery before linking pages for offline access.

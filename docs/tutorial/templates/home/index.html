@@ -287,6 +287,10 @@
     .home-section-title { display: inline-flex; align-items: center; gap: .45rem; }
     .home-section-title .ds-icon { color: var(--ds-accent); }
 
+    .home-first-run { max-width:32rem; margin:clamp(2rem,10vh,6rem) auto; padding:clamp(1.25rem,5vw,2.5rem); display:grid; gap:1rem; }
+    .home-first-run h1,.home-first-run p { margin:0; }
+    .home-first-run a { justify-self:start; }
+
     /* Footer matching Tendriller Dashboard */
     .home-footer {
       display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
@@ -300,6 +304,7 @@
     .home-footer a:hover { color: var(--ds-ink); text-decoration: underline; }
     .home-footer-brand:hover { text-decoration: none; }
   </style>
+  <meta name="tendriller-service-origin" content="{{serviceOrigin}}">
 </head>
 <body>
   <div id="boot" class="boot">

@@ -1030,7 +1030,7 @@ export function createAdmission(session, {
     const canRead = me !== null ? me.reader === true : reads(readiness.value.access);
     const canWrite = me !== null ? (me.writer === true || me.administrator === true) : session.isWriter(identity.publicKey);
     const isAdmin = me !== null ? me.administrator === true : session.isAdministrator(identity.publicKey);
-    const hasKey = !isPrivate || epoch < 0 || session.hasEpochKey(epoch);
+    const hasKey = !isPrivate || (epoch < 0 ? isAdmin && genesisMembers.includes(identity.publicKey) : session.hasEpochKey(epoch));
     const phase = closed ? 'closed'
       : (!isPrivate && canRead) ? 'admitted'
       : !canRead && !canWrite && !isAdmin ? (wasMember ? 'removed' : paranoidOf(admission) ? 'waiting-approval' : 'waiting-admission')
@@ -1069,6 +1069,8 @@ export function createAdmission(session, {
         m.publicKey === session.topic('$authority')?.recovery?.key),
       keyringUnlock: keyringPolicy && keyrings.some(k => k.scope !== 'recovery') && phase === 'waiting-admission',
       passkeyUnlock: keyringPolicy && !sharingAccount && keyrings.some(k=>k.scope!=='recovery') && phase==='waiting-admission',
+      canConnectHome: phase === 'admitted' && isAdmin && isPrivate && authorityMode === 'attested' &&
+        !paranoidOf(admission) && Boolean(admission.accounts?.length) && session.keysPolicy?.()?.history !== 'from-join',
       /** Configured receive route; its current source proof is still checked at unlock. */
       homeSharing: sharingSources.length>0 && Object.values(session.topic('$keys')?.receiveBridges ?? {}).some(row=>!row.revoked && admission.observationSources?.[row.bridge.source]),
       /** This administrator device can set up passkey unlock (attested private page, not paranoid, flat keys). */
@@ -2216,9 +2218,16 @@ export function createAdmission(session, {
       return administer(async () => {
         const policy=roster().admission ?? {};
         const me=roster().members.find(m=>m.publicKey===identity.publicKey);
-        if (!requestedAccount && !me?.accountId && !me?.attested?.accountId && !attestation) await attest();
-        const accountId=requestedAccount || me?.accountId || me?.attested?.accountId || attestation?.payload?.accountId;
-        if (typeof accountId!=='string' || !policy.accounts?.includes(accountId)) throw failure('SHARING_ACCOUNT_REQUIRED','Select an owner account for this Home relationship.');
+        let accountId = requestedAccount || me?.attested?.accountId || me?.accountId || attestation?.payload?.accountId;
+        if (!policy.accounts?.includes(accountId)) {
+          // A pre-claim genesis can name the intended owner's email digest. Bind its
+          // matching signed device attestation to the concrete account used for Home grants.
+          await attest();
+          const owner = attestation?.payload;
+          if (!owner || owner.subject !== 'device' || owner.inviteId || (requestedAccount && requestedAccount !== owner.accountId) ||
+              !attestedAccountAuthorized(policy, owner)) throw failure('SHARING_ACCOUNT_REQUIRED', 'Sign in as an owner of this Tendril to connect Home.');
+          accountId = owner.accountId;
+        }
         const replaceDevices=roster().members.filter(m=>!m.observation && (m.subject || 'device')==='device' &&
           m.publicKey!==identity.publicKey && (accountId && (m.attested?.accountId===accountId || m.accountId===accountId))).map(m=>m.publicKey);
         const {writer,administrator,publisher,scopes}=onLogGrant(policy.grant);

@@ -251,14 +251,17 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   const versionMap = new Map<string, VersionFile>();
   const entries: Record<string, string> = Object.create(null);
 
-  for (const item of manifest.files) {
-    let bytes = await readAssetBytes(t.env, baseOrigin, `/_tendril/home-bundle/${item.path}`);
-    if (item.path === 'index.html') {
-      bytes = encoder.encode(decoder.decode(bytes).replaceAll('{{title}}', escapeHtml(name)));
-    }
-    const stored = await storeContent(t, blob(bytes), item.type, { pageLimit });
-    versionMap.set(item.path, { path: item.path, hash: stored.hash, type: item.type, size: stored.size });
-    entries[item.path] = releaseBlobRef(bytes);
+  // Each hash has its own reservation. Limit simultaneous asset reads and R2 writes
+  // so a larger bundle stays within the Worker's connection and memory budgets.
+  for (let offset = 0; offset < manifest.files.length; offset += 4) {
+    await Promise.all(manifest.files.slice(offset, offset + 4).map(async item => {
+      let bytes = await readAssetBytes(t.env, baseOrigin, `/_tendril/home-bundle/${item.path}`);
+      if (item.path === 'index.html') bytes = encoder.encode(decoder.decode(bytes)
+        .replaceAll('{{title}}', escapeHtml(name)).replaceAll('{{serviceOrigin}}', escapeHtml(baseOrigin)));
+      const stored = await storeContent(t, blob(bytes), item.type, { pageLimit });
+      versionMap.set(item.path, { path:item.path, hash:stored.hash, type:item.type, size:stored.size });
+      entries[item.path] = releaseBlobRef(bytes);
+    }));
   }
 
   const officialHomeUrl = t.env.OFFICIAL_HOME_TEMPLATE_URL?.trim() || null;

@@ -32,22 +32,23 @@ export async function completeHomeAccess(t: Tendril, account: string, method: un
   });
 }
 
-export async function homeRecoveryBackup(t: Tendril, req: Request, account: string): Promise<Response> {
+export async function homeRecoveryBackup(t: Tendril, req: Request, account: string, setup?: {accessMode:string | null; privateRecoveryOnly:boolean}): Promise<Response> {
   const input = req.method === 'POST' ? await readJson(req, 32 * 1024) : null;
-  return withAuthorityMutation(t, async () => {
+  const perform = async () => {
     const state = await readControlState(t);
     const authority = homeRecoveryAuthority(state);
-    const passkeyStorage = Boolean(state && !isParanoid(state));
+    const passkeyStorage = state ? !isParanoid(state) : Boolean(setup && !setup.privateRecoveryOnly);
     const accountStorage = passkeyStorage && Boolean(t.env.OAUTH_CONFIG_KEY || t.env.HOST_ATTESTATION_KEY);
     const active = activeBackupEnrollment(state);
     const saved = t.db.get<RecoveryBackup | null>(HOME_RECOVERY_SLOT, null);
     const backup = active && saved?.enrollment === active.enrollment ? saved : null;
-    if (req.method === 'GET') return json({ accountStorage, passkeyStorage, enrollment:authority?.recovery?.enrollment ?? null, hosted: Boolean(backup?.hosted), passkey: Boolean(backup?.passkey) }, 200, headers);
+    if (req.method === 'GET') return json({ ...(setup && {accessMode:setup.accessMode, initializing:!state}), accountStorage, passkeyStorage, enrollment:authority?.recovery?.enrollment ?? null, hosted: Boolean(backup?.hosted), passkey: Boolean(backup?.passkey) }, 200, headers);
     if (!input || !state) throw new HttpError(400, 'recovery_request_invalid');
     if (input.action === 'forget') {
       if (saved && input.enrollment === saved.enrollment) t.db.del(HOME_RECOVERY_SLOT);
       return json({ removed: true }, 200, headers);
     }
+    if ((input.action === 'save-passkey' || input.action === 'save-hosted') && isParanoid(state)) throw new HttpError(403, 'private_recovery_only');
     if (!active || input.enrollment !== active.enrollment) throw new HttpError(409, 'recovery_enrollment_changed', 'Open your active Home recovery method and try again.');
     const context = JSON.stringify([account, t.tid, state.logId, active.enrollment]);
     const next = backup ?? { enrollment: active.enrollment };
@@ -91,5 +92,6 @@ export async function homeRecoveryBackup(t: Tendril, req: Request, account: stri
       const box = await sealKeyBytes(p.wrapKey, seed, 'tendriller/home-recovery/v1', JSON.stringify([state.logId, active.enrollment, p.publicKey]));
       return json({ box }, 200, headers);
     } finally { seed.fill(0); }
-  });
+  };
+  return req.method === 'GET' ? perform() : withAuthorityMutation(t, perform);
 }

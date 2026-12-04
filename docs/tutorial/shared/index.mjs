@@ -22,3 +22,4 @@ export { branchUrl, mountBranchSwitcher, sessionBranch } from './helpers/branch-
 export { bootPrivateApp, readDecryptedPublications } from './helpers/private-app-loader.mjs';
 export { createToolSessionBridge, loadToolModule, mountAssetTree, publishAssetTree } from './helpers/hub-tools.mjs';
 export { createTunnelClient, mountTunnelPreview, previewOriginForTunnel, watchTunnels } from './helpers/tunnel.mjs';
+export {observeAdmission} from './connection.mjs';

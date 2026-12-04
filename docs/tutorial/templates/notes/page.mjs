@@ -1,3 +1,4 @@
+import {observeAdmission} from '@tendriller/kit/connection';
 import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
 import { mountReviewedMedia } from '@tendriller/kit/media/panel';
 import { createSignalRequests } from '@tendriller/kit/helpers/signal-request';
@@ -488,17 +489,19 @@ function renderConnection() {
   let text = 'Ready.', tone = null, needsAccess = false;
   if (openError) { text = `Couldn’t open your notebook: ${openError}. Your draft is safe.`; tone = 'danger'; }
   else if (retryNotice) { text = retryNotice; tone = 'warn'; }
-  else if (lastStatus && !lastStatus.canAuthor) {
+  else if (submission.snapshot.admissionPhase === 'checking') { text = 'Checking this device’s access…'; tone = 'info'; }
+  else if (submission.snapshot.readOnly) { text = 'You can read this notebook, but not edit it.'; tone = 'info'; }
+  else if (lastStatus && (!lastStatus.canAuthor || (admissionState && admissionState.phase !== 'admitted'))) {
     needsAccess = true; tone = 'warn';
     text = admissionState?.phase === 'removed' ? 'This browser was removed from the notebook.'
       : admissionState?.phase === 'waiting-approval' ? 'Waiting for an owner to approve this browser.'
       : admissionState?.phase === 'waiting-keys' ? 'Approved. Waiting for this notebook’s key…'
       : 'This browser isn’t part of the notebook yet.';
-  } else if (submission.snapshot.readOnly) { text = 'You can read this notebook, but not edit it.'; tone = 'info'; }
+  }
   connectionStatus.textContent = text;
   // Machine-readable for test and chaos harnesses: who may write, peers, database phase.
   Object.assign(connectionStatus.dataset, {
-    ready: openError || !lastStatus ? '' : lastStatus.canAuthor ? 'author' : submission.snapshot.readOnly ? 'read' : '',
+    ready: openError || !lastStatus || (submission.snapshot.admissionPhase && submission.snapshot.admissionPhase !== 'admitted') ? '' : submission.snapshot.readOnly ? 'read' : lastStatus.canAuthor ? 'author' : '',
     peers: String(lastStatus?.connectedPeers ?? 0), database: String(lastStatus?.database ?? '') });
   connectionBanner.hidden = !tone; connectionBanner.dataset.tone = tone ?? '';
   accessButton.hidden = !needsAccess; reconnect.hidden = !openError;
@@ -522,7 +525,7 @@ async function connect() {
       return member ? { name: label ?? undefined, kind: member.subject === 'agent' ? 'agent' : 'person' } : null;
     });
     syncStatus = session.status ?? null;
-    submission.update({ attached: true });
+    submission.update({attached:true, admissionPhase:session.extensions?.call ? 'checking' : null});
     lastStatus = session.status;
     shell.bindSession(session, { stale: () => stale });
     session.onStatus(status => {
@@ -548,8 +551,11 @@ async function connect() {
       renderConnection();
     });
     stopAdmission?.();
-    stopAdmission = session.extensions?.subscribe?.(message => { if (message?.topic === 'admission' && message.state) { admissionState = message.state; submission.admission(admissionState); renderConnection(); } });
-    void session.extensions?.call?.('admission.state', []).then(next => { if (next) { admissionState = next; submission.admission(admissionState); renderConnection(); } }).catch(() => {});
+    stopAdmission = observeAdmission(session, next => {
+      admissionState = next;
+      submission.admission(next);
+      renderConnection();
+    }, () => { submission.admission(null); renderConnection(); });
 
     window.tendril.application.install(createApplicationBackend(session));
     window.tendril.signals.install(session.signals);

@@ -321,7 +321,7 @@ test('a participant routed to supervisor can explicitly open main and reload it'
   t.after(() => page.close());
   const scripts = {
     '/loader.mjs': await readFile(new URL('../../../docs/tutorial/shared/helpers/private-app-loader.mjs', import.meta.url), 'utf8'),
-    '/release.mjs': await readFile(new URL('../../../session/private-publication.mjs', import.meta.url), 'utf8'),
+    '/release.mjs': await bundle("export * from './session/private-publication.mjs';", 'private-release.mjs'),
   };
   const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
     <main id="app"></main><script type="module">
@@ -341,6 +341,27 @@ test('a participant routed to supervisor can explicitly open main and reload it'
   });
   await page.goto('https://private.test/');
   await page.waitForFunction(() => document.querySelector('#app').textContent === 'supervisor');
+  // A tracked private group can exist before its first readable release arrives.
+  // Change it while the initial list is in flight, with no peer or polling tick.
+  const reads = await page.evaluate(async () => {
+    const {waitForEncryptedPublication} = await import('/loader.mjs');
+    let notify, first, calls = 0;
+    const listed = {default:{branches:{main:{current:{files:[]}}}}};
+    const session = {
+      onChange(listener) { notify = listener; return () => {}; },
+      extensions:{async call() {
+        calls++;
+        if (calls === 1) return new Promise(resolve => { first = resolve; });
+        return {publicationsByGroup:listed};
+      }},
+    };
+    const pending = waitForEncryptedPublication(session, {timeoutMs:1000});
+    notify();
+    first({publicationsByGroup:{default:{branches:{}}}});
+    const found = await pending;
+    return {calls, readable:Boolean(found?.default.branches.main)};
+  });
+  assert.deepEqual(reads, {calls:2, readable:true});
   await page.evaluate(() => window.__TENDRIL_PRIVATE__.switchBranch('main'));
   await page.waitForFunction(() => document.querySelector('#app').textContent === 'main');
   assert.equal(new URL(page.url()).hash, '#~main');
