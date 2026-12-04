@@ -1,3 +1,4 @@
+import {observeAdmission} from '../connection.mjs';
 import { accessFeedback } from './access-feedback.mjs';
 // Devices and access: one reactive view over the owner's admission state. It renders
 // the newcomer's waiting state, every admitted device and agent from signed page
@@ -604,8 +605,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       field.focus(); field.select(); email.value = '';
     }).catch(() => {});
   });
-  const stop = session.extensions.subscribe(message => { if (message?.topic === 'admission') render(message.state); });
-  void session.extensions.call('admission.state', []).then(render).catch(error => { status.textContent = `Device list unavailable: ${error.message}`; });
+  const stop = observeAdmission(session, render, error => { status.textContent = `Device list unavailable: ${error.message}`; });
   // An invite link's secret lives in the fragment; present it once to this page's host, then drop it from the address bar.
   const fragment = location.hash.slice(1);
   if (/^invite=[0-9a-f]{32}\.[0-9a-f]{64}$/u.test(fragment)) {

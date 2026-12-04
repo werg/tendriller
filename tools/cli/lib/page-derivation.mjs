@@ -640,44 +640,26 @@ async function start() {
       configuration,
     });
   };
-  const unsubUnlock = attachment.session.extensions?.subscribe?.(msg => {
-    if (msg?.topic === 'admission') maybeMountUnlockDevices(msg.state);
-  });
-  void attachment.session.extensions?.call?.('admission.state', []).then(maybeMountUnlockDevices).catch(() => {});
-
-  const deadline = Date.now() + 90_000;
-  for (;;) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      setShellStatus('Waiting for encrypted release', 'This device is connected. Use Passkey, Home unlock, or another online device below, then reload.');
-      return;
-    }
-    const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
-      timeoutMs: remaining,
-      onStatus: detail => setShellStatus('Unlocking encrypted page…', detail),
-    });
-    if (!publicationsByGroup) {
-      setShellStatus('Waiting for encrypted release', 'This device is connected. Use Passkey, Home unlock, or another online device below, then reload.');
-      return;
-    }
-    try {
-      try { unsubUnlock?.(); } catch {}
-      cleanupUnlockDevices();
-      await bootPrivateApp({
-        session: attachment.session,
-        attachment,
-        configuration,
-        root,
-        publicationsByGroup,
+  const unsubUnlock = kit.observeAdmission(attachment.session, maybeMountUnlockDevices);
+  try {
+    while (!attachment.session.signal?.aborted) {
+      const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
+        timeoutMs: 90_000,
+        onStatus: detail => setShellStatus('Unlocking encrypted page…', detail),
       });
-      return;
-    } catch (err) {
-      const msg = err && typeof err.message === 'string' ? err.message : String(err);
-      if (!/CONTENT_KEY_MISSING/u.test(msg) || Date.now() + 1000 >= deadline) throw err;
-      setShellStatus('Unlocking encrypted page…', 'Device admitted — waiting for encrypted page keys…');
+      if (!publicationsByGroup) {
+        setShellStatus('Waiting for encrypted release', 'This page will open automatically when your device has access.');
+        continue;
+      }
+      try {
+        if (await bootPrivateApp({session:attachment.session, attachment, configuration, root, publicationsByGroup})) return;
+      } catch (error) {
+        if (!/CONTENT_KEY_MISSING/u.test(String(error?.message ?? error))) throw error;
+        setShellStatus('Unlocking encrypted page…', 'Retrieving the keys for this release…');
+      }
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
-  }
+  } finally { unsubUnlock(); cleanupUnlockDevices(); }
 }
 
 start().catch(err => {

@@ -34,7 +34,8 @@ import { provisionHomeWithSteward, type StewardMode } from './steward';
 import { dispatchTeamsAction, listAccountTeams, transferPageToTeam } from './teams';
 import { checkSubdomainAvailability, isSemanticPageSubdomain, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
 import type { Tendril } from './tendril';
-import { publicBase } from './urls';
+import { pageOriginForHost, publicBase } from './urls';
+import { isAllowedPageHost } from './hostnames';
 
 const HEADERS = { 'Cache-Control': 'private, no-store' };
 const TENDRIL_ID_RE = /^[a-z2-7]{12}$/u;
@@ -100,6 +101,32 @@ export async function handleHomeAccountRequest(
     requireOwnerBrowser();
     const { method } = await readJson(req, 4096);
     return completeHomeAccess(t, accountId, method);
+  }
+  if (sub === 'account/access/target' && m === 'GET') {
+    requireOwnerBrowser();
+    const id = url.searchParams.get('id') || '';
+    if (!TENDRIL_ID_RE.test(id) || id === t.tid) throw new HttpError(400, 'invalid_target');
+    const summary = await t.env.TENDRIL.get(t.env.TENDRIL.idFromName(id)).fetch(new Request('https://tendril.internal/account/summary', {
+      headers:{'x-account-id':accountId},
+    }));
+    if (!summary.ok) throw new HttpError(404, 'target_unavailable');
+    const data = await summary.json() as {name:string; bare_url:string; fallback_bare_url:string; log_id:string; held:boolean; lifecycle:string};
+    if (!data.log_id || data.held || data.lifecycle !== 'active') throw new HttpError(409, 'target_unavailable');
+    let requested: URL;
+    try { requested = new URL(url.searchParams.get('origin') ?? ''); } catch { throw new HttpError(400, 'invalid_target_origin'); }
+    let targetUrl = [data.bare_url, data.fallback_bare_url].find(candidate => new URL(candidate).origin === requested.origin);
+    if (!targetUrl) {
+      const host = await isAllowedPageHost(t.env, requested.hostname, id);
+      if (!host || pageOriginForHost(t.env, host) !== requested.origin) throw new HttpError(403, 'invalid_target_origin');
+      targetUrl = requested.origin + '/';
+    }
+    return json({id, title:data.name, url:targetUrl, logId:data.log_id}, 200, HEADERS);
+  }
+  if (sub === 'account/access/setup' && m === 'GET') {
+    requireOwnerBrowser();
+    const settings = await t.env.ACCOUNTS.prepare('SELECT access_mode, default_paranoid FROM accounts WHERE id = ?')
+      .bind(accountId).first<{access_mode:string; default_paranoid:number}>();
+    return homeRecoveryBackup(t, req, accountId, {accessMode:settings?.access_mode ?? null, privateRecoveryOnly:settings?.default_paranoid !== 0});
   }
   if (sub === 'account/recovery-backup') {
     requireOwnerBrowser();

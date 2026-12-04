@@ -196,6 +196,7 @@ export interface AdmissionState {
   readonly homeRecoveryEnabled: boolean;
   /** A receive bridge is configured; current source evidence is checked separately. */
   readonly homeSharing: boolean;
+  readonly canConnectHome: boolean;
   /** Ordinary passkey admission is available for this account (Home-governed accounts use verified sharing). */
   readonly passkeyUnlock: boolean;
   /** This administrator device can register a passkey keyring (`admission.keyring.enroll`). */

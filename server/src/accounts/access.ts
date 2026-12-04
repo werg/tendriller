@@ -138,6 +138,18 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
   if (home.startsWith('/dashboard/recovery')) return redirect(home);
   const flow = crypto.randomUUID();
   const destination = new URL(home, url);
-  destination.hash = 'access-setup=' + flow;
+  if (['/home', '/dashboard', '/'].includes(next)) {
+    destination.hash = 'access-setup=home';
+    return redirect(destination.href);
+  }
+  const requested = new URL(next, url);
+  let label = requested.pathname.startsWith('/invite/') ? 'your invitation' : 'Home';
+  if (requested.pathname === '/auth/page') {
+    const name = await env.ACCOUNTS.prepare(`SELECT t.name FROM tendrils t JOIN accounts a ON a.id = ?
+      WHERE t.id = ? AND (t.owner_account = a.id OR (t.owner_account IS NULL AND lower(t.intended_owner) = lower(a.email)))`)
+      .bind(account, requested.searchParams.get('tendril')).first<string>('name');
+    label = name || 'your Tendril';
+  } else if (requested.pathname === '/fork') label = 'your Tendril';
+  destination.hash = new URLSearchParams({'access-setup':flow, to:label.slice(0, 100)}).toString();
   return redirect(destination.href, `${cookiePrefix}${flow}=${saved}; ${cookieFlags}; Max-Age=86400`);
 }

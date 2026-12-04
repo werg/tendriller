@@ -29,7 +29,7 @@ import { handleUpstreamRequest, PUBLIC_CORS_HEADERS, readPublicUpstreamRelease, 
 import { accountCanManageTeamPage, handleTeamHomeRequest } from "./teams";
 import { handlePageConnections } from "./oauth-outbound/routes";
 import { handlePageGroups } from "./groups/org-groups";
-import { publicBase } from "./urls";
+import { pageOriginForLabel, publicBase } from "./urls";
 import { brandMark } from "./brand";
 import { renderShell } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
@@ -176,6 +176,18 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
 
   const sub = rest.slice("_tendril/".length);
   const m = req.method;
+  if (sub === 'home-connection' && m === 'GET') {
+    const headers = {'Cache-Control':'private, no-store'};
+    if (principal.kind !== 'page' || principal.role !== 'owner' || !principal.accountId ||
+        principal.accountId !== t.db.get('owner_account', null)) return json(null, 200, headers);
+    const home = await t.env.ACCOUNTS.prepare(`SELECT h.tendril_id AS id, s.subdomain FROM accounts a
+      JOIN home_tendrils h ON h.scope_kind = 'account' AND h.scope_id = a.id
+      JOIN tendrils target ON target.id = h.tendril_id AND target.owner_account = a.id AND target.state = 'active'
+      LEFT JOIN page_subdomains s ON s.tendril_id = target.id
+      WHERE a.id = ? AND a.access_mode = 'unified' AND target.id <> ?`)
+      .bind(principal.accountId, t.tid).first<{id:string; subdomain:string | null}>();
+    return json(home ? {pageId:t.tid, homeUrl:pageOriginForLabel(t.env, home.subdomain || home.id) + '/'} : null, 200, headers);
+  }
   // Page sign-out ends only this browser's page session. The device keeps its local copy
   // unless the page also removes it ("Sign out and remove this page's data").
   if (signOut) {

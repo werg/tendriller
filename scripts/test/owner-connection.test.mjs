@@ -91,3 +91,21 @@ test('a connected device still catching up says it is syncing existing records; 
   assert.equal(f.controller.state.history, 'current');
   assert.match(f.controller.state.title, /Local session ready/);
 });
+
+test('a late initial snapshot cannot flash readiness, undo admission, or mask removal', async t => {
+  let reply, emit;
+  const session = {status:{canAuthor:true}, extensions:{
+    subscribe(listener) { emit = phase => listener({topic:'admission', state:{phase}}); },
+    call() { return new Promise(resolve => { reply = resolve; }); },
+  }};
+  const {controller} = fixture(t, async () => ({session}));
+  await controller.start();
+  assert.equal(controller.state.phase, 'opening');
+  emit('waiting-keys');
+  emit('admitted');
+  reply({phase:'waiting-keys'});
+  await tick();
+  assert.equal(controller.state.admissionPhase, 'admitted');
+  emit('removed');
+  assert.equal(controller.state.admissionPhase, 'removed');
+});

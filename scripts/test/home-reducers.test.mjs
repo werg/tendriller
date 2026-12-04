@@ -240,9 +240,19 @@ test('Home custom $admission, $publications, home, and homeAccess reducers enfor
     const okLink = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'home', input: { action: 'upsert_link', id: 'l1', title: 'Roadmap', url: 'https://roadmap.tendriller.site/', origin: 'https://roadmap.tendriller.site', logId: HEX_A } }],
+      updates: [{ topic: 'home', input: { action: 'upsert_link', id: 'l1', title: 'Roadmap', url: 'https://roadmap.tendriller.site/#/plans', origin: 'https://roadmap.tendriller.site', folder: 'Work', notes: 'Review Friday', pinned: true } }],
     });
     assert.equal((await okLink.materialized()).outcome, 'accepted');
+    const connect = await admin.submit({
+      visibility: 'public',
+      awaitMaterialized: true,
+      updates: [{ topic: 'home', input: { action: 'connect_link', id: 'service-page-id', title: 'Default title', url: 'https://roadmap.tendriller.site/', origin: 'https://roadmap.tendriller.site', logId: HEX_A } }],
+    });
+    assert.equal((await connect.materialized()).outcome, 'accepted');
+    const {links} = (await admin.query('home', {})).value;
+    assert.deepEqual(links.map(({id, title, url, folder, notes, pinned, log_id}) => [id, title, url, folder, notes, pinned, log_id]), [
+      ['l1', 'Roadmap', 'https://roadmap.tendriller.site/#/plans', 'Work', 'Review Friday', 1, HEX_A],
+    ]);
     await syncAll();
 
     // Steward cannot write to home directory

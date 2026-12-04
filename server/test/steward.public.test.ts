@@ -330,7 +330,7 @@ describe('Owner-founded Home and optional Cloud Steward', () => {
       body:new URLSearchParams({choice:'home',next:target}).toString(), redirect:'manual'});
     const home = new URL(consent.headers.get('Location')!);
     expect(home.href).not.toContain('secret');
-    const finish = '/dashboard/access/finish?flow=' + home.hash.slice('#access-setup='.length);
+    const finish = '/dashboard/access/finish?flow=' + new URLSearchParams(home.hash.slice(1)).get('access-setup');
     const setupCookie = consent.headers.get('Set-Cookie')!.split(';')[0];
     const returned = await req(finish,{headers:{Cookie:owner.cookie + '; ' + setupCookie}, redirect:'manual'});
     expect(returned.headers.get('Location')).toBe(target);

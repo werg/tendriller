@@ -2,6 +2,7 @@
 // pages in a collapsible section, and Usage & Quotas meters at desktop and phone widths.
 import { test, expect, type Locator } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
+import { createAgentWorkspace } from './agent-workspace';
 import { join } from 'node:path';
 import { claim, createPage, localPageUrl, provisionFixtureHome, publish, deletePage, SERVICE, DASHBOARD_OWNER, DASHBOARD_TOKEN, type Handle } from './local-helpers';
 
@@ -54,6 +55,8 @@ test('the owner Home Tendril shows active cards, archived pages, and usage meter
 async function saveRecoveryCode(dialog: Locator) {
   await dialog.getByRole('button', {name:'Use a recovery code'}).click();
   expect(await dialog.getByLabel('Home recovery code').inputValue()).toMatch(/^(?:[0-9a-f]{8}-){7}[0-9a-f]{8}$/);
+  await dialog.getByRole('button', {name:'Copy code'}).click();
+  await expect(dialog.getByRole('button', {name:'Copied'})).toBeVisible();
   await dialog.getByRole('button', {name:'I saved my code'}).click();
 }
 
@@ -78,10 +81,20 @@ for (const choice of ['home', 'separate', 'passkey', 'code'] as const) {
       await page.getByRole('button', {name:'Continue locally'}).click();
       await expect(page.getByRole('heading', {name:'How would you like to access your Tendrils?'})).toBeVisible();
       await expect(page.getByText('Store recovery with my account')).toHaveCount(0);
+      const dashboardRequests: string[] = [];
+      page.on('request', request => {
+        const {pathname} = new URL(request.url());
+        if (pathname.endsWith('/account/overview') || pathname.endsWith('/dashboard.mjs')) dashboardRequests.push(pathname);
+      });
+      let saveStart = 0;
       if (choice !== 'separate') {
+        const setupStart = Date.now();
         await page.getByRole('button', {name:'Use one Personal Home'}).click();
         const account = page.getByRole('button', {name:'Store recovery with my account'});
         await expect(account).toBeVisible({timeout:45_000});
+        console.info('Home choice to recovery options (ms)', choice, Date.now() - setupStart);
+        expect(dashboardRequests).toEqual([]);
+        await expect(page.getByRole('button', {name:'Continue to E2E page'})).toBeVisible();
         await expect(page.getByLabel('Home recovery code')).toHaveCount(0);
         if (choice === 'passkey') {
           await page.getByRole('button', {name:'Keep my recovery key private'}).click();
@@ -96,6 +109,7 @@ for (const choice of ['home', 'separate', 'passkey', 'code'] as const) {
         } else {
           await page.reload();
           await expect(account).toBeVisible({timeout:25_000});
+          saveStart = Date.now();
           await account.click();
         }
       } else {
@@ -103,6 +117,8 @@ for (const choice of ['home', 'separate', 'passkey', 'code'] as const) {
         await page.getByRole('button', {name:'Manage each Tendril separately'}).click();
       }
       await expect(page.getByRole('heading', {name:'My requested Tendril'})).toBeVisible({timeout:45_000});
+      expect(dashboardRequests).toEqual([]);
+      if (saveStart) console.info('Confirm recovery to requested page (ms)', choice, Date.now() - saveStart);
       expect(new URL(page.url()).hostname).toBe(new URL(target.page_url).hostname);
       const info = await (await page.request.get(`${SERVICE}/dashboard/home`)).json();
       expect(Boolean(info.home.account)).toBe(choice !== 'separate');
@@ -119,7 +135,7 @@ test('website signup opens Home after private recovery setup and remembers the c
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', {name:'Keep my recovery key private'}).click({timeout:40_000});
   await saveRecoveryCode(dialog);
-  await expect(page.getByRole('heading', {name:'My Home',exact:true}).first()).toBeVisible();
+  await expect(page.getByRole('heading', {name:'My Home',exact:true}).first()).toBeVisible({timeout:45_000});
   await expect.poll(async () => {
     const endpoint = new URL('_tendril/account/overview', page.url());
     const res = await page.request.get(endpoint.href);
@@ -131,4 +147,54 @@ test('website signup opens Home after private recovery setup and remembers the c
   const methods = await (await page.request.get(new URL('_tendril/account/recovery-backup', page.url()).href)).json();
   expect(methods.hosted).toBe(false);
   expect(methods.passkey).toBe(false);
+});
+
+test('an admitted owner connects the requested private Tendril to Home from its original tab', async ({page}) => {
+  test.setTimeout(240_000);
+  const ws = await createAgentWorkspace('e2e-home-arrival-');
+  const ids: string[] = [];
+  try {
+    const email = 'first-connect@example.test';
+    await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', email, '--handle', 'arrival-notes');
+    const created = await ws.tendril('page', 'new', 'notes', '--template', 'notes', '--handle', 'notes-keeper');
+    const id = created.id ?? created.page?.id;
+    ids.push(id);
+    const url = await ws.patchPageUrl(id);
+    ws.startAgent();
+    await ws.waitFor(event => event.page === id && event.canAuthor === true, 'notes initialized', 90_000);
+    await page.goto(url);
+    await page.getByLabel('Local dev email (no password)').fill(email);
+    await page.getByRole('button', {name:'Continue locally'}).click();
+    await page.getByRole('button', {name:'Use one Personal Home'}).click();
+    await page.getByRole('button', {name:'Store recovery with my account'}).click({timeout:60_000});
+    const connect = page.getByRole('button', {name:'Connect to Home',exact:true});
+    await expect(connect).toBeVisible({timeout:90_000});
+    const original = page.url();
+    page.on('dialog', dialog => dialog.accept());
+    const [home] = await Promise.all([page.waitForEvent('popup'), connect.click()]);
+    await expect(home.getByRole('status')).toContainText('Connected to Home', {timeout:60_000});
+    await expect(page.getByText('Connected to Home', {exact:true})).toBeVisible();
+    expect(page.url()).toBe(original);
+    await home.close();
+    await page.reload();
+    await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:60_000});
+    await expect(connect).toHaveCount(0);
+  } finally { await ws.cleanup(ids); }
+});
+
+test('Home setup keeps the named destination available when recovery options cannot load', async ({page}) => {
+  test.setTimeout(90_000);
+  const email = 'first-defer@example.test';
+  const target = await createPage(email);
+  try {
+    await publish(target, '<h1>Deferred setup destination</h1>');
+    await page.route('**/_tendril/account/access/setup', route => route.fulfill({status:503, json:{error:{message:'Recovery options unavailable'}}}));
+    await page.goto(localPageUrl(target));
+    await page.getByLabel('Local dev email (no password)').fill(email);
+    await page.getByRole('button', {name:'Continue locally'}).click();
+    await page.getByRole('button', {name:'Use one Personal Home'}).click();
+    await expect(page.getByText('Recovery options unavailable')).toBeVisible({timeout:45_000});
+    await page.getByRole('link', {name:'Continue to E2E page'}).click();
+    await expect(page.getByRole('heading', {name:'Deferred setup destination'})).toBeVisible({timeout:30_000});
+  } finally { await deletePage(target); }
 });
