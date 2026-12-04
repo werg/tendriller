@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { setGlobalDispatcher } from 'undici';
-import { createLocalDispatcher, localCertificatePin, startAgentProgram } from '../first-app-fixture.mjs';
+import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, startAgentProgram } from '../first-app-fixture.mjs';
 import { hostLog as createHostLog } from './host.mjs';
 import { measureDetailNavigation } from '../harness/detail-navigation.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
@@ -137,6 +137,7 @@ try {
     const tab = ownerTabs[slug] = await owner.context.newPage();
     const started = Date.now();
     await tab.goto(world.pages[slug].page_url);
+    await chooseSeparateAccess(tab);
     await tab.waitForFunction(() => window.__bench?.marks.canAuthor !== undefined, null, { timeout: 120_000 });
     const created = Date.now() - started;
     const seedStarted = Date.now();

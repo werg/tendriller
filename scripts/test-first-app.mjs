@@ -15,7 +15,7 @@ import { expectConnectionInspector } from './first-app-connections.mjs';
 import { TUTORIAL_FILES } from './onboarding.mjs';
 import { readBrowserRtcEvidence, hasNonTurnTraffic } from './first-app-rtc-evidence.mjs';
 import { createFirstAppWebsocketProxyWorker } from './first-app-websocket-host.mjs';
-import { createLocalDispatcher, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
+import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
   fixtureBrowserOptions } from './first-app-fixture.mjs';
 import { verifyFirstAppComposition } from './first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from './release-composition.mjs';
@@ -287,7 +287,9 @@ try {
     await target.setViewportSize(viewport);
     target.on('pageerror', error => { report.browser_errors ??= []; if (report.browser_errors.length < 12) report.browser_errors.push(error.message.slice(0, 300)); });
     browserProfiles.push({label,page:target});
-    await target.goto(handle.page_url); return { context, page: target };
+    await target.goto(handle.page_url);
+    await chooseSeparateAccess(target);
+    return { context, page: target };
   }
   const first = await profile({ width: 1280, height: 960 }); page = first.page;
   const saveButton = target => target.locator(sqlBrowser ? '#bin-form button[value=add]' : '#submit');

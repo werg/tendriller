@@ -247,6 +247,13 @@ export function startAgentProgram({ cwd, preload, cli, env = {}, events, maxEven
   return program;
 }
 
+/** Keep fixture pages independently enrolled for peer and reconnect checks. */
+export async function chooseSeparateAccess(page) {
+  if (new URL(page.url()).pathname === '/dashboard/access') {
+    await page.getByRole('button', { name: 'Manage each Tendril separately', exact: true }).click();
+  }
+}
+
 /** Traverse the actual owner claim flow with the synthetic owner session cookie. */
 export async function claimOwnerThroughPage({ pageUrl, ownerToken = FIXTURE_OWNER.token, port = DEFAULT_FIXTURE_PORT }) {
   const localPage = new URL(pageUrl); localPage.port = String(port);

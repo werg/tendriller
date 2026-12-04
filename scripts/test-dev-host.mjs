@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { startDevHost } from './dev-host.mjs';
+import { chooseSeparateAccess } from './first-app-fixture.mjs';
 
 const { values } = parseArgs({ options: { artifacts: { type: 'string' } } });
 if (!values.artifacts) throw Error('Usage: node scripts/test-dev-host.mjs --artifacts /absolute/release-assets');
@@ -94,6 +95,8 @@ async function claimAndCheck(page, handle, accountId) {
   assert.equal(typeof handle.open_url, 'string', 'Created pages report an open_url.');
   const response = await page.goto(handle.open_url);
   assert(response?.ok(), 'The first-open link loads the page.');
+  await chooseSeparateAccess(page);
+  await page.waitForURL(handle.page_url);
   assert.equal(page.url(), handle.page_url, 'The first-open link ends on the page URL.');
   const { self, info, hubConnected } = await sdk(handle);
   assert.equal(hubConnected, true, 'Agent hub Durable Object must accept local agent connections.');
@@ -101,7 +104,7 @@ async function claimAndCheck(page, handle, accountId) {
   assert.equal(info.application.id, handle.application.id);
   assert.equal(info.id, handle.id); assert.equal(info.owner_account_id, accountId);
   await page.goto(running.serviceOrigin + '/dashboard');
-  const openLink = page.locator(`a[href="${handle.open_url}"]`).first();
+  const openLink = page.locator(`a[href="/auth/page?tendril=${handle.id}&bare=1"]`);
   await openLink.waitFor({ state: 'visible', timeout: 15_000 });
   // Dashboard links enter through the service's first-open sign-in route. Verify
   // that actual link takes the owner back to the exact claimed page.
