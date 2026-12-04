@@ -301,7 +301,13 @@ it.each(['local revocation', 'owner change', 'authorization window', 'disconnect
       });
       await started.promise;
       if (reason === 'local revocation') await inDO(h.id, t => t.db.run('DELETE FROM agent_grants'));
-      if (reason === 'owner change') await inDO(h.id, t => t.db.set('owner_account', 'replacement-owner'));
+      if (reason === 'owner change') {
+        await env.ACCOUNTS.batch([
+          env.ACCOUNTS.prepare('INSERT OR IGNORE INTO accounts(id,created_at) VALUES(?,?)').bind('replacement-owner',Date.now()),
+          env.ACCOUNTS.prepare('UPDATE tendrils SET owner_account=? WHERE id=?').bind('replacement-owner',h.id),
+        ]);
+        await inDO(h.id, t => t.db.set('owner_account', 'replacement-owner'));
+      }
       if (reason === 'authorization window') await advance(h.id, LIMITS.authorizationMs);
       if (reason === 'disconnect') {
         await inDO(h.id, t => closeRelay(t, t.ctx.getWebSockets('peer-relay')[0]));
@@ -311,6 +317,7 @@ it.each(['local revocation', 'owner change', 'authorization window', 'disconnect
       await p.b.reliable.closed;
       expect(p.b.reliable.messages.length).toBe(1);
       await inDO(h.id, t => {
+        if (reason === 'owner change') expect(t.db.get('owner_account',null)).toBe('replacement-owner');
         expect(t.ctx.getWebSockets('peer-relay').filter(ws => ws.readyState === WebSocket.READY_STATE_OPEN)).toHaveLength(0);
       });
     } finally { release.resolve(); await restore(); p.close(); }
