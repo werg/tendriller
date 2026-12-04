@@ -237,7 +237,14 @@ export async function mountAssetTree(session, manifestOrRef, { preferServiceWork
  *   2. A publication-bundled facet module (`tool.facetModule`, e.g. `facets/copy-editor.mjs`).
  */
 export async function loadToolModule(session, tool, { runtime = typeof window !== 'undefined' ? window.tendril : null } = {}) {
-  if (!tool || typeof tool !== 'object') throw Error('TOOL_DESCRIPTOR_REQUIRED');
+  if (!tool || typeof tool.id !== 'string') throw Error('TOOL_DESCRIPTOR_REQUIRED');
+  // A candidate can show a tool card, but cannot select executable bytes or forge the
+  // publisher approval stored in ordinary application data. Ignore caller-supplied code fields.
+  if (typeof session?.query !== 'function') throw Error('TOOL_VERIFIED_DESCRIPTOR_REQUIRED');
+  const verified = await session.query('hubView', null, { provisional: false });
+  if (verified?.revision?.basis?.state !== 'replayed' || verified.revision.basis.control !== 'replayed') throw Error('TOOL_VERIFIED_DESCRIPTOR_REQUIRED');
+  tool = verified.value?.tools?.find(item => item.id === tool.id);
+  if (!tool) throw Error('This tool is still syncing. Its view will open after it has been checked.');
   if (tool.executableApproved !== true) throw Error('A page publisher must sync this tool before its view can run.');
 
   if (tool.viewRef && session?.content?.get) {
@@ -260,6 +267,7 @@ export async function loadToolModule(session, tool, { runtime = typeof window !=
       const mod = await import(/* @vite-ignore */ modUrl);
       if (typeof mod?.mount !== 'function') throw Error(`TOOL_MODULE_MISSING_MOUNT:${tool.id}`);
       return {
+        tool,
         mod,
         source: swMounted ? 'cas-sw' : 'cas-blob',
         dispose() {
@@ -281,7 +289,7 @@ export async function loadToolModule(session, tool, { runtime = typeof window !=
     if (typeof location !== 'undefined' && new URL(assetUrl, location.href).origin !== location.origin) throw Error('TOOL_FACET_ORIGIN_INVALID');
     const mod = await import(/* @vite-ignore */ assetUrl);
     if (typeof mod?.mount !== 'function') throw Error(`TOOL_MODULE_MISSING_MOUNT:${tool.id}`);
-    return { mod, source: 'publication', dispose() {} };
+    return { tool, mod, source: 'publication', dispose() {} };
   }
 
   throw Error(`TOOL_VIEW_NOT_CONFIGURED:${tool.id}`);
