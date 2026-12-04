@@ -313,19 +313,18 @@ export async function dryRunReducerUpgrade(session, remoteReducers, {
   // Run read-only QuickJS dry-run simulation against real local state when `session.simulate` is available.
   if (typeof session?.simulate === 'function') {
     try {
+      for (const candidate of Object.values(verifiedPackages)) {
+        if (candidate.bytes && session.cas?.putRaw) await session.cas.putRaw(candidate.hash,candidate.bytes,'public');
+      }
       const sim = await session.simulate({
-        kind: 'reducer-upgrade',
-        changedTopics,
-        addedTopics,
-        imports: Object.fromEntries(
-          [...changedTopics, ...addedTopics]
-            .map(t => remoteTopics[t]?.module)
-            .filter(Boolean)
-            .map(m => [m, remoteImports[m]]),
-        ),
-        topics: Object.fromEntries([...changedTopics, ...addedTopics].map(t => [t, remoteTopics[t]])),
+        visibility: 'public',
+        updates: [{topic:'$reducers',input:{
+          imports: Object.fromEntries([...new Set([...changedTopics,...addedTopics].map(t=>remoteTopics[t]?.module).filter(Boolean))]
+            .filter(module=>Object.hasOwn(remoteImports,module)).map(module=>[module,remoteImports[module]])),
+          topics: Object.fromEntries([...changedTopics,...addedTopics].map(topic=>[topic,remoteTopics[topic]])),
+        }}],
       });
-      if (sim && (sim.ok === false || sim.error)) {
+      if (!sim || sim.ok !== true || sim.outcome !== 'accepted') {
         return {
           status: 'incompatible',
           compatible: false,
@@ -333,7 +332,7 @@ export async function dryRunReducerUpgrade(session, remoteReducers, {
           addedTopics,
           blockedTopics: [],
           verifiedPackages,
-          error: String(sim.error || 'Reducer dry-run simulation rejected the upgrade.'),
+          error: String(sim?.rejectionDetail || sim?.rejectionCode || 'Reducer dry-run simulation rejected the upgrade.'),
         };
       }
     } catch (err) {

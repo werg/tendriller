@@ -149,3 +149,13 @@ test('command output serializes BigInt author times and admission records as dec
   assert.deepEqual(JSON.parse(jsonText(devices)), { page: 'notes', members: [{ publicKey: 'a'.repeat(3904), admittedAtMs: '1795636455530', reader: true }], pending: [] });
   assert.equal(jsonText({ at: 2n ** 64n }, true), '{\n  "at": "18446744073709551616"\n}');
 });
+
+test('documented upstream flags reach workspace validation through the real executable',async()=>{
+  for(const args of [
+    ['source','merge-upstream','home','--upstream','https://templates.example/','--preview-branch','upgrade-home','--dry-run','--publish-preview'],
+    ['source','upstream','home','--set','https://templates.example/','--log-id','a'.repeat(64),'--policy','manual','--check'],
+    ['source','propagate','home'],
+  ])await assert.rejects(run(process.execPath,[cli,...args,'--workspace','/nonexistent-upstream-test-workspace']),error=>{
+    assert.doesNotMatch(error.stderr,/does not accept|needs a value|Invalid arguments/);return true;
+  });
+});

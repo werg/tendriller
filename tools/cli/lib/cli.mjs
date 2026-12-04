@@ -73,6 +73,9 @@ Workspace (one agent credential and signing key for many pages):
   source export <slug> [dir] [--branch B] [--ref REF]   Materialize self-hosted source into a plain directory without requiring git
   source push <slug> [dir] [--branch B] [--ref REF] [--message MSG] [--allow-unignored] [--snapshot]  Commit a non-Git folder into the Tendril's source topic
   source publish <slug> [dir] [--branch B] [--ref REF] [--group G] [--publication auto|encrypted|public] [--skip-public-shell] [--from-dir] [--message MSG]  Build and publish an already-pushed commit (or --from-dir snapshot)
+  source upstream <slug> [--set URL] [--branch B] [--log-id HASH] [--policy POLICY] [--check]  Inspect or set the upstream
+  source merge-upstream <slug> [--upstream URL] [--branch B] [--preview-branch B] [--dry-run] [--publish-preview]  Prepare an update preview
+  source propagate <slug>               Inspect downstream template updates
   source mirror <slug> [--remote URL | --github URL | --clear] [--direction push|pull|both] [--branch B] [--all]  Lossless two-way Git mirror (reuses saved mirror URL)
   source remotes <slug> [dir]           Configure origin, upstream (parent fork), $branches fork remotes, and tendril.workspace on a checkout
   git <git-args...>                     Run Git with this workspace's git-remote-tendril on PATH and TENDRIL_WORKSPACE set
@@ -216,7 +219,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
   session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
@@ -531,6 +534,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const [action, slug, maybeArg, extraArg] = args;
     const usageText = 'Use source init|status|refs|tree|read|log|diff|branches|branch-policy|delete-branch|route|delete-ref|default-branch|checkout|push|publish|mirror|remotes <slug> [dir|path|branch]';
     if (!slug) throw invalid(usageText);
+    if(action==='propagate')return (await import('./upstream-merge.mjs')).analyzeTemplatePropagation(workspace,slug);
     const [sourceGit, { createSourceRepo }, { runSourceTool }] = await Promise.all([
       import('./source-git.mjs'), import('@tendriller/core/source'), import('@tendriller/core/source-tools')]);
     const { existsSync } = await import('node:fs');
@@ -811,7 +815,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       }
       if (action === 'upstream') {
         const { updateLocalManifestUpstream } = await import('./upstream-merge.mjs');
-        const pageDir = join(workspace.dir, 'pages', slug);
+        const pageDir = join(workspace.root, 'pages', slug);
         if (typeof flags.set === 'string' && flags.set.trim()) {
           const updated = await updateLocalManifestUpstream(pageDir, {
             url: flags.set.trim(),
@@ -850,7 +854,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           const pub = await publishFromSource(workspace, slug, {
             session,
             repo,
-            pageDir: join(workspace.dir, 'pages', slug),
+            pageDir: join(workspace.root, 'pages', slug),
             branch: previewBranch,
             signal,
           });

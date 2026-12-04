@@ -16,7 +16,7 @@ export const BOOLEAN = new Set([
   // session, hub, tunnel & on-demand daemon
   "on-demand", "no-auto-agent", "portable", "local", "done", "once", "with-preview", "allow-readers",
   // source
-  "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell",
+  "publish-preview", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell",
 ]);
 /** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
 export const REPEATABLE = new Set(["param"]);

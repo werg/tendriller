@@ -29,7 +29,7 @@ function tryGit(cwd, args, env = process.env) {
  */
 export async function analyzeTemplatePropagation(workspace, templateSlugOrUrl, { fetcher = globalThis.fetch } = {}) {
   const { inspectUpstream, normalizeUpstreamSpec } = await import('@tendriller/core/upstream');
-  const pagesRoot = join(workspace.dir, 'pages');
+  const pagesRoot = join(workspace.root, 'pages');
   const entries = existsSync(pagesRoot)
     ? readdirSync(pagesRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort()
     : [];
@@ -44,9 +44,10 @@ export async function analyzeTemplatePropagation(workspace, templateSlugOrUrl, {
     try { manifest = JSON.parse(readFileSync(manifestPath, 'utf8')); } catch { continue; }
     const rawUp = manifest.upstream || (manifest.upstreamUrl ? { url: manifest.upstreamUrl } : null);
     const upstream = rawUp ? normalizeUpstreamSpec(rawUp) : null;
-    const pageMetaPath = join(workspace.dir, '.tendriller/pages', `${slug}.json`);
+    const pageId=workspace.config.pages?.[slug]?.id;
+    const pageMetaPath = pageId?join(workspace.root,'.tendriller/pages',pageId,'page.json'):null;
     let pageUrl = null;
-    if (existsSync(pageMetaPath)) {
+    if (pageMetaPath && existsSync(pageMetaPath)) {
       try {
         const meta = JSON.parse(readFileSync(pageMetaPath, 'utf8'));
         pageUrl = meta.bare_url || meta.page_url || null;

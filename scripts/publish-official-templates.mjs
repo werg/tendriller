@@ -50,6 +50,17 @@ export function buildOfficialTemplateManifest(entries, { sourceCommit = null, ge
   };
 }
 
+export function officialTemplateCreateArgs(tpl) {
+  return ['page','new',tpl.slug,'--template',tpl.id,'--name',tpl.title,
+    '--repo',ROOT,'--agent-handle',tpl.slug,'--authority','open','--open-read','true','--open-write','false'];
+}
+export function readOfficialPageMetadata(workspace, slug) {
+  const config=JSON.parse(readFileSync(join(workspace,'tendriller.json'),'utf8'));
+  const id=config.pages?.[slug]?.id;
+  if(!id)return null;
+  return JSON.parse(readFileSync(join(workspace,'.tendriller/pages',id,'page.json'),'utf8'));
+}
+
 function runTendril(workspace, args) {
   return execFileSync('npx', ['tendril', ...args], {
     cwd: workspace,
@@ -64,6 +75,8 @@ async function main() {
       workspace: { type: 'string' },
       templates: { type: 'string' },
       out: { type: 'string' },
+      'register-origin': { type: 'string' },
+      'admin-token': { type: 'string' },
       'dry-run': { type: 'boolean', default: false },
     },
   });
@@ -91,28 +104,51 @@ async function main() {
   const workspace = resolve(values.workspace);
   const published = [];
   for (const tpl of templates) {
-    const pageMetaPath = join(workspace, '.tendriller/pages', `${tpl.slug}.json`);
-    if (!existsSync(pageMetaPath)) {
-      runTendril(workspace, [
-        'page', 'init', tpl.slug,
-        '--template', tpl.id,
-        '--title', tpl.title,
-        '--visibility', 'public-read',
-      ]);
+    if (!readOfficialPageMetadata(workspace,tpl.slug)) {
+      runTendril(workspace,officialTemplateCreateArgs(tpl));
     } else {
-      runTendril(workspace, ['page', 'sync-template', tpl.slug]);
+      runTendril(workspace,['page','sync-template',tpl.slug]);
+      runTendril(workspace,['page','publish',tpl.slug]);
     }
-    const meta = JSON.parse(readFileSync(pageMetaPath, 'utf8'));
-    published.push({
+    const meta=readOfficialPageMetadata(workspace,tpl.slug);
+    if(!meta?.application?.id || !meta.page_url)throw Error(`Missing initialized page metadata for ${tpl.slug}`);
+    const entry = {
       id: tpl.id,
       slug: tpl.slug,
+      tendrilId: meta.id || null,
       title: tpl.title,
       url: meta.bare_url || meta.page_url,
       logId: meta.log_id || meta.application?.id || null,
       branch: 'main',
       version: meta.version ?? null,
       sourceCommit,
-    });
+    };
+    const registerOrigin = values['register-origin']?.replace(/\/+$/u, '');
+    const adminToken = values['admin-token'] || process.env.TENDRILLER_BROADCAST_ADMIN_TOKEN || '';
+    if (registerOrigin && entry.tendrilId) {
+      if (!adminToken) throw new Error('--register-origin requires --admin-token or TENDRILLER_BROADCAST_ADMIN_TOKEN');
+      const regRes = await fetch(`${registerOrigin}/api/admin/templates`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          name: tpl.id,
+          tendrilId: entry.tendrilId,
+          logId: entry.logId,
+          title: tpl.title,
+          description: `Official Tendriller ${tpl.id} template`,
+        }),
+      });
+      if (!regRes.ok) {
+        const body = await regRes.text().catch(() => '');
+        throw new Error(`Failed to register /templates/${tpl.id} at ${registerOrigin} (${regRes.status}): ${body}`);
+      }
+      entry.directoryUrl = `${registerOrigin}/templates/${tpl.id}`;
+      entry.releaseUrl = `${registerOrigin}/templates/${tpl.id}/_tendril/upstream/release`;
+    }
+    published.push(entry);
   }
   const manifest = buildOfficialTemplateManifest(published, { sourceCommit });
   if (values.out) {
