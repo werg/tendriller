@@ -279,7 +279,7 @@ test('Chromium reads authenticated per-page install metadata and launches the la
       // iOS can use PNG; non-PNG custom favicons omit the generic Tendriller apple-touch-icon
       // so mobile browsers don't rank the generic brand PNG ahead of the page's own icon.
       if (format === 'png') {
-        await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', customIcon);
+        await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', brandedIcons[0]!.src);
       } else {
         await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveCount(0);
       }
@@ -364,8 +364,8 @@ test('browser forms join guest invites directly, report a page, and sign out', a
     await page.getByRole('button', { name: 'Send report' }).click();
     await expect(page.locator('body')).toContainText('Report received. Thank you.');
     await page.goto(`${SERVICE}/dashboard`);
-    await page.getByRole('tab', { name: 'Account & billing' }).click();
-    await page.locator('[data-action="account-sign-out"]').click();
+    await page.getByRole('link', { name: 'Account & billing' }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect(page).toHaveURL(`${SERVICE}/`);
     expect((await context.cookies()).some(cookie => cookie.name === '__Host-tendriller')).toBe(false);
   } finally {
@@ -437,6 +437,7 @@ test('a publication whose app cannot initialize this browser\'s page data gets a
       '@tendriller/core/authority': join(process.cwd(), 'dist/sdk/authority.mjs'),
       '@tendriller/core/branches': join(process.cwd(), 'dist/sdk/session/branches.mjs'),
       '@tendriller/core/browser-branches': join(process.cwd(), 'dist/sdk/session/browser-branches.mjs'),
+      '@tendriller/core/groups': join(process.cwd(), 'dist/sdk/session/groups.mjs'),
       '@tendriller/core/home-sharing': join(process.cwd(), 'dist/sdk/session/home-sharing.mjs'),
       '@tendriller/core/home-unlock': join(process.cwd(), 'dist/sdk/session/home-unlock.mjs'),
       '@tendriller/core/publication': join(process.cwd(), 'dist/sdk/session/publication.mjs'),

@@ -183,10 +183,11 @@ test('Team dashboard: linked OAuth badges & custom domains lifecycle', async ({ 
     await page.locator('#domain-host').fill(customHost);
     await page.getByRole('button', { name: /Add custom domain/ }).click();
     await expect(page).toHaveURL(/status=added/);
-    await expect(page.locator('body')).toContainText(customHost);
-    await expect(page.locator('body')).toContainText('Pending DNS');
-    await page.getByRole('button', { name: 'Remove' }).first().click();
+    const domain = page.getByRole('listitem').filter({ hasText: customHost });
+    await expect(domain).toContainText('Pending DNS');
+    await domain.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(page).toHaveURL(/status=removed/);
+    await expect(domain).toHaveCount(0);
   } finally {
     await ctx.close();
     await deletePage(handle);

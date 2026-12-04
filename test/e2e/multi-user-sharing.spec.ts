@@ -173,11 +173,13 @@ test('public starter /fork: unauthenticated redirect preserves fork intent, styl
     await forkPage.goto(`${SERVICE}/dashboard`);
     const cardRow = forkPage.locator('li.has-action', { hasText: 'My 24h Tryout' });
     await expect(cardRow).toBeVisible({ timeout: 15_000 });
-    await expect(cardRow).toContainText('24h Tryout');
+    const tryoutBadge = cardRow.getByText('24h Tryout', { exact: true });
+    await expect(tryoutBadge).toBeVisible();
     forkedId = await cardRow.locator('a.ds-item').getAttribute('data-ds-item');
     await cardRow.locator('[data-action="manage-page"]').click();
     await forkPage.getByRole('button', { name: 'Keep this page' }).click();
-    await expect(forkPage.locator('li.has-action', { hasText: 'My 24h Tryout' })).not.toContainText('24h Tryout');
+    await expect(cardRow).toBeVisible();
+    await expect(tryoutBadge).toHaveCount(0);
   } finally {
     if (forkedId) {
       await forkCtx.request.post(`${SERVICE}/dashboard/t/${forkedId}/delete`, {

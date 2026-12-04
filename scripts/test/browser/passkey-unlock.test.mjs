@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { chromium } from '@playwright/test';
 import { setGlobalDispatcher } from 'undici';
 import {
-  createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
+  chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 
 // Passkey self-admission end to end: the packed host under Miniflare, the downloaded first-app
@@ -92,7 +92,7 @@ async function profile(browser, { viewport = { width: 1280, height: 900 }, mobil
 
 const notes = page => page.locator('#notes li');
 const devices = page => page.locator('#devices');
-const canAuthor = page => page.waitForFunction(() => !document.getElementById('submit')?.disabled, null, { timeout: 120_000 });
+const canAuthor = page => page.waitForFunction(() => document.getElementById('submit')?.disabled === false, null, { timeout: 120_000 });
 
 let directory, w, browser, agent;
 test.before(async () => {
@@ -115,6 +115,7 @@ test('a new device opens the page with the account passkey while no member is on
   const ownerTab = await owner.context.newPage();
   const ownerKey = await authenticator(ownerTab);
   await ownerTab.goto(w.pageUrl);
+  await chooseSeparateAccess(ownerTab);
   await canAuthor(ownerTab);
   await ownerTab.locator('#note').fill('Written on the laptop');
   await ownerTab.locator('#submit').click();

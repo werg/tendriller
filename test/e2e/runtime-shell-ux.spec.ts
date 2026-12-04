@@ -48,7 +48,7 @@ test('in-page utility shell: modals, focus trap, QR refresh, join-code --service
     // Create a guest link inside the runtime Share modal and verify it appears in Links tab, then revoke it.
     await shareDialog.getByRole('tab', { name: /Invite person/ }).click();
     const collaborator = shareDialog.getByRole('radio', { name: /Collaborator/ });
-    const pageOnly = shareDialog.getByRole('radio', { name: /Page-only link/ });
+    const pageOnly = shareDialog.getByRole('radio', { name: /Display \/ kiosk link/ });
     await collaborator.press('ArrowRight');
     await expect(pageOnly).toBeFocused();
     await expect(pageOnly).toBeChecked();
@@ -58,7 +58,7 @@ test('in-page utility shell: modals, focus trap, QR refresh, join-code --service
     await expect(collaborator).toBeChecked();
     await shareDialog.getByLabel('Label').fill('In-page invite');
     await shareDialog.getByRole('button', { name: 'Create invite link' }).click();
-    await expect(shareDialog.getByText('Link ready')).toBeVisible();
+    await expect(shareDialog.getByText('Invite link ready', { exact: true })).toBeVisible();
     await shareDialog.getByRole('tab', { name: /Links/ }).click();
     await expect(shareDialog).toContainText('In-page invite');
     await shareDialog.getByRole('button', { name: 'Revoke' }).first().click();
