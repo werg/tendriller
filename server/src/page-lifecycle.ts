@@ -14,6 +14,7 @@ import type { Env } from './env';
 import { HttpError } from './http';
 import { DAY, HOUR } from './limits';
 import { accountLimits } from './service-state';
+import { accountCanManageTeamPage } from './teams';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { publicBase } from './urls';
 
@@ -271,9 +272,13 @@ async function failure(response: Response): Promise<HttpError> {
 
 async function ownedRow(env: Env, accountId: string, id: string): Promise<PageIndexRow> {
   if (!/^[a-z2-7]{12}$/.test(id)) throw new HttpError(404, 'not_found', 'No such page');
-  const row = await env.ACCOUNTS.prepare(`${SELECT_ROW} WHERE t.id = ? AND t.owner_account = ?`).bind(id, accountId).first<PageIndexRow>();
-  if (!row) throw new HttpError(404, 'not_found', 'No such page');
-  return row;
+  const direct = await env.ACCOUNTS.prepare(`${SELECT_ROW} WHERE t.id = ? AND t.owner_account = ?`).bind(id, accountId).first<PageIndexRow>();
+  if (direct) return direct;
+  if (await accountCanManageTeamPage(env, accountId, id)) {
+    const teamRow = await env.ACCOUNTS.prepare(`${SELECT_ROW} WHERE t.id = ?`).bind(id).first<PageIndexRow>();
+    if (teamRow) return teamRow;
+  }
+  throw new HttpError(404, 'not_found', 'No such page');
 }
 
 export interface ArchiveOptions {
@@ -339,7 +344,7 @@ export async function keepPage(env: Env, accountId: string, id: string, by: stri
 export async function setPinned(env: Env, accountId: string, id: string, pinned: boolean, by = `owner:${accountId}`): Promise<ListedPage> {
   const row = await ownedRow(env, accountId, id);
   if (pinned && row.expires_at) await keepPage(env, accountId, id, by);
-  await env.ACCOUNTS.prepare('UPDATE tendrils SET pinned = ? WHERE id = ? AND owner_account = ?').bind(pinned ? 1 : 0, id, accountId).run();
+  await env.ACCOUNTS.prepare('UPDATE tendrils SET pinned = ? WHERE id = ?').bind(pinned ? 1 : 0, id).run();
   return listedPage(await ownedRow(env, accountId, id));
 }
 
@@ -406,6 +411,7 @@ export async function archiveForHeadroom(env: Env, accountId: string, now = Date
   const candidates = await env.ACCOUNTS.prepare(`SELECT id FROM tendrils WHERE owner_account = ? AND state = 'active' AND pinned = 0
       AND host_data_deleted_at IS NULL AND COALESCE(last_active_at, created_at) < ?
       AND NOT EXISTS (SELECT 1 FROM home_tendrils h WHERE h.tendril_id = tendrils.id)
+      AND NOT EXISTS (SELECT 1 FROM teams tm WHERE tm.home_tendril_id = tendrils.id)
     ORDER BY COALESCE(last_active_at, created_at) ASC, id ASC LIMIT ?`).bind(accountId, now - HEADROOM_IDLE, CHECK_BATCH).all<{ id: string }>();
   for (const { id } of candidates.results) {
     const response = await pageCall(env, id, 'archive', { reason: 'headroom', by: 'automatic', idle_since: now - HEADROOM_IDLE });
@@ -436,6 +442,7 @@ export async function runQuotaCheck(env: Env, accountId: string, { now = Date.no
   const idle = await env.ACCOUNTS.prepare(`SELECT id FROM tendrils WHERE owner_account = ? AND state = 'active' AND pinned = 0
       AND COALESCE(last_active_at, created_at) < ?
       AND NOT EXISTS (SELECT 1 FROM home_tendrils h WHERE h.tendril_id = tendrils.id)
+      AND NOT EXISTS (SELECT 1 FROM teams tm WHERE tm.home_tendril_id = tendrils.id)
     ORDER BY COALESCE(last_active_at, created_at) ASC LIMIT ?`)
     .bind(accountId, now - ARCHIVE_IDLE, CHECK_BATCH).all<{ id: string }>();
   for (const { id } of idle.results) {
@@ -452,6 +459,7 @@ export async function runQuotaCheck(env: Env, accountId: string, { now = Date.no
     const oldest = await env.ACCOUNTS.prepare(`SELECT id, reserved FROM tendrils WHERE owner_account = ? AND state = 'archived'
         AND host_data_deleted_at IS NULL AND pinned = 0
         AND NOT EXISTS (SELECT 1 FROM home_tendrils h WHERE h.tendril_id = tendrils.id)
+      AND NOT EXISTS (SELECT 1 FROM teams tm WHERE tm.home_tendril_id = tendrils.id)
       ORDER BY archived_at ASC, id ASC LIMIT ?`)
       .bind(accountId, CHECK_BATCH).all<{ id: string; reserved: number }>();
     for (const page of oldest.results) {

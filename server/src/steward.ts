@@ -326,15 +326,21 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     });
   });
 
-  // Upstream watches are hints; they never create controller authority or accept an upgrade.
-  await registerDefaultUpstreamWatch(t, {
-    id: 'upstream',
-    url: upstreamSpec.url,
-    logId: 'logId' in upstreamSpec && typeof upstreamSpec.logId === 'string' ? upstreamSpec.logId : null,
-    branch: 'main',
-    baseTreeRoot: computedTreeRoot,
-    baseBundleHash: manifest.bundleHash ?? null,
-  }).catch(() => {});
+  // Upstream watches are hints; never register them when the account defaults to Paranoid Mode.
+  const acctParanoid = t.env.ACCOUNTS
+    ? await t.env.ACCOUNTS.prepare('SELECT default_paranoid FROM accounts WHERE id = ?')
+        .bind(accountId).first<{ default_paranoid: number }>().then(r => r?.default_paranoid === 1, () => false)
+    : false;
+  if (!acctParanoid) {
+    await registerDefaultUpstreamWatch(t, {
+      id: 'upstream',
+      url: upstreamSpec.url,
+      logId: 'logId' in upstreamSpec && typeof upstreamSpec.logId === 'string' ? upstreamSpec.logId : null,
+      branch: 'main',
+      baseTreeRoot: computedTreeRoot,
+      baseBundleHash: manifest.bundleHash ?? null,
+    }).catch(() => {});
+  }
 
   return json({id:t.tid,version,logId:null,stewardPublicKey:'',mode,treeRoot:computedTreeRoot,homeSetup},201);
 }

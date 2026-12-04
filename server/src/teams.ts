@@ -12,13 +12,22 @@
  *   a team carry `tendrils.owner_team_id`, and any team `owner` or `admin` can manage them.
  */
 import type { Env } from './env';
+import type { Principal } from './access';
+import type { Tendril } from './tendril';
 import { HttpError, isPlainObject, json, readJson, toErrorResponse } from './http';
-import { newTendrilId, TENDRIL_ID_RE } from './ids';
+import { newTendrilId, sha256Hex, TENDRIL_ID_RE } from './ids';
 import { serviceSession } from './accounts/auth';
+import { renderAuthControls } from './accounts/local-auth';
+import { servicePage } from './accounts/ui';
 import { requireWritesOpen } from './service-state';
 import { provisionTeamHomeWithSteward, type StewardMode } from './steward';
 import { PUBLIC_CORS_HEADERS, withPublicCors } from './upstream-hints';
 import { pageOriginForLabel, publicBase } from './urls';
+
+const PAGE_ACCESS_HEADER_NAME = 'x-tendril-page-access';
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const randomInviteToken = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 const TEAM_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,39}$/u;
 const ROUTE_PATH_RE = /^[a-z0-9][a-z0-9._/-]{0,119}$/u;
@@ -190,7 +199,7 @@ export async function createTeam(
     plan: 'free',
     external_org_scope: externalOrgScope,
     directory_url: `${origin}/@${slug}`,
-    home_open_url: home.open_url,
+    home_open_url: `${origin}/auth/page?tendril=${encodeURIComponent(home.id)}&bare=1`,
     home_bare_url: home.bare_url,
     created_at: now,
   };
@@ -287,49 +296,72 @@ export async function getTeamDetail(env: Env, accountId: string, slug: string) {
   };
 }
 
-/** Add or update a member on a Team (by email or accountId, with optional expires_at & home_log_id). */
+function teamMembershipFailure(error: unknown): never {
+  if (String(error).includes('last_team_owner')) {
+    throw new HttpError(409, 'last_team_owner', 'Make another teammate an owner before removing, demoting, or setting an expiry for the last owner.');
+  }
+  throw error;
+}
+
+/** Update an existing member's role, expiry, or homeLogId. Adding new people requires a consent-based Team Invite link. */
 export async function upsertTeamMember(
   env: Env,
   actorAccountId: string,
   slug: string,
-  input: { accountId?: string; email?: string; role?: string; expiresAt?: number | null; homeLogId?: string | null },
+  input: { accountId?: string; role?: string; expiresAt?: number | null; homeLogId?: string | null },
 ) {
-  const { team } = await requireTeamRole(env, slug, actorAccountId, ['owner', 'admin']);
+  const { team, role: actorRole } = await requireTeamRole(env, slug, actorAccountId, ['owner', 'admin']);
   const role: TeamRole = VALID_ROLES.has(input.role as TeamRole) ? (input.role as TeamRole) : 'member';
-  let targetAccountId = typeof input.accountId === 'string' && input.accountId.trim() ? input.accountId.trim() : null;
-  if (!targetAccountId && typeof input.email === 'string' && input.email.trim()) {
-    const email = input.email.trim().toLowerCase();
-    const row = await env.ACCOUNTS.prepare('SELECT id FROM accounts WHERE lower(email) = ? LIMIT 1')
-      .bind(email).first<{ id: string }>();
-    if (!row) throw new HttpError(404, 'account_not_found', `No Tendriller account found for ${email}.`);
-    targetAccountId = row.id;
+  if (role === 'owner' && actorRole !== 'owner') {
+    throw new HttpError(403, 'team_owner_required', 'Only a team owner can assign the owner role.');
   }
-  if (!targetAccountId) throw new HttpError(400, 'member_required', 'Provide an accountId or email address.');
+  const targetAccountId = typeof input.accountId === 'string' && input.accountId.trim() ? input.accountId.trim() : null;
+  if (!targetAccountId) throw new HttpError(400, 'member_required', 'Provide an existing member accountId, or create a Team Invite link to invite someone new.');
 
+  const existing = await env.ACCOUNTS.prepare(
+    'SELECT role FROM team_members WHERE team_id = ? AND account_id = ?',
+  ).bind(team.id, targetAccountId).first<{ role: TeamRole }>();
+  if (!existing) {
+    throw new HttpError(404, 'member_not_found', 'That person is not a member of this team. Send a Team Invite link so they can accept and join.');
+  }
+  if (existing.role === 'owner' && actorRole !== 'owner') {
+    throw new HttpError(403, 'team_owner_required', 'Only a team owner can change another owner’s role.');
+  }
   const now = Date.now();
+  if ((existing.role === 'owner' || existing.role === 'admin') && role !== 'owner' && role !== 'admin') {
+    const admins = await env.ACCOUNTS.prepare(
+      `SELECT account_id FROM team_members WHERE team_id = ? AND role IN ('owner', 'admin') AND (expires_at IS NULL OR expires_at > ?)`,
+    ).bind(team.id, now).all<{ account_id: string }>();
+    if ((admins.results ?? []).length <= 1) {
+      throw new HttpError(409, 'last_team_admin', 'Cannot demote the last remaining team owner/admin.');
+    }
+  }
   const expiresAt = typeof input.expiresAt === 'number' && Number.isFinite(input.expiresAt) && input.expiresAt > now
     ? Math.floor(input.expiresAt)
     : null;
   const homeLogId = typeof input.homeLogId === 'string' && HEX64_RE.test(input.homeLogId) ? input.homeLogId : null;
 
   await env.ACCOUNTS.prepare(
-    `INSERT INTO team_members (team_id, account_id, role, home_log_id, joined_at, invited_by, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(team_id, account_id) DO UPDATE SET
-       role = excluded.role,
-       home_log_id = COALESCE(excluded.home_log_id, team_members.home_log_id),
-       expires_at = excluded.expires_at`,
-  ).bind(team.id, targetAccountId, role, homeLogId, now, actorAccountId, expiresAt).run();
+    `UPDATE team_members
+     SET role = ?, home_log_id = COALESCE(?, home_log_id), expires_at = ?
+     WHERE team_id = ? AND account_id = ?`,
+  ).bind(role, homeLogId, expiresAt, team.id, targetAccountId).run().catch(teamMembershipFailure);
 
-  return { added: true, team_id: team.id, account_id: targetAccountId, role, expires_at: expiresAt, home_log_id: homeLogId };
+  return { updated: true, team_id: team.id, account_id: targetAccountId, role, expires_at: expiresAt, home_log_id: homeLogId };
 }
 
-/** Remove a member from a Team (enforces last-owner/admin protection). */
+/** Remove a member from a Team (enforces owner/admin boundaries, last-admin protection, and revokes DO page sessions). */
 export async function removeTeamMember(env: Env, actorAccountId: string, slug: string, targetAccountId: string) {
   const { team, role } = await requireTeamRole(env, slug, actorAccountId, ['owner', 'admin', 'member', 'billing']);
   const isSelf = actorAccountId === targetAccountId;
   if (!isSelf && role !== 'owner' && role !== 'admin') {
     throw new HttpError(403, 'team_admin_required', 'Only team owners or admins can remove other members.');
+  }
+  const targetRow = await env.ACCOUNTS.prepare('SELECT role FROM team_members WHERE team_id = ? AND account_id = ?')
+    .bind(team.id, targetAccountId).first<{ role: TeamRole }>();
+  if (!targetRow) throw new HttpError(404, 'member_not_found', 'Member not found in this team.');
+  if (!isSelf && targetRow.role === 'owner' && role !== 'owner') {
+    throw new HttpError(403, 'team_owner_required', 'Only a team owner can remove another owner.');
   }
   const now = Date.now();
   const admins = await env.ACCOUNTS.prepare(
@@ -341,8 +373,210 @@ export async function removeTeamMember(env: Env, actorAccountId: string, slug: s
     throw new HttpError(409, 'last_team_admin', 'Cannot remove the last remaining team owner/admin.');
   }
   await env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ? AND account_id = ?')
-    .bind(team.id, targetAccountId).run();
+    .bind(team.id, targetAccountId).run().catch(teamMembershipFailure);
+
+  // Hand off any team-owned pages or team creator pointer still referencing the removed member
+  // to a surviving team owner/admin so the removed member retains zero owner privilege.
+  const successor = await env.ACCOUNTS.prepare(
+    `SELECT account_id FROM team_members
+     WHERE team_id = ? AND role IN ('owner', 'admin') AND (expires_at IS NULL OR expires_at > ?)
+     ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, joined_at ASC LIMIT 1`,
+  ).bind(team.id, now).first<{ account_id: string }>();
+  if (successor) {
+    await env.ACCOUNTS.batch([
+      env.ACCOUNTS.prepare('UPDATE teams SET created_by_account = ?, updated_at = ? WHERE id = ? AND created_by_account = ?')
+        .bind(successor.account_id, now, team.id, targetAccountId),
+      env.ACCOUNTS.prepare('UPDATE tendrils SET owner_account = ? WHERE owner_team_id = ? AND owner_account = ?')
+        .bind(successor.account_id, team.id, targetAccountId),
+    ]);
+  }
+
+  // Immediately revoke ALL host page sessions (owner + guest) for the removed member across team pages.
+  const teamPages = await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE owner_team_id = ?')
+    .bind(team.id).all<{ id: string }>().catch(() => ({ results: [] }));
+  await Promise.allSettled((teamPages.results ?? []).map(p =>
+    env.TENDRIL.get(env.TENDRIL.idFromName(p.id)).fetch(new Request('https://tendril.internal/claim/team-revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-tendril-bare': '1' },
+      body: JSON.stringify({ account_id: targetAccountId }),
+    })),
+  ));
+
   return { removed: true, team_id: team.id, account_id: targetAccountId };
+}
+
+/** Update team display name or description (owner/admin). */
+export async function updateTeam(
+  env: Env,
+  actorAccountId: string,
+  slug: string,
+  input: { name?: string; description?: string },
+) {
+  const { team } = await requireTeamRole(env, slug, actorAccountId, ['owner', 'admin']);
+  const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 80) : team.name;
+  const description = typeof input.description === 'string' ? input.description.trim().slice(0, 280) : team.description;
+  const now = Date.now();
+  await env.ACCOUNTS.prepare('UPDATE teams SET name = ?, description = ?, updated_at = ? WHERE id = ?')
+    .bind(name, description, now, team.id).run();
+  return { updated: true, slug: team.slug, name, description };
+}
+
+/** Delete a Team (owner only; detaches subsidiary pages back to personal ownership or fails if confirm missing). */
+export async function deleteTeam(env: Env, actorAccountId: string, slug: string) {
+  const { team } = await requireTeamRole(env, slug, actorAccountId, ['owner']);
+  // Detach any subsidiary pages back to their personal owner_account so no data is lost.
+  await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id = NULL WHERE owner_team_id = ?').bind(team.id),
+    env.ACCOUNTS.prepare('DELETE FROM teams WHERE id = ?').bind(team.id),
+  ]);
+  return { deleted: true, slug: team.slug };
+}
+
+/** Create a revocable, consent-based Team Invite link (zero email enumeration). */
+export async function createTeamInvite(
+  env: Env,
+  actorAccountId: string,
+  slug: string,
+  input: { role?: string; email?: string | null; label?: string; expiresInHours?: number },
+) {
+  const { team, role: actorRole } = await requireTeamRole(env, slug, actorAccountId, ['owner', 'admin']);
+  const role: TeamRole = VALID_ROLES.has(input.role as TeamRole) ? (input.role as TeamRole) : 'member';
+  if (role === 'owner' && actorRole !== 'owner') {
+    throw new HttpError(403, 'team_owner_required', 'Only a team owner can invite another owner.');
+  }
+  const expectedEmail = typeof input.email === 'string' && input.email.trim()
+    ? input.email.trim().toLowerCase().slice(0, 160)
+    : null;
+  const label = typeof input.label === 'string' ? input.label.trim().slice(0, 80) : '';
+  const hours = typeof input.expiresInHours === 'number' && Number.isFinite(input.expiresInHours)
+    ? Math.min(24 * 30, Math.max(1, Math.floor(input.expiresInHours)))
+    : 24 * 7;
+  const now = Date.now();
+  const expiresAt = now + hours * 3_600_000;
+  const id = newTendrilId();
+  const token = randomInviteToken();
+  const tokenHash = await sha256Hex(token);
+
+  await env.ACCOUNTS.prepare(
+    `INSERT INTO team_invites (id, team_id, token_hash, role, expected_email, label, created_by, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(id, team.id, tokenHash, role, expectedEmail, label, actorAccountId, now, expiresAt).run();
+
+  const inviteUrl = `${publicBase(env)}/team/invite/${encodeURIComponent(team.slug)}/${encodeURIComponent(token)}`;
+  return {
+    id,
+    team_slug: team.slug,
+    role,
+    expected_email: expectedEmail,
+    label,
+    created_at: now,
+    expires_at: expiresAt,
+    invite_url: inviteUrl,
+  };
+}
+
+/** List pending (unredeemed, unrevoked, unexpired) Team Invites. */
+export async function listTeamInvites(env: Env, actorAccountId: string, slug: string) {
+  const { team } = await requireTeamRole(env, slug, actorAccountId, ['owner', 'admin']);
+  const now = Date.now();
+  const rows = await env.ACCOUNTS.prepare(
+    `SELECT id, role, expected_email, label, created_at, expires_at
+     FROM team_invites
+     WHERE team_id = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+     ORDER BY created_at DESC LIMIT 50`,
+  ).bind(team.id, now).all<{ id: string; role: TeamRole; expected_email: string | null; label: string; created_at: number; expires_at: number }>()
+    .catch(() => ({ results: [] }));
+  return rows.results ?? [];
+}
+
+/** Revoke a pending Team Invite. */
+export async function revokeTeamInvite(env: Env, actorAccountId: string, slug: string, inviteId: string) {
+  const { team } = await requireTeamRole(env, slug, actorAccountId, ['owner', 'admin']);
+  const now = Date.now();
+  await env.ACCOUNTS.prepare(
+    'UPDATE team_invites SET revoked_at = ? WHERE id = ? AND team_id = ? AND revoked_at IS NULL',
+  ).bind(now, inviteId, team.id).run();
+  return { revoked: true, id: inviteId };
+}
+
+/** Accept a Team Invite token (explicit recipient consent). */
+export async function acceptTeamInvite(env: Env, accountId: string, accountEmail: string | null, slug: string, token: string) {
+  const tokenHash = await sha256Hex(token);
+  const now = Date.now();
+  const row = await env.ACCOUNTS.prepare(
+    `SELECT i.id, i.team_id, i.role, i.expected_email, i.expires_at, i.redeemed_at, i.redeemed_by, i.revoked_at, i.created_by,
+            t.slug, t.name, t.home_tendril_id
+     FROM team_invites i
+     JOIN teams t ON t.id = i.team_id
+     WHERE i.token_hash = ? AND t.slug = ?`,
+  ).bind(tokenHash, slug.toLowerCase()).first<{
+    id: string; team_id: string; role: TeamRole; expected_email: string | null;
+    expires_at: number; redeemed_at: number | null; redeemed_by: string | null; revoked_at: number | null;
+    created_by: string; slug: string; name: string; home_tendril_id: string | null;
+  }>();
+  // Reopening a completed invitation is safe only while membership still exists.
+  // Never recreate membership from a consumed invitation after removal.
+  if (row?.redeemed_by === accountId && row.redeemed_at !== null) {
+    const member = await teamMembership(env, row.team_id, accountId, now);
+    if (member) return { joined: true, team_slug: row.slug, team_name: row.name, role: member.role, directory_url: `${publicBase(env)}/@${row.slug}` };
+  }
+  if (!row || row.revoked_at !== null || row.redeemed_at !== null || row.expires_at <= now) {
+    throw new HttpError(410, 'invite_unavailable', 'This team invitation has expired, was revoked, or has already been used.');
+  }
+  if (row.expected_email) {
+    // Check all verified emails for this account (account email + linked identity emails)
+    const emails = new Set<string>();
+    if (accountEmail) emails.add(accountEmail.toLowerCase());
+    const idEmails = await env.ACCOUNTS.prepare(
+      `SELECT lower(e.email) AS email FROM identity_emails e
+       JOIN identities i ON i.provider = e.provider AND i.subject = e.subject
+       WHERE i.account_id = ?`,
+    ).bind(accountId).all<{ email: string }>().catch(() => ({ results: [] }));
+    for (const r of idEmails.results ?? []) emails.add(r.email);
+    if (!emails.has(row.expected_email.toLowerCase())) {
+      throw new HttpError(403, 'wrong_invite_email', `This invitation is restricted to ${row.expected_email}. Sign in with that email address to join.`);
+    }
+  }
+  // D1 batches are transactions: membership and consumption either both commit or
+  // neither does. Each statement checks the unused invite inside that transaction.
+  const [, claimed] = await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare(
+      `INSERT INTO team_members (team_id, account_id, role, joined_at, invited_by, expires_at)
+       SELECT team_id, ?, role, ?, created_by, NULL FROM team_invites
+       WHERE id = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+       ON CONFLICT(team_id, account_id) DO UPDATE SET
+         role = CASE WHEN team_members.role IN ('owner', 'admin') AND (team_members.expires_at IS NULL OR team_members.expires_at > ?) THEN team_members.role ELSE excluded.role END,
+         expires_at = NULL`,
+    ).bind(accountId, now, row.id, now, now),
+    env.ACCOUNTS.prepare(
+      'UPDATE team_invites SET redeemed_by = ?, redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?',
+    ).bind(accountId, now, row.id, now),
+  ]);
+  if (!claimed.meta.changes) {
+    // A concurrent retry by this recipient may have completed the transaction.
+    const winner = await env.ACCOUNTS.prepare('SELECT redeemed_by FROM team_invites WHERE id = ?').bind(row.id).first<{redeemed_by: string | null}>();
+    const member = winner?.redeemed_by === accountId ? await teamMembership(env, row.team_id, accountId, now) : null;
+    if (!member) throw new HttpError(410, 'invite_unavailable', 'This invitation is no longer active. Ask a team manager for a new link.');
+  }
+  const member = await teamMembership(env, row.team_id, accountId, now);
+  if (!member) throw new HttpError(410, 'invite_unavailable', 'Your team access has changed. Ask a team manager for a new invitation.');
+  const finalRole = member.role;
+  return {
+    joined: true,
+    team_slug: row.slug,
+    team_name: row.name,
+    role: finalRole,
+    directory_url: `${publicBase(env)}/@${row.slug}`,
+  };
+}
+
+/** Delete a team directory route (`/@<team>/<path>`). */
+export async function deleteTeamRoute(env: Env, actorAccountId: string, slug: string, rawPath: string) {
+  const { team } = await requireTeamRole(env, slug, actorAccountId, ['owner', 'admin']);
+  const path = normalizeRoutePath(rawPath);
+  await env.ACCOUNTS.prepare('DELETE FROM team_routes WHERE team_id = ? AND path = ?')
+    .bind(team.id, path).run();
+  return { removed: true, team: team.slug, path };
 }
 
 /** Register or update a hierarchical directory route (`/@<team>/<path>` -> `tendril_id`). */
@@ -392,11 +626,13 @@ export async function transferPageToTeam(
   if (page.owner_account !== actorAccountId && page.owner_team_id !== team.id) {
     throw new HttpError(403, 'owner_required', 'Only the page owner can transfer a page to a team.');
   }
-  // Never transfer a user's canonical Personal Home into a team.
-  const isPersonalHome = await env.ACCOUNTS.prepare(
-    "SELECT 1 AS x FROM home_tendrils WHERE scope_kind = 'account' AND tendril_id = ?",
-  ).bind(pageId).first();
+  // Never transfer a user's canonical Personal Home or any Team Home into another team.
+  const [isPersonalHome, isTeamHome] = await Promise.all([
+    env.ACCOUNTS.prepare("SELECT 1 AS x FROM home_tendrils WHERE scope_kind = 'account' AND tendril_id = ?").bind(pageId).first(),
+    env.ACCOUNTS.prepare('SELECT 1 AS x FROM teams WHERE home_tendril_id = ?').bind(pageId).first(),
+  ]);
   if (isPersonalHome) throw new HttpError(409, 'cannot_transfer_personal_home', 'Your canonical Personal Home cannot be transferred to a team.');
+  if (isTeamHome) throw new HttpError(409, 'cannot_transfer_team_home', 'A Team Home cannot be transferred to another team.');
 
   await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id = ? WHERE id = ?').bind(team.id, pageId).run();
   let route: { directory_url: string; path: string } | null = null;
@@ -463,7 +699,7 @@ async function proxyPublicDirectorySubpath(env: Env, req: Request, url: URL, ten
       'x-tendril-kind': 'page',
     },
   }));
-  if (res.headers.get('X-Tendril-Access')) {
+  if (res.headers.get(PAGE_ACCESS_HEADER_NAME) || res.status === 401 || res.status === 403) {
     await res.body?.cancel();
     return json({ error: { code: 'not_found', message: 'Not found' } }, 404, { 'Cache-Control': 'no-store' });
   }
@@ -627,7 +863,43 @@ export async function dispatchTeamsAction(env: Env, req: Request, sub: string, a
 
   const detailMatch = /^teams\/([a-z0-9][a-z0-9-]{1,39})$/u.exec(sub);
   if (detailMatch && m === 'GET') {
-    return json(await getTeamDetail(env, accountId, detailMatch[1]!), 200, HEADERS);
+    const detail = await getTeamDetail(env, accountId, detailMatch[1]!);
+    const canAdmin = detail.team.my_role === 'owner' || detail.team.my_role === 'admin';
+    const invites = canAdmin ? await listTeamInvites(env, accountId, detailMatch[1]!) : [];
+    return json({ ...detail, invites, serviceOrigin: publicBase(env) }, 200, HEADERS);
+  }
+  if (detailMatch && m === 'PATCH') {
+    const body = await readJson(req, 4096);
+    if (!isPlainObject(body)) throw new HttpError(400, 'bad_request', 'Expected JSON object.');
+    return json(await updateTeam(env, accountId, detailMatch[1]!, {
+      name: typeof body.name === 'string' ? body.name : undefined,
+      description: typeof body.description === 'string' ? body.description : undefined,
+    }), 200, HEADERS);
+  }
+  if (detailMatch && m === 'DELETE') {
+    return json(await deleteTeam(env, accountId, detailMatch[1]!), 200, HEADERS);
+  }
+
+  const invitesMatch = /^teams\/([a-z0-9][a-z0-9-]{1,39})\/invites$/u.exec(sub);
+  if (invitesMatch && m === 'GET') {
+    return json({ invites: await listTeamInvites(env, accountId, invitesMatch[1]!) }, 200, HEADERS);
+  }
+  if (invitesMatch && m === 'POST') {
+    const body = await readJson(req, 4096);
+    if (!isPlainObject(body)) throw new HttpError(400, 'bad_request', 'Expected JSON object.');
+    return json({
+      invite: await createTeamInvite(env, accountId, invitesMatch[1]!, {
+        role: typeof body.role === 'string' ? body.role : undefined,
+        email: typeof body.email === 'string' ? body.email : null,
+        label: typeof body.label === 'string' ? body.label : '',
+        expiresInHours: typeof body.expiresInHours === 'number' ? body.expiresInHours : undefined,
+      }),
+    }, 201, HEADERS);
+  }
+
+  const revokeInviteMatch = /^teams\/([a-z0-9][a-z0-9-]{1,39})\/invites\/([^/]+)$/u.exec(sub);
+  if (revokeInviteMatch && m === 'DELETE') {
+    return json(await revokeTeamInvite(env, accountId, revokeInviteMatch[1]!, decodeURIComponent(revokeInviteMatch[2]!)), 200, HEADERS);
   }
 
   const membersMatch = /^teams\/([a-z0-9][a-z0-9-]{1,39})\/members$/u.exec(sub);
@@ -636,7 +908,6 @@ export async function dispatchTeamsAction(env: Env, req: Request, sub: string, a
     if (!isPlainObject(body)) throw new HttpError(400, 'bad_request', 'Expected JSON object.');
     return json(await upsertTeamMember(env, accountId, membersMatch[1]!, {
       accountId: typeof body.accountId === 'string' ? body.accountId : undefined,
-      email: typeof body.email === 'string' ? body.email : undefined,
       role: typeof body.role === 'string' ? body.role : undefined,
       expiresAt: typeof body.expiresAt === 'number' ? body.expiresAt : null,
       homeLogId: typeof body.homeLogId === 'string' ? body.homeLogId : null,
@@ -659,6 +930,11 @@ export async function dispatchTeamsAction(env: Env, req: Request, sub: string, a
     }), 200, HEADERS);
   }
 
+  const deleteRouteMatch = /^teams\/([a-z0-9][a-z0-9-]{1,39})\/routes\/(.+)$/u.exec(sub);
+  if (deleteRouteMatch && m === 'DELETE') {
+    return json(await deleteTeamRoute(env, accountId, deleteRouteMatch[1]!, decodeURIComponent(deleteRouteMatch[2]!)), 200, HEADERS);
+  }
+
   const transferMatch = /^teams\/([a-z0-9][a-z0-9-]{1,39})\/transfer$/u.exec(sub);
   if (transferMatch && m === 'POST') {
     const body = await readJson(req, 4096);
@@ -670,4 +946,94 @@ export async function dispatchTeamsAction(env: Env, req: Request, sub: string, a
   }
 
   throw new HttpError(404, 'not_found');
+}
+
+/** Handle `/_tendril/team/*` requests made by a Team Home browser session. */
+export async function handleTeamHomeRequest(
+  t: Tendril,
+  req: Request,
+  _url: URL,
+  sub: string,
+  principal: Principal,
+): Promise<Response> {
+  if (principal.kind !== 'page' || !principal.accountId || principal.openPublic) {
+    throw new HttpError(403, 'team_signin_required', 'Sign in as a team member to manage this Team Home.');
+  }
+  if (!t.env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured.');
+  const team = await t.env.ACCOUNTS.prepare('SELECT id, slug FROM teams WHERE home_tendril_id = ? LIMIT 1')
+    .bind(t.tid).first<{ id: string; slug: string }>();
+  if (!team) throw new HttpError(403, 'team_home_required', 'This endpoint is only available on a Team Home.');
+  const rest = sub.slice('team/'.length);
+  if (rest === 'overview' && req.method === 'GET') {
+    return dispatchTeamsAction(t.env, req, `teams/${team.slug}`, principal.accountId);
+  }
+  if (rest === 'settings' && req.method === 'PATCH') {
+    return dispatchTeamsAction(t.env, req, `teams/${team.slug}`, principal.accountId);
+  }
+  if (rest === '' && req.method === 'DELETE') {
+    return dispatchTeamsAction(t.env, req, `teams/${team.slug}`, principal.accountId);
+  }
+  return dispatchTeamsAction(t.env, req, `teams/${team.slug}/${rest}`, principal.accountId);
+}
+
+/** Friendly HTML + POST handler for `/team/invite/<slug>/<token>` (consent-based team join). */
+export async function routeTeamInvite(req: Request, env: Env, url: URL): Promise<Response | null> {
+  const m = /^\/team\/invite\/([a-z0-9][a-z0-9-]{1,39})\/([A-Za-z0-9_-]{16,96})$/u.exec(url.pathname);
+  if (!m) return null;
+  if (!env.ACCOUNTS) return json({ error: { code: 'unavailable' } }, 503);
+  const slug = m[1]!;
+  const token = m[2]!;
+  const session = await serviceSession(req, env).catch(() => null);
+
+  if (req.method === 'POST') {
+    if (req.headers.get('Origin') && req.headers.get('Origin') !== url.origin) {
+      return json({ error: { code: 'bad_origin' } }, 403, HEADERS);
+    }
+    if (!session) {
+      return new Response(null, { status: 303, headers: { Location: `/auth?return_to=${encodeURIComponent(url.pathname)}`, 'Cache-Control': 'no-store' } });
+    }
+    await requireWritesOpen(env);
+    try {
+      const joined = await acceptTeamInvite(env, session.accountId, session.email ?? null, slug, token);
+      if (req.headers.get('Accept')?.includes('application/json')) return json(joined, 200, HEADERS);
+      return new Response(null, { status: 303, headers: { Location: `/@${encodeURIComponent(joined.team_slug)}`, 'Cache-Control': 'no-store' } });
+    } catch (err) {
+      if (req.headers.get('Accept')?.includes('application/json')) return toErrorResponse(err);
+      const msg = err instanceof HttpError ? err.message : 'Could not accept this team invitation.';
+      const status = err instanceof HttpError ? err.status : 500;
+      const recovery = err instanceof HttpError && err.code === 'wrong_invite_email'
+        ? `<h2>Use the invited account</h2>${renderAuthControls(env, url.pathname, { compact: true })}`
+        : status >= 500 ? `<form method="post" action="${escapeHtml(url.pathname)}"><button class="button" type="submit">Try joining again</button></form>` : '';
+      return servicePage('Team invitation', `<section class="card"><span class="eyebrow">Team invitation</span><h1>${status >= 500 ? 'We could not finish joining' : 'Invitation needs attention'}</h1><p class="lead">${escapeHtml(msg)}</p>${recovery}<div class="actions"><a class="button" href="/home">Go to My Home</a></div></section>`, '', status);
+    }
+  }
+
+  if (req.method !== 'GET') return json({ error: { code: 'method_not_allowed' } }, 405);
+  const tokenHash = await sha256Hex(token);
+  const now = Date.now();
+  const invite = await env.ACCOUNTS.prepare(
+    `SELECT i.team_id, i.role, i.expected_email, i.label, i.expires_at, i.redeemed_at, i.redeemed_by, i.revoked_at, t.name, t.slug
+     FROM team_invites i
+     JOIN teams t ON t.id = i.team_id
+     WHERE i.token_hash = ? AND t.slug = ?`,
+  ).bind(tokenHash, slug.toLowerCase()).first<{
+    team_id: string; role: TeamRole; expected_email: string | null; label: string;
+    expires_at: number; redeemed_at: number | null; redeemed_by: string | null; revoked_at: number | null;
+    name: string; slug: string;
+  }>();
+  if (session && invite?.redeemed_by === session.accountId && invite.redeemed_at !== null && await teamMembership(env, invite.team_id, session.accountId, now)) {
+    return servicePage(`Open ${invite.name}`, `<section class="card"><h1>You’ve joined ${escapeHtml(invite.name)}</h1><p class="lead">Your invitation has already been accepted.</p><div class="actions"><a class="button" href="/@${encodeURIComponent(invite.slug)}">Open Team Home</a><a class="button ghost" href="/home">My Home</a></div></section>`);
+  }
+  if (!invite || invite.revoked_at !== null || invite.redeemed_at !== null || invite.expires_at <= now) {
+    return servicePage('Team invitation', `<section class="card"><span class="eyebrow">Team invitation</span><h1>This invitation is no longer active</h1><p class="lead">Ask a team admin for a fresh invite link.</p><div class="actions"><a class="button" href="/home">Go to My Home</a></div></section>`, '', 410);
+  }
+  const emailHint = invite.expected_email
+    ? `<p class="muted">Restricted to <code>${escapeHtml(invite.expected_email)}</code>.</p>`
+    : '';
+  if (!session) {
+    const controls = renderAuthControls(env, url.pathname, { expectedEmail: invite.expected_email, compact: true });
+    return servicePage(`Join ${invite.name}`, `<section class="card"><span class="eyebrow">Team invitation</span><h1>Join ${escapeHtml(invite.name)}</h1><p class="lead">You’ve been invited to join <strong>@${escapeHtml(invite.slug)}</strong> as a <strong>${escapeHtml(invite.role)}</strong>.</p>${emailHint}${controls}</section>`);
+  }
+  const signedInAs = session.email ? `<p class="fine">Signed in as <code>${escapeHtml(session.email)}</code>.</p>` : '';
+  return servicePage(`Join ${invite.name}`, `<section class="card"><span class="eyebrow">Team invitation</span><h1>Join ${escapeHtml(invite.name)}</h1><p class="lead">You’ve been invited to join <strong>@${escapeHtml(invite.slug)}</strong> as a <strong>${escapeHtml(invite.role)}</strong>.</p>${emailHint}${signedInAs}<div class="actions"><form class="inline-form" method="post" action="${escapeHtml(url.pathname)}"><button class="button" type="submit">Accept &amp; open Team Home</button></form><a class="button ghost" href="/home">Not now</a></div></section>`);
 }

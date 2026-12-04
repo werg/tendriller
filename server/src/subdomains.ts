@@ -8,6 +8,7 @@ import type { Env } from "./env";
 import { HttpError } from "./http";
 import { TENDRIL_ID_RE } from "./ids";
 import { cachedAccountEntitlements, getAccountEntitlements, quotaError, type AccountEntitlements } from "./billing/entitlements";
+import { accountCanManageTeamPage } from "./teams";
 import { TtlCache } from "./isolate-cache";
 import { barePageUrl, pageHostForLabel, parsePageHostLabel, publicBase } from "./urls";
 
@@ -324,15 +325,17 @@ async function updatePageSubdomain(
   }
 
   const page = await env.ACCOUNTS.prepare(
-    "SELECT id FROM tendrils WHERE id = ? AND owner_account = ? AND state = 'active'",
-  ).bind(tendrilId, accountId).first<{ id: string }>();
-  if (!page) throw new HttpError(404, "not_found", "Page not found in your account.");
+    "SELECT id, owner_account FROM tendrils WHERE id = ? AND state = 'active'",
+  ).bind(tendrilId).first<{ id: string; owner_account: string | null }>();
+  const canManage = !!page && (page.owner_account === accountId || await accountCanManageTeamPage(env, accountId, tendrilId));
+  if (!page || !canManage) throw new HttpError(404, "not_found", "Page not found in your account.");
+  const effectiveOwner = page.owner_account ?? accountId;
 
   // Clearing a subdomain is always permitted (even after a downgrade to Free).
   if (rawSubdomain === null || rawSubdomain.trim() === "") {
-    await env.ACCOUNTS.prepare("DELETE FROM page_subdomains WHERE tendril_id = ? AND account_id = ?")
-      .bind(tendrilId, accountId).run();
-    return await syncSubdomainMirror(env, tendrilId, accountId, by);
+    await env.ACCOUNTS.prepare("DELETE FROM page_subdomains WHERE tendril_id = ?")
+      .bind(tendrilId).run();
+    return await syncSubdomainMirror(env, tendrilId, effectiveOwner, by);
   }
 
   const slug = normalizePageSubdomain(rawSubdomain, env);

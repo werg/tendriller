@@ -408,6 +408,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=Domains & Subdomains');
       await page.waitForSelector('text=@review-pilot');
       await page.waitForSelector('[data-teams-card="1"] [data-team-slug="acme-studio"]');
+      await page.waitForSelector('[data-action="manage-team"][data-team-slug="acme-studio"]');
       const leakedAuthorityCount = await page.locator('body > section[aria-label="Connected page access"]').count();
       assert.equal(leakedAuthorityCount, 0, 'native authority panel stays neatly inside systemSheet, never dumped onto document.body');
       await page.waitForSelector('text=Acme Home');

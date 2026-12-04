@@ -175,7 +175,8 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
   // The page object, the service session, the page's owner row and a custom host are independent
   // reads: one parallel round instead of four sequential ones on every page sign-in.
   // (`serviceSession` already excludes accounts being deleted.)
-  const ownerRow = () => env.ACCOUNTS!.prepare("SELECT owner_account FROM tendrils WHERE id = ?").bind(id).first<{ owner_account: string | null }>();
+  const ownerRow = () => env.ACCOUNTS!.prepare("SELECT owner_account, owner_team_id FROM tendrils WHERE id = ?").bind(id)
+    .first<{ owner_account: string | null; owner_team_id: string | null }>();
   const [verifiedHost, infoRes, session, owner] = await Promise.all([
     resolveVerifiedPageHost(env, url.searchParams.get("host"), id),
     stub(env, id).fetch(bare ? claimRequest(id, "", "bare-info", {}, true) : claimRequest(id, key, "info")),
@@ -221,10 +222,24 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
       );
     }
     if (!owner) return missingPageTransition(req, id) ?? errorResponse(404, "not_found", "No such tendril");
-    if (owner.owner_account === session.accountId) {
+    if (owner.owner_team_id) {
+      const teamClaim = await stub(env, id).fetch(claimRequest(id, "", "team", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ account_id: session.accountId }),
+      }, true));
+      if (teamClaim.ok) {
+        const claimData = await teamClaim.json().catch(() => ({})) as { page_role?: string };
+        const role = claimData.page_role === "owner" ? "owner" : "guest";
+        return issuePageCode(env, id, "", session.accountId, role, verifiedHost, true);
+      }
+      await teamClaim.body?.cancel();
+      if (info.open_readers) return issuePageCode(env, id, "", session.accountId, "guest", verifiedHost, true);
+    } else if (owner.owner_account === session.accountId) {
       return issuePageCode(env, id, "", session.accountId, "owner", verifiedHost, true);
+    } else if (info.open_readers) {
+      return issuePageCode(env, id, "", session.accountId, "guest", verifiedHost, true);
     }
-    if (info.open_readers) return issuePageCode(env, id, "", session.accountId, "guest", verifiedHost, true);
     const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
     return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your Home.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(`${returnTo}&choose=1`)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to My Home</a></div></section>`, 403);
   }
@@ -266,6 +281,21 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
     );
   }
   if (!owner) return missingPageTransition(req, id) ?? errorResponse(404, "not_found", "No such tendril");
+  if (info.role === "owner" && owner.owner_team_id) {
+    const teamClaim = await stub(env, id).fetch(claimRequest(id, key, "team", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account_id: session.accountId }),
+    }));
+    if (teamClaim.ok) {
+      const claimData = await teamClaim.json().catch(() => ({})) as { page_role?: string };
+      const role = claimData.page_role === "owner" ? "owner" : "guest";
+      return issuePageCode(env, id, key, session.accountId, role, customHost);
+    }
+    await teamClaim.body?.cancel();
+    const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
+    return html(`<section class="card"><span class="eyebrow">Access</span><h1>Team membership required</h1><p class="lead">${signedInAs} You are not an active member of this team.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(`${returnTo}&choose=1`)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to My Home</a></div></section>`, 403);
+  }
   if (info.role === "owner" && owner.owner_account === session.accountId) return issuePageCode(env, id, key, session.accountId, "owner", customHost);
   if (info.role === "owner" && owner.owner_account) {
     const orgClaim = await stub(env, id).fetch(claimRequest(id, key, "org", {

@@ -26,7 +26,7 @@ import { handleCloudParticipantsRequest } from "./cloud-participants";
 import "./steward";
 import { handleHomeAccountRequest } from "./home-account-api";
 import { handleUpstreamRequest, PUBLIC_CORS_HEADERS, readPublicUpstreamRelease, withPublicCors } from "./upstream-hints";
-import { accountCanManageTeamPage } from "./teams";
+import { accountCanManageTeamPage, handleTeamHomeRequest } from "./teams";
 import { handlePageConnections } from "./oauth-outbound/routes";
 import { handlePageGroups } from "./groups/org-groups";
 import { publicBase } from "./urls";
@@ -216,6 +216,10 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub.startsWith('account/')) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleHomeAccountRequest(t, req, url, sub, principal);
+  }
+  if (sub === 'team' || sub.startsWith('team/')) {
+    if (principal.openPublic) throw new HttpError(403, 'forbidden');
+    return handleTeamHomeRequest(t, req, url, sub === 'team' ? 'team/' : sub, principal);
   }
   if (sub === 'connections' || sub.startsWith('connections/')) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');

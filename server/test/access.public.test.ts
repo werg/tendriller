@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { AGENT_HEADER, AGENT_SCOPES_HEADER, authenticateAgent, readPageSession } from '../src/access';
+import { AGENT_HEADER, AGENT_SCOPES_HEADER, authenticateAgent, pagePolicy, readPageSession } from '../src/access';
 import type { Tendril } from '../src/tendril';
 import { agentPrincipal, api, create, inDO, ownerHeaders, req } from './helpers';
 
@@ -55,3 +55,20 @@ it('revalidates the local page session after asynchronous account lookup', async
     expect(session).toBeNull();
   });
 });
+
+
+it('a team page survives creator suspension but denies the suspended creator as visitor', async () => {
+  const h = await create()
+  const owner = await inDO(h.id, t => t.db.get<string>('owner_account', ''))
+  const team = crypto.randomUUID(), now = Date.now()
+  await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare('INSERT INTO teams (id,slug,name,created_by_account,created_at,updated_at) VALUES (?,?,?,?,?,?)')
+      .bind(team, 'suspended-' + team.slice(0,8), 'Team', owner, now, now),
+    env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id=? WHERE id=?').bind(team, h.id),
+    env.ACCOUNTS.prepare('UPDATE accounts SET suspended_at=? WHERE id=?').bind(now, owner),
+  ])
+  await inDO(h.id, async t => {
+    expect(await pagePolicy(t)).toBe('active')
+    expect(await pagePolicy(t, owner)).toBe('visitor')
+  })
+})

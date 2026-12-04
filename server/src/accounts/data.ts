@@ -26,9 +26,64 @@ export async function deleteAccountWithChecks(env: Env, account: string, confirm
   if (activeSub) {
     throw new HttpError(409, "active_subscription", "Cancel your active subscription in Billing before deleting your account so you are not billed again.");
   }
+  // Bus-factor protection: never silently destroy a Team when a personal account is deleted.
+  const now = Date.now();
+  const managedTeams = await env.ACCOUNTS.prepare(
+    `SELECT t.id, t.slug, t.name
+     FROM teams t
+     JOIN team_members tm ON tm.team_id = t.id
+     WHERE tm.account_id = ? AND tm.role IN ('owner', 'admin') AND (tm.expires_at IS NULL OR tm.expires_at > ?)`,
+  ).bind(account, now).all<{ id: string; slug: string; name: string }>().catch(() => ({ results: [] }));
+  const handoffs: Array<{ teamId: string; successor: string }> = [];
+  for (const team of managedTeams.results ?? []) {
+    const otherAdmin = await env.ACCOUNTS.prepare(
+      `SELECT account_id FROM team_members
+       WHERE team_id = ? AND account_id != ? AND role IN ('owner', 'admin') AND (expires_at IS NULL OR expires_at > ?)
+       ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, joined_at ASC LIMIT 1`,
+    ).bind(team.id, account, now).first<{ account_id: string }>();
+    if (!otherAdmin) {
+      throw new HttpError(
+        409,
+        "sole_team_admin",
+        `You are the only admin of team @${team.slug} (${team.name}). Promote another teammate to admin or delete the team before deleting your personal account.`,
+      );
+    }
+    handoffs.push({ teamId: team.id, successor: otherAdmin.account_id });
+  }
+  // Hand off created_by_account and team-owned pages' owner_account to a surviving team admin
+  // so deleting this personal account NEVER cascades onto the team or wipes team pages.
+  for (const { teamId, successor } of handoffs) {
+    await env.ACCOUNTS.batch([
+      env.ACCOUNTS.prepare("UPDATE team_members SET role='owner', expires_at=NULL WHERE team_id=? AND account_id=? AND NOT EXISTS (SELECT 1 FROM team_members WHERE team_id=? AND account_id!=? AND role='owner' AND expires_at IS NULL)")
+        .bind(teamId, successor, teamId, account),
+      env.ACCOUNTS.prepare("UPDATE teams SET created_by_account = ?, updated_at = ? WHERE id = ? AND created_by_account = ?")
+        .bind(successor, now, teamId, account),
+      env.ACCOUNTS.prepare("UPDATE tendrils SET owner_account = ? WHERE owner_team_id = ? AND owner_account = ?")
+        .bind(successor, teamId, account),
+    ]);
+  }
+  // Also hand off any team created by this account where they are no longer an admin.
+  const createdTeams = await env.ACCOUNTS.prepare(
+    "SELECT id FROM teams WHERE created_by_account = ?",
+  ).bind(account).all<{ id: string }>().catch(() => ({ results: [] }));
+  for (const team of createdTeams.results ?? []) {
+    const successor = await env.ACCOUNTS.prepare(
+      `SELECT account_id FROM team_members
+       WHERE team_id = ? AND account_id != ? AND (expires_at IS NULL OR expires_at > ?)
+       ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, joined_at ASC LIMIT 1`,
+    ).bind(team.id, account, now).first<{ account_id: string }>();
+    if (successor) {
+      await env.ACCOUNTS.batch([
+        env.ACCOUNTS.prepare("UPDATE teams SET created_by_account = ?, updated_at = ? WHERE id = ?").bind(successor.account_id, now, team.id),
+        env.ACCOUNTS.prepare("UPDATE tendrils SET owner_account = ? WHERE owner_team_id = ? AND owner_account = ?").bind(successor.account_id, team.id, account),
+      ]);
+    }
+  }
+
   await env.ACCOUNTS.prepare("UPDATE accounts SET deleting_at = COALESCE(deleting_at, ?) WHERE id = ?")
-    .bind(Date.now(), account).run();
-  const rows = await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE owner_account = ?").bind(account).all<{ id: string }>();
+    .bind(now, account).run();
+  // Delete ONLY personal tendrils; team-owned pages survive independently!
+  const rows = await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE owner_account = ? AND owner_team_id IS NULL").bind(account).all<{ id: string }>();
   const results = await Promise.allSettled(rows.results.map(async row => {
     const response = await stub(env, row.id).fetch(accountRequest(account, "delete", "POST"));
     if (!response.ok) throw new Error(`Deletion failed for ${row.id}`);

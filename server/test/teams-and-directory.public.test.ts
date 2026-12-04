@@ -158,13 +158,31 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     });
     expect(lastAdminRes.status).toBe(409);
 
-    // 3. Add Bob as admin by email
-    const addBobRes = await req('/api/teams/acme-studio/members', {
+    // 3. Direct email add is blocked (zero email enumeration / consent required); invite Bob via Team Invite Link!
+    const blockedDirectAdd = await req('/api/teams/acme-studio/members', {
       method: 'POST',
       headers: { Cookie: alice.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: bob.email, role: 'admin', homeLogId: 'a'.repeat(64) }),
+      body: JSON.stringify({ email: bob.email, role: 'admin' }),
     });
-    expect(addBobRes.status).toBe(200);
+    expect(blockedDirectAdd.status).toBe(400);
+    const bobInvRes = await req('/api/teams/acme-studio/invites', {
+      method: 'POST',
+      headers: { Cookie: alice.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin', email: bob.email, label: 'Bob Admin' }),
+    });
+    expect(bobInvRes.status).toBe(201);
+    const bobInv = await bobInvRes.json() as { invite: { invite_url: string } };
+    const bobJoin = await req(new URL(bobInv.invite.invite_url).pathname, {
+      method: 'POST',
+      headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev', Accept: 'application/json' },
+    });
+    expect(bobJoin.status).toBe(200);
+    const setBobHomeLog = await req('/api/teams/acme-studio/members', {
+      method: 'POST',
+      headers: { Cookie: alice.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId: bob.accountId, role: 'admin', homeLogId: 'a'.repeat(64) }),
+    });
+    expect(setBobHomeLog.status).toBe(200);
 
     // 4. Create a personal page for Alice and transfer it into Acme Studio mounted at /@acme-studio/roadmap
     const roadmap = await createOwnerPage(env, alice.accountId, { name: 'Q4 Roadmap' });
@@ -216,5 +234,162 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     expect(proxyRelRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(await proxyRelRes.json()).toMatchObject({ error: 'upstream_public_history_required' });
 
+    // 7. P0 Security: private team route MUST return 404 with ZERO wildcard CORS & ZERO internal access header leak!
+    const privProxyRes = await req('/@acme-studio/roadmap/_tendril/upstream/release', { anonymous: true });
+    expect(privProxyRes.status).toBe(404);
+    expect(privProxyRes.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    expect(privProxyRes.headers.get('x-tendril-page-access')).toBeNull();
+
+    // 8. P0 Access: teammate Bob (not personal owner!) can sign into bare Team Home & call /_tendril/team/overview!
+    const bobAuthRes = await req(created.team.home_open_url, { headers: { Cookie: bob.cookie }, redirect: 'manual' });
+    expect(bobAuthRes.status).toBe(303);
+    const bobSessionUrl = bobAuthRes.headers.get('Location')!;
+    const bobPageAuth = await req(bobSessionUrl, { redirect: 'manual' });
+    const bobPageCookie = bobPageAuth.headers.get('Set-Cookie')!.split(';')[0]!;
+    const bobOverviewRes = await req(`${pageOrigin}/_tendril/team/overview`, { headers: { Cookie: bobPageCookie } });
+    expect(bobOverviewRes.status).toBe(200);
+    const bobOverview = await bobOverviewRes.json() as { team: { slug: string; my_role: string }; routes: Array<{ path: string }> };
+    expect(bobOverview.team.slug).toBe('acme-studio');
+    expect(bobOverview.team.my_role).toBe('admin');
+    expect(bobOverview.routes.some(r => r.path === 'roadmap')).toBe(true);
+
+    // 9. Owner vs Admin role boundary: Admin Bob cannot demote Owner Alice or promote himself to owner
+    const bobDemoteAlice = await req('/api/teams/acme-studio/members', {
+      method: 'POST',
+      headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId: alice.accountId, role: 'member' }),
+    });
+    expect(bobDemoteAlice.status).toBe(403);
+    const bobPromoteSelf = await req('/api/teams/acme-studio/members', {
+      method: 'POST',
+      headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId: bob.accountId, role: 'owner' }),
+    });
+    expect(bobPromoteSelf.status).toBe(403);
+
+    // 10. Consent-based Team Invite Link (zero email enumeration + explicit acceptance + revocation)
+    const carol = await createAccountSession('carol-team@example.test');
+    const createInvRes = await req('/api/teams/acme-studio/invites', {
+      method: 'POST',
+      headers: { Cookie: alice.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member', email: 'carol-team@example.test', label: 'Carol' }),
+    });
+    expect(createInvRes.status).toBe(201);
+    const createdInv = await createInvRes.json() as { invite: { id: string; invite_url: string } };
+    const invPath = new URL(createdInv.invite.invite_url).pathname;
+
+    // Wrong email cannot accept an email-restricted invite
+    const dave = await createAccountSession('dave-team@example.test');
+    const wrongAccept = await req(invPath, {
+      method: 'POST',
+      headers: { Cookie: dave.cookie, Origin: 'https://tendriller.dev', Accept: 'application/json' },
+    });
+    expect(wrongAccept.status).toBe(403);
+
+    // Carol accepts explicitly and joins @acme-studio
+    const carolAccept = await req(invPath, {
+      method: 'POST',
+      headers: { Cookie: carol.cookie, Origin: 'https://tendriller.dev', Accept: 'application/json' },
+    });
+    expect(carolAccept.status).toBe(200);
+    const carolJoined = await carolAccept.json() as { joined: boolean; role: string };
+    expect(carolJoined.joined).toBe(true);
+    expect(carolJoined.role).toBe('member');
+
+    // Removing Carol immediately revokes her Team Home access
+    const removeCarol = await req(`/api/teams/acme-studio/members/${encodeURIComponent(carol.accountId)}`, {
+      method: 'DELETE',
+      headers: { Cookie: alice.cookie, Origin: 'https://tendriller.dev' },
+    });
+    expect(removeCarol.status).toBe(200);
+    const carolAfterRemove = await req(created.team.home_open_url, { headers: { Cookie: carol.cookie }, redirect: 'manual' });
+    expect(carolAfterRemove.status).toBe(403);
+
+    // 11. Block transferring a Team Home into another team
+    const secondTeamRes = await req('/api/teams', {
+      method: 'POST',
+      headers: { Cookie: alice.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug: 'beta-labs', name: 'Beta Labs' }),
+    });
+    expect(secondTeamRes.status).toBe(201);
+    const transferHomeRes = await req('/api/teams/beta-labs/transfer', {
+      method: 'POST',
+      headers: { Cookie: alice.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pageId: created.team.home_tendril_id }),
+    });
+    expect(transferHomeRes.status).toBe(409);
+
+    // 12. P0 Bus-Factor Durability: sole admin cannot delete personal account; once Bob is co-admin,
+    // deleting Alice's personal account hands off Acme Studio & Roadmap to Bob without deleting them!
+    const { deleteAccountWithChecks } = await import('../src/accounts/data');
+    await expect(deleteAccountWithChecks(env, alice.accountId, 'DELETE')).rejects.toThrow(/only admin of team @beta-labs/i);
+    const delBeta = await req('/api/teams/beta-labs', {
+      method: 'DELETE',
+      headers: { Cookie: alice.cookie, Origin: 'https://tendriller.dev' },
+    });
+    expect(delBeta.status).toBe(200);
+    await deleteAccountWithChecks(env, alice.accountId, 'DELETE');
+    const survivingTeam = await env.ACCOUNTS.prepare('SELECT id, created_by_account FROM teams WHERE slug = ?')
+      .bind('acme-studio').first<{ id: string; created_by_account: string }>();
+    expect(survivingTeam?.created_by_account).toBe(bob.accountId);
+    expect(await env.ACCOUNTS.prepare('SELECT role, expires_at FROM team_members WHERE team_id=? AND account_id=?').bind(created.team.id,bob.accountId).first()).toEqual({role:'owner',expires_at:null});
+    const survivingRoadmap = await env.ACCOUNTS.prepare('SELECT owner_account, owner_team_id FROM tendrils WHERE id = ?')
+      .bind(roadmap.id).first<{ owner_account: string; owner_team_id: string }>();
+    expect(survivingRoadmap?.owner_account).toBe(bob.accountId);
+    expect(survivingRoadmap?.owner_team_id).toBe(created.team.id);
+
+    // 13. Concurrent single-use Team Invite race MUST admit strictly 1 winner (never 2!)
+    const { acceptTeamInvite } = await import('../src/teams');
+    const raceInvRes = await req('/api/teams/acme-studio/invites', {
+      method: 'POST',
+      headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member', label: 'Race test' }),
+    });
+    expect(raceInvRes.status).toBe(201);
+    const raceInv = await raceInvRes.json() as { invite: { invite_url: string } };
+    const raceToken = new URL(raceInv.invite.invite_url).pathname.split('/').pop()!;
+    const [racerA, racerB] = await Promise.all([
+      createAccountSession('racer-a@example.test'),
+      createAccountSession('racer-b@example.test'),
+    ]);
+    const raceResults = await Promise.allSettled([
+      acceptTeamInvite(env, racerA.accountId, racerA.email, 'acme-studio', raceToken),
+      acceptTeamInvite(env, racerB.accountId, racerB.email, 'acme-studio', raceToken),
+    ]);
+    expect(raceResults.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(raceResults.filter(r => r.status === 'rejected')).toHaveLength(1);
+
+    // 14. Removing a former personal owner from a Team MUST revoke their page access immediately!
+    const eve = await createAccountSession('eve-team@example.test');
+    const eveInvRes = await req('/api/teams/acme-studio/invites', {
+      method: 'POST',
+      headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin', email: eve.email, label: 'Eve' }),
+    });
+    expect(eveInvRes.status).toBe(201);
+    const eveInv = await eveInvRes.json() as { invite: { invite_url: string } };
+    const eveJoin = await req(new URL(eveInv.invite.invite_url).pathname, {
+      method: 'POST',
+      headers: { Cookie: eve.cookie, Origin: 'https://tendriller.dev', Accept: 'application/json' },
+    });
+    expect(eveJoin.status).toBe(200);
+    const evePage = await createOwnerPage(env, eve.accountId, { name: 'Eve Transferred Page' });
+    const xferEve = await req('/api/teams/acme-studio/transfer', {
+      method: 'POST',
+      headers: { Cookie: eve.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pageId: evePage.id }),
+    });
+    expect(xferEve.status).toBe(200);
+    const rmEve = await req(`/api/teams/acme-studio/members/${encodeURIComponent(eve.accountId)}`, {
+      method: 'DELETE',
+      headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev' },
+    });
+    expect(rmEve.status).toBe(200);
+    expect(await accountCanManageTeamPage(env, eve.accountId, evePage.id)).toBe(false);
+    const eveBlocked = await req(`/auth/page?tendril=${evePage.id}&bare=1`, { headers: { Cookie: eve.cookie }, redirect: 'manual' });
+    expect(eveBlocked.status).toBe(403);
+    // And Bob (surviving admin) can STILL open Eve's transferred page cleanly!
+    const bobOpensEvePage = await req(`/auth/page?tendril=${evePage.id}&bare=1`, { headers: { Cookie: bob.cookie }, redirect: 'manual' });
+    expect(bobOpensEvePage.status).toBe(303);
   });
 });

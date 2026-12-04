@@ -1,6 +1,6 @@
 # Teams, Directory-Tree URLs, & Cross-Log Authority Delegation
 
-> Status: Team directory and native one-hop authority implemented; two-hop log delegation remains planned  
+> Status: Implemented (Team directory, consent-based invites, Team Home UX, native 1-hop & 2-hop Personal Home delegation, and multi-capability role mapping)
 > Scope: `chronolog`, `tendriller`, `tendriller-contrib`
 
 ## 1. Why Refactor Teams Now
@@ -14,7 +14,7 @@ Because we are pre-public, we can establish the right architecture cleanly from 
 
 1. **A Team is a first-class entity whose cryptographic root of trust is its canonical Team Home Tendril.**
 2. **Directory-tree URLs (`/templates/<name>`, `/@<team>/<path>`) provide human-friendly hierarchy without ever breaking per-Tendril browser origin isolation.**
-3. **Subsidiary Tendrils pin a Team Home root and independently replay its native authority grants. Direct device grants are implemented; Personal Home delegation and deterministic expiry require explicit protocol extensions.**
+3. **Subsidiary Tendrils pin a Team Home root and independently replay its native authority grants — supporting both 1-hop direct device grants (`action: 'issue'`) and 2-hop Personal Home ↔ Team Home delegation (`action: 'delegate'` + `query: { kind: 'delegated' }`) with per-capability target-local role mapping (`capabilities: { ... }`).**
 
 ---
 
