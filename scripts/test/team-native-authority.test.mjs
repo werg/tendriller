@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createApplicationSession, openApplicationDevice, createLogGenesis } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 
-test('Team Home native authority grants target-scoped access and retracts it after verified revocation', async t => {
+for(const groupRemoval of [false,true]) test(`Team Home target access retracts after verified ${groupRemoval?'device-group retirement':'grant revocation'}`, async t => {
   const openDevice = () => openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const owner = await openDevice(), member = await openDevice(), targetOwner = await openDevice();
   const create = device => ({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true });
@@ -18,7 +18,7 @@ test('Team Home native authority grants target-scoped access and retracts it aft
   const team = await open(owner, teamRoot), target = await open(targetOwner, targetRoot), joined = await open(member, targetRoot);
   assert.equal((await (await target.authority.trust({ source: team.logId, capability: 'team:member', writer: true })).materialized()).outcome, 'accepted');
   await joined.mergeFacts(await target.exportFacts());
-  const issue = { action: 'issue', epoch: 'root', grant: { nonce: '12'.repeat(16), publicKey: member.identity.publicKey,
+  const issue = { action: 'issue', epoch: 'root', grant: { ...(groupRemoval?{device:member.identity.publicKey}:{}), nonce: '12'.repeat(16), publicKey: member.identity.publicKey,
     wrapKey: member.wrapKey.publicKey, capabilities: ['team:member'], audiences: [target.logId], outbox: [] } };
   const { id: generation, operation } = await team.authority.endorse({ operationId: 'team-issue', command: issue });
   assert.equal((await operation.materialized()).outcome, 'accepted');
@@ -27,7 +27,7 @@ test('Team Home native authority grants target-scoped access and retracts it aft
   const packet = await team.authority.export(query);
   assert.equal((await (await joined.authority.join({ operationId: 'team-join', source: team.logId, generation, packet })).materialized()).outcome, 'accepted');
   assert.equal(joined.isWriter(member.identity.publicKey), true);
-  const revocation = await team.authority.endorse({ operationId: 'team-revoke', command: { action: 'revoke', epoch: 'root', generation } });
+  const revocation = await team.authority.endorse({ operationId: 'team-revoke', command: groupRemoval?{action:'retireDevice',epoch:'root',device:member.identity.publicKey}:{ action: 'revoke', epoch: 'root', generation } });
   assert.equal((await revocation.operation.materialized()).outcome, 'accepted');
   await joined.observations.receive(await team.authority.export(query));
   assert.equal(joined.isWriter(member.identity.publicKey), false);

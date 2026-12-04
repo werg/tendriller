@@ -5,6 +5,7 @@ export function accessFeedback(error, fallback = 'We could not confirm that chan
   if (/window.*closed|HOME_WINDOW_CLOSED/i.test(code)) return 'The Home window was closed before approval finished. Choose Open Home to try again.';
   if (/popup|Allow a Home window|HOME_POPUP_BLOCKED/i.test(code)) return 'Your browser blocked the Home window. Allow pop-ups for this page, then choose Open Home again.';
   if (/timed? ?out|TIMEOUT|AbortError|fetch|network|offline|unreachable/i.test(code)) return 'We could not finish connecting. Check your connection, then try again. If Home is open, finish the request there first.';
+  if (/DEVICE_GROUP_RETIRED/.test(code)) return 'This browser group was removed. Use another connected browser to approve a new browser identity, then reconnect your pages.';
   if (/HOME_MANAGER_REMOVAL/.test(code)) return 'This device is a manager. In Change who can approve access, remove it from the manager list and approve that change first. Then remove the device here.';
   if (/ADMISSION_SELF_REMOVAL/.test(code)) return 'Use another device that manages this Home to remove this device.';
   if (/CONTROLLER_CHANGED/i.test(code)) return 'Access settings changed while you were reviewing. Check the latest details and review the request again.';

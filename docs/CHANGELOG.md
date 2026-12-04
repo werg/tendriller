@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-04-home-browser-groups"></a>
+
+### 2026-12-04 · [Feature] Manage connected-page access by browser device
+
+Core `0.3.0-rc.17` · Slug `2026-12-04-home-browser-groups` · Changelog only
+
+Home can group separate page keys under one browser identity and request their removal together.
+
+Managers approve each association as part of the signed native device grant. A quorum-approved retirement disables all grants for the browser group, including later issues and carried grants after manager rotation. Pending approvals remain visible. Separate browser installations remain separate identities; grouping does not fingerprint physical hardware. Independent page permissions and previously downloaded content are outside group retirement. Routine verification uses signed-history replay; changed proof images require new ZK receipts before release qualification.
+
+Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
+
 <a id="2026-12-03-verified-information-sharing"></a>
 
 ### 2026-12-03 · [Feature] Verified information sharing and Home device authorization

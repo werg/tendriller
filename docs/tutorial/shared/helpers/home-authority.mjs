@@ -1,3 +1,4 @@
+import { collectDeviceGroups } from './device-groups.mjs';
 import { authorityCommandId, normalizeAuthorityCommand } from '@chronolog/peer-session';
 
 /** Parse the exact native command; a pasted proposal never selects another root. */
@@ -60,17 +61,18 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
   for(const label of [inputLabel,keysLabel,thresholdLabel])label.style.cssText='display:grid;gap:.3rem;margin:.5rem 0';
   for(const field of [input,keys])field.style.cssText='width:100%;box-sizing:border-box';
   const retry=button('Check again',()=>void update().catch(showError));
-  section.append(el('h2','Access to connected pages'),el('p','Manage browsers that can open pages connected to this Home. A device can have a separate browser entry for each page. Removing access here takes effect on those pages when they next connect. Previously downloaded content cannot be recalled.'),status,retry,el('h3','Devices and teams'),grants,el('h3','Requests needing approval'),pending,reviewBox,feedback,rotation,advanced);
+  section.append(el('h2','Access to connected pages'),el('p','Manage browser groups and their connected pages. Grouping is approved in Home; separate browsers and browser profiles remain separate devices. Removing access here takes effect on those pages when they next connect. Previously downloaded content cannot be recalled.'),status,retry,el('h3','Devices and teams'),grants,el('h3','Requests needing approval'),pending,reviewBox,feedback,rotation,advanced);
   (root??doc.body).append(section);
   let closed=false,policy=null,local=null,view=null,reviewed=null,reviewedAccess=null,submitting=false,revision=0,stop,activeGenerations=[],members=[];
   const name=key=>members.find(m=>m.publicKey===key)?.label || (key===local?'This device':`Browser ${key.slice(-4).toUpperCase()}`);
   const pages=audiences=>audiences==='any'?'all pages connected to this Home':audiences.map(id=>pageName?.(id)||'a connected page').join(', ');
   const showError=e=>{feedback.textContent=accessFeedback(e);};
-  const canApprove=p=>Boolean((p!==reviewed||p.command.action!=='rotate'||reviewedAccess===activeGenerations.join(','))&&policy?.controllers.includes(local)&&p.command.epoch===policy.epoch&&!(view?.votes?.[p.generation]??[]).includes(local)&&(view?.votes?.[p.generation]?.length??0)<policy.threshold);
+  const canApprove=p=>Boolean(!(p.command.action==='issue'&&view?.retiredDevices?.[p.command.grant.device??p.command.grant.publicKey])&&(p!==reviewed||p.command.action!=='rotate'||reviewedAccess===activeGenerations.join(','))&&policy?.controllers.includes(local)&&p.command.epoch===policy.epoch&&!(view?.votes?.[p.generation]??[]).includes(local)&&(view?.votes?.[p.generation]?.length??0)<policy.threshold);
   const permissions = values => values.map(value => ({member:'the access configured for Home members', 'team:reader':'read-only team access', 'team:member':'read and edit team access', 'team:admin':'team administrator access'}[value] ?? `permission “${value}”`)).join(', ');
   function summary(p){const c=p.command;
+    if(c.action==='retireDevice')return `Remove ${name(c.device)} and all of its grouped page entries? This permanently retires the group, including later grants to the same identity. Connected pages update when they next connect. Separate browser installations and independent page grants remain separate.`;
     if(c.action==='revoke'){const row=view?.grants?.[c.generation];return `Remove ${row?name(row.grant.publicKey):'this team or device'}’s access to connected pages? Access to Home itself is managed in the device list. This needs ${policy?.threshold??1} approval(s).`;}
-    if(c.action==='issue')return `Allow ${name(c.grant.publicKey)} to open ${pages(c.grant.audiences)} with ${permissions(c.grant.capabilities)}?${c.grant.outbox.length?' It can also send '+c.grant.outbox.join(', ')+'.':''} Only approve a device you recognize.`;
+    if(c.action==='issue')return `Allow ${name(c.grant.publicKey)} to open ${pages(c.grant.audiences)} with ${permissions(c.grant.capabilities)}?${c.grant.device?' Group this entry with '+name(c.grant.device)+'.':''}${c.grant.outbox.length?' It can also send '+c.grant.outbox.join(', ')+'.':''} Only approve a device you recognize.`;
     if(c.action==='delegate')return `Allow devices approved by another Home to use ${c.delegation.audiences==='any'?'all connected pages':c.delegation.audiences.length+' selected page(s)'} with ${permissions(c.delegation.capabilities)}? Only approve a Home you recognize; check its reference in Technical details.`;
     return `Require ${c.policy.threshold} approval(s) from ${c.policy.controllers.length} manager device(s). ${c.carry.length?'Keep '+c.carry.length+' existing access permission(s).':activeGenerations.length?'Remove ALL existing connected-page access.':'No current access will be removed.'}`;
   }
@@ -78,8 +80,8 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
     const p=homeAuthorityProposal(session.logId,value);
     if(!policy||p.command.epoch!==policy.epoch)throw Error('CONTROLLER_CHANGED');
     reviewed=p;reviewedAccess=activeGenerations.join(',');input.value=JSON.stringify(p,null,2);exact.textContent=input.value;description.textContent=summary(p);
-    approve.textContent=p.command.action==='revoke'?'Remove access':'Approve change';approve.disabled=submitting||!canApprove(p);reviewBox.hidden=false;
-    feedback.textContent=canApprove(p)?'Review the change, then confirm.':'This request is already approved, or needs approval from another manager device.';
+    approve.textContent=['revoke','retireDevice'].includes(p.command.action)?'Remove access':'Approve change';approve.disabled=submitting||!canApprove(p);reviewBox.hidden=false;
+    feedback.textContent=p.command.action==='issue'&&view?.retiredDevices?.[p.command.grant.device??p.command.grant.publicKey]?accessFeedback(Error('DEVICE_GROUP_RETIRED')):canApprove(p)?'Review the change, then confirm.':'This request is already approved, or needs approval from another manager device.';
     reviewBox.scrollIntoView?.({block:'nearest'});approve.focus();
   }
   input.addEventListener('input',()=>{reviewed=null;reviewBox.hidden=true;});
@@ -128,6 +130,22 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
       if(available&&policy?.controllers.includes(local))item.append(button('Remove access',()=>{try{stage({source:session.logId,command:{action:'revoke',epoch:policy.epoch,generation}});}catch(e){showError(e);}}));
       items.push(item);
     }
+    const grouped=collectDeviceGroups(view?.grants,members).filter(group=>group.grants.some(({grant})=>grant.device));
+    const groupKeys=new Set(grouped.map(group=>group.key));
+    const groupItems=grouped.map(group=>{
+      const item=el('li');item.dataset.request='group-'+group.key;item.style.cssText='padding:.7rem;border:1px solid var(--ds-line,#ddd);border-radius:10px';
+      item.append(el('strong',group.label),el('p',`${group.grants.filter(g=>active.includes(g.generation)).length} active page entries${view?.retiredDevices?.[group.key]?' · Retired':''}`));
+      const entries=el('details');entries.append(el('summary','Connected pages'));
+      for(const row of group.grants)entries.append(el('p',`${pages(row.grant.audiences)} · ${active.includes(row.generation)?'Enabled':'Removed'}`));
+      item.append(entries);
+      if(!view?.retiredDevices?.[group.key]&&policy?.controllers.includes(local))item.append(button('Remove browser group',()=>{
+        if(policy.controllers.includes(group.key)){feedback.textContent='This browser is a manager. Change who can approve access first, then remove its group.';return;}
+        try{stage({source:session.logId,command:{action:'retireDevice',epoch:policy.epoch,device:group.key}});}catch(e){showError(e);}
+      }));
+      return item;
+    });
+    const independent=items.filter(item=>{const grant=view?.grants?.[item.dataset.request]?.grant;return !grant||!groupKeys.has(grant.device??grant.publicKey);});
+    items.splice(0,items.length,...groupItems,...independent);
     activeGenerations=active;grants.replaceChildren(...(items.length?items:[el('li','No connected-page access yet. Open a page from Home to connect it.')]));
     restoreFocus();
     try{
