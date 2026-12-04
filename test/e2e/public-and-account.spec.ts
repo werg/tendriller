@@ -294,6 +294,8 @@ test('Suspended account sees notices, held pages, and submits styled account & p
 
 test('GDPR account data export and permanent account deletion work cleanly', async ({ browser }) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+  let releaseDomains = () => {};
+  const domainsGate = new Promise<void>(resolve => { releaseDomains = resolve; });
   try {
     await signInFixture(ctx, DELETE_TOKEN);
     await provisionFixtureHome(ctx);
@@ -303,17 +305,27 @@ test('GDPR account data export and permanent account deletion work cleanly', asy
     expect(exported.account.email).toBe('delete-me@example.test');
 
     const page = await ctx.newPage();
+    await page.route('**/_tendril/account/domains', async route => {
+      await domainsGate;
+      await route.continue();
+    });
     await page.goto(`${SERVICE}/dashboard`);
     await page.getByRole('tab', { name: 'Account & billing' }).click();
     const details = page.locator('details', { hasText: 'Danger zone' });
     await details.locator('summary').click();
-    await page.getByLabel('Type DELETE to confirm account deletion').fill('DELETE');
+    const confirmation = page.getByLabel('Type DELETE to confirm account deletion');
+    await confirmation.fill('DELETE');
+    releaseDomains();
+    await expect(page.getByText('Custom domains (e.g. app.yourteam.com) are included', { exact: false })).toBeVisible();
+    await expect(confirmation).toBeFocused();
+    await expect(confirmation).toHaveValue('DELETE');
     await page.getByRole('button', { name: 'Delete account permanently' }).click();
     await expect(page).toHaveURL(`${SERVICE}/`);
     // Session cookie is gone and /dashboard redirects to /auth.
     await page.goto(`${SERVICE}/dashboard`);
     await expect(page).toHaveURL(/\/auth/);
   } finally {
+    releaseDomains();
     await ctx.close();
   }
 });
