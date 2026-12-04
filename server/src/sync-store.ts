@@ -620,6 +620,10 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
     try {
       const synced = await syncControlState(t, principal, { publicOps: controlOps.map(op => op.raw), casNodes, checkpoints: evidence });
       state = synced.state;
+      if (synced.unverifiedEvidence.length) {
+        refused = 'checkpoint_unverified';
+        for (const id of synced.unverifiedEvidence) refusedFacts.push({ id, reason: 'auth' });
+      }
       accepted += synced.addedOps + synced.addedCheckpoints;
       // New ops may fill a segment; new admission evidence may close a frontier.
       if (synced.addedOps > 0 || synced.addedCheckpoints > 0) scheduleHistoryArchive(t, state, { force: synced.addedCheckpoints > 0 });

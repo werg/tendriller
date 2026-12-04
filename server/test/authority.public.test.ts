@@ -663,8 +663,12 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     // A checkpoint signed by an unauthorized key is rejected.
     const rogue = await createSigningIdentity();
     const rogueSig = await signAdmissionCheckpoint(checkpointPayload, rogue);
-    const rogueSync = await syncOps(page.ownerSync, [], [rec({ kind: 'checkpoint', payload: checkpointPayload, data: { signatures: [rogueSig] } })], checkpointCas);
-    expect(rogueSync.accepted).toBe(0);
+    const member = await device();
+    const independent = await signControlOp(fixture.logIdBytes, root.identity, [{
+      topic:'$admission', input:{action:'setMember', member:{publicKey:member.identity.publicKey, wrapKey:member.wrapKey, reader:true}},
+    }], { authorTimestampMs:pubTs + 20n });
+    const rogueSync = await syncOps(page.ownerSync, [independent], [rec({ kind: 'checkpoint', payload: checkpointPayload, data: { signatures: [rogueSig] } })], checkpointCas);
+    expect(rogueSync.accepted).toBe(1);
     expect(rogueSync.refused).toBe('checkpoint_unverified');
     expect(rogueSync.rejected).toEqual([expect.objectContaining({ code: 'auth' })]);
 
