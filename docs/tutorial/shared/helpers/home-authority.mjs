@@ -4,11 +4,11 @@ import { authorityCommandId, normalizeAuthorityCommand } from '@chronolog/peer-s
 /** Parse the exact native command; a pasted proposal never selects another root. */
 export function homeAuthorityProposal(source, raw) {
   const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  if (!value || value.source !== source) throw new Error('This proposal belongs to another Home root.');
-  if (Object.keys(value).some(key => !['source', 'generation', 'command'].includes(key))) throw new Error('Unexpected proposal fields.');
+  if (!value || value.source !== source) throw new Error('This request belongs to a different Home. Ask for a request for this Home.');
+  if (Object.keys(value).some(key => !['source', 'generation', 'command'].includes(key))) throw new Error('This approval request has an unsupported format. Ask for a new copy.');
   const command = normalizeAuthorityCommand(value.command);
   const generation = authorityCommandId(source, command);
-  if (value.generation !== undefined && value.generation !== generation) throw new Error('Proposal digest does not match its exact command.');
+  if (value.generation !== undefined && value.generation !== generation) throw new Error('This approval request changed after it was prepared. Ask for a new copy.');
   return { source, generation, command };
 }
 
