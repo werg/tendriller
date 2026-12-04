@@ -29,7 +29,7 @@ import { parseArgs } from 'node:util';
 // while every scenario with a browser peer online stayed fast.
 export const SCENARIOS = ['cold', 'warm', 'fresh-large', 'cold-agent'];
 export const LARGE_SCENARIOS = ['large', 'large-warm', 'large-phone', 'large-phone-warm'];
-export const TIME_METRICS = ['tendrilReady', 'dataRendered'];
+export const TIME_METRICS = ['tendrilReady', 'dataRendered', 'usable'];
 /** Time metrics of a scenario: a large page's cold visit also budgets history and its background replay. */
 export const timeMetricsOf = name => ['large', 'large-phone'].includes(name) ? [...TIME_METRICS, 'historyCurrent', 'backgroundReplayMs'] : TIME_METRICS;
 const TIME_FACTOR = 2.5, COUNTER_FACTOR = 3, COUNTER_SLACK = 50, NEW_COUNTER_ALLOWANCE = 200;

@@ -9,6 +9,7 @@
 //   tendrilReady     the page called window.tendril.ready() (after its live view's first snapshot)
 //   firstItem        first #notes li rendered
 //   dataRendered     #notes li count >= the expected number of existing notes (at most the shown page)
+//   usable           current first view ready, existing records shown and authoring enabled
 // Every request of the context (page and workers) is recorded through Playwright.
 import { chromium } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -18,11 +19,14 @@ import { fixtureBrowserOptions, FIXTURE_OWNER } from '../first-app-fixture.mjs';
 /** Notes the starter's list shows before "Show older notes" (`NOTES_PAGE`, docs/tutorial/templates/notes/domain.mjs). */
 export const NOTES_SHOWN = 200;
 
-export const MILESTONES = ['runtimeDefined', 'applicationReady', 'sessionStatus', 'canAuthor', 'tendrilReady', 'firstItem', 'dataRendered'];
+export const MILESTONES = ['runtimeDefined', 'applicationReady', 'sessionStatus', 'canAuthor', 'tendrilReady', 'firstItem', 'dataRendered', 'usable'];
 
 export function instrument({ expected }) {
   const bench = window.__bench = { marks: {}, expected, waiters: [] };
-  const mark = name => { if (!(name in bench.marks)) bench.marks[name] = performance.now(); };
+  const mark = name => {
+    if (!(name in bench.marks)) bench.marks[name] = performance.now();
+    if (!('usable' in bench.marks) && ['canAuthor','tendrilReady','dataRendered'].every(key => key in bench.marks)) bench.marks.usable = performance.now();
+  };
   try { performance.setResourceTimingBufferSize(10000); } catch {}
   const define = Object.defineProperty;
   Object.defineProperty = function (target, key, descriptor) {
@@ -110,7 +114,7 @@ async function waitForMark(page, name, timeoutMs) {
  * Navigate (or reload) and collect milestones, navigation/resource timing and
  * the context's requests up to dataRendered. `hostLog` attributes host requests to the load.
  */
-export async function measureLoad({ profile, page, url, reload = false, until = 'dataRendered', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null }) {
+export async function measureLoad({ profile, page, url, reload = false, until = 'usable', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null }) {
   const profiler = cpuProfile ? await startCpuProfiles(page) : null;
   const fromRequest = profile.requests.length;
   const hostSeq = hostLog ? await hostLog.seq() : 0;

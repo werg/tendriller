@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { startPackedHost, writeLocalNetworkPreload } from '../first-app-fixture.mjs';
+import { FIXTURE_OWNER, startPackedHost, writeLocalNetworkPreload } from '../first-app-fixture.mjs';
 import { benchConfigRoot, benchProxyWorker } from './host.mjs';
 
 const require = createRequire(import.meta.url);
@@ -60,6 +60,15 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     const SERVICE = host.service;
     const readiness = await (await fetch(SERVICE + '/api/readiness')).json();
     if (readiness.creation?.available !== true) throw Error('Isolated host does not allow creation: ' + JSON.stringify(readiness).slice(0, 300));
+    // Measure established page access, after the synthetic owner has explicitly
+    // chosen its access model. Account onboarding is a separate user flow.
+    const choice = await fetch(SERVICE + '/dashboard/access', {
+      method: 'POST', redirect: 'manual',
+      headers: {Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}`, Origin: SERVICE, 'Content-Type': 'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({choice:'separate', next:'/dashboard/pages'}),
+    });
+    if (choice.status !== 303 && choice.status !== 302) throw Error(`Benchmark access setup failed: HTTP ${choice.status}`);
+    await choice.body?.cancel();
 
     log('bench: download starter workspace and install public archives');
     const source = await fetch(`${SERVICE}/downloads/tendriller-first-app.tgz`);
