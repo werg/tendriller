@@ -2,8 +2,9 @@ import { accessFeedback } from './access-feedback.mjs';
 // @tendriller/kit/helpers/team-access — Plain-English UI helpers for native `$authority`
 // Team access grants on both subsidiary Tendrils (`authority.trust`) and Team Homes (`authority.endorse`).
 import { authorityCommandId, normalizeAuthorityCommand } from '@chronolog/peer-session';
-import { badge, confirmInPlace, copyButton, el, icon, toast } from '../ui/design.mjs';
+import { badge, confirmInPlace, el, icon, toast } from '../ui/design.mjs';
 
+const stable=value=>JSON.stringify(value,(_key,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])):v);
 const HEX64_RE = /^[0-9a-f]{64}$/u;
 const PUBKEY_RE = /^[0-9a-f]{3904}$/u;
 const WRAPKEY_RE = /^[0-9a-f]{2368}$/u;
@@ -34,6 +35,11 @@ export function mountTeamAccessControl(container, { session, teams = [] } = {}) 
     el('option',{value:'writer'},'Read and edit'),el('option',{value:'reader'},'Read only'),el('option',{value:'admin'},'Manage this page'));
   const grantBtn=el('button.ds-btn.sm',{type:'button'},'Allow team access');
   let attempt=null;
+  const samePolicy=(current,policy)=>{
+    const rule=value=>({writer:value?.writer===true,administrator:value?.administrator===true,publisher:value?.publisher===true,scopes:value?.scopes??[],accountId:value?.accountId??null});
+    if(!current||current.accountId||current.maxDelegationDepth!==undefined||current.writer||current.administrator||current.publisher||(current.scopes??[]).length||current.capability&&current.capability!=='member')return false;
+    return stable(Object.fromEntries(Object.entries(current.capabilities??{}).map(([key,value])=>[key,rule(value)])))===stable(Object.fromEntries(Object.entries(policy.capabilities).map(([key,value])=>[key,rule(value)])));
+  };
   const reset=()=>{attempt=null;teamSel.disabled=false;roleSel.disabled=false;grantBtn.textContent='Allow team access';};
   grantBtn.addEventListener('click',async()=>{
     grantBtn.disabled=true;
@@ -41,15 +47,19 @@ export function mountTeamAccessControl(container, { session, teams = [] } = {}) 
       if(!attempt){
         const source=teamSel.value,role=roleSel.value;
         const current=(await session.query('$admission',null)).value?.admission?.observationSources?.[source];
-        const policy={capability:role==='admin'?'team:admin':role==='reader'?'team:reader':'team:member',writer:role!=='reader',administrator:role==='admin',publisher:role==='admin'};
-        if(!await confirmInPlace(grantBtn,{message:`${current?'Replace this team’s current page access?':'Connect this team?'} Devices approved by ${byLogId.get(source)?.name} for this role will be able to ${role==='admin'?'manage this page, including other people’s access':role==='writer'?'read and edit this page':'read this page'}.`,confirmLabel:'Allow access',cancelLabel:'Cancel'}))return;
-        attempt={source,policy,previous:JSON.stringify(current)};
+        const policy={capabilities:{
+          'team:reader':{writer:false,administrator:false,publisher:false},
+          'team:member':{writer:role!=='reader',administrator:false,publisher:false},
+          'team:admin':{writer:role!=='reader',administrator:role==='admin',publisher:role==='admin'},
+        }};
+        if(!await confirmInPlace(grantBtn,{message:`${current?'Replace this team’s current page access?':'Connect this team?'} Devices approved by ${byLogId.get(source)?.name} keep their team role, up to this limit: ${role==='admin'?'manage this page, including other people’s access':role==='writer'?'read and edit this page':'read this page'}.`,confirmLabel:'Allow access',cancelLabel:'Cancel'}))return;
+        attempt={source,policy,previous:stable(current)};
         teamSel.disabled=true;roleSel.disabled=true;
       }
       const current=(await session.query('$admission',null)).value?.admission?.observationSources?.[attempt.source];
-      const alreadyApplied=current && Object.keys(current).length===Object.keys(attempt.policy).length && Object.entries(attempt.policy).every(([key,value])=>current[key]===value);
+      const alreadyApplied=samePolicy(current,attempt.policy);
       if(!alreadyApplied){
-        if(JSON.stringify(current)!==attempt.previous){reset();throw Error('CONTROLLER_CHANGED');}
+        if(stable(current)!==attempt.previous){reset();throw Error('CONTROLLER_CHANGED');}
         const op=await session.authority.trust({source:attempt.source,...attempt.policy});
         if((await op.materialized()).outcome!=='accepted')throw Error('NOT_AUTHORIZED');
       }
@@ -66,7 +76,7 @@ export function mountTeamAccessControl(container, { session, teams = [] } = {}) 
       const sources=(await session.query('$admission',null)).value?.admission?.observationSources??{};
       if(closed||seq!==revision)return;
       const rows=Object.entries(sources).filter(([id])=>byLogId.has(id)).map(([id,rule])=>el('div.home-code-row',el('strong',byLogId.get(id).name),
-        el('span',rule?.capabilities?'Roles set by team policy':rule?.administrator?'Can manage this page':rule?.writer?'Can read and edit':'Can read')));
+        el('span',rule?.capabilities?'Team roles apply within this page’s access limit':rule?.administrator?'Can manage this page':rule?.writer?'Can read and edit':'Can read')));
       list.replaceChildren(...(rows.length?rows:[el('p','No teams connected yet.')]));count.textContent=`${rows.length} connected`;retry.hidden=true;
     }catch(error){if(closed||seq!==revision)return;count.textContent='Could not check';feedback.textContent=accessFeedback(error);retry.hidden=false;}
   }
