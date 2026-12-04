@@ -492,3 +492,22 @@ test('detail navigation is eligible only with an online admitted tab and saved n
   assert.equal(action.pre(model), false);
   assert.equal(paramsStillValid(model, { name: 'browser.detailNavigation', params }), false);
 });
+
+test('not-stuck-connecting rejects tabs stuck with pendingOperations > 0 or a syncing/catching-up pill', async () => {
+  const { isLocallyReady, isConnectedAndReady } = await import('./driver.mjs');
+  const ready = {
+    peer: 'Local signing and storage ready · 1 connected peers · database ready',
+    data: '3 notes · local snapshot a1b2c3d4e5f6 · revisable',
+    viewError: null,
+    pendingOperations: 0,
+    syncPillKind: 'current',
+  };
+  assert.equal(isLocallyReady(ready), true);
+  assert.equal(isConnectedAndReady(ready), true);
+  // Stuck pendingOperations (e.g. unheld subset key group envelopes falsely counted as pending) must fail heal!
+  assert.equal(isLocallyReady({ ...ready, pendingOperations: 14 }), false);
+  assert.equal(isConnectedAndReady({ ...ready, pendingOperations: 14 }), false);
+  // Visible sync pill stuck in "syncing" / "Catching up…" must fail heal!
+  assert.equal(isLocallyReady({ ...ready, syncPillKind: 'syncing' }), false);
+  assert.equal(isConnectedAndReady({ ...ready, syncPillKind: 'syncing' }), false);
+});

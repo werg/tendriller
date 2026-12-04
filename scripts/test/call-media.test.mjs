@@ -163,11 +163,11 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
   assert.deepEqual(utterances[1].addressedTo, ['scribe']);
   assert.equal(utterances[1].shouldRespond, true);
 
-  // Verify direct Werift audio track attaches per speaker with verified identity.
+  // Verify a media-capable relayed link attaches its audio track per speaker with verified identity.
   const trackCallbacks = new Set();
   const fakeLink = {
     peerIdentity: aliceKey,
-    transportKind: 'direct',
+    transportKind: 'relay',
     signal: stop.signal,
     media: {
       available: true,

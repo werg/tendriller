@@ -155,7 +155,7 @@ export function followCall(session, {
 
   // Observe direct peer links for custom data streams and (when mode === 'audio') Werift RTP audio tracks!
   const attachLink = link => {
-    if (link.transportKind !== 'direct') return;
+    if (!link.media?.available && !link.streams?.available) return;
     directLinks.set(link.peerIdentity, link);
     if (link.streams?.available && onDataStream) {
       link.streams.onStream(stream => {
