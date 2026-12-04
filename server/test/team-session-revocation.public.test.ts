@@ -3,8 +3,9 @@ import { expect, it } from 'vitest';
 import type { Env } from '../src/env';
 import { createTeam, deleteTeam, removeTeamMember } from '../src/teams';
 import { pagePolicy } from '../src/access';
-import { applyPageSessionRevocation, reconcilePageSessionRevocation } from '../src/page-session-revocation';
+import { applyPageSessionRevocation, reconcilePageSessionRevocation, synchronizePageOwner } from '../src/page-session-revocation';
 import { inDO } from './helpers';
+import {deferred, interceptD1} from './helpers/scheduled-d1';
 
 const disconnected = {...env,TENDRIL:{idFromName:(name:string)=>env.TENDRIL.idFromName(name),get:()=>({fetch:async()=>{throw Error('page object unavailable');}})}} as unknown as Env;
 
@@ -67,4 +68,87 @@ it('rolls back ownership and withdrawal when the database refuses removal of its
   expect(await env.ACCOUNTS.prepare('SELECT owner_account FROM tendrils WHERE id=?').bind(page).first('owner_account')).toBe(owner);
   expect(await env.ACCOUNTS.prepare('SELECT created_by_account FROM teams WHERE id=?').bind(team.id).first('created_by_account')).toBe(owner);
   expect(await env.ACCOUNTS.prepare('SELECT 1 FROM page_session_revocations WHERE page_id=?').bind(page).first()).toBeNull();
+});
+
+for (const stage of ['sessions','receipt'] as const) it(`rolls back the entire local withdrawal when its ${stage} write fails`, async () => {
+  const {owner,member,team,page} = await teamFixture();
+  await removeTeamMember(disconnected,owner,team.slug,member);
+  const pending = await env.ACCOUNTS.prepare('SELECT id,token FROM page_session_revocations WHERE page_id=? AND account_id=?')
+    .bind(page,member).first<{id:number;token:string}>();
+  await inDO(page, async t => {
+    const target = stage === 'sessions' ? 'BEFORE DELETE ON page_sessions' :
+      "BEFORE INSERT ON meta WHEN NEW.k LIKE 'page-session-revocation:%'";
+    t.db.run(`CREATE TRIGGER fail_withdrawal ${target} BEGIN SELECT RAISE(ABORT,'withdrawal_write_failed'); END`);
+    try {
+      await expect(applyPageSessionRevocation(t,member,{...pending!,owner_account:owner})).rejects.toThrow('withdrawal_write_failed');
+    } finally {t.db.run('DROP TRIGGER fail_withdrawal');}
+    expect(t.db.one("SELECT 1 FROM guest_accounts WHERE account_id=? AND link_id='__org__'",member)).not.toBeNull();
+    expect(t.db.one("SELECT 1 FROM page_sessions WHERE hash='before-removal'")).not.toBeNull();
+    expect(t.db.get(`page-session-revocation:${member}`,0)).toBe(0);
+    expect(await env.ACCOUNTS.prepare('SELECT token FROM page_session_revocations WHERE page_id=? AND account_id=?').bind(page,member).first('token')).toBe(pending!.token);
+    expect(await reconcilePageSessionRevocation(t,member)).toBe(true);
+    expect(t.db.one("SELECT 1 FROM page_sessions WHERE hash='before-removal'")).toBeNull();
+  });
+});
+
+for (const route of ['policy','reconcile'] as const) it(`rejects stale ${route} reads after an A-to-B-to-A ownership change`, async () => {
+  const {owner,member,page} = await teamFixture();
+  await inDO(page, async t => {
+    const started = deferred(), release = deferred();
+    const restore = interceptD1(t, async (method, sql, _bindings, execute) => {
+      const result = await execute();
+      if (method === 'first' && (sql.includes('AS visitor_active') || sql.includes('LEFT JOIN page_session_revocations'))) {
+        started.resolve(); await release.promise;
+      }
+      return result;
+    });
+    const work = route === 'policy' ? pagePolicy(t,owner) : reconcilePageSessionRevocation(t,owner);
+    // Attach before releasing to avoid unhandled rejection on fail-closed paths.
+    const result = work.then(value => ({value}),error => ({error}));
+    try {
+      await started.promise;
+      synchronizePageOwner(t,member); synchronizePageOwner(t,owner);
+      release.resolve();
+      const settled = await result;
+      if (route === 'policy') expect(settled).toEqual({value:'visitor'});
+      else expect(settled).toMatchObject({error:{code:'page_ownership_changed'}});
+      expect(t.db.get('owner_account',null)).toBe(owner);
+    } finally {release.resolve(); await result; restore();}
+  });
+});
+
+it('rolls back an ownership handoff if deletion of its previous owner sessions fails', async () => {
+  const {owner,member,page} = await teamFixture();
+  await inDO(page, t => {
+    t.db.run("INSERT INTO page_sessions(hash,account_id,role,expires_at) VALUES('owner-before',?,'owner',?)",owner,t.now()+3600_000);
+    t.db.run("CREATE TRIGGER fail_owner_handoff BEFORE DELETE ON page_sessions WHEN OLD.role='owner' BEGIN SELECT RAISE(ABORT,'owner_handoff_failed'); END");
+    try {expect(() => synchronizePageOwner(t,member)).toThrow('owner_handoff_failed');}
+    finally {t.db.run('DROP TRIGGER fail_owner_handoff');}
+    expect(t.db.get('owner_account',null)).toBe(owner);
+    expect(t.db.one("SELECT 1 FROM page_sessions WHERE hash='owner-before'")).not.toBeNull();
+  });
+});
+
+for (const lostAfterCommit of [false,true]) it(`retries withdrawal after ${lostAfterCommit?'lost acknowledgment':'failed acknowledgment'} without deleting a later admission`, async () => {
+  const {owner,member,team,page} = await teamFixture();
+  await removeTeamMember(disconnected,owner,team.slug,member);
+  const pending = await env.ACCOUNTS.prepare('SELECT id,token FROM page_session_revocations WHERE page_id=? AND account_id=?')
+    .bind(page,member).first<{id:number;token:string}>();
+  await inDO(page, async t => {
+    const restore = interceptD1(t, async (method,sql,_bindings,execute) => {
+      if (method === 'run' && sql.includes('DELETE FROM page_session_revocations')) {
+        if (lostAfterCommit) await execute();
+        throw Error('acknowledgment unavailable');
+      }
+      return execute();
+    });
+    try {await expect(applyPageSessionRevocation(t,member,{...pending!,owner_account:owner})).rejects.toThrow('acknowledgment unavailable');}
+    finally {restore();}
+    expect(t.db.get(`page-session-revocation:${member}`,0)).toBe(pending!.id);
+    t.db.run("INSERT INTO page_sessions(hash,account_id,role,expires_at) VALUES('after-withdrawal',?,'guest',?)",member,t.now()+3600_000);
+    t.db.clearCache();
+    await reconcilePageSessionRevocation(t,member);
+    expect(t.db.one("SELECT 1 FROM page_sessions WHERE hash='after-withdrawal'")).not.toBeNull();
+    expect(await env.ACCOUNTS.prepare('SELECT 1 FROM page_session_revocations WHERE page_id=? AND account_id=?').bind(page,member).first()).toBeNull();
+  });
 });

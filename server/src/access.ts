@@ -4,7 +4,7 @@ import type { Link, Tendril } from "./tendril";
 import { HttpError } from "./http";
 import { AGENT_ID_RE, sha256Hex } from "./ids";
 import { readPageSessionCookie } from "./accounts/local-auth";
-import { applyPageSessionRevocation, synchronizePageOwner } from './page-session-revocation';
+import { applyPageSessionRevocation, synchronizePageOwner, pageOwnershipFence } from './page-session-revocation';
 
 export const AGENT_SCOPES = ['host:read', 'host:manage', 'participants:connect', 'control:write', 'publication:write', 'notifications:send'] as const;
 export type AgentScope = typeof AGENT_SCOPES[number];
@@ -78,7 +78,7 @@ export function authenticateAgent(t: Tendril, req: Request): AgentPrincipal {
 /** Check page-owner and optional visitor account policy in one primary read. */
 export async function pagePolicy(t: Tendril, visitor: string | null = null): Promise<"active" | "page" | "visitor"> {
   if (t.db.get("disabled", false)) return "page";
-  const ownerAtRead = t.db.get<string|null>('owner_account',null);
+  const ownershipUnchanged = pageOwnershipFence(t);
   const status = await t.env.ACCOUNTS.prepare(`SELECT t.state,t.owner_account,t.owner_team_id,a.id AS owner_id,a.suspended_at,a.deleting_at,
     (SELECT token FROM page_session_revocations WHERE page_id=t.id AND account_id=?1) AS revocation_token,
     (SELECT id FROM page_session_revocations WHERE page_id=t.id AND account_id=?1) AS revocation_id,
@@ -89,10 +89,10 @@ export async function pagePolicy(t: Tendril, visitor: string | null = null): Pro
     .first<{ state: string; owner_account: string | null; owner_team_id: string | null; owner_id: string | null; suspended_at: number | null; deleting_at: number | null; visitor_active: number; revocation_token: string | null;revocation_id:number|null }>();
   // A directory result issued before a local handoff cannot undo that handoff
   // or renew the previous owner's open connection.
-  if (t.db.get('owner_account',null) !== ownerAtRead) return 'visitor';
+  if (!ownershipUnchanged()) return 'visitor';
   if (visitor && status?.revocation_token) {
     if (await applyPageSessionRevocation(t, visitor, {id:status.revocation_id!,token:status.revocation_token,owner_account:status.owner_account})) return 'visitor';
-    if (t.db.get('owner_account',null) !== ownerAtRead) return 'visitor';
+    if (!ownershipUnchanged()) return 'visitor';
   }
   // An archived page is dormant, not held: its lifecycle gate (page-archive.ts) decides access.
   // A team-owned page stays active independently of its original creator's personal account.
