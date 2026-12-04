@@ -5,12 +5,16 @@ import { authorityRecord } from '../contract/authority.mjs';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { deriveKeyringKeys, openKeyringBoxes, sessionCasReader } from './keyring.mjs';
 
+async function recoveryEnrollment(session) {
+  return (await session.query('$authority', null)).value?.recovery;
+}
+
 export async function setHomeRecoveryKey(session, key) {
   const policy = await session.authority.query({ kind: 'controllers' });
   if (policy?.threshold !== 1 || !policy.controllers.includes(session.identity.publicKey)) {
     throw Error('A Personal Home manager must change the recovery code.');
   }
-  const active = session.topic('$authority')?.recovery;
+  const active = await recoveryEnrollment(session);
   if ((active?.epoch === policy.epoch ? active.key : null) === key) return;
   const command = { action: 'setRecovery', epoch: policy.epoch, nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))), key };
   const { operation } = await session.authority.endorse({ command, operationId: authorityCommandId(session.logId, command) });
@@ -40,8 +44,8 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
       try { return await work(bytes, keys); } finally { keys.wipe(); }
     } finally { bytes.fill(0); }
   };
-  const activeKit = () => {
-    const kit = session.topic('$authority')?.recovery;
+  const activeKit = async () => {
+    const kit = await recoveryEnrollment(session);
     if (!kit) throw Error('Home recovery is disabled.');
     return kit;
   };
@@ -77,7 +81,7 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
   async function open(seed, inboxOnly = false) {
     return withKit(seed, async (bytes, keys) => {
       await sync();
-      const kit = activeKit(), {publicKey} = session.identity, wrapKey = session.device.wrapKey.publicKey;
+      const kit = await activeKit(), {publicKey} = session.identity, wrapKey = session.device.wrapKey.publicKey;
       const policy = await session.authority.query({kind:'controllers'});
       if (kit.key !== keys.publicKey || kit.epoch !== policy?.epoch) throw Error('This Home recovery code has expired or belongs to a different Home.');
       if (inboxOnly) {
@@ -153,7 +157,7 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
     if (options.passkey) await backup({action: 'save-passkey', enrollment, sealed: await wrapWithPasskey(bytes, options.passkey, enrollment)});
   }
   async function hostedSeed() {
-    const {enrollment} = activeKit();
+    const {enrollment} = await activeKit();
     const attestation = authorityRecord(encodeRecord(await ownerAttestation()));
     const {box} = await backup({action:'open-hosted',enrollment,attestation});
     const wrap = session.device.wrapKey;
@@ -162,7 +166,7 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
   }
 
   async function passkeySeed(prf) {
-    const {enrollment} = activeKit();
+    const {enrollment} = await activeKit();
     const {sealed} = await backup({action:'open-passkey',enrollment});
     if (!/^[0-9a-f]{120}$/u.test(sealed)) throw Error('The passkey recovery copy is invalid.');
     const key = await cipher(prf,enrollment);
@@ -175,7 +179,7 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
       const seed = credential?.hosted ? await hostedSeed()
         : credential?.passkey ? await passkeySeed(credential.passkey) : credential;
       return withKit(seed, async (bytes, keys) => {
-        const kit = activeKit();
+        const kit = await activeKit();
         if (kit.key !== keys.publicKey) throw Error('Enter the recovery code for this Home.');
         await saveMethod(bytes, kit.enrollment, options);
       });
@@ -198,14 +202,14 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
           if (m.publicKey !== keys.publicKey && m.scopes?.includes('keyring:recovery')) await remove(m.publicKey);
         }
         await sync();
-        const { enrollment } = activeKit();
+        const { enrollment } = await activeKit();
         await saveMethod(bytes, enrollment, options);
         session.unlockRecoveryInbox(enrollment, keys.wrapKey.publicKey, keys.wrapKey.privateKey);
       });
     },
     async 'homeRecovery.disable'() {
       await controllers();
-      const prior = session.topic('$authority')?.recovery;
+      const prior = await recoveryEnrollment(session);
       await setHomeRecoveryKey(session, null);
       session.lockRecoveryInbox();
       for (const m of recordedKeyrings()) if (m.scopes?.includes('keyring:recovery')) await remove(m.publicKey);
@@ -217,7 +221,7 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
     'homeRecovery.open': open,
     'homeRecovery.methods': () => backup(),
     async 'homeRecovery.removeHosted'() {
-      await backup({action:'remove-hosted',enrollment:activeKit().enrollment});
+      await backup({action:'remove-hosted',enrollment:(await activeKit()).enrollment});
     },
     'homeRecovery.openHosted': async (inboxOnly = false) => open(await hostedSeed(), inboxOnly),
     'homeRecovery.openPasskey': async (prf, inboxOnly = false) => open(await passkeySeed(prf), inboxOnly),
