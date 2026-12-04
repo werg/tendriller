@@ -18,7 +18,7 @@ export async function pendingAuthorityProposals(session) {
     if (candidate?.updates?.length !== 1 || candidate.updates[0].topic !== '$authority') continue;
     const { core } = await verifySignedOperation(signed);
     if (bytesToHex(core.logId) !== session.logId || core.updates.length !== 1 || core.updates[0].topic !== '$authority') continue;
-    const input = core.updates[0].input ?? core.updates[0].payload;
+    const input = core.updates[0].input;
     if (input?.action !== 'endorse') continue;
     let command;
     try { command = normalizeAuthorityCommand(input.command); } catch { continue; }
