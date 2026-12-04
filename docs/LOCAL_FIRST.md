@@ -39,28 +39,36 @@ A first visit has no local copy. The device is admitted, receives the page keys,
 1. At boot, beside the genesis bootstrap, the device enrolls (its keys and a fresh single-use proof, for the host's attestation) and starts downloading the sealed snapshot. A device that already holds the page's genesis does neither.
 2. While it waits, the device holds the snapshot and, for a device of the page owner's account, the mailbox envelopes the snapshot does not cover, all still ciphertext.
 3. When a member admits it, the host pushes the admitting control op (with the device's sealed lockbox) over the device's open discovery socket, so no control round trip follows.
-4. With the key, the device replays the original history, verifies any candidate snapshot and renders its own derived state. The next host round reconciles its held facts.
+4. With the key and verified application code, a non-paranoid device renders a candidate snapshot immediately. It replays original history in the background and corrects the view if needed. The next host round reconciles its held facts.
 
 See [session bootstrap](SESSION_BOOTSTRAP.md#first-visit-enroll-at-boot-admission-pushed) for the wire details.
 
 ### Independently verified cold starts
 
-A snapshot bundle is a candidate until this device independently replays its covered original
+A snapshot bundle remains a candidate until this device independently replays its covered original
 operations. Neither administrator signatures nor history-admission checkpoints certify state.
-Pending candidates expose `status.snapshot` or `status.controlSnapshot` as `pending-verification`;
-they supply no reads, permissions or derived exports. A mismatch discards the candidate and
-reports `SNAPSHOT_REJECTED`.
+Non-paranoid sessions use saved/received candidates for immediate application queries and SQL views,
+with verified reducer code and controls. The browser owner opens with `backgroundReplay: true`;
+`createLiveView` and browser `query` / `readView` select provisional presentation automatically.
+Paranoid mode keeps verified reads. Native sessions retain verified defaults; UI callers can request
+`{ provisional: true }`, while `{ provisional: false }` explicitly selects verified reads.
 
-Clients retrieve original covered operations from peers or the host's content-addressed history
-archive. Snapshot coverage never suppresses that retrieval. In-process verified frontiers may be
-reused; serialized caches currently replay retained originals before acceptance. This makes first
-visits and cold restarts proportional to history until independently verified incremental reuse
-or an appropriate computation proof is available. See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
+The UI remains editable while `status.presentation === 'provisional'`. `syncState(status, { stale })`
+shows “Checking in background…”. Submission acknowledges durable storage immediately; do not await
+`materialized()` to clear an ordinary editing form during catch-up. Retain the original operation
+identity and draft until its replayed outcome is known. Backdated edits and control changes are not
+projected onto candidate state. A mismatch corrects the view without deleting drafts or signed edits.
 
-Templates use `createLiveView(session, ...)` directly. A returning device may paint its own
-previously derived view from local IndexedDB, explicitly marked stale while the owner opens.
-`syncState(status, { stale })` reports pending verification and history synchronization. A foreign
-candidate never becomes that first-paint view.
+Controls, code installation, permissions, keys, receipts, outgoing messages, observations, snapshots
+and checkpoints still use independently verified state. Provisional views carry
+`basis: { state: 'provisional', control: 'replayed' }` and never become verified persistent caches.
+Existing device-local derived views may paint before the Worker opens, marked stale. Apps that fold
+historical events still need those events; state/SQL queries can use the O(state) candidate directly.
+
+Original covered history is retrieved from peers or the host archive in the background. Snapshot
+coverage never suppresses it. Missing verified application code can still delay the application's
+first execution, and replay cost remains proportional to history even though presentation can proceed.
+See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
 
 #### Host storage and missing history
 

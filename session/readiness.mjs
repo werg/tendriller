@@ -29,7 +29,7 @@
  * `peer`. It follows membership: a viewer made a writer becomes a peer, and back.
  */
 
-export const READINESS_FIELDS = Object.freeze(['access', 'role', 'control', 'state', 'history', 'keys', 'canAuthor', 'fold', 'basis', 'settled', 'waitingHistory', 'excluded']);
+export const READINESS_FIELDS = Object.freeze(['access', 'role', 'control', 'state', 'history', 'keys', 'presentation', 'canAuthor', 'fold', 'basis', 'settled', 'waitingHistory', 'excluded']);
 export const READINESS_EDGES = Object.freeze(['became-reader', 'control-settled', 'state-settled', 'removed']);
 const READS = new Set(['reader', 'writer', 'administrator']);
 const RANK = Object.freeze({ none: 0, awaiting: 0, removed: 0, reader: 1, writer: 2, administrator: 3 });
@@ -105,6 +105,7 @@ export function deriveReadiness(session) {
     state,
     history,
     keys: status.keyState ?? null,
+    presentation: status.presentation ?? 'replayed',
     canAuthor: status.canAuthor !== false,
     fold: deriveFold(status),
     basis: revision?.basis ?? null,

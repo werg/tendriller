@@ -6,10 +6,17 @@ history-admission frontier or matching output hash does not prove that the state
 its operations.
 
 Every recipient replays the original signed operations under the pinned runtime and exact
-evidence context before using foreign state or control membership. A pending candidate exposes
-`status.snapshot` or `status.controlSnapshot` as `pending-verification`; it never supplies reads,
-permissions, derived exports or a new locally verified checkpoint. Pending candidates do not
-pause receipt of revocations or ordinary independent execution. A mismatch discards the candidate.
+evidence context before treating a snapshot as verified computation or using its control membership.
+Non-paranoid browser sessions render candidate application data immediately and apply eligible local
+edits over that provisional view. `status.presentation: 'provisional'` and the read revision's
+`basis.state: 'provisional'` distinguish it; the UI says “Checking in background…” without blocking edits.
+Reducers, source code, releases, permissions, keys, receipts, outgoing messages, derived exports and
+checkpoints still use verified history. Paranoid sessions render verified state only.
+
+A mismatch discards the candidate presentation and rederives from original facts. Local drafts and
+original signed edits are retained. The candidate never replaces the authoritative kernel, never
+suppresses covered-history retrieval, and is never persisted as a verified live-view cache. Pending
+bundles retain `status.snapshot` / `status.controlSnapshot: 'pending-verification'`.
 
 The `snapshotTrust` setting and administrator/sample trust modes have been removed. There is
 one computation-verification rule in all privacy modes. Actual proof-backed state support must
