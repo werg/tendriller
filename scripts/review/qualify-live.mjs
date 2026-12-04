@@ -49,7 +49,7 @@ try {
   // Account-linked setup names the owner from the real OAuth grant (tendrils:create). No owner identity is invented here.
   browser = await chromium.launch();
   context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, ...(!values['no-video'] ? { recordVideo: { dir: join(output, 'video'), size: { width: 1440, height: 1000 } } } : {}) });
-  const authorized = await authorizeReview(context, access); page = authorized.page;
+  const authorized = await authorizeReview(context, access, { step: value => { phase = value; } }); page = authorized.page;
   await page.unrouteAll({ behavior: 'wait' });
   await page.goto('about:blank');
   phase = 'create fixture';
