@@ -160,6 +160,8 @@ describe('public application onboarding', () => {
     expect(html).toContain(`href="${BASE}/agents"`);
     expect(html.match(/firstApp\.release\.archive, \.manifest and \.checksums/g)).toHaveLength(2);
     expect(html).not.toContain("./packages/*.tgz");
+    expect(html.match(/recipe below uses Node 22.15\+ and npm/g)).toHaveLength(2);
+    expect(html.match(/standalone-single-executable-binary-node-sea/g)).toHaveLength(2);
     expect(html).toContain(`${BASE}/api/readiness`);
     expect(html).toContain(`${BASE}/.well-known/tendriller.json`);
     expect(html).not.toContain('you@example.com');
