@@ -5,6 +5,7 @@ import type { Env } from '../env';
 import { HttpError, readBody } from '../http';
 import { escapeHtml } from '../inject';
 import { listAccountPages, listSharedPages } from '../page-lifecycle';
+import { personalHomeId } from '../home-tendrils';
 import { requireWritesOpen } from '../service-state';
 import { provisionHomeWithSteward, resolvePersonalHome } from '../steward';
 import { servicePage } from './ui';
@@ -28,7 +29,13 @@ export function accessSetupUrl(destination: string) {
   return chooser + '?next=' + encodeURIComponent(next === '/' ? '/dashboard' : next);
 }
 
-export function afterSignIn(mode: AccessMode | null, value: string) {
+// Older accounts already chose a Home before access_mode existed. Treat that
+// established choice as Home access without rewriting preferences or recovery.
+export async function effectiveAccessMode(env: Env, account: string, stored: AccessMode | null): Promise<AccessMode | null> {
+  return stored ?? (await personalHomeId(env, account) ? 'unified' : null);
+}
+
+export async function afterSignIn(env: Env, account: string, mode: AccessMode | null, value: string) {
   const next = safeReturn(value);
   const path = new URL(next, 'https://service.invalid').pathname;
   // App access setup must not intercept billing, account recovery or other
@@ -36,7 +43,8 @@ export function afterSignIn(mode: AccessMode | null, value: string) {
   const humanPage = ['/', '/auth/page', '/home', '/fork', '/dashboard'].includes(path)
     || path.startsWith('/invite/');
   if (!humanPage) return next;
-  if (mode === 'unified' || mode === 'separate') return next;
+  const effective = await effectiveAccessMode(env, account, mode);
+  if (effective === 'unified' || effective === 'separate') return next;
   return accessSetupUrl(next);
 }
 
@@ -99,7 +107,7 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
     return redirect(next, name + '=; ' + cookieFlags + '; Max-Age=0');
   }
   if (url.pathname !== chooser) throw new HttpError(404, 'not_found');
-  const mode = await accessMode(env, account);
+  const mode = await effectiveAccessMode(env, account, await accessMode(env, account));
   if (req.method === 'GET') {
     if (mode === 'unified') return redirect(url.searchParams.has('next')
       ? safeReturn(url.searchParams.get('next')) : await accountLanding(env, account));

@@ -4,6 +4,7 @@ import type { Env } from "../src/env";
 import { route } from "../src/router";
 import { authFormAction, hashPassword, pageSessionCookieHeader, readPageSessionCookie, renderAuthControls, verifyPassword } from "../src/accounts/local-auth";
 import { pageUrl } from "../src/urls";
+import { createOwnerPage } from "../src/owner-pages";
 
 const postForm = (url: string, body: Record<string, string>, target: Env, headers?: Record<string, string>) =>
   route(new Request(url, {
@@ -37,6 +38,35 @@ describe("local dev and self-hosted password sign-in", () => {
     expect((await get("/dashboard")).headers.get("Location")).toBe("/dashboard/pages");
     expect(await (await get("/dashboard/home")).json()).toMatchObject({home:{account:null}});
     expect(await (await get("/dashboard/pages")).text()).toContain("Set up Personal Home");
+  });
+
+  it("does not show access setup to an existing Personal Home account with no saved access preference", async () => {
+    const origin = "http://localhost:8787";
+    const local: Env = { ...env, PUBLIC_BASE: origin, LOCAL_DEV_AUTH: "1" };
+    const email = "legacy-home@localhost";
+    const signIn = (return_to: string) => postForm(origin + "/auth/local", {email, return_to}, local);
+    const start = await signIn("/dashboard");
+    expect(start.headers.get("Location")).toBe("/dashboard/access?next=%2Fdashboard");
+    const cookie = start.headers.get("Set-Cookie")!.split(";")[0]!;
+    const visit = (path: string, nav = false) => route(new Request(new URL(path, origin), {
+      headers: {Cookie:cookie, ...(nav && {"Sec-Fetch-Mode":"navigate","Sec-Fetch-Dest":"document"})},
+    }), local);
+    const account = await env.ACCOUNTS.prepare("SELECT id, access_mode FROM accounts WHERE email=?").bind(email)
+      .first<{id:string;access_mode:string|null}>();
+    expect(account?.access_mode).toBeNull();
+    const [home, page] = await Promise.all([
+      createOwnerPage(local, account!.id, {name:"Existing Personal Home"}),
+      createOwnerPage(local, account!.id, {name:"Requested Tendril"}),
+    ]);
+    await env.ACCOUNTS.prepare("INSERT INTO home_tendrils (scope_kind, scope_id, tendril_id, set_by_account, updated_at) VALUES ('account', ?, ?, ?, ?)")
+      .bind(account!.id, home.id, account!.id, Date.now()).run();
+    const target = new URL(page.open_url!).pathname + new URL(page.open_url!).search;
+    expect((await signIn(target)).headers.get("Location")).toBe(target);
+    expect((await visit(target, true)).headers.get("Location")).toContain("/_tendril/auth/session?code=");
+    expect((await visit("/dashboard/access?next="+encodeURIComponent(target))).headers.get("Location")).toBe(target);
+    expect((await env.ACCOUNTS.prepare("SELECT access_mode FROM accounts WHERE id=?").bind(account!.id).first("access_mode"))).toBeNull();
+    await env.ACCOUNTS.prepare("UPDATE accounts SET access_mode='setting-up' WHERE id=?").bind(account!.id).run();
+    expect((await signIn(target)).headers.get("Location")).toBe("/dashboard/access?next="+encodeURIComponent(target));
   });
 
   it("allows no-password local dev sign-in on localhost and fails closed on non-loopback origins", async () => {
