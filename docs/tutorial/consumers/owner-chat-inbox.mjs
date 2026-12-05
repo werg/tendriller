@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { digest, eligibleOwnerChat, readCheckpoint, saveCheckpoint } from './owner-chat-receipts.mjs';
@@ -5,10 +6,29 @@ import { digest, eligibleOwnerChat, readCheckpoint, saveCheckpoint } from './own
 const issue = (code, message = code) => Object.assign(Error(message), { code });
 const phase = value => console.error('inbox-phase', new Date().toISOString(), value);
 
+/** A slug and ID must not create parallel receipt sets for the same retained page. */
+export async function resolveInbox(workspace, pageRef, root) {
+  const page = await workspace.page(pageRef);
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(page.id)) throw issue('INBOX_IDENTITY_UNAVAILABLE');
+  return { page: page.id, checkpoint: join(root, page.id) };
+}
+
+async function catchUp(synchronizeHost, session, peers, signal) {
+  signal.throwIfAborted();
+  const stopped = Promise.withResolvers();
+  const subscription = addAbortListener(signal, () => stopped.reject(signal.reason));
+  try {
+    const round = await Promise.race([Promise.resolve().then(() => synchronizeHost(session, peers)), stopped.promise]);
+    signal.throwIfAborted();
+    if (round?.control?.converged !== true || round?.mailbox?.converged !== true)
+      throw issue('INBOX_HOST_NOT_SYNCED');
+  } finally { subscription[Symbol.dispose](); }
+}
+
 /** Reconcile only the explicitly selected, locally retained native page. */
 export async function readOwnerInbox({ workspace, page, mode, checkpoint, transportMode = 'auto',
   waitMs = 0, deadline = Date.now() + waitMs + 22_000,
-  trace = () => {}, signal: outerSignal, rescanMs = 5000 }) {
+  trace = () => {}, signal: outerSignal, rescanMs = 5000, synchronizeHost }) {
   if (!['init', 'check', 'wait'].includes(mode)) throw issue('INBOX_ARGUMENT_INVALID');
   const previous = mode === 'init' ? null : readCheckpoint(join(checkpoint, 'checkpoint.json'));
   if (previous && (!/^[a-f0-9]{64}$/.test(previous.identity) || !Array.isArray(previous.seen)))
@@ -28,6 +48,8 @@ export async function readOwnerInbox({ workspace, page, mode, checkpoint, transp
     const module = await workspace.pageModule({ slug: context.page.slug });
     owned = await module.openPage(context);
     const session = owned.session;
+    trace('host-catch-up');
+    await catchUp(synchronizeHost, session, context.host.peers, signal);
     const seen = new Set(previous?.seen ?? []);
     const sample = async () => {
       signal.throwIfAborted();
@@ -35,7 +57,7 @@ export async function readOwnerInbox({ workspace, page, mode, checkpoint, transp
       const { receipts } = eligibleOwnerChat(info, { ...inbox, applicationId: app }, admission);
       return [...receipts].filter(receipt => !seen.has(receipt));
     };
-    const stopAt = Math.min(Date.now() + waitMs, deadline - 6500);
+    const stopAt = Math.min(Date.now() + waitMs, deadline - 12_000);
     let source = mode === 'check' ? 'retry' : 'initial';
     let fresh = await sample();
     if (mode === 'init') {
@@ -55,6 +77,12 @@ export async function readOwnerInbox({ workspace, page, mode, checkpoint, transp
         if (!probe.aborted) throw error;
       }
       fresh = await sample();
+    }
+    if (!fresh.length && mode === 'wait') {
+      // An empty window is meaningful only after an authoritative retained read.
+      await catchUp(synchronizeHost, session, context.host.peers, signal);
+      fresh = await sample();
+      source = 'final';
     }
     trace(fresh.length ? source + '-match' : 'empty');
     return { new: fresh };
@@ -89,15 +117,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   process.once('SIGTERM', interrupt);
   try {
     const options = parseInboxArgs(process.argv.slice(2));
-    const checkpoint = join(process.cwd(), '.tendriller', 'owner-chat-inbox', options.page);
+    const { openWorkspace } = await import('@tendriller/tools/workspace');
+    const workspace = await openWorkspace({ root: process.cwd() });
+    const target = await resolveInbox(workspace, options.page, join(process.cwd(), '.tendriller', 'owner-chat-inbox'));
     if (options.mode === 'ack') {
-      acknowledge(checkpoint, options.arg);
+      acknowledge(target.checkpoint, options.arg);
       console.log('Checkpoint advanced.');
     } else {
-      const { openWorkspace } = await import('@tendriller/tools/workspace');
-      const workspace = await openWorkspace({ root: process.cwd() });
+      const { synchronizeHost } = await import('@tendriller/core/host-sync');
       const limit = Number(process.env.TENDRIL_LISTENER_DEADLINE_EPOCH) * 1000;
-      console.log(JSON.stringify(await readOwnerInbox({ ...options, workspace, checkpoint,
+      console.log(JSON.stringify(await readOwnerInbox({ ...options, ...target, workspace, synchronizeHost,
         ...(limit > 0 ? { deadline: limit } : {}), signal: abort.signal, trace: phase })));
     }
   } catch (error) {

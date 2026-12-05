@@ -107,7 +107,7 @@ test('owner chat receipts reject outsiders and do not contain private content', 
 });
 
 
-const { acknowledge, parseInboxArgs, readOwnerInbox } = await import('../../docs/tutorial/consumers/owner-chat-inbox.mjs');
+const { acknowledge, parseInboxArgs, readOwnerInbox, resolveInbox } = await import('../../docs/tutorial/consumers/owner-chat-inbox.mjs');
 
 function ownerFixture(t) {
   const checkpoint = mkdtempSync(join(tmpdir(), 'tendril-direct-inbox-'));
@@ -116,17 +116,20 @@ function ownerFixture(t) {
     subject: 'device', accountId: 'owner', attestation: { payload: { publicKey: 'key' } },
   } } } } } };
   const chat = operationId => ({ channel: 'chat', author: 'key', operationId, text: 'not sent' });
-  let messages = [chat('old')], id = 'page', nextChange = null, opens = 0, closes = 0, transport;
+  const converged = { control: { converged: true }, mailbox: { converged: true } };
+  let messages = [chat('old')], id = 'page', nextChange = null, opens = 0, closes = 0, queries = 0, transport;
+  let sync = async () => converged;
   const session = {
-    async query(topic) { return topic === 'agentFeed' ? { value: { messages } } : admission; },
+    async query(topic) { queries++; return topic === 'agentFeed' ? { value: { messages } } : admission; },
     async *changes({ signal }) {
       if (nextChange) { const advance = nextChange; nextChange = null; if (advance()) yield {}; return; }
       await delay(50, null, { signal });
     },
   };
   const workspace = {
+    async page(ref) { return { id: ref === 'example' ? id : ref }; },
     async pageContext(ref, { transportMode }) {
-      assert.equal(ref, 'example');
+      assert(ref === 'example' || ref === 'page');
       transport = transportMode;
       return { host: { async info() { return { id, owner_account_id: 'owner' }; } },
         page: { id, applicationId: 'app', slug: ref } };
@@ -136,10 +139,13 @@ function ownerFixture(t) {
     },
   };
   return {
-    checkpoint, run: (mode, extra={}) => readOwnerInbox({ workspace, page: 'example', mode, checkpoint, ...extra }),
+    checkpoint, workspace, run: (mode, extra={}) => readOwnerInbox({ workspace, page: 'example', mode,
+      checkpoint, synchronizeHost: (...args) => sync(...args), ...extra }),
     add(op) { messages = [...messages, chat(op)]; },
     onChange(fn) { nextChange = fn; },
     changeIdentity() { id = 'replacement'; },
+    onSync(fn) { sync = () => fn(converged); },
+    queries: () => queries,
     opened: () => opens, closed: () => closes, transport: () => transport,
   };
 }
@@ -172,7 +178,7 @@ test('native change exits early in the same process, distinct from startup or re
   const trace = [];
   const result = await f.run('wait', { waitMs: 2000, trace: value => trace.push(value) });
   assert.equal(result.new.length, 1);
-  assert.deepEqual(trace, ['opening', 'listening', 'watch-match']);
+  assert.deepEqual(trace, ['opening', 'host-catch-up', 'listening', 'watch-match']);
   assert.equal(f.opened(), f.closed());
 });
 
@@ -190,4 +196,52 @@ test('stock adapter exposes relay selection, keeps auto as default, and rejects 
   assert.equal(parseInboxArgs(['example', '--transport', 'relay', 'check', '0']).transportMode, 'relay');
   assert.throws(() => parseInboxArgs(['example', '--transport', 'old-reader', 'wait', '270']), { code: 'INBOX_ARGUMENT_INVALID' });
   assert.throws(() => parseInboxArgs(['example', 'wait', '271']), { code: 'INBOX_ARGUMENT_INVALID' });
+});
+
+
+test('slug and canonical page ID share one retained checkpoint', async t => {
+  const f = ownerFixture(t);
+  const a = await resolveInbox(f.workspace, 'example', f.checkpoint);
+  const b = await resolveInbox(f.workspace, 'page', f.checkpoint);
+  assert.deepEqual(a, b);
+  assert.notDeepEqual(a, await resolveInbox(f.workspace, 'another', f.checkpoint));
+  await f.run('init', a);
+  f.add('alias');
+  const [receipt] = (await f.run('check', b)).new;
+  acknowledge(a.checkpoint, receipt);
+  assert.deepEqual(await f.run('check', b), { new: [] });
+});
+
+test('init and retained checks wait for the host, never baseline an unsynced local projection', async t => {
+  const f = ownerFixture(t);
+  f.onSync(() => ({ control: { converged: true }, mailbox: { converged: false } }));
+  await assert.rejects(f.run('init'), { code: 'INBOX_HOST_NOT_SYNCED' });
+  assert.equal(f.queries(), 0);
+  assert(!existsSync(join(f.checkpoint, 'checkpoint.json')));
+  f.onSync(round => { f.add('previously-offline'); return round; });
+  await f.run('init');
+  f.onSync(round => round);
+  assert.deepEqual(await f.run('check'), { new: [] });
+  f.onSync(round => { f.add('since-init'); return round; });
+  assert.equal((await f.run('check')).new.length, 1);
+});
+
+test('slow host catch-up is bounded, cleans up, and never creates a baseline', async t => {
+  const f = ownerFixture(t);
+  f.onSync(() => new Promise(() => {}));
+  await assert.rejects(f.run('init', { deadline: Date.now() + 1520 }), { code: 'INBOX_TIMEOUT' });
+  assert.equal(f.queries(), 0);
+  assert.equal(f.opened(), f.closed());
+  assert(!existsSync(join(f.checkpoint, 'checkpoint.json')));
+});
+
+test('an otherwise empty listening window checks retained history again before returning', async t => {
+  const f = ownerFixture(t);
+  await f.run('init');
+  let syncs = 0;
+  f.onSync(round => { if (++syncs === 2) f.add('near-close'); return round; });
+  const trace = [];
+  assert.equal((await f.run('wait', { waitMs: 8, trace: value => trace.push(value) })).new.length, 1);
+  assert.equal(syncs, 2);
+  assert.equal(trace.at(-1), 'final-match');
 });

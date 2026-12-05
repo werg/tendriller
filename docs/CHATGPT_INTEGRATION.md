@@ -48,7 +48,13 @@ it cannot wake the conversation between runs. Empty checks stay silent.
    `tendril agent run` or attaching to a local socket. It returns receipt
    references, not chat text. Other Linux hosts can opt into the same adapter.
    Run `init` once after the owner has claimed and opened the page; this skips
-   the existing inbox history. Use the shipped starter's Node dependencies,
+   the existing inbox history. The reader verifies retained host state before
+   baselining or reporting an empty inbox. Slug and page-ID references use a
+   single checkpoint keyed by the registered page ID.
+   If a pre-release build used a slug-keyed checkpoint, with the watch locked,
+   move that checkpoint directory to the verified page ID without changing its
+   contents. Do not initialize a fresh checkpoint on top of unhandled work.
+   Use the shipped starter's Node dependencies,
    Bash, GNU date/timeout, and util-linux flock.
 
    ```sh
@@ -85,7 +91,7 @@ it cannot wake the conversation between runs. Empty checks stay silent.
    materialized changes and before closing; use a bounded rescan to cover a
    missed local notification or a closed watcher. Respect the remaining
    deadline after startup. The stock adapter's private timestamped stderr
-   distinguishes startup, watcher, periodic recheck, and retry results; it never
+   distinguishes startup, watcher, periodic recheck, final sync, and retry results; it never
    includes message contents. A startup match proves catch-up, not live delivery.
    Keep the app's read and handled checkpoints separate. Return only
    authorized matches, preferably opaque receipt references, not private text.
