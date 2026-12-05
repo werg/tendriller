@@ -18,10 +18,23 @@ async function catchUp(synchronizeHost, session, peers, signal) {
   const stopped = Promise.withResolvers();
   const subscription = addAbortListener(signal, () => stopped.reject(signal.reason));
   try {
-    const round = await Promise.race([Promise.resolve().then(() => synchronizeHost(session, peers)), stopped.promise]);
+    const synchronize = () => Promise.race([
+      Promise.resolve().then(() => synchronizeHost(session, peers)), stopped.promise,
+    ]);
+    const converged = round => round?.control?.converged === true && round?.mailbox?.converged === true;
+    const missing = round => (round.control.unavailable?.length ?? 0) > 0 ||
+      (round.mailbox.unavailable?.length ?? 0) > 0;
+    let round = await synchronize();
     signal.throwIfAborted();
-    if (round?.control?.converged !== true || round?.mailbox?.converged !== true)
-      throw issue('INBOX_HOST_NOT_SYNCED');
+    if (!converged(round)) throw issue('INBOX_HOST_NOT_SYNCED');
+    if (missing(round)) {
+      // The first retained round can pull archive segments after reporting
+      // unavailable IDs. Reconcile again before classifying a history gap.
+      round = await synchronize();
+      signal.throwIfAborted();
+      if (!converged(round)) throw issue('INBOX_HOST_NOT_SYNCED');
+      if (missing(round)) throw issue('INBOX_HISTORY_UNAVAILABLE');
+    }
   } finally { subscription[Symbol.dispose](); }
 }
 

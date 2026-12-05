@@ -245,3 +245,30 @@ test('an otherwise empty listening window checks retained history again before r
   assert.equal(syncs, 2);
   assert.equal(trace.at(-1), 'final-match');
 });
+
+test('converged scopes with required unavailable facts cannot create a baseline or false empty result', async t => {
+  const f = ownerFixture(t);
+  const unavailable = { control: { converged: true }, mailbox: { converged: true, unavailable: ['unserved-envelope'] } };
+  f.onSync(() => unavailable);
+  await assert.rejects(f.run('init'), { code: 'INBOX_HISTORY_UNAVAILABLE' });
+  assert.equal(f.queries(), 0);
+  assert(!existsSync(join(f.checkpoint, 'checkpoint.json')));
+  f.onSync(round => round);
+  await f.run('init');
+  f.onSync(() => unavailable);
+  await assert.rejects(f.run('check'), { code: 'INBOX_HISTORY_UNAVAILABLE' });
+});
+
+test('one reconciliation after archive recovery accepts a now-complete projection', async t => {
+  const f = ownerFixture(t);
+  let rounds = 0;
+  f.onSync(round => {
+    if (++rounds === 1) return { ...round, control: { converged: true, unavailable: ['archived-op'] } };
+    f.add('archived-old');
+    return round;
+  });
+  assert.deepEqual(await f.run('init'), { initialized: true });
+  assert.equal(rounds, 2);
+  f.onSync(round => round);
+  assert.deepEqual(await f.run('check'), { new: [] });
+});
