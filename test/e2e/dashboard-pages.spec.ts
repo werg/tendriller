@@ -60,7 +60,7 @@ async function saveRecoveryCode(dialog: Locator) {
   await dialog.getByRole('button', {name:'I saved my code'}).click();
 }
 
-for (const choice of ['home', 'separate', 'passkey', 'code'] as const) {
+for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey', 'code'] as const) {
   test(`new account returns to its agent's Tendril after choosing ${choice} access`, async ({page}) => {
     test.setTimeout(120_000);
     const email = `first-${choice}@example.test`;
@@ -109,6 +109,11 @@ for (const choice of ['home', 'separate', 'passkey', 'code'] as const) {
         } else {
           await page.reload();
           await expect(account).toBeVisible({timeout:25_000});
+          if (choice === 'home-without-setup-cookie') {
+            const setupCookie = /^(__Host-home-setup-|home_setup_local_)/;
+            expect((await page.context().cookies(SERVICE)).some(cookie => setupCookie.test(cookie.name))).toBe(true);
+            await page.context().clearCookies({name:setupCookie});
+          }
           saveStart = Date.now();
           await account.click();
         }
