@@ -20,7 +20,7 @@ const DELIVERY_PROMPT = [
   '   For agent-created data, start npm run agent for browser admission. Browser-first changes who creates the data, not whether the agent listens.',
   '6. For interactive pages, connect a real agent receive route by default unless the user opts out or the app is clearly static or passive.',
   '   Listen for requests addressed to you and app-defined meaningful updates, not every edit. Follow the conversation delivery guide below for the active host: use the supported live route, an authorized scheduled listener, or on-demand catch-up. Test a real page event reaching its intended destination; a running process or published URL does not prove receipt.',
-  '   ChatGPT Dot: if native wake is unavailable, follow the Dot setup link below. Prepare an authorized bounded schedule if supported; otherwise connect on-demand catch-up. Finish and test receipt after owner sign-in and page admission. Do not promise push between runs.',
+  '   Identify your current harness, then open its setup guide in the harness routing section below before choosing a listener. Use hooks, a bridge, or a supervised worker only when this harness actually supports it. A ChatGPT Dot may use authorized scheduled checks; a pull-only MCP host catches up on demand. Do not promise push where the host cannot wake a turn. Finish and test receipt after owner sign-in and receiver admission.',
   '   Send the ready open_url (or page_url) with the security choice, actual listening coverage and any setup still pending. I will sign in with GitHub or Google. If sign-in or approval is required for verification, say so and give the next step.',
 ] as const;
 
@@ -68,7 +68,7 @@ export function buildAgentPrompt(
     `- Central Project Command Center for multi-agent coding repos (shared DB, channels, worktrees, plans, machines): ${base}/docs/PROJECT_HUB.md`,
     `- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): ${base}/docs/SESSION_PAGES.md`,
     `- State models & delivery checklist: ${base}/docs/STATE_MODELS.md | ${base}/docs/AGENT_DELIVERY.md`,
-    `- Conversation delivery: ${base}/docs/CONVERSATION_DELIVERY.md`,
+    `- Harness-specific listening setup: ${base}/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup`,
     `- ChatGPT Dot setup: ${base}/docs/CHATGPT_INTEGRATION.md#scheduled-listener-for-dots`,
     `- Doc index: ${base}/llms.txt`,
   ].join("\n");
@@ -1016,7 +1016,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       '- Central Project Command Center for multi-agent coding repos (shared DB, channels, worktrees, plans, machines): '+b+'/docs/PROJECT_HUB.md',
       '- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): '+b+'/docs/SESSION_PAGES.md',
       '- State models & delivery checklist: '+b+'/docs/STATE_MODELS.md | '+b+'/docs/AGENT_DELIVERY.md',
-      '- Conversation delivery: '+b+'/docs/CONVERSATION_DELIVERY.md',
+      '- Harness-specific listening setup: '+b+'/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup',
       '- ChatGPT Dot setup: '+b+'/docs/CHATGPT_INTEGRATION.md#scheduled-listener-for-dots',
       '- Doc index: '+b+'/llms.txt',
     ].join('\\n');
