@@ -32,7 +32,15 @@ interactive assistant. Match `consumerId` and request topic as well as the peer
 in the browser. Use the [runnable request worker](AGENT_REQUESTS.md#run-a-supervised-consumer-with-a-handled-checkpoint)
 for a supervised loop with durable handling/checkpoint evidence.
 
-## An existing conversation
+## Agent receipt for interactive pages
+
+Set up a receive route by default unless the user opts out or the app is clearly
+static or passive. Listen for requests addressed to the agent and app-defined,
+user-relevant events, not every edit or sensor sample. Browser-first genesis
+does not opt the page out of listening. Prepare all authorized setup before
+handoff; if owner sign-in or a grant is required, report receipt as pending and
+name the next action. Use on-demand catch-up when that's the strongest supported
+route; don't describe it as a listener running in the background.
 
 Read [same-conversation delivery](CONVERSATION_DELIVERY.md), available through
 `tendril_guide` with `topic: "conversation"`, during setup. It maps actual host
@@ -61,7 +69,8 @@ Provide the ready page link (`open_url`, else `page_url`) and concise evidence:
 - A second genuinely separate profile/device shown waiting, then admitted with a **New device signed in** notice on the first; both replicas converge from authenticated operations. Remove device stops it receiving new changes under the rotated key.
 - Authenticated peer retention evidence, separately from execution. History admission is `open` (the default), pending, verified finalized, or excluded as actually observed; never report fake finality.
 - Late earlier state/schema/outcome revisions and preserved draft/focus/deep links.
-- Actual browser and optional agent-program/provider lifetimes, private-state resume path and explicit untested boundaries.
+- Actual browser and agent-program/provider lifetimes, private-state resume path and explicit untested boundaries.
+- Agent receipt for the in-scope events: actual destination, live/scheduled/on-demand coverage, and a real event observed there (including the handled receipt or reply where supported). Say what remains pending, unavailable or opted out and how to finish or resume. An owner process, browser admission, and sync are not this evidence.
 
 No plaintext keys/private host handles enter authored assets, screenshots or shared reports. Production deployment is a separate action. When blocked, name the exact prerequisite and next action from [troubleshooting](TROUBLESHOOTING.md), complete safe setup already possible, and report the missing verification honestly.
 

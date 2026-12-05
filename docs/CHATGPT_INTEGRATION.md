@@ -29,11 +29,25 @@ agent's Node/process capabilities and name a concrete handoff when unavailable.
 
 ## Scheduled listener for Dots
 
-Use a bounded scheduled listener by default **when the user wants ongoing
-delivery, the selected Dot has a retained Linux workspace and a confirmed
-scheduler, and native same-conversation wake is unavailable**. The host still
-starts every scheduled turn. The listener can return early within that turn;
-it cannot wake the conversation between runs. Empty checks stay silent.
+A Dot creating an interactive page should set up agent receipt by default unless
+the user opts out or the page is clearly static or passive. Scope receipt to
+addressed requests and the app's meaningful updates. Use a bounded scheduled
+listener if ongoing checks are authorized for the exact page and conversation,
+the Dot has a retained Linux workspace and a confirmed scheduler, and native
+same-conversation wake is unavailable. Otherwise set up the supported
+on-demand catch-up path and report its limits. The host still starts every
+scheduled turn. The listener can return early within that turn; it cannot wake
+the conversation between runs. Empty checks stay silent.
+
+**Before sharing a new page:** prepare the page-scoped driver, intended private
+conversation and supported schedule or inbox fallback. **After the owner signs
+in and opens the page:** finish receiver admission, initialize the inbox
+checkpoint once, activate the authorized route and verify a fresh event. If
+first sign-in is still pending, tell the user that the page is published but
+agent receipt is not yet active. With no scheduler, use an authorized
+`read_application_events` / `agent_feed` or the retained native inbox from a
+user-started turn; where supported, `open_tendriller_inbox` offers **Handle in
+this chat**. It is not a background listener.
 
 1. Agree on the private page, exact existing conversation, authorized events,
    and how long a message may wait. Start at **five minutes** if the host

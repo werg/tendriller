@@ -1,10 +1,30 @@
 # Connect requests to the same agent conversation
 
-Use this guide when a user asks one existing conversation to handle requests
-from one or several Tendriller pages during and after its current turn. Read it during
-setup through `tendril_guide` with `topic: "conversation"`. A connected native
-participant, forwarded event, accepted steer/queue or terminal line does not establish
-that the intended conversation can receive another turn.
+For every interactive page you create, connect an agent receive route by default.
+Skip agent receipt only if the user opts out or the app is clearly static or
+passive and has no agent-facing events. Browser-first initialization changes
+who creates the page data, not whether the agent listens. Read this guide during
+setup through `tendril_guide` with `topic: "conversation"`.
+
+1. Choose what is meant for the agent: direct requests addressed to it and
+   app-defined, user-relevant updates. Use the authorized page, intended
+   destination, and narrow event filters. Routine edits, sync traffic, sensor
+   streams and other private content do not become notifications by default.
+2. Connect the strongest supported and authorized route: live when available,
+   an authorized bounded schedule otherwise, or on-demand inbox catch-up when
+   the host cannot wake the conversation. These are different promises. The
+   default does not authorize a new grant, a host-trusted integration, an
+   indefinite schedule, or delivery to another destination.
+3. Exercise a fresh representative page event and observe it at the intended
+   receiver, not just at the transport, with a receipt or handling evidence
+   appropriate to the app. If sign-in, a grant or runtime support is missing,
+   keep the receiver pending and give the user the concrete next step. Do not
+   silently call an interactive page fully connected.
+
+Publishing, an online native participant, a forwarded event, an accepted
+steer/queue or a terminal line does not establish that the intended conversation
+can receive another turn. Claim idle wake only after the live qualification
+procedure below observes it in the actual host.
 
 Keep three lifetimes separate:
 

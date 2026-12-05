@@ -162,6 +162,11 @@ describe('public application onboarding', () => {
     expect(html).not.toContain("./packages/*.tgz");
     expect(html.match(/recipe below uses Node 22.15\+ and npm/g)).toHaveLength(2);
     expect(html.match(/standalone-single-executable-binary-node-sea/g)).toHaveLength(2);
+    expect(html.match(/connect a real agent receive route by default/g)).toHaveLength(2);
+    expect(html.match(/Browser-first changes who creates the data, not whether the agent listens/g)).toHaveLength(2);
+    expect(html.match(/a running process or published URL does not prove receipt/g)).toHaveLength(2);
+    expect(html).toContain(`${BASE}/docs/CONVERSATION_DELIVERY.md`);
+    expect(html.match(/CHATGPT_INTEGRATION\.md#scheduled-listener-for-dots/g)).toHaveLength(2);
     expect(html).toContain(`${BASE}/api/readiness`);
     expect(html).toContain(`${BASE}/.well-known/tendriller.json`);
     expect(html).not.toContain('you@example.com');

@@ -13,6 +13,17 @@ const PAGE_CREATION_PROMPT = [
   '   Customize pages/<slug>/: keep structured/growing data in chronolog/sql or chronolog:sqlite (with chronolog/rls write rules) and use createLiveView + separate local drafts in the UI.',
 ] as const;
 
+// Share the handoff contract between the initial prompt and the interactive builder.
+const DELIVERY_PROMPT = [
+  '5. Initialize & publish BEFORE asking me to sign in:',
+  '   npm run init -- <slug> && npm run deploy -- <slug>',
+  '   For agent-created data, start npm run agent for browser admission. Browser-first changes who creates the data, not whether the agent listens.',
+  '6. For interactive pages, connect a real agent receive route by default unless the user opts out or the app is clearly static or passive.',
+  '   Listen for requests addressed to you and app-defined meaningful updates, not every edit. Follow the conversation delivery guide below for the active host: use the supported live route, an authorized scheduled listener, or on-demand catch-up. Test a real page event reaching its intended destination; a running process or published URL does not prove receipt.',
+  '   ChatGPT Dot: if native wake is unavailable, follow the Dot setup link below. Prepare an authorized bounded schedule if supported; otherwise connect on-demand catch-up. Finish and test receipt after owner sign-in and page admission. Do not promise push between runs.',
+  '   Send the ready open_url (or page_url) with the security choice, actual listening coverage and any setup still pending. I will sign in with GitHub or Google. If sign-in or approval is required for verification, say so and give the next step.',
+] as const;
+
 function shellOwnerArg(email: string): string {
   return SAFE_SHELL_ARG_RE.test(email) ? email : `'${email.replace(/'/g, "'\\''")}'`;
 }
@@ -48,9 +59,7 @@ export function buildAgentPrompt(
     `   - Direct: npx tendril workspace init --service ${base} --owner ${ownerArg} --handle <handle>`,
     `   - Account-linked MCP (${base}/mcp): run \`npx tendril workspace key --service ${base} --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`npx tendril workspace adopt --service ${base} --credential .tendriller/register-agent-result.json\``,
     ...PAGE_CREATION_PROMPT,
-    `5. Initialize, publish & run BEFORE asking me to sign in:`,
-    `   npm run init -- <slug> && npm run deploy -- <slug>`,
-    `   Start \`npm run agent\` so my browser is admitted automatically on sign-in, then reply with the ready open_url (or page_url) and a brief note on the security choice. I will sign in with GitHub or Google on any device.`,
+    ...DELIVERY_PROMPT,
     ``,
     `Markdown docs (fetch over HTTP only if needed):`,
     `- Build walkthrough & install script: ${base}/docs/BUILD_AN_APP.md`,
@@ -59,6 +68,8 @@ export function buildAgentPrompt(
     `- Central Project Command Center for multi-agent coding repos (shared DB, channels, worktrees, plans, machines): ${base}/docs/PROJECT_HUB.md`,
     `- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): ${base}/docs/SESSION_PAGES.md`,
     `- State models & delivery checklist: ${base}/docs/STATE_MODELS.md | ${base}/docs/AGENT_DELIVERY.md`,
+    `- Conversation delivery: ${base}/docs/CONVERSATION_DELIVERY.md`,
+    `- ChatGPT Dot setup: ${base}/docs/CHATGPT_INTEGRATION.md#scheduled-listener-for-dots`,
     `- Doc index: ${base}/llms.txt`,
   ].join("\n");
 }
@@ -951,6 +962,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     base: publicBase.replace(/\/+$/, ""),
     hint: h.start.promptHint,
     pageCreationPrompt: PAGE_CREATION_PROMPT,
+    deliveryPrompt: DELIVERY_PROMPT,
   }).replace(/</g, "\\u003c");
 
   const script = `<script>
@@ -995,17 +1007,17 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       '   - Direct: npx tendril workspace init --service '+b+' --owner '+ownerArg+' --handle <handle>',
       '   - Account-linked MCP ('+b+'/mcp): run \`npx tendril workspace key --service '+b+' --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`npx tendril workspace adopt --service '+b+' --credential .tendriller/register-agent-result.json\`',
       ...cfg.pageCreationPrompt,
-      '5. Initialize, publish & run BEFORE asking me to sign in:',
-      '   npm run init -- <slug> && npm run deploy -- <slug>',
-      '   Start \`npm run agent\` so my browser is admitted automatically on sign-in, then reply with the ready open_url (or page_url) and a brief note on the security choice. I will sign in with GitHub or Google on any device.',
+      ...cfg.deliveryPrompt,
       '',
       'Markdown docs (fetch over HTTP only if needed):',
       '- Build walkthrough & install script: '+b+'/docs/BUILD_AN_APP.md',
       '- Native CLI guide (no Node/npm): '+b+'/docs/tools/CLI.md#standalone-single-executable-binary-node-sea',
       '- Capabilities (UI, SQL, camera, voice, sensors): '+b+'/docs/CAPABILITIES.md',
-      '- Central Project Command Center for multi-agent coding repos: '+b+'/docs/PROJECT_HUB.md',
+      '- Central Project Command Center for multi-agent coding repos (shared DB, channels, worktrees, plans, machines): '+b+'/docs/PROJECT_HUB.md',
       '- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): '+b+'/docs/SESSION_PAGES.md',
       '- State models & delivery checklist: '+b+'/docs/STATE_MODELS.md | '+b+'/docs/AGENT_DELIVERY.md',
+      '- Conversation delivery: '+b+'/docs/CONVERSATION_DELIVERY.md',
+      '- ChatGPT Dot setup: '+b+'/docs/CHATGPT_INTEGRATION.md#scheduled-listener-for-dots',
       '- Doc index: '+b+'/llms.txt',
     ].join('\\n');
     if(emailEl)emailEl.setAttribute('aria-invalid',em.state==='invalid'?'true':'false');
