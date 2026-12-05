@@ -1,10 +1,30 @@
 # Connect requests to the same agent conversation
 
-Use this guide when a user asks one existing conversation to handle requests
-from one or several Tendriller pages during and after its current turn. Read it during
-setup through `tendril_guide` with `topic: "conversation"`. A connected native
-participant, forwarded event, accepted steer/queue or terminal line does not establish
-that the intended conversation can receive another turn.
+For every interactive page you create, connect an agent receive route by default.
+Skip agent receipt only if the user opts out or the app is clearly static or
+passive and has no agent-facing events. Browser-first initialization changes
+who creates the page data, not whether the agent listens. Read this guide during
+setup through `tendril_guide` with `topic: "conversation"`.
+
+1. Choose what is meant for the agent: direct requests addressed to it and
+   app-defined, user-relevant updates. Use the authorized page, intended
+   destination, and narrow event filters. Routine edits, sync traffic, sensor
+   streams and other private content do not become notifications by default.
+2. Connect the strongest supported and authorized route: live when available,
+   an authorized bounded schedule otherwise, or on-demand inbox catch-up when
+   the host cannot wake the conversation. These are different promises. The
+   default does not authorize a new grant, a host-trusted integration, an
+   indefinite schedule, or delivery to another destination.
+3. Exercise a fresh representative page event and observe it at the intended
+   receiver, not just at the transport, with a receipt or handling evidence
+   appropriate to the app. If sign-in, a grant or runtime support is missing,
+   keep the receiver pending and give the user the concrete next step. Do not
+   silently call an interactive page fully connected.
+
+Publishing, an online native participant, a forwarded event, an accepted
+steer/queue or a terminal line does not establish that the intended conversation
+can receive another turn. Claim idle wake only after the live qualification
+procedure below observes it in the actual host.
 
 Keep three lifetimes separate:
 
@@ -20,6 +40,19 @@ point-person conversation. A receiver can serve all approved pages, with separat
 checkpoints for each application/history and unchanged event filters.
 
 ## Qualify the host during setup
+
+Identify your current harness, then open its setup guide before choosing a
+listener. Use the actual host capabilities and permissions, not the product
+name alone:
+
+| Harness or runtime | Start with |
+| --- | --- |
+| Codex | [Codex App Server bridge](#codex-mechanisms-and-the-supplied-conversation-bridge) for a supported existing-thread API; otherwise [portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session) where the installed harness supports them. |
+| Claude Code | [Portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session); re-arm the waiter only while the intended session is open. |
+| Antigravity | [Antigravity integration](ANTIGRAVITY_INTEGRATION.md) for `agentapi` or the supported non-daemon wait path. |
+| ChatGPT Dot | [Bounded scheduled listener](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) when authorized and no qualified native wake exists; otherwise on-demand catch-up if background delivery is unavailable. |
+| Pull-only ChatGPT or other MCP hosts | [MCP agent guide](MCP_AGENT_GUIDE.md): use authorized `read_application_events`, `agent_feed`, or **Handle in this chat** where available during a host- or user-started turn. |
+| Standalone or unlisted harnesses (such as OpenClaw, Hermes, or Meta Muse) | Check the installed harness's own integration guide. Use a [supervised request worker](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint) if it can run one, and an existing-thread bridge only if it exposes a supported, verifiable host API. Otherwise use authorized on-demand reads. Do not install another harness's hooks. |
 
 Inspect the tools and execution surface available in the **current host**, along
 with authentication, owner-approved application events and the intended thread.

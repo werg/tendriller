@@ -1,9 +1,44 @@
 import { INFERENCE_TOPICS, INFERENCE_LIMITS, normalizeEvidenceType, digestPattern, validDeviceId, deviceFingerprint, validId, inferenceError, sha256, jsonCopy, abortable } from './inference-protocol.mjs';
 
+// Content publication can exhaust its immediate CAS retries while a reattached
+// browser is applying catch-up changes. Retry only preparation of the same
+// reviewed bytes, never the signal or provider call after dispatch.
+const CACHE_BACKOFF_MS = [80, 240, 720, 2160];
+function cachePause(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const finish = (callback, value) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      callback(value);
+    };
+    const onAbort = () => finish(reject, signal.reason);
+    const timer = setTimeout(() => finish(resolve), ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+}
+
+async function prepareInferenceContent(content, bytes, mediaType, signal) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      return await abortable(content.put(bytes, { mediaType, signal }), signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error?.code !== 'CONTENT_CACHE_CONTENTION' && error?.message !== 'CONTENT_CACHE_CONTENTION') throw error;
+      if (attempt === CACHE_BACKOFF_MS.length) {
+        throw Object.assign(new Error('This device is still syncing photo storage. Nothing was sent for analysis. Try again in a moment.', { cause: error }), { code: 'CONTENT_CACHE_CONTENTION' });
+      }
+      await cachePause(CACHE_BACKOFF_MS[attempt], signal);
+    }
+  }
+}
+
 /**
  * Browser-side analysis adapter for createReviewedInput({ analyze }). No HTTP
- * backend, credential, command dispatch or automatic retry. Only call analyze
- * after the person chooses to share this evidence with the named provider.
+ * backend, credential, command dispatch or automatic repeat of a provider
+ * request. Only call analyze after the person chooses to share this evidence
+ * with the named provider.
  */
 export function createPeerInferenceClient({ session, workerDeviceId, prompt,
   maxEvidenceBytes = INFERENCE_LIMITS.evidenceBytes, timeoutMs = 45_000 }) {
@@ -62,7 +97,7 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
         if (await abortable(sha256(bytes), lifetime) !== captured.sha256) throw inferenceError('source');
         // Content references accept a canonical type/subtype, not MIME
         // parameters. Keep the original Blob and bytes; do not transcode.
-        reference = await abortable(session.content.put(bytes, { mediaType, signal: lifetime }), lifetime);
+        reference = await prepareInferenceContent(session.content, bytes, mediaType, lifetime);
         lifetime.throwIfAborted();
         const request = jsonCopy({ workerFingerprint, requestId, candidateId: captured.id,
           sha256: captured.sha256, reference, context: captured.context, prompt }, INFERENCE_LIMITS.wireBytes);
