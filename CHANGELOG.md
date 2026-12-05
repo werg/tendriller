@@ -61,6 +61,13 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   [conversation delivery](docs/CONVERSATION_DELIVERY.md). Addresses #122 without
   claiming live model-turn acceptance from deterministic bridge tests.
 
+- **Hosted MCP no longer offers push subscriptions.** The server no longer
+  advertises the event subscription capability or the `events:subscribe` OAuth
+  scope. Retained application events are still readable during an active turn.
+  See [verify the current MCP connection](docs/CHATGPT_INTEGRATION.md#verify-the-current-mcp-connection)
+  for upgrading clients with older metadata and
+  [conversation delivery](docs/CONVERSATION_DELIVERY.md) for other host routes.
+
 - **Multi-page agents.** One agent maintains many pages. It has one account-level
   `ta_` credential and one signing key shared by all of its pages; pages it
   creates are granted to it automatically, the owner grants existing pages with
