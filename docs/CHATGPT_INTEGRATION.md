@@ -27,6 +27,79 @@ not a missing plugin. New apps use the supplied starter and HTTP creation route;
 the owner then connects the page to this OAuth grant on `/connections`. Check the
 agent's Node/process capabilities and name a concrete handoff when unavailable.
 
+## Scheduled listener for Dots
+
+Use a bounded scheduled listener by default **when the user wants ongoing
+delivery, the selected Dot has a retained Linux workspace and a confirmed
+scheduler, and native same-conversation wake is unavailable**. The host still
+starts every scheduled turn. The listener can return early within that turn;
+it cannot wake the conversation between runs. Empty checks stay silent.
+
+1. Agree on the private page, exact existing conversation, authorized events,
+   and how long a message may wait. Start at **five minutes** if the host
+   supports it and the user has not asked for a different cadence. Verify the
+   actual schedule after saving it. Do not silently substitute a slower
+   interval if it would exceed the user's latency requirement. If scheduling or
+   workspace access is unavailable, use on-demand catch-up.
+2. Use the same claimed page, admitted native participant and durable
+   application checkpoint each time. For a standard session page with
+   `agentFeed` and attested owner devices, use the bundled owner-chat adapter.
+   Use a workspace whose running pages are authorized; the native agent
+   serves all pages registered in that workspace. The adapter only queries
+   the selected page and delivers no message text. On setup, run `init` once
+   after the owner has opened and claimed the page; this skips the existing
+   inbox history. The starter needs Bash, GNU date/timeout, util-linux flock,
+   and Node 22.15 for the stock adapter. Set `TENDRIL_CLI` to an absolute path
+   if you're using the standalone binary.
+
+   ```sh
+   bash consumers/owner-chat-inbox.sh "$PAGE_SLUG" init
+   # Inside the scheduled turn:
+   bash consumers/scheduled-listener.sh "$SCHEDULED_AT_UTC" "$CADENCE_SECONDS" \
+     -- bash consumers/owner-chat-inbox.sh "$PAGE_SLUG"
+   # Only after the agreed private destination accepts the notification:
+   bash consumers/owner-chat-inbox.sh "$PAGE_SLUG" ack "$RECEIPT"
+   ```
+
+   Use the **actual scheduled timestamp** in UTC as YYYY-MM-DDTHH:MM:SSZ, not
+   the time the listener starts. The consumer caps listening at 270 seconds,
+   gives cleanup and result collection time, and shortens or skips late
+   starts. Only one invocation owns the workspace lock. Status 75 means skip
+   (overlap or too little time); it is not an empty check. The consumer
+   passes `wait MAX_SECONDS` or, after a recoverable failure with time left,
+   `check 0` to the adapter. Both share the absolute
+   `TENDRIL_LISTENER_DEADLINE_EPOCH`. Do not launch a detached daemon.
+3. For an app with different message or receipt semantics, supply a driver
+   instead of the owner-chat adapter. It opens the native participant
+   (direct WebRTC first,
+   Tendriller transport fallback if needed), verifies the page and sender's
+   authorization, and reads retained pending work before waiting. Re-read on
+   materialized changes and before closing; use a bounded rescan to cover a
+   missed local notification. Respect the remaining deadline after startup.
+   Keep the app's read and handled checkpoints separate. Return only
+   authorized matches, preferably opaque receipt references, not private text.
+   A failed or partial read is not an empty result. Never advance handled
+   state on output; do so only once the destination accepts it, checking
+   ambiguous delivery before retrying. Pending work from the gap between
+   runs stays retrievable. See [delivery checkpoints](CONVERSATION_DELIVERY.md#keep-delivery-and-handling-checkpoints-distinct).
+4. The Dot owns scheduling, not the listener. For inactivity, the supplied
+   `node consumers/listener-cadence.mjs 300 1800 EMPTY_RUNS` suggests 5, 10,
+   20, and at most 30 minutes as the number of successful empty checks grows
+   (one step per three consecutive empty runs). Treat these as defaults:
+   choose the starting cadence and ceiling from the user's latency budget,
+   responsiveness preference and available schedules. Count each slot once;
+   do not count failed or skipped runs as inactivity. Reset the empty count
+   on qualifying activity or when the user asks for an active session. Save
+   changes to the existing watch rather than creating duplicate watches.
+   Backoff increases worst-case latency; it cannot detect activity before the
+   next check. Keep or pause the watch only as long as agreed with the owner.
+5. Before calling the route ready, verify an empty window, early return for
+   a fresh authorized message, delivery through two successive scheduled
+   turns in the correct conversation, recovery of input sent between
+   windows, and replay after a discarded result. Test late starts and
+   overlapping runs. Record direct or relayed transport only when observed.
+   Neither a connected peer nor passing local tests proves same-thread wake.
+
 ## Choose how to install Tendriller
 
 One Tendriller plugin can access all the applications that a person chooses

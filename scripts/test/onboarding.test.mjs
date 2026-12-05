@@ -100,6 +100,7 @@ test('the downloadable starter contains complete parseable source and no local p
   for (const path of TUTORIAL_FILES) {
     const archived = execFileSync('tar', ['-xOf', archive, path]);
     assert.equal(digest(archived), digest(readFileSync(tutorialSource(root, path))), `Stale tutorial file: ${path}`);
+    if (path.endsWith('.sh')) execFileSync('bash', ['-n', tutorialSource(root, path)]);
     if (path.endsWith('.mjs')) {
       execFileSync(process.execPath, ['--check', tutorialSource(root, path)]);
       // Nested helpers and optional providers must remain usable after the
@@ -111,6 +112,8 @@ test('the downloadable starter contains complete parseable source and no local p
     }
   }
   for (const path of ['setup.mjs', 'consumers/codex-queue.mjs', 'consumers/request-worker.mjs',
+    'consumers/scheduled-listener.sh', 'consumers/listener-cadence.mjs',
+    'consumers/owner-chat-inbox.sh', 'consumers/owner-chat-receipts.mjs',
     'templates/home/template.json', 'templates/home/domain.mjs', 'templates/home/page.mjs',
     'templates/notes/agent.mjs', 'templates/notes/setup.mjs', 'templates/notes/worker.mjs',
     'templates/project-hub/template.json', 'templates/project-hub/page.mjs', 'templates/project-hub/facets/stage.mjs',
