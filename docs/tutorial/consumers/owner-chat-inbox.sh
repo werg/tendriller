@@ -90,6 +90,7 @@ trace initial-read
 refresh || { trace initial-read-failed; exit 1; }
 emit_match initial && exit 0
 trace listening
+failures=0
 while (( SECONDS < stop )); do
   remaining=$((stop - SECONDS))
   if (( remaining > 5 )); then remaining=5; fi
@@ -109,9 +110,14 @@ while (( SECONDS < stop )); do
   fi
   if (( SECONDS >= stop )); then break; fi
   if refresh; then
+    failures=0
     emit_match "$source" && exit 0
   else
     trace sample-failed
+    failures=$((failures+1))
+    # A closed stream is safe to poll only while retained reads still work.
+    # Return promptly so the outer slot runner can start one fresh attach.
+    if (( failures >= 2 )); then trace retained-read-unavailable; exit 1; fi
     sleep 1
   fi
 done

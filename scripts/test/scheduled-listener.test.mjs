@@ -195,3 +195,45 @@ esac
     assert.doesNotMatch(result.stderr, /initial-match|final-match/);
   });
 }
+
+test('starts a new attach within the slot when retained reads fail', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'tendril-lost-owner-'));
+  t.after(() => rmSync(cwd, { force: true, recursive: true }));
+  const cli = join(cwd, 'tendril');
+  const inbox = fileURLToPath(new URL('../../docs/tutorial/consumers/owner-chat-inbox.sh', import.meta.url));
+  writeFileSync(cli, `#!/bin/bash
+case " $* " in
+  *" agent run "*) rm -f disconnected;;
+  *" info "*) cat info.json;;
+  *" topic "*) [[ ! -e disconnected ]] && cat admission.json;;
+  *" query "*) [[ ! -e disconnected ]] && cat feed.json;;
+  *" watch "*) until [[ -e disconnected ]]; do sleep .05; done; exit 1;;
+esac
+`, { mode: 0o700 });
+  const put = (name, value) => writeFileSync(join(cwd, name + '.json'), JSON.stringify(value));
+  const env = { ...process.env, TENDRIL_CLI: cli };
+  put('info', { owner_account_id: 'owner', id: 'page' });
+  put('admission', { members: { shard: { key: { publicKey: 'key', writer: true, attested: {
+    subject: 'device', accountId: 'owner', attestation: { payload: { publicKey: 'key' } },
+  } } } } });
+  put('feed', { applicationId: 'app', value: { messages: [] } });
+  execFileSync('bash', [inbox, 'example', 'init'], { cwd, env, timeout: 5000 });
+  let disconnected = false;
+  const result = await new Promise((resolve, reject) => {
+    const child = execFile('bash', [listener, slot(0), '300', '--', 'bash', inbox, 'example'], { cwd, env, timeout: 12000 },
+      (error, stdout, stderr) => error ? reject(error) : resolve({ stdout, stderr }));
+    let diagnostic = '';
+    child.stderr.on('data', chunk => {
+      diagnostic += chunk;
+      if (!disconnected && diagnostic.includes(' listening')) {
+        disconnected = true;
+        writeFileSync(join(cwd, 'disconnected'), '');
+        put('feed', { applicationId: 'app', value: { messages: [{ author: 'key', channel: 'chat', operationId: 'replay' }] } });
+      }
+    });
+  });
+  assert.equal(JSON.parse(result.stdout).new.length, 1);
+  assert.match(result.stderr, /retained-read-unavailable[\s\S]*quick-read/);
+});
