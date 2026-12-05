@@ -28,20 +28,15 @@ second request after the answering turn ends. Plain `codex queue` waits for
 the current turn to finish; the receiver needs the verified steering route
 for active delivery. A running page owner or printed event establishes neither.
 
-For **ChatGPT Dots** without native same-conversation wake, use the [scheduled listener
-setup](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) if the Dot has the
-authorized scheduler and retained workspace. Prepare it before handing over the
-link, then finish the page-bound setup after the owner claims and opens the page
-and the receiver is admitted. Verify a new qualifying event in the intended
-conversation. If a scheduled route is unavailable, set up and verify on-demand
-catch-up instead; tell the owner it does not push between turns.
-
-For **Claude Code**, **Codex (0.172+)**, and **Antigravity (1.5+)** sessions, install portable
-fail-open repo hooks with `tendril session install --harness all --portable` (after setting
-`tendril workspace default <dir>` once on the machine) and use the background `tendril session wait`
-route in [Session pages](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session);
-all three harnesses were smoke-tested live, and `tendril session start` auto-starts a shared
-ref-counted `tendril agent run --on-demand` client that exits once all session leases end.
+Identify your current harness, then open its guide in the [listening route
+selector](CONVERSATION_DELIVERY.md#qualify-the-host-during-setup) before choosing a
+listener. Codex, Claude Code and Antigravity have harness-specific bridge,
+hook or waiter paths. Dots can use authorized bounded scheduled checks and
+pull-only MCP hosts can read on demand. For an unlisted harness, check its own
+integration docs and wire a supervised worker or host bridge only if the
+installed capabilities support it. Prepare the route before handing over the
+link, finish activation after claim/admission as needed, and verify a fresh
+event at its intended destination.
 
 ## The route and its checkpoints
 
