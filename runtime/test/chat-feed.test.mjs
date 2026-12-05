@@ -110,7 +110,7 @@ test('attachments use the one content.put path with the log visibility', async (
 
 test('readiness is judged before anyone types: undeclared command or feed, then unbound chat topics of the standard pipe', async () => {
   const standard = { commands: [{ name: 'agentMessage' }, { name: 'agentReceipt' }], queries: [{ name: 'agentFeed' }] };
-  const make = (description, reducers) => ({ ...fakeBackend(), describe: () => description, ...(reducers === undefined ? {} : { topic: async name => name === '$reducers' ? reducers : null }) });
+  const make = (description, reducers) => ({ ...fakeBackend(), genesis: { privateLog: false }, describe: () => description, ...(reducers === undefined ? {} : { topic: async name => name === '$reducers' ? reducers : null }) });
   assert.deepEqual({ ...await createChatFeed(make({ commands: [{ name: 'putNote' }], queries: [] })).readiness() }, { ready: false, reason: 'command_undeclared', missing: ['agentMessage'] });
   assert.deepEqual({ ...await createChatFeed(make({ commands: [{ name: 'agentMessage' }], queries: [] })).readiness() }, { ready: false, reason: 'feed_undeclared', missing: ['agentFeed'] });
   const unbound = await createChatFeed(make(standard, { topics: { notes: { module: 'app/notes' } } })).readiness();
@@ -120,7 +120,7 @@ test('readiness is judged before anyone types: undeclared command or feed, then 
   assert.equal((await createChatFeed(make(standard, { topics: { 'agent/message': {}, 'agent/receipt': {} } })).readiness()).ready, true);
   // Bindings are read fresh: a live `$reducers` publication makes the same feed ready.
   let reducers = { topics: {} };
-  const live = createChatFeed({ ...fakeBackend(), describe: () => standard, topic: async name => name === '$reducers' ? reducers : null });
+  const live = createChatFeed({ ...fakeBackend(), genesis: { privateLog: false }, describe: () => standard, topic: async name => name === '$reducers' ? reducers : null });
   assert.equal((await live.readiness()).ready, false);
   reducers = { topics: { 'agent/message': {}, 'agent/receipt': {} } };
   assert.equal((await live.readiness()).ready, true);
@@ -131,10 +131,12 @@ test('readiness is judged before anyone types: undeclared command or feed, then 
 
 test('readiness sees encrypted chat bindings without publishing them to the public control registry', async () => {
   const standard = { commands: [{ name: 'agentMessage' }, { name: 'agentReceipt' }], queries: [{ name: 'agentFeed' }] };
+  const group = 'e'.repeat(64);
   const registry = {
     '$reducers': { topics: {} },
-    '$keys': { groups: { default: {}, ['e'.repeat(64)]: {} } },
+    '$keys': { groups: { default: {}, [group]: {} } },
     'chronolog.reducers.default': { topics: { 'agent/message': { module: 'app/session-events' } } },
+    [`chronolog.reducers.${group}`]: { topics: { 'agent/receipt': {}, [`g.${'f'.repeat(64)}.agent/receipt`]: {} } },
   };
   let released = 0;
   const feed = createChatFeed({
@@ -144,7 +146,7 @@ test('readiness sees encrypted chat bindings without publishing them to the publ
     topic: () => { assert.fail('Read bindings at the captured revision'); },
   });
   assert.deepEqual(await feed.readiness(), { ready: false, reason: 'topic_unbound', missing: ['agent/receipt'] });
-  registry[`chronolog.reducers.${'e'.repeat(64)}`] = { topics: { 'agent/receipt': { module: 'app/session-events' } } };
+  registry[`chronolog.reducers.${group}`].topics[`g.${group}.agent/receipt`] = { module: 'app/session-events' };
   assert.deepEqual(await feed.readiness(), { ready: true, reason: null, missing: [] });
   assert.deepEqual(registry.$reducers.topics, {});
   assert.equal(released, 2);
@@ -161,5 +163,8 @@ test('readiness does not call an unreadable private registry unbound', async () 
       throw new Error('not accessible to this participant');
     },
   };
-  assert.deepEqual(await createChatFeed(backend).readiness(), { ready: true, reason: null, missing: [] });
+  const expected = { ready: true, reason: null, missing: [] };
+  assert.deepEqual(await createChatFeed(backend).readiness(), expected);
+  const nullForUnreadable = name => name === 'chronolog.reducers.default' ? null : backend.topic(name);
+  assert.deepEqual(await createChatFeed({ ...backend, topic: nullForUnreadable }).readiness(), expected);
 });

@@ -257,18 +257,18 @@ export const topics = { ...yourTopics, ...pipe.topics };
 // defineApplication({ commands: { ...yours, ...pipe.commands }, queries: { ...yours, ...pipe.queries } })
 ```
 
-The browser checks this before the person types. A page missing the command or query, or (for the standard pipe) the two topic bindings, shows the Assistant disabled with a short notice (the page's author sees what is missing and how to add it; everyone else sees that it is unavailable), and the dock microphone is off. The check reruns when state changes, so a binding made available to this participant can enable the composer without a reload. A page that maps the chat onto its own topics declares only `agentMessage` and `agentFeed`, and is judged by its definition alone.
+The browser checks the command and query declarations before the person types. For the standard pipe it also checks whether the two required bindings are known to be missing from the participant’s readable public or encrypted registries. If those registries do not provide enough information, or the page uses a custom pipe with only `agentMessage` and `agentFeed`, the browser uses the definition alone; commands still run through the session’s normal authorization. The Assistant shows an unavailable notice and disables the dock microphone for a known configuration problem. It rechecks bindings as state changes.
 
-If an existing private page already has both encrypted bindings, leave them in place: there is nothing to republish, and copying them into public `$reducers` would change what the host can see. If the bindings are genuinely missing, preserve the page’s current reducer visibility when applying a template or updating its domain, and verify the resulting effective bindings from an already admitted participant. See [encrypted application reducers](AUTHORITY_AND_PUBLICATIONS.md).
+Check effective bindings from an already admitted participant. If both are already configured, do not republish them. If a binding is missing, update the template or domain in the intended reducer partition; do not copy private bindings to public `$reducers`. See [encrypted application reducers](AUTHORITY_AND_PUBLICATIONS.md).
 
-The following live CLI example is **only for a page that intentionally uses public reducer bindings**. It publishes the retained-feed source (`RETAINED_FEED_REDUCER_SOURCE`, also available as `pipe.imports['app/agent-pipe']`) and submits the public bindings through an authorized running agent:
+For an app using the public or default encrypted registry, the following live CLI example publishes the retained-feed source (available as `RETAINED_FEED_REDUCER_SOURCE` or `pipe.imports['app/agent-pipe']`) through an authorized running agent. The command has no visibility flag. It uses public `$reducers` on public logs or if an explicitly requested topic is already bound there; otherwise, for this application module on a private log, it uses `chronolog.reducers.default` when the running session supports private reducer updates. Verify that capability before using the example on a private page. For named key groups or mixed visibility, update the app’s declared domain and group configuration instead.
 
 ```sh
 npx tendril --page kitchen reducers publish app/agent-pipe pages/kitchen/agent-pipe.reducer.mjs \
   --bind agent/message=app/agent-pipe,agent/receipt=app/agent-pipe --operation bind-1
 ```
 
-For a template instance, see `tendril page sync-template` in the [CLI guide](tools/CLI.md). If a runtime refuses a reducer operation, diagnose the running agent’s capabilities rather than changing the page’s privacy settings or assuming that deployment changed the reducer registry. Deploy the app definition separately when adding the commands or query.
+For a template instance, see `tendril page sync-template` in the [CLI guide](tools/CLI.md). If a reducer operation is refused, check the running agent’s capabilities and the page’s permissions rather than changing the page’s privacy settings. Deploy the app definition separately when adding commands or queries.
 
 ### Live stage updates & dedicated per-participant UIs (facets)
 

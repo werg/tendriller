@@ -516,6 +516,7 @@ test('chat presence distinguishes online, busy, stopped, offline, and unknown ho
 
 const mountedBackend = session => ({
   ...createApplicationBackend(session),
+  genesis: session.genesis,
   command: (name, input, opts) => session.command(name, JSON.parse(JSON.stringify(input)), opts ? JSON.parse(JSON.stringify(opts)) : undefined),
 });
 const noticeOf = mounted => mounted.controller.body.findAll(el => el.getAttribute?.('data-assistant-unavailable') === 'true')[0];

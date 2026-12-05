@@ -8,6 +8,8 @@
 // work. `operations.retry(operationId)` answers whether the signed operation is already stored
 // (and re-announces it); only when it is not does the same command run again under the same ID.
 
+import { missingReducerBindings } from './reducer-bindings.mjs';
+
 export const CHAT_COMMAND = 'agentMessage';
 export const CHAT_RECEIPT_COMMAND = 'agentReceipt';
 export const CHAT_FEED_QUERY = 'agentFeed';
@@ -23,38 +25,6 @@ function declaredNames(value) {
   if (Array.isArray(value)) return value.map(item => typeof item === 'string' ? item : String(item?.name ?? '')).filter(Boolean);
   if (value && typeof value === 'object') return Object.keys(value);
   return null;
-}
-
-async function readableChatBindings(backend) {
-  // A local view keeps all registry reads at one revision. Portable backends may only expose topic().
-  let view;
-  try { view = await backend?.readView?.(); } catch { /* use the backend if there is no readable view */ }
-  try {
-    const reader = typeof view?.topic === 'function' ? view : backend;
-    if (typeof reader?.topic !== 'function') return null;
-    const publicTopics = (await reader.topic('$reducers'))?.topics;
-    if (!publicTopics || typeof publicTopics !== 'object') return null;
-    const bound = new Set(Object.keys(publicTopics));
-    const complete = () => CHAT_TOPICS.every(topic => bound.has(topic));
-    if (complete() || backend.genesis?.privateLog === false) return bound;
-
-    // Private application bindings do not appear in the public control registry.
-    // Read only the registries already available to this participant; do not request new keys.
-    let inaccessible = false;
-    let keys;
-    try { keys = await reader.topic('$keys'); } catch { inaccessible = true; }
-    for (const group of new Set(['default', ...Object.keys(keys?.groups ?? {})])) {
-      try {
-        const topics = (await reader.topic(`chronolog.reducers.${group}`))?.topics;
-        if (topics && typeof topics === 'object') for (const topic of Object.keys(topics)) bound.add(topic);
-      } catch { inaccessible = true; }
-      if (complete()) return bound;
-    }
-    return inaccessible ? null : bound;
-  } catch { return null; }
-  finally {
-    try { await view?.release?.(); } catch { /* an already-released view needs no further cleanup */ }
-  }
 }
 
 function readPending(storage, key) {
@@ -116,8 +86,7 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
     if (!send) return Object.freeze({ ready: false, reason: 'command_undeclared', missing: Object.freeze([CHAT_COMMAND]) });
     if (!feed) return Object.freeze({ ready: false, reason: 'feed_undeclared', missing: Object.freeze([CHAT_FEED_QUERY]) });
     // A page that maps the chat onto its own topics (declaring only agentMessage) is judged by its definition alone.
-    const bound = standardPipe ? await readableChatBindings(backend) : null;
-    const unbound = bound ? CHAT_TOPICS.filter(topic => !bound.has(topic)) : [];
+    const unbound = standardPipe ? await missingReducerBindings(backend, CHAT_TOPICS) : [];
     return unbound.length
       ? Object.freeze({ ready: false, reason: 'topic_unbound', missing: Object.freeze(unbound) })
       : Object.freeze({ ready: true, reason: null, missing: Object.freeze([]) });
