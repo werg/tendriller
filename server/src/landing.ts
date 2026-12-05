@@ -36,8 +36,7 @@ export function buildAgentPrompt(
     ``,
     `Steps (standalone SEA binary \`tendril-<os>-<arch>\` with zero Node/npm, or Node 22.15+ in a fresh folder — or reuse an existing workspace after \`tendril status\`):`,
     `1. Preflight: GET ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json. Require mode === "open" and creation.available === true; stop and report if not.`,
-    `2. Install verified universal kit (or run the release's standalone SEA \`tendril-<os>-<arch>\` binary with zero Node/node_modules): download firstApp.release.archive, .manifest and .checksums from tendriller.json (older descriptors: use SHA256SUMS beside manifest.json), verify sha256sum, extract, check packages/SHA256SUMS, and run:`,
-    `   npm install --ignore-scripts --save-exact ./packages/*.tgz`,
+    `2. Install the verified universal kit (or the matching standalone binary) using the Build walkthrough below. It checks firstApp.release.archive, .manifest and .checksums and installs only the selected, verified packages.`,
     `3. Register agent once (keep .tendriller/ private; never publish it):`,
     `   - Direct: npx tendril workspace init --service ${base} --owner ${ownerArg} --handle <handle>`,
     `   - Account-linked MCP (${base}/mcp): run \`npx tendril workspace key --service ${base} --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`npx tendril workspace adopt --service ${base} --credential .tendriller/register-agent-result.json\``,
@@ -720,7 +719,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       <h2 id="start-title"${c("home.start.title", h.start.title)}>${txt(h.start.title)}</h2>
       ${(editable || h.start.p1.trim()) ? `<p${c("home.start.p1", h.start.p1)}>${txt(h.start.p1)}</p>` : ""}
       ${(editable || h.start.p2.trim()) ? `<p${c("home.start.p2", h.start.p2)}>${txt(h.start.p2)}</p>` : ""}
-      <p>Using a personal Dot? <a href="${base}/agents/openai-dots">Connect or build with OpenAI Dots</a>.</p>
+      <p>Connecting an existing app or using a specific client? <a href="${base}/agents">Find your agent platform guide</a>.</p>
     </div>
 
     <div class="prompt-card" aria-label="Agent prompt builder">
@@ -984,8 +983,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       '',
       'Steps (standalone SEA binary \`tendril-<os>-<arch>\` with zero Node/npm, or Node 22.15+ in a fresh folder — or reuse an existing workspace after \`tendril status\`):',
       '1. Preflight: GET '+b+'/api/readiness, '+b+'/api/service, and '+b+'/.well-known/tendriller.json. Require mode === "open" and creation.available === true; stop and report if not.',
-      '2. Install verified universal kit (or run the release\\\'s standalone SEA \`tendril-<os>-<arch>\` binary with zero Node/node_modules): download firstApp.release.archive, .manifest and .checksums from tendriller.json (older descriptors: use SHA256SUMS beside manifest.json), verify sha256sum, extract, check packages/SHA256SUMS, and run:',
-      '   npm install --ignore-scripts --save-exact ./packages/*.tgz',
+      '2. Install the verified universal kit (or the matching standalone binary) using the Build walkthrough below. It checks firstApp.release.archive, .manifest and .checksums and installs only the selected, verified packages.',
       '3. Register agent once (keep .tendriller/ private; never publish it):',
       '   - Direct: npx tendril workspace init --service '+b+' --owner '+ownerArg+' --handle <handle>',
       '   - Account-linked MCP ('+b+'/mcp): run \`npx tendril workspace key --service '+b+' --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`npx tendril workspace adopt --service '+b+' --credential .tendriller/register-agent-result.json\`',

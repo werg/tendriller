@@ -17,6 +17,8 @@ export const DEFAULT_GLOBAL_TEMPLATE_CATALOG = 'https://cookbooks.tendriller.dev
 export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL_TEMPLATE_CATALOG } = {}) {
   const origin = new URL(base).origin;
   const url = (path) => new URL(path, origin).href;
+  const releaseAssets = `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}`;
+  const starterArchive = `${releaseAssets}/tendriller-first-app-${CORE_RELEASE}.tgz`;
   return {
     schema_version: 1,
     name: 'Tendriller',
@@ -29,11 +31,11 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
     starter: url('/downloads/tendriller-first-app.tgz'),
     templates: { global: templateCatalogUrl || DEFAULT_GLOBAL_TEMPLATE_CATALOG },
     firstApp: { release: {
-      manifest: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/manifest.json`,
-      archive: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/tendriller-first-app-${CORE_RELEASE}.tgz`,
-      checksums: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/SHA256SUMS`,
+      manifest: `${releaseAssets}/manifest.json`,
+      archive: starterArchive,
+      checksums: `${releaseAssets}/SHA256SUMS`,
       // Alias kept for backwards compatibility: the single universal kit includes lazy-loaded sqlite-cas.wasm.
-      sqlArchive: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/tendriller-first-app-${CORE_RELEASE}.tgz`,
+      sqlArchive: starterArchive,
     } },
     capabilities: url('/.well-known/tendriller-capabilities.json'),
     documentation: {

@@ -157,8 +157,9 @@ describe('public application onboarding', () => {
     expect(html).toContain('id="prompt-email"');
     expect(html).toContain('id="prompt-idea"');
     expect(html).toContain('id="prompt-text"');
-    expect(html).toContain(`href="${BASE}/agents/openai-dots"`);
+    expect(html).toContain(`href="${BASE}/agents"`);
     expect(html.match(/firstApp\.release\.archive, \.manifest and \.checksums/g)).toHaveLength(2);
+    expect(html).not.toContain("./packages/*.tgz");
     expect(html).toContain(`${BASE}/api/readiness`);
     expect(html).toContain(`${BASE}/.well-known/tendriller.json`);
     expect(html).not.toContain('you@example.com');
@@ -199,19 +200,22 @@ describe('public application onboarding', () => {
       expectDiscoveryLinks(mdRes);
       const mdText = await mdRes.text();
       expect(mdText, slug).toContain(`${BASE}/docs/BUILD_AN_APP.md`);
-      if (slug === 'openai-dots') {
+      if (['openai-dots', 'codex', 'claude-code'].includes(slug)) {
         for (const guide of [htmlText, mdText]) {
           const connect = guide.indexOf('Connect or verify an existing app');
           expect(connect).toBeGreaterThanOrEqual(0);
           expect(guide.indexOf('Build and publish a new app')).toBeGreaterThan(connect);
           expect(guide).toContain('list_tendrils');
-          expect(guide).toContain('reconnect');
+          expect(guide).toContain('requests authorization');
           expect(guide).toContain('read-only query');
           expect(guide).toContain(`${BASE}/connections`);
-          expect(guide).toContain(`${BASE}/docs/CHATGPT_INTEGRATION.md`);
+          expect(guide).toContain(`${BASE}/docs/MCP_AGENT_GUIDE.md`);
         }
         expect(mdText).toContain(`${BASE}/.well-known/oauth-protected-resource/mcp`);
         expect(mdText).toContain('register_application_agent');
+      } else if (slug === 'meta-muse') {
+        expect(htmlText).not.toContain('Connect or verify an existing app');
+        expect(mdText).not.toContain('Connect or verify an existing app');
       }
 
       const head = await req(`/agents/${slug}.md`, { method: 'HEAD', anonymous: true });

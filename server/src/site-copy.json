@@ -397,6 +397,13 @@
     "indexTitle": "Getting started by agent platform",
     "indexLead": "Every platform below has both a human getting-started guide and a plain Markdown page your agent can read directly at `{host}`.",
     "guide": {
+      "connectTitle": "Connect or verify an existing app",
+      "connectSteps": [
+        "If your client supports account-linked MCP, ask your agent to list your connected Tendriller apps (list_tendrils). If the client requests authorization, use its connection flow, verify the selected service and account, and retry once after authorization. Do not send credentials to the agent.",
+        "An empty list means no apps are shared with that connection, not that no apps exist. Use Tendriller App Connections to share a specific app with the same account. Hosted MCP is opt-in and trusts the host with keys for connected apps; grant only the needed operations.",
+        "Ask the agent to describe the app and run one allowed read-only query for a value you can check. No command, new page, or wider grant is needed to verify the connection."
+      ],
+      "buildTitle": "Build and publish a new app",
       "promptTitle": "1. Copy this prompt into {name}",
       "promptHint": "Swap in your own email address and describe whatever dashboard, sensors, or shared database you want.",
       "stepsTitle": "2. What happens next",
@@ -458,13 +465,6 @@
       "openai-dots": {
         "kind": "Agent workspace",
         "summary": "Connect an existing Tendriller app to your Dot, or build a new private page you can open on any device.",
-        "connectTitle": "Connect or verify an existing app",
-        "connectSteps": [
-          "In your Dot, ask it to list your connected Tendriller apps. It should use list_tendrils. If it asks you to connect or reconnect, use the ChatGPT card, review the account and permissions on {host}, and have the Dot retry once after authorization.",
-          "An empty list means no apps are shared with this connection, not that you have no Tendriller apps. Connect a particular app in Tendriller App Connections under the same account and grant only what you need. Hosted MCP is opt-in and trusts the host with keys for connected apps.",
-          "Ask your Dot to describe that app and run one allowed read-only query for a value you can check. No change or new page is needed to verify the connection."
-        ],
-        "buildTitle": "Build and publish a new app",
         "prompt": "Use {base} to build a private Tendriller page tied to you@example.com — a live dashboard I can talk to, backed by a shared SQL database, with guest invites so my team can collaborate in real time.",
         "steps": [
           "Point OpenAI Dots at {host} and describe the page you want. If native workspace setup needs your sign-in email, the Dot can ask for it.",

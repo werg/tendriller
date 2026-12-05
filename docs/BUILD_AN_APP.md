@@ -98,7 +98,8 @@ mkdir artifacts
 curl --fail --show-error --location "$KIT_URL" -o "artifacts/$KIT_FILE"
 curl --fail --show-error --location "$MANIFEST_URL" -o artifacts/manifest.json
 curl --fail --show-error --location "$SUMS_URL" -o artifacts/SHA256SUMS
-(cd artifacts && sha256sum --ignore-missing --check SHA256SUMS)
+# Require a checksum entry for this exact archive before extracting any files.
+(cd artifacts && awk -v file="$KIT_FILE" '$2 == file' SHA256SUMS | sha256sum --check)
 tar -xzf "artifacts/$KIT_FILE"
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
