@@ -247,17 +247,17 @@ describe("helpers", () => {
     expect(invalid).not.toContain("not-an-email");
   });
 
-  it("recommends an installed first-app template in both landing prompt variants", () => {
+  it("discovers templates in the selected workspace in both landing prompt variants", () => {
     const base = "https://tendriller.dev";
-    const command = "npm run page:new -- <slug> --template notes";
-    const list = "ls -d templates/*/template.json";
-    expect(buildAgentPrompt(base)).toContain(command);
-    expect(buildAgentPrompt(base)).toContain(list);
+    const prompt = buildAgentPrompt(base);
+    const command = "npm run page:new -- <slug> --template <installed-template>";
+    expect(prompt).toContain(command);
+    expect(prompt).toContain("tendril template list");
     const html = landingPage(base);
-    // Initial prompt is escaped HTML; the second copy is the interactive prompt generator.
-    expect(html).toContain(command.replace("<slug>", "&lt;slug&gt;"));
-    expect(html).toContain(command);
-    expect(html.match(/ls -d templates\/\*\/template\.json/g)).toHaveLength(2);
+    const config = JSON.parse(/const cfg=(\{.*\});/.exec(html)![1]);
+    expect(config.pageCreationPrompt.every((line: string) => prompt.includes(line))).toBe(true);
+    expect(config.pageCreationPrompt.join("\n")).toContain(command);
+    expect(html).toContain("...cfg.pageCreationPrompt");
     expect(html).not.toContain("inventory|notes|knowledge|call");
   });
 

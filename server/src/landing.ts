@@ -6,6 +6,13 @@ import { copyAttrs, escapeCopyHtml as escapeHtml, renderCopyPlain, renderCopyTex
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SAFE_SHELL_ARG_RE = /^[A-Za-z0-9._%+@:-]+$/;
 
+// The initial prompt and the interactive builder must tell agents to use the same release's templates.
+const PAGE_CREATION_PROMPT = [
+  '4. Create & build page: run npx tendril template list (or tendril template list with the standalone binary) in the selected workspace. Choose a suitable installed template and give the page a distinctive icon.',
+  '   npm run page:new -- <slug> --template <installed-template> --name "<Title>" --icon <emoji>',
+  '   Customize pages/<slug>/: keep structured/growing data in chronolog/sql or chronolog:sqlite (with chronolog/rls write rules) and use createLiveView + separate local drafts in the UI.',
+] as const;
+
 function shellOwnerArg(email: string): string {
   return SAFE_SHELL_ARG_RE.test(email) ? email : `'${email.replace(/'/g, "'\\''")}'`;
 }
@@ -41,9 +48,7 @@ export function buildAgentPrompt(
     `3. Register agent once (keep .tendriller/ private; never publish it):`,
     `   - Direct: npx tendril workspace init --service ${base} --owner ${ownerArg} --handle <handle>`,
     `   - Account-linked MCP (${base}/mcp): run \`npx tendril workspace key --service ${base} --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`npx tendril workspace adopt --service ${base} --credential .tendriller/register-agent-result.json\``,
-    `4. Create & build page (start with notes, or list installed templates with ls -d templates/*/template.json; always set a domain-fitting emoji --icon):`,
-    `   npm run page:new -- <slug> --template notes --name "<Title>" --icon <emoji>`,
-    `   Customize pages/<slug>/: keep structured/growing data in chronolog/sql or chronolog:sqlite (with chronolog/rls write rules) and use createLiveView + separate local drafts in the UI.`,
+    ...PAGE_CREATION_PROMPT,
     `5. Initialize, publish & run BEFORE asking me to sign in:`,
     `   npm run init -- <slug> && npm run deploy -- <slug>`,
     `   Start \`npm run agent\` so my browser is admitted automatically on sign-in, then reply with the ready open_url (or page_url) and a brief note on the security choice. I will sign in with GitHub or Google on any device.`,
@@ -944,6 +949,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
   const scriptConfig = JSON.stringify({
     base: publicBase.replace(/\/+$/, ""),
     hint: h.start.promptHint,
+    pageCreationPrompt: PAGE_CREATION_PROMPT,
   }).replace(/</g, "\\u003c");
 
   const script = `<script>
@@ -988,9 +994,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       '3. Register agent once (keep .tendriller/ private; never publish it):',
       '   - Direct: npx tendril workspace init --service '+b+' --owner '+ownerArg+' --handle <handle>',
       '   - Account-linked MCP ('+b+'/mcp): run \`npx tendril workspace key --service '+b+' --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`npx tendril workspace adopt --service '+b+' --credential .tendriller/register-agent-result.json\`',
-      '4. Create & build page (start with notes, or list installed templates with ls -d templates/*/template.json; always set a domain-fitting emoji --icon):',
-      '   npm run page:new -- <slug> --template notes --name "<Title>" --icon <emoji>',
-      '   Customize pages/<slug>/: keep structured/growing data in chronolog/sql or chronolog:sqlite (with chronolog/rls write rules) and use createLiveView + separate local drafts in the UI.',
+      ...cfg.pageCreationPrompt,
       '5. Initialize, publish & run BEFORE asking me to sign in:',
       '   npm run init -- <slug> && npm run deploy -- <slug>',
       '   Start \`npm run agent\` so my browser is admitted automatically on sign-in, then reply with the ready open_url (or page_url) and a brief note on the security choice. I will sign in with GitHub or Google on any device.',

@@ -1,6 +1,6 @@
 # Build your first Tendriller application
 
-Start here when given a service domain and asked to build an app. Deliver the working signed page with [verification evidence](AGENT_DELIVERY.md), not a ZIP or disconnected preview. The immutable first-app kit below includes a shared notes starter (`notes`), plus the home dashboard (`home`), project hub (`project-hub`), and session companion (`session`). An admitted browser operates without a native participant or the agent program; users can also remix existing pages or import a portable `PageBlueprint` directly from `/dashboard` and attach an agent later anytime. One **agent** (one `ta_` credential, one signing key and one wrap key) maintains many pages from one workspace; see [multi-page agents](MULTI_PAGE_AGENTS.md). Use [capabilities](CAPABILITIES.md) before building plumbing and [session bootstrap](SESSION_BOOTSTRAP.md) for exact ownership/API boundaries.
+Start here when given a service domain and asked to build an app. Deliver the working signed page with [verification evidence](AGENT_DELIVERY.md), not a ZIP or disconnected preview. The immutable first-app kit below includes ready-to-run templates; list the ones available in your selected workspace before choosing. The examples below use the bundled `notes` template. An admitted browser operates without a native participant or the agent program; users can also remix existing pages or import a portable `PageBlueprint` directly from `/dashboard` and attach an agent later anytime. One **agent** (one `ta_` credential, one signing key and one wrap key) maintains many pages from one workspace; see [multi-page agents](MULTI_PAGE_AGENTS.md). Use [capabilities](CAPABILITIES.md) before building plumbing and [session bootstrap](SESSION_BOOTSTRAP.md) for exact ownership/API boundaries.
 
 **Several pages, one agent.** The kit is a workspace: one agent credential and one signing key serve every page you create, and a single page is a workspace with one page. A `404` `not_found` (`No such granted page`) from `/api/agent/pages/<id>/...` means the agent holds no grant for that page or the page is gone; restoring a credential cannot recreate it. Confirm the service origin and ask the owner to grant the page, or create a new page. Do not treat an uncertain request or ordinary access failure as a confirmed deletion.
 
@@ -187,7 +187,11 @@ The owner claims the agent, and every page it created, by signing in to any of t
 
 ### Create the page (and always set a recognizable favicon)
 
-Start with `notes` unless another installed template suits the task better. From the extracted kit, run `ls -d templates/*/template.json` to see the bundled names. If you want another template, use [the template catalog](https://cookbooks.tendriller.dev/) or [CLI template commands](tools/CLI.md#templates-and-session-pages) to find and install it before passing its name to `--template`.
+List templates from the selected workspace with `npx tendril template list` (or
+`tendril template list` with the standalone binary). Choose a suitable installed
+name; catalog entries are not usable until installed. See the [template catalog](https://cookbooks.tendriller.dev/)
+and [CLI template commands](tools/CLI.md#templates-and-session-pages) for discovery
+and installation. The following example uses the bundled `notes` template.
 
 ```sh
 npm run page:new -- notes --template notes --name "Shared notes" --icon 📝 --theme-color "#165c43"
