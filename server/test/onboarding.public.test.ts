@@ -165,7 +165,8 @@ describe('public application onboarding', () => {
     expect(html.match(/connect a real agent receive route by default/g)).toHaveLength(2);
     expect(html.match(/Browser-first changes who creates the data, not whether the agent listens/g)).toHaveLength(2);
     expect(html.match(/a running process or published URL does not prove receipt/g)).toHaveLength(2);
-    expect(html).toContain(`${BASE}/docs/CONVERSATION_DELIVERY.md`);
+    expect(html.match(/Identify your current harness, then open its setup guide/g)).toHaveLength(2);
+    expect(html.match(/CONVERSATION_DELIVERY\.md#qualify-the-host-during-setup/g)).toHaveLength(2);
     expect(html.match(/CHATGPT_INTEGRATION\.md#scheduled-listener-for-dots/g)).toHaveLength(2);
     expect(html).toContain(`${BASE}/api/readiness`);
     expect(html).toContain(`${BASE}/.well-known/tendriller.json`);
