@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createPeerInferenceClient } from '../../docs/tutorial/shared/media/inference-client.mjs';
 import { servePeerInference } from '../../docs/tutorial/shared/media/inference-service.mjs';
+import { preparePhotoSource } from '../../docs/tutorial/templates/notes/evidence.mjs';
 import { createInferenceProvider } from '../../docs/tutorial/shared/media/provider-openai.mjs';
 import { INFERENCE_TOPICS as topics, INFERENCE_LIMITS, AUDIO_TYPES, IMAGE_TYPES, MEDIA_TYPES, normalizeEvidenceType, isEvidenceType, deviceFingerprint, sha256 } from '../../docs/tutorial/shared/media/inference-protocol.mjs';
 
@@ -343,14 +344,15 @@ test('maximum inference payloads cross actual ML-DSA signals and content without
     epochKeys: new Map([[0, created.epoch0Key]]),
   })));
   cleanup.push(() => pageSession.close(), () => workerSession.close());
-  let retentionCalls = 0;
+  const retained = [];
   const retention = deferred();
   // On hosted pages a default put waits for the attachment's signed
   // retention operation. Analysis must not depend on, or start, that work.
-  const detachRetention = pageSession.content.attachRetention(async () => {
-    retentionCalls++;
+  const retain = async reference => {
+    retained.push(reference);
     await retention.promise;
-  });
+  };
+  const detachRetention = pageSession.content.attachRetention(retain);
   cleanup.push(() => { detachRetention(); retention.resolve(); });
   const sentRequestFrames = [], sentReplyFrames = [];
   let left, right;
@@ -383,12 +385,22 @@ test('maximum inference payloads cross actual ML-DSA signals and content without
   assert.deepEqual(received[0].bytes, bytes, 'Normalizing reference metadata must not transcode or alter bytes.');
   assert.deepEqual(result.suggestion, suggestion);
   assert.equal(client.phase, 'complete');
-  assert.equal(retentionCalls, 0, 'Analysis must not register durable attachment retention');
-  // The explicit-save path can still retain the same encrypted bytes.
-  const saving = pageSession.content.put(bytes, { mediaType: 'audio/webm', deduplicate: true });
-  await until(() => retentionCalls === 1);
+  assert.equal(retained.length, 0, 'Analysis must not register durable attachment retention');
+  // The notes Save path invokes the same retention action for the already
+  // analyzed reference. The hosted worker routes this extension to retain.
+  const saveSignal = new AbortController().signal;
+  const saving = preparePhotoSource({
+    applicationId: pageSession.applicationId,
+    content: pageSession.content,
+    extensions: { call: (name, args) => {
+      assert.equal(name, 'attachments.retain');
+      return retain(...args);
+    } },
+  }, { candidate: evidence, source: result.source, signal: saveSignal });
+  await until(() => retained.length === 1);
   retention.resolve();
-  assert.equal((await saving).bytes, bytes.length);
+  assert.deepEqual(retained, [result.source.reference]);
+  assert.equal((await saving).reference.id, result.source.reference.id);
   assert.equal(received[0].prompt, prompt); assert.deepEqual(received[0].context, evidence.context);
   assert.equal(sentRequestFrames.length, 1); assert.equal(sentReplyFrames.length, 1);
   // The actual encrypted peer record adds a 6-byte header and 16-byte AEAD tag
