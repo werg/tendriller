@@ -255,7 +255,7 @@ Every page has an Assistant (Page options -> Assistant, `@<agent-handle>`). It c
 
 1. the `agentMessage` (and `agentReceipt`) commands, from `agentRequestCommands`;
 2. the `agentFeed` query, from `agentRequestQueries`;
-3. `$reducers` bindings for the `agent/message` and `agent/receipt` topics. Genesis pins only the app's own topics, so a page created without them has no reducer for those topics.
+3. Effective reducer bindings for the `agent/message` and `agent/receipt` topics. A private page normally keeps application bindings in its encrypted reducer registry; a public `$reducers` view without those topics is not evidence that they are missing.
 
 The built-in `notes`, `session` and `project-hub` starters already include all three through one helper, `agentPipe()` from `shared/helpers/agent-pipe.mjs` (`@tendriller/kit`): spread `pipe.imports` and `pipe.topics` into the domain's `imports` and `topics`, and `pipe.commands` and `pipe.queries` into its definition. A page you write from scratch does the same:
 
@@ -267,16 +267,18 @@ export const topics = { ...yourTopics, ...pipe.topics };
 // defineApplication({ commands: { ...yours, ...pipe.commands }, queries: { ...yours, ...pipe.queries } })
 ```
 
-The browser checks this before the person types. A page missing the command or query, or (for the standard pipe) the two topic bindings, shows the Assistant disabled with a short notice (the page's author sees what is missing and how to add it; everyone else sees that it is unavailable), and the dock microphone is off. The check reruns on every change, so a live `$reducers` binding enables the composer without a reload. A page that maps the chat onto its own topics declares only `agentMessage` and `agentFeed`, and is judged by its definition alone.
+The browser checks the command and query declarations before the person types. For the standard pipe it also checks whether the two required bindings are known to be missing from the participant’s readable public or encrypted registries. If those registries do not provide enough information, or the page uses a custom pipe with only `agentMessage` and `agentFeed`, the browser uses the definition alone; commands still run through the session’s normal authorization. The Assistant shows an unavailable notice and disables the dock microphone for a known configuration problem. It rechecks bindings as state changes.
 
-To add the pipe to a page that is already live, publish the reducer (the source of `RETAINED_FEED_REDUCER_SOURCE` from `shared/helpers/retained-feed.mjs`, or `pipe.imports['app/agent-pipe']`) and the bindings together, through the running agent program:
+Check effective bindings from an already admitted participant. If both are already configured, do not republish them. If a binding is missing, update the template or domain in the intended reducer partition; do not copy private bindings to public `$reducers`. See [encrypted application reducers](AUTHORITY_AND_PUBLICATIONS.md).
+
+For an app using the public or default encrypted registry, the following live CLI example publishes the retained-feed source (available as `RETAINED_FEED_REDUCER_SOURCE` or `pipe.imports['app/agent-pipe']`) through an authorized running agent. The command has no visibility flag. It uses public `$reducers` on public logs or if an explicitly requested topic is already bound there; otherwise, for this application module on a private log, it uses `chronolog.reducers.default` when the running session supports private reducer updates. Verify that capability before using the example on a private page. For named key groups or mixed visibility, update the app’s declared domain and group configuration instead.
 
 ```sh
 npx tendril --page kitchen reducers publish app/agent-pipe pages/kitchen/agent-pipe.reducer.mjs \
   --bind agent/message=app/agent-pipe,agent/receipt=app/agent-pipe --operation bind-1
 ```
 
-(or `tendril page sync-template` for a template instance). Both seed the reducer bytes and submit `$reducers` in one `commands` call, so they work through `tendril agent run` whatever the terminal binding's capabilities; the new definition still reaches browsers with a normal `npm run deploy`.
+For a template instance, see `tendril page sync-template` in the [CLI guide](tools/CLI.md). If a reducer operation is refused, check the running agent’s capabilities and the page’s permissions rather than changing the page’s privacy settings. Deploy the app definition separately when adding commands or queries.
 
 ### Live stage updates & dedicated per-participant UIs (facets)
 

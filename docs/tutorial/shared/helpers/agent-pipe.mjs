@@ -12,11 +12,10 @@ import { RETAINED_FEED_REDUCER_SOURCE, feedResourceRoots, forkResourcesInput, re
  *   // definition: commands: { ...yours, ...pipe.commands }, queries: { ...yours, ...pipe.queries }
  *
  * The page needs all three: the `agentMessage` command (and `agentReceipt`), the `agentFeed` query, and the
- * `$reducers` bindings for the two topics (genesis pins only the app's own topics, so a page created without
- * them cannot take a message until `tendril reducers publish ... --bind agent/message=...` adds them).
- * The browser checks this before the person types and disables the Assistant with a hint when it is missing.
+ * effective reducer bindings for both topics. Those bindings live in the public or encrypted registry
+ * according to the app’s visibility. The browser only reports missing bindings when it can verify that.
  *
- * - `module`: the `$reducers` import name for the retained feed reducer (reuse a name your domain already
+ * - `module`: the reducer registry import name for the retained feed reducer (reuse a name your domain already
  *   binds, such as `app/call`, to avoid a second copy of the same source).
  * - `forkRoots(view, input)`: extra content roots for `forkResources` (the app's own attachments).
  */

@@ -516,6 +516,7 @@ test('chat presence distinguishes online, busy, stopped, offline, and unknown ho
 
 const mountedBackend = session => ({
   ...createApplicationBackend(session),
+  genesis: session.genesis,
   command: (name, input, opts) => session.command(name, JSON.parse(JSON.stringify(input)), opts ? JSON.parse(JSON.stringify(opts)) : undefined),
 });
 const noticeOf = mounted => mounted.controller.body.findAll(el => el.getAttribute?.('data-assistant-unavailable') === 'true')[0];
@@ -550,7 +551,9 @@ test('the Assistant is disabled when the standard pipe is declared but its chat 
   mounted.controller.onOpen();
   await flush();
   assert.equal(mounted.textarea.disabled, true);
-  assert.match(noticeOf(mounted).textContent, /agent\/message, agent\/receipt are not bound in \$reducers/);
+  assert.match(noticeOf(mounted).textContent, /agent\/message, agent\/receipt are not bound in this page's reducer configuration/);
+  assert.match(noticeOf(mounted).textContent, /without changing its privacy settings/);
+  assert.doesNotMatch(noticeOf(mounted).textContent, /\$reducers|tendril reducers publish/);
   // The publication that binds them re-enables the composer without a reload.
   await session.updateReducers({ imports: { 'app/pipe': eventReducerSource('agent/message') }, topics: {
     'agent/message': { module: 'app/pipe' }, 'agent/receipt': { module: 'app/pipe' } }, operationId: 'bind-chat' });
