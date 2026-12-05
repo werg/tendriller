@@ -126,7 +126,9 @@ Workspace (one agent credential and signing key for many pages):
   session data set KEY JSON | delete KEY | get [KEY]  Structured domain JSON rendered by bespoke session templates
   session metric NAME VALUE [--unit U] [--group machine] | chart CHART SERIES '[[x,y],…]' [--title T] [--kind line|area|bar]
   session artifact TITLE [--url U] [--kind pr|commit|file|doc|preview] [--meta JSON] | ask QUESTION [--options a,b] | approval TITLE
-  session inbox | reply [--to ID] TEXT | say TEXT | wait [--timeout S] | show | end [--keep] [--summary S] | list | leases | templates [--repo DIR]
+  session inbox | reply [--to ID] TEXT | say TEXT | show | end [--keep] [--summary S] | list | leases | templates [--repo DIR]
+  session wait [--page SLUG] [--agent-session ID] [--timeout S] [--replay-pending]
+                                        Wait once for a request or an idle timeout; process exit only wakes hosts that support it
   session hooks-config [--harness claude|codex|antigravity|all] [--portable] [--eager] [--cli PATH]
   session install [--harness all|claude|codex|antigravity] [--repo DIR] [--portable] [--local] [--eager] [--cli PATH]
   session hook [--harness claude|codex|antigravity] session-start|prompt|pre-invocation|post-tool|stop|session-end
@@ -225,7 +227,7 @@ const flagsByCommand = {
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
-  session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
+  session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'replay-pending', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
   hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'no-auto-agent', 'local', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
@@ -1253,7 +1255,10 @@ export async function main(argv, { attach } = {}) {
   const session = sessionCommands.has(cmd) || cmd === 'status' && flags.page !== undefined;
   const allowed = new Set(['pretty', 'timeout', ...(workspaceFree.has(cmd) && cmd !== 'broadcasts' && cmd !== 'changelog' ? [] : ['workspace']),
     ...(pageScoped || cmd === 'status' ? ['page'] : []), ...flagsByCommand[cmd]]);
-  for (const name of Object.keys(flags)) if (!allowed.has(name)) throw invalid(`${cmd} does not accept --${name}`);
+  for (const name of Object.keys(flags)) if (!allowed.has(name)) {
+    const hint = cmd === 'session' && name === 'session-id' ? ' Use --agent-session ID for a conversation or --page SLUG for a known page.' : '';
+    throw invalid(`${cmd} does not accept --${name}.${hint}`);
+  }
   const [min, max] = arity[cmd];
   if (args.length < min || args.length > max) throw invalid(`Invalid arguments for ${cmd}; see --help`);
   if (cmd === 'watch' && !flags.events && ['cursor', 'topics', 'limit'].some(name => flags[name] !== undefined))
@@ -1279,7 +1284,7 @@ export async function main(argv, { attach } = {}) {
   const lifetime = new AbortController();
   const abort = () => lifetime.abort(Object.assign(Error('Invocation interrupted; inspect the original operation before retrying'), { code: 'invocation_interrupted' }));
   process.once('SIGINT', abort); process.once('SIGTERM', abort);
-  const timer = seconds ? setTimeout(() => lifetime.abort(Object.assign(Error('Invocation timed out; inspect or retry the original operation'), { code: 'invocation_timeout' })), seconds * 1000) : undefined;
+  const timer = seconds && !(cmd === 'session' && args[0] === 'wait') ? setTimeout(() => lifetime.abort(Object.assign(Error('Invocation timed out; inspect or retry the original operation'), { code: 'invocation_timeout' })), seconds * 1000) : undefined;
   const emit = async value => {
     if (!process.stdout.write(jsonText(value, flags.pretty) + '\n')) await once(process.stdout, 'drain', { signal: lifetime.signal });
   };

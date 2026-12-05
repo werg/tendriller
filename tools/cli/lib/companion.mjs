@@ -218,6 +218,7 @@ async function startSession(workspace, flags, signal) {
 /** Everything `tendril session <action>` does. */
 export async function sessionCommand(workspace, args, flags, { signal } = {}) {
   const [action, ...rest] = args;
+  if (flags['replay-pending'] !== undefined && action !== 'wait') throw fail('flag_not_applicable', '--replay-pending is only for tendril session wait.');
   if (action === 'start') return startSession(workspace, flags, signal);
   if (action === 'templates') {
     const repo = flags.repo ? resolve(flags.repo) : repoRoot(process.cwd());
@@ -237,6 +238,7 @@ export async function sessionCommand(workspace, args, flags, { signal } = {}) {
   if (action === 'install') return installSessionHooks(workspace, flags);
   if (action === 'hook') return harnessHook(workspace, rest[0], flags, { signal });
   const page = await companionPage(workspace, flags);
+  if (action === 'wait') return waitForMessages(workspace, page, flags, signal);
   const currentSessionId = sessionIdFrom(flags) ?? page.session?.id ?? null;
   if (action !== 'end' && !flags['no-auto-agent']) {
     if (currentSessionId) await touchLease(workspace, currentSessionId, { slug: page.slug, create: true, host: detectHost() }).catch(() => {});
@@ -274,7 +276,6 @@ export async function sessionCommand(workspace, args, flags, { signal } = {}) {
       return { inReplyTo: target.operationId, ...(await stored(await c.reply(target, text()))) };
     });
     case 'show': return run(async c => ({ slug: page.slug, view: await c.view(), pending: await c.inbox() }));
-    case 'wait': return waitForMessages(workspace, page, flags, signal);
     case 'end': return endSession(workspace, page, flags, signal);
     default: throw fail('session_action_unknown', 'Use tendril session start|status|todo|point|event|data|metric|chart|artifact|ask|approval|say|inbox|reply|wait|show|end|list|leases|templates|hooks-config|install|hook.');
   }
@@ -335,17 +336,26 @@ async function markDelivered(workspace, id, keys) {
 const keyOf = message => `${message.author}:${message.operationId}`;
 
 /**
- * Block until a page message arrives that no hook or waiter delivered yet, print it and exit
- * (run it as a background task; the host re-invokes the agent when it exits). While waiting
- * it announces itself as the handler that is listening and refreshes its session lease so an
- * on-demand daemon stays alive until the waiter finishes.
+ * A checkpoint-aware receiver may replay unanswered messages rather than trusting that
+ * a previous process's stdout reached its destination. Legacy interactive waiters still
+ * use their local delivery record.
  */
+export async function collectWaitMessages(workspace, sessionId, pending, { replayPending = false } = {}) {
+  if (replayPending || pending.length === 0) return pending;
+  const delivered = new Set((await readRecord(workspace, sessionId))?.delivered ?? []);
+  const fresh = pending.filter(message => !delivered.has(keyOf(message)));
+  if (fresh.length) await markDelivered(workspace, sessionId, fresh.map(keyOf));
+  return fresh;
+}
+
+/** Wait once. The host, not the waiter, decides whether process exit can wake a conversation. */
 async function waitForMessages(workspace, page, flags, signal) {
-  const timeoutMs = Math.min(Math.max(Number(flags.timeout ?? 1800), 1), 86_400) * 1000;
+  const timeoutMs = Math.max(Number(flags.timeout ?? 1800), 1) * 1000;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const lifetime = AbortSignal.any([timeout, ...(signal ? [signal] : [])]);
   const sessionId = sessionIdFrom(flags) ?? page.session?.id ?? page.slug;
-  const { createCompanion, pendingMessages } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
+  const { pendingMessages } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
   const { announceAgentPresence } = await import(kitModule(workspace, 'shared/helpers/agent-requests.mjs'));
-  const lifetime = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
   const waiterLeaseId = `wait:${sessionId}:${process.pid}`;
   const host = detectHost();
   await touchLease(workspace, sessionId, { host, slug: page.slug, create: true }).catch(() => {});
@@ -355,30 +365,44 @@ async function waitForMessages(workspace, page, flags, signal) {
     void touchLease(workspace, waiterLeaseId, { slug: page.slug }).catch(() => {});
   }, 60_000);
   heartbeat.unref?.();
-  const owned = await attachPage(workspace, page.slug, { signal: lifetime });
-  const wsPage = await workspace.page(page.slug).catch(() => null);
-  const pageHandle = wsPage?.handle ?? workspace.config.agent.handle;
-  const pageBio = wsPage?.bio !== undefined ? wsPage.bio : (workspace.config.agent.bio ?? '');
-  const card = announceAgentPresence(owned.session, { handle: pageHandle, bio: pageBio, role: 'session', topics: ['chat'], state: 'listening', isPrimary: true, route: 'session-wait', signal: lifetime });
+  let owned, card;
+  const noMessages = () => ({ slug: page.slug, messages: [], timedOut: true });
   try {
-    createCompanion(owned.session);
-    for (;;) {
-      const delivered = new Set((await readRecord(workspace, sessionId))?.delivered ?? []);
-      const feed = (await owned.session.query('agentFeed', null)).value;
-      const fresh = pendingMessages(feed, { selfPublicKey: owned.session.identity.publicKey }).filter(message => !delivered.has(keyOf(message)));
-      if (fresh.length) {
-        await markDelivered(workspace, sessionId, fresh.map(keyOf));
-        return { slug: page.slug, messages: fresh, instructions: messageInstructions(fresh) };
-      }
-      try { for await (const _ of owned.session.changes({ signal: lifetime })) break; }
-      catch (error) { if (lifetime.aborted) return { slug: page.slug, messages: [], timedOut: true, next: 'No page message arrived; start tendril session wait again to keep listening.' }; throw error; }
-      if (lifetime.aborted) return { slug: page.slug, messages: [], timedOut: true };
+    if (!flags['no-auto-agent']) {
+      await ensureAgentRunning(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), signal: lifetime });
     }
+    lifetime.throwIfAborted();
+    owned = await attachPage(workspace, page.slug, { signal: lifetime });
+    const wsPage = await workspace.page(page.slug).catch(() => null);
+    const pageHandle = wsPage?.handle ?? workspace.config.agent.handle;
+    const pageBio = wsPage?.bio !== undefined ? wsPage.bio : (workspace.config.agent.bio ?? '');
+    card = announceAgentPresence(owned.session, { handle: pageHandle, bio: pageBio, role: 'session', topics: ['chat'], state: 'listening', isPrimary: true, route: 'session-wait', signal: lifetime });
+    for (;;) {
+      lifetime.throwIfAborted();
+      const feed = (await owned.session.query('agentFeed', null)).value;
+      const pending = pendingMessages(feed, { selfPublicKey: owned.session.identity.publicKey });
+      const fresh = await collectWaitMessages(workspace, sessionId, pending, { replayPending: Boolean(flags['replay-pending']) });
+      if (fresh.length) return { slug: page.slug, messages: fresh, instructions: messageInstructions(fresh) };
+      // Close the read/subscribe gap and recover from missed notices by re-reading
+      // the local snapshot periodically, without changing history or issuing a network poll.
+      const rescan = AbortSignal.timeout(5_000);
+      const changeSignal = AbortSignal.any([lifetime, rescan]);
+      try { for await (const _ of owned.session.changes({ signal: changeSignal })) break; }
+      catch (error) {
+        if (lifetime.aborted) lifetime.throwIfAborted();
+        if (!rescan.aborted) throw error;
+      }
+    }
+  } catch (error) {
+    if (signal?.aborted) signal.throwIfAborted();
+    if (timeout.aborted && owned) return noMessages();
+    if (timeout.aborted) throw fail('OWNER_UNREACHABLE', 'The page owner did not become available before the wait deadline.');
+    throw error;
   } finally {
     clearInterval(heartbeat);
     await releaseLease(workspace, waiterLeaseId).catch(() => {});
-    await card.close().catch(() => {});
-    await owned.detach().catch(() => {});
+    await card?.close().catch(() => {});
+    await owned?.detach().catch(() => {});
   }
 }
 
