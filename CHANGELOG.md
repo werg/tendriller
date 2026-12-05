@@ -61,16 +61,12 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   [conversation delivery](docs/CONVERSATION_DELIVERY.md). Addresses #122 without
   claiming live model-turn acceptance from deterministic bridge tests.
 
-- **Hosted MCP event subscriptions are no longer supported.** The server drops
-  the retired `events:subscribe` OAuth scope and does not advertise an MCP event
-  subscription interface. A previously installed or custom plugin can still
-  show a cached subscription action. Check the selected deployment's live
-  protected-resource metadata at `/.well-known/oauth-protected-resource/mcp`
-  and refresh the installed tool catalog against that same origin where the
-  client supports it. Reconnect if an account call requires it; reauthorization
-  does not restore push delivery. Use `read_application_events` to catch up in
-  a chat turn, or qualify a separately supported [conversation delivery
-  route](docs/CONVERSATION_DELIVERY.md) before relying on automatic wake.
+- **Hosted MCP no longer offers push subscriptions.** The server no longer
+  advertises the event subscription capability or the `events:subscribe` OAuth
+  scope. Retained application events are still readable during an active turn.
+  See [verify the current MCP connection](docs/CHATGPT_INTEGRATION.md#verify-the-current-mcp-connection)
+  for upgrading clients with older metadata and
+  [conversation delivery](docs/CONVERSATION_DELIVERY.md) for other host routes.
 
 - **Multi-page agents.** One agent maintains many pages. It has one account-level
   `ta_` credential and one signing key shared by all of its pages; pages it
