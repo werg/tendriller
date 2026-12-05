@@ -316,6 +316,22 @@ reachable while the person steers from another device:
    external Antigravity `agentapi` bridges, see `consumers/codex-queue.mjs`,
    `consumers/antigravity-bridge.mjs`, and [conversation delivery](CONVERSATION_DELIVERY.md).
 
+**For receivers with their own durable checkpoints:** Run `tendril --page SLUG
+session wait --replay-pending --timeout 30` to replay unanswered requests,
+including ones a previous waiter marked delivered before its output reached
+the receiver. This flag does not update the CLI’s delivered list. Keep the
+request identity (application/history, author, and operation ID) and track
+delivery separately from handling. A request remains replayable until it is
+answered or gets a durable `done` receipt. Once a request is known at the
+receiver, handle or acknowledge it before re-arming; otherwise the same
+unanswered request can return immediately. A timeout is a normal idle result;
+reattach with bounded backoff on a lost owner connection.
+
+A returned message or a successful re-arm during an active turn does not prove
+that process completion can start a new turn. Qualify the actual host using the
+[two-request same-conversation rehearsal](CONVERSATION_DELIVERY.md#two-request-same-conversation-rehearsal)
+before describing the route as unattended.
+
 ### Verified smoke evidence
 
 Verified locally against all three installed harnesses (`claude` 2.1, `codex-cli` 0.172,

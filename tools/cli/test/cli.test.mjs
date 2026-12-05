@@ -33,6 +33,13 @@ test('public CLI advertises the workspace, one agent program and page-scoped com
   for (const flag of ['--session', '--mode', '--tendril', '--profile'])
     await assert.rejects(run(process.execPath, [cli, 'self', flag, 'x']), error => error.code === 64 && /does not accept/.test(error.stderr));
 });
+test('session waiter help and invalid session IDs point to the working selectors', async () => {
+  const { stdout } = await run(process.execPath, [cli, 'session', 'wait', '--help']);
+  assert.match(stdout, /session wait \[--page SLUG\] \[--agent-session ID\]/);
+  await assert.rejects(run(process.execPath, [cli, 'session', 'wait', '--session-id', 'test-session']), error =>
+    error.code === 64 && /Use --agent-session ID.*--page SLUG/.test(error.stderr));
+});
+
 test('removed ordering commands are not accepted as aliases', async () => {
   for (const command of ['reapply', 'recovery']) await assert.rejects(run(process.execPath, [cli, command]), error => error.code === 64 && /Unknown command/.test(error.stderr));
 });

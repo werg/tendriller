@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
-  claudeHook, claudeHooksConfig, detectHost, harnessHook, harnessHooksConfig, installSessionHooks,
-  messageInstructions, sessionIdFrom,
+  claudeHook, claudeHooksConfig, collectWaitMessages, detectHost, harnessHook, harnessHooksConfig, installSessionHooks,
+  messageInstructions, readSessionRecord, sessionIdFrom,
 } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
 import { clearDefaultWorkspace, findSessionWorkspace, readDefaultWorkspace, writeDefaultWorkspace } from '../lib/workspace.mjs';
@@ -34,6 +34,20 @@ test('the session id comes from --agent-session, then harness variables (Claude,
   assert.equal(detectHost({ CODEX_SESSION_ID: 's' }), 'codex');
   assert.equal(detectHost({ ANTIGRAVITY_CONVERSATION_ID: 'a' }), 'antigravity');
   assert.equal(detectHost({}), 'agent');
+});
+
+test('a receiver can recover pending requests after waiter output is lost', async t => {
+  const ws = await workspace();
+  t.after(() => rm(ws.root, { recursive: true, force: true }));
+  const messages = [{ author: 'alice', operationId: 'message-1' }, { author: 'bob', operationId: 'message-1' }];
+  const id = 'session-proof';
+  assert.deepEqual(await collectWaitMessages(ws, id, messages.slice(0, 1)), messages.slice(0, 1));
+  assert.deepEqual(await collectWaitMessages(ws, id, messages, { replayPending: true }), messages);
+  assert.deepEqual((await readSessionRecord(ws, id)).delivered, ['alice:message-1']);
+  assert.deepEqual(await collectWaitMessages(ws, id, messages), messages.slice(1));
+  assert.deepEqual(await collectWaitMessages(ws, id, [], { replayPending: true }), []);
+  assert.deepEqual(await collectWaitMessages(ws, 'new-session', messages, { replayPending: true }), messages);
+  assert.equal(await readSessionRecord(ws, 'new-session'), null);
 });
 
 test('page messages become instructions that name each id and explain quick actions', () => {

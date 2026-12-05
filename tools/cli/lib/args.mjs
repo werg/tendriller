@@ -15,7 +15,7 @@ export const BOOLEAN = new Set([
   "plan", "force", "keep-local", "no-install", "no-publish", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
   "paranoid", "no-paranoid", "hidden", "restricted", "archived", "apply",
   // session, hub, tunnel & on-demand daemon
-  "on-demand", "no-auto-agent", "portable", "local", "done", "once", "with-preview", "allow-readers",
+  "on-demand", "no-auto-agent", "replay-pending", "portable", "local", "done", "once", "with-preview", "allow-readers",
   // source
   "publish-preview", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell",
 ]);
