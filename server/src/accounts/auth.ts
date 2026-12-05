@@ -133,7 +133,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
       const session = randomUrlToken();
       await db.prepare("INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
         .bind(await sha256Hex(session), accountId, now, now + 30 * 86_400_000).run();
-      return redirect(account?.suspended_at ? "/dashboard" : afterSignIn(account?.access_mode ?? null, returnTo), sessionCookieHeader(session, 2592000, env));
+      return redirect(account?.suspended_at ? "/dashboard" : await afterSignIn(env, accountId, account?.access_mode ?? null, returnTo), sessionCookieHeader(session, 2592000, env));
     },
   });
   if (localResp) return localResp;
@@ -258,7 +258,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     await db.prepare("INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
       .bind(await sha256Hex(session), accountId, Date.now(), Date.now() + 30 * 86_400_000).run();
     mark("account");
-    const response = redirect(account?.suspended_at ? "/dashboard" : pending.link_account ? safeReturn(pending.return_to) : afterSignIn(account?.access_mode ?? null, pending.return_to), sessionCookieHeader(session, 2592000, env));
+    const response = redirect(account?.suspended_at ? "/dashboard" : pending.link_account ? safeReturn(pending.return_to) : await afterSignIn(env, accountId, account?.access_mode ?? null, pending.return_to), sessionCookieHeader(session, 2592000, env));
     response.headers.append("Set-Cookie", oauthStateCookieHeader(remainingStates));
     if (!pending.link_account) response.headers.append("Set-Cookie", lastProviderCookieHeader(provider, env));
     response.headers.set("Server-Timing", [...phases, `total;dur=${(performance.now() - started).toFixed(1)}`].join(", "));

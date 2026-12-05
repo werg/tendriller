@@ -203,3 +203,35 @@ test('Home setup keeps the named destination available when recovery options can
     await expect(page.getByRole('heading', {name:'Deferred setup destination'})).toBeVisible({timeout:30_000});
   } finally { await deletePage(target); }
 });
+
+test('existing Personal Home does not intercept an account opening a different Tendril', async ({page}) => {
+  const email = 'legacy-existing-home@example.test';
+  const target = await createPage(email);
+  try {
+    await publish(target, '<h1>Requested page with an existing Home</h1>');
+    const initialLogin = await page.request.post(`${SERVICE}/auth/local`, {
+      form: {email, return_to:'/dashboard'}, headers:{Origin:SERVICE}, maxRedirects:0,
+    });
+    expect(initialLogin.headers()['location']).toContain('/dashboard/access');
+    const provision = await page.request.post(`${SERVICE}/dashboard/home/provision`, {
+      data:{name:'Existing Home'}, headers:{Origin:SERVICE},
+    });
+    expect(provision.status()).toBe(201);
+
+    const chooser: string[] = [];
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === '/dashboard/access') chooser.push(request.url());
+    });
+    const targetUrl = localPageUrl(target);
+    const heading = page.getByRole('heading', {name:'Requested page with an existing Home'});
+    await page.goto(targetUrl);
+    await expect(heading).toBeVisible();
+
+    await page.context().clearCookies();
+    await page.goto(targetUrl);
+    await page.getByLabel('Local dev email (no password)').fill(email);
+    await page.getByRole('button', {name:'Continue locally'}).click();
+    await expect(heading).toBeVisible();
+    expect(chooser).toEqual([]);
+  } finally { await deletePage(target); }
+});
