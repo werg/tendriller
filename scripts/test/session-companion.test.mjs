@@ -9,21 +9,41 @@ import { tmpdir } from 'node:os';
 import * as p from '@chronolog/peer-session';
 import { openNativeDevice } from '@chronolog/peer-session/native';
 import { agentRequestCommands, agentRequestQueries } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
+import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
+import { createChatFeed } from '../../session/chat-feed.mjs';
 import { burndown, createCompanion, pendingMessages, sessionCommands, sessionImports, sessionQueries, sessionTopics } from '../../docs/tutorial/shared/helpers/session-companion.mjs';
 
 const definition = p.defineApplication({ id: 'session-companion-test', version: '1',
   commands: { ...sessionCommands, ...agentRequestCommands }, queries: { ...sessionQueries, ...agentRequestQueries } });
 
-async function fixture(t, { agentMember = false } = {}) {
+const pipe = agentPipe({ module: 'app/session-events' });
+const privateDefinition = p.defineApplication({ id: 'session-companion', version: '1',
+  commands: { ...sessionCommands, ...pipe.commands }, queries: { ...sessionQueries, ...pipe.queries } });
+
+async function fixture(t, { agentMember = false, privateReducers = false, groupChat = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'session-companion-'));
   const device = await openNativeDevice({ path: join(directory, 'device.sqlite'), create: true });
   let session;
   t.after(async () => { try { if (session) await session.close(); else await device.close(); } finally { await rm(directory, { recursive: true, force: true }); } });
   const creator = { publicKey: device.identity.publicKey, wrapKey: device.wrapKey?.publicKey, reader: true, writer: true, administrator: true, publisher: true, ...(agentMember ? { subject: 'agent' } : {}) };
-  const created = await p.createLogGenesis({ creator, members: [], privateLog: true, imports: sessionImports, topics: sessionTopics });
-  session = await p.createApplicationSession({ device, definition, genesis: created.genesisBytes, casNodes: created.casNodes, epochKeys: new Map([[0, created.epoch0Key]]) });
+  const topics = groupChat ? Object.fromEntries(Object.entries(sessionTopics).filter(([name]) => !Object.hasOwn(pipe.topics, name))) : sessionTopics;
+  const created = privateReducers
+    ? await createPageGenesis({ identity: device.identity, wrapKey: creator.wrapKey, hostKey: creator.publicKey,
+        privateLog: true, privateReducers: true, imports: sessionImports, topics })
+    : await p.createLogGenesis({ creator, members: [], privateLog: true, imports: sessionImports, topics });
+  session = await p.createApplicationSession({ device, definition: privateReducers ? privateDefinition : definition,
+    genesis: created.genesisBytes, casNodes: created.casNodes, epochKeys: new Map([[0, created.epoch0Key]]) });
+  if (privateReducers) await installPrivateReducers(session, created.privateReducerSeed);
   const settle = async operation => (await operation.materialized({ signal: AbortSignal.timeout(10_000) }));
-  return { session, settle };
+  let chatGroup;
+  if (groupChat) {
+    const group = await session.groups.create({ members: [creator.publicKey], topics: Object.fromEntries(
+      Object.keys(pipe.topics).map(name => [name, sessionTopics[name]])), imports: sessionImports });
+    assert.equal((await settle(group.operation)).outcome, 'accepted');
+    chatGroup = group.groupId;
+  }
+  return { session, settle, chatGroup };
 }
 
 test('the agent-side API renders status, todos, burn-down, points, timeline, charts and artifacts from one snapshot', { timeout: 60_000 }, async t => {
@@ -123,6 +143,25 @@ test('quick actions are chat messages with structured data; a reply clears them 
   inbox = pendingMessages(answered, { selfPublicKey: other });
   assert.deepEqual(inbox.map(item => item.text), ['Use port 8080']);
 });
+
+for (const groupChat of [false, true]) {
+  const partition = groupChat ? 'named group' : 'default encrypted registry';
+  test(`the Assistant can send through the ${partition} without exposing chat bindings`, { timeout: 60_000 }, async t => {
+    const { session, settle, chatGroup } = await fixture(t, { privateReducers: true, groupChat });
+    const control = await session.topic('$reducers');
+    const app = await session.topic(`chronolog.reducers.${groupChat ? chatGroup : 'default'}`);
+    for (const topic of Object.keys(pipe.topics)) {
+      const boundName = groupChat ? `g.${chatGroup}.${topic}` : topic;
+      assert.equal(control.topics[boundName], undefined, 'chat topics must not be exposed in public control state');
+      assert.equal(app.topics[boundName].module, 'app/session-events');
+    }
+    const feed = createChatFeed(p.createApplicationBackend(session));
+    assert.deepEqual(await feed.readiness(), { ready: true, reason: null, missing: [] });
+    const sent = await feed.send({ channel: 'chat', to: [], text: 'Private session smoke test' }, { operationId: 'private-assistant-smoke' });
+    assert.equal((await settle(sent.operation)).outcome, 'accepted');
+    assert.equal((await feed.read()).messages[0].text, 'Private session smoke test');
+  });
+}
 
 test('burn-down follows created, done and removed tasks', () => {
   const points = burndown([
