@@ -27,6 +27,96 @@ not a missing plugin. New apps use the supplied starter and HTTP creation route;
 the owner then connects the page to this OAuth grant on `/connections`. Check the
 agent's Node/process capabilities and name a concrete handoff when unavailable.
 
+## Scheduled listener for Dots
+
+Use a bounded scheduled listener by default **when the user wants ongoing
+delivery, the selected Dot has a retained Linux workspace and a confirmed
+scheduler, and native same-conversation wake is unavailable**. The host still
+starts every scheduled turn. The listener can return early within that turn;
+it cannot wake the conversation between runs. Empty checks stay silent.
+
+1. Agree on the private page, exact existing conversation, authorized events,
+   and how long a message may wait. Start at **five minutes** if the host
+   supports it and the user has not asked for a different cadence. Verify the
+   actual schedule after saving it. Do not silently substitute a slower
+   interval if it would exceed the user's latency requirement. If scheduling or
+   workspace access is unavailable, use on-demand catch-up.
+2. Use the same claimed page, admitted native participant and durable
+   application checkpoint each time. For a standard session page with
+   `agentFeed` and attested owner devices, use the bundled owner-chat adapter.
+   The single-process adapter opens only the selected page, without launching
+   `tendril agent run` or attaching to a local socket. It returns receipt
+   references, not chat text. Other Linux hosts can opt into the same adapter.
+   Run `init` once after the owner has claimed and opened the page; this skips
+   the existing inbox history. The reader verifies retained host state before
+   baselining or reporting an empty inbox. Slug and page-ID references use a
+   single checkpoint keyed by the registered page ID.
+   If a pre-release build used a slug-keyed checkpoint, with the watch locked,
+   move that checkpoint directory to the verified page ID without changing its
+   contents. Do not initialize a fresh checkpoint on top of unhandled work.
+   Use the shipped starter's Node dependencies,
+   Bash, GNU date/timeout, and util-linux flock.
+
+   ```sh
+   mkdir -p .tendriller
+   flock -n .tendriller/scheduled-listener.lock node consumers/owner-chat-inbox.mjs "$PAGE_SLUG" init
+   # Inside the scheduled turn:
+   bash consumers/scheduled-listener.sh "$SCHEDULED_AT_UTC" "$CADENCE_SECONDS" \
+     -- node consumers/owner-chat-inbox.mjs "$PAGE_SLUG"
+   # Only after the agreed private destination accepts the notification:
+   flock -n .tendriller/scheduled-listener.lock node consumers/owner-chat-inbox.mjs "$PAGE_SLUG" ack "$RECEIPT"
+   ```
+
+   Transport defaults to `auto`: use direct WebRTC where available with the
+   built-in Tendriller relay as fallback. Restricted hosts that deny network
+   interface enumeration take the relay path without starting native ICE.
+   Use `--transport relay` immediately after the page slug to explicitly
+   disable direct connections on the standard native starter. This neither
+   introduces a third-party relay nor changes the page's keys or grants.
+
+   Use the **actual scheduled timestamp** in UTC as YYYY-MM-DDTHH:MM:SSZ, not
+   the time the listener starts. The consumer caps listening at 270 seconds,
+   gives cleanup and result collection time, and shortens or skips late
+   starts. Only one invocation owns the workspace lock. Status 75 means skip
+   (overlap or too little time); it is not an empty check. The consumer
+   passes `wait MAX_SECONDS` or, after a recoverable failure with time left,
+   `check 0` to that same adapter. Status 77 means stop for identity or
+   authorization review, never treat it as an empty check. Both share the absolute
+   `TENDRIL_LISTENER_DEADLINE_EPOCH`. Do not launch a detached daemon.
+3. For an app with different message or receipt semantics, supply a driver
+   instead of the owner-chat adapter. It opens the native participant
+   (direct WebRTC first,
+   Tendriller transport fallback if needed), verifies the page and sender's
+   authorization, and reads retained pending work before waiting. Re-read on
+   materialized changes and before closing; use a bounded rescan to cover a
+   missed local notification or a closed watcher. Respect the remaining
+   deadline after startup. The stock adapter's private timestamped stderr
+   distinguishes startup, watcher, periodic recheck, final sync, and retry results; it never
+   includes message contents. A startup match proves catch-up, not live delivery.
+   Keep the app's read and handled checkpoints separate. Return only
+   authorized matches, preferably opaque receipt references, not private text.
+   A failed or partial read is not an empty result. Never advance handled
+   state on output; do so only once the destination accepts it, checking
+   ambiguous delivery before retrying. Pending work from the gap between
+   runs stays retrievable. See [delivery checkpoints](CONVERSATION_DELIVERY.md#keep-delivery-and-handling-checkpoints-distinct).
+4. The Dot owns scheduling, not the listener. For inactivity, the supplied
+   `node consumers/listener-cadence.mjs 300 1800 EMPTY_RUNS` suggests 5, 10,
+   20, and at most 30 minutes as the number of successful empty checks grows
+   (one step per three consecutive empty runs). Treat these as defaults:
+   choose the starting cadence and ceiling from the user's latency budget,
+   responsiveness preference and available schedules. Count each slot once;
+   do not count failed or skipped runs as inactivity. Reset the empty count
+   on qualifying activity or when the user asks for an active session. Save
+   changes to the existing watch rather than creating duplicate watches.
+   Backoff increases worst-case latency; it cannot detect activity before the
+   next check. Keep or pause the watch only as long as agreed with the owner.
+5. Before calling the route ready, verify an empty window, early return for
+   a fresh authorized message, delivery through two successive scheduled
+   turns in the correct conversation, recovery of input sent between
+   windows, and replay after a discarded result. Test late starts and
+   overlapping runs. Record direct or relayed transport only when observed.
+   Neither a connected peer nor passing local tests proves same-thread wake.
+
 ## Choose how to install Tendriller
 
 One Tendriller plugin can access all the applications that a person chooses

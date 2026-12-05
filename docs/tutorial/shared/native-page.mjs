@@ -163,6 +163,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
     let phase;
     admission.subscribe(state => { if (state.phase !== phase) { phase = state.phase; context.report({ admission: 'phase', phase }); } });
     participation = participateNativeApplication(session, {
+      transportMode: context.transportMode,
       peers: context.host.peers,
       onNotification: notification => admission.notify(notification),
       ...(opened.fromCache ? {} : { controlSnapshotOps: opened.controlSnapshotOps ?? 0 }),
