@@ -199,7 +199,7 @@ test('client backs off on local cache contention before sending exactly one appr
   const net = network(), session = net.endpoint(browser), calls = [], writes = [];
   const put = session.content.put;
   session.content.put = async (bytes, options) => {
-    writes.push({ bytes: bytes.slice(), mediaType: options.mediaType });
+    writes.push({ bytes: bytes.slice(), mediaType: options.mediaType, durability: options.durability });
     assert.equal(net.sent.filter(item => item.topic === topics.request).length, 0);
     if (writes.length === 1) throw Error('CONTENT_CACHE_CONTENTION');
     if (writes.length === 2) throw Object.assign(Error('Cache is busy'), { code: 'CONTENT_CACHE_CONTENTION' });
@@ -213,6 +213,7 @@ test('client backs off on local cache contention before sending exactly one appr
   const evidence = await candidate(), analysis = await client.analyze({ candidate: evidence });
   assert.equal(analysis.suggestion.text, 'Ready to review.');
   assert.equal(writes.length, 3);
+  assert.equal(writes[0].durability, 'peer-only');
   assert.deepEqual(writes, [writes[0], writes[0], writes[0]]);
   assert.equal(calls.length, 1);
   assert.equal(net.sent.filter(item => item.topic === topics.request).length, 1);
@@ -342,6 +343,15 @@ test('maximum inference payloads cross actual ML-DSA signals and content without
     epochKeys: new Map([[0, created.epoch0Key]]),
   })));
   cleanup.push(() => pageSession.close(), () => workerSession.close());
+  let retentionCalls = 0;
+  const retention = deferred();
+  // On hosted pages a default put waits for the attachment's signed
+  // retention operation. Analysis must not depend on, or start, that work.
+  const detachRetention = pageSession.content.attachRetention(async () => {
+    retentionCalls++;
+    await retention.promise;
+  });
+  cleanup.push(() => { detachRetention(); retention.resolve(); });
   const sentRequestFrames = [], sentReplyFrames = [];
   let left, right;
   left = createTestConnection((lane, bytes) => { if (lane === 'live') sentRequestFrames.push(bytes.length); return right.accept(lane, bytes); });
@@ -372,6 +382,13 @@ test('maximum inference payloads cross actual ML-DSA signals and content without
   assert.equal(received[0].mediaType, 'audio/webm');
   assert.deepEqual(received[0].bytes, bytes, 'Normalizing reference metadata must not transcode or alter bytes.');
   assert.deepEqual(result.suggestion, suggestion);
+  assert.equal(client.phase, 'complete');
+  assert.equal(retentionCalls, 0, 'Analysis must not register durable attachment retention');
+  // The explicit-save path can still retain the same encrypted bytes.
+  const saving = pageSession.content.put(bytes, { mediaType: 'audio/webm', deduplicate: true });
+  await until(() => retentionCalls === 1);
+  retention.resolve();
+  assert.equal((await saving).bytes, bytes.length);
   assert.equal(received[0].prompt, prompt); assert.deepEqual(received[0].context, evidence.context);
   assert.equal(sentRequestFrames.length, 1); assert.equal(sentReplyFrames.length, 1);
   // The actual encrypted peer record adds a 6-byte header and 16-byte AEAD tag

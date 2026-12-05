@@ -608,8 +608,12 @@ void connect();
 // Its exact semantic intent is retained before dispatch, like edits.
 async function prepareEvidence({ candidate, reviewed, operationId, signal }) {
   signal.throwIfAborted(); const text = reviewed.text?.trim(); if (!text || text.length > 2000) throw Error('Write a caption of up to 2,000 characters.');
-  let source = reviewed.source;
-  if (!source) { const bytes = new Uint8Array(await candidate.blob.arrayBuffer()); signal.throwIfAborted(); const reference = await session.content.put(bytes, { mediaType: candidate.type, signal }); source = { candidateId: candidate.id, sha256: candidate.sha256, reference }; }
+  // The analysis reference was staged peer-only. Only a reviewed Save
+  // should register the attachment for durable ciphertext retention.
+  const bytes = new Uint8Array(await candidate.blob.arrayBuffer());
+  signal.throwIfAborted();
+  const reference = await session.content.put(bytes, { mediaType: candidate.type, signal });
+  const source = { candidateId: candidate.id, sha256: candidate.sha256, reference };
   if (source.candidateId !== candidate.id || source.sha256 !== candidate.sha256 || source.reference.applicationId !== session.applicationId) throw Error('This photo changed while it was being prepared. Pick it again.');
   const capturedRevision = JSON.stringify(candidate.context?.revision ?? { viewCurrent: false }); if (capturedRevision.length > 16384) throw Error('Captured revision exceeds the reviewed input bound');
   rememberIntent({ operationId, command: 'addEvidence', input: { noteId: operationId, text, source, capturedRevision } });
