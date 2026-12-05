@@ -1,3 +1,4 @@
+import { personalHomeId } from '../home-tendrils';
 import { authFormAction, usesPlainHttpLoopback } from './local-auth';
 import { isAllowedPageHost } from '../hostnames';
 import { pageOriginForHost, publicBase } from '../urls';
@@ -5,7 +6,6 @@ import type { Env } from '../env';
 import { HttpError, readBody } from '../http';
 import { escapeHtml } from '../inject';
 import { listAccountPages, listSharedPages } from '../page-lifecycle';
-import { personalHomeId } from '../home-tendrils';
 import { requireWritesOpen } from '../service-state';
 import { provisionHomeWithSteward, resolvePersonalHome } from '../steward';
 import { servicePage } from './ui';
