@@ -208,6 +208,18 @@ describe('public application onboarding', () => {
       expectDiscoveryLinks(mdRes);
       const mdText = await mdRes.text();
       expect(mdText, slug).toContain(`${BASE}/docs/BUILD_AN_APP.md`);
+      const listeningPaths: Record<string, string> = {
+        'claude-code': '/docs/SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session',
+        codex: '/docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge',
+        antigravity: '/docs/ANTIGRAVITY_INTEGRATION.md',
+        'openai-dots': '/docs/CHATGPT_INTEGRATION.md#scheduled-listener-for-dots',
+      };
+      const listening = listeningPaths[slug] ?? '/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup';
+      expect(htmlText, slug).toContain(`href="${BASE}${listening}"`);
+      expect(mdText, slug).toContain(`${BASE}${listening}`);
+      for (const guide of [htmlText, mdText]) {
+        expect(guide, slug).toContain('Identify your current harness, then read its listening setup guide');
+      }
       if (['openai-dots', 'codex', 'claude-code'].includes(slug)) {
         for (const guide of [htmlText, mdText]) {
           const connect = guide.indexOf('Connect or verify an existing app');
