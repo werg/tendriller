@@ -385,6 +385,25 @@ describe('Owner-founded Home and optional Cloud Steward', () => {
   });
 });
 
+it('resumes the requested Tendril if the setup cookie is unavailable on the way back from Home', async () => {
+  const owner = await createAccountSession('home-continuation@example.test');
+  const target = '/auth/page?tendril=abcdefghijkl&key=synthetic-return-key';
+  const consent = await req('/dashboard/access', {method:'POST', headers:{Cookie:owner.cookie,Origin:BASE},
+    body:new URLSearchParams({choice:'home',next:target}).toString(), redirect:'manual'});
+  expect(consent.status).toBe(303);
+  const home = new URL(consent.headers.get('Location')!);
+  const setup = new URLSearchParams(home.hash.slice(1));
+  const continuation = new URLSearchParams({flow:setup.get('access-setup')!});
+  if (setup.has('resume')) continuation.set('resume', setup.get('resume')!);
+  expect(home.href).not.toContain('synthetic-return-key');
+  const finish = '/dashboard/access/finish?' + continuation;
+  const returned = await req(finish,{headers:{Cookie:owner.cookie},redirect:'manual'});
+  expect(returned.headers.get('Location')).toBe(target);
+  const other = await createAccountSession('home-other-continuation@example.test');
+  const rejected = await req(finish,{headers:{Cookie:other.cookie},redirect:'manual'});
+  expect(rejected.headers.get('Location')).toBe('/dashboard');
+});
+
 it('completed Home setup does not reopen a chooser whose separate-page action cannot apply', async () => {
   const owner = await createAccountSession('finished-home-setup@example.test');
   await env.ACCOUNTS.prepare("UPDATE accounts SET access_mode='unified' WHERE id=?").bind(owner.accountId).run();

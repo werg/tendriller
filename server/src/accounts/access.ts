@@ -5,12 +5,15 @@ import type { Env } from '../env';
 import { HttpError, readBody } from '../http';
 import { escapeHtml } from '../inject';
 import { listAccountPages, listSharedPages } from '../page-lifecycle';
+import { sealHostConfigSecret, unsealHostConfigSecret } from '../oauth-outbound/crypto';
 import { requireWritesOpen } from '../service-state';
 import { provisionHomeWithSteward, resolvePersonalHome } from '../steward';
 import { servicePage } from './ui';
 
 export type AccessMode = 'separate' | 'setting-up' | 'unified';
 const chooser = '/dashboard/access';
+const setupLifetimeSeconds = 86400;
+const resumeContext = (account: string, flow: string) => JSON.stringify(['home-setup-return/v1', account, flow]);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 
 export function safeReturn(value: string | null): string {
@@ -89,14 +92,21 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
     if (!uuid.test(flow)) return redirect('/dashboard');
     const name = cookiePrefix + flow;
     const raw = req.headers.get('Cookie')?.split(/;\s*/u).find(part => part.startsWith(name + '='))?.slice(name.length + 1);
-    let next = '/dashboard';
-    if (raw) {
+    let next: string | null = null;
+    const resume = url.searchParams.get('resume');
+    if (resume?.startsWith('enc:v1:') && resume.length <= 6000) {
+      try {
+        const [path, expiresAt] = JSON.parse(await unsealHostConfigSecret(env, resume, resumeContext(account, flow)));
+        if (typeof path === 'string' && Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) next = safeReturn(path);
+      } catch { /* Older in-flight flows can still finish using their service cookie. */ }
+    }
+    if (next === null && raw) {
       try {
         const [owner, path] = JSON.parse(decodeURIComponent(raw));
         if (owner === account && typeof path === 'string') next = safeReturn(path);
       } catch { /* An expired or invalid continuation returns to the dashboard. */ }
     }
-    return redirect(next, name + '=; ' + cookieFlags + '; Max-Age=0');
+    return redirect(next ?? '/dashboard', name + '=; ' + cookieFlags + '; Max-Age=0');
   }
   if (url.pathname !== chooser) throw new HttpError(404, 'not_found');
   const mode = await accessMode(env, account);
@@ -150,6 +160,14 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
       .bind(account, requested.searchParams.get('tendril')).first<string>('name');
     label = name || 'your Tendril';
   } else if (requested.pathname === '/fork') label = 'your Tendril';
-  destination.hash = new URLSearchParams({'access-setup':flow, to:label.slice(0, 100)}).toString();
-  return redirect(destination.href, `${cookiePrefix}${flow}=${saved}; ${cookieFlags}; Max-Age=86400`);
+  const fragment = new URLSearchParams({'access-setup':flow, to:label.slice(0, 100)});
+  // A cross-site trip to Home can lose the temporary service cookie. Pass only an
+  // encrypted, short-lived continuation; the target may include a private link key.
+  // Keep the cookie for currently published Home bundles that don't forward resume.
+  if (env.OAUTH_CONFIG_KEY || env.HOST_ATTESTATION_KEY) {
+    const resume = await sealHostConfigSecret(env, JSON.stringify([next, Date.now() + setupLifetimeSeconds * 1000]), resumeContext(account, flow));
+    if (resume.startsWith('enc:v1:')) fragment.set('resume', resume);
+  }
+  destination.hash = fragment.toString();
+  return redirect(destination.href, `${cookiePrefix}${flow}=${saved}; ${cookieFlags}; Max-Age=${setupLifetimeSeconds}`);
 }
