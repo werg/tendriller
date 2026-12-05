@@ -61,8 +61,10 @@ this chat**. It is not a background listener.
    The single-process adapter opens only the selected page, without launching
    `tendril agent run` or attaching to a local socket. It returns receipt
    references, not chat text. Other Linux hosts can opt into the same adapter.
-   Run `init` once after the owner has claimed and opened the page; this skips
-   the existing inbox history. The reader verifies retained host state before
+   Run `init` once after the owner has claimed and opened the page. It skips
+   existing inbox history, so first inspect and handle any already-eligible
+   pending work through an authorized inbox read, or use a replay-safe driver
+   that preserves it. Verify every configured event class, not only a test chat. The reader verifies retained host state before
    baselining or reporting an empty inbox. Slug and page-ID references use a
    single checkpoint keyed by the registered page ID.
    If a pre-release build used a slug-keyed checkpoint, with the watch locked,
