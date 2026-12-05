@@ -34,10 +34,9 @@ export function buildAgentPrompt(
     ``,
     `Owner sign-in email: ${validEmail || `(not provided — ask me for my GitHub or Google email before running workspace init, unless using account-linked MCP)`}`,
     ``,
-    `Steps (standalone SEA binary \`tendril-<os>-<arch>\` with zero Node/npm, or Node 22.15+ in a fresh folder — or reuse an existing workspace after \`tendril status\`):`,
+    `The recipe below uses Node 22.15+ and npm in a fresh folder, or an existing workspace checked with \`tendril status\`. For a standalone build, use the Native CLI guide below instead of the npm commands.`,
     `1. Preflight: GET ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json. Require mode === "open" and creation.available === true; stop and report if not.`,
-    `2. Install verified universal kit (or run the release's standalone SEA \`tendril-<os>-<arch>\` binary with zero Node/node_modules): download firstApp.release.archive (events + SQL/FTS5/vec + WebRTC + @tendriller/kit) + manifest.json + SHA256SUMS from tendriller.json, verify sha256sum, extract, check packages/SHA256SUMS, and run:`,
-    `   npm install --ignore-scripts --save-exact ./packages/*.tgz`,
+    `2. Install the verified universal kit using the Build walkthrough below. It checks firstApp.release.archive, .manifest and .checksums and installs only the selected, verified packages.`,
     `3. Register agent once (keep .tendriller/ private; never publish it):`,
     `   - Direct: npx tendril workspace init --service ${base} --owner ${ownerArg} --handle <handle>`,
     `   - Account-linked MCP (${base}/mcp): run \`npx tendril workspace key --service ${base} --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`npx tendril workspace adopt --service ${base} --credential .tendriller/register-agent-result.json\``,
@@ -50,6 +49,7 @@ export function buildAgentPrompt(
     ``,
     `Markdown docs (fetch over HTTP only if needed):`,
     `- Build walkthrough & install script: ${base}/docs/BUILD_AN_APP.md`,
+    `- Native CLI guide (no Node/npm): ${base}/docs/tools/CLI.md#standalone-single-executable-binary-node-sea`,
     `- Capabilities (UI, SQL, camera, voice, sensors): ${base}/docs/CAPABILITIES.md`,
     `- Central Project Command Center for multi-agent coding repos (shared DB, channels, worktrees, plans, machines): ${base}/docs/PROJECT_HUB.md`,
     `- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): ${base}/docs/SESSION_PAGES.md`,
@@ -720,6 +720,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       <h2 id="start-title"${c("home.start.title", h.start.title)}>${txt(h.start.title)}</h2>
       ${(editable || h.start.p1.trim()) ? `<p${c("home.start.p1", h.start.p1)}>${txt(h.start.p1)}</p>` : ""}
       ${(editable || h.start.p2.trim()) ? `<p${c("home.start.p2", h.start.p2)}>${txt(h.start.p2)}</p>` : ""}
+      <p>Connecting an existing app or using a specific client? <a href="${base}/agents">Find your agent platform guide</a>.</p>
     </div>
 
     <div class="prompt-card" aria-label="Agent prompt builder">
@@ -981,10 +982,9 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       '',
       'Owner sign-in email: '+(em.valid||'(not provided — ask me for my GitHub or Google email before running workspace init, unless using account-linked MCP)'),
       '',
-      'Steps (standalone SEA binary \`tendril-<os>-<arch>\` with zero Node/npm, or Node 22.15+ in a fresh folder — or reuse an existing workspace after \`tendril status\`):',
+      'The recipe below uses Node 22.15+ and npm in a fresh folder, or an existing workspace checked with \`tendril status\`. For a standalone build, use the Native CLI guide below instead of the npm commands.',
       '1. Preflight: GET '+b+'/api/readiness, '+b+'/api/service, and '+b+'/.well-known/tendriller.json. Require mode === "open" and creation.available === true; stop and report if not.',
-      '2. Install verified universal kit (or run the release\\\'s standalone SEA \`tendril-<os>-<arch>\` binary with zero Node/node_modules): download firstApp.release.archive (events + SQL/FTS5/vec + WebRTC + @tendriller/kit) + manifest.json + SHA256SUMS from tendriller.json, verify sha256sum, extract, check packages/SHA256SUMS, and run:',
-      '   npm install --ignore-scripts --save-exact ./packages/*.tgz',
+      '2. Install the verified universal kit using the Build walkthrough below. It checks firstApp.release.archive, .manifest and .checksums and installs only the selected, verified packages.',
       '3. Register agent once (keep .tendriller/ private; never publish it):',
       '   - Direct: npx tendril workspace init --service '+b+' --owner '+ownerArg+' --handle <handle>',
       '   - Account-linked MCP ('+b+'/mcp): run \`npx tendril workspace key --service '+b+' --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`npx tendril workspace adopt --service '+b+' --credential .tendriller/register-agent-result.json\`',
@@ -997,6 +997,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       '',
       'Markdown docs (fetch over HTTP only if needed):',
       '- Build walkthrough & install script: '+b+'/docs/BUILD_AN_APP.md',
+      '- Native CLI guide (no Node/npm): '+b+'/docs/tools/CLI.md#standalone-single-executable-binary-node-sea',
       '- Capabilities (UI, SQL, camera, voice, sensors): '+b+'/docs/CAPABILITIES.md',
       '- Central Project Command Center for multi-agent coding repos: '+b+'/docs/PROJECT_HUB.md',
       '- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): '+b+'/docs/SESSION_PAGES.md',
