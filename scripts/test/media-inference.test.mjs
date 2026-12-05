@@ -195,6 +195,61 @@ test('client ignores wrong signers and stale sources, and cancellation discards 
   assert.deepEqual(net.commands, []); client.close();
 });
 
+test('client backs off on local cache contention before sending exactly one approved inference request', async t => {
+  const net = network(), session = net.endpoint(browser), calls = [], writes = [];
+  const put = session.content.put;
+  session.content.put = async (bytes, options) => {
+    writes.push({ bytes: bytes.slice(), mediaType: options.mediaType });
+    assert.equal(net.sent.filter(item => item.topic === topics.request).length, 0);
+    if (writes.length === 1) throw Error('CONTENT_CACHE_CONTENTION');
+    if (writes.length === 2) throw Object.assign(Error('Cache is busy'), { code: 'CONTENT_CACHE_CONTENTION' });
+    return put(bytes, options);
+  };
+  const service = servePeerInference({ session: net.endpoint(native), allowedDevices: [browser], maxRequests: 1,
+    infer: async value => { calls.push(value); return { text: 'Ready to review.' }; } });
+  t.after(() => service.close());
+  const client = createPeerInferenceClient({ session, workerDeviceId: native, prompt: 'Describe.' });
+  t.after(() => client.close());
+  const evidence = await candidate(), analysis = await client.analyze({ candidate: evidence });
+  assert.equal(analysis.suggestion.text, 'Ready to review.');
+  assert.equal(writes.length, 3);
+  assert.deepEqual(writes, [writes[0], writes[0], writes[0]]);
+  assert.equal(calls.length, 1);
+  assert.equal(net.sent.filter(item => item.topic === topics.request).length, 1);
+  assert.deepEqual(net.commands, []);
+});
+
+test('client does not dispatch after aborting cache preparation or retry an unrelated failure', async t => {
+  const net = network(), session = net.endpoint(browser), evidence = await candidate();
+  const client = createPeerInferenceClient({ session, workerDeviceId: native, prompt: 'Describe.' });
+  t.after(() => client.close());
+  let attempts = 0;
+  session.content.put = async () => { attempts++; throw Error('CONTENT_KEY_MISSING'); };
+  await assert.rejects(client.analyze({ candidate: evidence }), /CONTENT_KEY_MISSING/);
+  assert.equal(attempts, 1);
+  const controller = new AbortController();
+  session.content.put = async () => { attempts++; throw Error('CONTENT_CACHE_CONTENTION'); };
+  const candidateResult = assert.rejects(client.analyze({ candidate: evidence, signal: controller.signal }), { name: 'AbortError' });
+  await until(() => attempts === 2);
+  controller.abort();
+  await candidateResult;
+  assert.equal(attempts, 2);
+  assert.deepEqual(net.sent, []);
+});
+
+test('client bounds repeated local cache contention and never sends the photo on failure', async t => {
+  const net = network(), session = net.endpoint(browser), evidence = await candidate();
+  const client = createPeerInferenceClient({ session, workerDeviceId: native, prompt: 'Describe.' });
+  t.after(() => client.close());
+  let attempts = 0;
+  session.content.put = async () => { attempts++; throw Error('CONTENT_CACHE_CONTENTION'); };
+  await assert.rejects(client.analyze({ candidate: evidence }), {
+    code: 'CONTENT_CACHE_CONTENTION', message: /Nothing was sent for analysis/,
+  });
+  assert.equal(attempts, 5);
+  assert.deepEqual(net.sent, []);
+});
+
 test('client refuses a combined request exceeding the signed-frame payload budget before dispatch', async () => {
   const net = network(), client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native,
     prompt: '漢'.repeat(INFERENCE_LIMITS.promptCharacters) });
