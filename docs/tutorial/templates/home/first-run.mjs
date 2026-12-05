@@ -2,12 +2,13 @@ import {adoptDesign, el} from '@tendriller/kit/ui/design';
 import {observeAdmission} from '@tendriller/kit/connection';
 import {accountGet, accountPost} from './account-api.mjs';
 
-export async function startSetup(flow, destination) {
+export async function startSetup(flow, destination, resume = null) {
   adoptDesign(document);
   const continueLabel = 'Continue to ' + destination;
   const leaveLink = el('a.ds-btn.secondary', continueLabel);
   const finish = new URL('/dashboard/access/finish', document.querySelector('meta[name="tendriller-service-origin"]').content);
   finish.searchParams.set('flow', flow);
+  if (flow !== 'home' && resume?.startsWith('enc:v1:') && resume.length <= 6000) finish.searchParams.set('resume', resume);
   const homeUrl = new URL(location.href);
   homeUrl.hash = '';
   leaveLink.href = flow === 'home' ? homeUrl.href : finish.href;
