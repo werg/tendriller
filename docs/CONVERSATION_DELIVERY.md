@@ -41,6 +41,19 @@ checkpoints for each application/history and unchanged event filters.
 
 ## Qualify the host during setup
 
+Identify your current harness, then open its setup guide before choosing a
+listener. Use the actual host capabilities and permissions, not the product
+name alone:
+
+| Harness or runtime | Start with |
+| --- | --- |
+| Codex | [Codex App Server bridge](#codex-mechanisms-and-the-supplied-conversation-bridge) for a supported existing-thread API; otherwise [portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session) where the installed harness supports them. |
+| Claude Code | [Portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session); re-arm the waiter only while the intended session is open. |
+| Antigravity | [Antigravity integration](ANTIGRAVITY_INTEGRATION.md) for `agentapi` or the supported non-daemon wait path. |
+| ChatGPT Dot | [Bounded scheduled listener](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) when authorized and no qualified native wake exists; otherwise on-demand catch-up if background delivery is unavailable. |
+| Pull-only ChatGPT or other MCP hosts | [MCP agent guide](MCP_AGENT_GUIDE.md): use authorized `read_application_events`, `agent_feed`, or **Handle in this chat** where available during a host- or user-started turn. |
+| Standalone or unlisted harnesses (such as OpenClaw, Hermes, or Meta Muse) | Check the installed harness's own integration guide. Use a [supervised request worker](AGENT_REQUESTS.md#run-a-supervised-consumer-with-a-handled-checkpoint) if it can run one, and an existing-thread bridge only if it exposes a supported, verifiable host API. Otherwise use authorized on-demand reads. Do not install another harness's hooks. |
+
 Inspect the tools and execution surface available in the **current host**, along
 with authentication, owner-approved application events and the intended thread.
 Report the selected route before presenting an unattended assistant as ready.
