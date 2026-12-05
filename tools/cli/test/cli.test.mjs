@@ -93,7 +93,12 @@ test('guide starts from a domain offline and does not open or create a workspace
   assert.equal(guide.start_here, `${origin}/docs/BUILD_AN_APP.md`);
   assert.equal(guide.troubleshooting, `${origin}/docs/TROUBLESHOOTING.md`);
   assert.equal(guide.service_descriptor, `${origin}/api/service`);
-  assert.deepEqual(guide.workflow.map(item => item.id), ['create', 'define', 'configure', 'publish', 'claim', 'connect', 'verify']);
+  assert.equal(guide.conversation_guide, `${origin}/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup`);
+  assert.deepEqual(guide.workflow.map(item => item.id), ['create', 'define', 'configure', 'publish', 'claim', 'connect', 'listen', 'verify']);
+  assert.deepEqual(guide.workflow, guide.onboarding.workflow);
+  const listen = guide.workflow.find(item => item.id === 'listen');
+  assert.match(listen.action, /by default for interactive pages/);
+  assert.match(listen.action, /verify a fresh event/);
   assert.match(guide.prerequisites.join(' '), /agent page access alone does not grant/);
   assert.match(guide.prerequisites.join(' '), /tendril workspace init/);
   assert.deepEqual(calls, []);
@@ -142,7 +147,7 @@ test('guide uses the chosen service origin for all hosted links and validates pu
   assert.deepEqual(guide.onboarding, onboardingDescriptor('https://staging.example.com'));
   assert.equal(guide.mcp_guide, guide.onboarding.documentation.mcp);
   assert.deepEqual(guide.workflow, guide.onboarding.workflow);
-  for (const key of ['start_here', 'agent_guide', 'troubleshooting', 'service_descriptor'])
+  for (const key of ['start_here', 'agent_guide', 'troubleshooting', 'service_descriptor', 'conversation_guide'])
     assert.equal(new URL(guide[key]).origin, 'https://staging.example.com');
   assert.equal(onboardingGuide({ server: 'https://branch.example.com' }, { TENDRIL_SERVER: 'https://ignored.example.com' }).service,
     'https://branch.example.com');
