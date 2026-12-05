@@ -6,6 +6,17 @@ Locate the actual boundary. Do not respond to a late reply, missing key, stale q
 
 Read the selected connector's `tendril_guide` (`start`, `build`, `capabilities`, `delivery`, `troubleshooting`) and public service/discovery/readiness. An empty list is not lack of creation capability. With account-linked creation, run `tendril workspace key --handle HANDLE`, call `register_agent` with its exact public `handle`, `bio`, `publicKey` and `wrapKey`, and retain the result with `tendril workspace adopt`; calling again with the same handle rotates the token and key. Without a linked account, use `tendril workspace init --owner EMAIL --handle HANDLE` or a dashboard join code (`tendril workspace join --handle HANDLE`). Missing catalog/scope/deployment support requires that exact update/owner approval; it does not authorize another client's credentials or service origin.
 
+## npm cannot write to its cache in a managed workspace
+
+If installing the verified starter on a managed agent runtime fails with npm `ENOENT` or `EACCES` while creating your home-directory npm cache (for example, `mkdir '/home/agent/.npm'`), keep the cache inside the writable starter workspace. From that workspace, after verifying the release and package checksums, rerun the same install with an explicit cache:
+
+```sh
+npm_config_cache="$PWD/.npm-cache" npm install --ignore-scripts --save-exact ./packages/*.tgz
+./node_modules/.bin/tendril --version
+```
+
+Set `npm_config_cache` for subsequent npm commands in the same environment if its default cache is still unwritable. Do not use `sudo` or relax filesystem permissions. Keep the cache local; do not commit it or include it in published page assets. This fixes a local cache error, not package download, checksum, or connection failures.
+
 ## Locate the missing checkpoint
 
 | Symptom | Boundary and next action |
