@@ -245,7 +245,7 @@ Every page has an Assistant (Page options -> Assistant, `@<agent-handle>`). It c
 
 1. the `agentMessage` (and `agentReceipt`) commands, from `agentRequestCommands`;
 2. the `agentFeed` query, from `agentRequestQueries`;
-3. `$reducers` bindings for the `agent/message` and `agent/receipt` topics. Genesis pins only the app's own topics, so a page created without them has no reducer for those topics.
+3. Effective reducer bindings for the `agent/message` and `agent/receipt` topics. A private page normally keeps application bindings in its encrypted reducer registry; a public `$reducers` view without those topics is not evidence that they are missing.
 
 The `inventory`, `notes`, `session` and `call` starters already include all three through one helper, `agentPipe()` from `shared/helpers/agent-pipe.mjs` (`@tendriller/kit`): spread `pipe.imports` and `pipe.topics` into the domain's `imports` and `topics`, and `pipe.commands` and `pipe.queries` into its definition. A page you write from scratch does the same:
 
@@ -257,16 +257,18 @@ export const topics = { ...yourTopics, ...pipe.topics };
 // defineApplication({ commands: { ...yours, ...pipe.commands }, queries: { ...yours, ...pipe.queries } })
 ```
 
-The browser checks this before the person types. A page missing the command or query, or (for the standard pipe) the two topic bindings, shows the Assistant disabled with a short notice (the page's author sees what is missing and how to add it; everyone else sees that it is unavailable), and the dock microphone is off. The check reruns on every change, so a live `$reducers` binding enables the composer without a reload. A page that maps the chat onto its own topics declares only `agentMessage` and `agentFeed`, and is judged by its definition alone.
+The browser checks this before the person types. A page missing the command or query, or (for the standard pipe) the two topic bindings, shows the Assistant disabled with a short notice (the page's author sees what is missing and how to add it; everyone else sees that it is unavailable), and the dock microphone is off. The check reruns when state changes, so a binding made available to this participant can enable the composer without a reload. A page that maps the chat onto its own topics declares only `agentMessage` and `agentFeed`, and is judged by its definition alone.
 
-To add the pipe to a page that is already live, publish the reducer (the source of `RETAINED_FEED_REDUCER_SOURCE` from `shared/helpers/retained-feed.mjs`, or `pipe.imports['app/agent-pipe']`) and the bindings together, through the running agent program:
+If an existing private page already has both encrypted bindings, leave them in place: there is nothing to republish, and copying them into public `$reducers` would change what the host can see. If the bindings are genuinely missing, preserve the page’s current reducer visibility when applying a template or updating its domain, and verify the resulting effective bindings from an already admitted participant. See [encrypted application reducers](AUTHORITY_AND_PUBLICATIONS.md).
+
+The following live CLI example is **only for a page that intentionally uses public reducer bindings**. It publishes the retained-feed source (`RETAINED_FEED_REDUCER_SOURCE`, also available as `pipe.imports['app/agent-pipe']`) and submits the public bindings through an authorized running agent:
 
 ```sh
 npx tendril --page kitchen reducers publish app/agent-pipe pages/kitchen/agent-pipe.reducer.mjs \
   --bind agent/message=app/agent-pipe,agent/receipt=app/agent-pipe --operation bind-1
 ```
 
-(or `tendril page sync-template` for a template instance). Both seed the reducer bytes and submit `$reducers` in one `commands` call, so they work through `tendril agent run` whatever the terminal binding's capabilities; the new definition still reaches browsers with a normal `npm run deploy`.
+For a template instance, see `tendril page sync-template` in the [CLI guide](tools/CLI.md). If a runtime refuses a reducer operation, diagnose the running agent’s capabilities rather than changing the page’s privacy settings or assuming that deployment changed the reducer registry. Deploy the app definition separately when adding the commands or query.
 
 ### Live stage updates & dedicated per-participant UIs (facets)
 
