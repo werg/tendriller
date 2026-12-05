@@ -184,6 +184,11 @@ export async function clearHomeTendril(env: Env, { accountId, agentId, org }: Ho
   return getAccountHomes(env, accountId);
 }
 
+/** An account's existing Personal Home, independent of newer access preferences. */
+export function personalHomeId(env: Env, accountId: string): Promise<string | null> {
+  return currentHome(env, { kind:'account', id:accountId });
+}
+
 /** True when `pageId` is registered as `accountId`'s canonical Personal Home Tendril. */
 export async function isCanonicalPersonalHome(env: Env, accountId: string, pageId: string): Promise<boolean> {
   if (!TENDRIL_ID_RE.test(pageId)) return false;
