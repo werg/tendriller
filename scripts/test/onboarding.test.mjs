@@ -113,7 +113,7 @@ test('the downloadable starter contains complete parseable source and no local p
   }
   for (const path of ['setup.mjs', 'consumers/codex-queue.mjs', 'consumers/request-worker.mjs',
     'consumers/scheduled-listener.sh', 'consumers/listener-cadence.mjs',
-    'consumers/owner-chat-inbox.sh', 'consumers/owner-chat-receipts.mjs',
+    'consumers/owner-chat-inbox.mjs', 'consumers/owner-chat-receipts.mjs',
     'templates/home/template.json', 'templates/home/domain.mjs', 'templates/home/page.mjs',
     'templates/notes/agent.mjs', 'templates/notes/setup.mjs', 'templates/notes/worker.mjs',
     'templates/project-hub/template.json', 'templates/project-hub/page.mjs', 'templates/project-hub/facets/stage.mjs',

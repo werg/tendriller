@@ -54,6 +54,6 @@ else
   rc=$?
   # Retry one quick read if the adapter failed before the slot deadline.
   # Buffer results so incomplete output cannot be mistaken for a receipt.
-  if (( rc == 124 || rc == 137 )); then exit "$rc"; fi
+  if (( rc == 77 || rc == 124 || rc == 137 )); then exit "$rc"; fi
   if run check 0; then cat -- "$tmp/result"; else exit "$?"; fi
 fi

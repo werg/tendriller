@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -106,134 +106,88 @@ test('owner chat receipts reject outsiders and do not contain private content', 
   assert.throws(() => eligibleOwnerChat({ ...owner, owner_account_id: 'unverified' }, feed, admission), /No verified owner device/);
 });
 
-test('stock owner inbox baselines old chat, replays a gap, and deduplicates after ack', {
-  skip: process.platform !== 'linux',
-}, t => {
-  const cwd = mkdtempSync(join(tmpdir(), 'tendril-owner-inbox-'));
-  t.after(() => rmSync(cwd, { force: true, recursive: true }));
-  const cli = join(cwd, 'tendril');
-  const inbox = fileURLToPath(new URL('../../docs/tutorial/consumers/owner-chat-inbox.sh', import.meta.url));
-  writeFileSync(cli, `#!/bin/bash
-case " $* " in
-  *" agent run "*) exit 0;;
-  *" info "*) cat info.json;;
-  *" topic "*) cat admission.json;;
-  *" query "*) cat feed.json;;
-  *" watch "*) echo updated;;
-  *) exit 99;;
-esac
-`, { mode: 0o700 });
-  const put = (name, value) => writeFileSync(join(cwd, name + '.json'), JSON.stringify(value));
-  const run = (...args) => execFileSync('bash', args, {
-    cwd, env: { ...process.env, TENDRIL_CLI: cli }, timeout: 5000,
-  }).toString().trim();
-  const membership = { publicKey: 'key', writer: true, attested: {
-    subject: 'device', accountId: 'owner', attestation: { payload: { publicKey: 'key' } },
-  } };
-  const chat = operationId => ({ channel: 'chat', author: 'key', operationId, text: 'not sent' });
-  put('info', { owner_account_id: 'owner', id: 'page' });
-  put('admission', { members: { shard: { key: membership } } });
-  put('feed', { applicationId: 'application', value: { messages: [chat('old')] } });
-  assert.equal(run(inbox, 'example', 'init'), '{"initialized":true}');
-  assert.equal(run(inbox, 'example', 'check'), '{"new":[]}');
-  put('feed', { applicationId: 'application', value: { messages: [chat('old'), chat('gap')] } });
-  const fetch = () => run(listener, slot(0), '300', '--', 'bash', inbox, 'example');
-  const first = fetch();
-  const [receipt] = JSON.parse(first).new;
-  assert.match(receipt, /^[a-f0-9]{64}$/);
-  assert(!first.includes('not sent'));
-  assert.equal(fetch(), first, 'a discarded result must replay');
-  run(inbox, 'example', 'ack', receipt);
-  run(inbox, 'example', 'ack', receipt); // Idempotent.
-  assert.equal(run(inbox, 'example', 'check'), '{"new":[]}');
-  put('info', { owner_account_id: 'owner', id: 'replacement' });
-  assert.throws(() => run(inbox, 'example', 'check'), /Inbox identity changed/);
-});
 
-for (const closes of [false, true]) {
-  test(closes ? 'keeps finding messages after watcher EOF' : 'delivers on a change during the listening window', {
-    skip: process.platform !== 'linux',
-  }, async t => {
-    const cwd = mkdtempSync(join(tmpdir(), 'tendril-listening-'));
-    t.after(() => rmSync(cwd, { force: true, recursive: true }));
-    const cli = join(cwd, 'tendril');
-    const inbox = fileURLToPath(new URL('../../docs/tutorial/consumers/owner-chat-inbox.sh', import.meta.url));
-    writeFileSync(cli, `#!/bin/bash
-case " $* " in
-  *" agent run "*) exit 0;;
-  *" info "*) cat info.json;;
-  *" topic "*) cat admission.json;;
-  *" query "*) cat feed.json;;
-  *" watch "*)
-    ${closes ? 'exit 0' : 'until [[ -e changed ]]; do sleep .05; done; echo updated; sleep 2'};;
-esac
-`, { mode: 0o700 });
-    const put = (name, value) => writeFileSync(join(cwd, name + '.json'), JSON.stringify(value));
-    const env = { ...process.env, TENDRIL_CLI: cli };
-    put('info', { owner_account_id: 'owner', id: 'page' });
-    put('admission', { members: { shard: { key: { publicKey: 'key', writer: true, attested: {
-      subject: 'device', accountId: 'owner', attestation: { payload: { publicKey: 'key' } },
-    } } } } });
-    put('feed', { applicationId: 'app', value: { messages: [] } });
-    execFileSync('bash', [inbox, 'example', 'init'], { cwd, env, timeout: 5000 });
-    let changesSent = false;
-    const result = await new Promise((resolve, reject) => {
-      const child = execFile('bash', [inbox, 'example', 'wait', '10'], { cwd, env, timeout: 15000 },
-        (error, stdout, stderr) => error ? reject(error) : resolve({ stdout, stderr }));
-      let diagnostic = '';
-      child.stderr.on('data', chunk => {
-        diagnostic += chunk;
-        if (!changesSent && (closes ? diagnostic.includes('watcher-closed') : diagnostic.includes(' listening'))) {
-          changesSent = true;
-          put('feed', { applicationId: 'app', value: { messages: [{ author: 'key', channel: 'chat', operationId: 'live' }] } });
-          writeFileSync(join(cwd, 'changed'), '');
-        }
-      });
-    });
-    assert.equal(JSON.parse(result.stdout).new.length, 1);
-    assert.match(result.stderr, closes ? /rescan-match/ : /watch-match/);
-    assert.doesNotMatch(result.stderr, /initial-match|final-match/);
-  });
+const { acknowledge, parseInboxArgs, readOwnerInbox } = await import('../../docs/tutorial/consumers/owner-chat-inbox.mjs');
+
+function ownerFixture(t) {
+  const checkpoint = mkdtempSync(join(tmpdir(), 'tendril-direct-inbox-'));
+  t.after(() => rmSync(checkpoint, { force: true, recursive: true }));
+  const admission = { value: { members: { shard: { key: { publicKey: 'key', writer: true, attested: {
+    subject: 'device', accountId: 'owner', attestation: { payload: { publicKey: 'key' } },
+  } } } } } };
+  const chat = operationId => ({ channel: 'chat', author: 'key', operationId, text: 'not sent' });
+  let messages = [chat('old')], id = 'page', nextChange = null, opens = 0, closes = 0, transport;
+  const session = {
+    async query(topic) { return topic === 'agentFeed' ? { value: { messages } } : admission; },
+    async *changes({ signal }) {
+      if (nextChange) { const advance = nextChange; nextChange = null; if (advance()) yield {}; return; }
+      await delay(50, null, { signal });
+    },
+  };
+  const workspace = {
+    async pageContext(ref, { transportMode }) {
+      assert.equal(ref, 'example');
+      transport = transportMode;
+      return { host: { async info() { return { id, owner_account_id: 'owner' }; } },
+        page: { id, applicationId: 'app', slug: ref } };
+    },
+    async pageModule() {
+      return { async openPage() { opens++; return { session, async close() { closes++; } }; } };
+    },
+  };
+  return {
+    checkpoint, run: (mode, extra={}) => readOwnerInbox({ workspace, page: 'example', mode, checkpoint, ...extra }),
+    add(op) { messages = [...messages, chat(op)]; },
+    onChange(fn) { nextChange = fn; },
+    changeIdentity() { id = 'replacement'; },
+    opened: () => opens, closed: () => closes, transport: () => transport,
+  };
 }
 
-test('starts a new attach within the slot when retained reads fail', {
-  skip: process.platform !== 'linux',
-}, async t => {
-  const cwd = mkdtempSync(join(tmpdir(), 'tendril-lost-owner-'));
-  t.after(() => rmSync(cwd, { force: true, recursive: true }));
-  const cli = join(cwd, 'tendril');
-  const inbox = fileURLToPath(new URL('../../docs/tutorial/consumers/owner-chat-inbox.sh', import.meta.url));
-  writeFileSync(cli, `#!/bin/bash
-case " $* " in
-  *" agent run "*) rm -f disconnected;;
-  *" info "*) cat info.json;;
-  *" topic "*) [[ ! -e disconnected ]] && cat admission.json;;
-  *" query "*) [[ ! -e disconnected ]] && cat feed.json;;
-  *" watch "*) until [[ -e disconnected ]]; do sleep .05; done; exit 1;;
-esac
-`, { mode: 0o700 });
-  const put = (name, value) => writeFileSync(join(cwd, name + '.json'), JSON.stringify(value));
-  const env = { ...process.env, TENDRIL_CLI: cli };
-  put('info', { owner_account_id: 'owner', id: 'page' });
-  put('admission', { members: { shard: { key: { publicKey: 'key', writer: true, attested: {
-    subject: 'device', accountId: 'owner', attestation: { payload: { publicKey: 'key' } },
-  } } } } });
-  put('feed', { applicationId: 'app', value: { messages: [] } });
-  execFileSync('bash', [inbox, 'example', 'init'], { cwd, env, timeout: 5000 });
-  let disconnected = false;
-  const result = await new Promise((resolve, reject) => {
-    const child = execFile('bash', [listener, slot(0), '300', '--', 'bash', inbox, 'example'], { cwd, env, timeout: 12000 },
-      (error, stdout, stderr) => error ? reject(error) : resolve({ stdout, stderr }));
-    let diagnostic = '';
-    child.stderr.on('data', chunk => {
-      diagnostic += chunk;
-      if (!disconnected && diagnostic.includes(' listening')) {
-        disconnected = true;
-        writeFileSync(join(cwd, 'disconnected'), '');
-        put('feed', { applicationId: 'app', value: { messages: [{ author: 'key', channel: 'chat', operationId: 'replay' }] } });
-      }
-    });
-  });
-  assert.equal(JSON.parse(result.stdout).new.length, 1);
-  assert.match(result.stderr, /retained-read-unavailable[\s\S]*quick-read/);
+test('single native reader baselines old chat, catches a gap, and deduplicates after ack', async t => {
+  const f = ownerFixture(t);
+  assert.deepEqual(await f.run('init'), { initialized: true });
+  assert.equal(f.transport(), 'auto');
+  assert.deepEqual(await f.run('check'), { new: [] });
+  f.add('gap');
+  const first = await f.run('check', { transportMode: 'relay' });
+  assert.equal(f.transport(), 'relay');
+  assert.match(first.new[0], /^[a-f0-9]{64}$/);
+  assert(!JSON.stringify(first).includes('not sent'));
+  assert.deepEqual(await f.run('check'), first);
+  acknowledge(f.checkpoint, first.new[0]);
+  acknowledge(f.checkpoint, first.new[0]);
+  assert.deepEqual(await f.run('check'), { new: [] });
+  const opens = f.opened();
+  f.changeIdentity();
+  await assert.rejects(f.run('check'), { code: 'INBOX_IDENTITY_CHANGED' });
+  assert.equal(f.opened(), opens, 'must stop before opening replacement identity');
+  assert.equal(f.opened(), f.closed());
+});
+
+test('native change exits early in the same process, distinct from startup or retry', async t => {
+  const f = ownerFixture(t);
+  await f.run('init');
+  f.onChange(() => { f.add('new-live'); return true; });
+  const trace = [];
+  const result = await f.run('wait', { waitMs: 2000, trace: value => trace.push(value) });
+  assert.equal(result.new.length, 1);
+  assert.deepEqual(trace, ['opening', 'listening', 'watch-match']);
+  assert.equal(f.opened(), f.closed());
+});
+
+test('broken native change stream fails closed and the same reader can retry retained work', async t => {
+  const f = ownerFixture(t);
+  await f.run('init');
+  f.onChange(() => { f.add('after-disconnect'); return false; });
+  await assert.rejects(f.run('wait', { waitMs: 2000 }), { code: 'INBOX_CHANGE_STREAM_ENDED' });
+  assert.equal((await f.run('check')).new.length, 1);
+  assert.equal(f.opened(), f.closed());
+});
+
+test('stock adapter exposes relay selection, keeps auto as default, and rejects legacy-like modes', () => {
+  assert.equal(parseInboxArgs(['example', 'wait', '270']).transportMode, 'auto');
+  assert.equal(parseInboxArgs(['example', '--transport', 'relay', 'check', '0']).transportMode, 'relay');
+  assert.throws(() => parseInboxArgs(['example', '--transport', 'old-reader', 'wait', '270']), { code: 'INBOX_ARGUMENT_INVALID' });
+  assert.throws(() => parseInboxArgs(['example', 'wait', '271']), { code: 'INBOX_ARGUMENT_INVALID' });
 });

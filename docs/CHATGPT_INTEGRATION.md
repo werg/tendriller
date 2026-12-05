@@ -44,22 +44,29 @@ it cannot wake the conversation between runs. Empty checks stay silent.
 2. Use the same claimed page, admitted native participant and durable
    application checkpoint each time. For a standard session page with
    `agentFeed` and attested owner devices, use the bundled owner-chat adapter.
-   Use a workspace whose running pages are authorized; the native agent
-   serves all pages registered in that workspace. The adapter only queries
-   the selected page and delivers no message text. On setup, run `init` once
-   after the owner has opened and claimed the page; this skips the existing
-   inbox history. The starter needs Bash, GNU date/timeout, util-linux flock,
-   and Node 22.15 for the stock adapter. Set `TENDRIL_CLI` to an absolute path
-   if you're using the standalone binary.
+   The single-process adapter opens only the selected page, without launching
+   `tendril agent run` or attaching to a local socket. It returns receipt
+   references, not chat text. Other Linux hosts can opt into the same adapter.
+   Run `init` once after the owner has claimed and opened the page; this skips
+   the existing inbox history. Use the shipped starter's Node dependencies,
+   Bash, GNU date/timeout, and util-linux flock.
 
    ```sh
-   bash consumers/owner-chat-inbox.sh "$PAGE_SLUG" init
+   mkdir -p .tendriller
+   flock -n .tendriller/scheduled-listener.lock node consumers/owner-chat-inbox.mjs "$PAGE_SLUG" init
    # Inside the scheduled turn:
    bash consumers/scheduled-listener.sh "$SCHEDULED_AT_UTC" "$CADENCE_SECONDS" \
-     -- bash consumers/owner-chat-inbox.sh "$PAGE_SLUG"
+     -- node consumers/owner-chat-inbox.mjs "$PAGE_SLUG"
    # Only after the agreed private destination accepts the notification:
-   bash consumers/owner-chat-inbox.sh "$PAGE_SLUG" ack "$RECEIPT"
+   flock -n .tendriller/scheduled-listener.lock node consumers/owner-chat-inbox.mjs "$PAGE_SLUG" ack "$RECEIPT"
    ```
+
+   Transport defaults to `auto`: use direct WebRTC where available with the
+   built-in Tendriller relay as fallback. Restricted hosts that deny network
+   interface enumeration take the relay path without starting native ICE.
+   Use `--transport relay` immediately after the page slug to explicitly
+   disable direct connections on the standard native starter. This neither
+   introduces a third-party relay nor changes the page's keys or grants.
 
    Use the **actual scheduled timestamp** in UTC as YYYY-MM-DDTHH:MM:SSZ, not
    the time the listener starts. The consumer caps listening at 270 seconds,
@@ -67,7 +74,8 @@ it cannot wake the conversation between runs. Empty checks stay silent.
    starts. Only one invocation owns the workspace lock. Status 75 means skip
    (overlap or too little time); it is not an empty check. The consumer
    passes `wait MAX_SECONDS` or, after a recoverable failure with time left,
-   `check 0` to the adapter. Both share the absolute
+   `check 0` to that same adapter. Status 77 means stop for identity or
+   authorization review, never treat it as an empty check. Both share the absolute
    `TENDRIL_LISTENER_DEADLINE_EPOCH`. Do not launch a detached daemon.
 3. For an app with different message or receipt semantics, supply a driver
    instead of the owner-chat adapter. It opens the native participant
@@ -77,7 +85,7 @@ it cannot wake the conversation between runs. Empty checks stay silent.
    materialized changes and before closing; use a bounded rescan to cover a
    missed local notification or a closed watcher. Respect the remaining
    deadline after startup. The stock adapter's private timestamped stderr
-   distinguishes startup, watcher, recheck, and final results; it never
+   distinguishes startup, watcher, periodic recheck, and retry results; it never
    includes message contents. A startup match proves catch-up, not live delivery.
    Keep the app's read and handled checkpoints separate. Return only
    authorized matches, preferably opaque receipt references, not private text.

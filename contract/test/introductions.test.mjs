@@ -410,3 +410,33 @@ test('diagnostics distinguish relay selection and never describe an unselected c
   assert.deepEqual(f.transport.describe(connection),{kind:'relay',reason:'direct_failed'});
   assert.equal(Object.isFrozen(f.transport.describe(connection)),true);
 });
+
+test('native RTC stays direct-first on capable hosts, but restricted hosts reach the Tendriller relay', async () => {
+  const { nativeDirectConnectionOpener } = await import('../../session/native-rtc.mjs');
+  const peer = { identity: remote, instance: remoteTab, route: route(remote) };
+  let opens = 0;
+  let direct;
+  direct = fixture({}, nativeDirectConnectionOpener(undefined, {
+    inspectInterfaces: () => ({ eth0: [] }),
+    openConnection: async () => { opens++; return direct.connection; },
+  }));
+  await direct.transport.open({ peer }, options());
+  assert.equal(opens, 1);
+  assert.equal(direct.relayOpenings.length, 0);
+  await direct.connection.close();
+
+  const denied = Object.assign(new Error('restricted'), { info: { syscall: 'uv_interface_addresses' } });
+  for (const mode of ['auto', 'relay']) {
+    let calls = 0;
+    const restricted = fixture({}, nativeDirectConnectionOpener(undefined, {
+      mode,
+      inspectInterfaces: () => { calls++; throw denied; },
+      openConnection: async () => { opens++; throw new Error('must not construct native RTC'); },
+    }));
+    await restricted.transport.open({ peer }, options());
+    assert.equal(calls, mode === 'relay' ? 0 : 1);
+    assert.equal(restricted.relayOpenings.length, 1);
+    assert.equal(opens, 1);
+    await restricted.connection.close();
+  }
+});

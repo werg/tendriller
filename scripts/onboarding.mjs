@@ -28,7 +28,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'consumers/request-worker.mjs',
   'consumers/scheduled-listener.sh',
   'consumers/listener-cadence.mjs',
-  'consumers/owner-chat-inbox.sh',
+  'consumers/owner-chat-inbox.mjs',
   'consumers/owner-chat-receipts.mjs',
   'templates/home/account-api.mjs',
   'templates/home/connect-arrival.mjs',

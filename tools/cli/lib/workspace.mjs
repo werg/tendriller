@@ -698,7 +698,9 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       return savePrivateJson(paths.attach, { id: 'local-terminal', token: createNativeAttachmentKey(), policy: ATTACH_POLICY });
     },
     /** Everything a page module needs; it never sees the agent token or private key bytes. */
-    async pageContext(ref, { signal, report = () => {}, roster, broadcasts } = {}) {
+    async pageContext(ref, { signal, report = () => {}, roster, broadcasts, transportMode } = {}) {
+      if (transportMode !== undefined && transportMode !== 'auto' && transportMode !== 'relay')
+        throw failure('native_transport_invalid', 'Native transport must be auto or relay.');
       const page = await workspace.page(ref), agent = await getClient(), shared = await workspace.signer(), { wrapKey: wrap } = await workspace.wrapKeys();
       const host = agent.page(page.id, { applicationId: page.application.id });
       const privatePath = name => {
@@ -725,7 +727,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         page: Object.freeze({ id: page.id, slug: page.slug, name: page.name, applicationId: page.application.id,
           handle: effectiveHandle, bio: effectiveBio,
           pageUrl: page.page_url, directory: page.directory, source: page.source }),
-        host, signal, report,
+        host, signal, report, transportMode,
         roster: roster ?? defaultRoster,
         broadcasts: broadcasts ?? defaultBroadcasts,
         // Opaque signing authority stays in the Node-only context; never serialize it
