@@ -29,7 +29,7 @@ even when they share a machine or signer. Bind `announceAgentPresence` and any
 optional startup/stop checkpoints to the actual worker and only its implemented
 topics. An owner that syncs data or fetches mail cannot advertise a stopped
 interactive assistant. Match `consumerId` and request topic as well as the peer
-in the browser. Use the [runnable request worker](AGENT_REQUESTS.md#run-a-supervised-consumer-with-a-handled-checkpoint)
+in the browser. Use the [runnable request worker](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint)
 for a supervised loop with durable handling/checkpoint evidence.
 
 ## Agent receipt for interactive pages
