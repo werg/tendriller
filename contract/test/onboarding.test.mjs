@@ -22,6 +22,7 @@ test('onboarding identifies its canonical service and keeps every setup route on
     assert.deepEqual(descriptor.firstApp.release, {
       manifest: `https://github.com/werg/tendriller/releases/download/source-unbuilt/manifest.json`,
       archive: `https://github.com/werg/tendriller/releases/download/source-unbuilt/tendriller-first-app-${CORE_RELEASE}.tgz`,
+      checksums: "https://github.com/werg/tendriller/releases/download/source-unbuilt/SHA256SUMS",
       sqlArchive: `https://github.com/werg/tendriller/releases/download/source-unbuilt/tendriller-first-app-${CORE_RELEASE}.tgz`,
     });
   }

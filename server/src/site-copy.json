@@ -457,10 +457,17 @@
       },
       "openai-dots": {
         "kind": "Agent workspace",
-        "summary": "Pair OpenAI Dots with a live multi-device Tendriller page you can talk to, share with others, and reshape on demand.",
+        "summary": "Connect an existing Tendriller app to your Dot, or build a new private page you can open on any device.",
+        "connectTitle": "Connect or verify an existing app",
+        "connectSteps": [
+          "In your Dot, ask it to list your connected Tendriller apps. It should use list_tendrils. If it asks you to connect or reconnect, use the ChatGPT card, review the account and permissions on {host}, and have the Dot retry once after authorization.",
+          "An empty list means no apps are shared with this connection, not that you have no Tendriller apps. Connect a particular app in Tendriller App Connections under the same account and grant only what you need. Hosted MCP is opt-in and trusts the host with keys for connected apps.",
+          "Ask your Dot to describe that app and run one allowed read-only query for a value you can check. No change or new page is needed to verify the connection."
+        ],
+        "buildTitle": "Build and publish a new app",
         "prompt": "Use {base} to build a private Tendriller page tied to you@example.com — a live dashboard I can talk to, backed by a shared SQL database, with guest invites so my team can collaborate in real time.",
         "steps": [
-          "Point OpenAI Dots at {host} (or connect via Tendriller’s MCP endpoint at {host}/mcp) and describe the dashboard you want plus your email.",
+          "Point OpenAI Dots at {host} and describe the page you want. If native workspace setup needs your sign-in email, the Dot can ask for it.",
           "It prepares the shared state and publishes a signed browser interface, then returns your private page URL.",
           "Open the URL on your phone, laptop, or tablet and sign in with GitHub or Google to connect."
         ]

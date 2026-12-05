@@ -66,6 +66,11 @@ function expectDescriptor(value: Record<string, any>, origin = BASE) {
       create_page: { method: 'POST', url: origin + '/api/agent/pages', authorization: 'agent token' },
     },
   });
+  const release = value.firstApp.release;
+  expect(release.manifest).toMatch(/^https:\/\/github\.com\/werg\/tendriller\/releases\/download\/source-(?:[a-f0-9]{40}|unbuilt)\/manifest\.json$/);
+  expect(release.checksums).toBe(new URL('SHA256SUMS', release.manifest).href);
+  expect(release.archive).toBe(new URL(`tendriller-first-app-${CORE_RELEASE}.tgz`, release.manifest).href);
+  expect(release.sqlArchive).toBe(release.archive);
   const navigation = [value.service, value.start_here, value.agent_instructions, value.starter, value.capabilities,
     ...Object.values(value.documentation), value.interfaces.service_descriptor, value.interfaces.readiness,
     value.interfaces.contract, value.interfaces.create_page.url];
@@ -152,6 +157,8 @@ describe('public application onboarding', () => {
     expect(html).toContain('id="prompt-email"');
     expect(html).toContain('id="prompt-idea"');
     expect(html).toContain('id="prompt-text"');
+    expect(html).toContain(`href="${BASE}/agents/openai-dots"`);
+    expect(html.match(/firstApp\.release\.archive, \.manifest and \.checksums/g)).toHaveLength(2);
     expect(html).toContain(`${BASE}/api/readiness`);
     expect(html).toContain(`${BASE}/.well-known/tendriller.json`);
     expect(html).not.toContain('you@example.com');
@@ -192,6 +199,20 @@ describe('public application onboarding', () => {
       expectDiscoveryLinks(mdRes);
       const mdText = await mdRes.text();
       expect(mdText, slug).toContain(`${BASE}/docs/BUILD_AN_APP.md`);
+      if (slug === 'openai-dots') {
+        for (const guide of [htmlText, mdText]) {
+          const connect = guide.indexOf('Connect or verify an existing app');
+          expect(connect).toBeGreaterThanOrEqual(0);
+          expect(guide.indexOf('Build and publish a new app')).toBeGreaterThan(connect);
+          expect(guide).toContain('list_tendrils');
+          expect(guide).toContain('reconnect');
+          expect(guide).toContain('read-only query');
+          expect(guide).toContain(`${BASE}/connections`);
+          expect(guide).toContain(`${BASE}/docs/CHATGPT_INTEGRATION.md`);
+        }
+        expect(mdText).toContain(`${BASE}/.well-known/oauth-protected-resource/mcp`);
+        expect(mdText).toContain('register_application_agent');
+      }
 
       const head = await req(`/agents/${slug}.md`, { method: 'HEAD', anonymous: true });
       expect(head.status, slug).toBe(200);

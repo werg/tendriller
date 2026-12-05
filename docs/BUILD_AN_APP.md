@@ -70,6 +70,7 @@ assert.match(r.build.sourceCommit, /^[a-f0-9]{40}$/); assert.match(r.build.compo
 const base = 'https://github.com/werg/tendriller/releases/download/source-' + r.build.sourceCommit;
 assert.equal(o.firstApp.release.manifest, base + '/manifest.json');
 assert.equal(o.firstApp.release.archive, base + '/tendriller-first-app-' + s.core_release + '.tgz');
+if (Object.hasOwn(o.firstApp.release, 'checksums')) assert.equal(o.firstApp.release.checksums, base + '/SHA256SUMS');
 JS
 ```
 
@@ -87,14 +88,16 @@ Use **Node 22.15+** (`npm install --ignore-scripts`). No private kernel imports,
 
 ```sh
 RELEASE=$(node -p "JSON.parse(require('fs').readFileSync('service.json')).core_release")
-RELEASE_URL=$(node -p "JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release.manifest.slice(0,-'/manifest.json'.length)")
+MANIFEST_URL=$(node -p "JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release.manifest")
 KIT_URL=$(node -p "JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release.archive")
-KIT_FILE=$(node -p "new URL('$KIT_URL').pathname.split('/').at(-1)")
+# Older descriptors omit checksums; use the sibling asset of the verified manifest.
+SUMS_URL=$(node -p "const r = JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release; r.checksums ?? new URL('SHA256SUMS', r.manifest).href")
+KIT_FILE=$(node -p "new URL(process.argv[1]).pathname.split('/').at(-1)" "$KIT_URL")
 export KIT_FILE
 mkdir artifacts
-for file in "$KIT_FILE" manifest.json SHA256SUMS; do
-  curl --fail --show-error --location "$RELEASE_URL/$file" -o "artifacts/$file"
-done
+curl --fail --show-error --location "$KIT_URL" -o "artifacts/$KIT_FILE"
+curl --fail --show-error --location "$MANIFEST_URL" -o artifacts/manifest.json
+curl --fail --show-error --location "$SUMS_URL" -o artifacts/SHA256SUMS
 (cd artifacts && sha256sum --ignore-missing --check SHA256SUMS)
 tar -xzf "artifacts/$KIT_FILE"
 node --input-type=module <<'JS'

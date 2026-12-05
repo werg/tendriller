@@ -75,8 +75,8 @@ export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
     `Follow ${base}/docs/BUILD_AN_APP.md for browser-first publication and ${base}/docs/CAPABILITIES.md for reusable sensor, voice, and reactive view modules.`,
   ]),
   makePlatform("openai-dots", "OpenAI Dots", "cli-and-mcp", (base) => [
-    `Account-linked MCP is available at ${base}/mcp (guide: ${base}/docs/MCP_AGENT_GUIDE.md). Domain-first setup starts at ${base}/docs/BUILD_AN_APP.md.`,
-    `Always verify ${base}/api/readiness and publish the signed UI before giving the owner the ready page URL.`,
+    `Use the tools actually available in this Dot. If Tendriller is not installed or no connection card appears, start with ${base}/docs/CHATGPT_INTEGRATION.md and the public MCP discovery URL ${base}/.well-known/oauth-protected-resource/mcp; this setup does not require \`tendril_guide\` or private credentials in chat.`,
+    `Hosted MCP does not by itself verify that an app can wake this Dot conversation. See ${base}/docs/CONVERSATION_DELIVERY.md for delivery checks.`,
   ]),
   makePlatform("claude-duet", "Claude Duet", "cli-and-mcp", (base) => [
     `Start with ${base}/docs/BUILD_AN_APP.md and ${base}/docs/CAPABILITIES.md (or ${base}/mcp via \`tendril_guide\` if MCP is enabled).`,
@@ -145,6 +145,7 @@ export function agentPlatformHtml(slug: string, publicBase: string, options?: { 
   const g = SITE_COPY.platforms.guide;
   const prompt = p.prompt(publicBase);
   const others = AGENT_PLATFORMS.filter((item) => item.slug !== p.slug);
+  const dots = p.slug === "openai-dots" ? SITE_COPY.platforms.items["openai-dots"] : null;
 
   const head = `<meta name="description" content="Connect ${escapeHtml(p.name)} to Tendriller — give it a live browser dashboard with sensors, shared database state, and guest invites.">` +
     `<link rel="alternate" type="text/markdown" href="${base}/agents/${p.slug}.md" title="${escapeHtml(p.name)} AI instructions">` +
@@ -171,9 +172,20 @@ export function agentPlatformHtml(slug: string, publicBase: string, options?: { 
     <a class="ai-switch" href="${base}/agents/${p.slug}.md">AI-friendly Markdown (.md)</a>
   </section>
 
+  ${dots ? `<section class="card" style="margin-bottom:1.25rem" aria-labelledby="dots-connect-h">
+    <h2 id="dots-connect-h"${c("platforms.items.openai-dots.connectTitle", dots.connectTitle)}>${renderCopyText(dots.connectTitle, vars)}</h2>
+    <ol class="steps">
+      ${dots.connectSteps.map((step, i) => `<li><span${c(`platforms.items.openai-dots.connectSteps.${i}`, step)}>${renderCopyText(step, vars)}</span></li>`).join("")}
+    </ol>
+    <div class="actions tight">
+      <a class="button secondary sm" href="${base}/connections">Tendriller App Connections</a>
+      <a class="button secondary sm" href="${base}/docs/CHATGPT_INTEGRATION.md">Link Tendriller to ChatGPT</a>
+    </div>
+  </section>` : ""}
+
   <div class="grid-2">
     <section class="card" aria-labelledby="prompt-h">
-      <h2 id="prompt-h"${c("platforms.guide.promptTitle", g.promptTitle)}>${renderCopyText(g.promptTitle, vars)}</h2>
+      <h2 id="prompt-h"${dots ? c("platforms.items.openai-dots.buildTitle", dots.buildTitle) : c("platforms.guide.promptTitle", g.promptTitle)}>${renderCopyText(dots?.buildTitle ?? g.promptTitle, vars)}</h2>
       <p class="fine" style="margin-bottom:.75rem"${c("platforms.guide.promptHint", g.promptHint)}>${renderCopyText(g.promptHint, vars)}</p>
       <p id="prompt-text" class="prompt-quote"${c(`platforms.items.${p.slug}.prompt`, p.promptTemplate)}>${escapeHtml(prompt)}</p>
       <div class="actions tight">
@@ -254,6 +266,7 @@ export function agentPlatformMd(slug: string, publicBase: string): string | null
   const p = findAgentPlatform(slug);
   if (!p) return null;
   const host = hostFromBase(publicBase);
+  const dots = p.slug === "openai-dots" ? SITE_COPY.platforms.items["openai-dots"] : null;
   const lines = [
     `# Getting started with Tendriller from ${p.name}`,
     ``,
@@ -273,10 +286,24 @@ export function agentPlatformMd(slug: string, publicBase: string): string | null
     ``,
     ...p.aiNotes(publicBase).map((note) => `- ${note}`),
     ``,
-    `## Standard route`,
+    ...(dots ? [
+      `## ${dots.connectTitle}`,
+      ``,
+      ...dots.connectSteps.map((step, i) => `${i + 1}. ${renderCopyPlain(step, { host, base: publicBase })}`),
+      ``,
+      `[Tendriller App Connections](${publicBase}/connections) · [Link Tendriller to ChatGPT](${publicBase}/docs/CHATGPT_INTEGRATION.md)`,
+      ``,
+    ] : []),
+    dots ? `## ${dots.buildTitle}` : `## Standard route`,
     ``,
+    ...(dots ? [
+      `Build only when the user asks for a new app. Verify that this Dot has the required execution and storage (standalone tendril binary or compatible Node/CLI), and a persistent process if the app needs a native participant. Otherwise hand off to a supported coding runtime with the exact service origin and build guide.`,
+      ``,
+      `Workspace registration (\`register_agent\` or the supported native workspace path) is different from binding an agent to an existing app (\`register_application_agent\`, if exposed). Do not substitute one for the other. If workspace registration is unavailable, see ${publicBase}/docs/BUILD_AN_APP.md for the authorized native path or handoff.`,
+      ``,
+    ] : []),
     `1. Read \`${publicBase}/api/readiness\`, \`${publicBase}/api/service\`, and \`${publicBase}/.well-known/tendriller.json\`. Require \`mode: "open"\` and \`creation.available: true\`.`,
-    `2. Follow \`${publicBase}/docs/BUILD_AN_APP.md\` to download the exact immutable starter kit (\`events\` or \`sql\` profile), register the agent once for the owner email, create the page, and publish the signed browser interface before asking the owner to sign in.`,
+    `2. Follow \`${publicBase}/docs/BUILD_AN_APP.md\` to download the exact immutable universal starter kit, register the agent once for the owner email, create the page, and publish the signed browser interface before asking the owner to sign in.`,
     `3. Give the user the ready page URL. They sign in via GitHub or Google on their phone, laptop, or tablet; their browser initializes local keys and opens the page immediately.`,
     `4. To invite others, the owner can generate a guest invite link (optionally locked to an email) or a display-only link from the dashboard or page settings.`,
     ``,
