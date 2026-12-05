@@ -11,7 +11,7 @@
 export const CHAT_COMMAND = 'agentMessage';
 export const CHAT_RECEIPT_COMMAND = 'agentReceipt';
 export const CHAT_FEED_QUERY = 'agentFeed';
-/** The topics the chat command writes and the feed reads; each needs a `$reducers` binding. */
+/** The topics the chat command writes and the feed reads; each needs an effective reducer binding. */
 export const CHAT_TOPICS = Object.freeze(['agent/message', 'agent/receipt']);
 
 const codeOf = error => String(error?.code ?? error?.message ?? '');
@@ -23,6 +23,38 @@ function declaredNames(value) {
   if (Array.isArray(value)) return value.map(item => typeof item === 'string' ? item : String(item?.name ?? '')).filter(Boolean);
   if (value && typeof value === 'object') return Object.keys(value);
   return null;
+}
+
+async function readableChatBindings(backend) {
+  // A local view keeps all registry reads at one revision. Portable backends may only expose topic().
+  let view;
+  try { view = await backend?.readView?.(); } catch { /* use the backend if there is no readable view */ }
+  try {
+    const reader = typeof view?.topic === 'function' ? view : backend;
+    if (typeof reader?.topic !== 'function') return null;
+    const publicTopics = (await reader.topic('$reducers'))?.topics;
+    if (!publicTopics || typeof publicTopics !== 'object') return null;
+    const bound = new Set(Object.keys(publicTopics));
+    const complete = () => CHAT_TOPICS.every(topic => bound.has(topic));
+    if (complete() || backend.genesis?.privateLog === false) return bound;
+
+    // Private application bindings do not appear in the public control registry.
+    // Read only the registries already available to this participant; do not request new keys.
+    let inaccessible = false;
+    let keys;
+    try { keys = await reader.topic('$keys'); } catch { inaccessible = true; }
+    for (const group of new Set(['default', ...Object.keys(keys?.groups ?? {})])) {
+      try {
+        const topics = (await reader.topic(`chronolog.reducers.${group}`))?.topics;
+        if (topics && typeof topics === 'object') for (const topic of Object.keys(topics)) bound.add(topic);
+      } catch { inaccessible = true; }
+      if (complete()) return bound;
+    }
+    return inaccessible ? null : bound;
+  } catch { return null; }
+  finally {
+    try { await view?.release?.(); } catch { /* an already-released view needs no further cleanup */ }
+  }
 }
 
 function readPending(storage, key) {
@@ -74,21 +106,17 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
 
   /**
    * Whether this page can take a chat message at all, judged before anyone types: the definition
-   * declares the `agentMessage` command and the `agentFeed` query, and `$reducers` binds both chat
-   * topics (genesis pins only the app's own topics, so a page built without them needs a later
-   * `$reducers` publication; checked for pages using the standard pipe). Bindings are read fresh (a publication can add them live); a backend
-   * that cannot show `$reducers` is judged by its definition alone.
+   * declares the `agentMessage` command and the `agentFeed` query, and the public or encrypted
+   * application registry binds both chat topics for the standard pipe. Bindings are read fresh
+   * (a publication can add them live). A backend that cannot show the bindings is judged by its
+   * definition alone; the application session still authorizes and executes commands.
    */
   async function readiness() {
     const { send, feed, standardPipe } = await declared();
     if (!send) return Object.freeze({ ready: false, reason: 'command_undeclared', missing: Object.freeze([CHAT_COMMAND]) });
     if (!feed) return Object.freeze({ ready: false, reason: 'feed_undeclared', missing: Object.freeze([CHAT_FEED_QUERY]) });
     // A page that maps the chat onto its own topics (declaring only agentMessage) is judged by its definition alone.
-    let bound = null;
-    if (standardPipe) try {
-      const topics = typeof backend?.topic === 'function' ? (await backend.topic('$reducers'))?.topics : null;
-      if (topics && typeof topics === 'object') bound = new Set(Object.keys(topics));
-    } catch { /* bindings are not readable here: trust the definition */ }
+    const bound = standardPipe ? await readableChatBindings(backend) : null;
     const unbound = bound ? CHAT_TOPICS.filter(topic => !bound.has(topic)) : [];
     return unbound.length
       ? Object.freeze({ ready: false, reason: 'topic_unbound', missing: Object.freeze(unbound) })
