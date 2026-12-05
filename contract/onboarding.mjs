@@ -103,7 +103,7 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
       host: 'Tendriller hosts authenticated code, signed controls and bounded introductions. It does not run a resident application or agent process.',
       browser: 'Browser views attach to one profile owner using SharedWorker or a fenced elected Worker. Each view retains its own draft and original operation references. Runtime installation alone does not establish connectivity.',
       agents: 'Approved consumer bindings, optional native profile ownership and application grants are independent. Provisional claims are revisable and do not establish global exclusivity or authorize irreversible effects.',
-      conversation: 'Use the conversation delivery guide to select a live, authorized scheduled (see ChatGPT Dot setup) or on-demand route. Same-conversation wake is not established by page residency, a connected owner, event forwarding or account linking. Qualify the current host admission mechanism, injection into the exact active turn, and a second request after the first turn ends. Presence belongs only to the worker handling the advertised topics.',
+      conversation: 'Identify your current harness and open its setup guide from the conversation delivery route selector before choosing a live, authorized scheduled or on-demand route. Same-conversation wake is not established by page residency, a connected owner, event forwarding or account linking. Qualify the current host admission mechanism, injection into the exact active turn, and a second request after the first turn ends. Presence belongs only to the worker handling the advertised topics.',
     },
     sources: {
       core: 'https://github.com/werg/tendriller',
