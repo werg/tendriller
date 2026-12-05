@@ -1,6 +1,6 @@
 # Build your first Tendriller application
 
-Start here when given a service domain and asked to build an app. Deliver the working signed page with [verification evidence](AGENT_DELIVERY.md), not a ZIP or disconnected preview. The immutable first-app kit below includes complete event-note (`notes`), [ordinary SQL inventory](STATE_MODELS.md) (`inventory`), [local-first FTS5 + `sqlite-vec` hybrid AI memory](STATE_MODELS.md) (`knowledge`), and [WebRTC video/audio call](WEBRTC_MEDIA.md) (`call`) starters. An admitted browser operates without a native participant or the agent program; users can also remix existing pages or import a portable `PageBlueprint` directly from `/dashboard` and attach an agent later anytime. One **agent** (one `ta_` credential, one signing key and one wrap key) maintains many pages from one workspace; see [multi-page agents](MULTI_PAGE_AGENTS.md). Use [capabilities](CAPABILITIES.md) before building plumbing and [session bootstrap](SESSION_BOOTSTRAP.md) for exact ownership/API boundaries.
+Start here when given a service domain and asked to build an app. Deliver the working signed page with [verification evidence](AGENT_DELIVERY.md), not a ZIP or disconnected preview. The immutable first-app kit below includes a shared notes starter (`notes`), plus the home dashboard (`home`), project hub (`project-hub`), and session companion (`session`). An admitted browser operates without a native participant or the agent program; users can also remix existing pages or import a portable `PageBlueprint` directly from `/dashboard` and attach an agent later anytime. One **agent** (one `ta_` credential, one signing key and one wrap key) maintains many pages from one workspace; see [multi-page agents](MULTI_PAGE_AGENTS.md). Use [capabilities](CAPABILITIES.md) before building plumbing and [session bootstrap](SESSION_BOOTSTRAP.md) for exact ownership/API boundaries.
 
 **Several pages, one agent.** The kit is a workspace: one agent credential and one signing key serve every page you create, and a single page is a workspace with one page. A `404` `not_found` (`No such granted page`) from `/api/agent/pages/<id>/...` means the agent holds no grant for that page or the page is gone; restoring a credential cannot recreate it. Confirm the service origin and ask the owner to grant the page, or create a new page. Do not treat an uncertain request or ordinary access failure as a confirmed deletion.
 
@@ -77,7 +77,7 @@ These descriptor requests do not follow redirects. Pause, unavailable/unsupporte
 
 ## 2. Install one immutable public composition
 
-Use **Node 22.15+** (`npm install --ignore-scripts`). No private kernel imports, C/C++ compiler, or second repository checkout is required. There is **one universal first-app kit** (`firstApp.release.archive`; `sqlArchive` points to the same archive for older scripts): it includes `@tendriller/kit` (shared browser/native helpers — no copied `shared/` folder), `@chronolog/peer-session` (with lazy-loaded `sqlite-cas.wasm` SQL/FTS5/vec + bundled pure-JS WebRTC), `@tendriller/tools` (with `esbuild-wasm`), and all starter templates (`notes`, `inventory`, `knowledge`, `call`, `session`).
+Use **Node 22.15+** (`npm install --ignore-scripts`). No private kernel imports, C/C++ compiler, or second repository checkout is required. There is **one universal first-app kit** (`firstApp.release.archive`; `sqlArchive` points to the same archive for older scripts): it includes `@tendriller/kit` (shared browser/native helpers — no copied `shared/` folder), `@chronolog/peer-session` (with lazy-loaded `sqlite-cas.wasm` SQL/FTS5/vec + bundled pure-JS WebRTC), `@tendriller/tools` (with `esbuild-wasm`), and the built-in starter templates. See `templates/*/template.json` in the extracted kit for the templates included in your exact release.
 
 **Zero-Node / zero-shell-tool options (no `node`, `npm`, `curl`, `sha256sum`, `tar`, or `git` required):**
 - **Standalone SEA binary (recommended when Node 22.15+ or `npm` is unavailable):** Download the release's `tendriller-sea-<os>-<arch>-<version>.tgz` (a release role `sea-<os>-<arch>`, listed in the manifest and `SHA256SUMS` like every other asset, so it is verified with the rest of the release), extract it (`tar -xzf`: the `tendril-<os>-<arch>` executable and its third-party notices), and run it directly (for example as `/usr/local/bin/tendril`; `tendril --version`). It bundles the full `tendril` CLI, `git-remote-tendril` (via multi-call symlink `ln -s tendril git-remote-tendril` or `tendril git ...`), `esbuild-wasm`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC), and `@chronolog/authority` in one self-contained executable — **no Node install, no `node_modules`, no `tar`, and no `npm` required** (`tendril page init|build|publish`, `tendril agent run`, `tendril workspace upgrade --no-install`, and `tendril source export|push|publish` all work out of the box).
@@ -187,6 +187,8 @@ The owner claims the agent, and every page it created, by signing in to any of t
 
 ### Create the page (and always set a recognizable favicon)
 
+Start with `notes` unless another installed template suits the task better. From the extracted kit, run `ls -d templates/*/template.json` to see the bundled names. If you want another template, use [the template catalog](https://cookbooks.tendriller.dev/) or [CLI template commands](tools/CLI.md#templates-and-session-pages) to find and install it before passing its name to `--template`.
+
 ```sh
 npm run page:new -- notes --template notes --name "Shared notes" --icon 📝 --theme-color "#165c43"
 ```
@@ -237,7 +239,7 @@ A closing history schedule is a genesis choice on an agent-created page: `npm ru
 
 A topic's state crosses the QuickJS VM boundary whole and is re-hashed on every operation. A JSON reducer that copies a collection per op (`{ ...state.notes }`) therefore costs O(collection) per op: the old notes template went from 33 ms to 74 ms per op between 100 and 1,000 notes. Keep anything that grows (notes, messages, items, rows) in a `chronolog:sqlite` table and leave only `{ dbRoot }` in topic state; the notes template does this and stays at about 35–40 ms per op. JSON topic state is fine for small, bounded settings. See [state models](STATE_MODELS.md).
 
-For the selected SQL kit, run the same commands from its workspace (`npm run page:new -- inventory --template inventory`). Its manifest is computed from the kit's verified package-public WASM graph without supplemental acquisition, a native addon or native data process. Tables are created later by an ordinary browser transaction. See [state models](STATE_MODELS.md).
+The universal kit already includes the WASM for SQL, FTS5 and vector search; no separate SQL kit, native addon, or native data process is required. Adapt the `notes` template for a different SQL-backed app or first install a suitable template. See [state models](STATE_MODELS.md).
 
 ### The built-in Assistant needs the agent request pipe
 
@@ -247,7 +249,7 @@ Every page has an Assistant (Page options -> Assistant, `@<agent-handle>`). It c
 2. the `agentFeed` query, from `agentRequestQueries`;
 3. `$reducers` bindings for the `agent/message` and `agent/receipt` topics. Genesis pins only the app's own topics, so a page created without them has no reducer for those topics.
 
-The `inventory`, `notes`, `session` and `call` starters already include all three through one helper, `agentPipe()` from `shared/helpers/agent-pipe.mjs` (`@tendriller/kit`): spread `pipe.imports` and `pipe.topics` into the domain's `imports` and `topics`, and `pipe.commands` and `pipe.queries` into its definition. A page you write from scratch does the same:
+The built-in `notes`, `session` and `project-hub` starters already include all three through one helper, `agentPipe()` from `shared/helpers/agent-pipe.mjs` (`@tendriller/kit`): spread `pipe.imports` and `pipe.topics` into the domain's `imports` and `topics`, and `pipe.commands` and `pipe.queries` into its definition. A page you write from scratch does the same:
 
 ```js
 import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
@@ -270,11 +272,11 @@ npx tendril --page kitchen reducers publish app/agent-pipe pages/kitchen/agent-p
 
 ### Live stage updates & dedicated per-participant UIs (facets)
 
-Pages that keep long-lived browser state (such as `templates/call/` with active WebRTC video/audio) or expose different dedicated views for different people, roles, or devices over the same Chronolog data can use `tendril.publication.mountFacets` / `mountSlot`:
+Pages that keep long-lived browser state (such as an active WebRTC video/audio call) or expose different dedicated views for different people, roles, or devices over the same Chronolog data can use `tendril.publication.mountFacets` / `mountSlot`:
 
 1. Keep domain data in Chronolog commands/queries and high-frequency previews in signals or `app:*` DataChannels—never publish code just to update data.
 2. When you *do* want to update a visualization, whiteboard, or companion view live without reloading the shell, edit `facets/stage.mjs` (or add `facets/<name>.mjs` and list it in `facets.json`) and run `npm run deploy -- <slug>`.
-3. Because the call template's build declares `modules: ['facets', 'slots']` (`defineStandardBuild`), each facet is bundled standalone (`splitting: false`), so only the changed facet's SHA-256 changes; open tabs hot-swap it live inside Shadow DOM (preserving media tracks and `ctx.slotState`) and expose shareable `?view=<id>` URLs over the exact same Chronolog state.
+3. When your page build declares `modules: ['facets', 'slots']` (`defineStandardBuild`), each facet is bundled standalone (`splitting: false`), so only the changed facet's SHA-256 changes; open tabs hot-swap it live inside Shadow DOM (preserving media tracks and `ctx.slotState`) and expose shareable `?view=<id>` URLs over the exact same Chronolog state.
 4. For role-, device-, or participant-specific views over one Chronolog session, add `roles` and `defaultFor` rules in `facets.json` (e.g. `role:display`, `role:guest+form:phone`, `participant:<id>`, `device:<id>`), optionally pick a **Target view** when creating invite or page-only links (`POST _tendril/links` `view`), and plug `shared/helpers/view-bindings.mjs` (`createViewBindingSource`) into `mountFacets(..., { bindings })` for live remotely-changeable view assignments. See [URL-addressable facets & hot-swappable slots](APP_PATTERNS.md#url-addressable-facets--hot-swappable-slots) and [Dedicated UIs per participant, role, or device](APP_PATTERNS.md#dedicated-uis-per-participant-role-or-device-facets).
 5. When different participants need genuinely separate UIs or independent agent-edited views over the **same** Chronolog state (for example, preparing a `supervisor` executive view branch alongside `main` before inviting the supervisor, or giving each collaborator a personal branch with branch-level read/write ACLs), use **Published Branch Views** (`P~<branch>/`, `tendril source publish --ref <branch> --branch <branch>`, `POST _tendril/links { role: "guest", branch }`, and `sessionBranch()` / `mountBranchSwitcher` from `@tendriller/kit`; see [Self-hosted source & Published Branch Views](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)). Remember that branch ACLs control UI code, not encrypted log records — pair with Chronolog key groups or SQL RLS if underlying data must also be isolated.
 

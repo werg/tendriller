@@ -247,6 +247,20 @@ describe("helpers", () => {
     expect(invalid).not.toContain("not-an-email");
   });
 
+  it("recommends an installed first-app template in both landing prompt variants", () => {
+    const base = "https://tendriller.dev";
+    const command = "npm run page:new -- <slug> --template notes";
+    const list = "ls -d templates/*/template.json";
+    expect(buildAgentPrompt(base)).toContain(command);
+    expect(buildAgentPrompt(base)).toContain(list);
+    const html = landingPage(base);
+    // Initial prompt is escaped HTML; the second copy is the interactive prompt generator.
+    expect(html).toContain(command.replace("<slug>", "&lt;slug&gt;"));
+    expect(html).toContain(command);
+    expect(html.match(/ls -d templates\/\*\/template\.json/g)).toHaveLength(2);
+    expect(html).not.toContain("inventory|notes|knowledge|call");
+  });
+
   it("landingPage documents central Project Hub & per-repo session remote control with easy get-started commands", () => {
     const html = landingPage("https://tendriller.dev");
     expect(html).toContain('id="session-remote"');
