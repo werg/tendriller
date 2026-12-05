@@ -75,7 +75,10 @@ it cannot wake the conversation between runs. Empty checks stay silent.
    Tendriller transport fallback if needed), verifies the page and sender's
    authorization, and reads retained pending work before waiting. Re-read on
    materialized changes and before closing; use a bounded rescan to cover a
-   missed local notification. Respect the remaining deadline after startup.
+   missed local notification or a closed watcher. Respect the remaining
+   deadline after startup. The stock adapter's private timestamped stderr
+   distinguishes startup, watcher, recheck, and final results; it never
+   includes message contents. A startup match proves catch-up, not live delivery.
    Keep the app's read and handled checkpoints separate. Return only
    authorized matches, preferably opaque receipt references, not private text.
    A failed or partial read is not an empty result. Never advance handled

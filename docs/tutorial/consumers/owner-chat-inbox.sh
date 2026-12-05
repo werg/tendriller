@@ -56,37 +56,64 @@ sample() {
   "$cli" --timeout 4 --page "$page" query agentFeed null >"$d/feed" 2>/dev/null &&
   node "$here/owner-chat-receipts.mjs" "$1" "$checkpoint" "$d" >"$d/result"
 }
+trace() { printf 'inbox-phase %s %s\n' "$(date -u +%FT%TZ)" "$1" >&2; }
 if [[ "$mode" != wait ]]; then
+  trace quick-read
   sample "$mode"
   cat -- "$d/result"
   exit
 fi
 coproc MATERIALIZED { exec "$cli" --page "$page" watch 2>"$d/watch-error"; }
-watcher=$MATERIALIZED_PID
-fd=${MATERIALIZED[0]}
+watcher=${MATERIALIZED_PID:-}
+watch_active=false
+if [[ -n "${MATERIALIZED[0]:-}" ]] && exec {fd}<&"${MATERIALIZED[0]}"; then
+  watch_active=true
+fi
 listen=$((10#$3))
 if [[ -n "${TENDRIL_LISTENER_DEADLINE_EPOCH:-}" ]]; then
-  remaining=$((TENDRIL_LISTENER_DEADLINE_EPOCH - $(date +%s) - 9))
+  remaining=$((TENDRIL_LISTENER_DEADLINE_EPOCH - $(date +%s) - 12))
   if (( remaining < listen )); then listen=$remaining; fi
 fi
 stop=$((SECONDS + listen))
-sample check
-has_match() { node -e 'process.exit(require(process.argv[1]).new.length ? 0 : 1)' "$d/result.json"; }
-mv "$d/result" "$d/result.json"
-while (( SECONDS < stop )) && ! has_match; do
+emit_match() {
+  if node -e 'process.exit(require(process.argv[1]).new.length ? 0 : 1)' "$d/result.json"; then
+    trace "$1-match"
+    cat -- "$d/result.json"
+    return 0
+  fi
+  return 1
+}
+refresh() {
+  sample check && mv -- "$d/result" "$d/result.json"
+}
+trace initial-read
+refresh || { trace initial-read-failed; exit 1; }
+emit_match initial && exit 0
+trace listening
+while (( SECONDS < stop )); do
   remaining=$((stop - SECONDS))
   if (( remaining > 5 )); then remaining=5; fi
-  if IFS= read -r -t "$remaining" -u "$fd" _; then
-    :
+  source=rescan
+  if "$watch_active"; then
+    if IFS= read -r -t "$remaining" -u "$fd" _; then
+      source=watch
+    else
+      rc=$?
+      if (( rc <= 128 )); then
+        trace watcher-closed
+        watch_active=false
+      fi
+    fi
   else
-    rc=$?
-    (( rc > 128 )) || break
+    sleep "$remaining"
   fi
-  sample check
-  mv "$d/result" "$d/result.json"
+  if (( SECONDS >= stop )); then break; fi
+  if refresh; then
+    emit_match "$source" && exit 0
+  else
+    trace sample-failed
+    sleep 1
+  fi
 done
-if ! has_match; then
-  sample check
-  mv "$d/result" "$d/result.json"
-fi
-cat -- "$d/result.json"
+refresh || { trace final-read-failed; exit 1; }
+if ! emit_match final; then trace empty; cat -- "$d/result.json"; fi

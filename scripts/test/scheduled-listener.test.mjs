@@ -149,3 +149,49 @@ esac
   put('info', { owner_account_id: 'owner', id: 'replacement' });
   assert.throws(() => run(inbox, 'example', 'check'), /Inbox identity changed/);
 });
+
+for (const closes of [false, true]) {
+  test(closes ? 'keeps finding messages after watcher EOF' : 'delivers on a change during the listening window', {
+    skip: process.platform !== 'linux',
+  }, async t => {
+    const cwd = mkdtempSync(join(tmpdir(), 'tendril-listening-'));
+    t.after(() => rmSync(cwd, { force: true, recursive: true }));
+    const cli = join(cwd, 'tendril');
+    const inbox = fileURLToPath(new URL('../../docs/tutorial/consumers/owner-chat-inbox.sh', import.meta.url));
+    writeFileSync(cli, `#!/bin/bash
+case " $* " in
+  *" agent run "*) exit 0;;
+  *" info "*) cat info.json;;
+  *" topic "*) cat admission.json;;
+  *" query "*) cat feed.json;;
+  *" watch "*)
+    ${closes ? 'exit 0' : 'until [[ -e changed ]]; do sleep .05; done; echo updated; sleep 2'};;
+esac
+`, { mode: 0o700 });
+    const put = (name, value) => writeFileSync(join(cwd, name + '.json'), JSON.stringify(value));
+    const env = { ...process.env, TENDRIL_CLI: cli };
+    put('info', { owner_account_id: 'owner', id: 'page' });
+    put('admission', { members: { shard: { key: { publicKey: 'key', writer: true, attested: {
+      subject: 'device', accountId: 'owner', attestation: { payload: { publicKey: 'key' } },
+    } } } } });
+    put('feed', { applicationId: 'app', value: { messages: [] } });
+    execFileSync('bash', [inbox, 'example', 'init'], { cwd, env, timeout: 5000 });
+    let changesSent = false;
+    const result = await new Promise((resolve, reject) => {
+      const child = execFile('bash', [inbox, 'example', 'wait', '10'], { cwd, env, timeout: 15000 },
+        (error, stdout, stderr) => error ? reject(error) : resolve({ stdout, stderr }));
+      let diagnostic = '';
+      child.stderr.on('data', chunk => {
+        diagnostic += chunk;
+        if (!changesSent && (closes ? diagnostic.includes('watcher-closed') : diagnostic.includes(' listening'))) {
+          changesSent = true;
+          put('feed', { applicationId: 'app', value: { messages: [{ author: 'key', channel: 'chat', operationId: 'live' }] } });
+          writeFileSync(join(cwd, 'changed'), '');
+        }
+      });
+    });
+    assert.equal(JSON.parse(result.stdout).new.length, 1);
+    assert.match(result.stderr, closes ? /rescan-match/ : /watch-match/);
+    assert.doesNotMatch(result.stderr, /initial-match|final-match/);
+  });
+}
