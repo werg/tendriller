@@ -175,8 +175,34 @@ workspace plugin do not create a directory listing.
 | OAuth reports an unregistered client or callback | Copy the public client ID and exact callback from the MCP connection's management page. Compare them with the host's registration. [Callback guidance](https://developers.openai.com/plugins/build/auth#redirect-url) |
 | The account is linked but the app is missing | Verify you linked the owning Tendriller account and connected the page to this grant. [App connections](https://tendriller.dev/connections) |
 | A call returns `wrap_key_required` | The bearer token lacks the key-unwrapping secret. Re-authorize the ChatGPT connection, then reconnect the page if its roster no longer lists the hosted identity. [Hosted participant](CLOUDFLARE_ASSISTANT.md) |
-| No chat turn starts after an app event | Expected: Tendriller has no ChatGPT subscription or webhook route. Ask the chat to call `read_application_events`, or follow [same-conversation delivery](CONVERSATION_DELIVERY.md) for a host route that can admit a turn. |
+| ChatGPT's tool list differs from the server's, or OAuth returns `invalid_scope` | [Verify the current MCP connection](#verify-the-current-mcp-connection) before refreshing the plugin or reconnecting the account. |
+| No chat turn starts after an app event | Hosted MCP does not start chat turns. Call `read_application_events` during a turn, or qualify another [conversation delivery route](CONVERSATION_DELIVERY.md). |
 | Page requests to an agent remain unanswered | Check the actual request worker, its consumer/topic presence filter, retained pending requests and host admission. Stop advertising the assistant when that worker stops; transport connectivity is insufficient. [Worker presence](AGENT_REQUESTS.md) |
+
+### Verify the current MCP connection
+
+1. Check the exact MCP URL in the installed plugin's settings. Use its origin
+   throughout, including for self-hosted or staging connections. The live
+   protected-resource metadata at `/.well-known/oauth-protected-resource/mcp`
+   identifies the resource, its authorization server, and the scopes supported
+   by the deployment. These are not the scopes granted to your account, and the
+   authorization server may permit fewer scopes for a particular client.
+2. Check the live MCP capabilities and tool catalog on that endpoint
+   (`initialize` or `server/discover`, then `tools/list`). An installed plugin can
+   retain older tool names or schemas. If its tools differ from what the
+   deployment offers, [refresh the custom plugin metadata](https://developers.openai.com/plugins/deploy/connect-chatgpt#refresh-metadata).
+   Reconnect separately if OAuth authorization needs renewal or different scopes.
+   If the deployment no longer advertises a requested scope, refresh the
+   client before retrying instead of requesting the old scope. If it does
+   advertise the scope but rejects it for your client, ask the operator to
+   check that client's registration.
+3. Verify with a harmless authenticated action, such as `list_tendrils`, then
+   check the app's separate access grant if it is missing. Refreshing or
+   reconnecting cannot restore a retired capability. For example, hosted MCP
+   no longer offers push subscriptions: an older catalog or grant may still
+   show an event subscription or `events:subscribe`, but neither establishes
+   delivery. Retained reads and live conversation delivery are different;
+   test an independent delivery route before relying on automatic wake.
 
 ## Qualify the intended conversation
 
