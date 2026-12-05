@@ -247,6 +247,20 @@ describe("helpers", () => {
     expect(invalid).not.toContain("not-an-email");
   });
 
+  it("discovers templates in the selected workspace in both landing prompt variants", () => {
+    const base = "https://tendriller.dev";
+    const prompt = buildAgentPrompt(base);
+    const command = "npm run page:new -- <slug> --template <installed-template>";
+    expect(prompt).toContain(command);
+    expect(prompt).toContain("tendril template list");
+    const html = landingPage(base);
+    const config = JSON.parse(/const cfg=(\{.*\});/.exec(html)![1]);
+    expect(config.pageCreationPrompt.every((line: string) => prompt.includes(line))).toBe(true);
+    expect(config.pageCreationPrompt.join("\n")).toContain(command);
+    expect(html).toContain("...cfg.pageCreationPrompt");
+    expect(html).not.toContain("inventory|notes|knowledge|call");
+  });
+
   it("landingPage documents central Project Hub & per-repo session remote control with easy get-started commands", () => {
     const html = landingPage("https://tendriller.dev");
     expect(html).toContain('id="session-remote"');
