@@ -15,9 +15,9 @@ import { syncRequest, type SyncSend } from './sync-v3';
 import { createTestPage } from './public-fixture';
 import { advance, create, api, req, inDO, ownerHeaders, base64urlKey, testWrapKey, testPeerId, joinAccountAgent, grantAgent, BASE } from './helpers';
 import { requireHostAttestationIdentity } from '../src/host-attestation';
-import type { SignedHostAttestationV2 } from '../src/admissions';
+import type { SignedHostAttestationV2 } from '../src/attestation-issuer';
 import { sha256Hex } from '../src/ids';
-import { inviteEmailDigest } from '../src/admissions';
+import { inviteEmailDigest } from '../src/attestation-issuer';
 import { routeInvite } from '../src/accounts/page';
 
 const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
@@ -735,8 +735,8 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     // The blind host's own roster decides who reads the mailbox.
     const msId = (await body(await msPage.api('GET', ''))).id;
     const hostReads = (key: string) => inDO(msId, async t => {
-      const { isReader } = await import('../src/control-state');
-      const { readControlState } = await import('../src/control-replay');
+      const { isReader } = await import('../src/control/state');
+      const { readControlState } = await import('../src/control/replay');
       return isReader((await readControlState(t))!, key);
     });
     expect(await hostReads(newcomer.identity.publicKey)).toBe(false);
@@ -862,7 +862,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     // The op's bytes leave the hot store for a history segment: notarization streams it back.
     const { id: pageId } = await body(await page.api('GET', ''));
     const { archiveHistory } = await import('../src/history-archive');
-    const { readControlState } = await import('../src/control-replay');
+    const { readControlState } = await import('../src/control/replay');
     expect(await inDO(pageId, async t => archiveHistory(t, (await readControlState(t))!, { segmentOps: 1, controlSegmentOps: 10_000 }))).toBe(1);
     expect(await inDO(pageId, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) > 0')!.n)).toBe(0);
     const firstEvidence = dec<AdmissionEvidence>((await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }))).checkpoint);
@@ -940,7 +940,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     });
     const { id } = await body(await page.api('GET', ''));
     const { storeMailboxOps } = await import('../src/mailbox');
-    const { readControlState } = await import('../src/control-replay');
+    const { readControlState } = await import('../src/control/replay');
     const { readCheckpointCoverage, readReplayCheckpoint } = await import('@chronolog/peer-session/kernel');
     // Full ML-DSA author identities exceed the same 256 KiB boundary with 80 entries.
     const count = 80;
@@ -991,7 +991,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
 
 describe('stored control operation decoding', () => {
   it('decodes verified rows without another signature check and rejects a row under a different identity', async () => {
-    const { storedKernelOp } = await import('../src/control-state');
+    const { storedKernelOp } = await import('../src/control/state');
     const { verifySignedOperation } = await import('@chronolog/peer-session/kernel');
     const identity = await createSigningIdentity();
     const signed = await signOperationCore({

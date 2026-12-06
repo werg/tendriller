@@ -3,7 +3,7 @@ import { PEER_DIRECTORY_LIMITS as LIMITS, validatePeerAdvertisement, validatePee
 import { PEER_DISCOVERY_PROTOCOL as PROTOCOL } from '../../contract/discovery-watch.mjs';
 import { accountActive, currentPrincipal, freshPrincipal, pageAccessAllowed, participantIdentity, type Principal } from './access';
 import { selectedApplication } from './application';
-import { principalKeys } from './control-state';
+import { principalKeys } from './control/state';
 import { requireLease } from './capacity';
 import { HttpError } from './http';
 import {

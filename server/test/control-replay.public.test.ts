@@ -1,6 +1,6 @@
 import { testPeerId } from './helpers';
 /**
- * The host's kept control replica (`control-replay.ts`): committed states are
+ * The host's kept control replica (`control/replay.ts`): committed states are
  * adopted at once and persisted after the response, rejected and refused ops
  * never stay in the replica, and a push costs what its new ops cost. The last
  * test reports host time per admission push as the page's history grows, with
@@ -81,8 +81,8 @@ it('adopts each committed control state at once and persists it after the respon
   const { id, admitOp } = await rootedPage();
   const first = await admitOp(), second = await admitOp();
   await inDO(id, async t => {
-    const { syncControlState } = await import('../src/authority');
-    const { readControlState } = await import('../src/control-replay');
+    const { syncControlState } = await import('../src/control/engine');
+    const { readControlState } = await import('../src/control/replay');
     const initial = (await readControlState(t))!;
     await settle(t, initial.control.stateRoot);
     expect(persistedRoot(t)).toBe(initial.control.stateRoot);
@@ -117,8 +117,8 @@ it('adopts each committed control state at once and persists it after the respon
 
 /** Stored inputs replayed from scratch, the reference every kept-replica state must equal. */
 const reference = async (t: Tendril) => {
-  const { replayStoredControl } = await import('../src/control-replay');
-  const { readStoredGenesisBytes } = await import('../src/control-state');
+  const { replayStoredControl } = await import('../src/control/replay');
+  const { readStoredGenesisBytes } = await import('../src/control/state');
   return (await replayStoredControl(t, readStoredGenesisBytes(t)!)).control;
 };
 const sameControl = (a: { stateRoot: string; historyDigest: string; executionState: Readonly<Record<string, string>> }, b: typeof a) =>
@@ -133,7 +133,7 @@ it('retracts a non-member\'s rejected op in the same pass and keeps the replica 
     action: 'setMember', member: { publicKey: outsider.identity.publicKey, wrapKey: outsider.wrapKey, reader: true, writer: true, administrator: true, publisher: true },
   } }]);
   await inDO(id, async t => {
-    const { syncControlState } = await import('../src/authority');
+    const { syncControlState } = await import('../src/control/engine');
     const pushed = await syncControlState(t, null, { publicOps: [member, rejected] });
     expect(pushed.addedOps).toBe(1);
     expect(t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')!.n).toBe(1);
@@ -146,8 +146,8 @@ it('restores the replica when a judged push fails before it commits', async () =
   const { id, admitOp } = await rootedPage();
   const refused = await admitOp(), next = await admitOp();
   await inDO(id, async t => {
-    const { syncControlState } = await import('../src/authority');
-    const { readControlState } = await import('../src/control-replay');
+    const { syncControlState } = await import('../src/control/engine');
+    const { readControlState } = await import('../src/control/replay');
     const before = (await readControlState(t))!;
     // Independent invalid evidence is refused individually. Exercise rollback
     // with an actual storage failure after this candidate has been judged.
@@ -169,9 +169,9 @@ it('rolls back signed control facts and their mirror revision when the delivery 
   const {id,sign} = await rootedPage();
   const operation = await sign([{topic:'$admission',input:{action:'setMode',mode:'paranoid'}}]);
   await inDO(id, async t => {
-    const {syncControlState} = await import('../src/authority');
-    const {readControlState} = await import('../src/control-replay');
-    const {syncControlMirror} = await import('../src/control-mirror');
+    const {syncControlState} = await import('../src/control/engine');
+    const {readControlState} = await import('../src/control/replay');
+    const {syncControlMirror} = await import('../src/control/mirror');
     await syncControlMirror(t);
     const before = (await readControlState(t))!;
     const revision = t.db.get('control_mirror_revision',0);
@@ -199,7 +199,7 @@ it('rebuilds the replica once from the stored inputs on a cold Durable Object', 
   await page.restart();
   expect((await syncRequest(page.ownerSync, 'control', [next])).reply!.accepted).toBe(1);
   await inDO(id, async t => {
-    const { readControlState } = await import('../src/control-replay');
+    const { readControlState } = await import('../src/control/replay');
     const state = (await readControlState(t))!;
     expect(state.control.roster.members.length).toBe(3);
     sameControl(state.control, await reference(t));

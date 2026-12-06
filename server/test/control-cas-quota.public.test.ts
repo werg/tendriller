@@ -1,4 +1,4 @@
-// Control CAS quota for large key groups (authority.ts `controlCasQuota`): a rotation of a group
+// Control CAS quota for large key groups (control/engine.ts `controlCasQuota`): a rotation of a group
 // whose lockboxes exceed Chronolog's inline bound names a public-CAS lockbox set (`boxesRef`),
 // and CAS grant boxes (`{ ref }`) replace inline grants in large groups. Both grow with members x
 // rotations, so the host's retained-CAS quota grows with the accepted `$keys` state instead of
@@ -14,7 +14,7 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { synchronizeHost } from '../../session/host-sync.mjs';
-import { CONTROL_CAS_LIMITS, controlCasQuota } from '../src/authority';
+import { CONTROL_CAS_LIMITS, controlCasQuota } from '../src/control/engine';
 import { create, inDO, req, type Handle } from './helpers';
 
 const origin = (h: Handle) => new URL(h.page_url).origin;
@@ -113,7 +113,7 @@ describe('control CAS quota', () => {
       // The base quota is exactly what the host holds now: only the allowance can admit more.
       await inDO(h.id, async t => {
         const held = t.db.one<{ n: number; bytes: number }>('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(bytes)), 0) AS bytes FROM control_cas')!;
-        const limits = (await import('../src/authority')).CONTROL_CAS_LIMITS;
+        const limits = (await import('../src/control/engine')).CONTROL_CAS_LIMITS;
         limits.nodes = held.n; limits.totalBytes = held.bytes;
       });
       expect((await (await session.removeMember(members[0].publicKey, { rotateEpoch: true })).materialized()).outcome).toBe('accepted');
@@ -123,7 +123,7 @@ describe('control CAS quota', () => {
       expect(entry.activeMembers?.length).toBe(16);
       await synchronizeHost(session, peers);
       const host = await inDO(h.id, async t => {
-        const { readControlState } = await import('../src/control-replay');
+        const { readControlState } = await import('../src/control/replay');
         const state = (await readControlState(t))!;
         const root = entry.boxesRef!.slice('cas:sha256-'.length);
         return {
@@ -134,7 +134,7 @@ describe('control CAS quota', () => {
       });
       expect(host).toEqual({ root: true, pending: [], epoch: group.currentEpoch });
     } finally {
-      await inDO(h.id, async () => { Object.assign((await import('../src/authority')).CONTROL_CAS_LIMITS, saved); });
+      await inDO(h.id, async () => { Object.assign((await import('../src/control/engine')).CONTROL_CAS_LIMITS, saved); });
       await session.close();
     }
   }, 180_000);

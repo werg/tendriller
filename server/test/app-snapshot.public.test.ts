@@ -10,7 +10,7 @@ import { encodeSnapshotBundle, openSnapshotBundle, snapshotCoverage } from '@chr
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { APP_SNAPSHOT_MIN_INTERVAL_MS, coldVisitBucket, recordColdVisit, servedSnapshotMeta, snapshotSyncMeta } from '../src/app-snapshot';
-import type { ControlState } from '../src/control-state';
+import type { ControlState } from '../src/control/state';
 import { advance, create, inDO, req, type Handle } from './helpers';
 
 const origin = (h: Handle) => new URL(h.page_url).origin;

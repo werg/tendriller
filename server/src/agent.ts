@@ -3,7 +3,7 @@ import { lifecycleSummary } from './page-archive';
 import { upgradeSetupWatch } from './setup-watch';
 import { changeLifetime } from './lifetime';
 import { PEER_ROUTE, handlePeers } from './peers';
-import { applicationPrepared, withUnconfiguredApplication } from './authority';
+import { applicationPrepared, withUnconfiguredApplication } from './control/engine';
 import { handleApplication, selectedApplication } from './application';
 import { handleHomeAccountRequest } from './home-account-api';
 import type { Tendril } from './tendril';

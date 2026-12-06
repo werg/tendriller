@@ -13,10 +13,10 @@
  * (roster `subject`, a local agent grant or a hosted MCP key) nor a passkey keyring. It no longer
  * has to stop gossip: a replica that receives the op from a peer rejects it too.
  */
-import { agentKeyHex } from './admissions';
+import { agentKeyHex } from './attestation-issuer';
 import { HttpError } from './http';
-import { admissionPolicy, isParanoid, type ControlState, type VerifiedControlOp } from './control-state';
-import { readControlState } from './control-replay';
+import { admissionPolicy, isParanoid, type ControlState, type VerifiedControlOp } from './control/state';
+import { readControlState } from './control/replay';
 import type { Tendril } from './tendril';
 import { TtlCache } from './isolate-cache';
 

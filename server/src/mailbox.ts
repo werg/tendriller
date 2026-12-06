@@ -39,7 +39,7 @@ import { participantIdentity, type Principal } from './access';
 import { asBytes, blob, type CasNodeInput } from './bytes';
 import { MAILBOX_SHARES } from './capacity';
 import { advanceTableMemo, tableMemo } from './table-memo';
-import { canWrite, reachedEpoch, type ControlState } from './control-state';
+import { canWrite, reachedEpoch, type ControlState } from './control/state';
 import { notifyDiscoveryWatchers } from './discovery';
 import { notifyMcpSyncWatchers } from './publication-watch';
 import type { Tendril } from './tendril';

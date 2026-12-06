@@ -11,7 +11,7 @@ import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { acquireHostSync } from '../../session/host-sync.mjs';
-import { readControlState, replayStoredControl } from '../src/control-replay';
+import { readControlState, replayStoredControl } from '../src/control/replay';
 import { archiveHistory, loadControlCasRows, loadControlOpRows, publicHistory, replayRefs, verifiedSealClaim, type HistoryManifest } from '../src/history-archive';
 import { missingControlCas, storeSyncFacts } from '../src/sync-store';
 import type { Tendril } from '../src/tendril';

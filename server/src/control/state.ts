@@ -5,7 +5,7 @@
  * operations (`control_ops`), their reachable public CAS nodes (`control_cas`)
  * and admission evidence (`checkpoints`). Chronolog's upstream
  * `replayBlindHostControl()` materializes them with zero decryption keys
- * (`control-replay.ts` owns every replay and the materialized-state cache); its
+ * (`replay.ts` owns every replay and the materialized-state cache); its
  * `BlindHostControlResult` is kept verbatim (`state.control`) and read through
  * the small accessors below instead of a re-shaped host copy.
  */
@@ -15,12 +15,12 @@ import {
   isControlTopic, operationIdDigest, resolveBranchForPrincipal, verifySignedOperation,
   type BlindHostControlResult, type BranchAdmissionMemberLike, type BranchReadPrincipal, type KernelOperationInput, type LogGenesis, type SignedOperation,
 } from '@chronolog/peer-session/kernel';
-import { authorityRecordBytes, type AuthorityRecord } from '../../contract/authority.mjs';
-import { currentPrincipal, localAgentGrant, type Principal } from './access';
-import { selectedApplication } from './application';
-import { asBytes } from './bytes';
-import { HttpError } from './http';
-import type { Tendril } from './tendril';
+import { authorityRecordBytes, type AuthorityRecord } from '../../../contract/authority.mjs';
+import { currentPrincipal, localAgentGrant, type Principal } from '../access';
+import { selectedApplication } from '../application';
+import { asBytes } from '../bytes';
+import { HttpError } from '../http';
+import type { Tendril } from '../tendril';
 
 export const GENESIS_KEY = 'genesis';
 

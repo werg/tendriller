@@ -31,14 +31,14 @@ The change takes effect from the op onward. Earlier admissions, keyrings already
 | --- | --- | --- | --- |
 | 1 | Independent application-state verification | Chronolog `snapshot.ts` | mandatory in every mode |
 | 2 | Pending foreign candidates | same | never supply reads or permissions in any mode |
-| 3 | Control snapshots in `?bootstrap=1` | `server/src/control-snapshot.ts`, `participation.mjs` | host refuses and does not serve them; client never uploads |
+| 3 | Control snapshots in `?bootstrap=1` | `server/src/control/snapshot.ts`, `participation.mjs` | host refuses and does not serve them; client never uploads |
 | 4 | Verified checkpoint publisher | `participation.mjs` ([Verified checkpoints](../VERIFIED_CHECKPOINTS.md)) | off |
 | 5 | Mailbox compaction on snapshot store | `app-snapshot.ts` `compactableEnvelopes` | off: full history stays for replay |
 | 6 | Attested auto-admission of the owner's signed-in devices | `session/admission.mjs` `classify`; std `preauthorizedGrant` | refused (reducer: `attestation_policy_mismatch`) |
 | 7 | Agent auto-admission with `agentGrant` | same | refused (same reducer rule) |
 | 8 | Invite redemption without approval | same | held for approval (std rule) |
 | 9 | Org-group automation (host-attested group → admin device admits) | `admission.mjs` `adminDuties` | **skipped while paranoid** |
-| 10 | Passkey keyrings, account-wide broker | `session/keyring.mjs`, `server/src/passkey-broker.ts` | all keyrings removed and setup refused, **page scope included**: a keyring self-admits, so it is auto-admission (Q1, decided) |
+| 10 | Passkey keyrings, account-wide broker | `contract/keyring.mjs`, `server/src/passkey-broker.ts` | all keyrings removed and setup refused, **page scope included**: a keyring self-admits, so it is auto-admission (Q1, decided) |
 | 11 | Hosted MCP (host-trusted) | `server/src/mcp-participant.ts` `mcp/connect`, `mcpRequest` | `connect` refused (`paranoid_hosted_mcp`). Existing connections stop serving; disconnect stays allowed |
 | 12 | Pinned-file grant cache (revocation lag ≤ 5 s) | `server/src/pinned-grants.ts`, DO `claim/publication-files` | DO answers `{ grant: null }`, so the router authorizes every file |
 | 13 | Unmetered page reducers (`fuel: 'trusted'`, `$reducers.unmetered`) | `admission.mjs` genesis; Chronolog `fuel-policy.ts` | list cleared (op update 2). Std bindings stay unmetered: they are fixed, differential-tested jets with identical outcomes, and metering them would only turn a hypothetical std hang into a deterministic rejection (a liveness change, not an integrity one). Not recommended |

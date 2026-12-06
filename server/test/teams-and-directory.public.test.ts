@@ -56,8 +56,8 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     }, signer.privateKey);
     const verified = await verifySignedOperation(signed), raw = encodeSignedOperation(signed);
     await inDO(pubPage.id, async t => {
-      const { GENESIS_KEY } = await import('../src/control-state');
-      const { replayBlindHostControl, commitControlState } = await import('../src/control-replay');
+      const { GENESIS_KEY } = await import('../src/control/state');
+      const { replayBlindHostControl, commitControlState } = await import('../src/control/replay');
       t.db.set('open_readers', true);
       t.db.set('current', 2);
       t.db.set(GENESIS_KEY, authorityRecord(created.genesisBytes));
@@ -198,7 +198,7 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     expect((await initialize(initializer)).status).toBe(200);
     expect((await storedRoot())?.home_log_id).toBe(genesis.logId);
     const native = await inDO(created.team.home_tendril_id, async t => {
-      const { readControlState } = await import('../src/control-replay');
+      const { readControlState } = await import('../src/control/replay');
       const state = (await readControlState(t))!;
       return { authority: authorityPolicyOf(state.genesis), administrators: state.control.roster.administrators };
     });

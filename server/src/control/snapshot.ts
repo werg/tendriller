@@ -19,17 +19,17 @@
  * normal sync-v3 casWant requests retrieve the paths a suffix or audit actually reads.
  */
 import { collectControlReferencedCasHashes, decodeCasNode, parseCasRef, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
-import { authorityRecord } from '../../contract/authority.mjs';
-import type { Principal } from './access';
-import { CONTROL_CAS_LIMITS, freshAuthorityAccess, withAuthorityMutation } from './authority';
-import { readComputedControlCas, readControlState, withControlCandidate } from './control-replay';
-import { isBlocked, isReader, listControlCasRows, requirePrincipalRole, isParanoid, storedKernelOp, type ControlState } from './control-state';
-import { scheduleHistoryArchive, verifiedSealClaim, type SealClaim } from './history-archive';
-import { blob } from './bytes';
-import { HttpError, json, readBody } from './http';
-import { sha256Hex } from './ids';
-import { immutableObject } from './immutable-cache';
-import type { Tendril } from './tendril';
+import { authorityRecord } from '../../../contract/authority.mjs';
+import type { Principal } from '../access';
+import { CONTROL_CAS_LIMITS, freshControlAccess, withControlMutation } from './engine';
+import { readComputedControlCas, readControlState, withControlCandidate } from './replay';
+import { isBlocked, isReader, listControlCasRows, requirePrincipalRole, isParanoid, storedKernelOp, type ControlState } from './state';
+import { scheduleHistoryArchive, verifiedSealClaim, type SealClaim } from '../history-archive';
+import { blob } from '../bytes';
+import { HttpError, json, readBody } from '../http';
+import { sha256Hex } from '../ids';
+import { immutableObject } from '../immutable-cache';
+import type { Tendril } from '../tendril';
 
 /** A page's control log must be at least this long before a bundle is worth storing. */
 export const CONTROL_SNAPSHOT_MIN_OPS = 16;
@@ -59,7 +59,7 @@ export async function handleControlSnapshot(t: Tendril, req: Request, principal:
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   if (!t.env.FILES) throw new HttpError(503, 'storage_unavailable', 'Snapshot storage is unavailable');
   const rawBuf = await readBody(req, MAX_BYTES);
-  return withAuthorityMutation(t, () => storeControlSnapshot(t, rawBuf, principal));
+  return withControlMutation(t, () => storeControlSnapshot(t, rawBuf, principal));
 }
 
 async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Principal): Promise<Response> {
@@ -116,7 +116,7 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
     executionState: state.control.executionState, claim,
   };
   await withControlCandidate(t, state.genesisBytes, { publicOps: [], publicCas: addedCas, checkpoints: [] }, () => false, async ({ commit }) => {
-    await freshAuthorityAccess(t, principal);
+    await freshControlAccess(t, principal);
     await t.env.FILES.put(objectKey(t, hash), rawBuf, { httpMetadata: { contentType: 'application/octet-stream' } });
     t.transaction(() => {
       // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`

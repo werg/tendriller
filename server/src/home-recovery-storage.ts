@@ -1,4 +1,4 @@
-import { isParanoid, isReader, type ControlState } from './control-state';
+import { isParanoid, isReader, type ControlState } from './control/state';
 import type { Tendril } from './tendril';
 
 export const HOME_RECOVERY_SLOT = 'home_recovery_backup';

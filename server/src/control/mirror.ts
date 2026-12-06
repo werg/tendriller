@@ -1,5 +1,5 @@
 /** Derived host metadata: durable local intents, fenced remote writes, exact acknowledgments. */
-import type {Tendril} from './tendril';
+import type {Tendril} from '../tendril';
 
 export interface ControlMirrorValues { openReaders: boolean; privateLog: boolean; paranoid: boolean }
 export interface ControlMirrorIntent extends ControlMirrorValues { revision: number }

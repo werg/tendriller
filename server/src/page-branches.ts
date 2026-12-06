@@ -9,8 +9,8 @@
 import type { Tendril } from './tendril';
 import type { Principal } from './access';
 import { allows, currentPrincipal } from './access';
-import { isPageOrigin, withAuthorityMutation } from './authority';
-import { readControlState } from './control-replay';
+import { isPageOrigin, withControlMutation } from './control/engine';
+import { readControlState } from './control/replay';
 import { HttpError, json, readJson } from './http';
 import { HOUR } from './limits';
 import { allocateFork, findAllocatedPage, type AllocatedOwnerPage, type ForkLifetime } from './owner-pages';
@@ -100,7 +100,7 @@ export async function handlePageBranches(t: Tendril, req: Request, principal: Pr
   };
 
   // 1. Under the lock: authorize, then retain or reuse the exact intent.
-  const step = await withAuthorityMutation(t, async () => {
+  const step = await withControlMutation(t, async () => {
     authorize();
     await requireWritesOpen(t.env);
     const state = await readControlState(t);
@@ -132,7 +132,7 @@ export async function handlePageBranches(t: Tendril, req: Request, principal: Pr
       applicationId: intent.applicationId, handoff: intent.handoff });
   } catch (error) {
     // A failed allocation removed its index row (createOwnerPage), so a retry may dispatch again.
-    await withAuthorityMutation(t, async () => {
+    await withControlMutation(t, async () => {
       const current = t.db.get<ForkIntent | null>(key, null);
       if (current && !current.result) t.db.set(key, { ...current, dispatched: false });
     });
@@ -141,7 +141,7 @@ export async function handlePageBranches(t: Tendril, req: Request, principal: Pr
 
   // 3. Under the lock again: record the result for later retries.
   const result = allocated;
-  await withAuthorityMutation(t, async () => {
+  await withControlMutation(t, async () => {
     authorize();
     intent = { ...intent, result };
     t.db.set(key, intent);

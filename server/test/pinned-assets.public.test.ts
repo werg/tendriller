@@ -7,8 +7,8 @@ import {
 import { encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import type { Env } from '../src/env';
-import { reconcileHostEffects } from '../src/authority';
-import { readControlState } from '../src/control-replay';
+import { reconcileHostEffects } from '../src/control/engine';
+import { readControlState } from '../src/control/replay';
 import { createVersion, storeContent } from '../src/files';
 import { route } from '../src/router';
 import { GRANT_TTL_MS, grantClock } from '../src/pinned-grants';

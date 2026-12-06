@@ -58,7 +58,7 @@ flowchart TD
 ```
 
 Concrete fixes:
-- **Zero-setup public `clone` and `git fetch upstream`:** For any `openRead` `https://...` page URL not in the local workspace, open an ephemeral in-memory session using `GET <url>/_tendril/application?bootstrap=1`, `createHttpSyncClient`, `createCasMirrorClient`, and `casMirrorContentSource` (`session/source.mjs`). This makes `git clone tendril::https://starter.tendriller.dev` and `git fetch upstream` on forked public starters work with no workspace, no grant, and no `tendril agent run`.
+- **Zero-setup public `clone` and `git fetch upstream`:** For any `openRead` `https://...` page URL not in the local workspace, open an ephemeral in-memory session using `GET <url>/_tendril/application?bootstrap=1`, `createHttpSyncClient`, `createCasMirrorClient`, and `casMirrorContentSource` (`contract/source.mjs`). This makes `git clone tendril::https://starter.tendriller.dev` and `git fetch upstream` on forked public starters work with no workspace, no grant, and no `tendril agent run`.
 - **Remove broken auto-registration in `git-remote-tendril.mjs`:** Stop silently calling `workspace.registerPage(page.id, page)` and immediately crashing inside `attachPage` with `OWNER_UNREACHABLE`. Either fail with clear instructions (`tendril page grant` + initialize) or fall through to the public read-only path for `openRead` reads.
 - **Persistent workspace binding for external checkouts:** Write `git config tendril.workspace <workspace.root>` into `$GIT_DIR/config` during `tendril source checkout`, `tendril source remotes`, and `git-remote-tendril` (when `option cloning true` or when `$GIT_DIR` is outside `workspace.root`). Resolve the workspace in order: `TENDRIL_WORKSPACE` → `findWorkspace(cwd)` → `git config --get tendril.workspace`. Checkouts in `/tmp/...` or `~/src/...` now stay permanently functional.
 - **`PATH` & local-install DX:**
@@ -156,7 +156,7 @@ Also parse protocol options arriving inside a `push` batch before the terminatin
 
 #### Secret hygiene ergonomics
 
-- Exclude `.env.example`, `.env.sample`, and `.env.template` from `SECRET_FILE_PATTERNS` (`session/source.mjs`).
+- Exclude `.env.example`, `.env.sample`, and `.env.template` from `SECRET_FILE_PATTERNS` (`contract/source.mjs`).
 - Include the offending commit SHA in `source_secret_blocked` errors during `importGit` so multi-commit pushes identify the exact commit.
 - Allow `-o allow-unignored` on `git push` for intentional publisher overrides.
 
@@ -165,7 +165,7 @@ Also parse protocol options arriving inside a `push` batch before the terminatin
 ### 1.5 Object Bridge Performance, Reliability, Mirroring, and CLI/MCP Parity
 
 - **Truly incremental `git fetch`:** Keep a persistent `git cat-file --batch-check=%(objectname) %(objecttype)` child inside `openGitObjects`. Pass a batch `has(shas)` callback into `repo.exportGit` so parent walks stop at any locally present commit and `writeTree` skips any tree or blob already in `.git/objects` (loose or packed).
-- **Truly incremental new-branch `git push`:** In `repo.importGit` (`session/source.mjs`), seed known objects from every already-present parent commit of the incoming commit range (not only `expectedOldSha`, which is `null` for new branches).
+- **Truly incremental new-branch `git push`:** In `repo.importGit` (`contract/source.mjs`), seed known objects from every already-present parent commit of the incoming commit range (not only `expectedOldSha`, which is `null` for new branches).
 - **Eliminate N+1 spawns:** Pass all remote ref SHAs to `objects.has(candidates)` once in `importFromLocal`.
 - **Harden `openGitObjects`:** Replace per-chunk `Buffer.concat` with a chunk array + byte counter (eliminating $O(n^2)$ copying on large blobs), reject all pending `waiters` on child `error`/`close`/`end` (eliminating hangs), and resolve object storage via `git rev-parse --git-path objects`.
 - **`tendril source mirror` improvements:**
@@ -349,7 +349,7 @@ Queries:
    - New table `branch_versions (branch TEXT PRIMARY KEY, version INTEGER NOT NULL, op_id TEXT NOT NULL, finalized INTEGER NOT NULL DEFAULT 0)`.
    - `links`: add `default_branch TEXT`.
    - `guest_accounts`: add `default_branch TEXT`.
-2. **Control reconciliation (`server/src/authority.ts`, `server/src/control-state.ts`, `server/src/peer-publications.ts`):**
+2. **Control reconciliation (`server/src/control/engine.ts`, `server/src/control/state.ts`, `server/src/peer-publications.ts`):**
    - `exchangePeerPublication` reads `payload.branch` (defaulting to `defaultBranch`), validates against `$publications` v2, and records `versions.branch` + updates `branch_versions` via `reconcileHostEffects`.
    - Under a finalizing `$admission` schedule, each branch tracks its own finalized release independently.
    - `reconcileWithdrawnVersions` checks live opIds across **all** branches.
@@ -391,7 +391,7 @@ Queries:
 Because every page mounts platform APIs under `P_tendril/...` (while published branch assets live under `P~<branch>/` and immutable pinned assets under `P_publications/<v>/`), four cross-layer `_tendril/` seams must be aligned:
 
 1. **One reserved top-level path policy across all four layers (`_tendril`, `_publications`, `~*`):**
-   - Today `contract/paths.mjs` (`assertFilePath`) and `tools/cli/lib/pack.mjs` block top-level `_tendril/` and `_publications/`, while `session/source.mjs` (`sourcePathPolicy`), `tools/cli/lib/page-derivation.mjs` (`mode: 'copy'` / `copy: [...]`), and Chronolog’s `$publications` reducer (`validPublicationPath`) do **not**.
+   - Today `contract/paths.mjs` (`assertFilePath`) and `tools/cli/lib/pack.mjs` block top-level `_tendril/` and `_publications/`, while `contract/source.mjs` (`sourcePathPolicy`), `tools/cli/lib/page-derivation.mjs` (`mode: 'copy'` / `copy: [...]`), and Chronolog’s `$publications` reducer (`validPublicationPath`) do **not**.
    - Unify all layers to reject top-level `_tendril`, `_publications`, and `~*` segments in publication outputs (and in `page-derivation.mjs` / `validPublicationPath`), so a derived `treeRoot` can never fail host path validation at upload time and peers never accept a `$publications` release that the host refuses.
 2. **Keep `cfg.base = P` (page root) separate from `branch.base = P~<branch>/`:**
    - Pinned builds (`page-derivation.mjs`) already emit only relative `./...` asset URLs and bake `page_url = P` into `configuration.json`, so built trees are naturally relocatable across `P`, `P~<branch>/`, and `P_publications/<v>/`.

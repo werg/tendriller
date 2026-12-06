@@ -22,8 +22,8 @@ import { broadcastSummary, publicBroadcastKeys, recordPageVersion } from "./broa
 import { cachedAccountEntitlements } from "./billing/entitlements";
 import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
-import { readControlState } from "./control-replay";
-import { canReadBranch, publicationsBranches, resolveBranchDelivery, versionFinalized, type ControlState } from "./control-state";
+import { readControlState } from "./control/replay";
+import { canReadBranch, publicationsBranches, resolveBranchDelivery, versionFinalized, type ControlState } from "./control/state";
 
 function scanContent(body: ArrayBuffer): number {
   const text = new TextDecoder().decode(body.slice(0, 1024 * 1024));

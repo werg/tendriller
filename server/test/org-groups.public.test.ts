@@ -22,7 +22,7 @@ import { create, inDO, req } from './helpers';
 import { sha256Hex } from '../src/ids';
 import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from '../src/groups/org-groups';
 import { applyPlanToAccount } from '../src/billing/entitlements';
-import { attestDevice } from '../src/admissions';
+import { attestDevice } from '../src/attestation-issuer';
 
 const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
 

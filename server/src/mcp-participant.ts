@@ -27,15 +27,15 @@ import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
 import { notifyRosterChanged, pageAgents, reconcilePrimaryAgent, validAgentBio, validAgentHandle } from './agent-grants';
 import { selectedApplication } from './application';
-import { withAuthorityMutation } from './authority';
+import { withControlMutation } from './control/engine';
 import { storeSyncFacts, type SyncWriter } from './sync-store';
 import { asBytes } from './bytes';
-import { isParanoid, listCheckpointRows, readStoredGenesisBytes, rosterMembers } from './control-state';
-import { readControlState } from './control-replay';
+import { isParanoid, listCheckpointRows, readStoredGenesisBytes, rosterMembers } from './control/state';
+import { readControlState } from './control/replay';
 import { hostRevision } from './discovery';
 import { listMailboxCasRows } from './mailbox';
 import { envelopeHistory, loadArchivedControlCas, loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
-import { createSourceRepo } from '../../session/source.mjs';
+import { createSourceRepo } from '../../contract/source.mjs';
 import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import {
@@ -323,7 +323,7 @@ async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<Ret
   const publicCas = ((delta as { newPublicCasNodes?: readonly { hash: string; bytes: Uint8Array }[] }).newPublicCasNodes ?? [])
     .map(node => ({ hash: node.hash, bytes: node.bytes }));
   const writer: SyncWriter = { principal: null, writer: { uploader: `mcp:${grantId}`, owner: true } };
-  await withAuthorityMutation(t, async () => {
+  await withControlMutation(t, async () => {
     ensureCurrent();
     await requireMcpStoreRoom(t, delta.newEnvelopes.reduce((sum, env) => sum + env.raw.byteLength, 0) +
       delta.newSealedPrivateCas.reduce((sum, item) => sum + item.sealed.byteLength, 0));

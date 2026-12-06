@@ -4,7 +4,7 @@ import {
   bytesToHex, createLogGenesis, createSigningIdentity, encodeLogGenesis, genesisLogId, hexToBytes,
 } from '@chronolog/peer-session';
 import { computeCasHash, encodeCasNode, encodeEncryptedEnvelope, encryptedEnvelopeDigest } from '@chronolog/peer-session/kernel';
-import { CONTROL_CAS_LIMITS } from '../src/authority';
+import { CONTROL_CAS_LIMITS } from '../src/control/engine';
 import { syncPullAll, syncRequest } from './sync-v3';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { TtlCache } from '../src/isolate-cache';
@@ -89,11 +89,11 @@ describe('blind host hardening', () => {
     ]));
     // A full retained-CAS quota refuses by hash instead of failing the batch.
     const saved = CONTROL_CAS_LIMITS.totalBytes;
-    await inDO(id, async () => { (await import('../src/authority')).CONTROL_CAS_LIMITS.totalBytes = 0; });
+    await inDO(id, async () => { (await import('../src/control/engine')).CONTROL_CAS_LIMITS.totalBytes = 0; });
     try {
       const quota = await inDO(id, async t => {
-        const { syncControlState } = await import('../src/authority');
-        const { readControlState } = await import('../src/control-replay');
+        const { syncControlState } = await import('../src/control/engine');
+        const { readControlState } = await import('../src/control/replay');
         const state = (await readControlState(t))!;
         const referenced = [...state.control.referencedCasHashes];
         const held = t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas');
@@ -105,7 +105,7 @@ describe('blind host hardening', () => {
       });
       expect(quota.refused).toEqual([{ hash: quota.hash, reason: 'quota' }]);
     } finally {
-      await inDO(id, async () => { (await import('../src/authority')).CONTROL_CAS_LIMITS.totalBytes = saved; });
+      await inDO(id, async () => { (await import('../src/control/engine')).CONTROL_CAS_LIMITS.totalBytes = saved; });
     }
   });
 

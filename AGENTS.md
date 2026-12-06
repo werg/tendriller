@@ -64,8 +64,8 @@ A renamed or deleted source path fails contrib's `npm run check`, so update its 
 
 Keep the host application-neutral:
 - `server/` owns authentication, OAuth 2.1, blind public-control `TopicKernel`, signed `$publications` R2 assets, introductions/relay, and RAM-only hosted MCP (`quickjs-ng` + `sqlite-cas.wasm`). Zero `node:*` imports in `dist/engine/worker.mjs`.
-- `contract/` owns the public SDK.
-- `session/` owns browser/worker/native owners, v2 admission, participation, and diagnostics.
+- `contract/` owns the public SDK and the pure codecs the host and participant owners share (page blueprint, passkey keyring derivation, Git source repository client).
+- `session/` owns browser/worker/native owners, v2 admission, participation, and diagnostics. It sits above `contract/` and `server/`: `server/src` and `contract/` never import it (`npm run check:boundaries` enforces this).
 - `collaboration/` owns the optional `chronolog:sqlite` collaboration ES Module reducer and client.
 - `runtime/` owns zero-Chronolog browser composition, offline cache, sensors, and optional voice.
 - `tools/` consumes built public artifacts only.

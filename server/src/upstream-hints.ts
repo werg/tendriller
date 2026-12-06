@@ -10,9 +10,9 @@
  */
 import { allows, hasAgentScope, type Principal } from './access';
 import { authorityRecord, type AuthorityRecord } from '../../contract/authority.mjs';
-import { readControlState } from './control-replay';
+import { readControlState } from './control/replay';
 import { loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
-import { activeLogId, GENESIS_KEY, isParanoid, publicationsBranches, type ControlState } from './control-state';
+import { activeLogId, GENESIS_KEY, isParanoid, publicationsBranches, type ControlState } from './control/state';
 import { broadcastUpstreamHint } from './discovery';
 import type { Env } from './env';
 import { servedVersion, versionFiles } from './files';
