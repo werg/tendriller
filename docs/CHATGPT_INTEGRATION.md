@@ -133,6 +133,57 @@ this chat**. It is not a background listener.
    overlapping runs. Record direct or relayed transport only when observed.
    Neither a connected peer nor passing local tests proves same-thread wake.
 
+### Release rehearsal for unattended Dot delivery
+
+Run this on the published release in a fresh installation and in each browser
+that will be listed as qualified. Use a disposable private page with harmless
+inputs, a consenting test owner, the actual Dot scheduler (or qualified native
+admission mechanism), and an explicitly authorized existing private
+conversation. Do not reuse a production page or its inbox checkpoint.
+
+Do not collapse setup steps into one connected indicator. Stop at the first
+unverified step and give only its next action:
+
+| Checkpoint | Evidence | If blocked |
+| --- | --- | --- |
+| Browser authorized | The selected browser completes the sign-in flow | Finish sign-in in that browser; keep the same page |
+| Account linked | The Dot can perform a protected read for the intended account at this service origin | Link or reconnect that account, without asking for a page grant again |
+| Page granted | The receiver can read the exact page and verify its owner device | Select or grant that page; investigate a missing device key or admission independently of browser sign-in |
+| Receiver running | An authoritative inbox read succeeds and the durable checkpoint is retained | Recover the existing workspace or fix the inbox error; do not reinitialize over pending requests |
+| Conversation receives | Both idle requests open distinct new turns in the intended existing conversation, and each original request has one receipt and answer | Report **unattended delivery not qualified**; leave the authorized catch-up path available |
+
+1. Record the release commit/composition, harness and browser versions, route,
+   configured schedule/latency budget, and setup results. End the Dot's active
+   turn. Send test request A from the page between scheduled windows. Verify
+   the next delivery opens the intended conversation without a manual ChatGPT
+   message and handles A. After the receiver re-arms and that turn ends, repeat
+   with B. A scheduled poll demonstrates bounded scheduled delivery, never
+   event-triggered push; label a native wake separately if the actual host
+   admits it and the same two turns are observed.
+2. Interrupt the reader after obtaining a receipt but before the destination
+   accepts it or the handled checkpoint advances. Restart with the **same**
+   page identity and checkpoint. The same receipt must remain pending. Observe
+   one durable reply on the original request, then confirm subsequent runs do
+   not redispatch it. If acceptance is ambiguous, reconcile the originating
+   request's receipt and answer before any deliberate retry.
+3. Make the test owner unavailable during an attempted read, then restore it
+   and verify catch-up. Also exercise a truly empty wait that reaches its
+   normal timeout. Failure, skipped invocation, and a successful empty wait
+   are distinct results; none may invent an acknowledgement.
+4. Record UTC times for page storage, receiver read, host turn admission, and
+   the durable response for A and B. Use opaque request references and keep
+   private content and actual conversation identity within the authorized test
+   participants, not in public issues or external logs. Compare observed
+   delivery latency with the budget; do not claim low latency from a synthetic
+   test or from clocking only the reader.
+
+The repository process rehearsal (`scripts/test/dot-scheduled-rehearsal.test.mjs`)
+runs the actual scheduled wrapper and inbox logic across a reader crash, an
+unavailable owner, a normal empty window, and reconnect with the saved
+checkpoint. Its page and owner are fixtures. It does **not** certify browser
+authorization, scheduler admission, turn identity, or a reply in a live Dot;
+keep those unqualified until the live evidence above exists.
+
 ## Choose how to install Tendriller
 
 One Tendriller plugin can access all the applications that a person chooses

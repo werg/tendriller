@@ -83,6 +83,45 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     assert.equal(new URL(page.url()).hash, '#/');
   });
 
+  await t.test('a throwing boot deep link stays recoverable and does not interrupt the app', async t2 => {
+    const page = await open(t2, { url: base + '#/broken/devices' });
+    await page.evaluate(async () => {
+      const { mountSheet, el } = await import('/ui/design.mjs');
+      const failures = [];
+      window.tendril = { errors: { report: (error, context) => failures.push({ error: error.message, context }) } };
+      window.sheetFailures = failures;
+      let first = true;
+      mountSheet({
+        path: '/broken',
+        title: 'Devices & access',
+        render(id, body, sheet) {
+          if (first) {
+            first = false;
+            body.append(el('p', 'Unfinished content'));
+            sheet.footer.append(el('button', 'Unfinished action'));
+            id.append(el('p', 'Wrong argument'));
+          }
+          body.append(el('p', `Recovered panel for ${id}`));
+        },
+      });
+      queueMicrotask(() => { document.body.dataset.connectionStarted = 'yes'; });
+    });
+    const error = page.getByRole('alert').filter({ hasText: 'This panel could not open' });
+    await error.waitFor();
+    assert.equal(await page.locator('body').getAttribute('data-connection-started'), 'yes');
+    assert.equal(await page.getByText('Unfinished content').count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Unfinished action' }).count(), 0);
+    assert.equal(await page.getByText('id.append is not a function').count(), 0);
+    const [diagnostic] = await page.evaluate(() => window.sheetFailures);
+    assert.match(diagnostic.error, /id.append is not a function/);
+    assert.match(diagnostic.context, /render\(id, body, sheet\).*string id first/);
+    await error.getByRole('button', { name: 'Try again' }).click();
+    await page.getByText('Recovered panel for devices').waitFor();
+    assert.equal(await error.count(), 0);
+    await page.keyboard.press('Escape');
+    assert.equal(await sheetOpen(page), false);
+  });
+
   await t.test('cards click through to a sheet; Back closes it and restores focus', async t2 => {
     const page = await open(t2);
     const card = page.getByRole('link', { name: /Basmati rice/ });

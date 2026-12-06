@@ -6,10 +6,23 @@ import {
   evaluateFailover,
   messageDelivery,
   parseAddressing, verifiedAgentHandle, normalizePublicKeyHex,
-  watchAgentsPresence,
+  shouldAgentRespond, watchAgentsPresence,
   watchAgentStreams,
 } from '../helpers/agent-requests.mjs';
 import { enableHostedMcp } from '../helpers/hosted-mcp.mjs';
+
+/** Stored is not the same as received. Only an addressed live worker or
+ * a durable receipt/reply can clear this conservative UI notice. */
+export function unconfirmedChatDelivery(message, { roster, liveMap, feed, now = Date.now() }) {
+  if (!message || message.expectReply === false || !Number.isSafeInteger(message.atMs)
+    || now - message.atMs < 10_000 || messageDelivery(message, feed) !== 'delivered') return false;
+  return !(roster?.agents ?? []).some(agent => {
+    const key = normalizePublicKeyHex(agent.public_key);
+    const worker = key ? liveMap?.[key] : null;
+    return worker?.enrolled === true && worker.chatReceiverActive === true
+      && shouldAgentRespond(message, { selfPublicKey: key, selfHandle: agent.handle, roster });
+  });
+}
 
 export async function mountConnectedAgentChat({
   runtime = window.tendril,
@@ -378,7 +391,13 @@ export async function mountConnectedAgentChat({
       primaryOfflineSinceMs,
     });
     if (!failover || dismissedFailoverFor === failover.primary.id) {
-      chat.setBanner(null);
+      const myKey = session.identity?.publicKey;
+      const latest = (lastFeed.messages ?? []).findLast(msg => msg.author === myKey
+        && (activeRoom === 'all' || (msg.room ?? 'main') === activeRoom));
+      chat.setBanner(unconfirmedChatDelivery(latest, { roster, liveMap, feed: lastFeed }) ? {
+        kind: 'info',
+        message: 'Your message is saved. No listener is confirmed for it, so it may not get a reply.',
+      } : null);
       return;
     }
 

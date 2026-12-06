@@ -440,3 +440,69 @@ test('an isolated peer (0 links, a wanted neighbour listed) probes its sockets a
     sessionAbort.abort();
   }
 });
+
+test('ready discovery watch retries a failed invitation immediately without losing its diagnostic', { timeout: 5000 }, async () => {
+  const identity = { publicKey: '11'.repeat(1952) }, sessionAbort = new AbortController();
+  const reconnect = Promise.withResolvers(), firstAdvertisement = Promise.withResolvers();
+  let invitations = 0, adverts = 0;
+  const waitForAbort = signal => signal.aborted ? Promise.resolve() :
+    new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  const peers = {
+    syncEndpoint: memorySyncEndpoint().endpoint,
+    async discover() { return { peers: [] }; },
+    async advertise() { adverts++; firstAdvertisement.resolve(); },
+    async withdraw() {},
+    watchDiscovery(_id, { signal }) {
+      return {
+        ready: Promise.resolve(), close() {},
+        notifications: { async *[Symbol.asyncIterator]() {
+          await Promise.race([reconnect.promise, waitForAbort(signal)]);
+          if (!signal.aborted) { yield { type: 'ready' }; await waitForAbort(signal); }
+        } },
+      };
+    },
+    listenInvitations(_id, { signal }) {
+      const first = ++invitations === 1;
+      return {
+        ready: first ? Promise.reject(Object.assign(Error('socket failure'), {
+          code: 'invitation_failed', cause: Object.assign(Error('redacted underlying message'), { code: 'socket_reset' }),
+        })) : Promise.resolve(),
+        close() {},
+        invitations: { async *[Symbol.asyncIterator]() { await waitForAbort(signal); } },
+      };
+    },
+    async invite() { assert.fail('Unexpected dial'); },
+    rendezvous() { assert.fail('Unexpected rendezvous'); },
+    relay() { assert.fail('Unexpected relay'); },
+  };
+  const controller = participateApplication({
+    ...noFacts, identity, device: { identity, storageId: 'self-store' }, signal: sessionAbort.signal,
+    isReader: () => true, onChange: () => () => {},
+    async connectPeer() { assert.fail('Unexpected authenticated link'); },
+  }, { peers, async openDirectConnection() { assert.fail('Unexpected direct link'); } });
+  try {
+    const fault = Promise.withResolvers();
+    const off = controller.onStatus(status => {
+      const current = status.faults.find(item => item.stage === 'invitations');
+      if (current) fault.resolve(current);
+    });
+    try {
+      const failure = await fault.promise;
+      assert.equal(failure.code, 'discovery:invitation_failed');
+      assert.equal(failure.cause, 'socket_reset');
+      assert.equal(failure.count, 1);
+      assert.ok(failure.retryInMs >= 1000);
+      assert.ok(Number.isFinite(Date.parse(failure.firstAt)));
+      // An ordinary directory read must not erase the invitation failure.
+      await controller.resume();
+      assert.equal(controller.status.error, 'discovery:invitation_failed');
+      assert.equal(invitations, 1);
+      reconnect.resolve();
+      const withinLocalBackoff = AbortSignal.timeout(700);
+      await Promise.race([firstAdvertisement.promise, waitForAbort(withinLocalBackoff)]);
+      assert.equal(invitations, 2, 'ready discovery watch interrupts the local invitation backoff');
+      assert.ok(adverts > 0, 'the new invitation listener triggers a fresh advertisement');
+      assert.equal(controller.status.faults.some(item => item.stage === 'invitations'), false);
+    } finally { off(); }
+  } finally { await controller.close(); sessionAbort.abort(); }
+});

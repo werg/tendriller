@@ -1,3 +1,4 @@
+import { declaresConversation, readConversationReport, recordConversationReport } from './conversation-delivery.mjs';
 import { once } from 'node:events';
 import { parseArgs, intFlag } from './args.mjs';
 import { jsonInput, runSessionCommand, watchPages, watchSession, watchSignals, withSession } from './session.mjs';
@@ -79,7 +80,8 @@ Workspace (one agent credential and signing key for many pages):
   source mirror <slug> [--remote URL | --github URL | --clear] [--direction push|pull|both] [--branch B] [--all]  Lossless two-way Git mirror (reuses saved mirror URL)
   source remotes <slug> [dir]           Configure origin, upstream (parent fork), $branches fork remotes, and tendril.workspace on a checkout
   git <git-args...>                     Run Git with this workspace's git-remote-tendril on PATH and TENDRIL_WORKSPACE set
-  template list | show <name> [--repo DIR]  Templates across repo .tendriller/templates/, workspace templates/, and built-in (@tendriller/kit / SEA)
+  template list [--repo DIR]             Discover built-ins before workspace init; in a workspace, include repo and workspace templates
+  template show <name> [--repo DIR]      Inspect a template from the selected workspace
   template new <name> (--extends BASE | --from BASE) [--repo DIR] [--title T] [--description D]  Scaffold a variant or a copy (in repo .tendriller/templates/ with --repo)
   template sources [--repo DIR]         List configured template libraries (repo, workspace, account, org, global, builtin)
   template search [QUERY] [--from SOURCE] [--repo DIR]  Search templates across local, global catalog, personal, org, or tendril://<slug> libraries
@@ -414,7 +416,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
   }
   if (command === 'template') {
     const [action, name] = args;
-    const ws = await openWorkspace({ root: workspaceDir ?? findWorkspace() ?? findSessionWorkspace() });
+    const root = workspaceDir ?? findWorkspace() ?? findSessionWorkspace();
+    if (action === 'list' && args.length === 1 && !root && !flags.repo)
+      return { templates: await listTemplates(process.cwd(), { builtinOnly: true }) };
+    const ws = await openWorkspace({ root });
     const repo = flags.repo ? flags.repo : detectRepoRoot(process.cwd());
     if (action === 'list' && args.length === 1) return { templates: await listTemplates(ws.root, { ...(repo ? { repoRoot: repo } : {}) }) };
     if (action === 'show' && name) return describeTemplate(ws.root, name, { ...(repo ? { repoRoot: repo } : {}) });
@@ -475,7 +480,22 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         skipPublicShell: Boolean(flags['skip-public-shell']),
         signal,
       });
-      return { slug, ...result };
+      const page = await workspace.page(slug).catch(() => null);
+      // The standard page build already loads its own domain. This is a
+      // best-effort diagnostic, not a second requirement for publication.
+      const declared = await (async () => {
+        const { pageSource } = await import('./templates.mjs');
+        const { join } = await import('node:path');
+        const { pathToFileURL } = await import('node:url');
+        const source = await pageSource(workspace.root, slug);
+        const domain = await import(pathToFileURL(join(source.directory, 'domain.mjs')).href);
+        return declaresConversation(domain.definition);
+      })().catch(() => null);
+      const conversationDelivery = await readConversationReport(workspace.root, slug, { declared, pageId: page?.id });
+      if (page && declared !== null && conversationDelivery.conversationWake !== 'listener-observed') {
+        await recordConversationReport(workspace.root, slug, { pageId: page.id, declared, observedAt: null }).catch(() => {});
+      }
+      return { slug, ...result, conversationDelivery };
     }
     if (action === 'eject' && args.length === 2) return ejectInstance(workspace.root, slug);
     if (action === 'new' && args.length === 2) {
@@ -1294,6 +1314,10 @@ export async function main(argv, { attach } = {}) {
       return {
         ...await attachPage(workspace, ref, options),
         page: ref ?? null,
+        inspectConversationDelivery: async declared => {
+          const page = await workspace.page(ref);
+          return readConversationReport(workspace.root, page.slug, { declared, pageId: page.id });
+        },
         notarizeFrontier: async reqOpts => {
           const page = await workspace.page(ref);
           const client = await workspace.client();

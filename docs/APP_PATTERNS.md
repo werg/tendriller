@@ -140,7 +140,7 @@ await bundle({
 });
 ```
 
-See `templates/call/` (`facets.json`, `facets/stage.mjs`, `facets/notes.mjs`, `build.mjs`, `shared/ui/call-room.mjs`) for a complete working example where an agent updates `facets/stage.mjs` and runs `npm run deploy -- call` mid-call without dropping video or audio.
+For a bundled facets example, start from `project-hub` (`facets.json`, `facets/stage.mjs`). A call room can use the same pattern to update its stage without dropping video or audio; see the [WebRTC media cookbook](WEBRTC_MEDIA.md).
 
 ## Domain views you can import
 
@@ -476,7 +476,7 @@ These are optional presentation/live-signal consumers, not a second persistence 
 
 ## Real-time WebRTC calls, media & binary streams
 
-For video/audio calls, screen sharing, or low-latency binary streams (`app:*` DataChannels) over Chronolog's existing direct WebRTC peer links, start from `templates/call/` or compose `shared/ui/call-room.mjs`, `shared/media/call-room.mjs`, and `shared/media/call-agent.mjs` (see the full [WebRTC media cookbook](WEBRTC_MEDIA.md)):
+For video/audio calls, screen sharing, or low-latency binary streams (`app:*` DataChannels) over Chronolog's existing direct WebRTC peer links, check the [template catalog](https://cookbooks.tendriller.dev/) for optional starters or compose `shared/ui/call-room.mjs`, `shared/media/call-room.mjs`, and `shared/media/call-agent.mjs` (see the full [WebRTC media cookbook](WEBRTC_MEDIA.md)):
 
 ```js
 // Browser: drop-in call UI with hair-check lobby, video grid, screen share,

@@ -402,3 +402,39 @@ test('standalone workspaces without a local templates/ folder fall back to built
     await rm(fakeSea, { recursive: true, force: true });
   }
 });
+
+
+test('page new identifies literal schema violations and tells the caller to reuse the registered slug', async t => {
+
+  const peer = import.meta.resolve('@chronolog/peer-session');
+  const cases = [
+    { helper: 'defineCommand', name: 'pick', code: 'APPLICATION_SCHEMA_UNSUPPORTED', field: '/commands/pick/input/properties/n~1a~0me/enum',
+      schema: '{type:"object",properties:{"n/a~me":{type:"integer",enum:[1,2]}}}', rule: /Numeric enums are unsupported/ },
+    { helper: 'defineQuery', name: 'find', code: 'APPLICATION_SCHEMA_INVALID', field: '/queries/find/input/properties',
+      schema: '{type:"object"}', rule: /must declare a properties object/ },
+  ];
+  for (const { helper, name, code, field, schema, rule } of cases) {
+    const root = await workspaceFolder();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const directory = join(root, 'templates', 'tiny');
+    await writeFile(join(directory, 'setup.mjs'), 'export { initializePage } from "./domain.mjs";');
+    await writeFile(join(directory, 'domain.mjs'), `import {${helper}} from ${JSON.stringify(peer)};
+      const methods = {
+        ${name}: ${helper}({description:"test",input:${schema},prepare(){},read(){}}),
+      };
+      export function initializePage() { return methods; }
+    `);
+    const { workspace, created } = stubWorkspace(root);
+    await assert.rejects(createPageFromTemplate(workspace, { slug: name, template: 'tiny' }), error => {
+      assert.equal(error.code, code);
+      assert.equal(error.details.member, name);
+      assert.equal(error.details.file, 'domain.mjs');
+      assert.equal(error.details.path, field);
+      assert.match(error.message, rule);
+      assert.match(error.hint, /Example: .*already registered.*retry the same page new command/);
+      return true;
+    });
+    assert.equal(created.length, 1);
+    assert.equal(JSON.parse(await readFile(join(root, 'pages', name, 'instance.json'))).template, 'tiny');
+  }
+});

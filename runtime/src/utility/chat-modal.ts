@@ -147,6 +147,26 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     finally { assistantChecking = false; }
   };
 
+  const waitingForKeys = "Waiting for the page key. Keep a device or agent that holds the key online. You can keep typing while you wait.";
+  const pageSendBlock = (): string | null => {
+    // A custom provider owns its own authorization. The built-in feed writes
+    // data on this device and must not confuse control-log authoring with data access.
+    if (!api.application?.available || api.chat?.hasProvider) return null;
+    const status = api.application.backend.status;
+    if (!status) return null;
+    if (status.phase === "closed") return "This page connection closed. Reopen the page before sending. Your draft stays here.";
+    const keyState = "keyState" in status ? status.keyState : undefined;
+    if (status.phase === "awaiting-keys" || keyState === "pending-unseal" || keyState === "missing-keys") return waitingForKeys;
+    if (keyState === "missing-lockbox") {
+      const progress = status.connectedPeers === 0 ? " No page device or agent is connected to this browser yet." : "";
+      return `Waiting for this browser to join. Keep an admitted device or the page’s agent online to approve it and share the key.${progress} You can keep typing while you wait.`;
+    }
+    const canAuthorData = "canAuthorData" in status ? status.canAuthorData : status.canAuthor;
+    if (canAuthorData === false) return "This browser cannot send messages with its current page access. Check Devices & access. Your draft stays here.";
+    return null;
+  };
+  let offPageStatus = () => {};
+
   let disposed = false;
   let isOpen = false;
   let rosterOpen = false;
@@ -549,6 +569,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   assistantNotice.setAttribute("data-assistant-unavailable", "true");
   const assistantNoticeText = el("span");
   assistantNotice.append(assistantNoticeText);
+  const pageSendNotice = el("div", undefined, "chat-status");
+  pageSendNotice.hidden = true;
+  pageSendNotice.setAttribute("role", "status");
+  pageSendNotice.setAttribute("data-chat-page-access", "true");
 
   // Composer (unified, context-adaptive single-action bar — zero dead buttons)
   const composer = el("div", undefined, "chat-composer");
@@ -620,7 +644,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   composer.append(mentionMenu, pendingAttTray, composerRow, voiceBar);
 
-  body.append(voiceOutBar, rosterPanel, configPanel, feed, activityDetails, statusStrip, assistantNotice, composer);
+  body.append(voiceOutBar, rosterPanel, configPanel, feed, activityDetails, statusStrip, assistantNotice, pageSendNotice, composer);
 
   // ── Voice Engine (Strictly Lazy!) ─────────────────────────────────────
   const clearHandsFree = () => {
@@ -742,6 +766,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const raw = err instanceof Error ? err.message : String(err ?? "");
     const code = (err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string")
       ? (err as { code: string }).code : "";
+    if (!api.chat?.hasProvider && (code === "EPOCH_KEY_REQUIRED" || /^EPOCH_KEY_REQUIRED(?:\b|$)/.test(raw))) {
+      // The key can rotate between checking readiness and submitting. Keep the
+      // technical cause in local diagnostics rather than the primary message.
+      api.errors?.report?.(new Error("EPOCH_KEY_REQUIRED"), "Built-in Assistant send");
+      return "Could not send while this browser waits for the page key. Keep a device or agent that holds the key online. Your draft stays here.";
+    }
     if (/ENDPOINT_CLOSED/i.test(raw) || /ENDPOINT_CLOSED/i.test(code)) {
       return "Page session endpoint closed before delivery could be confirmed. Your message is preserved in the box below — wait for reconnection or reload before retrying.";
     }
@@ -1202,6 +1232,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const attachAutoSession = () => {
     if (disposed || sessionFeedStarted || !api.application?.available) return;
     sessionFeedStarted = true;
+    offPageStatus = api.application.backend.onStatus?.(() => {
+      if (disposed) return;
+      renderControls();
+      emitDockState();
+    }) ?? (() => {});
     sessionAbort = new AbortController();
     const signal = sessionAbort.signal;
     feedWatch = feedFor().watch(snapshot => { void renderSessionFeed(snapshot); }, { signal });
@@ -1338,6 +1373,15 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const trimmed = text.trim();
     const staged = via === "text" ? [...pendingImages] : [];
     if ((!trimmed && staged.length === 0) || disposed) return;
+    if (pageSendBlock()) {
+      // Check again at the actual send boundary, including Enter and voice.
+      // No attachment staging, draft clearing or operation ID exists yet.
+      if (via === "voice") restoreDraftWithoutOverwrite(trimmed);
+      if (!isOpen) callbacks.onRequestOpen();
+      renderControls();
+      emitDockState();
+      return;
+    }
     if (assistantBlocked()) {
       // The composer is disabled, so this is a voice transcript: keep it, say why it was not sent.
       if (via === "voice") restoreDraftWithoutOverwrite(trimmed);
@@ -1851,7 +1895,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const hasText = Boolean((textarea.value ?? "").trim());
     const hasContent = hasText || pendingImages.length > 0;
     const voiceBusy = captureState === "recording" || captureState === "working";
-    const willInstantSend = autoSendVoice && Boolean(api.chat?.hasProvider || api.application?.available);
+    const sendBlock = pageSendBlock();
+    const willInstantSend = !sendBlock && autoSendVoice && Boolean(api.chat?.hasProvider || api.application?.available);
 
     composerRow.hidden = voiceBusy;
     voiceBar.hidden = !voiceBusy;
@@ -1866,7 +1911,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       micBtn.setAttribute("aria-label", hasText ? "Dictate more" : "Tap or hold to speak");
       micBtn.title = hasText ? "Dictate into draft" : (willInstantSend ? "Tap or hold to speak (sends immediately)" : "Tap or hold to dictate into box");
       sendBtn.hidden = !hasContent;
-      sendBtn.disabled = sending || !hasContent || blocked;
+      sendBtn.disabled = sending || !hasContent || blocked || Boolean(sendBlock);
     } else {
       setData(voiceBar, "state", captureState);
       voiceMeter.hidden = captureState !== "recording";
@@ -1905,6 +1950,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
     assistantNotice.hidden = !assistantBlocked();
     assistantNoticeText.textContent = assistantHint();
+    pageSendNotice.hidden = !sendBlock;
+    if (pageSendNotice.textContent !== (sendBlock ?? "")) pageSendNotice.textContent = sendBlock ?? "";
 
     if (voiceError) {
       statusStrip.hidden = false;
@@ -2325,6 +2372,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       offAgents();
       offChat();
       offAppReady();
+      offPageStatus();
       voice?.dispose();
       for (const url of [...ownedObjectUrls]) revokeManagedUrl(url);
       imageUrlCache.clear();

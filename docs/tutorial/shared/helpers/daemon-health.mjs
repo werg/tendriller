@@ -57,6 +57,10 @@ export function parseAgentDiagnosticLine(rawLine) {
         const code = typeof obj.error === 'string' ? `admission:${obj.error}` : 'admission:error';
         return { kind: 'fault', severity: 'warn', code, page, message: line };
       }
+      if (obj.routeNotice || obj.transportPending) return null;
+      if (typeof obj.transportFault?.code === 'string') {
+        return { kind: 'fault', severity: 'warn', code: obj.transportFault.code, page, message: line };
+      }
       if (typeof obj.error === 'string' && obj.error) {
         // participation.mjs retains the last `error` across `connecting` retries; only count actual disconnect/error transitions.
         if (obj.connection === 'connecting') return null;

@@ -21,6 +21,55 @@ import { dirname } from 'node:path';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 
+/** Convert the noisy participation snapshot stream into meaningful log events.
+ * A route notice is not an outage. A healthy link can coexist with a distinct
+ * discovery/advertise fault that still blocks admissions for another device. */
+export function participationReporter(report, now = () => Date.now()) {
+  const seen = new Map(), routeNotices = new Set();
+  let lastPhase, lastLegacy;
+  return status => {
+    const { phase: connection, routes = [] } = status;
+    const at = new Date(now()).toISOString();
+    if (status.faults === undefined) {
+      const signature = `${connection}:${status.error ?? ''}`;
+      if (lastLegacy !== signature) {
+        lastLegacy = signature;
+        report({ at, connection, ...(status.error ? { error: status.error } : {}) });
+      }
+      return;
+    }
+    const faults = status.faults;
+    const liveStages = new Set(faults.map(item => item.stage));
+    const recovered = seen.size > 0 && !faults.length;
+    for (const stage of seen.keys()) if (!liveStages.has(stage)) seen.delete(stage);
+    if (!liveStages.has('connect') || connection === 'disconnected' || connection === 'closed') routeNotices.clear();
+    let emitted = false;
+    for (const fault of faults) {
+      const directClosed = fault.stage === 'connect' && fault.code === 'connect:rendezvous_closed';
+      // A one-off loss with another live route is not a page outage. After
+      // repeated *actual* opens fail, retain a warning about the stranded dial.
+      const notice = directClosed && connection === 'connected' && fault.count < 3;
+      const signature = `${fault.revision}:${notice}`;
+      if (seen.get(fault.stage) === signature) continue;
+      seen.set(fault.stage, signature);
+      if (notice) {
+        const route = routes.includes('relay') ? 'relay' : routes.includes('direct') ? 'direct' : 'unknown';
+        if (routeNotices.has(route)) continue;
+        routeNotices.add(route);
+        report({ at, connection, routeNotice: { path: 'direct', reason: 'rendezvous_closed', activeRoute: route } });
+      } else {
+        report({ at, connection, transportFault: fault, ...(status.error === fault.code ? { error: fault.code } : {}) });
+      }
+      emitted = true;
+    }
+    const phaseChanged = lastPhase !== connection;
+    lastPhase = connection;
+    if (!emitted && (phaseChanged || recovered)) {
+      report({ at, connection, ...(status.error ? { transportPending: status.error } : {}) });
+    }
+  };
+}
+
 /** Classify a structured `runAgent` report object into a fault, recovery, or neutral event. */
 export function classifyAgentReport(obj) {
   if (!obj || typeof obj !== 'object') return null;
@@ -72,6 +121,12 @@ export function classifyAgentReport(obj) {
   }
   if (obj.database === 'error' || obj.database === 'corrupt') {
     return { kind: 'fault', severity: 'critical', code: `database:${obj.database}`, page, message: JSON.stringify(obj) };
+  }
+  if (obj.routeNotice || obj.transportPending) return null;
+  if (typeof obj.transportFault?.code === 'string') {
+    const { code, count, firstAt, lastAt, retryInMs, cause } = obj.transportFault;
+    return { kind: 'fault', severity: 'warn', code, page,
+      message: JSON.stringify({ code, count, firstAt, lastAt, retryInMs, cause, connection: obj.connection }) };
   }
   if (typeof obj.error === 'string' && obj.error) {
     // participation.mjs retains the last `error` across `connecting` retries; only count actual disconnect/error transitions.
@@ -230,7 +285,7 @@ export function createAgentHealthTracker({
       events.push({ at: t, ...parsed });
       prune(t);
       const immediate = parsed.severity === 'critical';
-      if (!immediate && events.length < threshold) return null;
+      if (!immediate && events.length < threshold) { persist(); return null; }
 
       const report = buildReport(t, immediate ? 'critical' : 'warn');
       const lastSent = lastAlertBySignature.get(report.signature) ?? -Infinity;

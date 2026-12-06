@@ -1,4 +1,4 @@
-import {observeAdmission} from '@tendriller/kit/connection';
+import { describeAdmissionStatus, observeAdmission } from '@tendriller/kit/connection';
 import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
 import { mountReviewedMedia } from '@tendriller/kit/media/panel';
 import { createSignalRequests } from '@tendriller/kit/helpers/signal-request';
@@ -492,17 +492,15 @@ function renderConnection() {
   else if (retryNotice) { text = retryNotice; tone = 'warn'; }
   else if (submission.snapshot.admissionPhase === 'checking') { text = 'Checking this device’s access…'; tone = 'info'; }
   else if (submission.snapshot.readOnly) { text = 'You can read this notebook, but not edit it.'; tone = 'info'; }
-  else if (lastStatus && (!lastStatus.canAuthor || (admissionState && admissionState.phase !== 'admitted'))) {
+  else if (lastStatus && (!lastStatus.canAuthor || lastStatus.phase === 'awaiting-keys' || (admissionState && admissionState.phase !== 'admitted'))) {
     needsAccess = true; tone = 'warn';
-    text = admissionState?.phase === 'removed' ? 'This browser was removed from the notebook.'
-      : admissionState?.phase === 'waiting-approval' ? 'Waiting for an owner to approve this browser.'
-      : admissionState?.phase === 'waiting-keys' ? 'Approved. Waiting for this notebook’s key…'
-      : 'This browser isn’t part of the notebook yet.';
+    const access = describeAdmissionStatus(lastStatus, admissionState);
+    text = access.phase === 'key-required' ? access.detail : 'This browser cannot write to the notebook yet. Check Devices and access.';
   }
   connectionStatus.textContent = text;
   // Machine-readable for test and chaos harnesses: who may write, peers, database phase.
   Object.assign(connectionStatus.dataset, {
-    ready: openError || !lastStatus || (submission.snapshot.admissionPhase && submission.snapshot.admissionPhase !== 'admitted') ? '' : submission.snapshot.readOnly ? 'read' : lastStatus.canAuthor ? 'author' : '',
+    ready: openError || !lastStatus || lastStatus.phase === 'awaiting-keys' || (submission.snapshot.admissionPhase && submission.snapshot.admissionPhase !== 'admitted') ? '' : submission.snapshot.readOnly ? 'read' : lastStatus.canAuthor ? 'author' : '',
     peers: String(lastStatus?.connectedPeers ?? 0), database: String(lastStatus?.database ?? '') });
   connectionBanner.hidden = !tone; connectionBanner.dataset.tone = tone ?? '';
   accessButton.hidden = !needsAccess; reconnect.hidden = !openError;

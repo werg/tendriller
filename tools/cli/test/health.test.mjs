@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { classifyAgentReport, createAgentHealthTracker } from '../lib/health.mjs';
+import { classifyAgentReport, createAgentHealthTracker, participationReporter } from '../lib/health.mjs';
 
 test('classifyAgentReport detects critical and warning faults across hub, grants, admission, pages, and peer links', () => {
   assert.equal(classifyAgentReport({ state: 'agent_revoked', next: 'reenroll' }).severity, 'critical');
@@ -97,4 +97,51 @@ test('classifyAgentReport reports host refusals for good and history the host ca
   assert.equal(unavailable.code, 'host_history_unavailable');
   assert.equal(unavailable.severity, 'warn');
   assert.match(unavailable.message, /40 older updates/);
+});
+
+
+test('agent logs an active relay only once for repeated direct rendezvous closes, without a health fault', () => {
+  const notices = [];
+  const report = participationReporter(value => notices.push(value), () => 1);
+  const close = { stage: 'connect', code: 'connect:rendezvous_closed', count: 1, revision: 1 };
+  report({ phase: 'connected', routes: ['relay'], faults: [close] });
+  report({ phase: 'connected', routes: ['relay'], faults: [close] });
+  report({ phase: 'connected', routes: ['relay'], faults: [{ ...close, count: 2, revision: 2 }] });
+  assert.deepEqual(notices, [{
+    at: '1970-01-01T00:00:00.001Z', connection: 'connected',
+    routeNotice: { path: 'direct', reason: 'rendezvous_closed', activeRoute: 'relay' },
+  }]);
+  assert.equal(classifyAgentReport(notices[0]), null);
+  report({ phase: 'disconnected', routes: [], faults: [{ ...close, count: 2, revision: 2 }] });
+  assert.equal(classifyAgentReport(notices[1]).code, 'connect:rendezvous_closed');
+});
+
+test('agent reports a real admission-path failure even when another route remains connected', () => {
+  const notices = [];
+  const report = participationReporter(value => notices.push(value), () => 1);
+  const fault = { stage: 'invitations', code: 'discovery:invitation_failed', cause: 'socket_reset',
+    count: 1, revision: 1, retryInMs: 1200, firstAt: '1970-01-01T00:00:00.001Z', lastAt: '1970-01-01T00:00:00.001Z' };
+  const state = { phase: 'connected', routes: ['relay'], faults: [fault] };
+  report(state);
+  report(state);
+  assert.equal(notices.length, 1);
+  assert.deepEqual(notices[0].transportFault, fault);
+  assert.equal(classifyAgentReport(notices[0]).kind, 'fault');
+  report({ ...state, faults: [] });
+  assert.equal(classifyAgentReport(notices[1]).kind, 'healthy');
+});
+
+
+test('a sustained stream of actual rendezvous failures still warns with an active peer', () => {
+  const notices = [];
+  const report = participationReporter(value => notices.push(value), () => 1);
+  for (let count = 1; count <= 3; count++) {
+    report({ phase: 'connected', routes: ['relay'], faults: [
+      { stage: 'connect', code: 'connect:rendezvous_closed', count, revision: count },
+    ] });
+  }
+  assert.equal(notices.length, 2);
+  assert.equal(classifyAgentReport(notices[0]), null);
+  assert.equal(classifyAgentReport(notices[1]).code, 'connect:rendezvous_closed');
+  assert.equal(notices[1].transportFault.count, 3);
 });

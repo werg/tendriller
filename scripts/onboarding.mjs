@@ -30,6 +30,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'consumers/listener-cadence.mjs',
   'consumers/owner-chat-inbox.mjs',
   'consumers/owner-chat-receipts.mjs',
+  'consumers/signed-webhook.mjs',
   'templates/home/account-api.mjs',
   'templates/home/connect-arrival.mjs',
   'templates/home/connect-to-home.mjs',

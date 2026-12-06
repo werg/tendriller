@@ -1,3 +1,4 @@
+import { declaresConversation, monitorConversationDelivery } from './conversation-delivery.mjs';
 // The only long-running local program: one hub connection, one Chronolog session per
 // granted and initialized page (own device store, shared signer and wrap key), one attach socket.
 // A page whose data a browser created opens too: it waits there until a member admits this agent.
@@ -10,7 +11,7 @@ import { attachPrivateReleaseKeeper } from '@tendriller/core/private-publication
 import { fileReleaseSpool, releaseSpoolDirectory } from './release-spool.mjs';
 import { attachFrontierCloser } from './frontier-closer.mjs';
 import { pullAgentConnections } from './connections.mjs';
-import { createAgentHealthTracker } from './health.mjs';
+import { createAgentHealthTracker, participationReporter } from './health.mjs';
 import { clearDaemonState, leasesDirectory, sweepLeases, writeDaemonState } from './session-leases.mjs';
 import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
 
@@ -527,7 +528,8 @@ export async function runAgent(workspace, {
       }
       report({ page: id, slug: entry.slug, ...(entry.handle ? { handle: entry.handle } : {}), state: 'running', publicKey: profile.publicKey, applicationId: profile.applicationId,
         definition: { id: owner.session.definition.id, version: owner.session.definition.version } });
-      entry.stopParticipation = owner.participation?.onStatus?.(status => report({ page: id, slug: entry.slug, connection: status.phase, ...(status.error ? { error: status.error } : {}) }));
+      entry.stopParticipation = owner.participation?.onStatus?.(
+        participationReporter(value => report({ page: id, slug: entry.slug, ...value })));
       // `canAuthor` is data authoring (writer + epoch key). Chronolog's combined flag is also true
       // for a publisher that can only author control ops, which made agents report ready (and
       // commands fail with EPOCH_KEY_MISSING) before their page keys arrived.
@@ -544,6 +546,9 @@ export async function runAgent(workspace, {
         entry.unsealDiagnosed = true;
         void diagnoseUnseal(owner.session).then(keyDiagnosis => report({ page: id, slug: entry.slug, keyDiagnosis }));
       });
+      monitorConversationDelivery(owner.session, { root: workspace.root, pageId: id, slug: entry.slug,
+        declared: declaresConversation(owner.session.definition), signal: pageSignal,
+        report: value => report({ page: id, slug: entry.slug, ...value }) });
       entry.contentPinner = attachAgentContentPinner(owner.session, { signal: pageSignal });
       // Every release $publications retains stays recoverable from this peer after the host prunes it.
       const { createCasMirrorClient } = await import('@chronolog/peer-session/mirror');

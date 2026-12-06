@@ -7,14 +7,14 @@ One maintenance agent, one account credential, one shared signer and shared ML-K
 ```
 tendriller.json                 service + agent identity + pages/<slug> registrations
 setup.mjs                      workspace page scaffolding helper (delegates init/build/deploy to tendril CLI)
-templates/<name>/              template.json + page source (notes, inventory, knowledge, call, project-hub, session)
+templates/<name>/              template.json + page source (home, notes, project-hub, session)
 templates/session-*/           manifest-only session variants (chat, monitor, review, brief)
 pages/<slug>/                  instance.json (thin template instance) or copied page source → dist/
 .tendriller/agent/             private shared signer, wrap keys, account credential and attach state
 .tendriller/pages/<page-id>/    private page record, signed publication/genesis intents, page data store and initialized.json
 ```
 
-Run either the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node, `npm`, or `node_modules` required; includes `tendril`, `git-remote-tendril`, `@tendriller/kit`, `esbuild-wasm`, `quickjs-ng`, `sqlite-cas.wasm`, and pure-JS WebRTC) or Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the immutable universal `firstApp.release` kit's exact SDK/kit/tools/authority/session archives once. Custom ES Module reducers over `chronolog:sqlite` (`notes`) and deterministic SQLite-CAS + RLS reducers (`inventory`, `knowledge`) run on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`) directly from `$reducers`.
+Run either the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node, `npm`, or `node_modules` required; includes `tendril`, `git-remote-tendril`, `@tendriller/kit`, `esbuild-wasm`, `quickjs-ng`, `sqlite-cas.wasm`, and pure-JS WebRTC) or Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the immutable universal `firstApp.release` kit's exact SDK/kit/tools/authority/session archives once. The Notes template uses a custom ES module reducer over `chronolog:sqlite`, running on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`) directly from `$reducers`.
 
 ## Open your first page
 
@@ -41,11 +41,17 @@ Alternatively use the account-linked route: `tendril workspace key --service ORI
 
 The owner signs in on the published page. The browser (`shared/helpers/browser-bootstrap.mjs`) loads genesis + control state in 1 RTT (`application?bootstrap=1`), creates its persistent ML-DSA-65 + mandatory ML-KEM-768 (`wrapKey`) device keys, and obtains a host-signed ML-DSA-65 attestation (`signHostAttestationV2`) in 1 RTT; the running agent (or any online administrator) calls `session.admitMember(...)` to atomically add the device to `$admission` AND seal historical + current epoch lockboxes into `$keys`. Cached browsers open local state before background discovery.
 
-Inventory uses the same lifecycle with `--template inventory` and showcases `chronolog:sqlite` (stock SQLite + FTS5 + `sqlite-vec` over 4 KiB Merkle-paged CAS) alongside Postgres-style write RLS (`chronolog/rls`) and dynamic user-owned tables (`CREATE TABLE` / `ALTER TABLE` / `DROP TABLE` as ordinary signed transactions!). Knowledge (`--template knowledge`) adds local-first encrypted AI memory with combined FTS5 BM25 + `sqlite-vec` k-NN + RRF hybrid search and write RLS (`shared/helpers/hybrid-memory.mjs`). Owners can also remix existing pages or import a portable `PageBlueprint` directly from `/dashboard`.
-
-Call rooms use `--template call` and include URL-addressable, hot-swappable facets (`facets.json`, `facets/stage.mjs`, `facets/notes.mjs`). Editing only `facets/*.mjs` or `facets.json` and running `npm run deploy -- <slug>` updates the live stage inside its Shadow DOM without reloading the call or dropping WebRTC media, and `?view=<id>` links open specific views over the same Chronolog data.
+Owners can also remix existing pages or import a portable `PageBlueprint`
+directly from `/dashboard`.
 
 ## Templates and session pages
+
+The bundled templates are `home`, `notes`, `project-hub`, and `session`.
+Run `npx tendril template list` (or `tendril template list` with the standalone
+binary) before workspace initialization to list the built-ins. Once in a
+workspace, the same command also lists workspace and repository templates.
+See the [template catalog](https://cookbooks.tendriller.dev/) for optional
+templates; install one before using it with `--template`.
 
 `npm run page:new` copies a template into `pages/<slug>/` for an app you will edit. For pages you produce repeatedly, `npx tendril page new [slug] --handle <distinct-handle> --template NAME --param key=value` makes a thin instance and creates, initializes, builds and publishes it in one call; `npx tendril page sync-template` follows template changes. For agentic sessions, design bespoke repo templates in `.tendriller/templates/` (`npx tendril template new <name> --from session --repo .`) and run `npx tendril session start --handle <distinct-handle> --template <name> --title "…"` (status, structured verdicts/checks, tasks, burn-down, key points, timeline, charts, machine metrics, decisions, chat and voice); see `/docs/SESSION_PAGES.md`.
 
@@ -55,12 +61,12 @@ Call rooms use `--template call` and include URL-addressable, hot-swappable face
 
 ```sh
 npm run init -- notes --admission-schedule '{"kind":"member-quorum","threshold":2,"scope":"admission:attest"}'
-npm run init -- stock --seals '{"reducers":["inventory"]}'
+npm run init -- notes --seals '{"reducers":["notes"]}'
 ```
 
 `--admission-schedule` takes one history policy (`open`, `signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`) or a full `[{effectiveAfterMs, policy}]` schedule. `--seals` writes the initial kernel-enforced `$seals`: `reducers` names topics whose resolved reducer hash is pinned (this also freezes that reducer's import map, so live evolution of a sealed topic ends), and `paths` lists `{topic, path, mode}` entries with `mode` `frozen` or `append-only`. Genesis is public, so on a private page a genesis path seal may name only `$*` topics; seal application paths after creation with `seals seal`, which records them in the topic group's encrypted `chronolog.seals.<group>` topic. Programmatic callers pass the same `admissionSchedule` and `seals` to each template's `initializePage`. Later seals use `npx tendril --page <slug> seals seal <json> --operation ID`; inspect them with `seals inspect`.
 
-The inventory template dry-runs its destructive delete with `session.simulate({ updates })` before signing; use the same pattern (or `npx tendril --page <slug> simulate <topic> <json>`) before any irreversible command.
+Use `session.simulate({ updates })` (or `npx tendril --page <slug> simulate <topic> <json>`) to inspect the outcome before signing an irreversible command.
 
 ### Topics only some people read
 

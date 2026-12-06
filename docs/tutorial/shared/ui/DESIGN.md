@@ -68,6 +68,8 @@ const list = mountCollection(shell.main, {
 liveView.subscribe(snapshot => list.setItems(snapshot.value.notes));   // setLoading(), setError({ title, detail, retry })
 ```
 
+The sheet calls `render(id, body, sheet)` synchronously, including on the initial deep link. **The first argument is the route ID string, not an element**: append to the second argument (`body`), or pass it as `root` to other helpers. A render exception shows a retryable panel error without blocking the rest of the app; the original error and callback signature go to runtime diagnostics (or the browser console if no runtime is installed).
+
 The sheet is a side panel on desktop and a bottom sheet on phones. Back, Escape, the × button and a backdrop click all close it. Focus moves to its heading, stays inside the sheet, and returns to the card you opened it from. The sheet never drops a `#~<branch>` prefix.
 
 ## Fields, smart inputs, suggestions
