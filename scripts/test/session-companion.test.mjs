@@ -12,7 +12,7 @@ import { agentRequestCommands, agentRequestQueries } from '../../docs/tutorial/s
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
 import { createChatFeed } from '../../session/chat-feed.mjs';
-import { burndown, createCompanion, pendingMessages, sessionCommands, sessionImports, sessionQueries, sessionTopics } from '../../docs/tutorial/shared/helpers/session-companion.mjs';
+import { burndown, createCompanion, deriveSessionView, pendingMessages, sessionCommands, sessionImports, sessionQueries, sessionTopics } from '../../docs/tutorial/shared/helpers/session-companion.mjs';
 
 const definition = p.defineApplication({ id: 'session-companion-test', version: '1',
   commands: { ...sessionCommands, ...agentRequestCommands }, queries: { ...sessionQueries, ...agentRequestQueries } });
@@ -45,6 +45,29 @@ async function fixture(t, { agentMember = false, privateReducers = false, groupC
   }
   return { session, settle, chatGroup };
 }
+
+test('a session dashboard can render an empty topic before the browser materializes it', async () => {
+  const view = await deriveSessionView({ async query(topic, input) {
+    assert.equal(topic, 'session'); assert.equal(input, null);
+    return null; // Read succeeded, but this snapshot has no materialized session rows.
+  } });
+  assert.equal(view.session, null);
+  assert.deepEqual(view.decisions, []);
+  assert.deepEqual(view.progress, { done: 0, total: 0, points: 0, totalPoints: 0 });
+  await assert.rejects(deriveSessionView({ async query() { throw Error('Read failed'); } }), /Read failed/);
+});
+
+test('fresh private Session has a valid empty dashboard before the first session command', { timeout: 15_000 }, async t => {
+  const { session, settle } = await fixture(t, { privateReducers: true });
+  const c = createCompanion(session, { flushMs: 0 });
+  const empty = await c.view();
+  assert.equal(empty.session, null);
+  assert.equal(empty.status, null);
+  assert.deepEqual(empty.todos, []);
+  assert.deepEqual(empty.progress, { done: 0, total: 0, points: 0, totalPoints: 0 });
+  await settle(await c.session({ title: 'First update' }));
+  assert.equal((await c.view()).session.title, 'First update');
+});
 
 test('the agent-side API renders status, todos, burn-down, points, timeline, charts and artifacts from one snapshot', { timeout: 60_000 }, async t => {
   const { session, settle } = await fixture(t);

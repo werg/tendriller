@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import test from 'node:test';
+import { assessConversationDelivery, declaresConversation, pageConversationPolicy,
+  readConversationReport, recordConversationReport, recordConversationDeclaration,
+  readPreparedConversationDeclaration, monitorConversationDelivery } from '../lib/conversation-delivery.mjs';
+
+test('interactive pages fail loudly until a receiver is observed, but explicit passive pages do not', () => {
+  assert.equal(declaresConversation({ commands: { agentMessage: {} } }), true);
+  assert.equal(declaresConversation({ queries: [{ name: 'agentFeed' }] }), true);
+  assert.equal(declaresConversation({ commands: [{ name: 'putNote' }] }), false);
+  assert.equal(declaresConversation(null), null);
+  const title = assessConversationDelivery({ declared: true, policy: { route: 'signed-webhook' } });
+  assert.equal(title.conversationWake, 'not-established');
+  assert.equal(title.finding.severity, 'error');
+  assert.match(title.finding.nextAction, /signed-webhook\.mjs/);
+  assert.equal(assessConversationDelivery({ declared: true, policy: { passive: true } }).conversationWake, 'opted-out');
+  assert.equal(assessConversationDelivery({ declared: false }).conversationWake, 'not-applicable');
+  assert.equal(assessConversationDelivery({ declared: true, observedAt: 100, now: 100_000 }).conversationWake, 'not-established');
+  assert.equal(assessConversationDelivery({ declared: true, observedAt: 100, now: 200 }).conversationWake, 'listener-observed');
+});
+
+test('workspace diagnostics retain declaration but do not use receiver evidence from another page', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tendril-delivery-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  await mkdir(join(root, 'pages', 'review'), { recursive: true });
+  const policyFile = join(root, 'pages', 'review', 'conversation-delivery.json');
+  await writeFile(policyFile, '{"mode":"listen","route":"codex"}');
+  await recordConversationDeclaration(root, 'review', { pageId: 'first', declared: true });
+  await recordConversationReport(root, 'review', { pageId: 'first', observedAt: Date.now() });
+  assert.equal((await readConversationReport(root, 'review', { pageId: 'first' })).conversationWake, 'listener-observed');
+  const unrelated = await readConversationReport(root, 'review', { pageId: 'second' });
+  assert.equal(unrelated.conversationWake, 'not-established');
+  assert.match(unrelated.finding.nextAction, /codex-queue\.mjs/);
+  await writeFile(policyFile, '{"mode":"passive","secret":"not-valid-config"}');
+  assert.equal((await pageConversationPolicy(root, 'review')).invalid, true);
+  assert.match((await readConversationReport(root, 'review', { pageId: 'second' })).finding.nextAction, /Fix pages/);
+});
+
+async function workspace(t) {
+  const root = await mkdtemp(join(tmpdir(), 'tendril-delivery-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  return root;
+}
+
+test('declaration update cannot replace newer monitor evidence or retain a stale chat diagnostic', async t => {
+  const root = await workspace(t), pageId = 'aaaaaaaaaaaa', slug = 'review';
+  await recordConversationDeclaration(root, slug, { pageId, declared: true });
+  const before = await readConversationReport(root, slug, { pageId });
+  assert.equal(before.conversationWake, 'not-established');
+  const observedAt = Date.now();
+  // Force the problematic interleaving: the monitor commits after the
+  // publisher's read and before the publisher commits its declaration.
+  await recordConversationReport(root, slug, { pageId, observedAt });
+  await recordConversationDeclaration(root, slug, { pageId, declared: true });
+  assert.equal((await readConversationReport(root, slug, { pageId })).observedAt, observedAt);
+  await monitorConversationDelivery({}, { root, pageId, slug, declared: false,
+    signal: new AbortController().signal, report: () => assert.fail('No watcher for a non-chat page') });
+  assert.equal((await readConversationReport(root, slug, { pageId })).conversationWake, 'not-applicable');
+  assert.equal((await readConversationReport(root, slug, { pageId, declared: true })).conversationWake, 'listener-observed');
+});
+
+test('first workspace status can use the initialized local page description before a monitor has run', async t => {
+  const root = await workspace(t), pageId = 'aaaaaaaaaaaa', slug = 'review';
+  const pages = join(root, '.tendriller', 'pages'), directory = join(pages, pageId);
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'host-configuration.json'), JSON.stringify({ tools: { commands: [{ name: 'agentMessage' }] } }));
+  const declared = await readPreparedConversationDeclaration(pages, { id: pageId, initialized: true });
+  assert.equal(declared, true);
+  assert.equal((await readConversationReport(root, slug, { pageId, preparedDeclaration: declared })).finding.code,
+    'CONVERSATION_RECEIVER_UNCONFIRMED');
+  assert.equal(await readPreparedConversationDeclaration(pages, { id: pageId, initialized: false }), null);
+  assert.equal((await readConversationReport(root, slug, { pageId })).conversationWake, 'unknown');
+});
+
+test('monitor reports a missing presence helper instead of calling the receiver absent', async t => {
+  const root = await workspace(t), pageId = 'aaaaaaaaaaaa', slug = 'review', events = [];
+  await monitorConversationDelivery({ signals: {} }, {
+    root, pageId, slug, declared: true, signal: new AbortController().signal, report: value => events.push(value),
+    loadPresence: async path => {
+      assert.equal(path, root);
+      throw new Error('test module missing');
+    },
+  });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].conversationDelivery.conversationWake, 'check-unavailable');
+  const status = await readConversationReport(root, slug, { pageId });
+  assert.equal(status.finding.code, 'CONVERSATION_RECEIVER_CHECK_UNAVAILABLE');
+  assert.match(status.finding.nextAction, /@tendriller\/kit/);
+});
+
+test('monitor binds live evidence to the workspace signer and explains a closed stream', async t => {
+  const root = await workspace(t), pageId = 'aaaaaaaaaaaa', slug = 'review', events = [];
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  let stopped;
+  const done = new Promise(resolve => { stopped = resolve; });
+  let publish;
+  await monitorConversationDelivery({ identity: { publicKey: 'ours' }, signals: {} }, {
+    root, pageId, slug, declared: true, signal: lifetime.signal, report: value => events.push(value.conversationDelivery),
+    loadPresence: async () => ({ watchAgentsPresence(_session, { onChange }) { publish = onChange; return { done }; } }),
+  });
+  const awaitEvents = async count => {
+    const expiry = Date.now() + 2000;
+    while (events.length < count) {
+      assert(Date.now() < expiry, 'expected receiver update not observed');
+      await sleep(5);
+    }
+  };
+  publish({ other: { chatReceiverActive: true } });
+  await awaitEvents(1);
+  assert.equal(events[0].conversationWake, 'not-established');
+  publish({ ours: { chatReceiverActive: true } });
+  await awaitEvents(2);
+  assert.equal(events[1].conversationWake, 'listener-observed');
+  stopped();
+  await awaitEvents(3);
+  assert.equal(events[2].conversationWake, 'check-unavailable');
+  assert.match(events[2].finding.nextAction, /stream ended/);
+});

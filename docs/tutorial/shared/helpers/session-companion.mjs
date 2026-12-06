@@ -486,7 +486,9 @@ export function shapeSessionView(raw) {
 
 /** The whole companion page from one coherent materialized snapshot. */
 export async function deriveSessionView(view) {
-  return shapeSessionView(await view.query(SESSION_TOPIC, null));
+  // A fresh device can read a coherent snapshot before this topic materializes.
+  // Only an absent topic is empty; a query failure still reaches the error UI.
+  return shapeSessionView((await view.query(SESSION_TOPIC, null)) ?? {});
 }
 
 export const sessionQueries = Object.freeze({

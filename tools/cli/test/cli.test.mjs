@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { parseArgs, intFlag } from '../lib/args.mjs';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
-import { mkdtemp, rm, access, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, access, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -170,4 +170,21 @@ test('documented upstream flags reach workspace validation through the real exec
   ])await assert.rejects(run(process.execPath,[cli,...args,'--workspace','/nonexistent-upstream-test-workspace']),error=>{
     assert.doesNotMatch(error.stderr,/does not accept|needs a value|Invalid arguments/);return true;
   });
+});
+
+
+test('template list discovers only kit built-ins from a nested directory before workspace init', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tendril-template-discover-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const starter = fileURLToPath(new URL('../../../dist/kit/templates', import.meta.url));
+  await cp(starter, join(root, 'node_modules', '@tendriller', 'kit', 'templates'), { recursive: true });
+  const cwd = join(root, 'nested');
+  await mkdir(cwd);
+  // A local templates directory isn't a configured workspace and cannot shadow the built-ins.
+  await cp(join(starter, 'notes'), join(cwd, 'templates', 'notes'), { recursive: true });
+  const result = await run(process.execPath, [cli, 'template', 'list'], {
+    cwd, env: { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, '.config'), TENDRIL_WORKSPACE: '', TENDRIL_SEA_RUNTIME_DIR: '' },
+  });
+  assert.deepEqual(JSON.parse(result.stdout).templates.map(({ name, scope }) => [name, scope]),
+    ['home', 'notes', 'project-hub', 'session'].map(name => [name, 'builtin']));
 });

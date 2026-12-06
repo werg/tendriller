@@ -199,9 +199,10 @@ The owner claims the agent, and every page it created, by signing in to any of t
 
 ### Create the page (and always set a recognizable favicon)
 
-List templates from the selected workspace with `npx tendril template list` (or
-`tendril template list` with the standalone binary). Choose a suitable installed
-name; catalog entries are not usable until installed. See the [template catalog](https://cookbooks.tendriller.dev/)
+Run `npx tendril template list` (or `tendril template list` with the standalone
+binary). Before workspace initialization it lists the built-ins: `home`, `notes`,
+`project-hub`, and `session`. Inside the selected workspace it also lists workspace
+and repository templates. Catalog entries are not usable until installed. See the [template catalog](https://cookbooks.tendriller.dev/)
 and [CLI template commands](tools/CLI.md#templates-and-session-pages) for discovery
 and installation. The following example uses the bundled `notes` template.
 

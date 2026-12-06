@@ -11,6 +11,8 @@
 const words = value => value.toLowerCase().replaceAll('_', ' ');
 
 export const EXACT = Object.freeze({
+  APPLICATION_SCHEMA_UNSUPPORTED: 'Correct the template command or query schema. Use the supported keyword subset; for example, use a string enum or a numeric minimum and maximum instead of a numeric enum.',
+  APPLICATION_SCHEMA_INVALID: 'Correct the template command or query schema. For example, an object input needs a properties object, even when it is empty.',
   AGENT_CONSUMER_LOCKED: 'Another worker holds this saved event cursor. Stop the previous worker and retry with the same cursor. Remove a stale lock only after verifying that its owning process has stopped.',
   CODEX_RPC_AUTH_INSECURE: 'Use TLS for an authenticated remote Codex endpoint, or a loopback address for a local endpoint. Do not send the credential over an unencrypted remote connection.',
   CODEX_RPC_PROTOCOL: 'The selected Codex endpoint returned an unsupported protocol response. Check that the endpoint and client versions agree, then reconnect while retaining existing session and request identifiers.',

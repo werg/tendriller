@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createOwnerConnection, describeConnectionError } from '../../docs/tutorial/shared/connection.mjs';
+import { createOwnerConnection, describeAdmissionStatus, describeConnectionError } from '../../docs/tutorial/shared/connection.mjs';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function fixture(t, connect, origin = 'https://page.example') {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'location');
@@ -108,4 +108,19 @@ test('a late initial snapshot cannot flash readiness, undo admission, or mask re
   assert.equal(controller.state.admissionPhase, 'admitted');
   emit('removed');
   assert.equal(controller.state.admissionPhase, 'removed');
+});
+
+test('admission copy names an online approver and uses local progress without leaking errors', () => {
+  const waiting = describeAdmissionStatus({ connectedPeers: 0 }, { phase: 'waiting-admission' });
+  assert.match(waiting.detail, /Keep an admitted device or the page’s agent online/);
+  assert.match(waiting.detail, /No page device or agent is connected/);
+  const retrying = describeAdmissionStatus({ connectedPeers: 0 }, { phase: 'waiting-admission', error: 'discovery:invitation_failed internal-id' });
+  assert.match(retrying.detail, /latest access check could not finish/);
+  assert.doesNotMatch(retrying.detail, /invitation_failed|internal-id/);
+  const keys = describeAdmissionStatus({ phase: 'awaiting-keys', connectedPeers: 1 }, { phase: 'waiting-keys' });
+  assert.match(keys.detail, /approved/);
+  assert.match(keys.detail, /holds the key online/);
+  assert.doesNotMatch(keys.detail, /No page device/);
+  const rotating = describeAdmissionStatus({ phase: 'awaiting-keys', canAuthor: true }, { phase: 'admitted' });
+  assert.equal(rotating.admissionPhase, 'waiting-keys', 'control-log access cannot substitute for the current page key');
 });

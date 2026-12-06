@@ -1,3 +1,4 @@
+import { assessConversationDelivery, declaresConversation } from './conversation-delivery.mjs';
 // Operational commands use the application's public session composition. This module
 // has no transport, signer, delivery queue, event checkpoint or data store.
 import { createHash } from 'node:crypto';
@@ -118,7 +119,17 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (typeof session.endpoints !== 'function') throw Error('Endpoint diagnostics require an attached application owner.');
     return session.endpoints();
   }
-  if (command === 'doctor') return diagnoseApplicationSession(session, { mode: 'attach', signal });
+  if (command === 'doctor') {
+    const diagnosis = await diagnoseApplicationSession(session, { mode: 'attach', signal });
+    const declared = declaresConversation(diagnosis.definition);
+    const conversationDelivery = await owned.inspectConversationDelivery?.(declared)
+      ?? assessConversationDelivery({ declared });
+    const finding = conversationDelivery.finding;
+    return { ...diagnosis, conversationDelivery, ...(finding ? {
+      assessment: diagnosis.assessment === 'unavailable' ? 'unavailable' : 'attention-required',
+      findings: [...diagnosis.findings, finding],
+    } : {}) };
+  }
   if (command === 'query') return session.query(required(args[0], 'a query name'), jsonInput(args[1] ?? '{}'));
   if (command === 'operation') return inspection(session, required(args[0], 'an operation identity'));
   if (command === 'command') {

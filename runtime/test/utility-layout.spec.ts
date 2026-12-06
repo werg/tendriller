@@ -792,6 +792,79 @@ test('failed voice send on ENDPOINT_CLOSED preserves transcript without overwrit
   await expect(dialog).toContainText('Saved locally');
 });
 
+test('voice review remains a draft after admission arrives, and provider registration refreshes existing controls', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await fixture(page);
+  await page.route('https://layout.test/voice-review-race.mjs', route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `export function createVoice(runtime, handlers) {
+      return {
+        speaking: false, listening: false, muted: true,
+        language() {},
+        async startCapture() { handlers.status({ kind: 'capture', state: 'recording' }); },
+        finishCapture() {
+          handlers.status({ kind: 'capture', state: 'working' });
+          window.resolveTranscript = () => {
+            handlers.status({ kind: 'capture', state: 'idle' });
+            handlers.transcript('Review this transcript first');
+          };
+        },
+        cancelCapture() { handlers.status({ kind: 'capture', state: 'idle' }); },
+        stop() {},
+        dispose() {},
+      };
+    }`,
+  }));
+  await page.evaluate(() => {
+    const w = window as any, listeners = new Set<(status: unknown) => void>();
+    const locked = { phase: 'awaiting-keys', canAuthor: false, canAuthorData: false, keyState: 'pending-unseal', connectedPeers: 1 };
+    const backend = {
+      status: locked,
+      onStatus(fn: (status: unknown) => void) { listeners.add(fn); return () => listeners.delete(fn); },
+      describe: () => ({ commands: ['agentMessage'], queries: ['agentFeed'] }),
+      async query() { return { value: { messages: [], activity: [], receipts: {} } }; },
+      operations: { retry: async () => null, async *subscribe() {} },
+      async *changes() {},
+      async command() { w.voiceSends++; return { stored: true }; },
+    };
+    w.voiceSends = 0;
+    w.setLocked = (isLocked: boolean) => {
+      backend.status = isLocked ? locked : { ...locked, phase: 'ready', canAuthor: true, canAuthorData: true, keyState: 'ready' };
+      for (const fn of listeners) fn(backend.status);
+    };
+    w.api.assetUrl = () => 'https://layout.test/voice-review-race.mjs';
+    w.api.application = { available: true, backend };
+    w.disposeUtility(); w.mount();
+  });
+  await page.getByRole('button', { name: 'Talk to assistant', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Assistant' });
+  await dialog.getByRole('button', { name: 'Tap or hold to speak' }).click();
+  const finish = dialog.getByRole('button', { name: 'Stop dictating to draft' });
+  await expect(finish).toHaveAttribute('title', 'Stop recording and review in box');
+  await finish.click();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.setLocked(false);
+    w.resolveTranscript();
+  });
+  const box = dialog.getByRole('textbox', { name: 'Message', exact: true });
+  const send = dialog.getByRole('button', { name: 'Send message', exact: true });
+  await expect(box).toHaveValue('Review this transcript first');
+  expect(await page.evaluate(() => (window as any).voiceSends)).toBe(0);
+  await page.evaluate(() => (window as any).setLocked(true));
+  await expect(send).toBeDisabled();
+  await expect(dialog.getByText('Waiting for the page key.', { exact: false })).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.removeProvider = w.chatStore.api.register({ onSend() { w.voiceSends++; } });
+  });
+  await expect(send).toBeEnabled();
+  await expect(dialog.getByText('Waiting for the page key.', { exact: false })).toBeHidden();
+  await expect(box).toHaveValue('Review this transcript first');
+  await page.evaluate(() => (window as any).removeProvider());
+  await expect(send).toBeDisabled();
+});
+
 test('the page options bar drags to any corner, snaps there, remembers it and still opens on a tap', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 800 }); await fixture(page);
   const options = page.getByRole('button', { name: 'Page options', exact: true });

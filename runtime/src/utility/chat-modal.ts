@@ -115,7 +115,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   // command and `agentFeed` query and bind the chat topics (session/chat-feed.mjs `readiness`). `null` until
   // checked, and while a custom chat provider or no application session handles messages instead.
   let assistant: ChatReadiness | null = null;
-  const assistantBlocked = (): boolean => assistant !== null && !assistant.ready;
+  const assistantBlocked = (): boolean => !api.chat?.hasProvider && assistant !== null && !assistant.ready;
   const assistantSummary = (): string => assistant?.reason === "topic_unbound"
     ? "The Assistant is unavailable on this page: its chat topics are not bound yet."
     : "The Assistant is unavailable on this page: it cannot take messages yet.";
@@ -146,6 +146,28 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     } catch { /* an unreadable backend is judged when a message is sent */ }
     finally { assistantChecking = false; }
   };
+
+  const waitingForKeys = "Waiting for the page key. Keep a device or agent that holds the key online. You can keep typing while you wait.";
+  const pageSendBlock = (): string | null => {
+    // A custom provider owns its own authorization. The built-in feed writes
+    // data on this device and must not confuse control-log authoring with data access.
+    if (!api.application?.available || api.chat?.hasProvider) return null;
+    const status = api.application.backend.status;
+    if (!status) return null;
+    if (status.phase === "closed") return "This page connection closed. Reopen the page before sending. Your draft stays here.";
+    const keyState = "keyState" in status ? status.keyState : undefined;
+    if (status.phase === "awaiting-keys" || keyState === "pending-unseal" || keyState === "missing-keys") return waitingForKeys;
+    if (keyState === "missing-lockbox") {
+      const progress = status.connectedPeers === 0 ? " No page device or agent is connected to this browser yet." : "";
+      return `Waiting for this browser to join. Keep an admitted device or the page’s agent online to approve it and share the key.${progress} You can keep typing while you wait.`;
+    }
+    const canAuthorData = "canAuthorData" in status ? status.canAuthorData : status.canAuthor;
+    if (canAuthorData === false) return "This browser cannot send messages with its current page access. Check Devices & access. Your draft stays here.";
+    return null;
+  };
+  const canAutoSendVoice = () => autoSendVoice && !assistantBlocked() && !pageSendBlock()
+    && Boolean(api.chat?.hasProvider || api.application?.available);
+  let offPageStatus = () => {};
 
   let disposed = false;
   let isOpen = false;
@@ -184,6 +206,22 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   // Lazy voice adapter (never imported until trusted click/hold)
   let voiceModulePromise: Promise<VoiceModule> | null = null;
   let voice: VoiceAdapter | null = null;
+  let finishCanSend: boolean | null = null;
+  const startVoiceCapture = (adapter: VoiceAdapter) => {
+    finishCanSend = null;
+    return adapter.startCapture();
+  };
+  const startWakeVoice = (adapter: VoiceAdapter, mode: typeof wakeMode) => {
+    finishCanSend = null;
+    return adapter.startWake({ phrase: wakePhrase, mode });
+  };
+  const finishVoiceCapture = () => {
+    if (!voice) return;
+    // The label at finish time is the most the person authorized. A
+    // later admission or preference change cannot turn review into send.
+    finishCanSend = canAutoSendVoice();
+    voice.finishCapture();
+  };
   let captureState: "idle" | "working" | "recording" | "error" = "idle";
   let wakeState = "off";
   let voiceDetail = "";
@@ -344,7 +382,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const work = captureState === "working";
     const pres = presenceSummary().status;
     let statusChip = "";
-    const willSend = autoSendVoice && Boolean(api.chat?.hasProvider || api.application?.available);
+    const willSend = canAutoSendVoice();
     if (rec) statusChip = holdRecordingActive
       ? (willSend ? "Listening… release to send" : "Dictating… release to review")
       : (willSend ? "Listening… tap mic to send" : "Dictating… tap mic to review");
@@ -549,6 +587,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   assistantNotice.setAttribute("data-assistant-unavailable", "true");
   const assistantNoticeText = el("span");
   assistantNotice.append(assistantNoticeText);
+  const pageSendNotice = el("div", undefined, "chat-status");
+  pageSendNotice.hidden = true;
+  pageSendNotice.setAttribute("role", "status");
+  pageSendNotice.setAttribute("data-chat-page-access", "true");
 
   // Composer (unified, context-adaptive single-action bar — zero dead buttons)
   const composer = el("div", undefined, "chat-composer");
@@ -620,7 +662,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   composer.append(mentionMenu, pendingAttTray, composerRow, voiceBar);
 
-  body.append(voiceOutBar, rosterPanel, configPanel, feed, activityDetails, statusStrip, assistantNotice, composer);
+  body.append(voiceOutBar, rosterPanel, configPanel, feed, activityDetails, statusStrip, assistantNotice, pageSendNotice, composer);
 
   // ── Voice Engine (Strictly Lazy!) ─────────────────────────────────────
   const clearHandsFree = () => {
@@ -641,7 +683,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       void ensureVoice().then(v => {
         if (disposed || !keepWakeAfterSpeech || speaking || captureState === "recording" || captureState === "working") return;
         v.language(speechLang);
-        return v.startWake({ phrase: wakePhrase, mode: wakeMode });
+        return startWakeVoice(v, wakeMode);
       }).catch(err => {
         if (!disposed) {
           voiceError = err instanceof Error ? err.message : "Could not start wake word.";
@@ -742,6 +784,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const raw = err instanceof Error ? err.message : String(err ?? "");
     const code = (err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string")
       ? (err as { code: string }).code : "";
+    if (!api.chat?.hasProvider && (code === "EPOCH_KEY_REQUIRED" || /^EPOCH_KEY_REQUIRED(?:\b|$)/.test(raw))) {
+      // The key can rotate between checking readiness and submitting. Keep the
+      // technical cause in local diagnostics rather than the primary message.
+      api.errors?.report?.(new Error("EPOCH_KEY_REQUIRED"), "Built-in Assistant send");
+      return "Could not send while this browser waits for the page key. Keep a device or agent that holds the key online. Your draft stays here.";
+    }
     if (/ENDPOINT_CLOSED/i.test(raw) || /ENDPOINT_CLOSED/i.test(code)) {
       return "Page session endpoint closed before delivery could be confirmed. Your message is preserved in the box below — wait for reconnection or reload before retrying.";
     }
@@ -765,13 +813,14 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         consentMode: "auto",
         autoOutput: autoSpeak ? voiceOutputEngine : false,
         transcript(text) {
+          const permittedAtFinish = finishCanSend;
+          finishCanSend = null;
           const trimmed = text.trim();
           if (disposed || !trimmed) return;
           holdRecordingActive = false;
           voiceError = "";
-    errorKind = "voice";
-          const canSendNow = Boolean(api.chat?.hasProvider || api.application?.available);
-          if (autoSendVoice && canSendNow && !sending) {
+          errorKind = "voice";
+          if (permittedAtFinish !== false && canAutoSendVoice() && !sending) {
             void sendMessage(trimmed, "voice");
           } else {
             restoreDraftWithoutOverwrite(trimmed);
@@ -796,6 +845,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
             if (captureState !== "recording") holdRecordingActive = false;
             voiceDetail = st.message || (st.state === "recording" ? "Listening…" : "");
             if (st.state === "error") {
+              finishCanSend = null;
               voiceError = st.message || "Voice input failed. You can type instead.";
               pendingWakeArm = false;
             } else if (captureState === "idle" && pendingWakeArm) {
@@ -829,7 +879,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
                 handsFreeTimer = setTimeout(() => {
                   handsFreeTimer = null;
                   if (!disposed && handsFreeLoop && isOpen && voice && !voice.listening && document.visibilityState === "visible") {
-                    void voice.startCapture();
+                    void startVoiceCapture(voice);
                   }
                   renderControls();
                 }, 550);
@@ -859,7 +909,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     void ensureVoice().then(v => {
       if (disposed || !holdRecordingActive) return;
       if (v.speaking) v.stop();
-      return v.startCapture();
+      return startVoiceCapture(v);
     }).catch(err => {
       holdRecordingActive = false;
       captureState = "error";
@@ -877,7 +927,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       emitDockState();
       return;
     }
-    if (captureState === "recording") voice?.finishCapture();
+    if (captureState === "recording") finishVoiceCapture();
     else voice?.cancelCapture();
     emitDockState();
   };
@@ -893,6 +943,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       voice?.stopWake();
       wakeState = "off";
     }
+    finishCanSend = null;
     voice?.cancelCapture();
     captureState = "idle";
     voiceDetail = "";
@@ -974,7 +1025,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         }
         if (disposed || !keepWakeAfterSpeech) return;
         v.language(speechLang);
-        await v.startWake({ phrase: wakePhrase, mode: "model" });
+        await startWakeVoice(v, "model");
       }).catch(err => {
         if (!disposed) {
           keepWakeAfterSpeech = false;
@@ -995,7 +1046,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (voice?.speaking) voice.stop();
     if (captureState === "recording") {
       holdRecordingActive = false;
-      voice?.finishCapture();
+      finishVoiceCapture();
       emitDockState();
       return;
     }
@@ -1011,7 +1062,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     void ensureVoice().then(v => {
       if (disposed || captureState !== "working") return;
       if (v.speaking) v.stop();
-      return v.startCapture();
+      return startVoiceCapture(v);
     }).catch(err => {
       captureState = "error";
       voiceError = err instanceof Error ? err.message : "Could not start voice input.";
@@ -1202,6 +1253,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const attachAutoSession = () => {
     if (disposed || sessionFeedStarted || !api.application?.available) return;
     sessionFeedStarted = true;
+    offPageStatus = api.application.backend.onStatus?.(() => {
+      if (disposed) return;
+      renderControls();
+      emitDockState();
+    }) ?? (() => {});
     sessionAbort = new AbortController();
     const signal = sessionAbort.signal;
     feedWatch = feedFor().watch(snapshot => { void renderSessionFeed(snapshot); }, { signal });
@@ -1338,6 +1394,15 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const trimmed = text.trim();
     const staged = via === "text" ? [...pendingImages] : [];
     if ((!trimmed && staged.length === 0) || disposed) return;
+    if (pageSendBlock()) {
+      // Check again at the actual send boundary, including Enter and voice.
+      // No attachment staging, draft clearing or operation ID exists yet.
+      if (via === "voice") restoreDraftWithoutOverwrite(trimmed);
+      if (!isOpen) callbacks.onRequestOpen();
+      renderControls();
+      emitDockState();
+      return;
+    }
     if (assistantBlocked()) {
       // The composer is disabled, so this is a voice transcript: keep it, say why it was not sent.
       if (via === "voice") restoreDraftWithoutOverwrite(trimmed);
@@ -1851,7 +1916,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const hasText = Boolean((textarea.value ?? "").trim());
     const hasContent = hasText || pendingImages.length > 0;
     const voiceBusy = captureState === "recording" || captureState === "working";
-    const willInstantSend = autoSendVoice && Boolean(api.chat?.hasProvider || api.application?.available);
+    const sendBlock = pageSendBlock();
+    const willInstantSend = canAutoSendVoice();
 
     composerRow.hidden = voiceBusy;
     voiceBar.hidden = !voiceBusy;
@@ -1866,7 +1932,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       micBtn.setAttribute("aria-label", hasText ? "Dictate more" : "Tap or hold to speak");
       micBtn.title = hasText ? "Dictate into draft" : (willInstantSend ? "Tap or hold to speak (sends immediately)" : "Tap or hold to dictate into box");
       sendBtn.hidden = !hasContent;
-      sendBtn.disabled = sending || !hasContent || blocked;
+      sendBtn.disabled = sending || !hasContent || blocked || Boolean(sendBlock);
     } else {
       setData(voiceBar, "state", captureState);
       voiceMeter.hidden = captureState !== "recording";
@@ -1905,6 +1971,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
     assistantNotice.hidden = !assistantBlocked();
     assistantNoticeText.textContent = assistantHint();
+    pageSendNotice.hidden = !sendBlock;
+    if (pageSendNotice.textContent !== (sendBlock ?? "")) pageSendNotice.textContent = sendBlock ?? "";
 
     if (voiceError) {
       statusStrip.hidden = false;
@@ -2125,7 +2193,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     try {
       const v = await ensureVoice();
       v.language(speechLang);
-      await v.startWake({ phrase: wakePhrase, mode: wakeMode });
+      await startWakeVoice(v, wakeMode);
     } catch (err) {
       voiceError = err instanceof Error ? err.message : "Could not start wake word.";
     }
@@ -2145,7 +2213,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     voiceError = "";
     errorKind = "voice";
     if (voice?.speaking) voice.stop();
-    if (captureState === "recording") { voice?.finishCapture(); return; }
+    if (captureState === "recording") { finishVoiceCapture(); return; }
     if (captureState === "working") { cancelHoldVoice(); return; }
     captureState = "working";
     voiceDetail = "Preparing microphone…";
@@ -2153,7 +2221,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     emitDockState();
     void ensureVoice().then(v => {
       if (disposed || captureState !== "working") return;
-      return v.startCapture();
+      return startVoiceCapture(v);
     }).catch(err => {
       captureState = "error";
       voiceError = err instanceof Error ? err.message : "Voice input could not start.";
@@ -2175,7 +2243,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         return;
       }
       if (e.type === "pointercancel") cancelHoldVoice();
-      else if (captureState === "recording") voice?.finishCapture();
+      else if (captureState === "recording") finishVoiceCapture();
       else cancelHoldVoice();
       renderControls();
     }
@@ -2204,7 +2272,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   voiceFinishBtn.addEventListener("click", () => {
     micHolding = false;
     holdRecordingActive = false;
-    if (captureState === "recording") voice?.finishCapture();
+    if (captureState === "recording") finishVoiceCapture();
   });
 
   // Composer typing & mention navigation
@@ -2244,6 +2312,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const offChat = api.chat?.onChange?.(() => {
     if (disposed) return;
     const snap = api.chat?.snapshot?.();
+    renderControls();
     if (snap) syncProviderSpeech(snap.messages);
     if (isOpen && (snap?.unreadCount ?? 0) > 0) {
       api.chat?.clearUnread?.();
@@ -2325,6 +2394,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       offAgents();
       offChat();
       offAppReady();
+      offPageStatus();
       voice?.dispose();
       for (const url of [...ownedObjectUrls]) revokeManagedUrl(url);
       imageUrlCache.clear();

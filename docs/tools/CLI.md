@@ -152,7 +152,8 @@ by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists;
 ## Templates and session pages
 
 ```sh
-tendril template list [--repo .]                   # repo .tendriller/templates/ + workspace templates/ + built-in (@tendriller/kit / SEA)
+tendril template list                              # before workspace init: built-in templates (@tendriller/kit / SEA)
+tendril template list [--repo .]                    # inside a workspace: also include workspace and repo templates
 tendril template sources [--repo .]                # list configured template libraries (repo, workspace, account, org, global, builtin)
 tendril template search [QUERY] [--from SOURCE]    # search local, global catalog, account, org:<name>, or tendril://<slug>
 tendril template install <name> [--from SOURCE] [--repo DIR] [--force]  # install verified template with .template-source.json lockfile
@@ -735,3 +736,13 @@ uncertain-result recovery and live active/idle qualification. A steer or queue
 receipt is not a durable application receipt/answer or evidence of model execution.
 
 Organization Home management requires an active verified identity group and an explicit service-operator delegation. In the service D1 database, grant it with `INSERT INTO org_home_managers (scope_id, account_id) VALUES (?, ?)` using the canonical identity-group ID (for example `github-org:acme`) and the manager’s account ID. Delete that row to withdraw the delegation.
+
+### Conversation delivery diagnostics
+
+An interactive page can be connected for sync while its owner messages are
+unanswered. Check `conversationDelivery` from `page publish`, `agent run`,
+`status`, or `--page SLUG doctor`; `not-established` is an error-level finding
+on a declared chat page without confirmed receiver presence. Use the attached
+`nextAction` to configure the matching harness, including the optional signed
+HTTPS consumer. See [Conversation delivery](../CONVERSATION_DELIVERY.md#local-delivery-diagnostics-and-signed-https-receivers)
+for the local route selector and the explicit passive-page opt-out.

@@ -174,6 +174,16 @@ test('workspace init registers one agent key; page new creates a granted page an
   const info = JSON.parse((await tendril(join(directory, 'pages/notes'), ['info'])).stdout);
   assert.equal(info.page_url, '[REDACTED; use --show-url privately]', 'per-page commands find the workspace from a page folder');
   assert(fake.calls.filter(call => call.path === '/api/agent' || call.path.startsWith('/api/agent/')).every(call => call.authorization === 'Bearer ' + TOKEN));
+
+  assert.equal(status.pages[0].conversationDelivery.conversationWake, 'unknown');
+  const prepared = join(directory, '.tendriller', 'pages', PAGE);
+  await writeFile(join(prepared, 'initialized.json'), '{}');
+  await writeFile(join(prepared, 'host-configuration.json'), JSON.stringify({ tools: {
+    commands: [{ name: 'agentMessage' }], queries: [{ name: 'agentFeed' }],
+  } }));
+  const withoutMonitor = JSON.parse((await tendril(directory, ['status'])).stdout);
+  assert.equal(withoutMonitor.pages[0].conversationDelivery.conversationWake, 'not-established');
+  assert.equal(withoutMonitor.health.conversationFaults[0].code, 'CONVERSATION_RECEIVER_UNCONFIRMED');
 });
 
 test('workspace init stops at paused readiness before creating a signer or registering', async t => {

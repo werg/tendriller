@@ -241,7 +241,10 @@ test('Save follows signing and storage prerequisites, never peers, database stat
   await page.evaluate(() => fixture.canAuthor(false));
   assert.equal(await enabled(page, '#submit'), false);
   assert.match(await page.locator('#submission-status').textContent(), /isn’t set up to write here yet/);
-  await page.waitForFunction(() => !document.querySelector('#connection-status').closest('[hidden]') && document.querySelector('#connection-status').textContent.includes('isn’t part of the notebook yet'));
+  // The fixture is still admitted; losing signer readiness does not mean membership was revoked.
+  const connection = page.locator('#connection-status');
+  await connection.waitFor({ state: 'visible' });
+  assert.match(await connection.textContent(), /cannot write to the notebook yet\. Check Devices and access\./);
   await page.locator('#form').dispatchEvent('submit');
   await page.getByText(/isn’t set up to write here yet/).last().waitFor();
   assert.deepEqual(await page.evaluate(() => fixture.calls), []);

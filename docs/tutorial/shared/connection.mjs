@@ -37,19 +37,25 @@ export function describeAdmissionStatus(status, admission = null) {
   return history ? { ...described, history } : described;
 }
 
+function waitingProgress(status, admission) {
+  if (admission?.error) return ' The latest access check could not finish. Keep this page open while it tries again.';
+  if (status?.connectedPeers === 0) return ' No page device or agent is connected to this browser yet.';
+  return '';
+}
+
 function describeAccess(status, admission) {
   const phase = admission?.phase ?? null;
   if (phase === 'waiting-admission') {
     const detail = admission.homeSharing ? 'Open Devices and access to unlock this Tendril with your Home.'
       : admission.passkeyUnlock ? 'Open Devices and access to use your passkey on this browser.'
-      : 'An admitted device or agent can approve this browser. The page opens automatically when access arrives.';
-    return {phase:'key-required', admissionPhase:phase, title:'Waiting for device access', detail};
+      : 'Keep an admitted device or the page’s agent online to approve this browser and share the page key. The page opens automatically when access arrives.';
+    return {phase:'key-required', admissionPhase:phase, title:'Waiting for device access', detail: detail + waitingProgress(status, admission)};
   }
-  if (phase === 'waiting-approval') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for approval', detail: 'This page uses paranoid mode. Approve this browser in Devices and access on one of your already-admitted devices (or via your agent).' };
-  if (phase === 'waiting-keys') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for page keys', detail: 'This browser is admitted. It will open the page as soon as it receives its encrypted key.' };
+  if (phase === 'waiting-approval') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for approval', detail: 'This page uses paranoid mode. An administrator must approve this browser in Devices and access on an admitted device.' + waitingProgress(status, admission) };
+  if (phase === 'waiting-keys') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for page keys', detail: 'This browser was approved. Keep an admitted device or agent that holds the key online so it can share the key.' + waitingProgress(status, admission) };
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
-  if (!phase && status?.keyState === 'missing-keys') {
-    return { phase: 'key-required', admissionPhase: 'waiting-keys', title: 'Waiting for page keys', detail: 'This browser is admitted and waiting for an online key holder to seal the latest encrypted page key.' };
+  if ((!phase || phase === 'admitted') && (status?.keyState === 'missing-keys' || status?.phase === 'awaiting-keys' || status?.keyState === 'pending-unseal')) {
+    return { phase: 'key-required', admissionPhase: 'waiting-keys', title: 'Waiting for page keys', detail: 'This browser is admitted. Keep an admitted device or agent that holds the latest page key online.' + waitingProgress(status, admission) };
   }
   const self = admission?.members?.find(member => member.self);
   if (phase === 'admitted' && ((self && self.writer === false) || status?.canAuthorData === false)) {

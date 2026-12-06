@@ -113,7 +113,7 @@ function createFakeDom() {
   return { document, FakeElement };
 }
 
-function mountModal({ backend, roster, sessionStorageMap = new Map() }) {
+function mountModal({ backend, roster, sessionStorageMap = new Map(), diagnostics }) {
   const { document } = createFakeDom();
   const localMap = new Map();
   const agentListeners = new Set();
@@ -142,6 +142,7 @@ function mountModal({ backend, roster, sessionStorageMap = new Map() }) {
     },
     chat: null,
     signals: { available: false },
+    errors: diagnostics,
   };
 
   const context = {
@@ -176,12 +177,13 @@ function mountModal({ backend, roster, sessionStorageMap = new Map() }) {
   const textarea = controller.body.findAll(el => el.tagName === 'TEXTAREA')[0];
   const sendBtn = controller.body.findAll(el => el.className === 'send-btn')[0];
   const statusStrip = controller.body.findAll(el => el.className.startsWith('chat-status'))[0];
+  const pageSendNotice = controller.body.findAll(el => el.getAttribute('data-chat-page-access') === 'true')[0];
   const feed = controller.body.findAll(el => el.className === 'chat-feed')[0];
   const updateRoster = next => {
     currentRoster = { ...currentRoster, ...next };
     for (const fn of agentListeners) fn(currentRoster);
   };
-  return { controller, textarea, sendBtn, statusStrip, feed, dockStates, sessionStorageMap, updateRoster, get openedCount() { return openedCount; } };
+  return { controller, textarea, sendBtn, statusStrip, pageSendNotice, feed, dockStates, sessionStorageMap, updateRoster, get openedCount() { return openedCount; } };
 }
 
 const eventReducerSource = topic => `
@@ -466,6 +468,76 @@ test('built-in chat preserves exact operationId across failures and reload, keep
   assert.equal(JSON.stringify(seenCalls[1].input), JSON.stringify(seenCalls[0].input), 'exact payload preserved across reload and retry');
   assert.equal(reloaded.textarea.value, '');
   assert.match(reloaded.feed.textContent, /Retry with exact operation id/);
+});
+
+test('built-in chat preserves a draft and guards click and Enter until this browser can write', async t => {
+  const calls = [], errors = [], listeners = new Set();
+  let rotateDuringSend = false;
+  const backend = {
+    applicationId: 'c'.repeat(64),
+    identity: { publicKey: '1'.repeat(64) },
+    status: { canAuthor: true, canAuthorData: false, keyState: 'missing-lockbox', phase: 'ready',
+      database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null },
+    onStatus(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    describe: () => ({ commands: [{ name: 'agentMessage' }], queries: [{ name: 'agentFeed' }] }),
+    async command(name, input) {
+      calls.push({ name, text: input.text });
+      if (rotateDuringSend) throw Object.assign(Error('EPOCH_KEY_REQUIRED'), { code: 'EPOCH_KEY_REQUIRED' });
+      return { stored: true };
+    },
+    async query() { return { value: { messages: [], activity: [], receipts: {} } }; },
+    operations: { get: () => null, retry: async () => null, async *subscribe() {} },
+    async *changes() {},
+    readView() { throw Error('Must use the declared agentFeed query'); },
+    submit() { throw Error('Must use the declared agentMessage command'); },
+  };
+  const emit = state => {
+    backend.status = { ...backend.status, ...state };
+    for (const listener of listeners) listener(backend.status);
+  };
+  const mounted = mountModal({ backend,
+    diagnostics: { report: (error, context) => errors.push({ error, context }) },
+  });
+  const { controller, textarea, sendBtn, pageSendNotice, statusStrip, sessionStorageMap } = mounted;
+  t.after(() => controller.dispose());
+  controller.onOpen();
+  await flush();
+
+  textarea.value = 'Draft from this device';
+  textarea.dispatch('input');
+  assert.equal(textarea.disabled, false);
+  assert.equal(sendBtn.disabled, true);
+  assert.equal(pageSendNotice.hidden, false);
+  assert.match(pageSendNotice.textContent, /Keep an admitted device or the page’s agent online/);
+  assert.match(pageSendNotice.textContent, /No page device or agent is connected/);
+  textarea.dispatch('keydown', { key: 'Enter' });
+  sendBtn.dispatch('click'); // Synthetic click reaches our guard even though the button is disabled.
+  await flush();
+  assert.equal(calls.length, 0);
+  assert.equal(textarea.value, 'Draft from this device');
+  assert.equal(sessionStorageMap.get('tendril:utility-chat-draft:page-v2-test'), textarea.value);
+
+  emit({ phase: 'awaiting-keys', keyState: 'pending-unseal', connectedPeers: 1 });
+  assert.equal(sendBtn.disabled, true);
+  assert.match(pageSendNotice.textContent, /Waiting for the page key/);
+  emit({ phase: 'ready', keyState: 'ready', canAuthorData: true, connectedPeers: 0 });
+  assert.equal(sendBtn.disabled, false, 'admitted browsers can still write offline');
+  assert.equal(pageSendNotice.hidden, true);
+  textarea.dispatch('keydown', { key: 'Enter' });
+  await flush();
+  assert.deepEqual(calls, [{ name: 'agentMessage', text: 'Draft from this device' }]);
+
+  rotateDuringSend = true;
+  textarea.value = 'Draft during a key rotation';
+  textarea.dispatch('input'); sendBtn.dispatch('click');
+  await flush();
+  assert.equal(textarea.value, 'Draft during a key rotation');
+  assert.match(statusStrip.textContent, /waits for the page key/);
+  assert.doesNotMatch(statusStrip.textContent, /EPOCH_KEY_REQUIRED/);
+  assert.equal(errors[0].error.message, 'EPOCH_KEY_REQUIRED');
+
+  controller.dispose();
+  assert.equal(listeners.size, 0);
 });
 
 test('chat presence distinguishes online, busy, stopped, offline, and unknown honestly', async t => {

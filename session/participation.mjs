@@ -119,7 +119,18 @@ export function participateApplication(session, {
   const links = new Map(), opening = new Map(), listeners = new Set(), descriptions = new Map();
   const introduced = new Map(), passiveFallbacks = new Map(), stableTimers = new Map();
   const peerRetryCounts = new Map(), peerRetryTimers = new Map();
-  let error = null, advertising, advertiseFailures = 0, advertiseRetry = null, passes = 0, connectionRevision = 0;
+  const faults = new Map();
+  let faultRevision = 0, invitationPause, advertiseRenewed = false, advertiseHoldUntil = 0;
+  let advertising, advertiseFailures = 0, advertiseRetry = null, passes = 0, connectionRevision = 0;
+  function recordFault(stage, category, cause, fallback, retryInMs) {
+    const code = failureCode(cause, fallback);
+    const previous = faults.get(stage), at = new Date().toISOString();
+    const reason = cause?.cause ? failureCode(cause.cause, undefined) : undefined;
+    faults.set(stage, Object.freeze({ stage, code: category + ':' + code, revision: ++faultRevision,
+      count: previous?.code === category + ':' + code ? previous.count + 1 : 1,
+      firstAt: previous?.code === category + ':' + code ? previous.firstAt : at, lastAt: at,
+      ...(reason ? { cause: reason } : {}), ...(retryInMs !== undefined ? { retryInMs } : {}) }));
+  }
   // When this controller contacts the host is the session's sync scheduler's (`sync-scheduler.mjs`):
   // it owns the `control`, `mailbox` and `directory` scopes and the checkpoint writer's delays.
   const scheduler = schedulerOf(session);
@@ -254,7 +265,10 @@ export function participateApplication(session, {
     connectedPeers: Object.freeze([...new Set([...links.keys()].map(identityOfKey))].sort()),
     connectionRevision,
     pendingConnections: opening.size,
-    error,
+    error: ['invitations', 'advertise', 'notifications', 'directory', ...(links.size ? [] : ['connect'])]
+      .map(stage => faults.get(stage)?.code).find(Boolean) ?? null,
+    faults: Object.freeze([...faults.values()]),
+    routes: Object.freeze([...new Set([...links.keys()].map(id => descriptions.get(id)?.kind ?? 'unknown'))].sort()),
   });
   const changed = () => { armIsolated(); for (const listener of listeners) { try { listener(status()); } catch {} } };
 
@@ -262,19 +276,49 @@ export function participateApplication(session, {
   // that resumes while a paused run's request is still unwinding starts its own instead of
   // joining one whose signal is already aborted. A failed advertisement is retried by a
   // scheduler task after the one backoff policy (1 s doubling to 60 s, Retry-After first).
+  function recheckAdvertisement() {
+    if (advertiseHoldUntil > scheduler.now()) return;
+    if (advertising) { advertiseRenewed = true; return; }
+    void advertise();
+  }
   function advertise() {
-    if (!peering() || advertising) return advertising;
+    if (!peering() || advertiseHoldUntil > scheduler.now() || advertising) return advertising;
     const runSignal = peerRun.signal;
     const pass = advertising = adapter.discovery.advertise({ identity: session.identity.publicKey, storageId: session.device.storageId }, { signal: runSignal }).then(() => {
-      advertiseFailures = 0; advertiseRetry?.cancel(); advertiseRetry = null;
-      if (error?.startsWith('advertise:')) { error = null; changed(); }
+      if (runSignal.aborted) return;
+      advertiseFailures = 0; advertiseHoldUntil = 0; advertiseRetry?.cancel(); advertiseRetry = null;
+      if (faults.delete('advertise')) changed();
     }, cause => {
       if (runSignal.aborted) return;
-      error = `advertise:${failureCode(cause, 'advertisement_unavailable')}`; changed();
+      const retryAfter = retryAfterOf(cause);
+      const delay = backoffDelay(++advertiseFailures, retryAfter);
+      let at = scheduler.now() + delay;
+      if (retryAfter) {
+        // A readiness/change edge can start an advertisement while a local
+        // retry is still queued. A newer server hold supersedes that timer
+        // and prevents any edge noted during this request from retrying early.
+        at = advertiseHoldUntil = Math.max(advertiseHoldUntil, at);
+        advertiseRenewed = false;
+        advertiseRetry?.cancel();
+        advertiseRetry = null;
+      }
+      recordFault('advertise', 'advertise', cause, 'advertisement_unavailable', delay); changed();
       if (advertiseRetry) return;
-      const at = scheduler.now() + backoffDelay(++advertiseFailures, cause?.retryAfterMs);
-      advertiseRetry = scheduler.dirty('directory', { at, reason: 'advertise-retry', task: () => { advertiseRetry = null; return advertise(); } });
-    }).finally(() => { if (advertising === pass) advertising = undefined; });
+      const retry = scheduler.dirty('directory', { at, reason: 'advertise-retry', task: () => {
+        if (advertiseRetry !== retry) return;
+        advertiseRetry = null;
+        return advertise();
+      } });
+      advertiseRetry = retry;
+    }).finally(() => {
+      if (advertising !== pass) return;
+      advertising = undefined;
+      if (advertiseRenewed && !runSignal.aborted) {
+        advertiseRenewed = false;
+        advertiseRetry?.cancel(); advertiseRetry = null;
+        void advertise();
+      }
+    });
     return pass;
   }
 
@@ -323,7 +367,7 @@ export function participateApplication(session, {
         if (!runSignal.aborted) shouldRetryPeer = true;
         return;
       }
-      links.set(keyOf(peer), link); connectionRevision++; error = null;
+      links.set(keyOf(peer), link); connectionRevision++; faults.delete('connect');
       dialHold.failures = 0; staleCounts.delete(keyOf(peer)); cancelStaleRead(keyOf(peer));
       if (route?.kind === 'relay') schedulePromotion(keyOf(peer));
       const linked = measure('participation:link', dialStartedAt, { kind: dialKind, route: route?.kind ?? null });
@@ -355,7 +399,7 @@ export function participateApplication(session, {
       try { await connection?.close(); } catch {}
       if (!connectionSignal.aborted && !links.has(keyOf(peer))) {
         const code = failureCode(cause, 'peer_connection_unavailable');
-        error = `connect:${code}`;
+        recordFault('connect', 'connect', cause, 'peer_connection_unavailable');
         if (code === 'PEER_MESSAGE_FRAME_TOO_LARGE') {
           void maybeCollectGarbage({ force: true });
         }
@@ -649,7 +693,7 @@ export function participateApplication(session, {
     for (const peerId of [...staleReads.keys()]) {
       if (!listed.has(peerId) || links.has(peerId) || opening.has(peerId) || dialQueue.has(peerId)) cancelStaleRead(peerId);
     }
-    if (error?.startsWith('discovery:')) error = null;
+    faults.delete('directory');
   }
 
   // Only scopes the host changed since this session last read them cost a request.
@@ -716,7 +760,7 @@ export function participateApplication(session, {
       await Promise.race([paused, work]);
     } catch (cause) {
       if (runSignal.aborted || signal.aborted) return;
-      if (directoryFailed) error = `discovery:${failureCode(cause, 'discovery_unavailable')}`;
+      if (directoryFailed) recordFault('directory', 'discovery', cause, 'discovery_unavailable');
       throw cause;
     } finally {
       runSignal.removeEventListener('abort', onPause);
@@ -728,17 +772,34 @@ export function participateApplication(session, {
   async function observe(kind, runSignal, consume) {
     let failures = 0;
     while (!runSignal.aborted) {
+      let cause;
+      const ready = () => {
+        if (runSignal.aborted) return;
+        failures = 0;
+        if (faults.delete(kind)) changed();
+      };
       try {
-        if (kind === 'invitations') void advertise();
         const iter = kind === 'invitations'
-          ? adapter.discovery.invitations({ signal: runSignal, onReady: () => { failures = 0; } })
+          ? adapter.discovery.invitations({ signal: runSignal, onReady: () => { ready(); recheckAdvertisement(); } })
           : adapter.discovery[kind]({ signal: runSignal });
-        for await (const value of iter) { failures = 0; await consume(value); }
-      } catch (cause) {
-        if (!runSignal.aborted) { error = `discovery:${failureCode(cause, 'discovery_unavailable')}`; changed(); }
-      }
-      // A refused socket (a busy page) returns after a jittered backoff, not with every other refused device.
-      if (!runSignal.aborted) await pause(jitteredBackoff(++failures, { maxMs: 30_000 }), runSignal);
+        for await (const value of iter) {
+          if (kind === 'notifications' && value.type === 'ready') ready();
+          failures = 0;
+          await consume(value);
+        }
+      } catch (error) { cause = error; }
+      if (runSignal.aborted) return;
+      // Do not ignore Retry-After. A newly ready discovery watch proves the
+      // host is reachable and may cut short only a local invitation backoff.
+      const serverDelay = retryAfterOf(cause);
+      const delay = jitteredBackoff(++failures, { maxMs: 30_000, retryAfterMs: serverDelay });
+      recordFault(kind, 'discovery', cause, kind === 'invitations' ? 'invitation_closed' : 'discovery_closed', delay);
+      const wake = kind === 'invitations' && !serverDelay ? new AbortController() : null;
+      if (wake) invitationPause = wake;
+      changed();
+      await pause(delay, wake ? AbortSignal.any([runSignal, wake.signal]) : runSignal);
+      if (invitationPause === wake) invitationPause = undefined;
+      if (wake?.signal.aborted) failures = 0;
     }
   }
 
@@ -770,11 +831,18 @@ export function participateApplication(session, {
     const ctrl = new AbortController();
     const runSignal = AbortSignal.any([activeRun.signal, ctrl.signal]);
     peerRun = { ctrl, signal: runSignal };
+    let watchedBefore = false;
     const notifications = observe('notifications', runSignal, async notification => {
       if (notification.type === 'ready') {
         markOnce('participation:notifications-ready');
         resetAllRetryBackoffs();
-        void advertise();
+        invitationPause?.abort();
+        recheckAdvertisement();
+        // On a replacement socket a same-revision directory is still worth
+        // reconciling if we had no links; the old retry timers just reset and
+        // the cached directory may have dropped a stale hint.
+        if (watchedBefore && links.size === 0) void refresh(['directory'], 'discovery-reconnected');
+        watchedBefore = true;
       }
       try { onNotification?.(notification); } catch {}
       if (notification.type === 'upstream_hint') return;
@@ -791,7 +859,8 @@ export function participateApplication(session, {
   function stopPeerLoops(reason) {
     advertiseRetry?.cancel(); advertiseRetry = null;
     // The stopped run's requests unwind on its aborted signal; the next run starts its own.
-    advertising = undefined;
+    advertising = undefined; advertiseRenewed = false; advertiseHoldUntil = 0;
+    invitationPause = undefined; faults.clear();
     for (const handle of passiveFallbacks.values()) handle.cancel();
     passiveFallbacks.clear();
     for (const handle of staleReads.values()) handle.cancel();

@@ -53,16 +53,22 @@ test('failed advertisement retries through the existing bounded lifecycle and pr
   const session = await createPhysicalSession(); let rejected = false;
   const server = host({ fail() { if (!rejected) { rejected = true; return true; } return false; } });
   const controller = participateApplication(session, { peers: server.peers, openDirectConnection: forbiddenDirect });
+  // Invitation readiness can trigger a retry within the same event-loop turn.
+  // Observe the fault transition instead of polling for a transient snapshot.
+  let sawAdmissionFault = false;
+  const stop = controller.onStatus(status => {
+    if (status.error === 'advertise:routing_admission_unavailable') sawAdmissionFault = true;
+  });
   try {
-    await until(() => controller.status.error === 'advertise:routing_admission_unavailable');
+    await until(() => sawAdmissionFault);
     assert.equal(session.status.canAuthor, true);
-    await until(() => server.advertisements.length === 1);
+    await until(() => server.advertisements.length === 1 && controller.status.error === null);
     assert.equal(server.attempts.length, 2);
     assert.equal(controller.status.error, null);
     assert.deepEqual(server.attempts[0], server.attempts[1]);
     await controller.resume(); await flush();
     assert.equal(server.attempts.length, 2, 'A confirmed unchanged routing hint does not turn refresh into a heartbeat');
-  } finally { await controller.close(); await session.close(); }
+  } finally { stop(); await controller.close(); await session.close(); }
 });
 
 test('real keyless-to-reader membership changes retry routing admission, without creating data keys or fetching app facts', async () => {

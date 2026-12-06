@@ -21,6 +21,75 @@ import { dirname } from 'node:path';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 
+/** Convert the noisy participation snapshot stream into meaningful log events.
+ * A route notice is not an outage. A healthy link can coexist with a distinct
+ * discovery/advertise fault that still blocks admissions for another device. */
+export function participationReporter(report, now = () => Date.now(), { readStatus, signal, recoveryMs = 1000 } = {}) {
+  const seen = new Map(), routeNotices = new Set();
+  let lastPhase, lastLegacy, hadFault = false, stableTimer;
+  const cancel = () => { clearTimeout(stableTimer); stableTimer = undefined; };
+  signal?.addEventListener('abort', cancel, { once: true });
+  return status => {
+    if (signal?.aborted) return;
+    const { phase: connection, routes = [] } = status;
+    const at = new Date(now()).toISOString();
+    if (status.faults === undefined) {
+      const signature = `${connection}:${status.error ?? ''}`;
+      if (lastLegacy !== signature) {
+        lastLegacy = signature;
+        report({ at, connection, ...(status.error ? { error: status.error } : {}) });
+      }
+      return;
+    }
+    const faults = status.faults;
+    const liveStages = new Set(faults.map(item => item.stage));
+    const recovered = seen.size > 0 && !faults.length;
+    if (connection !== 'connected' || status.error || faults.length) cancel();
+    for (const stage of seen.keys()) if (!liveStages.has(stage)) seen.delete(stage);
+    if (!liveStages.has('connect') || connection === 'disconnected' || connection === 'closed') routeNotices.clear();
+    let emitted = false;
+    for (const fault of faults) {
+      const directClosed = fault.stage === 'connect' && fault.code === 'connect:rendezvous_closed';
+      // A one-off loss with another live route is not a page outage. After
+      // repeated *actual* opens fail, retain a warning about the stranded dial.
+      const notice = directClosed && connection === 'connected' && fault.count < 3;
+      const signature = `${fault.revision}:${notice}`;
+      if (seen.get(fault.stage) === signature) continue;
+      seen.set(fault.stage, signature);
+      if (notice) {
+        const route = routes.includes('relay') ? 'relay' : routes.includes('direct') ? 'direct' : 'unknown';
+        if (routeNotices.has(route)) continue;
+        routeNotices.add(route);
+        report({ at, connection, routeNotice: { path: 'direct', reason: 'rendezvous_closed', activeRoute: route } });
+      } else {
+        hadFault = true;
+        report({ at, connection, transportFault: fault, ...(status.error === fault.code ? { error: fault.code } : {}) });
+      }
+      emitted = true;
+    }
+    const phaseChanged = lastPhase !== connection;
+    lastPhase = connection;
+    if (!emitted && (phaseChanged || recovered)) {
+      report({ at, connection, ...(status.error ? { transportPending: status.error } : {}) });
+    }
+    if (!emitted && hadFault && connection === 'connected' && !status.error && !faults.length && readStatus && !stableTimer) {
+      // The first observation comes from the transition and the tracker still
+      // requires a second. Re-read the same participant after a quiet interval
+      // so an idle page need not wait for unrelated hub or materialization work.
+      stableTimer = setTimeout(() => {
+        stableTimer = undefined;
+        if (signal?.aborted) return;
+        let latest;
+        try { latest = readStatus(); } catch { return; }
+        if (latest?.phase !== 'connected' || latest.error || latest.faults?.length !== 0) return;
+        hadFault = false;
+        report({ at: new Date(now()).toISOString(), connection: 'connected' });
+      }, recoveryMs);
+      stableTimer.unref?.();
+    }
+  };
+}
+
 /** Classify a structured `runAgent` report object into a fault, recovery, or neutral event. */
 export function classifyAgentReport(obj) {
   if (!obj || typeof obj !== 'object') return null;
@@ -72,6 +141,12 @@ export function classifyAgentReport(obj) {
   }
   if (obj.database === 'error' || obj.database === 'corrupt') {
     return { kind: 'fault', severity: 'critical', code: `database:${obj.database}`, page, message: JSON.stringify(obj) };
+  }
+  if (obj.routeNotice || obj.transportPending) return null;
+  if (typeof obj.transportFault?.code === 'string') {
+    const { code, count, firstAt, lastAt, retryInMs, cause } = obj.transportFault;
+    return { kind: 'fault', severity: 'warn', code, page,
+      message: JSON.stringify({ code, count, firstAt, lastAt, retryInMs, cause, connection: obj.connection }) };
   }
   if (typeof obj.error === 'string' && obj.error) {
     // participation.mjs retains the last `error` across `connecting` retries; only count actual disconnect/error transitions.
@@ -143,7 +218,9 @@ export function createAgentHealthTracker({
   let alerting = false;
   let alertStartedAt = 0;
   let activeAlert = null;
-  let consecutiveHealthy = 0;
+  // Recovery is scoped to the page that faulted. A workspace/hub observation
+  // is a separate scope (null), never evidence for a specific page.
+  const recoveryByPage = new Map();
   let stopped = false;
 
   const persist = () => {
@@ -226,11 +303,11 @@ export function createAgentHealthTracker({
     const t = now();
 
     if (parsed.kind === 'fault') {
-      consecutiveHealthy = 0;
+      if (alerting) recoveryByPage.set(parsed.page, 0);
       events.push({ at: t, ...parsed });
       prune(t);
       const immediate = parsed.severity === 'critical';
-      if (!immediate && events.length < threshold) return null;
+      if (!immediate && events.length < threshold) { persist(); return null; }
 
       const report = buildReport(t, immediate ? 'critical' : 'warn');
       const lastSent = lastAlertBySignature.get(report.signature) ?? -Infinity;
@@ -244,6 +321,7 @@ export function createAgentHealthTracker({
       if (!alerting) {
         alerting = true;
         alertStartedAt = t;
+        for (const event of events) recoveryByPage.set(event.page, 0);
       }
       activeAlert = { summary: report.summary, signature: report.signature, severity: report.severity, at: new Date(t).toISOString() };
       persist();
@@ -252,13 +330,18 @@ export function createAgentHealthTracker({
     }
 
     if (parsed.kind === 'healthy' && alerting) {
-      consecutiveHealthy += 1;
-      if (consecutiveHealthy < healthyToRecover) return null;
+      const previous = recoveryByPage.get(parsed.page);
+      if (previous === undefined) return null;
+      if (previous + 1 < healthyToRecover) {
+        recoveryByPage.set(parsed.page, previous + 1);
+        return null;
+      }
+      recoveryByPage.delete(parsed.page);
+      if (recoveryByPage.size) return null;
       const durationMs = Math.max(0, t - alertStartedAt);
       alerting = false;
       alertStartedAt = 0;
       activeAlert = null;
-      consecutiveHealthy = 0;
       events.length = 0;
       lastAlertBySignature.clear();
       persist();
