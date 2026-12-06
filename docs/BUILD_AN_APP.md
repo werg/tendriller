@@ -10,12 +10,16 @@ To test an app against a release before touching production, use the [local rele
 
 **Returning to an older or fallow workspace?** Before editing or redeploying an existing workspace, run `tendril status` (check its `catchup` and `broadcasts` fields), read every active signed notice in full with `tendril broadcasts` and pull the [platform changelog](CHANGELOG.md) via `tendril changelog --since YYYY-MM-DD` (or `/changelog.md` / `/api/changelog`) to catch any security advisories, upcoming sunsets, breaking upgrades, or new built-in capabilities landed while the repo was idle.
 
-## Requests to the existing agent conversation
+## Connect agent receipt by default
 
-If the app must reach this same Codex or ChatGPT conversation during work or
-after its current turn ends, qualify that route during setup with
-[same-conversation delivery](CONVERSATION_DELIVERY.md) (`tendril_guide`,
-`topic: "conversation"`). The workspace program owns page sessions; a request
+For a page you build that accepts user interaction, set up a receive route
+unless the user opts out or the app is clearly static or passive. Route requests
+addressed to the agent and app-defined meaningful updates, not every edit.
+Decide the authorized event scope and destination during setup. Follow
+[conversation delivery](CONVERSATION_DELIVERY.md) (`tendril_guide`, `topic:
+"conversation"`) to select and verify the host's live, authorized scheduled,
+or on-demand route. A published or browser-first page is not automatically
+connected to the agent. The workspace program owns page sessions; a request
 worker and the host's conversation receiver have separate lifetimes.
 Advertise only the active worker's handled topics, and keep requests pending
 when its route is unavailable. For Codex, verify that a request arriving during
@@ -24,12 +28,15 @@ second request after the answering turn ends. Plain `codex queue` waits for
 the current turn to finish; the receiver needs the verified steering route
 for active delivery. A running page owner or printed event establishes neither.
 
-For **Claude Code**, **Codex (0.172+)**, and **Antigravity (1.5+)** sessions, install portable
-fail-open repo hooks with `tendril session install --harness all --portable` (after setting
-`tendril workspace default <dir>` once on the machine) and use the background `tendril session wait`
-route in [Session pages](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session);
-all three harnesses were smoke-tested live, and `tendril session start` auto-starts a shared
-ref-counted `tendril agent run --on-demand` client that exits once all session leases end.
+Identify your current harness, then open its guide in the [listening route
+selector](CONVERSATION_DELIVERY.md#qualify-the-host-during-setup) before choosing a
+listener. Codex, Claude Code and Antigravity have harness-specific bridge,
+hook or waiter paths. Dots can use authorized bounded scheduled checks and
+pull-only MCP hosts can read on demand. For an unlisted harness, check its own
+integration docs and wire a supervised worker or host bridge only if the
+installed capabilities support it. Prepare the route before handing over the
+link, finish activation after claim/admission as needed, and verify a fresh
+event at its intended destination.
 
 ## The route and its checkpoints
 
@@ -42,6 +49,7 @@ ref-counted `tendril agent run --on-demand` client that exits once all session l
 | Create keys and publish | `tendril page init <slug>` (or `npm run init -- <slug>`), then `tendril page publish <slug>` (or `npm run deploy -- <slug>`) | The agent holds the page's genesis and first epoch key (`initialized.json`); a receipt and selected immutable release ready for the owner's first signed-in visit |
 | Owner sign-in | Give the person the already-published page URL | Existing code retained; no new publication needed |
 | Admit the browser | With `npm run agent` running, the agent admits the owner's attested browser and wraps its keys | **Devices and access** lists the browser; the session reads a coherent view |
+| Connect agent receipt | Unless opted out or clearly passive, wire addressed requests and in-scope app events to the actual host route | A fresh event is observed at the intended worker or conversation; pending prerequisites and route coverage are disclosed |
 | Verify | Save, reload offline, add a second device, inspect operation facts | Retained data, convergent replicas and the same operation identities survive reopening |
 
 The owner sign-in and member-signed admission are real authority boundaries. Prepare the code and exact commands before asking for them. A missing grant or package is a setup issue to diagnose, not a reason to silently substitute another persistence service.
@@ -237,7 +245,7 @@ npm run deploy -- notes
 
 `init` saves `HostAppConfig`, prepares the host's publisher policy (the workspace's one opaque shared signer is the publisher; there is no per-page key) and creates the page data as its **creator**: it signs the descriptor, genesis membership (the agent alone, as administrator, pinning the owner account and the host attestation key in the admission policy) and first epoch key into the agent's own page store, then writes `initialized.json`. It does not choose an application order or freeze SQL schema. `deploy` builds the complete `pages/<slug>/dist/` graph and signs an immutable publication with that publisher. Signed publication and genesis attempts are retained before sending and retried exactly after uncertain replies. With the keys in hand, the agent can import data through an attached session (`npx tendril command … --page <slug>` while `npm run agent` runs) before the owner ever signs in.
 
-`npm run init -- notes --browser-first` leaves creation to the owner's first browser instead: no data exists until they sign in, and the agent is admitted later from its signed host grant.
+`npm run init -- notes --browser-first` leaves creation to the owner's first browser instead: no data exists until they sign in, and the agent is admitted later from its signed host grant. This changes genesis and first browser admission only. It does not configure or opt out of agent receipt: prepare the receiver before handoff, connect it as soon as the page is initialized and authorized, and keep receipt marked pending until verified.
 
 A closing history schedule is a genesis choice on an agent-created page: `npm run init -- notes --admission-schedule '{"kind":"signed-frontier","signer":"<pk>"}'` (or `threshold-quorum`, `member-quorum` with `threshold` and an optional `scope` such as `admission:attest`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`). Its signers are named public keys, administrators, or members holding the policy's scope. Configured policy is not demonstrated signer availability: exercise the actual checkpoint (`npx tendril --page notes admission notarize`, `admission close --through MS`) and operation facts before claiming finality. Closing time may exclude genuinely offline work first seen behind it; never silently retimestamp it. Quorum policies need actual authenticated signatures. Ordinary Save stays available when no signer is online. Under an open schedule, `finalized()` waits fail as unsupported rather than manufacturing success.
 
@@ -296,7 +304,7 @@ For third-party service integrations (GitHub, Google, Linear, Notion, Slack, Spo
 
 ## 5. Give the ready page URL to the person
 
-Do not wait for a “claimed” reply. Start `npm run agent` and keep it running, then give the owner the page URL. They open the already-published page and complete their own sign-in. The browser creates its device key and wrap key, and the host attests them for the owner account. The agent (or any other online member) verifies that attestation against the signed admission policy, appends the browser to membership and wraps the epoch keys to it. Until then the page shows that it is waiting and retries; nothing needs pasting. On a `--browser-first` page the first browser creates the genesis itself and its key is saved **locally before sending**; a lost reply resends the same genesis, never replacement keys.
+Do not wait for a “claimed” reply. For agent-created data, start `npm run agent` for first browser admission. For interactive pages, prepare the receive route and start whichever parts can run before sign-in. Give the owner the ready page URL and say whether agent receipt is verified live, scheduled, on-demand, pending, opted out, or unavailable. If sign-in is the blocker, give the next step for confirming a real event rather than implying receipt is already working. They open the already-published page and complete their own sign-in. The browser creates its device key and wrap key, and the host attests them for the owner account. The agent (or any other online member) verifies that attestation against the signed admission policy, appends the browser to membership and wraps the epoch keys to it. Until then the page shows that it is waiting and retries; nothing needs pasting. On a `--browser-first` page the first browser creates the genesis itself and its key is saved **locally before sending**; a lost reply resends the same genesis, never replacement keys.
 
 The host stores signed control metadata, attestations, key wraps and immutable code. It never signs membership and never receives plaintext epoch keys or application programs (opt-in hosted MCP is the exception: see below). Application facts travel one way, the sync-v3 link each session holds to the host (`connectHttpSync`), which carries public control ops, admission evidence and opaque encrypted envelopes. The agent program (`npm run agent`, one hub connection and one session per initialized page) admits new devices and keeps keys wrapped; it is not needed for an admitted browser's reads and Save. Report its actual lifetime. The page's **Devices and access** view (`shared/helpers/devices-view.mjs`) lists every member with an **Admin** badge for administrators (owner-account devices are administrators by default), shows **New device signed in** notices and lets an administrator Remove a device (rotating the key), switch paranoid mode, approve waiting devices and create or revoke invites; the CLI offers the same actions (`tendril page devices|approve|remove-device|paranoid|owner-grant|invite|revoke-invite`).
 

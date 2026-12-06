@@ -45,6 +45,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'templates/notes/agent.mjs',
   'templates/notes/build.mjs',
   'templates/notes/domain.mjs',
+  'templates/notes/evidence.mjs',
   'templates/notes/index.html',
   'templates/notes/page.mjs',
   'templates/notes/setup.mjs',

@@ -211,8 +211,26 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
       await page.locator('#media-file').setInputFiles({ name: 'network-evidence.png', mimeType: 'image/png', buffer: evidencePng });
       await page.locator('#media-share').check();
       await page.locator('#media-analyze').click();
-      await expect.poll(async () => (await peer.request('inference-status')).calls, { timeout: 30_000 }).toBe(inferenceBefore.calls + 1);
-      await expect(page.locator('#media-suggestion')).toContainText('Suggested fixture observation', { timeout: 30_000 });
+      try {
+        await expect.poll(async () => (await peer.request('inference-status')).calls, { timeout: 30_000 }).toBe(inferenceBefore.calls + 1);
+        await expect(page.locator('#media-suggestion')).toContainText('Suggested fixture observation', { timeout: 30_000 });
+      } catch (cause) {
+        const [mediaStatus, mediaResult, browserPhase, inferenceStatus] = await Promise.all([
+          page.locator('#media-status').textContent({ timeout: 1000 }).catch(() => null),
+          page.locator('#media-result').textContent({ timeout: 1000 }).catch(() => null),
+          page.locator('#media-panel').evaluate(panel => {
+            panel.dispatchEvent(new Event('tendril:inference-phase'));
+            return panel.dataset.inferencePhase ?? null;
+          }, undefined, { timeout: 1000 }).catch(() => null),
+          peer.request('inference-status', {}, 1000).catch(() => null),
+        ]);
+        throw new Error(`Post-reconnect photo inference did not complete: ${JSON.stringify({
+          expectedCalls: inferenceBefore.calls + 1, observedCalls: inferenceStatus?.calls,
+          browserPhase, mediaStatus, mediaResult,
+          nativeAdmittedBefore: inferenceBefore.admitted, nativeAdmittedAfter: inferenceStatus?.admitted,
+          nativeActive: inferenceStatus?.active, nativeStopped: inferenceStatus?.stopped,
+        })}`, { cause });
+      }
       const inferenceAfter = await peer.request('inference-status');
       assert.equal(inferenceAfter.source.sha256, sha256(evidencePng), 'Encrypted sensor bytes changed');
       assert.deepEqual((await peer.request('query')).value, rows, 'Sensor analysis must not create a domain command');

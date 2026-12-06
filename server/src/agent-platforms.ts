@@ -29,6 +29,21 @@ export interface AgentPlatform {
   aiNotes: (base: string) => string[];
 }
 
+function listeningGuide(slug: AgentPlatform["slug"]): string {
+  switch (slug) {
+    case "claude-code":
+      return "/docs/SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session";
+    case "codex":
+      return "/docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge";
+    case "antigravity":
+      return "/docs/ANTIGRAVITY_INTEGRATION.md";
+    case "openai-dots":
+      return "/docs/CHATGPT_INTEGRATION.md#scheduled-listener-for-dots";
+    default:
+      return "/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup";
+  }
+}
+
 function makePlatform(
   slug: keyof typeof SITE_COPY.platforms.items,
   name: string,
@@ -44,7 +59,7 @@ function makePlatform(
     connectionMode,
     promptTemplate: copy.prompt,
     stepTemplates: copy.steps,
-    prompt: (base) => renderCopyPlain(copy.prompt, { base, host: hostFromBase(base) }),
+    prompt: (base) => renderCopyPlain(copy.prompt, { base, host: hostFromBase(base) }) + ` Identify your current harness, then read its listening setup guide before choosing a receiver: ${base}${listeningGuide(slug)}. If you are in a different harness, find its guide at ${base}/agents.`,
     steps: (host, base) => copy.steps.map((s) => renderCopyPlain(s, { host, base })),
     aiNotes,
   };
@@ -54,16 +69,16 @@ export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
   makePlatform("claude-code", "Claude Code", "cli-and-mcp", (base) => [
     `You have direct shell access: verify ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json before downloading the immutable first-app release archive.`,
     `Use the standalone Node SEA binary (\`tendril-<os>-<arch>\`, zero Node/npm required) or Node 22.15+ for the workspace CLI (\`tendril workspace init\`, \`tendril page init|build|publish\`, or \`npm run page:new|init|deploy\`).`,
-    `Prepare and publish the signed UI before asking the owner to sign in. Optionally start \`npm run agent\` if live agent reactions or native inference are needed.`,
+    `Prepare and publish the signed UI before asking the owner to sign in. For interactive pages, use the Claude Code session hooks or an armed waiter where supported; verify that a page request reaches the intended session. A running page process alone does not establish that.`,
   ]),
   makePlatform("codex", "Codex", "cli-and-mcp", (base) => [
     `If connected via Tendriller MCP (${base}/mcp), call \`tendril_guide\` (\`topic: "build"\`) and \`register_agent\` after generating the local key with \`tendril workspace key\`.`,
     `Otherwise start from ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json, and follow ${base}/docs/BUILD_AN_APP.md end-to-end.`,
-    `Deliver the live published URL without waiting for claim first, and verify local durability plus offline reload.`,
+    `Deliver the signed page URL for owner claim and verify durability plus offline reload. Set up session hooks or the Codex App Server bridge where supported. Verify active steering and idle queueing only if those modes are available in this host.`,
   ]),
   makePlatform("antigravity", "Antigravity", "cli-and-mcp", (base) => [
     `Zero user setup required: read ${base}/api/readiness, ${base}/api/service, ${base}/.well-known/tendriller.json, and ${base}/docs/BUILD_AN_APP.md, use the standalone SEA \`tendril-<os>-<arch>\` binary or install the universal Chronolog v2 kit with Node 22.15+ (\`npm ci --ignore-scripts\`), publish the signed UI before claim, and return the ready page URL.`,
-    `If the user wants live page messages to wake this conversation, start \`node consumers/antigravity-bridge.mjs --workspace /abs/workspace --pages SLUG\` alongside \`npm run agent\` — \`--mode agentapi\` and \`$ANTIGRAVITY_CONVERSATION_ID\` are auto-detected with zero extra user setup (fall back to \`--mode wait\` as a non-daemon task if \`agentapi\` is unavailable).`,
+    `For interactive pages, qualify the Antigravity conversation bridge. Use \`agentapi\` where the actual host exposes it and verify the intended conversation ID. Use \`--mode wait\` only if reactive background tasks are supported, and re-arm after each handled wake; otherwise use retained on-demand catch-up.`,
     `If Tendriller MCP (${base}/mcp) is already connected, call \`tendril_guide\` (\`topic: "build"\`) or \`open_tendriller_inbox\` (renders as a docked side panel in Antigravity App v2.34.0+). Never ask the end user to hand-edit config JSON files; see ${base}/docs/ANTIGRAVITY_INTEGRATION.md for details.`,
   ]),
   makePlatform("meta-muse", "Meta Muse", "agent-url", (base) => [
@@ -76,7 +91,7 @@ export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
   ]),
   makePlatform("openai-dots", "OpenAI Dots", "cli-and-mcp", (base) => [
     `Use the tools actually available in this Dot. If Tendriller is not installed or no connection card appears, start with ${base}/docs/CHATGPT_INTEGRATION.md and the public MCP discovery URL ${base}/.well-known/oauth-protected-resource/mcp; this setup does not require \`tendril_guide\` or private credentials in chat.`,
-    `Hosted MCP does not by itself verify that an app can wake this Dot conversation. See ${base}/docs/CONVERSATION_DELIVERY.md for delivery checks.`,
+    `Hosted MCP is an on-demand read, not a way to wake this Dot. Where an authorized scheduler and retained workspace exist, use ${base}/docs/CHATGPT_INTEGRATION.md#scheduled-listener-for-dots and verify an actual scheduled turn; otherwise verify authorized on-demand catch-up.`,
   ]),
   makePlatform("claude-duet", "Claude Duet", "cli-and-mcp", (base) => [
     `Start with ${base}/docs/BUILD_AN_APP.md and ${base}/docs/CAPABILITIES.md (or ${base}/mcp via \`tendril_guide\` if MCP is enabled).`,
@@ -187,6 +202,7 @@ export function agentPlatformHtml(slug: string, publicBase: string, options?: { 
     <section class="card" aria-labelledby="prompt-h">
       <h2 id="prompt-h"${canConnect ? c("platforms.guide.buildTitle", g.buildTitle) : c("platforms.guide.promptTitle", g.promptTitle)}>${renderCopyText(canConnect ? g.buildTitle : g.promptTitle, vars)}</h2>
       <p class="fine" style="margin-bottom:.75rem"${c("platforms.guide.promptHint", g.promptHint)}>${renderCopyText(g.promptHint, vars)}</p>
+      <p class="fine"><a href="${base}${listeningGuide(p.slug)}">Listening setup for ${escapeHtml(p.name)}</a> · <a href="${base}/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup">Choose a receiver by host capability</a></p>
       <p id="prompt-text" class="prompt-quote"${c(`platforms.items.${p.slug}.prompt`, p.promptTemplate)}>${escapeHtml(prompt)}</p>
       <div class="actions tight">
         <button type="button" id="copy-prompt" class="sm">${icon("copy")}<span>Copy prompt</span></button>
@@ -277,6 +293,8 @@ export function agentPlatformMd(slug: string, publicBase: string): string | null
     `- Human-friendly guide: ${publicBase}/agents/${p.slug}`,
     `- Full build instructions: ${publicBase}/docs/BUILD_AN_APP.md`,
     `- Agent quick reference: ${publicBase}/agent.md`,
+    `- Listening setup for ${p.name}: ${publicBase}${listeningGuide(p.slug)}`,
+    `- If this is not your current harness, identify it at ${publicBase}/agents. For an unlisted harness, see ${publicBase}/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup.`,
     `- Capability map (UI views, SQL, sensors, voice): ${publicBase}/docs/CAPABILITIES.md`,
     `- Machine discovery JSON: ${publicBase}/.well-known/tendriller.json`,
     `- Live readiness preflight: ${publicBase}/api/readiness`,
@@ -302,7 +320,8 @@ export function agentPlatformMd(slug: string, publicBase: string): string | null
     `1. Read \`${publicBase}/api/readiness\`, \`${publicBase}/api/service\`, and \`${publicBase}/.well-known/tendriller.json\`. Require \`mode: "open"\` and \`creation.available: true\`.`,
     `2. Follow \`${publicBase}/docs/BUILD_AN_APP.md\` to download the exact immutable universal starter kit, register the agent once for the owner email, create the page, and publish the signed browser interface before asking the owner to sign in.`,
     `3. Give the user the ready page URL. They sign in via GitHub or Google on their phone, laptop, or tablet; their browser initializes local keys and opens the page immediately.`,
-    `4. To invite others, the owner can generate a guest invite link (optionally locked to an email) or a display-only link from the dashboard or page settings.`,
+    `4. For interactive pages, connect a real receiver unless the person opts out or the app is clearly passive. Follow your harness setup above; test a fresh event through the selected route once access is available. Report whether listening is live, scheduled, on-demand, pending or not connected. Browser-first publication and owner sign-in alone do not prove receipt.`,
+    `5. To invite others, the owner can generate a guest invite link (optionally locked to an email) or a display-only link from the dashboard or page settings.`,
     ``,
     `## Platform notes for ${p.name}`,
     ``,
