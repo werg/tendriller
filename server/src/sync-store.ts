@@ -31,10 +31,11 @@ import { hostRevision } from './discovery';
 import { passArrivalAllowed } from './host-attestation';
 import { HttpError } from './http';
 import {
-  mailboxUsage, mailboxWriter, storeMailboxCas, storeMailboxEnvelopes, storeMailboxOps, type MailboxRefusalReason, type MailboxWriter, type VerifiedMailboxOp,
+  ENVELOPE_MEMOS, mailboxUsage, mailboxWriter, storeMailboxCas, storeMailboxEnvelopes, storeMailboxOps, type MailboxRefusalReason, type MailboxWriter, type VerifiedMailboxOp,
 } from './mailbox';
 import { beforeClosedFrontier, historyRevision, scheduleHistoryArchive } from './history-archive';
 import type { Tendril } from './tendril';
+import { tableMemo } from './table-memo';
 
 /** A fact's id exactly as Chronolog's `httpSyncFactId` computes it (op id, evidence digest or envelope digest). */
 async function httpSyncFactId(scope: HttpSyncScope, bytes: Uint8Array): Promise<string> {
@@ -140,6 +141,16 @@ class HistoryCas extends ContentAddressedStore {
   }
 }
 
+/**
+ * A table-shape aggregate (row count, newest seq) used to validate the id-set caches below,
+ * memoized by the table's write generation (`table-memo.ts`). `COUNT(*)`/`SUM` scan every row,
+ * and the platform bills every row scanned: run per request, an idle "anything new?" sync cost
+ * O(history) rows (a looping client exhausted the account's daily row-read quota).
+ */
+function tableShape<T>(t: Tendril, table: string, query: string): T | null {
+  return tableMemo(t, table, `shape:${query}`, () => t.db.one<T>(query));
+}
+
 /** Admission evidence held by the host, by evidence digest. */
 function storedEvidence(t: Tendril): Promise<Map<string, Uint8Array>> {
   return t.db.cachedAsync('sync-evidence', async () => {
@@ -160,22 +171,18 @@ const canStore = (t: Tendril, state: ControlState, principal: Principal | null):
   principal === null || !isAnonymousPrincipal(t, principal) || state.control.roster.openWrite;
 
 /**
- * The mailbox's reconcile id set (every envelope digest, tombstones included), reused across
- * requests while the id list is unchanged. Building it costs ~5 us per id (a 200k-envelope page
- * paid ~1 s of page-object CPU on every sync request, scripts/bench/scale/factset-cost.mjs); the list only changes
- * when a row is inserted or deleted (tombstoning keeps the id), which changes `COUNT(*)` or
- * `MAX(seq)` (`seq` comes from one increasing counter). Read-only for its users.
+ * The mailbox's reconcile id set (every envelope digest, tombstones included). Building it reads
+ * every envelope row (billed per row) and costs ~5 us per id (scripts/bench/scale/factset-cost.mjs),
+ * so it is memoized by the table's write generation and advanced by each envelope store call
+ * (`advanceEnvelopeMemos`, mailbox.ts): neither an idle request nor a stored envelope rescans
+ * it. Read-only for its users.
  */
-const mailboxIds = new WeakMap<Tendril, { key: string; ids: FactIdSet }>();
 function mailboxIdSet(t: Tendril): FactIdSet {
-  const shape = t.db.one<{ n: number; s: number | null }>('SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_envelopes');
-  const key = `${shape?.n ?? 0}:${shape?.s ?? 0}`;
-  const cached = mailboxIds.get(t);
-  if (cached?.key === key) return cached.ids;
-  const ids = new FactIdSet();
-  for (const row of t.db.all<{ digest: string }>('SELECT digest FROM mailbox_envelopes')) ids.add(row.digest);
-  mailboxIds.set(t, { key, ids });
-  return ids;
+  return tableMemo(t, 'mailbox_envelopes', ENVELOPE_MEMOS.ids, () => {
+    const ids = new FactIdSet();
+    for (const row of t.db.all<{ digest: string }>('SELECT digest FROM mailbox_envelopes')) ids.add(row.digest);
+    return ids;
+  });
 }
 
 /**
@@ -189,7 +196,7 @@ function mailboxIdSet(t: Tendril): FactIdSet {
 type FactIdBase = NonNullable<Parameters<FactIdSet['setBase']>[0]>;
 const archivedBases = new WeakMap<Tendril, { key: string; base: FactIdBase }>();
 function archivedBase(t: Tendril): FactIdBase {
-  const shape = t.db.one<{ n: number; s: number | null }>("SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) = 0");
+  const shape = tableShape<{ n: number; s: number | null }>(t, 'mailbox_ops', "SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) = 0");
   const key = `${shape?.n ?? 0}:${shape?.s ?? 0}`;
   const cached = archivedBases.get(t);
   if (cached?.key === key) return cached.base;
@@ -207,7 +214,7 @@ function archivedBase(t: Tendril): FactIdBase {
 /** Control ops whose original bytes are in history segments, reused while their count is unchanged. */
 const archivedControl = new WeakMap<Tendril, { n: number; ids: ReadonlySet<string> }>();
 function archivedControlIds(t: Tendril): ReadonlySet<string> {
-  const n = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops WHERE LENGTH(raw) = 0')?.n ?? 0;
+  const n = tableShape<{ n: number }>(t, 'control_ops', 'SELECT COUNT(*) AS n FROM control_ops WHERE LENGTH(raw) = 0')?.n ?? 0;
   const cached = archivedControl.get(t);
   if (cached?.n === n) return cached.ids;
   const ids = new Set(n ? t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops WHERE LENGTH(raw) = 0').map(row => row.op_id) : []);
@@ -224,8 +231,8 @@ function archivedControlIds(t: Tendril): ReadonlySet<string> {
 const controlIds = new WeakMap<Tendril, Map<string, { key: string; evidence: Map<string, Uint8Array>; ids: FactIdSet }>>();
 async function controlIdSet(t: Tendril, state: ControlState, withAppOps: boolean): Promise<FactIdSet> {
   const evidence = await storedEvidence(t);
-  const control = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')?.n ?? 0;
-  const live = withAppOps ? t.db.one<{ n: number; s: number | null }>('SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) > 0') : null;
+  const control = tableShape<{ n: number }>(t, 'control_ops', 'SELECT COUNT(*) AS n FROM control_ops')?.n ?? 0;
+  const live = withAppOps ? tableShape<{ n: number; s: number | null }>(t, 'mailbox_ops', 'SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) > 0') : null;
   const base = withAppOps ? archivedBase(t) : null;
   const key = `${state.logId}:${control}:${live?.n ?? -1}:${live?.s ?? 0}:${base?.size ?? -1}`;
   const variants = controlIds.get(t) ?? new Map<string, { key: string; evidence: Map<string, Uint8Array>; ids: FactIdSet }>();
@@ -257,21 +264,15 @@ async function listScopeIds(t: Tendril, state: ControlState, principal: Principa
 
 /**
  * The mailbox's servable envelopes (bytes kept: not tombstoned) by digest, with their `seq`
- * (one increasing counter, so arrival order: near author-time order). Reused while the row
- * count, the newest `seq` and the servable rows are unchanged (a tombstone keeps the row but
- * drops the bytes, so the servable count and seq sum are part of the key).
+ * (one increasing counter, so arrival order: near author-time order). Memoized like the id set
+ * and advanced by each envelope store call (its inserts and tombstoning evictions).
  */
-const mailboxServable = new WeakMap<Tendril, { key: string; seq: Map<string, number> }>();
 function mailboxServableSeq(t: Tendril): Map<string, number> {
-  const shape = t.db.one<{ n: number; s: number | null; live: number | null; sum: number | null }>(
-    'SELECT COUNT(*) AS n, MAX(seq) AS s, SUM(LENGTH(raw) > 0) AS live, SUM(CASE WHEN LENGTH(raw) > 0 THEN seq ELSE 0 END) AS sum FROM mailbox_envelopes');
-  const key = `${shape?.n ?? 0}:${shape?.s ?? 0}:${shape?.live ?? 0}:${shape?.sum ?? 0}`;
-  const cached = mailboxServable.get(t);
-  if (cached?.key === key) return cached.seq;
-  const seq = new Map<string, number>();
-  for (const row of t.db.all<{ digest: string; seq: number }>('SELECT digest, seq FROM mailbox_envelopes WHERE LENGTH(raw) > 0 ORDER BY seq')) seq.set(row.digest, row.seq);
-  mailboxServable.set(t, { key, seq });
-  return seq;
+  return tableMemo(t, 'mailbox_envelopes', ENVELOPE_MEMOS.servable, () => {
+    const seq = new Map<string, number>();
+    for (const row of t.db.all<{ digest: string; seq: number }>('SELECT digest, seq FROM mailbox_envelopes WHERE LENGTH(raw) > 0 ORDER BY seq')) seq.set(row.digest, row.seq);
+    return seq;
+  });
 }
 
 /**

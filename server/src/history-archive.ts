@@ -39,6 +39,8 @@ import { HttpError } from './http';
 import { sha256Hex } from './ids';
 import { etagMatches, immutableObject } from './immutable-cache';
 import type { Tendril } from './tendril';
+import { tableMemo } from './table-memo';
+import { ENVELOPE_MEMOS } from './mailbox';
 
 export const HISTORY_SEGMENT_FORMAT = 'tendril-history-segment/v1';
 export const HISTORY_MANIFEST_FORMAT = 'tendril-history-manifest/v1';
@@ -707,10 +709,15 @@ export function scheduleHistoryArchive(t: Tendril, state: ControlState, { force 
   if (t.env.FILES) t.ctx.waitUntil(collectRetainedCas(t, state).catch(error => { console.error('Retained CAS collection failed', error); }));
   if (!t.env.FILES || running.has(t)) return;
   if (!force) {
-    const live = state.genesis.privateLog ? 0 : t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE segment IS NULL AND LENGTH(raw) > 0')?.n ?? 0;
-    const spilled = t.db.one('SELECT 1 AS x FROM mailbox_envelopes WHERE spill = 1 LIMIT 1') ?? t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE spill = 1 LIMIT 1');
+    // These probes scan (and are billed for) whole tables and run after every store: memoized by
+    // each table's write generation, and the envelope probe advanced by its store calls.
+    const live = state.genesis.privateLog ? 0 : tableMemo(t, 'mailbox_ops', 'unsegmented-live',
+      () => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE segment IS NULL AND LENGTH(raw) > 0')?.n ?? 0);
+    const spilled = tableMemo(t, 'mailbox_envelopes', ENVELOPE_MEMOS.spilled, () => t.db.one('SELECT 1 AS x FROM mailbox_envelopes WHERE spill = 1 LIMIT 1') !== null)
+      || tableMemo(t, 'mailbox_ops', 'spilled', () => t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE spill = 1 LIMIT 1') !== null);
     if (spilled) { t.ctx.waitUntil(archiveHistory(t, state).catch(error => { console.error('History archive pass failed', error); })); return; }
-    const control = t.db.one<{ n: number }>('SELECT (SELECT COUNT(*) FROM control_ops) - (SELECT COUNT(*) FROM history_control) AS n')?.n ?? 0;
+    const control = tableMemo(t, 'control_ops', 'count', () => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')?.n ?? 0)
+      - tableMemo(t, 'history_control', 'count', () => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM history_control')?.n ?? 0);
     if (live < SEGMENT_OPS && control < CONTROL_SEGMENT_OPS) return;
   }
   t.ctx.waitUntil(archiveHistory(t, state).catch(error => { console.error('History archive pass failed', error); }));

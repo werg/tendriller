@@ -5,7 +5,7 @@ export function describeConnectionError(error, { appName = 'this app' } = {}) {
   const code = codeOf(error), technical = code;
   if (code === 'session_expired')
     return { title: 'Sign in to sync', detail: `Your sign-in expired. Sign in again to open and sync ${appName} on this device.`, action: 'sign-in', technical };
-  if (['host_unreachable', 'host_timeout', 'host_unavailable', 'rate_limited'].includes(code))
+  if (['host_unreachable', 'host_timeout', 'host_unavailable', 'rate_limited', 'read_budget_exhausted', 'page_rate_limited', 'account_rate_limited'].includes(code) || error?.status === 429)
     return { title: 'Waiting for the host', detail: 'The host could not be reached. Opening retries by itself; your local work stays on this device.', retry: true, technical };
   if (['browser_account_required', 'owner_required', 'unauthorized', 'AUTH_REQUIRED'].includes(code) || error?.status === 401)
     return { title: 'Sign in to initialize this device', detail: `Open the signed ${appName} page with its actual owner/account session.`, action: 'reload', technical };

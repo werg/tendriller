@@ -1,7 +1,7 @@
 // session/sync-scheduler.mjs with an injected clock: coalescing, lanes, backoff, fallbacks, idle.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { awaitingFallbackDelay, backoffDelay, createSyncScheduler } from '../../session/sync-scheduler.mjs';
+import { awaitingFallbackDelay, backoffDelay, createSyncScheduler, isPermanentSyncFailure, permanentBackoffDelay } from '../../session/sync-scheduler.mjs';
 
 /** A manual clock: timers fire only on `advance`. */
 function clock() {
@@ -28,12 +28,15 @@ function clock() {
 }
 const make = (c, options = {}) => createSyncScheduler({ now: c.now, setTimer: c.setTimer, clearTimer: c.clearTimer, visible: true, ...options });
 
-test('policies: backoff 1 s doubling to 60 s with Retry-After first; awaiting fallback 1 -> 5 s, then 60 s', () => {
-  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8].map(n => backoffDelay(n)), [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]);
+test('policies: backoff 1 s doubling to 5 min with Retry-After first; awaiting fallback 1 -> 5 s, then 60 s', () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(n => backoffDelay(n)),
+    [1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 300000, 300000]);
   assert.equal(backoffDelay(1, 7000), 7000);
-  assert.equal(backoffDelay(7, 7000), 60000);
+  assert.equal(backoffDelay(7, 7000), 64000);
+  assert.deepEqual([1, 2, 3, 6, 9].map(permanentBackoffDelay), [900_000, 1_800_000, 3_600_000, 21_600_000, 21_600_000]);
   assert.deepEqual([0, 1, 2, 3, 4].map(n => awaitingFallbackDelay(n, 0)), [1000, 2000, 4000, 5000, 5000]);
   assert.equal(awaitingFallbackDelay(9, 120_000), 60_000);
+  assert.equal(awaitingFallbackDelay(30, 900_000), 300_000, 'a forgotten waiting tab slows to one round per 5 min');
 });
 
 test('urgent marks run at once without a timer; normal ones coalesce for 250 ms into one round', async () => {
@@ -266,4 +269,54 @@ test('close resolves pending marks and leaves no timer', async () => {
   await c.flush();
   assert.equal(done, true);
   assert.equal(c.pending, 0);
+});
+
+test('a failure no retry can cure parks its scopes: pushes, fallbacks and reconnects do not wake them', async () => {
+  const c = clock(), s = make(c);
+  const unsupported = Object.assign(new Error('UNSUPPORTED_REDUCER_RUNTIME: runtime newer than this build'), { code: 'UNSUPPORTED_REDUCER_RUNTIME' });
+  assert.ok(isPermanentSyncFailure(unsupported));
+  assert.ok(isPermanentSyncFailure(Object.assign(new Error('wrapped'), { cause: unsupported })));
+  assert.ok(isPermanentSyncFailure({ code: 'unsupported_reducer_runtime' }));
+  assert.ok(!isPermanentSyncFailure(Object.assign(new Error('HTTP_SYNC_FAILED:503'), { code: 'HTTP_SYNC_FAILED' })));
+  let rounds = 0;
+  s.own(['control'], () => { rounds++; throw unsupported; });
+  s.dirty('control', { reason: 'boot', urgency: 'urgent' });
+  await c.flush();
+  assert.equal(rounds, 1);
+  assert.equal(s.backoffOf('control').permanent, 1);
+  // A push and a reconnect within the parked window run nothing.
+  s.dirty('control', { reason: 'push', urgency: 'urgent' });
+  s.resetBackoff();
+  await c.advance(14 * 60_000);
+  assert.equal(rounds, 1, 'parked for 15 minutes');
+  await c.advance(60_000);
+  assert.equal(rounds, 2, 'one retry when the park ends');
+  await c.advance(29 * 60_000);
+  assert.equal(rounds, 2, 'then 30 minutes');
+  await c.advance(60_000);
+  assert.equal(rounds, 3);
+  // An explicit upgrade signal releases the park at once.
+  s.resetBackoff({ permanent: true });
+  s.dirty('control', { reason: 'upgraded', urgency: 'urgent' });
+  await c.flush();
+  assert.equal(rounds, 4);
+  s.close();
+});
+
+test('a reconnect retries at once but keeps the failure count and the host Retry-After', async () => {
+  const c = clock(), s = make(c);
+  let rounds = 0, retryAfterMs = 0;
+  s.own(['control'], () => { rounds++; throw Object.assign(new Error('HTTP_SYNC_FAILED:503'), { retryAfterMs }); });
+  s.dirty('control', { reason: 'boot', urgency: 'urgent' });
+  await c.flush();
+  for (let i = 0; i < 4; i++) { s.resetBackoff(); await c.flush(); }
+  assert.equal(rounds, 5);
+  assert.equal(s.backoffOf('control').failures, 5, 'reconnects do not reset the count');
+  assert.equal(s.backoffOf('control').until, 16_000, 'so the next wait keeps growing');
+  retryAfterMs = 120_000;
+  s.resetBackoff(); await c.flush();
+  assert.equal(rounds, 6);
+  s.resetBackoff(); await c.advance(119_000);
+  assert.equal(rounds, 6, 'a reconnect never cuts the host Retry-After short');
+  s.close();
 });

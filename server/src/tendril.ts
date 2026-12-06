@@ -32,7 +32,7 @@ import { addActivity, pruneActivity } from './activity';
 import { handleAgent } from './agent';
 import { Db } from './db';
 import { DeadlineAlarm } from './alarm';
-import { admitPageTraffic, assetLaneOf, controlLaneOf } from './traffic-budget';
+import { admitPageTraffic, admitReads, assetLaneOf, controlLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
 import { copyContent, createVersion, deleteUnreferencedContent, fileKey, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
@@ -170,7 +170,11 @@ export class Tendril extends DurableObject<Env> {
       timing.add("do-construct", cold.constructMs, cold.freshIsolate ? "fresh isolate" : "warm isolate");
       timing.add("do-first-request", started - cold.constructedAt);
     }
-    const res = await this.handle(req);
+    // Charge the storage rows this request read to its principal and the page (traffic-budget.ts).
+    const principal = readPrincipal(req), rowsBefore = this.db.rowsRead;
+    let res: Response;
+    try { res = await this.handle(req, principal); }
+    finally { readBudgetOf(this).charge(principal, this.db.rowsRead - rowsBefore); }
     const total = Date.now() - started;
     const builds = takeReplicaBuilds(this);
     for (const build of builds) {
@@ -194,7 +198,7 @@ export class Tendril extends DurableObject<Env> {
     return withServerTiming(res, timing);
   }
 
-  private async handle(req: Request): Promise<Response> {
+  private async handle(req: Request, principal: string): Promise<Response> {
     const url = new URL(req.url);
     const kind = url.pathname.split("/")[1];
     try {
@@ -225,6 +229,8 @@ export class Tendril extends DurableObject<Env> {
         const file = decodeURIComponent(parts[3] ?? "");
         return await serveIconBlob(this, tag, file, req.method === "HEAD");
       }
+      // Client traffic in read debt waits (429 + Retry-After) before it reads anything more.
+      if (READ_METERED_KINDS.has(kind)) admitReads(readBudgetOf(this), principal);
       await this.admitTraffic(kind, req);
       if (kind === "agent" || kind === "page" || kind === "claim") {
         await recoverLifetimeChange(this);
@@ -537,11 +543,15 @@ export class Tendril extends DurableObject<Env> {
     if (isRelaySocket(ws)) { await handleRelayMessage(this, ws, message); return; }
     // Relay packets have separate packet/byte/credit bounds. Their unchanged
     // local credentials are cached; cold or invalidated credentials need SQL.
-    try { await this.admitTraffic("agent"); }
+    const principal = socketPrincipal(ws), budget = readBudgetOf(this);
+    try { admitReads(budget, principal); await this.admitTraffic("agent"); }
     catch { ws.close(1013, "Page traffic limit reached; reconnect shortly"); return; }
-    if (isInvitationSocket(ws)) { handleInvitationMessage(this, ws, message); return; }
-    if (isPeerSocket(ws)) { await handlePeerMessage(this, ws, message); return; }
-    ws.close(1008, "Unsupported participant transport");
+    const rowsBefore = this.db.rowsRead;
+    try {
+      if (isInvitationSocket(ws)) { handleInvitationMessage(this, ws, message); return; }
+      if (isPeerSocket(ws)) { await handlePeerMessage(this, ws, message); return; }
+      ws.close(1008, "Unsupported participant transport");
+    } finally { budget.charge(principal, this.db.rowsRead - rowsBefore); }
   }
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
     if (isDiscoverySocket(ws)) closeDiscoverySocket(this, ws);
@@ -1610,4 +1620,28 @@ function ownerMatches(owner: string, identities: unknown[]): boolean {
     const emails = Array.isArray(identity.emails) ? identity.emails.filter((v): v is string => typeof v === "string").map((v) => v.toLowerCase()) : [];
     return emails.includes(owner);
   });
+}
+
+/** Request kinds sent on behalf of clients: refused while their principal or the page is in read debt. */
+const READ_METERED_KINDS = new Set(["agent", "page", "mcp", "hub", "claim"]);
+
+/**
+ * Who a request's storage reads are charged to. The Worker strips client-sent `x-tendril-*`
+ * and `x-account-id` headers and sets them from verified credentials; a browser is keyed by
+ * a digest of its session cookie, an anonymous visitor by address.
+ */
+function readPrincipal(req: Request): string {
+  const agent = req.headers.get(AGENT_HEADER);
+  if (agent) return `agent:${agent}`;
+  const account = req.headers.get("x-account-id");
+  if (account) return `account:${account}`;
+  const cookie = req.headers.get("Cookie");
+  if (cookie) return `session:${principalDigest(cookie)}`;
+  return `ip:${req.headers.get("CF-Connecting-IP") ?? "internal"}`;
+}
+
+/** A participant socket's charge key: its stored identity reference (never re-read from storage). */
+function socketPrincipal(ws: WebSocket): string {
+  const attachment = ws.deserializeAttachment() as { kind?: unknown; stateRef?: unknown } | null;
+  return `socket:${typeof attachment?.stateRef === "string" ? attachment.stateRef : String(attachment?.kind ?? "unknown")}`;
 }

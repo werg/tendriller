@@ -106,3 +106,82 @@ export async function admitPageTraffic(
   if (chargedAccount && !(await env.ACCOUNT_RATE.limit({ key: chargedAccount })).success)
     return refused('account_rate_limited', 'This account is receiving too many page requests. Try again shortly.');
 }
+
+/**
+ * Storage read budget. Request budgets count requests; what a page object actually spends is
+ * SQLite rows read (the platform's metered unit). A client stuck in a cheap-looking retry loop,
+ * a few requests a minute that each re-read the control history, never trips a request limit
+ * yet reads millions of rows a day. Every request and socket message is therefore charged the
+ * rows it read, after the fact, to two token buckets held in the page object's memory: its
+ * principal's (an agent, an account, a browser session or an address) and the whole page's.
+ * A principal or page in debt is refused with 429 and a Retry-After until refill repays it, so
+ * a runaway client converges on the refill rate instead of the account's daily quota.
+ * Bursts are generous (a cold device replaying a long history); sustained rates are ~100x the
+ * steady incremental sync of an active participant.
+ */
+export const READ_BUDGET = Object.freeze({
+  perPrincipal: Object.freeze({ burst: 200_000, refillMs: 50 }), // 20 rows/s sustained
+  page: Object.freeze({ burst: 1_000_000, refillMs: 10 }), // 100 rows/s sustained
+});
+
+export interface ReadBudget {
+  /** 0 when `principal` may proceed, else the milliseconds until its (or the page's) debt is repaid. */
+  wait(principal: string, now?: number): number;
+  /** Charge `rows` read on behalf of `principal` (buckets may go into debt). */
+  charge(principal: string, rows: number, now?: number): void;
+  /** Rows charged since the object started; for diagnostics. */
+  readonly charged: number;
+}
+
+function refilledDebt(bucket: Bucket | undefined, limits: BucketLimits, now: number): Bucket {
+  if (!bucket) return { tokens: limits.burst, at: now };
+  return { tokens: Math.min(limits.burst, bucket.tokens + Math.max(0, now - bucket.at) / limits.refillMs), at: now };
+}
+
+export function createReadBudget(limits: { perPrincipal: BucketLimits; page: BucketLimits } = READ_BUDGET): ReadBudget {
+  const principals = new Map<string, Bucket>();
+  let page: Bucket | undefined, charged = 0;
+  const debtWait = (bucket: Bucket, l: BucketLimits) => bucket.tokens > 0 ? 0 : Math.ceil((1 - bucket.tokens) * l.refillMs);
+  return {
+    wait(principal, now = Date.now()) {
+      const own = refilledDebt(principals.get(principal), limits.perPrincipal, now);
+      const shared = refilledDebt(page, limits.page, now);
+      return Math.max(debtWait(own, limits.perPrincipal), debtWait(shared, limits.page));
+    },
+    charge(principal, rows, now = Date.now()) {
+      if (!(rows > 0)) return;
+      charged += rows;
+      const own = refilledDebt(principals.get(principal), limits.perPrincipal, now);
+      own.tokens -= rows;
+      principals.set(principal, own);
+      page = refilledDebt(page, limits.page, now);
+      page.tokens -= rows;
+      // Full buckets carry no state: drop them so idle principals cost no memory.
+      if (principals.size > 1024) for (const [key, bucket] of principals) if (refilledDebt(bucket, limits.perPrincipal, now).tokens >= limits.perPrincipal.burst) principals.delete(key);
+    },
+    get charged() { return charged; },
+  };
+}
+
+const readBudgets = new WeakMap<object, ReadBudget>();
+/** The storage read budget of one page host (one per Durable Object instance). */
+export function readBudgetOf(host: object): ReadBudget {
+  let budget = readBudgets.get(host);
+  if (!budget) readBudgets.set(host, budget = createReadBudget());
+  return budget;
+}
+
+/** Refuse a principal (or page) in read debt: 429 with the time until it is repaid. */
+export function admitReads(budget: ReadBudget, principal: string, now?: number): void {
+  const wait = budget.wait(principal, now);
+  if (wait > 0) throw limited('read_budget_exhausted',
+    'This client has read too much page storage recently. Slow down and retry after the indicated delay.',
+    Math.max(1, Math.ceil(wait / 1000)));
+}
+
+/** A short, non-reversible key for a credential-bearing header (never kept verbatim). */
+export function principalDigest(value: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < value.length; i++) { h ^= value.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36);
+}

@@ -52,7 +52,7 @@ export function roundConverged(round, { mailboxRequired, after = -Infinity }) {
 /**
  * Track `history` for an owner-side session. `admission` is the admission controller (its
  * `state.phase` and `subscribe`), `peers` the host peers client used to request one host round
- * when the device becomes ready (and to retry, with backoff from 1 s to 30 s, until a round
+ * when the device becomes ready (and to retry, with backoff from 1 s to 5 min, until a round
  * converges). Returns `{ value, subscribe(listener), close() }`.
  */
 export function trackHistory(session, {
@@ -60,7 +60,9 @@ export function trackHistory(session, {
   peers = null,
   synchronize = peers ? () => synchronizeHost(session, peers) : null,
   minRetryMs = 1_000,
-  maxRetryMs = 30_000,
+  // A page that never converges (a broken peer, a full host quota) must not cost a host round
+  // every 30 s per open tab all day: the retry keeps doubling to 5 min.
+  maxRetryMs = 300_000,
 } = {}) {
   const listeners = new Set();
   let closed = false, readyAfter = null, verdict = null, hostReachable = null;
