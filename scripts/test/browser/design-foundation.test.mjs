@@ -79,8 +79,8 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     assert.equal(await sheetOpen(page), true);
     assert.equal(await page.evaluate(() => document.activeElement.matches('dialog h2')), true);
     await page.keyboard.press('Escape');
+    await page.waitForURL(base + '#/');
     assert.equal(await sheetOpen(page), false);
-    assert.equal(new URL(page.url()).hash, '#/');
   });
 
   await t.test('a throwing boot deep link stays recoverable and does not interrupt the app', async t2 => {
@@ -161,20 +161,24 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     await page.goForward();
     await page.waitForFunction(() => document.querySelector('dialog.ds-sheet[open]'));
     await page.getByRole('button', { name: 'Close' }).click();
+    // The dialog closes before the browser finishes traversing history.
+    await page.waitForURL(base);
     await page.waitForFunction(() => !document.querySelector('dialog.ds-sheet[open]'));
-    assert.equal(new URL(page.url()).hash, '');
   });
 
   await t.test('confidential branch prefixes survive opening and closing sheets', async t2 => {
     const page = await open(t2, { url: base + '#~review/pantry/eggs' });
     await page.getByRole('heading', { name: 'Free-range eggs', level: 2 }).waitFor();
+    // Chromium can dispatch the dialog's cancel event after the input call resolves.
     await page.keyboard.press('Escape');
-    assert.equal(new URL(page.url()).hash, '#~review/');
+    await page.waitForURL(base + '#~review/');
+    assert.equal(await sheetOpen(page), false);
     assert.match(await page.getByRole('link', { name: /Maple syrup/ }).getAttribute('href'), /^#~review\/pantry\/maple$/);
     await page.getByRole('link', { name: /Maple syrup/ }).click();
     await page.waitForURL(/#~review\/pantry\/maple$/);
     await page.goBack();
-    assert.equal(new URL(page.url()).hash, '#~review/');
+    await page.waitForURL(base + '#~review/');
+    await page.waitForFunction(() => !document.querySelector('dialog.ds-sheet[open]'));
   });
 
   for (const assetBase of ['/immutable/release/', 'https://assets.example/release/', '?assets=1']) {
