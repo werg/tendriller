@@ -233,7 +233,9 @@ class QuotaLedger {
 
 /** The private mailbox's live usage against its limits, and how many envelopes eviction trimmed (sync meta, page status). */
 export function mailboxUsage(t: Tendril): { items: number; bytes: number; maxItems: number; maxBytes: number; full: boolean; trimmed: number } {
-  const live = usage(t, 'mailbox_envelopes');
+  // Reported in every mailbox reply: memoized until the table is written (sync-store.ts
+  // `tableShape`), since the aggregate scans, and is billed for, every envelope row.
+  const live = t.db.cached('mailbox-usage:mailbox_envelopes', () => usage(t, 'mailbox_envelopes'), ['mailbox_envelopes']);
   return { items: live.n, bytes: live.bytes, maxItems: MAILBOX_LIMITS.items, maxBytes: MAILBOX_LIMITS.totalBytes,
     full: live.n >= MAILBOX_LIMITS.items || live.bytes >= MAILBOX_LIMITS.totalBytes * 0.98,
     trimmed: t.db.get<Record<string, number>>(TRIMMED_KEY, {}).mailbox_envelopes ?? 0 };

@@ -140,6 +140,17 @@ class HistoryCas extends ContentAddressedStore {
   }
 }
 
+/**
+ * A table-shape aggregate (row count, newest seq) used to validate the id-set caches below,
+ * memoized until a write to `table`. `COUNT(*)`/`SUM` scan every row, and the platform bills
+ * every row scanned: run per request, an idle "anything new?" sync cost O(history) rows (a
+ * looping client exhausted the account's daily row-read quota). `Db` drops the memo on any
+ * write to the table, on rollback and on eviction, so the caches stay exact.
+ */
+function tableShape<T>(t: Tendril, table: string, query: string): T | null {
+  return t.db.cached(`sync-shape:${query}`, () => t.db.one<T>(query), [table]);
+}
+
 /** Admission evidence held by the host, by evidence digest. */
 function storedEvidence(t: Tendril): Promise<Map<string, Uint8Array>> {
   return t.db.cachedAsync('sync-evidence', async () => {
@@ -168,7 +179,7 @@ const canStore = (t: Tendril, state: ControlState, principal: Principal | null):
  */
 const mailboxIds = new WeakMap<Tendril, { key: string; ids: FactIdSet }>();
 function mailboxIdSet(t: Tendril): FactIdSet {
-  const shape = t.db.one<{ n: number; s: number | null }>('SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_envelopes');
+  const shape = tableShape<{ n: number; s: number | null }>(t, 'mailbox_envelopes', 'SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_envelopes');
   const key = `${shape?.n ?? 0}:${shape?.s ?? 0}`;
   const cached = mailboxIds.get(t);
   if (cached?.key === key) return cached.ids;
@@ -189,7 +200,7 @@ function mailboxIdSet(t: Tendril): FactIdSet {
 type FactIdBase = NonNullable<Parameters<FactIdSet['setBase']>[0]>;
 const archivedBases = new WeakMap<Tendril, { key: string; base: FactIdBase }>();
 function archivedBase(t: Tendril): FactIdBase {
-  const shape = t.db.one<{ n: number; s: number | null }>("SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) = 0");
+  const shape = tableShape<{ n: number; s: number | null }>(t, 'mailbox_ops', "SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) = 0");
   const key = `${shape?.n ?? 0}:${shape?.s ?? 0}`;
   const cached = archivedBases.get(t);
   if (cached?.key === key) return cached.base;
@@ -207,7 +218,7 @@ function archivedBase(t: Tendril): FactIdBase {
 /** Control ops whose original bytes are in history segments, reused while their count is unchanged. */
 const archivedControl = new WeakMap<Tendril, { n: number; ids: ReadonlySet<string> }>();
 function archivedControlIds(t: Tendril): ReadonlySet<string> {
-  const n = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops WHERE LENGTH(raw) = 0')?.n ?? 0;
+  const n = tableShape<{ n: number }>(t, 'control_ops', 'SELECT COUNT(*) AS n FROM control_ops WHERE LENGTH(raw) = 0')?.n ?? 0;
   const cached = archivedControl.get(t);
   if (cached?.n === n) return cached.ids;
   const ids = new Set(n ? t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops WHERE LENGTH(raw) = 0').map(row => row.op_id) : []);
@@ -224,8 +235,8 @@ function archivedControlIds(t: Tendril): ReadonlySet<string> {
 const controlIds = new WeakMap<Tendril, Map<string, { key: string; evidence: Map<string, Uint8Array>; ids: FactIdSet }>>();
 async function controlIdSet(t: Tendril, state: ControlState, withAppOps: boolean): Promise<FactIdSet> {
   const evidence = await storedEvidence(t);
-  const control = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')?.n ?? 0;
-  const live = withAppOps ? t.db.one<{ n: number; s: number | null }>('SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) > 0') : null;
+  const control = tableShape<{ n: number }>(t, 'control_ops', 'SELECT COUNT(*) AS n FROM control_ops')?.n ?? 0;
+  const live = withAppOps ? tableShape<{ n: number; s: number | null }>(t, 'mailbox_ops', 'SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) > 0') : null;
   const base = withAppOps ? archivedBase(t) : null;
   const key = `${state.logId}:${control}:${live?.n ?? -1}:${live?.s ?? 0}:${base?.size ?? -1}`;
   const variants = controlIds.get(t) ?? new Map<string, { key: string; evidence: Map<string, Uint8Array>; ids: FactIdSet }>();
@@ -263,7 +274,7 @@ async function listScopeIds(t: Tendril, state: ControlState, principal: Principa
  */
 const mailboxServable = new WeakMap<Tendril, { key: string; seq: Map<string, number> }>();
 function mailboxServableSeq(t: Tendril): Map<string, number> {
-  const shape = t.db.one<{ n: number; s: number | null; live: number | null; sum: number | null }>(
+  const shape = tableShape<{ n: number; s: number | null; live: number | null; sum: number | null }>(t, 'mailbox_envelopes',
     'SELECT COUNT(*) AS n, MAX(seq) AS s, SUM(LENGTH(raw) > 0) AS live, SUM(CASE WHEN LENGTH(raw) > 0 THEN seq ELSE 0 END) AS sum FROM mailbox_envelopes');
   const key = `${shape?.n ?? 0}:${shape?.s ?? 0}:${shape?.live ?? 0}:${shape?.sum ?? 0}`;
   const cached = mailboxServable.get(t);
