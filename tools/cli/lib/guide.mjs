@@ -20,6 +20,7 @@ export function onboardingGuide(flags = {}, env = process.env) {
     capabilities: shared.capabilities,
     capability_guide: shared.documentation.capabilities,
     delivery_guide: shared.documentation.delivery,
+    conversation_guide: shared.documentation.conversation_delivery + '#qualify-the-host-during-setup',
     patterns: url('/docs/APP_PATTERNS.md'),
     preview: url('/docs/tools/PREVIEW.md'),
     primary_deliverable: shared.delivery.primary,
@@ -44,6 +45,7 @@ export function onboardingGuide(flags = {}, env = process.env) {
     completion: [
       'Lead the handoff with the live page, selected publication receipt, observed bidirectional commands and running process/resume details; source files alone are not the requested application.',
       'A loaded or published page alone does not establish a connected application.',
+      'For interactive pages, identify your current harness, read its listener setup guide, and verify a fresh event through the supported route before claiming receipt.',
       'Verify a domain command, coherent query, reopen and peer exchange in the intended environment.',
       'When setup is blocked, report the missing artifact or authority and the next concrete step; keep the selected platform-native path.',
     ],

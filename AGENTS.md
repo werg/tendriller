@@ -5,6 +5,8 @@
 Read [the agent entry point](agent.md), then follow [Build an app](docs/BUILD_AN_APP.md) and [State models](docs/STATE_MODELS.md).
 Deliver the [running application](docs/AGENT_DELIVERY.md): start provisioning early, prepare and publish before claim, give the human the ready page URL without asking for a claimed reply, and verify browser operation and peer convergence.
 
+For an interactive page, set up and verify [a receive route](docs/CONVERSATION_DELIVERY.md) by default unless the user opts out or the app is clearly static or passive. Listen for addressed requests and app-defined meaningful updates, not routine edits. Browser-first genesis does not remove this requirement. In handoff, state what actually reaches the agent and when; a published URL or a running admission peer is not evidence of receipt.
+
 The agent program (`tendril agent run`) admits new devices and runs native features; never make its reachability a prerequisite for an admitted browser's reads or durable writes. Use the [capability map](docs/CAPABILITIES.md), import starter helpers from `@tendriller/kit` (or `docs/tutorial/shared/`), and use declarative `tendril.json` + the self-hosted `source` topic (`chronolog/source`) before implementing custom plumbing.
 
 ### Self-hosted Tendrils, Git DX, Published Branch Views & forkable public starters

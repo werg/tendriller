@@ -17,6 +17,10 @@ test('onboarding identifies its canonical service and keeps every setup route on
     assert.equal(descriptor.interfaces.readiness, origin + '/api/readiness');
     assert.equal(descriptor.documentation.multi_page_agents, origin + '/docs/MULTI_PAGE_AGENTS.md');
     assert.equal(descriptor.documentation.conversation_delivery, origin + '/docs/CONVERSATION_DELIVERY.md');
+    const listen = descriptor.workflow.find(step => step.id === 'listen');
+    assert.match(listen?.action ?? '', /by default for interactive pages unless opted out or clearly static or passive/);
+    assert.match(listen?.action ?? '', /Browser-first genesis does not opt out/);
+    assert(descriptor.delivery.evidence.includes('agent_receive_route_and_verification'));
     assert.match(descriptor.execution.conversation, /second request after the first turn ends/);
     assert.deepEqual(descriptor.interfaces.join_agent, { method: 'POST', url: origin + '/api/agents/join', required: ['code', 'handle', 'publicKey', 'wrapKey'] });
     assert.deepEqual(descriptor.firstApp.release, {

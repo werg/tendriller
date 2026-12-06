@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createPeerInferenceClient } from '../../docs/tutorial/shared/media/inference-client.mjs';
 import { servePeerInference } from '../../docs/tutorial/shared/media/inference-service.mjs';
+import { preparePhotoSource } from '../../docs/tutorial/templates/notes/evidence.mjs';
 import { createInferenceProvider } from '../../docs/tutorial/shared/media/provider-openai.mjs';
 import { INFERENCE_TOPICS as topics, INFERENCE_LIMITS, AUDIO_TYPES, IMAGE_TYPES, MEDIA_TYPES, normalizeEvidenceType, isEvidenceType, deviceFingerprint, sha256 } from '../../docs/tutorial/shared/media/inference-protocol.mjs';
 
@@ -195,6 +196,62 @@ test('client ignores wrong signers and stale sources, and cancellation discards 
   assert.deepEqual(net.commands, []); client.close();
 });
 
+test('client backs off on local cache contention before sending exactly one approved inference request', async t => {
+  const net = network(), session = net.endpoint(browser), calls = [], writes = [];
+  const put = session.content.put;
+  session.content.put = async (bytes, options) => {
+    writes.push({ bytes: bytes.slice(), mediaType: options.mediaType, durability: options.durability });
+    assert.equal(net.sent.filter(item => item.topic === topics.request).length, 0);
+    if (writes.length === 1) throw Error('CONTENT_CACHE_CONTENTION');
+    if (writes.length === 2) throw Object.assign(Error('Cache is busy'), { code: 'CONTENT_CACHE_CONTENTION' });
+    return put(bytes, options);
+  };
+  const service = servePeerInference({ session: net.endpoint(native), allowedDevices: [browser], maxRequests: 1,
+    infer: async value => { calls.push(value); return { text: 'Ready to review.' }; } });
+  t.after(() => service.close());
+  const client = createPeerInferenceClient({ session, workerDeviceId: native, prompt: 'Describe.' });
+  t.after(() => client.close());
+  const evidence = await candidate(), analysis = await client.analyze({ candidate: evidence });
+  assert.equal(analysis.suggestion.text, 'Ready to review.');
+  assert.equal(writes.length, 3);
+  assert.equal(writes[0].durability, 'peer-only');
+  assert.deepEqual(writes, [writes[0], writes[0], writes[0]]);
+  assert.equal(calls.length, 1);
+  assert.equal(net.sent.filter(item => item.topic === topics.request).length, 1);
+  assert.deepEqual(net.commands, []);
+});
+
+test('client does not dispatch after aborting cache preparation or retry an unrelated failure', async t => {
+  const net = network(), session = net.endpoint(browser), evidence = await candidate();
+  const client = createPeerInferenceClient({ session, workerDeviceId: native, prompt: 'Describe.' });
+  t.after(() => client.close());
+  let attempts = 0;
+  session.content.put = async () => { attempts++; throw Error('CONTENT_KEY_MISSING'); };
+  await assert.rejects(client.analyze({ candidate: evidence }), /CONTENT_KEY_MISSING/);
+  assert.equal(attempts, 1);
+  const controller = new AbortController();
+  session.content.put = async () => { attempts++; throw Error('CONTENT_CACHE_CONTENTION'); };
+  const candidateResult = assert.rejects(client.analyze({ candidate: evidence, signal: controller.signal }), { name: 'AbortError' });
+  await until(() => attempts === 2);
+  controller.abort();
+  await candidateResult;
+  assert.equal(attempts, 2);
+  assert.deepEqual(net.sent, []);
+});
+
+test('client bounds repeated local cache contention and never sends the photo on failure', async t => {
+  const net = network(), session = net.endpoint(browser), evidence = await candidate();
+  const client = createPeerInferenceClient({ session, workerDeviceId: native, prompt: 'Describe.' });
+  t.after(() => client.close());
+  let attempts = 0;
+  session.content.put = async () => { attempts++; throw Error('CONTENT_CACHE_CONTENTION'); };
+  await assert.rejects(client.analyze({ candidate: evidence }), {
+    code: 'CONTENT_CACHE_CONTENTION', message: /Nothing was sent for analysis/,
+  });
+  assert.equal(attempts, 5);
+  assert.deepEqual(net.sent, []);
+});
+
 test('client refuses a combined request exceeding the signed-frame payload budget before dispatch', async () => {
   const net = network(), client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native,
     prompt: '漢'.repeat(INFERENCE_LIMITS.promptCharacters) });
@@ -287,6 +344,16 @@ test('maximum inference payloads cross actual ML-DSA signals and content without
     epochKeys: new Map([[0, created.epoch0Key]]),
   })));
   cleanup.push(() => pageSession.close(), () => workerSession.close());
+  const retained = [];
+  const retention = deferred();
+  // On hosted pages a default put waits for the attachment's signed
+  // retention operation. Analysis must not depend on, or start, that work.
+  const retain = async reference => {
+    retained.push(reference);
+    await retention.promise;
+  };
+  const detachRetention = pageSession.content.attachRetention(retain);
+  cleanup.push(() => { detachRetention(); retention.resolve(); });
   const sentRequestFrames = [], sentReplyFrames = [];
   let left, right;
   left = createTestConnection((lane, bytes) => { if (lane === 'live') sentRequestFrames.push(bytes.length); return right.accept(lane, bytes); });
@@ -317,6 +384,23 @@ test('maximum inference payloads cross actual ML-DSA signals and content without
   assert.equal(received[0].mediaType, 'audio/webm');
   assert.deepEqual(received[0].bytes, bytes, 'Normalizing reference metadata must not transcode or alter bytes.');
   assert.deepEqual(result.suggestion, suggestion);
+  assert.equal(client.phase, 'complete');
+  assert.equal(retained.length, 0, 'Analysis must not register durable attachment retention');
+  // The notes Save path invokes the same retention action for the already
+  // analyzed reference. The hosted worker routes this extension to retain.
+  const saveSignal = new AbortController().signal;
+  const saving = preparePhotoSource({
+    applicationId: pageSession.applicationId,
+    content: pageSession.content,
+    extensions: { call: (name, args) => {
+      assert.equal(name, 'attachments.retain');
+      return retain(...args);
+    } },
+  }, { candidate: evidence, source: result.source, signal: saveSignal });
+  await until(() => retained.length === 1);
+  retention.resolve();
+  assert.deepEqual(retained, [result.source.reference]);
+  assert.equal((await saving).reference.id, result.source.reference.id);
   assert.equal(received[0].prompt, prompt); assert.deepEqual(received[0].context, evidence.context);
   assert.equal(sentRequestFrames.length, 1); assert.equal(sentReplyFrames.length, 1);
   // The actual encrypted peer record adds a 6-byte header and 16-byte AEAD tag

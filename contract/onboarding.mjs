@@ -84,12 +84,13 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
       { id: 'publish', action: 'Publish the complete signed UI before owner sign-in; the publisher right is independent of data access.' },
       { id: 'claim', action: 'Give the owner the ready page URL and any permission-review URL. The owner signs in to the existing published code; any online page member (the agent program or an earlier device) admits the owner-account browser and wraps its keys. No claimed reply or new deployment is needed.' },
       { id: 'connect', action: 'Every further device or agent is admitted by one mechanism: host account attestation, invite redemption or paranoid-mode approval, then signed membership and keys wrapped to its own key. Background peers/finalizers never gate local Save.' },
+      { id: 'listen', action: 'Connect an authorized agent receive route by default for interactive pages unless opted out or clearly static or passive. Scope receipt to addressed requests and app-defined meaningful updates; verify a fresh event at its destination. Browser-first genesis does not opt out. Report live, scheduled, on-demand, pending or unavailable coverage.' },
       { id: 'verify', action: 'Verify browser-only local authoring, offline CRUD/reload, second-device admission, Remove device key rotation, operation-set convergence, revisable outcomes and the signed publication receipt.' },
     ],
     delivery: {
       primary: 'A signed live browser-first application with offline durable authoring and verified convergence with an admitted peer.',
       start: 'Initiate provisioning early, prepare and publish the first signed UI before asking for sign-in, without requiring a native participant. Do not stop to ask for a claimed reply.',
-      evidence: ['page_url', 'application_id', 'publication_receipt', 'independent_offline_authoring', 'peer_convergence_and_retention', 'revisable_materialization_and_optional_finality', 'same-device_reopen', 'running_process_and_resume_instructions'],
+      evidence: ['page_url', 'application_id', 'publication_receipt', 'independent_offline_authoring', 'peer_convergence_and_retention', 'revisable_materialization_and_optional_finality', 'same-device_reopen', 'running_process_and_resume_instructions', 'agent_receive_route_and_verification'],
       blocked: 'Name the exact missing authorization, artifact or execution capability and finish the available setup. A ZIP, static preview or parallel backend is not the requested connected app.',
     },
     authorization: {
@@ -102,7 +103,7 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
       host: 'Tendriller hosts authenticated code, signed controls and bounded introductions. It does not run a resident application or agent process.',
       browser: 'Browser views attach to one profile owner using SharedWorker or a fenced elected Worker. Each view retains its own draft and original operation references. Runtime installation alone does not establish connectivity.',
       agents: 'Approved consumer bindings, optional native profile ownership and application grants are independent. Provisional claims are revisable and do not establish global exclusivity or authorize irreversible effects.',
-      conversation: 'Same-conversation wake is not established by page residency, a connected owner, event forwarding or account linking. Qualify the current host admission mechanism, injection into the exact active turn, and a second request after the first turn ends. Presence belongs only to the worker handling the advertised topics.',
+      conversation: 'Identify your current harness and open its setup guide from the conversation delivery route selector before choosing a live, authorized scheduled or on-demand route. Same-conversation wake is not established by page residency, a connected owner, event forwarding or account linking. Qualify the current host admission mechanism, injection into the exact active turn, and a second request after the first turn ends. Presence belongs only to the worker handling the advertised topics.',
     },
     sources: {
       core: 'https://github.com/werg/tendriller',

@@ -167,8 +167,13 @@ change sets and operations fit). On a page already
 using hosted notarization, the owner can advance its checkpoint to shorten
 ordinary hosted replay.
 
-For background delivery, read `tendril_guide` with `topic: "conversation"` and
-qualify the actual host route using [same-conversation delivery](CONVERSATION_DELIVERY.md).
+For interactive pages you create, set up agent receipt by default unless the
+user opts out or the app is clearly static or passive. Read `tendril_guide`
+with `topic: "conversation"` and qualify the actual host route with
+[same-conversation delivery](CONVERSATION_DELIVERY.md). Read only addressed
+requests and app-defined meaningful updates within the authorized page scope.
+If this host supports only an on-demand inbox, verify a fresh event in it and
+report that it does not wake the conversation.
 Inspect this session's existing-thread execution capability; the hosted MCP
 connection has no subscription or push route, and reauthentication and refused
 host admission are separate failures. The `open_tendriller_inbox` card supports an

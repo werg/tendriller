@@ -42,7 +42,8 @@ function panel(t, { prepareCommit, commit, capabilities = async () => ({ capabil
   const runtime = { capabilities, on(name, callback) { callbacks.set(name, callback); return () => callbacks.delete(name); }, sensors: {
     status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {},
   } };
-  const controls = mountReviewedMedia({ container: { querySelector: $ }, runtime, session: { identity: { publicKey: 'a'.repeat(3902) + '01' } },
+  const container = Object.assign(new Element(), { querySelector: $, dataset: {} });
+  const controls = mountReviewedMedia({ container, runtime, session: { identity: { publicKey: 'a'.repeat(3902) + '01' } },
     inferenceParticipantKey: 'a'.repeat(3902) + '02', getContext: () => ({ revision: { sequence: 1 } }),
     prepareCommit, commit, onVoiceDraft() {},
   });
@@ -56,7 +57,7 @@ function panel(t, { prepareCommit, commit, capabilities = async () => ({ capabil
   });
   const click = id => $(id).dispatchEvent(new Event('click'));
   const edit = text => { $('#media-review').value = text; $('#media-review').dispatchEvent(new Event('input')); };
-  return { $, controls, click, edit, emit: name => callbacks.get(name)?.(),
+  return { $, container, controls, click, edit, emit: name => callbacks.get(name)?.(),
     async choose() {
       $('#media-file').files = [new Blob(['photo'], { type: 'image/png' })];
       $('#media-file').dispatchEvent(new Event('change'));
@@ -180,4 +181,17 @@ test('voice status recovers from checking text once microphone capability is ava
   } });
   await until(() => !ui.$('#voice-start').disabled);
   assert.doesNotMatch(ui.$('#voice-status').textContent, /Checking for a microphone/);
+});
+
+
+test('inference diagnostics expose only a phase and detach when the panel closes', t => {
+  const { container, controls } = panel(t, { async commit() {} });
+  const samplePhase = () => container.dispatchEvent(new Event('tendril:inference-phase'));
+  assert.deepEqual(container.dataset, {});
+  samplePhase();
+  assert.deepEqual(container.dataset, { inferencePhase: 'idle' });
+  controls.close();
+  delete container.dataset.inferencePhase;
+  samplePhase();
+  assert.deepEqual(container.dataset, {});
 });
