@@ -890,7 +890,7 @@ export function createAdmission(session, {
   peers, wrapKey = session.device?.wrapKey, store, subject = 'device', now = () => Date.now(),
   // When this controller contacts the host is the session's sync scheduler's (`sync-scheduler.mjs`):
   // it owns the `control` and `admissions` scopes. A waiting device's rounds are the scheduler's
-  // bounded `awaiting` fallback (1 s doubling to 5 s for two minutes, then once a minute;
+  // bounded `awaiting` fallback (1 s doubling to 5 s for two minutes, then once a minute, after 15 minutes every 5 min;
   // `awaitingFallbackDelay`), shared with participation's. `waitingIntervalMs` (and, once a host
   // push was observed, `pushedWaitingIntervalMs`) replace that schedule by a fixed one (tests;
   // 0: none). Members never poll: an idle page makes no host requests (`memberIntervalMs` > 0 is

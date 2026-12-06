@@ -22,7 +22,8 @@
  *   6 h. Pushes, fallbacks and `resetBackoff()` do not wake a parked scope; only success,
  *   `resetBackoff({ permanent: true })` or a new session does.
  * - Bounded fallbacks replace polls (`fallback(name, ...)`): e.g. while this device awaits its
- *   admission, control and admissions every 1 → 5 s for two minutes, then once a minute
+ *   admission, control and admissions every 1 → 5 s for two minutes, then once a minute, after
+ *   15 minutes every 5 min
  *   (`awaitingFallbackDelay`). Fallbacks pause while hidden (`setVisible(false)`); becoming
  *   visible runs one round of every armed fallback at once.
  * - Idle invariant: nothing dirty, no task, no fallback armed, no backoff: no timer, no request.
@@ -64,7 +65,7 @@ export function permanentBackoffDelay(failures) {
 }
 export const COALESCE_MS = 250;
 
-/** The delay after `failures` consecutive failures (1-based): 1 s doubling to 60 s, Retry-After first. */
+/** The delay after `failures` consecutive failures (1-based): 1 s doubling to 5 min, Retry-After first. */
 export function backoffDelay(failures, retryAfterMs = 0) {
   const backoff = Math.min(SYNC_BACKOFF.maxMs, SYNC_BACKOFF.minMs * 2 ** Math.max(0, Math.min(failures - 1, 16)));
   const after = Number(retryAfterMs);
