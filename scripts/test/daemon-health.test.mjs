@@ -70,6 +70,8 @@ test('createHealthAlertMonitor ignores transient blips, alerts on sustained faul
   assert.equal(recoveries.length, 0);
   clock += 1000;
   monitor.recordLine('{"page":"p1","slug":"copy-editor-v2","connection":"connected"}');
+  assert.equal(recoveries.length, 0);
+  monitor.recordLine('{"page":"p1","slug":"copy-editor-v2","connection":"connected"}');
   assert.equal(recoveries.length, 1);
   assert.equal(monitor.alerting, false);
   assert.match(recoveries[0].summary, /recovered/i);

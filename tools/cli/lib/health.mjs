@@ -218,7 +218,9 @@ export function createAgentHealthTracker({
   let alerting = false;
   let alertStartedAt = 0;
   let activeAlert = null;
-  let consecutiveHealthy = 0;
+  // Recovery is scoped to the page that faulted. A workspace/hub observation
+  // is a separate scope (null), never evidence for a specific page.
+  const recoveryByPage = new Map();
   let stopped = false;
 
   const persist = () => {
@@ -301,7 +303,7 @@ export function createAgentHealthTracker({
     const t = now();
 
     if (parsed.kind === 'fault') {
-      consecutiveHealthy = 0;
+      if (alerting) recoveryByPage.set(parsed.page, 0);
       events.push({ at: t, ...parsed });
       prune(t);
       const immediate = parsed.severity === 'critical';
@@ -319,6 +321,7 @@ export function createAgentHealthTracker({
       if (!alerting) {
         alerting = true;
         alertStartedAt = t;
+        for (const event of events) recoveryByPage.set(event.page, 0);
       }
       activeAlert = { summary: report.summary, signature: report.signature, severity: report.severity, at: new Date(t).toISOString() };
       persist();
@@ -327,13 +330,18 @@ export function createAgentHealthTracker({
     }
 
     if (parsed.kind === 'healthy' && alerting) {
-      consecutiveHealthy += 1;
-      if (consecutiveHealthy < healthyToRecover) return null;
+      const previous = recoveryByPage.get(parsed.page);
+      if (previous === undefined) return null;
+      if (previous + 1 < healthyToRecover) {
+        recoveryByPage.set(parsed.page, previous + 1);
+        return null;
+      }
+      recoveryByPage.delete(parsed.page);
+      if (recoveryByPage.size) return null;
       const durationMs = Math.max(0, t - alertStartedAt);
       alerting = false;
       alertStartedAt = 0;
       activeAlert = null;
-      consecutiveHealthy = 0;
       events.length = 0;
       lastAlertBySignature.clear();
       persist();

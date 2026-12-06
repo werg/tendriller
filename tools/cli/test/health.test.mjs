@@ -59,6 +59,9 @@ test('createAgentHealthTracker alerts immediately on critical faults, debounces 
     clock += 5000;
     tracker.observe({ hub: 'connected' });
     tracker.observe({ page: 'p1', slug: 'notes', connection: 'connected' });
+    tracker.observe({ page: 'p1', slug: 'notes', connection: 'connected' });
+    assert.equal(recoveries.length, 0, 'the workspace also needs its own recovery evidence');
+    tracker.observe({ hub: 'connected' });
     assert.equal(recoveries.length, 1);
     assert.equal(tracker.alerting, false);
     assert.equal(JSON.parse(readFileSync(healthFile, 'utf8')).state, 'healthy');
@@ -176,5 +179,33 @@ test('a quiet page recovers after observing stable participation without another
     assert.equal(recovered.length, 1);
     assert.equal(recovered[0].page, 'review');
     assert.equal(events.at(-1).connection, 'connected');
+  } finally { lifetime.abort(); tracker.stop(); }
+});
+
+test('hub health and one page’s delayed recovery do not clear a fault on another page', async () => {
+  const lifetime = new AbortController(), recovered = [];
+  const tracker = createAgentHealthTracker({ threshold: 1, healthyToRecover: 2,
+    onAlert() {}, onRecovered: notice => recovered.push(notice) });
+  const healthy = { phase: 'connected', faults: [] };
+  const failed = { phase: 'connected', faults: [
+    { stage: 'invitations', code: 'discovery:invitation_failed', count: 1, revision: 1 },
+  ] };
+  let status = failed;
+  const observeA = participationReporter(value => tracker.observe({ ...value, slug: 'page-a' }), undefined,
+    { readStatus: () => status, signal: lifetime.signal, recoveryMs: 10 });
+  try {
+    observeA(status);
+    status = healthy;
+    observeA(status);
+    tracker.observe({ slug: 'page-b', connection: 'disconnected', error: 'discovery:invitation_failed' });
+    tracker.observe({ hub: 'connected' });
+    await sleep(30);
+    assert.equal(tracker.alerting, true, 'page A and the hub cannot recover page B');
+    assert.deepEqual(recovered, []);
+    tracker.observe({ slug: 'page-b', connection: 'connected' });
+    assert.equal(tracker.alerting, true, 'page B still needs a second healthy observation');
+    tracker.observe({ slug: 'page-b', connection: 'connected' });
+    assert.equal(tracker.alerting, false);
+    assert.deepEqual(recovered.map(notice => notice.page), ['page-b']);
   } finally { lifetime.abort(); tracker.stop(); }
 });
