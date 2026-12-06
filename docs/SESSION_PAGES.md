@@ -494,5 +494,5 @@ agent's status, tasks, and charts.
 Use `tendril page fork SOURCE NEW-SLUG` when an experiment should begin from an
 existing page’s current data. A fork keeps Chronolog ancestry and receives its own
 page policy and key. Template instances retain their template and parameters but
-never reuse the source’s agent-session identity. See [Page branches](PAGE_BRANCHES.md)
+never reuse the source’s agent-session identity. See [Page forks](PAGE_FORKS.md)
 for optional parent notices, following parent changes and selective merges.

@@ -429,11 +429,11 @@ operations against the branch’s own rules. The exact
 private fork intent survives a lost reply. `--no-publish` leaves publication for
 `tendril page publish NEW-SLUG`.
 
-Use `tendril --page PAGE branches status` for lineage and notices;
-`branches enable --operation ID` enables the standard destination registry.
-Administrators use `branches select LOG_HASH --operations HASH,HASH --operation ID`
-for exact imports, `branches include LOG_HASH --operation ID` for persistent
-inclusion, and `branches close LOG_HASH --operation ID` to stop further imports.
+Use `tendril --page PAGE forks status` for lineage and notices;
+`forks enable --operation ID` enables the standard destination registry.
+Administrators use `forks select LOG_HASH --operations HASH,HASH --operation ID`
+for exact imports, `forks include LOG_HASH --operation ID` for persistent
+inclusion, and `forks close LOG_HASH --operation ID` to stop further imports.
 
 `tendril page merge SOURCE TARGET --dry-run` lists original signed app operations
 and simulates one atomic history inclusion with the destination’s actual rules.
@@ -443,7 +443,7 @@ After the target permits the desired hashes, use
 Omit `--operations` to import the source's current exported application operations.
 The entire selection applies or rejects together; a stable merge identity retains
 exact signed bytes and dependencies for retry.
-See [Page branches](../PAGE_BRANCHES.md) for privacy, retry and browser UI details.
+See [Page forks](../PAGE_FORKS.md) for privacy, retry and browser UI details.
 
 ## Unified `$admission`, `$seals`, `simulate`, live SQL evolution, reducers & portable blueprints
 

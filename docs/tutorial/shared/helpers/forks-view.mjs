@@ -1,7 +1,7 @@
 // A small page-level branch UI. Allocation stays with the caller's authenticated
 // page provider; this view never receives credentials, private keys or fork bytes.
-import { describePageBranches, previewPageMerge } from '@tendriller/core/branches';
-import { createBrowserPageForkProvider } from '@tendriller/core/browser-branches';
+import { describePageForks, previewPageMerge } from '@tendriller/core/forks';
+import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
 import { openPageStorage } from './page-storage.mjs';
 import { browserProfileId } from './browser-profile.mjs';
 import { adoptDesign, icon, badge, toast } from '../ui/design.mjs';
@@ -37,11 +37,11 @@ const STYLE = `
 .bv .toggle:has(input:disabled){opacity:.55;cursor:default}
 .bv .created{margin:0;padding:.7rem .85rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 8%,var(--ds-surface));border:1px solid color-mix(in srgb,var(--ds-accent) 30%,var(--ds-line))}
 .bv .created:empty{display:none}
-.bv .page-branches{list-style:none;margin:0;padding:0;display:grid;gap:.45rem}
-.bv .page-branches li{display:flex;flex-wrap:wrap;gap:.4rem .6rem;align-items:center;padding:.65rem .8rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
-.bv .page-branches li .name{font-weight:650;flex:1 1 10rem;min-width:0;overflow-wrap:anywhere}
-.bv .page-branches li .name small{display:block;font-weight:400;color:var(--ds-muted)}
-.bv .page-branches li.empty{color:var(--ds-muted);font-size:.9rem;border-style:dashed;background:transparent}
+.bv .page-forks{list-style:none;margin:0;padding:0;display:grid;gap:.45rem}
+.bv .page-forks li{display:flex;flex-wrap:wrap;gap:.4rem .6rem;align-items:center;padding:.65rem .8rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
+.bv .page-forks li .name{font-weight:650;flex:1 1 10rem;min-width:0;overflow-wrap:anywhere}
+.bv .page-forks li .name small{display:block;font-weight:400;color:var(--ds-muted)}
+.bv .page-forks li.empty{color:var(--ds-muted);font-size:.9rem;border-style:dashed;background:transparent}
 .bv .branch-review{padding:1rem 1.1rem;border-radius:16px;border:1px solid color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line));background:var(--ds-surface)}
 .bv .branch-review ul{list-style:none;margin:0;padding:0;display:grid;gap:.3rem;max-height:18rem;overflow:auto}
 .bv .branch-review li label{display:flex;gap:.5rem;align-items:center;padding:.4rem .5rem;border-radius:10px;background:var(--ds-surface-2);font-size:.86rem}
@@ -63,19 +63,19 @@ const outcome = async operation => {
  * `openSource(logId)` returns {session,close()} for a readable source branch.
  * These explicit callbacks let browser-first and agent-owned pages share the UI.
  */
-export function mountPageBranches({ root, session, configuration, onFork, onBlueprintExport, openSource, storage }) {
+export function mountPageForks({ root, session, configuration, onFork, onBlueprintExport, openSource, storage }) {
   onFork ??= configuration ? createBrowserPageForkProvider({ session, configuration }) : undefined;
   storage ??= configuration ? openPageStorage({ profileId: browserProfileId(configuration.applicationId) }).storage : undefined;
   adoptDesign(document, { page: false });
   if (!document.getElementById('bv-style')) document.head.append(element('style', { id: 'bv-style', textContent: STYLE }));
   root.classList.add('bv');
-  const title = element('h2', { textContent: 'Forks and branches', className: 'bv-h' });
+  const title = element('h2', { textContent: 'Forks', className: 'bv-h' });
   const lineageTitle = element('b', { textContent: 'This page' }), lineageSub = element('span', { textContent: 'Looking up where it came from…' });
   const lineage = element('div', { className: 'lineage' }, element('span', { className: 'bubble' }, icon('branch')), element('div', {}, lineageTitle, lineageSub));
   const status = element('p', { role: 'status', className: 'bv-status' });
-  const branches = element('ul', { className: 'page-branches' });
+  const forkList = element('ul', { className: 'page-forks' });
   const forkForm = element('form', { className: 'page-fork' });
-  const prefix = root.id || `page-branches-${crypto.randomUUID()}`;
+  const prefix = root.id || `page-forks-${crypto.randomUUID()}`;
   const name = element('input', { id: `${prefix}-name`, required: true, maxLength: 100, placeholder: 'For example: “Trying a new layout”', className: 'ds-input' });
   const baseTitle = (document.title || 'this page').replace(/\s+[·|–-]\s+.*$/, '');
   const suggest = element('div', { className: 'suggest', ariaLabel: 'Suggested names' }, ...[`${baseTitle} (my copy)`, `${baseTitle} — experiment`, `${baseTitle} — draft`].map(text =>
@@ -135,7 +135,7 @@ export function mountPageBranches({ root, session, configuration, onFork, onBlue
   const review = element('section', { hidden: true, className: 'branch-review' });
   root.replaceChildren(title, lineage,
     element('section', {}, element('h3', {}, icon('plus'), 'Make your own copy'), forkForm, ...(!onFork ? [created] : [])),
-    element('section', {}, element('h3', {}, icon('list'), 'Copies people announced'), branches), blueprint, review, status);
+    element('section', {}, element('h3', {}, icon('list'), 'Copies people announced'), forkList), blueprint, review, status);
   let closed = false, busy = false, request = null, known = null, retryOnly = false, restartAllowed = false;
   try {
     request = JSON.parse(storage?.getItem('page-fork-pending') ?? 'null');
@@ -197,7 +197,7 @@ export function mountPageBranches({ root, session, configuration, onFork, onBlue
     });
   });
   const changeStatus = (row, action) => run(async () => {
-    const op = await session.setBranchStatus({ logId: row.logId, action }, { operationId: actionId() });
+    const op = await session.setForkStatus({ logId: row.logId, action }, { operationId: actionId() });
     await outcome(op); await refresh();
   });
   const inspect = row => run(async () => {
@@ -241,7 +241,7 @@ export function mountPageBranches({ root, session, configuration, onFork, onBlue
     };
     const simulate = async () => {
       const data = await loadSelection();
-      const value = await session.previewBranchMerge({ operations: data.operations }, { operationId: exact().operationId });
+      const value = await session.previewForkMerge({ operations: data.operations }, { operationId: exact().operationId });
       resultText.textContent = value.simulation.ok
         ? `All ${data.rows.length} selected changes can be merged cleanly (${value.simulation.changedTopics.join(', ') || 'no topic changes'}).`
         : `The selection could not be merged: ${value.simulation.rejectionCode}. No changes were applied.`;
@@ -249,7 +249,7 @@ export function mountPageBranches({ root, session, configuration, onFork, onBlue
     };
     const approve = button('Approve selected changes', () => void run(async () => {
       const request = exact();
-      await outcome(await session.setBranchStatus({ action: 'select', logId: row.logId, opIds: request.opIds },
+      await outcome(await session.setForkStatus({ action: 'select', logId: row.logId, opIds: request.opIds },
         { operationId: `${request.operationId}-select` }));
       resultText.textContent = 'Selected changes approved. Preview them against the current page before merging.';
       await refresh();
@@ -273,7 +273,7 @@ export function mountPageBranches({ root, session, configuration, onFork, onBlue
     review.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   });
   async function refresh() {
-    const current = await describePageBranches(session);
+    const current = await describePageForks(session);
     const administrator = await session.can('administrator');
     if (closed) return;
     known = current;
@@ -283,7 +283,7 @@ export function mountPageBranches({ root, session, configuration, onFork, onBlue
       : `Original page · ${short(current.logId)}`;
     lineageTitle.textContent = current.parentLogId ? 'A copy of another page' : 'The original page';
     lineageSub.textContent = lineage.dataset.text;
-    const rows = current.branches.map(row => {
+    const rows = current.forks.map(row => {
       const [word, tone] = STATUS_WORDS[row.status] ?? [row.status, 'neutral'];
       const picked = (row.selectedOpIds ?? []).length;
       const item = element('li', {}, element('span', { className: 'name' }, row.label || short(row.logId), element('small', { textContent: picked ? `${picked} change${picked === 1 ? '' : 's'} picked to merge` : 'Nothing picked yet' })), badge(word, tone));
@@ -293,9 +293,9 @@ export function mountPageBranches({ root, session, configuration, onFork, onBlue
         : button('Merge all its changes', () => void changeStatus(row, 'include'), { className: 'ds-btn ghost sm' }));
       return item;
     });
-    branches.replaceChildren(...(rows.length ? rows : [element('li', { className: 'empty', textContent: 'Nobody has announced a copy of this page yet. Copies made with “Notify this page’s community” show up here.' })]));
-    if (administrator && !current.enabled) branches.append(element('li', { className: 'empty' }, element('span', { className: 'name', textContent: 'Let people announce their copies here so you can review and merge their changes.' }), button('Turn on announcements', () => void run(async () => {
-      await outcome(await session.enableBranches({ operationId: actionId() })); await refresh();
+    forkList.replaceChildren(...(rows.length ? rows : [element('li', { className: 'empty', textContent: 'Nobody has announced a copy of this page yet. Copies made with “Notify this page’s community” show up here.' })]));
+    if (administrator && !current.enabled) forkList.append(element('li', { className: 'empty' }, element('span', { className: 'name', textContent: 'Let people announce their copies here so you can review and merge their changes.' }), button('Turn on announcements', () => void run(async () => {
+      await outcome(await session.enableForks({ operationId: actionId() })); await refresh();
     }), { className: 'ds-btn sm' })));
   }
   const details = root.closest?.('details') ?? null;
@@ -303,7 +303,7 @@ export function mountPageBranches({ root, session, configuration, onFork, onBlue
   const triggerRefresh = () => { if (!busy && !closed && visible()) void refresh().catch(error => {
     if (closed) return;
     lineageSub.textContent = 'Branch details aren’t available on this page right now.';
-    if (!branches.children.length) branches.replaceChildren(element('li', { className: 'empty', textContent: 'Copies people announce show up here once branch details load.' }));
+    if (!forkList.children.length) forkList.replaceChildren(element('li', { className: 'empty', textContent: 'Copies people announce show up here once branch details load.' }));
     status.textContent = /is not a function/.test(error.message ?? '') ? '' : `Couldn’t load copies: ${error.message}`;
   }); };
   const stop = session.onStatus?.(() => { if (!busy && visible()) void refresh().catch(() => {}); }) ?? (() => {});

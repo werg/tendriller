@@ -1,5 +1,5 @@
 // Executors and heal check of the fork and merge actions (forks-actions.mjs), all through the agent
-// program's CLI: `page fork`, `branches enable|include`, `page merge [--dry-run]`, commands and queries.
+// program's CLI: `page fork`, `forks enable|include`, `page merge [--dry-run]`, commands and queries.
 import { EXECUTORS, poll, readAgentRows, sample } from './driver.mjs';
 import { checkDerivedRelease, checkForkBootstrap, checkMerge, requiredForkNotes } from './forks-actions.mjs';
 import { writeFile } from 'node:fs/promises';
@@ -12,8 +12,8 @@ const failure = error => String(error?.stderr || error?.message || error).slice(
 export const FORK_EXECUTORS = {
   async 'fork.create'(world, runtime, params) {
     runtime.forks ??= new Map();
-    // Branching enabled once on the parent (idempotent per operation ID).
-    await world.tendril(['--page', params.parent, 'branches', 'enable', '--operation', `chaos-branches-${params.parent}`, '--wait', 'materialized'], { timeoutMs: 60_000 })
+    // Forks enabled once on the parent (idempotent per operation ID).
+    await world.tendril(['--page', params.parent, 'forks', 'enable', '--operation', `chaos-forks-${params.parent}`, '--wait', 'materialized'], { timeoutMs: 60_000 })
       .catch(error => { if (!/already|enabled/i.test(failure(error))) throw error; });
     const parentTokens = tokensOf(await readAgentRows(world, params.parent));
     const started = Date.now();
@@ -26,7 +26,7 @@ export const FORK_EXECUTORS = {
     }
     sample(runtime, 'fork.create', Date.now() - started);
     // The parent includes the announced fork so its operations may merge back.
-    const included = await world.tendril(['--page', params.parent, 'branches', 'include', forked.logId, '--operation', `chaos-include-${params.slug}`, '--wait', 'materialized'], { timeoutMs: 60_000 })
+    const included = await world.tendril(['--page', params.parent, 'forks', 'include', forked.logId, '--operation', `chaos-include-${params.slug}`, '--wait', 'materialized'], { timeoutMs: 60_000 })
       .then(reply => reply.materialized?.outcome ?? 'unknown', error => `error: ${failure(error).slice(-300)}`);
     runtime.forks.set(params.slug, { logId: forked.logId, parent: params.parent });
     // The running agent program opens the initialized fork by itself.

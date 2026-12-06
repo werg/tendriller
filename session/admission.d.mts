@@ -65,7 +65,7 @@ export interface CreatedPageGenesis {
 }
 
 type PageGenesisOptions = Pick<CreateLogGenesisOptions,
-  'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'enableBranches' | 'builders' | 'topics' |
+  'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'enableForks' | 'builders' | 'topics' |
   'outbox' | 'runtime' | 'interpretation' | 'executionEnvironment' | 'consensus' | 'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
   readonly identity: Pick<SigningIdentity, 'publicKey'>;
   readonly subject?: 'device' | 'agent';

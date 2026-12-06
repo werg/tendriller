@@ -8,12 +8,12 @@ import { chromium } from '@playwright/test';
 import { createApplicationSession, openApplicationDevice } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from '../../../session/admission.mjs';
-import { browserBranchExtensions } from '../../../session/browser-branches.mjs';
+import { browserForkExtensions } from '../../../session/browser-forks.mjs';
 
 // Real Chromium popup/window/channel/Worker/IndexedDB and the shipped branch UI,
 // with actual Chronolog signatures, encryption and state in both participants.
 // The source owner RPC and owner HTTP allocation/initialization are fixtures;
-// their real host authorization is covered in page-branches.public.test.ts.
+// their real host authorization is covered in page-forks.public.test.ts.
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const hostKey = 'b1'.repeat(1952), targetId = 'c1'.repeat(32), sourceId = 'd1'.repeat(32), accounts = ['fixture-owner'];
 const secret = 'Private state copied into my own branch';
@@ -27,19 +27,19 @@ const plugin = { name: 'public-branch-sdk', setup(builder) {
 const bundle = async (contents, sourcefile) => (await build({ stdin: { contents, sourcefile, resolveDir: root },
   bundle: true, format: 'esm', platform: 'browser', target: 'es2022', write: false, plugins: [plugin] })).outputFiles[0].text;
 const sourceCode = await bundle(`
-  import { mountPageBranches } from './docs/tutorial/shared/helpers/branches-view.mjs';
+  import { mountPageForks } from './docs/tutorial/shared/helpers/forks-view.mjs';
   const configuration = await (await fetch('/configuration.json')).json();
   const session = {
-    branchInfo: () => window.sourceCall('branchInfo', []),
+    forkInfo: () => window.sourceCall('forkInfo', []),
     topic: topic => window.sourceCall('topic', [topic]),
     can: permission => window.sourceCall('can', [permission]),
     onStatus: () => () => {},
     extensions: { call: (name, args) => window.sourceCall(name, args) },
   };
-  window.panel = mountPageBranches({ root: document.querySelector('#branches'), session, configuration });
+  window.panel = mountPageForks({ root: document.querySelector('#forks'), session, configuration });
 `, 'page-fork-source.mjs');
 const targetCode = await bundle(`
-  import { openForkHandoffReceiver } from './session/browser-branches.mjs';
+  import { openForkHandoffReceiver } from './session/browser-forks.mjs';
   const configuration = await (await fetch('/configuration.json')).json();
   const receiver = openForkHandoffReceiver(configuration);
   configuration.forkReceiverPresent = Boolean(receiver);
@@ -64,8 +64,8 @@ const targetCode = await bundle(`
 const workerCode = await bundle(`
   import { createApplicationSession } from '@chronolog/peer-session';
   import { openBrowserDevice } from '@chronolog/peer-session/worker';
-  import { receiveBrowserPageFork } from './session/browser-branches.mjs';
-  import { initializePageFork } from './session/branches.mjs';
+  import { receiveBrowserPageFork } from './session/browser-forks.mjs';
+  import { initializePageFork } from './session/forks.mjs';
   let session;
   const request = async (method, path, input) => {
     const response = await fetch(path, { method, ...(input ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) } : {}) });
@@ -88,13 +88,13 @@ const workerCode = await bundle(`
       const sqliteWasmModule = await WebAssembly.compile(await (await fetch('/sqlite-cas.wasm')).arrayBuffer());
       session = await createApplicationSession({ device, applicationId: configuration.applicationId,
         genesis: prepared.genesisBytes, casNodes: prepared.casNodes, epochKeys: new Map([[0, prepared.epoch0Key]]), wasmModule, sqliteWasmModule });
-      await session.initializeBranchKeys(prepared.groupEpochKeys, { operationId: 'fork-key-' + prepared.originHash });
+      await session.initializeForkKeys(prepared.groupEpochKeys, { operationId: 'fork-key-' + prepared.originHash });
       const facts = await session.exportFacts();
       const peers = { application: () => request('GET', '/_tendril/application'),
         initialize: input => request('POST', '/_tendril/initialize', input) };
       await initializePageFork({ store: device.store, peers, applicationId: configuration.applicationId, prepared,
         publicOps: facts.publicOps, casNodes: facts.casNodes, wasmModule, sqliteWasmModule });
-      self.postMessage({ type: 'ready', info: await session.branchInfo(), value: (await session.query('notes')).value,
+      self.postMessage({ type: 'ready', info: await session.forkInfo(), value: (await session.query('notes')).value,
         creator: device.identity.publicKey, administrator: session.isAdministrator(device.identity.publicKey),
         sourceReader: session.isReader(configuration.sourceAuthor), sourceWriter: session.isWriter(configuration.sourceAuthor),
         sourceAdministrator: session.isAdministrator(configuration.sourceAuthor) });
@@ -138,7 +138,7 @@ for (const { viewport, starter } of [
     await (await source.command('notes:set', { key: 'private', value: secret })).materialized();
     const metadata = { hostAttestationKey: hostKey, admissionAccounts: accounts, selection: { id: targetId }, genesis: null };
     const initializations = [], allocations = [], results = [];
-    const extensions = browserBranchExtensions({ session: source, opened: { peers: {
+    const extensions = browserForkExtensions({ session: source, opened: { peers: {
       application: async () => ({ hostAttestationKey: hostKey, admissionAccounts: accounts }),
     } } });
     let targetConfiguration, sourceHost;
@@ -160,7 +160,7 @@ for (const { viewport, starter } of [
     t.after(() => targetHost.close());
     sourceHost = await listen(async (request, response) => {
       if (request.url === '/configuration.json') return sendJson(response, { applicationId: sourceId, page_url: sourceHost.origin + '/' });
-      if (request.url === '/_tendril/branches') {
+      if (request.url === '/_tendril/forks') {
         const input = await body(request); allocations.push(input);
         targetConfiguration = { applicationId: targetId, page_url: targetHost.origin + '/', sourceAuthor: source.identity.publicKey,
           forkHandoff: { requestId: input.requestId, sourceOrigin: sourceHost.origin, parentLogId: source.logId,
@@ -169,7 +169,7 @@ for (const { viewport, starter } of [
           application: { id: targetId }, forkHandoff: targetConfiguration.forkHandoff });
       }
       if (request.url === '/page.mjs') { response.setHeader('content-type', 'text/javascript'); return response.end(sourceCode); }
-      response.setHeader('content-type', 'text/html'); response.end(shell('<section id="branches"></section>', '/page.mjs'));
+      response.setHeader('content-type', 'text/html'); response.end(shell('<section id="forks"></section>', '/page.mjs'));
     });
     t.after(() => sourceHost.close());
     const context = await browser.newContext({ viewport });
@@ -177,7 +177,7 @@ for (const { viewport, starter } of [
     const errors = [];
     context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
     await context.exposeFunction('sourceCall', async (name, args) => {
-      if (name === 'branchInfo') return source.branchInfo();
+      if (name === 'forkInfo') return source.forkInfo();
       if (name === 'topic') return source.topic(args[0]);
       if (name === 'can') return source.can(args[0]);
       if (name === 'page.branch.announce') assert.equal(initializations.length, 1, 'notice follows initialized child');
@@ -210,7 +210,7 @@ for (const { viewport, starter } of [
     assert.equal(allocations[0].starter, starter);
     assert(!JSON.stringify(initializations).includes(secret), 'host receives encrypted bootstrap, not private state');
     assert(!JSON.stringify(results).includes(secret), 'source document sees only public identifiers and recipient ciphertext');
-    assert.equal(Object.values(source.topic('$branches').branches)[0].logId, ready.info.logId);
+    assert.equal(Object.values(source.topic('$forks').forks)[0].logId, ready.info.logId);
     await target.getByRole('button', { name: 'Edit this fork' }).click();
     await target.getByText('Changed only in the fork', { exact: true }).waitFor();
     assert.equal((await source.query('notes')).value.private, secret);
@@ -228,11 +228,11 @@ for (const { viewport, starter } of [
 }
 
 const recoveryCode = await bundle(`
-  import { mountPageBranches } from './docs/tutorial/shared/helpers/branches-view.mjs';
+  import { mountPageForks } from './docs/tutorial/shared/helpers/forks-view.mjs';
   window.requests = [];
   window.reply = 'rejected';
-  window.panel = mountPageBranches({ root: document.querySelector('#branches'), storage: localStorage,
-    session: { branchInfo: async () => ({ logId: 'aa'.repeat(32), depth: 0 }), topic: async () => null, can: async () => false },
+  window.panel = mountPageForks({ root: document.querySelector('#forks'), storage: localStorage,
+    session: { forkInfo: async () => ({ logId: 'aa'.repeat(32), depth: 0 }), topic: async () => null, can: async () => false },
     async onFork(request) {
       window.requests.push(structuredClone(request));
       if (window.reply === 'ready') return { page_url: 'https://target.example/page/' };
@@ -249,7 +249,7 @@ async function recoveryPanel(t) {
   t.after(() => page.close());
   await page.route('https://panel.test/**', route => route.fulfill({
     contentType: new URL(route.request().url()).pathname === '/panel.mjs' ? 'text/javascript' : 'text/html',
-    body: new URL(route.request().url()).pathname === '/panel.mjs' ? recoveryCode : shell('<section id="branches"></section>', '/panel.mjs'),
+    body: new URL(route.request().url()).pathname === '/panel.mjs' ? recoveryCode : shell('<section id="forks"></section>', '/panel.mjs'),
   }));
   await page.goto('https://panel.test/');
   await page.getByText(/Original page ·/u).waitFor();
@@ -298,8 +298,8 @@ test('uncertain and restored panel requests keep their exact choices and cannot 
   const original = await page.evaluate(() => JSON.parse(localStorage.getItem('page-fork-pending')));
   assert.equal(await page.getByRole('button', { name: 'Choose a different copy' }).isVisible(), false);
   await page.evaluate(() => {
-    document.querySelector('#branches-name').value = 'Late synthetic edit';
-    document.querySelector('#branches-starter').value = 'state';
+    document.querySelector('#forks-name').value = 'Late synthetic edit';
+    document.querySelector('#forks-starter').value = 'state';
     window.reply = 'rejected';
   });
   await page.getByRole('button', { name: 'Retry this copy' }).click();

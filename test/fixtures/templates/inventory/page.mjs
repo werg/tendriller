@@ -1,4 +1,4 @@
-import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
+import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountDiagnosticsPanel, registerLifecycleFlush } from '@tendriller/kit/helpers/diagnostics-panel';
 import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 import { createOperationView } from '@tendriller/kit/helpers/operation-view';
@@ -41,7 +41,7 @@ const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback;
 const save = (key, value) => { try { local.writeDraft(value, key); } catch { toast('Couldn’t keep your draft on this device. Finish this change before leaving.', { tone: 'danger' }); } };
 const intents = read('intents', {});
 const attention = read('attention', {});
-let session, attachment, live, devices, pageBranches, historyAdmission, stopAdmission, snapshot = null, stale = false;
+let session, attachment, live, devices, pageForks, historyAdmission, stopAdmission, snapshot = null, stale = false;
 let operationView, observedOperationId, syncStatus = null, lastStatus = null, admissionState = null, me = null, openError = null, retryNotice = '';
 const MAX_INTENTS = 50;
 
@@ -79,7 +79,7 @@ const shell = mountAppShell(document.body, {
   menu: [
     { section: 'This inventory' },
     { label: 'Devices & access', hint: 'Invite people, add your phone', icon: 'devices', run: () => system.open('devices') },
-    { label: 'Versions & branches', hint: 'Try changes on a copy', icon: 'branch', run: () => system.open('branches') },
+    { label: 'Versions & forks', hint: 'Try changes on a copy', icon: 'branch', run: () => system.open('forks') },
     { label: 'Use it offline', hint: 'Keep the whole app on this device', icon: 'download', run: () => void saveOffline() },
     '-', { section: 'Behind the scenes' },
     { label: 'Proposals & conflicts', hint: 'Changes waiting for review', icon: 'inbox', run: () => system.open('proposals') },
@@ -274,7 +274,7 @@ const move = mountSheet({
 // ───────────────────────────────────────── system sheets (parked parts)
 const SYSTEM = {
   devices: ['Devices & access', 'Who can open this inventory, and on which devices.', '#devices'],
-  branches: ['Versions & branches', 'Try changes on a copy, then bring them back.', '#branches'],
+  forks: ['Versions & forks', 'Try changes on a copy, then bring them back.', '#forks'],
   history: ['History checks', 'Optional rules for accepting older edits. Most inventories never need them.', '#history-admission'],
   diagnostics: ['Diagnostics', 'A snapshot of how this device is doing. Share it when asking for help.', '#diagnostics-slot'],
   proposals: ['Proposals & conflicts', 'Changes waiting for someone’s OK, and edits that crossed.', '#proposals-panel'],
@@ -531,7 +531,7 @@ try {
   unregisterFlush = registerLifecycleFlush(() => telemetry.sendSnapshot());
   devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
     onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });
-  pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
+  pageForks = mountPageForks({ root: $('#forks'), session, configuration });
   historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
   const onViewError = error => {
     stale = true; viewError.hidden = false;
@@ -555,7 +555,7 @@ try {
   collection.setError({ title: 'Couldn’t open your inventory', detail: 'Nothing is lost. This is usually a hiccup; try again.', retry: () => location.reload() });
 }
 let shutDown = false;
-function shutdown() { if (shutDown) return; shutDown = true; stopOperationObservation(); telemetry?.close(); unregisterFlush?.(); live?.close(); stopAdmission?.(); devices?.close(); pageBranches?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); }
+function shutdown() { if (shutDown) return; shutDown = true; stopOperationObservation(); telemetry?.close(); unregisterFlush?.(); live?.close(); stopAdmission?.(); devices?.close(); pageForks?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { stopOperationObservation(); if (event.persisted) void attachment?.suspend().catch(report); else shutdown(); });
 // A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
 window.tendril?.local?.onClose?.(shutdown);

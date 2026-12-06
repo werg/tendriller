@@ -1,4 +1,4 @@
-import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
+import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -24,7 +24,7 @@ const shell = mountAppShell(document.body, {
   menu: [
     { section: 'This call' },
     { label: 'Devices & access', hint: 'Invite people, approve devices', icon: 'devices', run: () => system.open('devices') },
-    { label: 'Versions & branches', hint: 'Try a different layout on a copy', icon: 'branch', run: () => system.open('branches') },
+    { label: 'Versions & forks', hint: 'Try a different layout on a copy', icon: 'branch', run: () => system.open('forks') },
   ],
 });
 const root = el('main', { id: 'call-root' });
@@ -32,7 +32,7 @@ shell.main.append(root);
 
 const SYSTEM = {
   devices: ['Devices & access', 'Everyone admitted to this page can join the call.', '#devices'],
-  branches: ['Versions & branches', 'Try changes on a copy, then bring them back.', '#branches'],
+  forks: ['Versions & forks', 'Try changes on a copy, then bring them back.', '#forks'],
 };
 let autoOpenedDevices = false;
 const system = mountSheet({
@@ -47,7 +47,7 @@ const system = mountSheet({
   },
 });
 
-let attachment, callUi, devices, pageBranches;
+let attachment, callUi, devices, pageForks;
 
 async function connect() {
   try {
@@ -59,7 +59,7 @@ async function connect() {
     });
     const session = attachment.session;
     shell.bindSession?.(session);
-    pageBranches = mountPageBranches({ root: document.querySelector('#branches'), session, configuration });
+    pageForks = mountPageForks({ root: document.querySelector('#forks'), session, configuration });
     window.tendril.application.install(createApplicationBackend(session));
     window.tendril.signals.install(session.signals);
     window.tendril.transport.install(session);
@@ -91,7 +91,7 @@ let shutDown = false;
 function shutdown() {
   if (shutDown) return;
   shutDown = true;
-  pageBranches?.close();
+  pageForks?.close();
   devices?.close();
   void callUi?.dispose();
   void attachment?.detach().catch(() => {});

@@ -11,7 +11,7 @@ import {
 import { attachChildHomeUnlock, takeHomeUnlockFragment } from './home-unlock.mjs';
 import { startTabRtcHost } from './browser-rtc.mjs';
 import { mark, measure, now, replayTimeline, timeline } from './timeline.mjs';
-import { openForkHandoffReceiver } from './browser-branches.mjs';
+import { openForkHandoffReceiver } from './browser-forks.mjs';
 
 export const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile };
@@ -70,7 +70,7 @@ export async function openBrowserOwner(options) {
         const opened = await openOwnerOnce(configured);
         attachChildHomeUnlock(opened.session, globalThis, fragment);
         if (!fragment) offerHomeConnection(opened.session, options.configuration);
-        if (handoff) handoff.complete(await opened.session.branchInfo());
+        if (handoff) handoff.complete(await opened.session.forkInfo());
         const def = options.definition ?? priv?.definition ?? null;
         return def ? Object.freeze({ ...opened, session: bindApplicationSession(opened.session, def) }) : opened;
       } catch (error) {

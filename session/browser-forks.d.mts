@@ -1,5 +1,5 @@
-import type { ApplicationDevice, ApplicationOwnerExtensions, ApplicationSession, BranchInfo } from '@chronolog/peer-session';
-import type { CreatedPageFork } from './branches.mjs';
+import type { ApplicationDevice, ApplicationOwnerExtensions, ApplicationSession, ForkInfo } from '@chronolog/peer-session';
+import type { CreatedPageFork } from './forks.mjs';
 import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
 import type { AuthorityClient, HostApplication } from '../contract/authority.mjs';
 
@@ -31,11 +31,11 @@ export declare function createBrowserPageForkProvider(options: {
   readonly page_url: string; readonly logId: string;
   readonly notice: { readonly status: 'not-requested' | 'announced' | 'rejected' | 'failed'; readonly code?: string };
 }>;
-export declare function openForkHandoffReceiver(configuration?: BrowserForkConfiguration): null | { complete(info: BranchInfo): void; close(): void };
+export declare function openForkHandoffReceiver(configuration?: BrowserForkConfiguration): null | { complete(info: ForkInfo): void; close(): void };
 export declare function receiveBrowserPageFork(options: {
   readonly configuration: BrowserForkConfiguration; readonly device: ApplicationDevice;
   readonly metadata: HostApplication; readonly signal?: AbortSignal;
 }): Promise<CreatedPageFork>;
-export declare function browserBranchExtensions(options: {
+export declare function browserForkExtensions(options: {
   readonly session: ApplicationSession; readonly opened: { readonly peers: AuthorityClient };
 }): ApplicationOwnerExtensions;

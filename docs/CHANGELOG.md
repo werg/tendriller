@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-06-forks-and-partitions"></a>
+
+### 2026-12-06 · [Breaking] Page forks are called forks; partitions are called partitions
+
+Core `0.3.0-rc.17` · Slug `2026-12-06-forks-and-partitions` · Agent broadcast `upgrade/urgent`
+
+Log and page forks no longer share the word "branch" with published branch views: use `tendril --page PAGE forks status|enable|include|close|select`, `@tendriller/core/forks`, `@tendriller/core/browser-forks`, `@tendriller/kit/helpers/forks-view` and `POST _tendril/forks`.
+
+A child log with a signed origin is a fork everywhere. Renamed: the CLI command `branches` (now `forks`), the page route `_tendril/branches` (now `_tendril/forks`), the exports `@tendriller/core/branches` and `@tendriller/core/browser-branches` (now `/forks` and `/browser-forks`), `describePageBranches` (now `describePageForks`, whose list is `forks`), `mountPageBranches` from `@tendriller/kit/helpers/branches-view` (now `mountPageForks` from `helpers/forks-view`), and the fork registry `$branches` (now `$forks`, state `{ forks }`, program `chronolog/forks:registeredForks`). Session methods: `enableForks`, `registerFork`, `setForkStatus`, `previewForkMerge`, `mergeFork`, `exportForkHistory`, `exportForkOperations`, `initializeForkKeys`, `forkInfo`; genesis lineage is `genesis.fork`; error codes are `FORK_*`. Published branch views (`P~<branch>/`, `$publications` branches) and Git branches keep "branch". Consensus contracts and `$admission` name settlement `partition` (`consensusPartitions`), admission schedule entries are epochs (`epochId`), and snapshot headers carry `partition: 'log' | 'public'`. Private control topics are one family: `controlFamilyTopic('reducers' | 'seals' | 'publications', group)`. This unpublished format provides no compatibility aliases.
+
+Reference: [/docs/PAGE_FORKS.md](https://tendriller.dev/docs/PAGE_FORKS.md)
+
 <a id="2026-12-05-pinned-application-programs"></a>
 
 ### 2026-12-05 · [Feature] Pinned application programs and atomic reviewed changes
@@ -357,7 +369,7 @@ Fork pages from the browser or CLI with verifiable Chronolog ancestry, fresh own
 
 All five starter apps include a Forks and branches panel with owner-authorized allocation and recipient-encrypted Worker-to-Worker state transfer. Both modes copy an exact checkpointed state with a signed rewrite; open branches also admit later parent operations against that branch state. The CLI initializes and publishes the same branches with stable private retry records. Branch notices grant no authority: administrators select exact hashes or include a registered child. Merge dry runs execute the real destination policy and reducers, and each merge commits or rejects its complete selected history atomically. Private state, source-scoped secrets and fresh keys remain with authorized participants. Host storage now requires fresh revision 17 resources: public mailbox tombstones retain their verified signed source target, so destination revocation preserves followed operations correctly. Existing namespace data is not converted; deployment configurations must be provisioned for the new baseline before rollout.
 
-Reference: [/docs/PAGE_BRANCHES.md](https://tendriller.dev/docs/PAGE_BRANCHES.md)
+Reference: [/docs/PAGE_FORKS.md](https://tendriller.dev/docs/PAGE_FORKS.md)
 
 <a id="2026-11-29-large-key-groups"></a>
 

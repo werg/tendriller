@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createApplicationSession, openApplicationDevice } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from '../../session/admission.mjs';
-import { createPageFork } from '../../session/branches.mjs';
+import { createPageFork } from '../../session/forks.mjs';
 import * as notes from '../../docs/tutorial/templates/notes/domain.mjs';
 import * as companion from '../../docs/tutorial/templates/session/domain.mjs';
 import * as calls from '../../test/fixtures/templates/call/domain.mjs';

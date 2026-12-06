@@ -116,9 +116,9 @@ Fix `checkoutSourceToDirectory` (`tools/cli/lib/source-git.mjs`) to match standa
 
 #### Fork remotes actually wired up
 
-- Record `sourcePageUrl: sourcePage.page_url` in `fork.json` inside `forkWorkspacePage` (`tools/cli/lib/page-branches.mjs`).
+- Record `sourcePageUrl: sourcePage.page_url` in `fork.json` inside `forkWorkspacePage` (`tools/cli/lib/page-forks.mjs`).
 - In `tendril source checkout` and `tendril source remotes`, read `upstreamUrl` from `fork.json` (`sourcePageUrl ?? parentUrl`) with fallback to `tendril.json`’s `upstreamUrl`.
-- Query `describePageBranches(session)` (`$branches`) and resolve known child forks (matching workspace pages by `logId` or metadata URLs) into `forkRemotes`, configured with `remote.<name>.vcs = tendril` + real HTTPS URL.
+- Query `describePageForks(session)` (`$forks`) and resolve known child forks (matching workspace pages by `logId` or metadata URLs) into `forkRemotes`, configured with `remote.<name>.vcs = tendril` + real HTTPS URL.
 
 #### Branch-scoped, auto-fetched conflict refs
 
@@ -184,7 +184,7 @@ Tendriller now clearly distinguishes two orthogonal concepts:
 
 | Mechanism | Underlying Log / State | Purpose |
 | --- | --- | --- |
-| **Page Fork (`$branches`, `tendril page fork`)** | **Separate** Chronolog log & keys | Divergent data, independent copy, or sandboxed tryout |
+| **Page Fork (`$forks`, `tendril page fork`)** | **Separate** Chronolog log & keys | Divergent data, independent copy, or sandboxed tryout |
 | **Published Branch View (`source` + `$publications`)** | **Same** Chronolog log & state | Different UIs, role-tailored companions, or personal views over the exact same shared data |
 
 Every branch in `source` (e.g. `main`, `supervisor`, `field`, `alice`) can have its own independently built, signed, verifiable `$publications` release served live by the Tendriller host.
@@ -442,6 +442,6 @@ Update `AGENTS.md`, `agent.md`, `docs/SELF_HOSTED_SOURCE.md`, `docs/BUILD_AN_APP
 | Phase | Deliverables | Repo(s) |
 | --- | --- | --- |
 | **Phase 1: Chronolog Reducer Upgrades** | (a) `chronolog/source`: return `opId` on `refs`, branch-scoped `refs/conflicts/<branch>/<short-opId>`, enforce `expectedOldSha` when `cas: true` with `force: true`, add `tags` table for lossless annotated tags, check `$publications` branch `write` policy on ref updates. (b) `chronolog/publications` v2: branch-keyed releases/history, `BranchPolicy` (`read`/`write`/`owner`), `configureBranch`, `deleteBranch`, `setDefaultBranch`, `routes`, branch-scoped `publish`/`rollback`, reject reserved top-level paths (`_tendril`, `_publications`, `~*`) in `validPublicationPath`. Revendor into Tendriller. | `chronolog` → revendor in `tendriller` |
-| **Phase 2: Git Remote DX & Unified Publish** | `tendril::` / `vcs = tendril` URLs, `tendril.workspace` config, `tendril git` wrapper, public `openRead` read-only `list`/`fetch` via `_tendril/cas` (`casMirrorContentSource`), commit-based `publishFromCommit` (fix `pageBuildPlan` and reserved-path checks in `page-derivation.mjs`/`contract/paths.mjs`/`pack.mjs`), `git push -o publish` + `dry-run` + `cas` + `verbosity`/`progress`, proper `checkout` tracking refs + conflict refspec, `fork.json` `sourcePageUrl` + `$branches` remotes, incremental `exportGit`/`importGit`, `openGitObjects` hardening, mirror fixes, CLI/MCP `delete-ref`/`default-branch`, real-`git` E2E tests. | `tendriller` (`tools/cli/`, `session/`, `contract/`) |
+| **Phase 2: Git Remote DX & Unified Publish** | `tendril::` / `vcs = tendril` URLs, `tendril.workspace` config, `tendril git` wrapper, public `openRead` read-only `list`/`fetch` via `_tendril/cas` (`casMirrorContentSource`), commit-based `publishFromCommit` (fix `pageBuildPlan` and reserved-path checks in `page-derivation.mjs`/`contract/paths.mjs`/`pack.mjs`), `git push -o publish` + `dry-run` + `cas` + `verbosity`/`progress`, proper `checkout` tracking refs + conflict refspec, `fork.json` `sourcePageUrl` + `$forks` remotes, incremental `exportGit`/`importGit`, `openGitObjects` hardening, mirror fixes, CLI/MCP `delete-ref`/`default-branch`, real-`git` E2E tests. | `tendriller` (`tools/cli/`, `session/`, `contract/`) |
 | **Phase 3: Server Branch Serving, ACLs & Invites** | `STORAGE_SCHEMA_REVISION = 18` (`branch_versions`, `versions.branch`, `links.default_branch`, `guest_accounts.default_branch`, `agent_grants.default_branch`), `P~<branch>/` routing & participant default resolution (`cfg.base = P` + separate `branch.base`), branch read ACL checks across file/pinned/CAS-tree serving (`cas-mirror.ts`), branch-safe GC, branch-aware `_tendril/info` + `runtime/src/sw.ts` `latestByBranch`, fix `./_tendril/` fallback in `public-starter-bar.mjs`, `_tendril/manage` Branches UI, CLI/MCP branch policy/route/invite commands, server & Playwright E2E tests. | `tendriller` (`server/`, `runtime/`, `tools/cli/`, `contract/`) |
 | **Phase 4: Docs, Kit, Contract & Cookbooks** | `@tendriller/kit` `sessionBranch` + `mountBranchSwitcher`, update `AGENTS.md`, `agent.md`, `docs/SELF_HOSTED_SOURCE.md`, `docs/BUILD_AN_APP.md`, `docs/MULTIPARTICIPANT.md`, `docs/APP_PATTERNS.md`, `docs/SECURITY_SCENARIOS.md`, `docs/CAPABILITIES.md`, run `npm run contract:generate`, `npm run check:release`, add release changelog entry, and update affected cookbooks in `../tendriller-contrib/cookbooks`. | `tendriller` + `tendriller-contrib` |

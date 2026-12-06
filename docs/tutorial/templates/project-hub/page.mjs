@@ -6,7 +6,7 @@ import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-elemen
 import { liveViewKey, liveViewStorage, persistedSnapshot, syncState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
-import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
+import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountBranchSwitcher } from '@tendriller/kit/helpers/branch-view';
 import { createPageRouter } from '@tendriller/kit/helpers/router';
 import { MARKDOWN_STYLE, renderMarkdown } from '@tendriller/kit/helpers/markdown';
@@ -40,7 +40,7 @@ const profileId = browserProfileId(configuration.applicationId);
 const { storage, viewId } = openPageStorage({ profileId });
 const viewKey = liveViewKey('project-hub');
 
-let session, attachment, live, devices, pageBranches, branchSwitcher, mobileBranchSwitcher, tunnelWatcher, upstreamBanner;
+let session, attachment, live, devices, pageForks, branchSwitcher, mobileBranchSwitcher, tunnelWatcher, upstreamBanner;
 let hub = null, feed = { messages: [], activity: [], rooms: {}, receipts: {} };
 let liveTunnels = [];
 let admittedMembers = new Map(), myAccountId = null;
@@ -1989,7 +1989,7 @@ async function connect() {
       }
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
-    pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
+    pageForks = mountPageForks({ root: $('#forks'), session, configuration });
     branchSwitcher = mountBranchSwitcher($('#branch-switcher-slot'), { label: 'UI Branch' });
     mobileBranchSwitcher = mountBranchSwitcher($('#mobile-branch-slot'), { label: 'UI Branch' });
     live = createLiveView(session, deriveHubView, {
@@ -2078,7 +2078,7 @@ function shutdown() {
   mobileBranchSwitcher?.unmount?.();
   live?.close?.();
   devices?.close?.();
-  pageBranches?.close?.();
+  pageForks?.close?.();
   void attachment?.detach?.().catch(() => {});
 }
 window.addEventListener('pagehide', ev => { if (ev.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });

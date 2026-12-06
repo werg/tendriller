@@ -11,8 +11,8 @@ import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
 import { ensureDeclaredGroups } from '@tendriller/core/groups';
-import { initializePageFork, initializePageForkPublications, initializePageForkSource } from '@tendriller/core/branches';
-import { browserBranchExtensions } from '@tendriller/core/browser-branches';
+import { initializePageFork, initializePageForkPublications, initializePageForkSource } from '@tendriller/core/forks';
+import { browserForkExtensions } from '@tendriller/core/browser-forks';
 import { createBlueprintOwnerExtensions } from '@tendriller/core/blueprint';
 import { collectDecryptedPublications, openPrivateRelease } from '@tendriller/core/private-publication';
 import { recoverPublicationAsset, releaseBlobRefs } from '@tendriller/core/publication-blobs';
@@ -165,7 +165,7 @@ export function servePageWorker({
             if (reducerHost) session.signal.addEventListener('abort', () => { void reducerHost.close(); }, { once: true });
             mark('worker:materialized-cache', { hits: session.materializedCacheHits ?? null });
             if (opened.forkPending) {
-              await session.initializeBranchKeys(opened.groupEpochKeys, { operationId: `fork-key-${opened.originHash}` });
+              await session.initializeForkKeys(opened.groupEpochKeys, { operationId: `fork-key-${opened.originHash}` });
               await initializePageForkSource(session, opened);
               await initializePageForkPublications(session, opened);
               // Both the exact origin and private data are durable locally
@@ -325,7 +325,7 @@ export function servePageWorker({
               pubRecoveryExtension,
               privatePubExtension,
               groupsEnsureExtension,
-              browserBranchExtensions({ session, opened }),
+              browserForkExtensions({ session, opened }),
               createBlueprintOwnerExtensions(session, { wasmModule }),
               ...(Array.isArray(custom) ? custom : custom ? [custom] : []),
             ];

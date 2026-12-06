@@ -906,7 +906,7 @@ async function initializeGenesis(
       if (Object.keys(proof.payload).sort().join(',')!=='applicationId,logId,pageId,scope' ||
           Object.entries(expected).some(([key,value])=>proof.payload[key]!==value) ||
           homeSetup.pageId!==t.tid || homeSetup.applicationId!==selectedApplication(t).id ||
-          !genesis.privateLog || genesis.branch || !validHomeOutbox(outboxPolicyOf(genesis)) || !validHomeAuthorityPolicy(homeSetup,authorityPolicyOf(genesis),proof.signer)) throw new Error('Home binding mismatch');
+          !genesis.privateLog || genesis.fork || !validHomeOutbox(outboxPolicyOf(genesis)) || !validHomeAuthorityPolicy(homeSetup,authorityPolicyOf(genesis),proof.signer)) throw new Error('Home binding mismatch');
       const admission=genesis.initialTopics.$admission as {members?:KeyedMap<{publicKey:string;subject?:string;reader?:boolean;writer?:boolean;administrator?:boolean}>};
       const members=keyedMapEntries(admission?.members ?? {});
       if (members.length!==1 || members[0]![0]!==proof.signer || members[0]![1].publicKey!==proof.signer ||

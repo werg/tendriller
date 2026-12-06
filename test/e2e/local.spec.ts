@@ -435,8 +435,8 @@ test('a publication whose app cannot initialize this browser\'s page data gets a
       }};
     ` }, alias: { '@tendriller/core/peers': join(process.cwd(), 'dist/sdk/peers.mjs'),
       '@tendriller/core/authority': join(process.cwd(), 'dist/sdk/authority.mjs'),
-      '@tendriller/core/branches': join(process.cwd(), 'dist/sdk/session/branches.mjs'),
-      '@tendriller/core/browser-branches': join(process.cwd(), 'dist/sdk/session/browser-branches.mjs'),
+      '@tendriller/core/forks': join(process.cwd(), 'dist/sdk/session/forks.mjs'),
+      '@tendriller/core/browser-forks': join(process.cwd(), 'dist/sdk/session/browser-forks.mjs'),
       '@tendriller/core/groups': join(process.cwd(), 'dist/sdk/session/groups.mjs'),
       '@tendriller/core/home-sharing': join(process.cwd(), 'dist/sdk/session/home-sharing.mjs'),
       '@tendriller/core/home-unlock': join(process.cwd(), 'dist/sdk/session/home-unlock.mjs'),

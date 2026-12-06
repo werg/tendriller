@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import * as peer from '@chronolog/peer-session';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
-import { createPageFork, encodePageFork, initializePageFork } from '../../session/branches.mjs';
+import { createPageFork, encodePageFork, initializePageFork } from '../../session/forks.mjs';
 import { authorityRecord } from '../../contract/authority.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));

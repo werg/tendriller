@@ -89,7 +89,7 @@ test('Home custom $admission, $publications, home, and homeAccess reducers enfor
       },
     ],
     privateLog: false,
-    enableBranches: true,
+    enableForks: true,
     fuel: 'metered',
     admission: {
       hostKey: hostId.publicKey,

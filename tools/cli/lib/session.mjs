@@ -304,23 +304,23 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     }
     return session.simulate({ updates: [{ topic: target, input: jsonInput(args[1] ?? '{}') }] });
   }
-  if (command === 'branches') {
+  if (command === 'forks') {
     const action = args[0] ?? 'status';
     if (action === 'status') {
-      const { describePageBranches } = await import('@tendriller/core/branches');
-      return describePageBranches(session);
+      const { describePageForks } = await import('@tendriller/core/forks');
+      return describePageForks(session);
     }
     if (action === 'enable') {
-      const result = await session.enableBranches(identity(options));
+      const result = await session.enableForks(identity(options));
       const operation = result?.operation ?? result;
       return typeof operation?.inspect === 'function' ? observe(operation, options, signal) : result;
     }
-    if (!['include', 'close', 'select'].includes(action)) throw Error('Use branches status|enable|include|close|select');
-    const logId = required(args[1], 'the registered branch log hash');
-    if (!/^[0-9a-f]{64}$/u.test(logId)) throw Error('Supply a 64-hex branch log hash.');
+    if (!['include', 'close', 'select'].includes(action)) throw Error('Use forks status|enable|include|close|select');
+    const logId = required(args[1], 'the registered fork log hash');
+    if (!/^[0-9a-f]{64}$/u.test(logId)) throw Error('Supply a 64-hex fork log hash.');
     const opIds = action === 'select' ? String(required(options.operations, '--operations with comma-separated original operation hashes')).split(',').map(id => id.trim()).filter(Boolean) : undefined;
     if (opIds && (!opIds.length || opIds.length > 1024 || opIds.some(id => !/^[0-9a-f]{64}$/u.test(id)))) throw Error('Select 1–1024 original 64-hex operation hashes.');
-    const operation = await session.setBranchStatus({ action, logId, ...(opIds ? { opIds: [...new Set(opIds)].sort() } : {}) }, identity(options));
+    const operation = await session.setForkStatus({ action, logId, ...(opIds ? { opIds: [...new Set(opIds)].sort() } : {}) }, identity(options));
     return observe(operation, options, signal);
   }
   if (command === 'blueprint') {

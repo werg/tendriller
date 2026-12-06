@@ -2,7 +2,7 @@
 // Works on any public read-only starter (`openRead && !openWrite`), any live public page,
 // and any hosted ephemeral fork (`configuration.expiresAt`).
 import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
-import { createBrowserPageForkProvider } from '@tendriller/core/browser-branches';
+import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
 import { casMirrorContentSource, createSourceRepo } from '@tendriller/core/source';
 
 const escapeHtml = value => String(value ?? '')

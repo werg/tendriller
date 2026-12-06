@@ -640,14 +640,14 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     themeColor: t.db.get<string | null>("theme_color", null), icon: t.db.get<string | null>("icon", null) });
 
   const linkView = linkId ? t.db.get<string | null>(`link_view:${linkId}`, null) : null;
-  const branchInfo = buildBranchInfo(t, control, principal, base, activeBranch);
+  const forkInfo = buildBranchInfo(t, control, principal, base, activeBranch);
 
   if (!file) {
     if (rest === "") {
       headers.set("Content-Type", "text/html; charset=utf-8");
       headers.delete("X-Tendril-Publication");
       headers.set("Cache-Control", "no-store");
-      const html = injectRuntime(holdingPage(t.db.get("name", "Tendril")), { id: t.tid, base, version, application, branch: branchInfo, peerBootstrap: introductions(), documentPath: null, features: t.features(), publication: null, viewerRole: role, ...(linkView ? { defaultView: linkView } : {}), branding: branding() });
+      const html = injectRuntime(holdingPage(t.db.get("name", "Tendril")), { id: t.tid, base, version, application, branch: forkInfo, peerBootstrap: introductions(), documentPath: null, features: t.features(), publication: null, viewerRole: role, ...(linkView ? { defaultView: linkView } : {}), branding: branding() });
       return new Response(html, { headers });
     }
     return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" } });
@@ -698,7 +698,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   const peers = introductions();
   const features = t.features();
   const config = {
-    id: t.tid, base, version, application, branch: branchInfo, peerBootstrap: peers, documentPath: path, features, publication: pubManifest,
+    id: t.tid, base, version, application, branch: forkInfo, peerBootstrap: peers, documentPath: path, features, publication: pubManifest,
     broadcastKeys,
     ...(bcSummary.activeCount > 0 ? { broadcastLatestSeq: bcSummary.latestSeq } : {}),
     viewerRole: role,

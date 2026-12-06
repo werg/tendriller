@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-06-forks-and-partitions",
+  "date": "2026-12-06",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "Page forks are called forks; partitions are called partitions",
+  "summary": "Log and page forks no longer share the word \"branch\" with published branch views: use `tendril --page PAGE forks status|enable|include|close|select`, `@tendriller/core/forks`, `@tendriller/core/browser-forks`, `@tendriller/kit/helpers/forks-view` and `POST _tendril/forks`.",
+  "body": "A child log with a signed origin is a fork everywhere. Renamed: the CLI command `branches` (now `forks`), the page route `_tendril/branches` (now `_tendril/forks`), the exports `@tendriller/core/branches` and `@tendriller/core/browser-branches` (now `/forks` and `/browser-forks`), `describePageBranches` (now `describePageForks`, whose list is `forks`), `mountPageBranches` from `@tendriller/kit/helpers/branches-view` (now `mountPageForks` from `helpers/forks-view`), and the fork registry `$branches` (now `$forks`, state `{ forks }`, program `chronolog/forks:registeredForks`). Session methods: `enableForks`, `registerFork`, `setForkStatus`, `previewForkMerge`, `mergeFork`, `exportForkHistory`, `exportForkOperations`, `initializeForkKeys`, `forkInfo`; genesis lineage is `genesis.fork`; error codes are `FORK_*`. Published branch views (`P~<branch>/`, `$publications` branches) and Git branches keep \"branch\". Consensus contracts and `$admission` name settlement `partition` (`consensusPartitions`), admission schedule entries are epochs (`epochId`), and snapshot headers carry `partition: 'log' | 'public'`. Private control topics are one family: `controlFamilyTopic('reducers' | 'seals' | 'publications', group)`. This unpublished format provides no compatibility aliases.",
+  "docs_url": "/docs/PAGE_FORKS.md",
+  "broadcast": true,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

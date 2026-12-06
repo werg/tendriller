@@ -58,7 +58,7 @@ details.devices{background:transparent;border:1px solid transparent;border-radiu
 details.devices[open]{background:var(--surface-1);border-color:var(--border);padding:14px 18px}
 details.devices summary{cursor:pointer;font-weight:600;font-size:.84rem;color:var(--text-secondary);list-style-position:inside}
 details.devices summary:hover{color:var(--text-primary)}
-#devices,#branches{border:0;padding:8px 0 0;margin:0}
+#devices,#forks{border:0;padding:8px 0 0;margin:0}
 @media(max-width:860px){
  /* Phone: the runtime's Page options dock (Talk + options) sits in a reserved slot at the tab bar's
     right end, so it never floats over questions, the chart's data table or the chat composer. */
@@ -96,7 +96,7 @@ details.devices summary:hover{color:var(--text-primary)}
   <div class="layout"><div class="column" id="main-column"></div><div class="column chat-column" id="chat-column"></div></div>
   <footer class="admin-footer" data-tab="now">
     <details class="devices"><summary>Devices and access</summary><section id="devices"><p role="status">Opening this device…</p></section></details>
-    <details class="devices"><summary>Forks and branches</summary><section id="branches"><p role="status">Opening branch tools…</p></section></details>
+    <details class="devices"><summary>Forks</summary><section id="forks"><p role="status">Opening fork tools…</p></section></details>
   </footer>
 </main>
 <script type="module" src="./page.mjs"></script></body></html>

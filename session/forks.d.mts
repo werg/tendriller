@@ -1,4 +1,4 @@
-import type { ApplicationSession, ApplicationDevice, CreatedLogBranch, JsonValue, SessionCasNode } from '@chronolog/peer-session';
+import type { ApplicationSession, ApplicationDevice, CreatedLogFork, JsonValue, SessionCasNode } from '@chronolog/peer-session';
 import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
 import type { AuthorityClient } from '../contract/authority.mjs';
 import type { OwnerGrant, SignalPolicyPreset } from './admission.mjs';
@@ -15,7 +15,7 @@ export interface PageForkPublicationSeed {
   readonly retainKey: string;
   readonly files: readonly PrivateReleaseInputFile[];
 }
-export interface CreatedPageFork extends CreatedLogBranch {
+export interface CreatedPageFork extends CreatedLogFork {
   readonly privatePublicationSeeds?: readonly PageForkPublicationSeed[];
   readonly sourceSeeds?: readonly {
     readonly topic: string;
@@ -93,11 +93,11 @@ export declare function mergePages(source: ApplicationSession | WorkerApplicatio
   readonly signal?: AbortSignal;
 }): Promise<{
   readonly dryRun: boolean;
-  readonly source: Awaited<ReturnType<ApplicationSession['branchInfo']>>;
-  readonly destination: Awaited<ReturnType<typeof describePageBranches>>;
+  readonly source: Awaited<ReturnType<ApplicationSession['forkInfo']>>;
+  readonly destination: Awaited<ReturnType<typeof describePageForks>>;
   readonly operations: Awaited<ReturnType<typeof previewPageMerge>>['rows'];
-  readonly preview?: Awaited<ReturnType<ApplicationSession['previewBranchMerge']>>;
-  readonly result?: Awaited<ReturnType<ApplicationSession['mergeBranch']>>;
+  readonly preview?: Awaited<ReturnType<ApplicationSession['previewForkMerge']>>;
+  readonly result?: Awaited<ReturnType<ApplicationSession['mergeFork']>>;
 }>;
 /** The lower-level primitive under forkPage. The result contains private CAS and the fresh child key; retain it privately. */
 export declare function createPageFork(source: ApplicationSession | WorkerApplicationSession, options: PageForkOptions): Promise<CreatedPageFork>;
@@ -105,9 +105,9 @@ export declare function validatePageFork(value: unknown): CreatedPageFork;
 /** Contains private application data and child epoch keys. Encrypt before transmission. */
 export declare function encodePageFork(prepared: CreatedPageFork): Uint8Array;
 export declare function decodePageFork(bytes: Uint8Array): CreatedPageFork;
-/** After initializeBranchKeys, publish the exact retained private UI using child keys; safe to retry. */
+/** After initializeForkKeys, publish the exact retained private UI using child keys; safe to retry. */
 export declare function initializePageForkPublications(session: ApplicationSession | WorkerApplicationSession, prepared: CreatedPageFork): Promise<PublishedPrivateRelease[]>;
-/** Restore verified source history under destination content keys after initializeBranchKeys. */
+/** Restore verified source history under destination content keys after initializeForkKeys. */
 export declare function initializePageForkSource(session: ApplicationSession | WorkerApplicationSession, prepared: CreatedPageFork): Promise<{ topic: string; refs: number; objects: number }[]>;
 export declare function initializePageFork(options: {
   readonly store: ApplicationDevice['store'];
@@ -128,7 +128,7 @@ export declare function initializePageFork(options: {
   readonly deferredControlOps?: readonly { readonly kind: 'history' | 'excluded'; readonly opId: string }[] }>;
 /** Split control `pendingDependencies` into needed CAS hashes and ops waiting on history or excluded by a checkpoint; an unknown kind throws. */
 export declare function controlDependencies(pending: readonly string[]): { readonly hashes: string[]; readonly waiting: { readonly kind: 'history' | 'excluded'; readonly opId: string }[] };
-export declare function describePageBranches(session: ApplicationSession | WorkerApplicationSession): Promise<{
+export declare function describePageForks(session: ApplicationSession | WorkerApplicationSession): Promise<{
   readonly logId: string;
   readonly rootLogId: string;
   readonly parentLogId?: string;
@@ -139,13 +139,13 @@ export declare function describePageBranches(session: ApplicationSession | Worke
   readonly privateLog: boolean;
   readonly enabled: boolean;
   readonly sourceCheckpoint?: JsonValue;
-  readonly branches: readonly JsonValue[];
+  readonly forks: readonly JsonValue[];
   readonly logTargets: JsonValue | null;
 }>;
 export declare function previewPageMerge(source: ApplicationSession | WorkerApplicationSession, options?: { readonly opIds?: readonly string[] }): Promise<{
-  readonly source: Awaited<ReturnType<ApplicationSession['branchInfo']>>;
+  readonly source: Awaited<ReturnType<ApplicationSession['forkInfo']>>;
   readonly operations: readonly Uint8Array[];
-  readonly history: Awaited<ReturnType<ApplicationSession['exportBranchHistory']>>;
+  readonly history: Awaited<ReturnType<ApplicationSession['exportForkHistory']>>;
   readonly rows: readonly {
     readonly opId: string; readonly operationId: string; readonly author: string;
     readonly authorTimestampMs: string; readonly logId: string; readonly topics: readonly string[]; readonly historyRef?: string;

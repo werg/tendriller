@@ -299,8 +299,8 @@ sync-v3 CBOR by `readHistoryManifest`).
   notes, toward the host's 256-op archive segments). Invariants: `mcp-reads-consistent`,
   `hosted-cpu-budget-clean` and, at heal, `mcp-converges`. The harness cannot force a mailbox eviction or
   the CPU-budget marker in the packed host; host restarts and archive segments are what it can drive.
-- `--preset forks`: `fork.create` (`branches enable` once, `page fork --announce --no-publish` of the open
-  page, `branches include` of the child), `fork.edit` (agent notes on a fork, beside parent edits) and
+- `--preset forks`: `fork.create` (`forks enable` once, `page fork --announce --no-publish` of the open
+  page, `forks include` of the child), `fork.edit` (agent notes on a fork, beside parent edits) and
   `fork.merge` (`page merge --dry-run`, then the merge), plus `source.publish` (`source publish --from-dir`
   of the open page's folder with a signed derivation; the served release is re-derived with `derive`).
   Invariants: `fork-bootstrap`, `merge-matches-model`, `served-release-is-derived` and, at heal,

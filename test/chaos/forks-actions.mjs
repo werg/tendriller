@@ -1,6 +1,6 @@
 // Pure parts of the fork and merge actions (the `forks` preset; executors in forks.mjs). Forks are
 // made from the fixture's open page, where the agent program is the administrator (it can enable
-// branching, announce a fork and include it), and whose history the hosted and open presets push into
+// forking, announce a fork and include it), and whose history the hosted and open presets push into
 // the archive. Each fork is a closed (private) page with the parent's state as its starter; the agent
 // program creates, serves and edits it. A merge imports the fork's own operations into the parent in
 // one atomic history inclusion.
