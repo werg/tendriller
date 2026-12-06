@@ -890,7 +890,7 @@ export function createAdmission(session, {
   peers, wrapKey = session.device?.wrapKey, store, subject = 'device', now = () => Date.now(),
   // When this controller contacts the host is the session's sync scheduler's (`sync-scheduler.mjs`):
   // it owns the `control` and `admissions` scopes. A waiting device's rounds are the scheduler's
-  // bounded `awaiting` fallback (1 s doubling to 5 s for two minutes, then once a minute;
+  // bounded `awaiting` fallback (1 s doubling to 5 s for two minutes, then once a minute, after 15 minutes every 5 min;
   // `awaitingFallbackDelay`), shared with participation's. `waitingIntervalMs` (and, once a host
   // push was observed, `pushedWaitingIntervalMs`) replace that schedule by a fixed one (tests;
   // 0: none). Members never poll: an idle page makes no host requests (`memberIntervalMs` > 0 is
@@ -946,6 +946,13 @@ export function createAdmission(session, {
   let removalSyncs = 0;
   let mailboxRefusedAsRemoved = false;
   let known = new Set((roster().members ?? []).filter(m => m.reader || m.writer || m.administrator).map(m => m.publicKey));
+  // Membership notices ("new device signed in", "removed") compare against a baseline. A device
+  // that opens as a member has one (its stored roster). A device that is not a member yet (a new
+  // browser, or the same browser at the page's other origin) learns the existing members only as
+  // it catches up: announcing them would greet every sign-in with "new device" notices for the
+  // owner's own devices and agent. Its baseline is taken silently from the first completed
+  // control sync after which it is a member.
+  let membershipBaselined = wasMember && !removedOnLog();
   let seenPending = new Set();
   let seenRejected = new Set();
   // Genesis `$admission.members` is a map keyed (and canonically sorted) by public key, so
@@ -1120,6 +1127,18 @@ export function createAdmission(session, {
     for (const listener of listeners) { try { listener(state); } catch {} }
   };
   const notice = value => {
+    // One device is announced once: the admitting device's notice (with label and route) and
+    // membership observation of the same admission merge, keeping the richer one in place.
+    if (value.kind === 'new-device') {
+      const index = notices.findIndex(n => n.kind === 'new-device' && n.publicKey === value.publicKey && now() - n.at < 60_000);
+      if (index >= 0) {
+        if (value.label === undefined && value.via === undefined) return;
+        const merged = Object.freeze({ ...notices[index], ...value });
+        notices = notices.map((n, i) => i === index ? merged : n);
+        onEvent(merged);
+        return;
+      }
+    }
     const entry = Object.freeze({ id: randomHex(8), at: now(), ...value });
     notices = [...notices, entry].slice(-20);
     onEvent(entry);
@@ -1534,9 +1553,14 @@ export function createAdmission(session, {
     await Promise.all([delivering, changed ? syncWithHost() : undefined]);
   }
 
-  function observeMembership() {
+  function observeMembership({ controlSynced = false } = {}) {
     const list = (roster().members ?? []).filter(m => m.reader || m.writer || m.administrator);
     const current = new Set(list.map(m => m.publicKey));
+    if (!membershipBaselined) {
+      known = current;
+      if (current.has(identity.publicKey)) { wasMember = true; if (controlSynced) membershipBaselined = true; }
+      return;
+    }
     for (const m of list) if (!known.has(m.publicKey) && m.publicKey !== identity.publicKey) {
       // A passkey keyring is not a device: its notice says passkey unlock was set up.
       notice(isKeyringMember(m) ? { kind: 'passkey-added', publicKey: m.publicKey } : { kind: 'new-device', publicKey: m.publicKey });
@@ -1565,7 +1589,7 @@ export function createAdmission(session, {
         attesting ?? undefined,
       ]);
       if (synced.status === 'rejected') throw synced.reason;
-      observeMembership();
+      observeMembership({ controlSynced: scopes.has('control') });
       const me = session.isMember(identity.publicKey);
       if (!me && attested.status === 'rejected') throw attested.reason;
       const hasCurrentKey = !session.genesis.privateLog || session.currentEpoch() < 0 || session.hasEpochKey(session.currentEpoch());

@@ -513,3 +513,25 @@ test('an administrator uploads the admissions it signed before the org-group rea
     probe.slow = false;
   } finally { await w.close(); }
 });
+
+test('a newly admitted device announces no existing members as new devices; a later admission still is', async () => {
+  const w = await world();
+  try {
+    const signer = await createSigningIdentity();
+    const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer });
+    const first = await w.participant({ principal: owner });
+    await until(() => first.admission.state.phase === 'admitted', 'first browser admitted');
+    // The owner signs in on another browser (or the same browser at the page's other origin).
+    const second = await w.participant({ principal: owner });
+    await until(() => second.admission.state.phase === 'admitted', 'second browser admitted');
+    await second.admission.refresh();
+    const announced = () => second.admission.state.notices.filter(n => n.kind === 'new-device').map(n => n.publicKey);
+    assert.deepEqual(announced(), [], 'the agent and the first browser existed before this device joined');
+    // A device admitted after this one joined is announced.
+    const third = await w.participant({ principal: owner });
+    await until(() => third.admission.state.phase === 'admitted', 'third browser admitted');
+    await until(async () => { await second.admission.refresh(); return announced().includes(third.device.identity.publicKey); }, 'second browser saw the third');
+    assert.deepEqual(announced(), [third.device.identity.publicKey]);
+    assert.ok(agent.admission.state.notices.some(n => n.kind === 'new-device' && n.publicKey === second.device.identity.publicKey), 'the admitting agent still announces it');
+  } finally { await w.close(); }
+});

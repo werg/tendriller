@@ -275,7 +275,7 @@ export function participateApplication(session, {
   // `advertising` belongs to one peer run: a pause or demotion drops it (`stopPeerLoops`), so a run
   // that resumes while a paused run's request is still unwinding starts its own instead of
   // joining one whose signal is already aborted. A failed advertisement is retried by a
-  // scheduler task after the one backoff policy (1 s doubling to 60 s, Retry-After first).
+  // scheduler task after the one backoff policy (1 s doubling to 5 min, Retry-After first).
   function recheckAdvertisement() {
     if (advertiseHoldUntil > scheduler.now()) return;
     if (advertising) { advertiseRenewed = true; return; }
