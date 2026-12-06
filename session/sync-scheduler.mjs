@@ -13,8 +13,14 @@
  *   (`control`, `admissions`), then its tail (`mailbox`, `directory`, `checkpoint`). The tail
  *   may still run while the next round's critical part starts: control and admissions never
  *   wait behind a long mailbox reconcile.
- * - One backoff policy. A handler that throws backs its scopes off: 1 s doubling to 60 s, never
- *   sooner than the host's Retry-After (`cause.retryAfterMs`); success resets it.
+ * - One backoff policy. A handler that throws backs its scopes off: 1 s doubling to 5 min, never
+ *   sooner than the host's Retry-After (`cause.retryAfterMs`); only success resets the failure
+ *   count. `resetBackoff()` (a reconnect, a woken page) retries at once but keeps the count, so
+ *   a client whose every reconnect fails again still backs off further each time.
+ * - A failure no retry can cure (`isPermanentSyncFailure`: this build cannot run the log's
+ *   pinned runtime, or the cause says `permanent: true`) parks its scopes for 15 min doubling to
+ *   6 h. Pushes, fallbacks and `resetBackoff()` do not wake a parked scope; only success,
+ *   `resetBackoff({ permanent: true })` or a new session does.
  * - Bounded fallbacks replace polls (`fallback(name, ...)`): e.g. while this device awaits its
  *   admission, control and admissions every 1 → 5 s for two minutes, then once a minute
  *   (`awaitingFallbackDelay`). Fallbacks pause while hidden (`setVisible(false)`); becoming
@@ -37,7 +43,25 @@ const LANES = Object.freeze([
   Object.freeze({ name: 'checkpoint', scopes: Object.freeze(['checkpoint']), after: null }),
 ]);
 const LANE_OF = new Map(LANES.flatMap(lane => lane.scopes.map(scope => [scope, lane.name])));
-export const SYNC_BACKOFF = Object.freeze({ minMs: 1000, maxMs: 60_000, maxRetryAfterMs: 300_000 });
+export const SYNC_BACKOFF = Object.freeze({ minMs: 1000, maxMs: 300_000, maxRetryAfterMs: 300_000 });
+/** Parked scopes: a failure that retrying cannot cure waits 15 min doubling to 6 h. */
+export const PERMANENT_BACKOFF = Object.freeze({ minMs: 15 * 60_000, maxMs: 6 * 3_600_000 });
+const PERMANENT_CODES = new Set(['UNSUPPORTED_REDUCER_RUNTIME', 'unsupported_reducer_runtime']);
+
+/** True for a failure that no retry with this build can cure (walks `cause` chains). */
+export function isPermanentSyncFailure(cause) {
+  for (let error = cause, depth = 0; error && typeof error === 'object' && depth < 4; error = error.cause, depth++) {
+    if (error.permanent === true) return true;
+    if (PERMANENT_CODES.has(String(error.code ?? '')) || PERMANENT_CODES.has(String(error.error?.code ?? ''))) return true;
+    if (typeof error.message === 'string' && /\bUNSUPPORTED_REDUCER_RUNTIME\b|\bunsupported_reducer_runtime\b/.test(error.message)) return true;
+  }
+  return false;
+}
+
+/** The parked delay after `failures` consecutive permanent failures (1-based). */
+export function permanentBackoffDelay(failures) {
+  return Math.min(PERMANENT_BACKOFF.maxMs, PERMANENT_BACKOFF.minMs * 2 ** Math.max(0, Math.min(failures - 1, 16)));
+}
 export const COALESCE_MS = 250;
 
 /** The delay after `failures` consecutive failures (1-based): 1 s doubling to 60 s, Retry-After first. */
@@ -64,10 +88,12 @@ export function jitteredBackoff(failures, { retryAfterMs = 0, minMs = SYNC_BACKO
 /**
  * Delay before the next round of a device awaiting admission: 1 s doubling to 5 s during the
  * first two minutes of waiting (an agent or online member admits within seconds), then 60 s (a
- * device waiting for a human's approval, or a forgotten tab; the discovery push still carries
- * the fast path). `count` rounds were scheduled before.
+ * device waiting for a human's approval), and after 15 minutes 5 min (a forgotten tab must not
+ * cost a host round a minute all day; the discovery push still carries the fast path).
+ * `count` rounds were scheduled before.
  */
 export function awaitingFallbackDelay(count, waitedMs) {
+  if (waitedMs >= 900_000) return 300_000;
   return waitedMs >= 120_000 ? 60_000 : Math.min(5000, 1000 * 2 ** Math.min(count, 3));
 }
 
@@ -89,7 +115,7 @@ export function createSyncScheduler({
   const tasks = new Set();
   const activeTasks = new Set();
   const fallbacks = new Map();
-  const backoff = new Map(); // scope -> { failures, until, retryAfterUntil }
+  const backoff = new Map(); // scope -> { failures, until, retryAfterUntil, permanent }
   let lastFailure = null;
   const stats = { rounds: {}, tasks: {}, fallbacks: {}, failures: {} };
   let timer = null, timerAt = Infinity, pumping = false, closed = false;
@@ -233,11 +259,14 @@ export function createSyncScheduler({
   // --- backoff ---
   function failed(scope, cause) {
     if (closed) return;
-    const entry = backoff.get(scope) ?? { failures: 0, until: 0, retryAfterUntil: 0 };
+    const entry = backoff.get(scope) ?? { failures: 0, until: 0, retryAfterUntil: 0, permanent: 0 };
     entry.failures++;
     const t = now(), after = Number(cause?.retryAfterMs);
-    entry.until = t + backoffDelay(entry.failures, after);
+    entry.permanent = isPermanentSyncFailure(cause) ? entry.permanent + 1 : 0;
+    entry.until = t + (entry.permanent ? Math.max(permanentBackoffDelay(entry.permanent), backoffDelay(entry.failures, after)) : backoffDelay(entry.failures, after));
     entry.retryAfterUntil = Number.isFinite(after) && after > 0 ? t + Math.min(after, SYNC_BACKOFF.maxRetryAfterMs) : 0;
+    // A parked scope holds urgent marks (pushes, readiness edges) as well.
+    if (entry.permanent) entry.retryAfterUntil = Math.max(entry.retryAfterUntil, entry.until);
     // Scopes that failed on the same error (one shared round) retry together, in one round.
     if (cause && typeof cause === 'object' && lastFailure?.cause === cause) {
       entry.until = Math.max(entry.until, lastFailure.until);
@@ -355,9 +384,23 @@ export function createSyncScheduler({
       return () => { owners.delete(owner); };
     },
     fallback,
-    /** Forget every backoff (a reconnected socket, a woken or reactivated page). */
-    resetBackoff() { backoff.clear(); for (const mark of marks.values()) if (mark.reasons.has('retry')) mark.dueAt = Math.min(mark.dueAt, now()); schedulePump(); },
-    /** The scope's backoff `{ failures, until }`, or null. */
+    /**
+     * Retry backed-off scopes now (a reconnected socket, a woken or reactivated page). The failure
+     * count stays until a success, so repeated failing reconnects keep backing off further.
+     * Parked scopes stay parked unless `permanent: true` (e.g. after the runtime was upgraded).
+     */
+    resetBackoff({ permanent = false } = {}) {
+      const t = now();
+      for (const [scope, entry] of backoff) {
+        if (entry.permanent && !permanent) continue;
+        if (permanent) { backoff.delete(scope); continue; }
+        // The host's own Retry-After still holds: a reconnect is no reason to ignore a 429.
+        entry.until = entry.retryAfterUntil > t ? entry.retryAfterUntil : 0;
+      }
+      for (const [scope, mark] of marks) if (mark.reasons.has('retry') && !backoff.get(scope)?.permanent) mark.dueAt = Math.min(mark.dueAt, Math.max(t, backoff.get(scope)?.until ?? 0));
+      schedulePump();
+    },
+    /** The scope's backoff `{ failures, until, retryAfterUntil, permanent }`, or null. */
     backoffOf(scope) { const entry = backoff.get(scope); return entry ? { ...entry } : null; },
     setVisible,
     get visible() { return isVisible; },

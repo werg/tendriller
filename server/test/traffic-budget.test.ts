@@ -57,3 +57,42 @@ describe('the control lane', () => {
     expect(lane.take).not.toHaveBeenCalled();
   });
 });
+
+describe('storage read budget', () => {
+  const limits = { perPrincipal: { burst: 1000, refillMs: 10 }, page: { burst: 3000, refillMs: 5 } };
+
+  it('lets a burst through, then refuses a principal in read debt until refill repays it', async () => {
+    const { createReadBudget, admitReads } = await import('../src/traffic-budget');
+    const budget = createReadBudget(limits);
+    expect(budget.wait('agent:a', 0)).toBe(0);
+    budget.charge('agent:a', 1200, 0);
+    // 200 rows of debt at 10 ms per row: 2 s (plus one row) before the next request.
+    expect(budget.wait('agent:a', 0)).toBe(2010);
+    expect(() => admitReads(budget, 'agent:a', 0)).toThrow(expect.objectContaining({ status: 429, code: 'read_budget_exhausted' }));
+    expect(budget.wait('agent:b', 0), 'another principal is unaffected').toBe(0);
+    expect(budget.wait('agent:a', 2010)).toBe(0);
+  });
+
+  it('bounds the whole page across principals', async () => {
+    const { createReadBudget } = await import('../src/traffic-budget');
+    const budget = createReadBudget(limits);
+    for (let i = 0; i < 4; i++) budget.charge(`ip:${i}`, 900, 0);
+    expect(budget.wait('ip:fresh', 0)).toBeGreaterThan(0);
+    expect(budget.charged).toBe(3600);
+  });
+
+  it('caps a steady retry loop at the refill rate', async () => {
+    const { createReadBudget } = await import('../src/traffic-budget');
+    const budget = createReadBudget(limits);
+    // A client retrying every second, each request reading 300 rows: 300 rows/s against a 100 rows/s refill.
+    let served = 0;
+    for (let t = 0; t < 600_000; t += 1000) {
+      if (budget.wait('agent:loop', t) > 0) continue;
+      served++;
+      budget.charge('agent:loop', 300, t);
+    }
+    // Ten minutes at 100 rows/s refill plus the 1000-row burst: about 60,000 / 300 requests.
+    expect(served).toBeLessThanOrEqual(Math.ceil((60_000 + 1000) / 300) + 1);
+    expect(served).toBeGreaterThan(150);
+  });
+});

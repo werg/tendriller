@@ -133,6 +133,12 @@ export function classifyAgentReport(obj) {
   if (obj.state === 'grants_unavailable') {
     return { kind: 'fault', severity: 'warn', code: `grants:${obj.code || 'unavailable'}`, page, message: JSON.stringify(obj) };
   }
+  if (obj.admission === 'error' && /unsupported_reducer_runtime/i.test(String(obj.error ?? ''))) {
+    // Retrying cannot help: this agent's kit predates the page's pinned runtime. Host rounds for
+    // the page are parked (sync-scheduler PERMANENT_BACKOFF) until the agent is upgraded.
+    return { kind: 'fault', severity: 'error', code: 'admission:unsupported_reducer_runtime', page,
+      message: JSON.stringify({ ...obj, next: 'Upgrade this workspace (tendril workspace upgrade) and restart tendril agent run.' }) };
+  }
   if (obj.admission === 'error') {
     return { kind: 'fault', severity: 'warn', code: `admission:${obj.error || 'error'}`, page, message: JSON.stringify(obj) };
   }

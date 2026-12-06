@@ -147,7 +147,10 @@ export class Db {
   }
 
   private rawMeta(key: string): string | null {
-    return this.sql.exec<{v:string}>('SELECT v FROM meta WHERE k=?',key).toArray()[0]?.v ?? null;
+    const cursor = this.sql.exec<{v:string}>('SELECT v FROM meta WHERE k=?',key);
+    const value = cursor.toArray()[0]?.v ?? null;
+    this.rowsRead += cursor.rowsRead || 0;
+    return value;
   }
 
   private refreshMetadataFences(key?: string): void {
@@ -165,6 +168,8 @@ export class Db {
 
   private cache = new Map<string, unknown>();
   private reads = new Map<string, CachedRead>();
+  /** SQLite rows read through this handle since construction (the platform's metered unit). */
+  rowsRead = 0;
   private readonly sql: SqlStorage;
 
   constructor(private readonly storage: Pick<DurableObjectStorage, 'sql' | 'transactionSync'>, private readonly metadataChanged?: (key: string) => void) {
@@ -223,7 +228,10 @@ export class Db {
     try {
       const cursor = this.sql.exec(query, ...args.map(norm));
       try { return cursor.toArray() as T[]; }
-      finally { if (cursor.rowsWritten) this.invalidateWrite(query); }
+      finally {
+        this.rowsRead += cursor.rowsRead || 0;
+        if (cursor.rowsWritten) this.invalidateWrite(query);
+      }
     } catch (error) {
       this.clearCache();
       throw error;
@@ -334,6 +342,7 @@ export class Db {
     try {
       const cursor = this.sql.exec(query, ...args);
       cursor.toArray();
+      this.rowsRead += cursor.rowsRead || 0;
       if (cursor.rowsWritten) this.refreshMetadataFences(String(args[0]));
       return cursor.rowsWritten > 0;
     } catch (error) {
