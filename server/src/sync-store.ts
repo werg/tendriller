@@ -560,7 +560,7 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
       // Writers by membership; anyone else only by a host pass the kernel accepts (canAct) and that
       // is still live on arrival. Ops following from another log are judged by their replicas;
       // ops already held are simply known.
-      const authorized = foreignTarget || canWrite(state, authorHex) || t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE op_id = ?', opId) !== null || (verified.core.attestation !== undefined
+      const authorized = foreignTarget || canWrite(state, authorHex, t.now()) || t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE op_id = ?', opId) !== null || (verified.core.attestation !== undefined
         && await canAct(t, { actor: authorHex, capability: 'writer', atMs: authorTs, attestation: verified.core.attestation })
         && await passArrivalAllowed(t, authorHex, verified.core.attestation.payload as Record<string, unknown>, passAccounts));
       if (!authorized) { refusedFacts.push({ id: opId, reason: 'auth' }); continue; }

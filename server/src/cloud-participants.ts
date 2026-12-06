@@ -213,10 +213,10 @@ export function readStoredCloudParticipant<Config = Record<string, unknown>>(
   return (map[id] as StoredCloudParticipant<Config> | undefined) ?? null;
 }
 
-export function hasRequiredOnLogRole(state: ControlState, publicKey: string, required: RequiredOnLogRole): boolean {
-  if (required === 'administrator') return isAdministrator(state, publicKey);
-  if (required === 'writer') return canWrite(state, publicKey);
-  return isReader(state, publicKey);
+export function hasRequiredOnLogRole(state: ControlState, publicKey: string, required: RequiredOnLogRole, nowMs: number): boolean {
+  if (required === 'administrator') return isAdministrator(state, publicKey, nowMs);
+  if (required === 'writer') return canWrite(state, publicKey, nowMs);
+  return isReader(state, publicKey, nowMs);
 }
 
 /**
@@ -233,7 +233,7 @@ export async function loadActiveCloudParticipant<Config = Record<string, unknown
   if (!role) return null;
   const state = await readControlState(t);
   if (!state) return null;
-  if (!hasRequiredOnLogRole(state, stored.publicKey, role.requiredRole)) {
+  if (!hasRequiredOnLogRole(state, stored.publicKey, role.requiredRole, t.now())) {
     t.transaction(() => {
       const next = { ...readParticipantMap(t) };
       delete next[id];
@@ -382,7 +382,7 @@ export async function getCloudParticipantStatus<Config = Record<string, unknown>
   if (!stored) return { attached: false, onLog: false, id };
   const role = getCloudParticipantRole(stored.kind);
   const state = await readControlState(t);
-  const onLog = Boolean(role && state && hasRequiredOnLogRole(state, stored.publicKey, role.requiredRole));
+  const onLog = Boolean(role && state && hasRequiredOnLogRole(state, stored.publicKey, role.requiredRole, t.now()));
   const pausedByParanoid = Boolean(state && isParanoid(state));
   if (state && !onLog) {
     // Allow a brief grace window after `connect` so the browser can submit the on-log admission op.

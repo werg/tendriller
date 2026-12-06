@@ -116,7 +116,7 @@ export function servedSnapshotMeta(t: Tendril, state: ControlState): StoredSnaps
   if (isParanoid(state)) return null;
   const meta = t.db.get<StoredSnapshotMeta | null>(META_KEY, null);
   if (!meta || isBlocked(state, meta.sealer)) return null;
-  if (!canWrite(state, meta.sealer)) return null;
+  if (!canWrite(state, meta.sealer, t.now())) return null;
   return meta;
 }
 
@@ -190,7 +190,7 @@ export function snapshotSyncMeta(t: Tendril, state: ControlState): Record<string
 async function compactableEnvelopes(t: Tendril, state: ControlState, header: SnapshotBundleHeader): Promise<string[]> {
   if (!state.genesis.privateLog || header.evidence.length === 0 || header.envelopes.count === 0) return [];
   const sealer = state.control.roster.members.find(m => m.publicKey === header.sealer);
-  if (!sealer || sealer.writer !== true || isBlocked(state, header.sealer)) return [];
+  if (!sealer || sealer.writer !== true || !canWrite(state, header.sealer, t.now())) return [];
   let attesting: AdmissionEvidence | null = null;
   try {
     const verified = await replayStoredControl(t, state.genesisBytes, { checkpoints: header.evidence });
@@ -313,7 +313,7 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   if (!state.genesis.privateLog && Object.entries(header.partitions).some(([name, roots]) => name !== 'public' && (roots.stateRoot !== null || roots.historyDigest !== null))) {
     throw new HttpError(400, 'invalid_snapshot', 'A public log snapshot cannot carry a private partition');
   }
-  if (!canWrite(state, header.sealer) || state.control.roster.openWrite && !state.control.roster.writers.includes(header.sealer) && !isAdministrator(state, header.sealer)) {
+  if (!canWrite(state, header.sealer, t.now()) || state.control.roster.openWrite && !state.control.roster.writers.includes(header.sealer) && !isAdministrator(state, header.sealer, t.now())) {
     throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an admitted writer');
   }
   const epochNow = reachedEpoch(state);
@@ -347,7 +347,7 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
     const { opChunks, envChunks } = writeStoredCoverage(t, stored, coverage);
     const nextMeta: StoredSnapshotMeta = {
       hash, sealer: header.sealer, epoch, stateRoot: header.stateRoot, historyDigest: header.historyDigest,
-      opCount, size: raw.byteLength, uploadedAt: t.now(), admin: isAdministrator(state, header.sealer),
+      opCount, size: raw.byteLength, uploadedAt: t.now(), admin: isAdministrator(state, header.sealer, t.now()),
       claim, opChunks, envChunks,
     };
     t.db.set(META_KEY, nextMeta);

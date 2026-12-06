@@ -231,7 +231,7 @@ describe('Owner-founded Home and optional Cloud Steward', () => {
     expect(published.status,await published.clone().text()).toBe(200);
     const afterAdmit=await inDO(provisioned.id,async t=>{
       const state=(await readControlState(t))!;
-      return {isAdmin:isAdministrator(state,dev1.identity.publicKey),members:rosterMembers(state).map(member=>member.publicKey),
+      return {isAdmin:isAdministrator(state, dev1.identity.publicKey, t.now()),members:rosterMembers(state).map(member=>member.publicKey),
         authority:authorityPolicyOf(state.genesis),publication:servedRelease(state),authors:t.db.all<{author:string}>('SELECT DISTINCT author FROM control_ops').map(row=>row.author)};
     });
     expect(afterAdmit.isAdmin).toBe(true);
