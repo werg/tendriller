@@ -21,7 +21,7 @@ import { snapshotSyncMeta } from './app-snapshot';
 import { bytesToHex, decodeRecord, evidenceDigest, hasCheckpointCoverage, type AdmissionEvidence } from '@chronolog/authority';
 import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeCasNode, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic, MAX_CONTROL_OP_BYTES,
   OperationalTimeoutError, UnsupportedReducerRuntimeError, observationVerificationBudget, verifyPublicObservation, operationIdDigest, parseCasRef, readCoverageIds, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
-import { FactIdSet, type BlindSyncStore, type HttpSyncFactItem, type HttpSyncScope, type MirrorCasNode } from '@chronolog/peer-session/mirror';
+import { FactIdSet, type BlindSyncStore, type HttpSyncFactItem, type HttpSyncEndpoint, type MirrorCasNode } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
 import { CONTROL_CAS_LIMITS, isAnonymousPrincipal, syncControlState, type CasRefusal } from './control/engine';
 import { asBytes, verifyCasNodes, type CasNodeInput } from './bytes';
@@ -38,8 +38,8 @@ import type { Tendril } from './tendril';
 import { tableMemo } from './table-memo';
 
 /** A fact's id exactly as Chronolog's `httpSyncFactId` computes it (op id, evidence digest or envelope digest). */
-async function httpSyncFactId(scope: HttpSyncScope, bytes: Uint8Array): Promise<string> {
-  if (scope === 'mailbox') return bytesToHex(encryptedEnvelopeDigest(bytes));
+async function httpSyncFactId(endpoint: HttpSyncEndpoint, bytes: Uint8Array): Promise<string> {
+  if (endpoint === 'mailbox') return bytesToHex(encryptedEnvelopeDigest(bytes));
   try { return bytesToHex(operationIdDigest(decodeSignedOperation(bytes).coreBytes)); } catch { /* evidence */ }
   return evidenceDigest(decodeRecord<AdmissionEvidence>(bytes));
 }
@@ -177,7 +177,7 @@ function mailboxIdSet(t: Tendril): FactIdSet {
 
 /**
  * Public application ops the host lists but holds no bytes for (archived into a history segment,
- * or evicted): a sorted base for the control scope's id set (`FactIdSet.setBase`), memoized
+ * or evicted): a sorted base for the control endpoint's id set (`FactIdSet.setBase`), memoized
  * directly on `mailbox_ops`'s write generation (`table-memo.ts`) with zero `COUNT(*)` scans.
  */
 /** Chronolog's `FactIdBase` (the argument of `FactIdSet.setBase`). */
@@ -201,7 +201,7 @@ function archivedControlIds(t: Tendril): ReadonlySet<string> {
 }
 
 /**
- * The control scope's reconcile id set (control ops, evidence and, for a public log's readers,
+ * The control endpoint's reconcile id set (control ops, evidence and, for a public log's readers,
  * every public application op the host lists: hot rows as own members, archived and evicted ones
  * as the shared base), keyed directly on table write generations (`Db.generation`) and `evidence`
  * with zero `COUNT(*)` scans.
@@ -228,8 +228,8 @@ async function controlIdSet(t: Tendril, state: ControlState, withAppOps: boolean
   return ids;
 }
 
-async function listScopeIds(t: Tendril, state: ControlState, principal: Principal | null, scope: HttpSyncScope): Promise<FactIdSet> {
-  if (scope === 'mailbox') {
+async function listEndpointIds(t: Tendril, state: ControlState, principal: Principal | null, endpoint: HttpSyncEndpoint): Promise<FactIdSet> {
+  if (endpoint === 'mailbox') {
     if (!state.genesis.privateLog) return new FactIdSet();
     // Tombstones (envelopes evicted for space or covered by a stored checkpoint: id kept, bytes
     // gone) count as held, so full replicas never offer them again. Dropping them from the list
@@ -259,10 +259,10 @@ function mailboxServableSeq(t: Tendril): Map<string, number> {
  * the handler reports to the client as `unavailable`: it stops asking for them instead of
  * scanning past them on every reply. Control ids are served as listed.
  */
-function orderOwed(t: Tendril, state: ControlState, scope: HttpSyncScope, ids: readonly string[]): readonly string[] {
+function orderOwed(t: Tendril, state: ControlState, endpoint: HttpSyncEndpoint, ids: readonly string[]): readonly string[] {
   // Archived public ops are listed but served from history segments (the client fetches them by
   // hash): reported `unavailable` without a read.
-  if (scope !== 'mailbox') {
+  if (endpoint !== 'mailbox') {
     const archivedControl = archivedControlIds(t);
     const archived = state.genesis.privateLog ? null : archivedBase(t);
     if (!archivedControl.size && !archived?.size) return ids;
@@ -273,9 +273,9 @@ function orderOwed(t: Tendril, state: ControlState, scope: HttpSyncScope, ids: r
   return ids.filter(id => seq.has(id)).sort((a, b) => seq.get(a)! - seq.get(b)!);
 }
 
-async function readScopeFacts(t: Tendril, state: ControlState, principal: Principal | null, scope: HttpSyncScope, ids: readonly string[]): Promise<HttpSyncFactItem[]> {
+async function readEndpointFacts(t: Tendril, state: ControlState, principal: Principal | null, endpoint: HttpSyncEndpoint, ids: readonly string[]): Promise<HttpSyncFactItem[]> {
   const out: HttpSyncFactItem[] = [];
-  if (scope === 'mailbox') {
+  if (endpoint === 'mailbox') {
     if (!state.genesis.privateLog) return out;
     for (const id of ids) {
       // A tombstone has no bytes to send: a device that needs covered history uses the checkpoint,
@@ -362,7 +362,7 @@ export function missingControlCas(t: Tendril, state: ControlState): string[] {
 
 /**
  * Reply metadata: log identity, the control summary, both host revisions (so
- * one synchronization satisfies change notifications for either scope) and the
+ * one synchronization satisfies change notifications for either endpoint) and the
  * control CAS the host still lacks, which a replica pushes on its next request.
  */
 /** Flat mailbox usage fields of a mailbox reply's meta (sync-v3 meta is flat CBOR). */
@@ -372,8 +372,8 @@ function mailboxMeta(t: Tendril): Record<string, number> {
     mailboxFull: usage.full ? 1 : 0, mailboxTrimmed: usage.trimmed };
 }
 
-function scopeMeta(t: Tendril, state: ControlState, scope: HttpSyncScope, extra: Record<string, unknown> = {}): Record<string, unknown> {
-  const casWant = scope === 'control' ? [...new Set([...missingControlCas(t, state), ...(historyAssemblies.get(t)?.wanted ?? [])])].slice(0, MAX_CAS_WANT) : [];
+function endpointMeta(t: Tendril, state: ControlState, endpoint: HttpSyncEndpoint, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const casWant = endpoint === 'control' ? [...new Set([...missingControlCas(t, state), ...(historyAssemblies.get(t)?.wanted ?? [])])].slice(0, MAX_CAS_WANT) : [];
   return {
     logId: state.logId,
     privateLog: state.genesis.privateLog,
@@ -385,21 +385,21 @@ function scopeMeta(t: Tendril, state: ControlState, scope: HttpSyncScope, extra:
     // The admin checkpoint frontier and cold-visit bucket the checkpoint writer reads.
     ...snapshotSyncMeta(t, state),
     // Usage and the count of envelopes eviction trimmed: devices report trimmed host history.
-    ...(scope === 'mailbox' && state.genesis.privateLog ? mailboxMeta(t) : {}),
+    ...(endpoint === 'mailbox' && state.genesis.privateLog ? mailboxMeta(t) : {}),
     // The history manifest's revision: a client fetches the history head when it changes.
-    ...(scope === 'control' ? { historyRevision: historyRevision(t, state) } : {}),
+    ...(endpoint === 'control' ? { historyRevision: historyRevision(t, state) } : {}),
     ...(casWant.length ? { casWant } : {}),
     ...extra,
   };
 }
 
 /**
- * Store pushed facts of one scope. Control ops and evidence merge through
+ * Store pushed facts of one endpoint. Control ops and evidence merge through
  * `syncControlState`; public-log application ops, their CAS and private-log
  * envelopes through the mailbox store under `writer`. Every fact and CAS node
  * the host did not keep is reported by id with its reason.
  */
-export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: readonly Uint8Array[], casNodes: readonly CasNodeInput[], { principal, writer }: SyncWriter): Promise<SyncPutResult & { state: ControlState }> {
+export async function storeSyncFacts(t: Tendril, endpoint: HttpSyncEndpoint, items: readonly Uint8Array[], casNodes: readonly CasNodeInput[], { principal, writer }: SyncWriter): Promise<SyncPutResult & { state: ControlState }> {
   let state = await readControlState(t);
   if (!state) throw new HttpError(409, 'application_uninitialized');
   const refusedFacts: FactRefusal[] = [], refusedCas: CasRefusal[] = [];
@@ -407,12 +407,12 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
     ({ state: state!, accepted, rejected: refusedFacts.length, refusedFacts, refusedCas, ...extra });
 
   if (!canStore(t, state, principal)) {
-    for (const raw of items) refusedFacts.push({ id: await httpSyncFactId(scope, raw).catch(() => ''), reason: 'auth' });
+    for (const raw of items) refusedFacts.push({ id: await httpSyncFactId(endpoint, raw).catch(() => ''), reason: 'auth' });
     for (const node of casNodes) refusedCas.push({ hash: node.hash, reason: 'auth' });
     return result(0, { refused: 'participant_member_required' });
   }
 
-  if (scope === 'mailbox') {
+  if (endpoint === 'mailbox') {
     for (const node of casNodes) refusedCas.push({ hash: node.hash, reason: 'policy' });
     if (!items.length) return result(0);
     const current = state;
@@ -647,11 +647,11 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
 export function createTendrilBlindSyncStore(t: Tendril, state: ControlState, principal: Principal): BlindSyncStore {
   let current = state;
   return {
-    listIds: scope => listScopeIds(t, current, principal, scope),
-    getFacts: (scope, ids) => readScopeFacts(t, current, principal, scope, ids),
-    orderOwed: (scope, ids) => orderOwed(t, current, scope, ids),
-    async putFacts(scope, items, casPush) {
-      const result = await storeSyncFacts(t, scope, items.map(item => item.bytes), casPush, { principal, writer: mailboxWriter(t, principal) });
+    listIds: endpoint => listEndpointIds(t, current, principal, endpoint),
+    getFacts: (endpoint, ids) => readEndpointFacts(t, current, principal, endpoint, ids),
+    orderOwed: (endpoint, ids) => orderOwed(t, current, endpoint, ids),
+    async putFacts(endpoint, items, casPush) {
+      const result = await storeSyncFacts(t, endpoint, items.map(item => item.bytes), casPush, { principal, writer: mailboxWriter(t, principal) });
       current = result.state;
       // Every refusal is reported by id/hash with its reason code; a full quota may clear later.
       // Quota refusals are stable during a reconcile. A dependency refusal can resolve in
@@ -661,10 +661,10 @@ export function createTendrilBlindSyncStore(t: Tendril, state: ControlState, pri
         accepted: result.accepted,
         ...(result.refusedFacts.length ? { rejected: result.refusedFacts.map(r => ({ id: r.id, code: r.reason, ...retryable(r.reason) })) } : {}),
         ...(result.refusedCas.length ? { casRejected: result.refusedCas.map(r => ({ hash: r.hash, code: r.reason, ...retryable(r.reason) })) } : {}),
-        meta: scopeMeta(t, current, scope, result.refused ? { refused: result.refused } : {}),
+        meta: endpointMeta(t, current, endpoint, result.refused ? { refused: result.refused } : {}),
       };
     },
     async getCasNodes(_scope, hashes) { return readCasNodes(t, current, principal, hashes); },
-    async getMeta(scope) { return scopeMeta(t, current, scope); },
+    async getMeta(endpoint) { return endpointMeta(t, current, endpoint); },
   };
 }

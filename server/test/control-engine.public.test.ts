@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, computeAdmissionScopeId, createApplicationSession, createLogGenesis, createSigningIdentity, decodeRecord, encodeLogGenesis, encodeRecord, openApplicationDevice,
+  bytesToHex, computeAdmissionEpochId, createApplicationSession, createLogGenesis, createSigningIdentity, decodeRecord, encodeLogGenesis, encodeRecord, openApplicationDevice,
   encodeSignedOperation, genesisLogId, hexToBytes, signAdmissionCheckpoint, signOperationCore, signRecord,
   verifyHostAttestationV2, computeIncludedSetDigest,
   type AdmissionCheckpointPayload, type AdmissionEvidence, type AdmissionScheduleEntry, type JsonValue, type SigningIdentity,
@@ -879,7 +879,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(await readCoverageIds(cas, payload.coverageRef, 'public')).not.toContain(opId);
     const drv = decodeDerivationNode((await cas.get(parseCasRef(payload.derivation.drvRef), 'public'))!.bytes);
     expect(drv.profile).toBe('chronolog-replay-v1');
-    expect(decodeRecord((await cas.get(parseCasRef(derivationInput(drv, 'context')!), 'public'))!.bytes)).toMatchObject({ scope: 'control' });
+    expect(decodeRecord((await cas.get(parseCasRef(derivationInput(drv, 'context')!), 'public'))!.bytes)).toMatchObject({ partition: 'public' });
     await advance(id, 1_000);
     const next = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }));
     expect((dec<AdmissionEvidence>(next.checkpoint).payload as AdmissionCheckpointPayload).coverageRef).toBe(payload.coverageRef);
@@ -939,7 +939,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const firstCas = await retainedCas();
     expect(await readCoverageIds(firstCas, firstPayload.coverageRef, 'public')).toContain(first.opId);
     const derivation = decodeDerivationNode((await firstCas.get(parseCasRef(firstPayload.derivation.drvRef), 'public'))!.bytes);
-    expect(decodeRecord((await firstCas.get(parseCasRef(derivationInput(derivation, 'context')!), 'public'))!.bytes)).toMatchObject({ scope: 'state' });
+    expect(decodeRecord((await firstCas.get(parseCasRef(derivationInput(derivation, 'context')!), 'public'))!.bytes)).toMatchObject({ partition: 'log' });
     expect((await readReplayCheckpoint(firstCas, firstPayload.derivation.outputRef, 'public')).topics.counter)
       .toEqual({ value: 7, attachment: `cas:sha256-${attachment}` });
     expect(await firstCas.get(attachment, 'public')).not.toBeNull();

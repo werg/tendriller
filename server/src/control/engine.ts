@@ -12,7 +12,7 @@ import { readSocketAttachment } from '../socket-state';
  */
 import { versionTreeRoot } from '../release-tree';
 import {
-  bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest, hasCheckpointCoverage,
+  bytesToHex, computeAdmissionEpochId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest, hasCheckpointCoverage,
   recordDigest, signAdmissionCheckpoint, signHostPass, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
   type AdmissionCheckpointPayload, type AdmissionEvidence, type Signed,
 } from '@chronolog/authority';
@@ -540,7 +540,7 @@ export async function syncControlState(
     if (!storedOpIds.has(verified.opId) && !newOps.some(n => n.opId === verified.opId)) newOps.push(verified);
   }
   const storedClosed = new Map(listCheckpointRows(t).map(row => [row.scope_id, row.closed_through]));
-  const decodedCheckpoints: Array<{ cp: AdmissionEvidence; raw: Uint8Array; scopeId: string; closedThroughMs: number }> = [];
+  const decodedCheckpoints: Array<{ cp: AdmissionEvidence; raw: Uint8Array; epochId: string; closedThroughMs: number }> = [];
   for (const raw of incomingCheckpointsRaw) {
     if (raw.byteLength > MAX_CHECKPOINT_BYTES) throw new HttpError(413, 'checkpoint_too_large');
     let cp: AdmissionEvidence;
@@ -549,14 +549,14 @@ export async function syncControlState(
       ? cp.payload as Record<string, unknown> : null;
     if (!cp || typeof cp !== 'object' || typeof cp.kind !== 'string' || !payload || payload.logId !== logId) throw new HttpError(400, 'checkpoint_invalid');
     const independent = cp.kind === 'observation' || cp.kind === 'key-exposure';
-    const scopeId = independent ? `fact:${await evidenceDigest(cp)}` : typeof payload.scopeId === 'string' && payload.scopeId.length > 0 ? payload.scopeId : 'default';
-    if (!independent && scopeId.startsWith('fact:')) throw new HttpError(400, 'checkpoint_scope_invalid');
+    const epochId = independent ? `fact:${await evidenceDigest(cp)}` : typeof payload.epochId === 'string' && payload.epochId.length > 0 ? payload.epochId : 'default';
+    if (!independent && epochId.startsWith('fact:')) throw new HttpError(400, 'checkpoint_epoch_invalid');
     const closed = payload.closedThroughMs;
     const closedThroughMs = independent ? 0 : typeof closed === 'bigint' ? Number(closed) : typeof closed === 'number' ? closed : 0;
-    // A scope keeps its newest evidence: an older checkpoint a replica still holds never replaces it.
-    const stored = storedClosed.get(scopeId);
+    // An epoch keeps its newest evidence: an older checkpoint a replica still holds never replaces it.
+    const stored = storedClosed.get(epochId);
     if (stored !== undefined && stored >= closedThroughMs) continue;
-    decodedCheckpoints.push({ cp, raw, scopeId, closedThroughMs });
+    decodedCheckpoints.push({ cp, raw, epochId, closedThroughMs });
   }
   // Paranoid mode: only the owner's own device may end it (paranoid.ts); such an op from anyone
   // else is neither stored nor relayed.
@@ -601,9 +601,9 @@ export async function syncControlState(
       }
       if (invalid.size) return { invalid } as const;
     }
-    const existingScopes = new Set(t.db.all<{ scope_id: string }>('SELECT DISTINCT scope_id FROM checkpoints').map(r => r.scope_id));
-    for (const item of newCps) existingScopes.add(item.scopeId);
-    if ([...existingScopes].filter(id => !id.startsWith('fact:')).length > MAX_CHECKPOINTS || [...existingScopes].filter(id => id.startsWith('fact:')).length > 4096) throw new HttpError(413, 'checkpoints_limit');
+    const existingEpochs = new Set(t.db.all<{ scope_id: string }>('SELECT DISTINCT scope_id FROM checkpoints').map(r => r.scope_id));
+    for (const item of newCps) existingEpochs.add(item.epochId);
+    if ([...existingEpochs].filter(id => !id.startsWith('fact:')).length > MAX_CHECKPOINTS || [...existingEpochs].filter(id => id.startsWith('fact:')).length > 4096) throw new HttpError(413, 'checkpoints_limit');
 
     const snapshotCas = await controlSnapshotReferencedCas(t, state,
       new Map([...listControlCasRows(t), ...newCas].map(node => [node.hash, node.bytes])));
@@ -646,9 +646,9 @@ export async function syncControlState(
         t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)', op.opId, op.author, Number(op.authorTimestampMs), blob(op.raw));
       }
       for (const item of newCps) {
-        // Prune superseded checkpoints for the same scope so repeated checkpoints never hit `checkpoints_limit`.
-        t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', item.scopeId, item.closedThroughMs);
-        t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', item.scopeId, item.closedThroughMs, blob(item.raw));
+        // Prune superseded checkpoints for the same epoch so repeated checkpoints never hit `checkpoints_limit`.
+        t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', item.epochId, item.closedThroughMs);
+        t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', item.epochId, item.closedThroughMs, blob(item.raw));
       }
       // Devices waiting with an attestation that this commit made readers receive its control
       // facts over their discovery socket, instead of a control round trip after the invalidation.
@@ -1007,7 +1007,7 @@ export async function notarizeBlindFrontier(
   if (!activeEntry || !policy || policy.kind !== 'signed-frontier' || policy.signer !== hostIdentity.publicKey) {
     throw new HttpError(403, 'notary_not_scheduled', 'The active history policy does not name this host as its notary');
   }
-  const scopeId = computeAdmissionScopeId(state.logId, activeEntry.effectiveAfterMs, activeEntry.policy);
+  const epochId = computeAdmissionEpochId(state.logId, activeEntry.effectiveAfterMs, activeEntry.policy);
   const decision = state.control.admission;
   const priorClosed = decision.closedThroughMs ?? -1n, closedThrough = BigInt(now);
   if (closedThrough <= priorClosed) throw new HttpError(409, 'notary_frontier_not_advanced');
@@ -1034,14 +1034,14 @@ export async function notarizeBlindFrontier(
   // Rebuild this checkpoint from original signed history, including archived facts.
   const derived = await createReplayCheckpoint({ genesis: state.genesisBytes, cas,
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
-    evidence: [...decision.verifiedEvidence, ...state.control.verifiedFactEvidence], scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
+    evidence: [...decision.verifiedEvidence, ...state.control.verifiedFactEvidence], partition: publicPage ? 'log' : 'public', throughMs: closedThrough,
     sandboxOptions: await controlReplayRuntime() });
   const covered = new Set(derived.opIds);
   if ([...decision.includedOpIds].some(opId => !covered.has(opId))) {
     throw new HttpError(409, 'notary_history_incomplete', 'Previously finalized signed history must remain available before the frontier advances');
   }
   const payload: AdmissionCheckpointPayload = {
-    logId: state.logId, scopeId, closedThroughMs: closedThrough,
+    logId: state.logId, epochId, closedThroughMs: closedThrough,
     includedSetDigest: computeIncludedSetDigest(derived.opIds),
     historyDigest: derived.snapshot.historyDigest, stateRoot: derived.snapshot.stateRoot,
     derivation: derived.derivation,
@@ -1058,7 +1058,7 @@ export async function notarizeBlindFrontier(
     if (bytes.byteLength > CONTROL_CAS_LIMITS.nodeBytes) throw new HttpError(413, 'notary_checkpoint_cas_limit', 'A replay checkpoint dependency exceeds the control CAS node limit.');
     publicCas.push({ hash, bytes });
   }
-  const candidate = { publicOps: [], publicCas, checkpoints: [{ scopeId, closedThroughMs: Number(closedThrough), raw: rawCp, evidence: checkpoint }] };
+  const candidate = { publicOps: [], publicCas, checkpoints: [{ epochId, closedThroughMs: Number(closedThrough), raw: rawCp, evidence: checkpoint }] };
   await withControlCandidate(t, state.genesisBytes, candidate, () => false, async ({ state: verified, commit }) => {
     if (verified.control.admission.equivocations.length > 0) throw new HttpError(500, 'notary_equivocation_guard');
     if (verified.control.admission.closedThroughMs !== closedThrough) throw new HttpError(409, 'notary_checkpoint_unverified');
@@ -1078,8 +1078,8 @@ export async function notarizeBlindFrontier(
       // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`
       // segments (a replay from genesis may need it again; `archiveControlCas`).
       for (const node of publicCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
-      t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', scopeId, Number(closedThrough));
-      t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', scopeId, Number(closedThrough), blob(rawCp));
+      t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', epochId, Number(closedThrough));
+      t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', epochId, Number(closedThrough), blob(rawCp));
       reconcileHostEffects(t, verified);
       // The frontier closed: history archive segments wholly behind it may drop their bytes.
       t.afterCommit(() => scheduleHistoryArchive(t, verified, { force: true }));

@@ -14,9 +14,9 @@ import { HOME_INITIALIZATION_DOMAIN, homeAuthorityPolicy, homeInitializationPayl
 import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, normalizeGroupDeclaration } from './groups.mjs';
 import { isSealedEffectTopicBinding } from '@chronolog/peer-session/effects';
 import {
-  authorityCommandId, authorityPolicyOf, outboxPolicyOf, bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
+  authorityCommandId, authorityPolicyOf, outboxPolicyOf, bytesToHex, controlFamilyTopic, createLogGenesis, decodeLogGenesis, decodeRecord,
   decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, isValidSemver, operationIdDigest,
-  keyedMapEntries, privateReducersTopic, signRecord, verifyHostAttestationV2, verifyRecord, verifySignedOperation,
+  keyedMapEntries, signRecord, verifyHostAttestationV2, verifyRecord, verifySignedOperation,
 } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
@@ -711,7 +711,7 @@ export async function openPageGenesis({
 export async function installPrivateReducers(session, seed, { group = 'default', operationId = 'init-private-reducers', peers, signal } = {}) {
   if (!seed || !session) return { installed: false };
   const { planPrivateReducerSync } = await import('@chronolog/peer-session/kernel');
-  const topic = privateReducersTopic(group);
+  const topic = controlFamilyTopic('reducers', group);
   const current = await Promise.resolve(session.topic?.(topic));
   const cleanTopics = {};
   for (const [name, binding] of Object.entries(seed.topics ?? {})) {

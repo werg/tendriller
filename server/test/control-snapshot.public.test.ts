@@ -88,7 +88,7 @@ describe('control snapshot bundles on the blind host', () => {
       expect(initial.snapshot).toBeUndefined();
       const bundle = (await alice.exportControlSnapshot({ includeReachableCas: false }))!;
       const header = (await readSnapshotBundleHeader(bundle, logId))!;
-      expect(header.scope).toBe('control');
+      expect(header.partition).toBe('public');
       const executionRoot = await inDO(h.id, async t => parseCasRef((await (await import('../src/control/replay')).readControlState(t))!.control.executionState.public));
 
       // Refused: tampered, a non-member sealer, and a control bundle on the state route.

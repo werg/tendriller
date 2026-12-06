@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createApplicationSession, openApplicationDevice, privateGroupTopic, privatePublicationsTopic, privateReducersTopic, privateSealsTopic } from '@chronolog/peer-session';
+import { createApplicationSession, openApplicationDevice, privateGroupTopic, controlFamilyTopic, DEFAULT_KEY_GROUP } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
 import { createPageFork, decodePageFork, encodePageFork, initializePageFork, initializePageForkPublications, initializePageForkSource } from '../../session/branches.mjs';
@@ -48,8 +48,8 @@ test('modern private page forks select encrypted bindings and seals without publ
   const child = await f.open(prepared);
   assert.deepEqual(child.topic('keep'), { value: 'PRIVATE_KEPT_STATE_8124' });
   assert.equal(child.topic('omit'), null);
-  assert.deepEqual(Object.keys(child.topic(privateReducersTopic()).topics), ['keep']);
-  assert.deepEqual(Object.keys(child.topic(privateSealsTopic()).reducers), ['keep']);
+  assert.deepEqual(Object.keys(child.topic(controlFamilyTopic('reducers', DEFAULT_KEY_GROUP)).topics), ['keep']);
+  assert.deepEqual(Object.keys(child.topic(controlFamilyTopic('seals', DEFAULT_KEY_GROUP)).reducers), ['keep']);
   assert.deepEqual(Object.keys(child.topic('$reducers').topics).filter(topic => !topic.startsWith('$')), []);
   assert.equal(prepared.privatePublicationSeeds, undefined);
   for (const node of prepared.casNodes) assert.equal(Buffer.from(node.bytes).includes(Buffer.from('PRIVATE_OMITTED_REDUCER_8124')), false);
@@ -66,8 +66,8 @@ test('clean private page forks retain their encrypted reducer and seal while res
   const prepared = await f.fork({ topics: ['keep'], resetApplicationState: true });
   const child = await f.open(prepared);
   assert.equal(child.topic('keep'), null);
-  assert.deepEqual(Object.keys(child.topic(privateReducersTopic()).topics), ['keep']);
-  assert.deepEqual(Object.keys(child.topic(privateSealsTopic()).reducers), ['keep']);
+  assert.deepEqual(Object.keys(child.topic(controlFamilyTopic('reducers', DEFAULT_KEY_GROUP)).topics), ['keep']);
+  assert.deepEqual(Object.keys(child.topic(controlFamilyTopic('seals', DEFAULT_KEY_GROUP)).reducers), ['keep']);
   const op = await child.submit({ updates: [{ topic: 'keep', input: { value: 'First clean edit' } }], awaitMaterialized: true });
   assert.equal((await op.materialized()).outcome, 'accepted');
   assert.deepEqual(child.topic('keep'), { value: 'First clean edit' });
@@ -87,10 +87,10 @@ test('a selected subgroup keeps its hidden topic and private UI in the fresh rec
   const child = await f.open(prepared);
   assert.deepEqual(child.topic(topic), { value: 'PRIVATE_VAULT_8124' });
   assert.equal(child.topic('keep'), null);
-  assert.equal(child.topic(privateReducersTopic()), null);
-  assert.deepEqual(Object.keys(child.topic(privateReducersTopic(groupId)).topics), [topic]);
+  assert.equal(child.topic(controlFamilyTopic('reducers', DEFAULT_KEY_GROUP)), null);
+  assert.deepEqual(Object.keys(child.topic(controlFamilyTopic('reducers', groupId)).topics), [topic]);
   await initializePageForkPublications(child, prepared);
-  const release = (await child.query(privatePublicationsTopic(groupId), { branch: 'main' })).value.current;
+  const release = (await child.query(controlFamilyTopic('publications', groupId), { branch: 'main' })).value.current;
   assert.deepEqual((await openPrivateRelease(child, release)).files.get('vault.mjs').bytes, encode('export const vault = true;'));
   for (const bytes of [prepared.genesisBytes, ...prepared.casNodes.filter(node => node.partition === 'public').map(node => node.bytes)]) {
     assert.equal(Buffer.from(bytes).includes(Buffer.from(topic)), false);
@@ -105,7 +105,7 @@ test('private UI forks re-encrypt for a fresh recipient, retain exact retries an
     { path: 'app.css', bytes: encode('body{color:rebeccapurple}'), type: 'text/css' },
   ];
   await publishPrivateRelease(f.source, { files, entry: 'app.mjs', css: ['app.css'], params: { title: 'Private fork' } });
-  const original = (await f.source.query(privatePublicationsTopic(), { branch: 'main' })).value.current;
+  const original = (await f.source.query(controlFamilyTopic('publications', DEFAULT_KEY_GROUP), { branch: 'main' })).value.current;
   const prepared = decodePageFork(encodePageFork(await f.fork()));
   assert.equal(prepared.privatePublicationSeeds.length, 1);
   const child = await f.open(prepared);
@@ -120,7 +120,7 @@ test('private UI forks re-encrypt for a fresh recipient, retain exact retries an
   child.submit = submit;
   await initializePageForkPublications(child, prepared);
   await initializePageForkPublications(child, prepared);
-  const state = (await child.query(privatePublicationsTopic(), { branch: 'main' })).value;
+  const state = (await child.query(controlFamilyTopic('publications', DEFAULT_KEY_GROUP), { branch: 'main' })).value;
   assert.equal(state.revision, 1, 'a lost reply and repeated initialization retain the same publication');
   assert.notEqual(state.current.treeRoot, original.treeRoot);
   const opened = await openPrivateRelease(child, state.current);
@@ -142,7 +142,7 @@ test('private UI forks re-encrypt for a fresh recipient, retain exact retries an
   const coldDevice = await openApplicationDevice({ store: f.targetStore });
   const cold = await createApplicationSession({ device: coldDevice, genesis: prepared.genesisBytes });
   t.after(() => cold.close());
-  const coldRelease = (await cold.query(privatePublicationsTopic(), { branch: 'main' })).value.current;
+  const coldRelease = (await cold.query(controlFamilyTopic('publications', DEFAULT_KEY_GROUP), { branch: 'main' })).value.current;
   assert.deepEqual((await openPrivateRelease(cold, coldRelease)).files.get('app.mjs').bytes, files[0].bytes);
 });
 

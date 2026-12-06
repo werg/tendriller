@@ -303,7 +303,7 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   // The seal (ML-DSA-65 over the header and body hash), coverage digests and partition roots are
   // verified here without any key. A private body is sealed under the default group's epoch key.
   const header = await readSnapshotBundleHeader(raw, state.logId).catch(() => null);
-  if (!header || header.scope !== 'state' || header.logId !== state.logId || (header.sealing === 'epoch') !== state.genesis.privateLog) {
+  if (!header || header.partition !== 'log' || header.logId !== state.logId || (header.sealing === 'epoch') !== state.genesis.privateLog) {
     throw new HttpError(400, 'invalid_snapshot', 'Invalid snapshot bundle');
   }
   const claim = verifiedSealClaim(header);

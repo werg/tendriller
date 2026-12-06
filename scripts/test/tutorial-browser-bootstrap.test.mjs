@@ -17,15 +17,13 @@ const built = await build({
   platform: 'node',
   format: 'esm',
   logLevel: 'silent',
-  external: ['@chronolog/peer-session', '@chronolog/peer-session/mirror'],
+  external: ['@chronolog/peer-session', '@chronolog/peer-session/*'],
   plugins: [publicCorePlugin],
 });
 const { bootstrapBrowser, admitBrowserSession, pageApiBase, readHostResponse } = await import(
   'data:text/javascript;base64,' + Buffer.from(
-    built.outputFiles[0].text
-      .replaceAll('"@chronolog/peer-session/kernel"', JSON.stringify(import.meta.resolve('@chronolog/peer-session/kernel')))
-      .replaceAll('"@chronolog/peer-session/mirror"', JSON.stringify(import.meta.resolve('@chronolog/peer-session/mirror')))
-      .replaceAll('"@chronolog/peer-session"', JSON.stringify(import.meta.resolve('@chronolog/peer-session'))),
+    // A data: module cannot resolve bare specifiers: point each at the installed package.
+    built.outputFiles[0].text.replace(/"(@chronolog\/peer-session(?:\/[a-z-]+)?)"/g, (_, specifier) => JSON.stringify(import.meta.resolve(specifier))),
   ).toString('base64'),
 );
 

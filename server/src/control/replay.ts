@@ -131,9 +131,9 @@ export async function replayStoredControl(t: Tendril, genesisBytes: Uint8Array, 
 // ---------------------------------------------------------------------------
 // Kept replica
 
-/** Admission evidence as stored: one checkpoint per scope. */
+/** Admission evidence as stored: one checkpoint per admission epoch. */
 export interface ScopedEvidence {
-  readonly scopeId: string;
+  readonly epochId: string;
   readonly closedThroughMs: number;
   readonly raw: Uint8Array;
   readonly evidence: AdmissionEvidence;
@@ -158,14 +158,14 @@ function withReplicaLock<T>(t: Tendril, work: () => Promise<T>): Promise<T> {
 }
 
 const storedEvidence = (t: Tendril): ScopedEvidence[] => listCheckpointRows(t).map(row => ({
-  scopeId: row.scope_id, closedThroughMs: row.closed_through, raw: row.raw, evidence: decodeRecord<AdmissionEvidence>(row.raw),
+  epochId: row.scope_id, closedThroughMs: row.closed_through, raw: row.raw, evidence: decodeRecord<AdmissionEvidence>(row.raw),
 }));
 
-/** Stored evidence with `added` replacing each scope's checkpoint, in stored row order. */
+/** Stored evidence with `added` replacing each epoch's checkpoint, in stored row order. */
 function mergeEvidence(stored: readonly ScopedEvidence[], added: readonly ScopedEvidence[]): ScopedEvidence[] {
-  const byScope = new Map(stored.map(item => [item.scopeId, item]));
-  for (const item of added) byScope.set(item.scopeId, item);
-  return [...byScope.values()].sort((a, b) => a.closedThroughMs - b.closedThroughMs || (a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0));
+  const byEpoch = new Map(stored.map(item => [item.epochId, item]));
+  for (const item of added) byEpoch.set(item.epochId, item);
+  return [...byEpoch.values()].sort((a, b) => a.closedThroughMs - b.closedThroughMs || (a.epochId < b.epochId ? -1 : a.epochId > b.epochId ? 1 : 0));
 }
 
 /**
@@ -409,7 +409,7 @@ async function replicaState(replica: Replica, genesisBytes: Uint8Array): Promise
 export interface ControlCandidate {
   readonly publicOps: readonly VerifiedControlOp[];
   readonly publicCas: readonly CasInput[];
-  /** New admission evidence; each replaces its scope's stored checkpoint. */
+  /** New admission evidence; each replaces its epoch's stored checkpoint. */
   readonly checkpoints: readonly ScopedEvidence[];
 }
 
@@ -457,10 +457,9 @@ export function withControlCandidate<T>(
     }).catch(error => { dropReplica(t); throw error; });
     const applied = await apply(replica);
     try {
-      const outcomes = new Map(ids.flatMap(id => {
-        const outcome = applied.outcomes.get(id) ?? replica.control.outcome(id);
-        return outcome ? [[id, outcome] as const] : [];
-      }));
+      const outcomes = new Map((await Promise.all(ids.map(async id =>
+        [id, applied.outcomes.get(id) ?? await replica.control.outcome(id)] as const)))
+        .filter((entry): entry is readonly [string, KernelOperationOutcome] => entry[1] !== null));
       const rejected = candidate.publicOps.filter(op => outcomes.get(op.opId)?.outcome === 'rejected');
       const judged = rejected.length ? await replica.control.roster() : null;
       // The pinned authority program identifies controller history independently of the

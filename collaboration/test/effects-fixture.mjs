@@ -19,7 +19,7 @@ export async function certifiedEffect(t) {
     capability:'administrator',destinations:['provider']});
   const genesis = await createLogGenesis({ privateLog:false,executionEnvironment:'on-log',
     creator:{publicKey:device.identity.publicKey,administrator:true,writer:true},
-    consensus:{scope:'log',members:[device.identity.publicKey],threshold:1},
+    consensus:{partition:'log',members:[device.identity.publicKey],threshold:1},
     imports:{'app/payment':program,...effectsProgram.imports},
     topics:{payment:{module:'app/payment'},...effectsProgram.topics},seals:effectsProgram.seals,
   });

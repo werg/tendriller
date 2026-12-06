@@ -1,6 +1,6 @@
 /**
  * Control snapshot bundles (`POST _tendril/peers/control-snapshot`): a member-sealed Chronolog v6
- * bundle of the public control partition (`scope: 'control'`, plaintext), so a never-opened
+ * bundle of the public control partition (`partition: 'public'`, plaintext), so a never-opened
  * device adopts the control state instead of replaying every control op before it is admitted.
  *
  * The host stores the latest one in R2 (`t/<tid>/control-snapshots/<hash>`, metadata in the page
@@ -70,7 +70,7 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
   if (isParanoid(state)) throw new HttpError(403, 'snapshots_disabled', 'This page disables hosted snapshot distribution in paranoid mode.');
   const raw = new Uint8Array(rawBuf);
   const header = await readSnapshotBundleHeader(raw, state.logId).catch(() => null);
-  if (!header || header.scope !== 'control') throw new HttpError(400, 'invalid_snapshot', 'Invalid control snapshot bundle');
+  if (!header || header.partition !== 'public') throw new HttpError(400, 'invalid_snapshot', 'Invalid control snapshot bundle');
   const claim = verifiedSealClaim(header);
   if (!isReader(state, header.sealer, t.now()) || isBlocked(state, header.sealer)) throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an admitted member');
 
@@ -153,7 +153,7 @@ export async function controlSnapshotCoveredIds(t: Tendril, state: ControlState)
   const object = await immutableObject(t.env, objectKey(t, meta.hash), { sha256: meta.hash, expectedBytes: meta.size, context: t.ctx });
   if (!object) return null;
   const header = await readSnapshotBundleHeader(new Uint8Array(await object.arrayBuffer()), state.logId).catch(() => null);
-  if (!header || header.scope !== 'control') return null;
+  if (!header || header.partition !== 'public') return null;
   const ids = new Set(header.ops.ids);
   coveredIdsByBundle.set(t, { hash: meta.hash, ids });
   return ids;
