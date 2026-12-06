@@ -292,11 +292,24 @@ export function participateApplication(session, {
       if (runSignal.aborted) return;
       const retryAfter = retryAfterOf(cause);
       const delay = backoffDelay(++advertiseFailures, retryAfter);
+      let at = scheduler.now() + delay;
+      if (retryAfter) {
+        // A readiness/change edge can start an advertisement while a local
+        // retry is still queued. A newer server hold supersedes that timer
+        // and prevents any edge noted during this request from retrying early.
+        at = advertiseHoldUntil = Math.max(advertiseHoldUntil, at);
+        advertiseRenewed = false;
+        advertiseRetry?.cancel();
+        advertiseRetry = null;
+      }
       recordFault('advertise', 'advertise', cause, 'advertisement_unavailable', delay); changed();
       if (advertiseRetry) return;
-      const at = scheduler.now() + delay;
-      advertiseRetry = scheduler.dirty('directory', { at, reason: 'advertise-retry', task: () => { advertiseRetry = null; return advertise(); } });
-      if (retryAfter) { advertiseHoldUntil = at; advertiseRenewed = false; }
+      const retry = scheduler.dirty('directory', { at, reason: 'advertise-retry', task: () => {
+        if (advertiseRetry !== retry) return;
+        advertiseRetry = null;
+        return advertise();
+      } });
+      advertiseRetry = retry;
     }).finally(() => {
       if (advertising !== pass) return;
       advertising = undefined;

@@ -886,6 +886,7 @@ export function mountSheet({ path = '/item', title = '', render, onClose, label 
       action: { label: 'Try again', run: () => api.refresh() },
     }));
     reportFailure(error, callback);
+    if (dialog.open) heading.focus({ preventScroll: true });
   };
   const show = id => {
     if (current !== id) {

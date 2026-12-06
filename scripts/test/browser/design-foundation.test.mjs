@@ -122,6 +122,29 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     assert.equal(await sheetOpen(page), false);
   });
 
+  await t.test('when updating an open sheet throws, focus stays inside the error panel', async t2 => {
+    const page = await open(t2, { url: base + '#/update-failure/detail' });
+    await page.evaluate(async () => {
+      const { mountSheet, el } = await import('/ui/design.mjs');
+      window.tendril = { errors: { report() {} } };
+      window.updateSheet = mountSheet({
+        path: '/update-failure', title: 'Update detail',
+        render(_id, _body, sheet) {
+          sheet.footer.append(el('button', 'Focused action'));
+          return { update() { throw Error('Fixture update failed'); } };
+        },
+      });
+    });
+    const control = page.getByRole('button', { name: 'Focused action' });
+    await control.focus();
+    await page.evaluate(() => window.updateSheet.refresh());
+    assert.equal(await control.count(), 0);
+    await page.getByRole('alert').filter({ hasText: 'This panel could not open' }).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.matches('dialog h2')), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest('dialog[open]'))), true);
+  });
+
   await t.test('cards click through to a sheet; Back closes it and restores focus', async t2 => {
     const page = await open(t2);
     const card = page.getByRole('link', { name: /Basmati rice/ });

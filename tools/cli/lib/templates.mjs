@@ -18,6 +18,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { publishReducers } from './reducer-publish.mjs';
+import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
 
 export const TEMPLATE_FILE = 'template.json';
 export const INSTANCE_FILE = 'instance.json';
@@ -475,7 +476,7 @@ async function importEsbuild(root) {
   }
 }
 
-async function importSharedKitModule(root, subpath) {
+export async function importSharedKitModule(root, subpath) {
   const local = join(root, 'shared', subpath);
   if (existsSync(local)) return import(pathToFileURL(local).href);
   const spec = `@tendriller/kit/${subpath.replace(/\.mjs$/u, '')}`;
@@ -1014,7 +1015,12 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   if (!publish) return { ...result, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
   const published = await buildAndPublishWorkspacePage(workspace, slug, { context, signal, timings });
   timings.total = Math.round(performance.now() - started);
-  return { ...result, creator: initialized.creator, publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion, timings,
+  // One-step publication must explain receiver status just like page publish.
+  // Read the schema retained by initialization rather than evaluating source again.
+  const declared = await readPreparedConversationDeclaration(workspace.paths?.pages, { id: page.id, initialized: true });
+  await recordConversationDeclaration(workspace.root, slug, { pageId: page.id, declared }).catch(() => {});
+  const conversationDelivery = await readConversationReport(workspace.root, slug, { pageId: page.id, declared });
+  return { ...result, creator: initialized.creator, publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion, timings, conversationDelivery,
     next: `Give the person ${page.open_url ? 'open_url (the first-open link; it lands on page_url, the address to bookmark)' : 'page_url'} now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.` };
 }
 

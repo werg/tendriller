@@ -24,10 +24,13 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 /** Convert the noisy participation snapshot stream into meaningful log events.
  * A route notice is not an outage. A healthy link can coexist with a distinct
  * discovery/advertise fault that still blocks admissions for another device. */
-export function participationReporter(report, now = () => Date.now()) {
+export function participationReporter(report, now = () => Date.now(), { readStatus, signal, recoveryMs = 1000 } = {}) {
   const seen = new Map(), routeNotices = new Set();
-  let lastPhase, lastLegacy;
+  let lastPhase, lastLegacy, hadFault = false, stableTimer;
+  const cancel = () => { clearTimeout(stableTimer); stableTimer = undefined; };
+  signal?.addEventListener('abort', cancel, { once: true });
   return status => {
+    if (signal?.aborted) return;
     const { phase: connection, routes = [] } = status;
     const at = new Date(now()).toISOString();
     if (status.faults === undefined) {
@@ -41,6 +44,7 @@ export function participationReporter(report, now = () => Date.now()) {
     const faults = status.faults;
     const liveStages = new Set(faults.map(item => item.stage));
     const recovered = seen.size > 0 && !faults.length;
+    if (connection !== 'connected' || status.error || faults.length) cancel();
     for (const stage of seen.keys()) if (!liveStages.has(stage)) seen.delete(stage);
     if (!liveStages.has('connect') || connection === 'disconnected' || connection === 'closed') routeNotices.clear();
     let emitted = false;
@@ -58,6 +62,7 @@ export function participationReporter(report, now = () => Date.now()) {
         routeNotices.add(route);
         report({ at, connection, routeNotice: { path: 'direct', reason: 'rendezvous_closed', activeRoute: route } });
       } else {
+        hadFault = true;
         report({ at, connection, transportFault: fault, ...(status.error === fault.code ? { error: fault.code } : {}) });
       }
       emitted = true;
@@ -66,6 +71,21 @@ export function participationReporter(report, now = () => Date.now()) {
     lastPhase = connection;
     if (!emitted && (phaseChanged || recovered)) {
       report({ at, connection, ...(status.error ? { transportPending: status.error } : {}) });
+    }
+    if (!emitted && hadFault && connection === 'connected' && !status.error && !faults.length && readStatus && !stableTimer) {
+      // The first observation comes from the transition and the tracker still
+      // requires a second. Re-read the same participant after a quiet interval
+      // so an idle page need not wait for unrelated hub or materialization work.
+      stableTimer = setTimeout(() => {
+        stableTimer = undefined;
+        if (signal?.aborted) return;
+        let latest;
+        try { latest = readStatus(); } catch { return; }
+        if (latest?.phase !== 'connected' || latest.error || latest.faults?.length !== 0) return;
+        hadFault = false;
+        report({ at: new Date(now()).toISOString(), connection: 'connected' });
+      }, recoveryMs);
+      stableTimer.unref?.();
     }
   };
 }

@@ -37,7 +37,10 @@ export async function postSignedWebhook(destination, secret, message, {
   if (!result.ok) throw fail('WEBHOOK_NOT_ACCEPTED');
 }
 
-/** Advance a retained cursor only after every matching event was acknowledged. */
+/**
+ * The cursor accelerates reads within one revision; the durable identity ledger
+ * is the checkpoint across revisions, including ones created by our receipts.
+ */
 export async function runSignedWebhook(session, {
   destination, secret, page, consumerId, checkpoint, ownerAndRoster, init = false, signal,
   fetch, now, hooks,
@@ -45,7 +48,7 @@ export async function runSignedWebhook(session, {
   const url = webhookDestination(destination);
   if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) throw fail('WEBHOOK_SECRET_REQUIRED');
   if (typeof page !== 'string' || !page || !/^[\w.-]{1,64}$/u.test(consumerId ?? '')) throw fail('WEBHOOK_CONFIG_INVALID');
-  const { announceAgentPresence, shouldAgentRespond, consumeNativeEvents, openConsumerCheckpoint } = hooks ?? {
+  const { announceAgentPresence, shouldAgentRespond, normalizePublicKeyHex, consumeNativeEvents, openConsumerCheckpoint } = hooks ?? {
     ...await import('@tendriller/kit/helpers/agent-requests'), ...await import('@tendriller/kit/helpers/agent-consumer'),
   };
   const stop = new AbortController(), lifetime = AbortSignal.any([signal, stop.signal, session.signal].filter(Boolean));
@@ -57,68 +60,83 @@ export async function runSignedWebhook(session, {
   try {
     let state = store.read();
     if (init ? state !== null : !state) throw fail(init ? 'WEBHOOK_ALREADY_INITIALIZED' : 'WEBHOOK_INIT_REQUIRED');
-    state ??= { cursor: undefined, posted: [] };
-    if (!Array.isArray(state.posted) || state.posted.length > 64 || !state.posted.every(id => keyPattern.test(id))) {
-      throw fail('WEBHOOK_CHECKPOINT_INVALID');
-    }
+    // A pre-release cursor-only checkpoint cannot tell baseline history from
+    // undelivered chat. Refuse it instead of upgrading in a way that leaks history.
+    if (state && state.version !== 2) throw fail('WEBHOOK_CHECKPOINT_REINITIALIZATION_REQUIRED');
+    state ??= { version: 2, done: [], posted: [] };
+    const validIds = ids => Array.isArray(ids) && ids.every(id => typeof id === 'string' && keyPattern.test(id));
+    if (!validIds(state.done) || !validIds(state.posted)) throw fail('WEBHOOK_CHECKPOINT_INVALID');
+    const done = new Set(state.done), posted = new Set(state.posted);
+    if ([...posted].some(id => done.has(id))) throw fail('WEBHOOK_CHECKPOINT_INVALID');
+    const eventDeliveryId = event => digest([session.applicationId, session.identity.publicKey,
+      consumerId, event.author, event.operationId]);
+    let cursor = state.cursor, savedDone = done.size, savedPosted = posted.size;
+    const save = async next => {
+      await store.save({ version: 2, cursor: next, done: [...done], posted: [...posted] });
+      cursor = next; savedDone = done.size; savedPosted = posted.size;
+    };
+    const self = normalizePublicKeyHex(session.identity.publicKey);
     await consumeNativeEvents(session, {
-      topics: ['agent/message'], signal: lifetime, loadCursor: () => state.cursor,
-      // Do not silently replay old chat if the underlying retained cursor cannot
-      // be resumed. The operator must reconcile before establishing a new baseline.
-      onCursorReset() { throw fail('WEBHOOK_CURSOR_REVIEW_REQUIRED'); },
+      topics: ['agent/message'], signal: lifetime, loadCursor: () => cursor,
+      // Let the shared consumer rescan on EVENT_CURSOR_STALE. Preserve skipped
+      // baseline, settled and accepted-but-not-receipted IDs across every scan.
       onReady({ signal: connection }) {
         if (!init) presence = announceAgentPresence(session, { consumerId, runId: randomUUID(), role: 'conversation',
           topics: ['chat'], route: 'signed-webhook', signal: connection });
       },
       async commitBatch(batch, { signal: batchSignal }) {
         if (init) {
+          for (const event of batch.events) done.add(eventDeliveryId(event));
           if (!batch.hasMore) {
-            await store.save({ cursor: batch.cursor, posted: [] });
+            await save(batch.cursor);
             initialized = true;
             stop.abort(fail('WEBHOOK_INITIALIZED'));
           }
-          return; // Starting from now never forwards earlier chat.
+          return; // Do not forward the chat observed while taking the baseline.
         }
-        const eventDeliveryId = event => digest([session.applicationId, session.identity.publicKey,
-          consumerId, event.author, event.operationId]);
-        const batchIds = new Set(batch.events.map(eventDeliveryId));
-        if (state.posted.some(id => !batchIds.has(id))) throw fail('WEBHOOK_CURSOR_REVIEW_REQUIRED');
-        const items = batch.events.filter(event => event.topic === 'agent/message' && event.payload?.channel === 'chat'
+        const entries = batch.events.map(event => ({ event, id: eventDeliveryId(event) }));
+        const items = entries.filter(({ event, id }) => !done.has(id) && !posted.has(id)
+          && event.topic === 'agent/message' && event.payload?.channel === 'chat'
           && event.payload.expectReply !== false && !event.payload.inReplyTo && typeof event.payload.text === 'string');
+        let info, selfHandle, ownerEvents;
         if (items.length) {
-          const info = await ownerAndRoster({ signal: batchSignal });
+          info = await ownerAndRoster({ signal: batchSignal });
           if (info.id !== page) throw fail('WEBHOOK_PAGE_MISMATCH');
+          selfHandle = info.agents?.find(agent => self && normalizePublicKeyHex(agent.public_key ?? agent.publicKey) === self)?.handle;
           const admission = await session.query('$admission', null, { signal: batchSignal });
-          const ownerEvents = eligibleOwnerChat(info, { applicationId: session.applicationId,
-            value: { messages: items.map(event => ({ author: event.author, operationId: event.operationId, channel: 'chat' })) } }, admission).receipts;
-          for (const event of items) {
-            batchSignal.throwIfAborted();
-            if (!ownerEvents.has(digest([session.applicationId, event.author, event.operationId]))) continue;
+          ownerEvents = eligibleOwnerChat(info, { applicationId: session.applicationId,
+            value: { messages: items.map(({ event }) => ({ author: event.author, operationId: event.operationId, channel: 'chat' })) } }, admission).receipts;
+        }
+        const candidates = new Set(items.map(({ id }) => id));
+        for (const { event, id: deliveryId } of entries) {
+          batchSignal.throwIfAborted();
+          if (done.has(deliveryId)) continue;
+          if (!posted.has(deliveryId)) {
             const input = { ...event.payload, author: event.author };
-            if (!shouldAgentRespond(input, { selfPublicKey: session.identity.publicKey, selfHandle: info.handle, roster: info })) continue;
-            const deliveryId = eventDeliveryId(event);
-            presence?.setState('busy');
-            if (!state.posted.includes(deliveryId)) {
-              await postSignedWebhook(url, secret, { deliveryId, page, author: event.author, operationId: event.operationId,
-                room: typeof input.room === 'string' ? input.room : 'main', text: input.text }, { signal: batchSignal, fetch, now });
-              // The endpoint may have accepted just before a crash. It must
-              // deduplicate that exact id on retry; no cursor advances on a non-2xx.
-              state = { ...state, posted: [...state.posted, deliveryId] };
-              await store.save(state);
+            if (!candidates.has(deliveryId) || !ownerEvents.has(digest([session.applicationId, event.author, event.operationId]))
+              || !shouldAgentRespond(input, { selfPublicKey: session.identity.publicKey, selfHandle, roster: info })) {
+              done.add(deliveryId);
+              continue;
             }
-            batchSignal.throwIfAborted();
-            // The host accepted responsibility for this message, not necessarily
-            // an answer. Persist an exact seen receipt without inventing one.
-            const operation = await session.command('agentReceipt', { messageAuthor: event.author,
-              messageOperationId: event.operationId, runId: deliveryId, state: 'seen' },
-            { operationId: 'webhook-receipt:' + deliveryId });
-            const settled = await operation.materialized({ signal: AbortSignal.any([batchSignal, AbortSignal.timeout(30_000)]) });
-            if (settled.outcome !== 'accepted') throw fail('WEBHOOK_RECEIPT_REJECTED');
+            presence?.setState('busy');
+            await postSignedWebhook(url, secret, { deliveryId, page, author: event.author, operationId: event.operationId,
+              room: typeof input.room === 'string' ? input.room : 'main', text: input.text }, { signal: batchSignal, fetch, now });
+            // Endpoint acceptance just before a crash is ambiguous. Retrying
+            // that POST uses the same ID; after this save only the receipt retries.
+            posted.add(deliveryId);
+            await save(cursor);
           }
+          batchSignal.throwIfAborted();
+          const operation = await session.command('agentReceipt', { messageAuthor: event.author,
+            messageOperationId: event.operationId, runId: deliveryId, state: 'seen' },
+          { operationId: 'webhook-receipt:' + deliveryId });
+          const settled = await operation.materialized({ signal: AbortSignal.any([batchSignal, AbortSignal.timeout(30_000)]) });
+          if (settled.outcome !== 'accepted') throw fail('WEBHOOK_RECEIPT_REJECTED');
+          posted.delete(deliveryId);
+          done.add(deliveryId);
         }
         batchSignal.throwIfAborted();
-        state = { cursor: batch.cursor, posted: [] };
-        await store.save(state);
+        if (savedDone !== done.size || savedPosted !== posted.size || cursor !== batch.cursor) await save(batch.cursor);
         presence?.setState('listening');
       },
     });
@@ -146,10 +164,7 @@ export async function main(args = process.argv.slice(2), env = process.env) {
     if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) throw fail('WEBHOOK_SECRET_REQUIRED');
     const workspace = await openWorkspace({ root: resolve(values.workspace) });
     const page = await workspace.page(values.page), client = await workspace.client();
-    const ownerAndRoster = async ({ signal }) => {
-      const info = await client.page(page.id).request('', { signal });
-      return { ...info, handle: page.handle };
-    };
+    const ownerAndRoster = ({ signal }) => client.page(page.id).request('', { signal });
     attached = await attachPage(workspace, page.id, { signal: lifetime.signal });
     lifetime.opened();
     await runSignedWebhook(attached.session, { page: page.id, consumerId: values.consumer,

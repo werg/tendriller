@@ -581,7 +581,8 @@ For a host you have explicitly approved to receive private owner-chat text
 over HTTPS, the starter ships `consumers/signed-webhook.mjs`. With
 `tendril agent run` already running, set `TENDRILLER_WEBHOOK_URL` and
 `TENDRILLER_WEBHOOK_SECRET` (at least 32 bytes) in a private environment.
-Run the command below once with `--init` to skip earlier chat, then
+Run the command below once with `--init` to record the retained chat
+baseline without forwarding it, then
 supervise the same command **without** `--init`:
 
 ```sh
@@ -594,7 +595,9 @@ not attachments or arbitrary page changes. The destination must check
 `X-Tendriller-Signature` (HMAC-SHA256 of `<timestamp>.<raw body>`, with a
 `sha256=` prefix), reject stale timestamps, and deduplicate the stable
 `X-Tendriller-Delivery` value before returning 2xx. The checkpoint does not
-advance on a non-2xx, and a crash after acceptance can retry the same ID.
-A 2xx confirms only that the endpoint accepted the handoff; the receiving
+advance past the rejected request on a non-2xx; a crash before local
+acceptance is recorded can retry the same ID. Keep the private checkpoint:
+it distinguishes initial history, accepted handoffs, and completed receipts
+across revisions and restarts. A 2xx confirms only that the endpoint accepted the handoff; the receiving
 host still needs a qualified way to resume the intended conversation or
 record a reply. Do not send private content to an unapproved webhook.

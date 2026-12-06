@@ -150,6 +150,6 @@ export async function pageSchemaError(error, { directory, slug, resume }) {
   const message = `The template's application schema was rejected${where}. ${details?.rule ?? 'Check its command and query input schemas against the supported schema subset.'}`;
   return Object.assign(Error(message, { cause: error }), { code, ...(details ? { details } : {}),
     hint: [details?.example ? `Example: ${details.example}` : null, resume
-      ? `The host page for "${slug}" is already registered. Fix the template and retry the same page new command with slug "${slug}" instead of allocating a new page.`
+      ? `The host page for "${slug}" is already registered. Fix the template, then run tendril page init ${slug}. If you intend to publish it, run tendril page publish ${slug} next. These commands reuse the registered page.`
       : `Fix the page source, then retry tendril page init ${slug}.`].filter(Boolean).join(' ') });
 }

@@ -176,7 +176,7 @@ test('documented upstream flags reach workspace validation through the real exec
 test('template list discovers only kit built-ins from a nested directory before workspace init', async t => {
   const root = await mkdtemp(join(tmpdir(), 'tendril-template-discover-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const starter = fileURLToPath(new URL('../../../docs/tutorial/templates', import.meta.url));
+  const starter = fileURLToPath(new URL('../../../dist/kit/templates', import.meta.url));
   await cp(starter, join(root, 'node_modules', '@tendriller', 'kit', 'templates'), { recursive: true });
   const cwd = join(root, 'nested');
   await mkdir(cwd);

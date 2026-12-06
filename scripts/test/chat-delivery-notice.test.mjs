@@ -26,3 +26,12 @@ test('a live addressed worker or exact durable receipt suppresses the warning', 
   assert.equal(check(message, { feed: { receipts: { [owner + ':message']: [{ author: listener, state: 'seen' }] } } }), false);
   assert.equal(check(message, { feed: { receipts: { [owner + ':unrelated']: [{ author: listener, state: 'seen' }] } } }), true);
 });
+
+test('messages without a usable author time wait from stable local first observation', () => {
+  const undated = { ...message, eventId: 'message-event', atMs: null };
+  assert.equal(check(undated), false, 'no age before observing the message');
+  assert.equal(check(undated, { firstObservedAt: 10_000, now: 19_999 }), false);
+  assert.equal(check(undated, { firstObservedAt: 10_000, now: 20_000 }), true);
+  assert.equal(check(undated, { firstObservedAt: 10_000, now: 20_000, liveMap: { [listener]: active } }), false);
+  assert.equal(check(message, { firstObservedAt: 14_999 }), true, 'valid author time takes precedence');
+});

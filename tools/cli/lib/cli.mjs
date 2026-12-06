@@ -1,4 +1,4 @@
-import { declaresConversation, readConversationReport, recordConversationReport } from './conversation-delivery.mjs';
+import { declaresConversation, readConversationReport, recordConversationDeclaration } from './conversation-delivery.mjs';
 import { once } from 'node:events';
 import { parseArgs, intFlag } from './args.mjs';
 import { jsonInput, runSessionCommand, watchPages, watchSession, watchSignals, withSession } from './session.mjs';
@@ -491,10 +491,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const domain = await import(pathToFileURL(join(source.directory, 'domain.mjs')).href);
         return declaresConversation(domain.definition);
       })().catch(() => null);
-      const conversationDelivery = await readConversationReport(workspace.root, slug, { declared, pageId: page?.id });
-      if (page && declared !== null && conversationDelivery.conversationWake !== 'listener-observed') {
-        await recordConversationReport(workspace.root, slug, { pageId: page.id, declared, observedAt: null }).catch(() => {});
+      if (page && declared !== null) {
+        await recordConversationDeclaration(workspace.root, slug, { pageId: page.id, declared }).catch(() => {});
       }
+      const conversationDelivery = await readConversationReport(workspace.root, slug, { declared, pageId: page?.id });
       return { slug, ...result, conversationDelivery };
     }
     if (action === 'eject' && args.length === 2) return ejectInstance(workspace.root, slug);

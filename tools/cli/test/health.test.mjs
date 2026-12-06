@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { classifyAgentReport, createAgentHealthTracker, participationReporter } from '../lib/health.mjs';
 
 test('classifyAgentReport detects critical and warning faults across hub, grants, admission, pages, and peer links', () => {
@@ -144,4 +145,36 @@ test('a sustained stream of actual rendezvous failures still warns with an activ
   assert.equal(classifyAgentReport(notices[0]), null);
   assert.equal(classifyAgentReport(notices[1]).code, 'connect:rendezvous_closed');
   assert.equal(notices[1].transportFault.count, 3);
+});
+
+test('a quiet page recovers after observing stable participation without another event', async () => {
+  const lifetime = new AbortController(), recovered = [];
+  const tracker = createAgentHealthTracker({ threshold: 1, healthyToRecover: 2,
+    onAlert() {}, onRecovered: notice => recovered.push(notice) });
+  const events = [];
+  const healthy = { phase: 'connected', faults: [] };
+  const failed = { phase: 'connected', faults: [
+    { stage: 'invitations', code: 'discovery:invitation_failed', count: 1, revision: 1 },
+  ] };
+  let status = failed;
+  const observe = participationReporter(value => {
+    events.push(value);
+    tracker.observe({ ...value, slug: 'review' });
+  }, undefined, { readStatus: () => status, signal: lifetime.signal, recoveryMs: 10 });
+  try {
+    observe(status);
+    status = healthy;
+    observe(status);
+    assert.equal(recovered.length, 0, 'a single healthy transition does not recover the page');
+    status = failed;
+    await sleep(30);
+    assert.equal(recovered.length, 0, 'the delayed check needs a genuinely healthy page');
+    observe(status);
+    status = healthy;
+    observe(status);
+    await sleep(30);
+    assert.equal(recovered.length, 1);
+    assert.equal(recovered[0].page, 'review');
+    assert.equal(events.at(-1).connection, 'connected');
+  } finally { lifetime.abort(); tracker.stop(); }
 });

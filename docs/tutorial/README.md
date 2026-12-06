@@ -57,12 +57,18 @@ templates; install one before using it with `--template`.
 
 ## Genesis choices
 
-`npm run init -- <slug>` accepts two irreversible genesis options for an agent-created page (they cannot be combined with `--browser-first`):
+Choose these irreversible options **before creating** an agent-created page.
+Add them to the initial `page new` command, which already initializes genesis.
+For example, choose either or both for a new page:
 
 ```sh
-npm run init -- notes --admission-schedule '{"kind":"member-quorum","threshold":2,"scope":"admission:attest"}'
-npm run init -- notes --seals '{"reducers":["notes"]}'
+npx tendril page new quorum-notes --template notes --admission-schedule '{"kind":"member-quorum","threshold":2,"scope":"admission:attest"}'
+npx tendril page new sealed-notes --template notes --seals '{"reducers":["notes"]}'
 ```
+
+If you prepared source without initializing a page, pass the same options to
+its first `npm run init -- <slug>` instead. Do not re-run `init` with different
+genesis options after `page new`; the retained genesis does not change.
 
 `--admission-schedule` takes one history policy (`open`, `signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`) or a full `[{effectiveAfterMs, policy}]` schedule. `--seals` writes the initial kernel-enforced `$seals`: `reducers` names topics whose resolved reducer hash is pinned (this also freezes that reducer's import map, so live evolution of a sealed topic ends), and `paths` lists `{topic, path, mode}` entries with `mode` `frozen` or `append-only`. Genesis is public, so on a private page a genesis path seal may name only `$*` topics; seal application paths after creation with `seals seal`, which records them in the topic group's encrypted `chronolog.seals.<group>` topic. Programmatic callers pass the same `admissionSchedule` and `seals` to each template's `initializePage`. Later seals use `npx tendril --page <slug> seals seal <json> --operation ID`; inspect them with `seals inspect`.
 

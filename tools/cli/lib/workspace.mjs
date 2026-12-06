@@ -1,4 +1,4 @@
-import { readConversationReport } from './conversation-delivery.mjs';
+import { readConversationReport, readPreparedConversationDeclaration } from './conversation-delivery.mjs';
 // An agent workspace: one account-level credential and signer, many pages.
 //
 //   tendriller.json          { schemaVersion, service, agent: { id, handle, bio }, kit, pages: { <slug>: { id } } }
@@ -1483,7 +1483,9 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
   const [running, transportHealth, delivery] = await Promise.all([
     stat(join(workspace.paths.owner, 'endpoint.json')).then(() => true, () => false),
     workspace.paths?.agent ? readJson(join(workspace.paths.agent, 'health.json'), true).catch(() => null) : Promise.resolve(null),
-    Promise.all(pages.map(page => readConversationReport(workspace.root, page.slug, { pageId: page.id }))),
+    Promise.all(pages.map(async page => readConversationReport(workspace.root, page.slug, {
+      pageId: page.id, preparedDeclaration: await readPreparedConversationDeclaration(workspace.paths.pages, page),
+    }))),
   ]);
   const conversationFaults = delivery.flatMap((status, i) => status.finding ? [{ page: pages[i].slug, ...status.finding }] : []);
   const health = conversationFaults.length ? { ...transportHealth, state: 'degraded', conversationFaults } : transportHealth;

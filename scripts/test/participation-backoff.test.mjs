@@ -506,3 +506,58 @@ test('ready discovery watch retries a failed invitation immediately without losi
     } finally { off(); }
   } finally { await controller.close(); sessionAbort.abort(); }
 });
+
+test('a newer advertising Retry-After replaces a pending local retry and holds change-triggered sends', async () => {
+  const identity = { publicKey: '11'.repeat(1952) }, sessionAbort = new AbortController();
+  const c = manualClock(Date.now()), t0 = c.now();
+  const attempts = [];
+  let change;
+  const idle = signal => ({
+    ready: Promise.resolve(), close() {},
+    async *[Symbol.asyncIterator]() {
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    },
+  });
+  const peers = {
+    syncEndpoint: memorySyncEndpoint().endpoint,
+    async discover() { return { peers: [] }; },
+    async advertise() {
+      attempts.push(c.now() - t0);
+      if (attempts.length === 1) throw Object.assign(Error('refresh the discovery watch'), { code: 'peer_discovery_watch_required' });
+      if (attempts.length === 2) throw Object.assign(Error('rate limited'), { code: 'page_rate_limited', status: 429, retryAfterMs: 8_000 });
+      return { ok: true };
+    },
+    async withdraw() {},
+    watchDiscovery(_id, { signal }) { const watch = idle(signal); return { ...watch, notifications: watch }; },
+    listenInvitations(_id, { signal }) { const watch = idle(signal); return { ...watch, invitations: watch }; },
+    async invite() { assert.fail('Unexpected dial'); },
+    rendezvous() { assert.fail('Unexpected rendezvous'); },
+    relay() { assert.fail('Unexpected relay'); },
+  };
+  const session = {
+    ...noFacts, identity, device: { identity, storageId: 'self-store' }, signal: sessionAbort.signal,
+    isReader: () => true, onChange(listener) { change = listener; return () => {}; },
+    async connectPeer() { assert.fail('Unexpected authenticated link'); },
+  };
+  schedulerOf(session, { now: c.now, setTimer: c.setTimer, clearTimer: c.clearTimer, visible: true });
+  const controller = participateApplication(session, { peers, async openDirectConnection() { assert.fail('Unexpected direct link'); } });
+  try {
+    await c.advance(0);
+    assert.deepEqual(attempts, [0]);
+    assert.equal(controller.status.error, 'advertise:peer_discovery_watch_required');
+    await c.advance(100);
+    change(); // An authority change starts a fresh attempt before the local retry at t+1000.
+    await c.flush();
+    assert.deepEqual(attempts, [0, 100]);
+    assert.equal(controller.status.error, 'advertise:page_rate_limited');
+    assert.equal(controller.status.faults.find(fault => fault.stage === 'advertise')?.retryInMs, 8_000);
+    await c.advance(900);
+    assert.deepEqual(attempts, [0, 100], 'the superseded timer cannot advertise during the server hold');
+    change();
+    await c.advance(7_099);
+    assert.deepEqual(attempts, [0, 100], 'an authority change cannot skip the server hold');
+    await c.advance(1);
+    assert.deepEqual(attempts, [0, 100, 8_100], 'one scheduled retry runs when the newer hold expires');
+    assert.equal(controller.status.error, null);
+  } finally { await controller.close(); sessionAbort.abort(); }
+});

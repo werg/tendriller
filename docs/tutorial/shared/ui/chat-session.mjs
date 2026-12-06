@@ -13,9 +13,10 @@ import { enableHostedMcp } from '../helpers/hosted-mcp.mjs';
 
 /** Stored is not the same as received. Only an addressed live worker or
  * a durable receipt/reply can clear this conservative UI notice. */
-export function unconfirmedChatDelivery(message, { roster, liveMap, feed, now = Date.now() }) {
-  if (!message || message.expectReply === false || !Number.isSafeInteger(message.atMs)
-    || now - message.atMs < 10_000 || messageDelivery(message, feed) !== 'delivered') return false;
+export function unconfirmedChatDelivery(message, { roster, liveMap, feed, firstObservedAt, now = Date.now() }) {
+  const ageAnchor = Number.isSafeInteger(message?.atMs) ? message.atMs : firstObservedAt;
+  if (!message || message.expectReply === false || !Number.isSafeInteger(ageAnchor)
+    || now - ageAnchor < 10_000 || messageDelivery(message, feed) !== 'delivered') return false;
   return !(roster?.agents ?? []).some(agent => {
     const key = normalizePublicKeyHex(agent.public_key);
     const worker = key ? liveMap?.[key] : null;
@@ -51,6 +52,9 @@ export async function mountConnectedAgentChat({
   const lifetime = AbortSignal.any([stop.signal, session.signal].filter(Boolean));
   const optimistic = new Map();
   let lastFeed = { messages: [], activity: [], rooms: {}, receipts: {} };
+  let firstObserved = new Map();
+  // Only locally authored messages in the current feed need a fallback.
+  const deliveryId = message => message?.eventId || message?.operationId;
   let liveMap = {};
   let activeRoom = initialRoom || 'main';
   let dynamicAgents = typeof extraAgents === 'function' ? (extraAgents() ?? []) : (Array.isArray(extraAgents) ? extraAgents : []);
@@ -394,7 +398,7 @@ export async function mountConnectedAgentChat({
       const myKey = session.identity?.publicKey;
       const latest = (lastFeed.messages ?? []).findLast(msg => msg.author === myKey
         && (activeRoom === 'all' || (msg.room ?? 'main') === activeRoom));
-      chat.setBanner(unconfirmedChatDelivery(latest, { roster, liveMap, feed: lastFeed }) ? {
+      chat.setBanner(unconfirmedChatDelivery(latest, { roster, liveMap, feed: lastFeed, firstObservedAt: firstObserved.get(deliveryId(latest)) }) ? {
         kind: 'info',
         message: 'Your message is saved. No listener is confirmed for it, so it may not get a reply.',
       } : null);
@@ -453,6 +457,14 @@ export async function mountConnectedAgentChat({
         const result = await session.query('agentFeed', null);
         if (result?.value) {
           lastFeed = result.value;
+          const observedNow = Date.now(), stillVisible = new Map();
+          for (const message of lastFeed.messages ?? []) {
+            const id = deliveryId(message);
+            if (id && message.author === session.identity?.publicKey && !Number.isSafeInteger(message.atMs)) {
+              stillVisible.set(id, firstObserved.get(id) ?? observedNow);
+            }
+          }
+          firstObserved = stillVisible;
           renderFeed();
         }
       } catch { /* Initial or transient read failure retries on next change. */ }
