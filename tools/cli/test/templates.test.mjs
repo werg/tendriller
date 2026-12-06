@@ -187,6 +187,27 @@ test('page new --template creates, initializes, builds and publishes a thin inst
   await assert.rejects(createPageFromTemplate(workspace, { template: 'notes', slug: first.slug }), { code: 'page_instance_mismatch' });
 });
 
+test('one-step template publication reports unconfirmed owner chat before an agent runs', async t => {
+  const root = await workspaceFolder();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { workspace } = stubWorkspace(root);
+  const pageId = 'a'.repeat(12);
+  const directory = join(workspace.paths.pages, pageId);
+  const create = workspace.createPage.bind(workspace);
+  workspace.createPage = async (slug, options) => {
+    const page = await create(slug, options);
+    workspace.config.pages[slug].id = pageId;
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'host-configuration.json'), JSON.stringify({ tools: { commands: [{ name: 'agentMessage' }] } }));
+    return { ...page, id: pageId };
+  };
+  globalThis.calls = [];
+  const page = await createPageFromTemplate(workspace, { template: 'tiny', slug: 'chatty' });
+  assert.equal(page.publicationId, 'p'.repeat(64));
+  assert.equal(page.conversationDelivery.finding.code, 'CONVERSATION_RECEIVER_UNCONFIRMED');
+  assert.equal(page.conversationDelivery.finding.severity, 'error');
+});
+
 test('page new --no-publish initializes the page, so the suggested tendril page publish can build and sign it', async () => {
   const root = await workspaceFolder();
   const { workspace } = stubWorkspace(root);
@@ -400,5 +421,49 @@ test('standalone workspaces without a local templates/ folder fall back to built
     else process.env.TENDRIL_SEA_RUNTIME_DIR = prevSea;
     await rm(emptyWs, { recursive: true, force: true });
     await rm(fakeSea, { recursive: true, force: true });
+  }
+});
+
+
+test('page new identifies literal schema violations and tells the caller to reuse the registered slug', async t => {
+
+  const peer = import.meta.resolve('@chronolog/peer-session');
+  const cases = [
+    { helper: 'defineCommand', name: 'pick', code: 'APPLICATION_SCHEMA_UNSUPPORTED', field: '/commands/pick/input/properties/n~1a~0me/enum',
+      schema: '{type:"object",properties:{"n/a~me":{type:"integer",enum:[1,2]}}}', rule: /Numeric enums are unsupported/ },
+    { helper: 'defineQuery', name: 'find', code: 'APPLICATION_SCHEMA_INVALID', field: '/queries/find/input/properties',
+      schema: '{type:"object"}', rule: /must declare a properties object/ },
+  ];
+  for (const { helper, name, code, field, schema, rule } of cases) {
+    const root = await workspaceFolder();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const directory = join(root, 'templates', 'tiny');
+    await writeFile(join(directory, 'setup.mjs'), 'export { initializePage } from "./domain.mjs";');
+    await writeFile(join(directory, 'domain.mjs'), `import {${helper}} from ${JSON.stringify(peer)};
+      const methods = {
+        ${name}: ${helper}({description:"test",input:${schema},prepare(){},read(){}}),
+      };
+      export function initializePage() { return methods; }
+    `);
+    const { workspace, created } = stubWorkspace(root);
+    const session = { id: 'existing-agent-session', host: 'claude-code', cwd: root };
+    await assert.rejects(createPageFromTemplate(workspace, { slug: name, template: 'tiny', session }), error => {
+      assert.equal(error.code, code);
+      assert.equal(error.details.member, name);
+      assert.equal(error.details.file, 'domain.mjs');
+      assert.equal(error.details.path, field);
+      assert.match(error.message, rule);
+      assert.match(error.hint, /Example: .*already registered.*tendril page init .*tendril page publish/);
+      return true;
+    });
+    assert.equal(created.length, 1);
+    const instance = JSON.parse(await readFile(join(root, 'pages', name, 'instance.json')));
+    assert.equal(instance.template, 'tiny');
+    assert.equal(instance.session.id, session.id);
+    // The failed first call persisted the instance, so page new would only
+    // return this record. The diagnostic directs users to explicit init.
+    const retry = await createPageFromTemplate(workspace, { slug: name, template: 'tiny', session });
+    assert.equal(retry.resumed, true);
+    assert.equal(created.length, 1);
   }
 });

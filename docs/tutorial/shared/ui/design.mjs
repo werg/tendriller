@@ -836,8 +836,10 @@ function sameDocumentHref(href) {
  * `#/<path>/<id>` (and `#~<branch>/<path>/<id>`, never dropping the branch). Back and Escape
  * close it; focus is contained while open and restored afterwards.
  *
- * `render(id, body, sheet)` fills the body and may return a cleanup function or
- * `{ update?(), destroy() }`. Set the heading with `sheet.setTitle()`; put actions in `sheet.footer`.
+ * `render(id, body, sheet)` receives a string, the body element, and the sheet API, in that order.
+ * It fills the body and may return a cleanup function or `{ update?(), destroy() }`.
+ * A synchronous render failure is shown in the sheet and reported only to diagnostics.
+ * Set the heading with `sheet.setTitle()`; put actions in `sheet.footer`.
  * Returns `{ element, body, footer, href(id), open(id), close(), current, setTitle, setSubtitle, refresh(), destroy() }`.
  */
 export function mountSheet({ path = '/item', title = '', render, onClose, label } = {}) {
@@ -862,14 +864,42 @@ export function mountSheet({ path = '/item', title = '', render, onClose, label 
     return seg.length === prefix.length + 1 && prefix.every((p, i) => seg[i] === p) ? seg.at(-1) : null;
   };
   const cleanup = () => {
-    if (typeof handle === 'function') handle(); else handle?.destroy?.();
-    handle = null; body.replaceChildren(); footer.replaceChildren();
+    try { if (typeof handle === 'function') handle(); else handle?.destroy?.(); }
+    catch (error) { reportFailure(error, 'cleanup'); }
+    finally { handle = null; body.replaceChildren(); footer.replaceChildren(); }
+  };
+  const reportFailure = (error, callback) => {
+    const context = `mountSheet ${callback}: render(id, body, sheet) takes a string id first, then the body element and the sheet API.`;
+    try {
+      const diagnostics = globalThis.tendril?.errors;
+      if (typeof diagnostics?.report === 'function') diagnostics.report(error, context);
+      else console.error(context, error);
+    } catch { /* An optional diagnostic reporter cannot take down the page. */ }
+  };
+  const showFailure = (error, callback) => {
+    handle = null;
+    subtitle.hidden = true;
+    footer.replaceChildren();
+    body.replaceChildren(emptyState({
+      icon: 'alert', tone: 'error', title: 'This panel could not open',
+      body: 'Close this panel to keep using the page, or try opening it again.',
+      action: { label: 'Try again', run: () => api.refresh() },
+    }));
+    reportFailure(error, callback);
+    if (dialog.open) heading.focus({ preventScroll: true });
   };
   const show = id => {
     if (current !== id) {
       cleanup(); current = id;
-      heading.textContent = typeof title === 'function' ? title(id) ?? '' : title; subtitle.hidden = true;
-      handle = render?.(id, body, api) ?? null;
+      heading.textContent = '';
+      subtitle.hidden = true;
+      try {
+        heading.textContent = typeof title === 'function' ? title(id) ?? '' : title;
+        handle = render?.(id, body, api) ?? null;
+      } catch (error) {
+        if (!heading.textContent) heading.textContent = label || 'Panel';
+        showFailure(error, 'render');
+      }
     }
     if (!dialog.open) {
       const active = document.activeElement;
@@ -927,7 +957,15 @@ export function mountSheet({ path = '/item', title = '', render, onClose, label 
     close,
     setTitle(text) { heading.textContent = text; },
     setSubtitle(text) { subtitle.textContent = text ?? ''; subtitle.hidden = !text; },
-    refresh() { if (current === null) return; if (handle?.update) handle.update(); else { const id = current; current = null; cleanup(); show(id); } },
+    refresh() {
+      if (current === null) return;
+      if (handle?.update) {
+        try { handle.update(); }
+        catch (error) { cleanup(); showFailure(error, 'update'); }
+      } else {
+        const id = current; current = null; show(id);
+      }
+    },
     destroy() { destroyed = true; removeEventListener('hashchange', onHash); cleanup(); dialog.remove(); },
   };
   queueMicrotask(() => sync(false));

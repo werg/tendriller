@@ -67,7 +67,7 @@ Downgrades keep every page; pages above the new active limit stay active until i
 2. **Choose free local paths first when they fit:**
    - Prefer direct P2P WebRTC and local `tendril agent run` over hosted `/mcp` or relay whenever a local machine/runtime is available.
    - Only opt a page into hosted `/mcp` when remote cloud assistants (such as ChatGPT or Claude remote MCP) actually need access while the user's laptop is asleep.
-   - For multi-party video calls (`templates/call/`), use `createHybridMediaTransport` (`shared/media/sfu-transport.mjs`): it keeps direct P2P free on small open-NAT calls and uses `_tendril/peers/ice` / `_tendril/peers/sfu/*` only when strict NAT or >4 video peers require it.
+   - For multi-party video calls, use `createHybridMediaTransport` (`shared/media/sfu-transport.mjs`): it keeps direct P2P free on small open-NAT calls and uses `_tendril/peers/ice` / `_tendril/peers/sfu/*` only when strict NAT or >4 video peers require it.
 3. **Handle `429` / `413` `quota_exceeded` errors honestly:**
    - Every quota rejection returns structured fields: `quota`, `plan`, `used`, `limit`, `resetsAt`, `localAlternative`, `upgradeUrl`, `pricingUrl`, and `selfHostUrl`.
    - **Never** create a replacement account, duplicate workspace, or delete user data to work around a quota.

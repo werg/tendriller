@@ -57,6 +57,10 @@ export function parseAgentDiagnosticLine(rawLine) {
         const code = typeof obj.error === 'string' ? `admission:${obj.error}` : 'admission:error';
         return { kind: 'fault', severity: 'warn', code, page, message: line };
       }
+      if (obj.routeNotice || obj.transportPending) return null;
+      if (typeof obj.transportFault?.code === 'string') {
+        return { kind: 'fault', severity: 'warn', code: obj.transportFault.code, page, message: line };
+      }
       if (typeof obj.error === 'string' && obj.error) {
         // participation.mjs retains the last `error` across `connecting` retries; only count actual disconnect/error transitions.
         if (obj.connection === 'connecting') return null;
@@ -113,7 +117,8 @@ export function createHealthAlertMonitor({
   let lastAnyAlertAt = -Infinity;
   let alerting = false;
   let alertStartedAt = 0;
-  let consecutiveHealthy = 0;
+  // A page alert must not recover on a different page or the workspace hub.
+  const recoveryByPage = new Map();
   let stopped = false;
 
   const prune = (t) => {
@@ -149,7 +154,7 @@ export function createHealthAlertMonitor({
   function recordFault({ severity = 'warn', code = 'unknown_fault', page = null, message = code } = {}) {
     if (stopped) return null;
     const t = now();
-    consecutiveHealthy = 0;
+    if (alerting) recoveryByPage.set(page, 0);
     events.push({ at: t, severity, code, page, message });
     prune(t);
     if (severity !== 'critical' && events.length < threshold) return null;
@@ -164,6 +169,7 @@ export function createHealthAlertMonitor({
     if (!alerting) {
       alerting = true;
       alertStartedAt = t;
+      for (const event of events) recoveryByPage.set(event.page, 0);
     }
     try { onAlert(report); } catch {}
     return report;
@@ -172,14 +178,19 @@ export function createHealthAlertMonitor({
   function recordHealthy({ source = 'daemon', page = null } = {}) {
     if (stopped) return null;
     if (!alerting) return null;
-    consecutiveHealthy += 1;
-    if (consecutiveHealthy < healthyToRecover) return null;
+    const previous = recoveryByPage.get(page);
+    if (previous === undefined) return null;
+    if (previous + 1 < healthyToRecover) {
+      recoveryByPage.set(page, previous + 1);
+      return null;
+    }
+    recoveryByPage.delete(page);
+    if (recoveryByPage.size) return null;
 
     const t = now();
     const durationMs = Math.max(0, t - alertStartedAt);
     alerting = false;
     alertStartedAt = 0;
-    consecutiveHealthy = 0;
     events.length = 0;
     lastAlertBySignature.clear();
     const notice = {
@@ -218,6 +229,7 @@ export function createHealthAlertMonitor({
     };
     alerting = true;
     alertStartedAt = t;
+    recoveryByPage.set(null, 0);
     try { onAlert(report); } catch {}
     return report;
   }

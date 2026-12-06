@@ -1,7 +1,25 @@
 import type { ApplicationSession, FramedPeerConnection } from '@chronolog/peer-session';
 import type { PeersClient, PeerRendezvous } from '../contract/peers.mjs';
 export { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
-export interface ApplicationParticipationStatus { readonly phase: 'connecting' | 'connected' | 'disconnected' | 'closed'; readonly connectedPeers: readonly string[]; readonly connectionRevision: number; readonly pendingConnections: number; readonly error: string | null }
+export interface ApplicationTransportFault {
+  readonly stage: 'notifications' | 'invitations' | 'directory' | 'advertise' | 'connect';
+  readonly code: string;
+  readonly revision: number;
+  readonly count: number;
+  readonly firstAt: string;
+  readonly lastAt: string;
+  readonly cause?: string;
+  readonly retryInMs?: number;
+}
+export interface ApplicationParticipationStatus {
+  readonly phase: 'connecting' | 'connected' | 'disconnected' | 'closed';
+  readonly connectedPeers: readonly string[];
+  readonly connectionRevision: number;
+  readonly pendingConnections: number;
+  readonly error: string | null;
+  readonly faults: readonly ApplicationTransportFault[];
+  readonly routes: readonly ('direct' | 'relay' | 'unknown')[];
+}
 /** One authenticated physical link. Counters are the session's measured framing; absent fields are unmeasured. */
 export interface ApplicationLinkDiagnostics {
   readonly connectionId?: string;

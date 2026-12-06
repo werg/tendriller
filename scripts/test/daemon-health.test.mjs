@@ -24,6 +24,9 @@ test('parseAgentDiagnosticLine classifies tendril agent run faults and healthy e
   assert.deepEqual(parseAgentDiagnosticLine('{"hub":"connected"}'), { kind: 'healthy', source: 'hub', page: null });
   assert.deepEqual(parseAgentDiagnosticLine('{"page":"3riqjips7lnz","slug":"copy-editor-v2","connection":"connected"}'), { kind: 'healthy', source: 'peer', page: 'copy-editor-v2' });
   assert.equal(parseAgentDiagnosticLine('{"page":"3riqjips7lnz","connection":"connecting"}'), null);
+  assert.equal(parseAgentDiagnosticLine('{"connection":"connected","routeNotice":{"reason":"rendezvous_closed"}}'), null);
+  assert.equal(parseAgentDiagnosticLine('{"connection":"connected","transportPending":"discovery:invitation_failed"}'), null);
+  assert.equal(parseAgentDiagnosticLine('{"connection":"connecting","transportFault":{"code":"discovery:invitation_failed"}}').code, 'discovery:invitation_failed');
 });
 
 test('createHealthAlertMonitor ignores transient blips, alerts on sustained faults with cooldown, and reports recovery', () => {
@@ -66,6 +69,8 @@ test('createHealthAlertMonitor ignores transient blips, alerts on sustained faul
   monitor.recordLine('{"hub":"connected"}');
   assert.equal(recoveries.length, 0);
   clock += 1000;
+  monitor.recordLine('{"page":"p1","slug":"copy-editor-v2","connection":"connected"}');
+  assert.equal(recoveries.length, 0);
   monitor.recordLine('{"page":"p1","slug":"copy-editor-v2","connection":"connected"}');
   assert.equal(recoveries.length, 1);
   assert.equal(monitor.alerting, false);

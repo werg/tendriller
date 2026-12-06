@@ -18,6 +18,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { publishReducers } from './reducer-publish.mjs';
+import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
 
 export const TEMPLATE_FILE = 'template.json';
 export const INSTANCE_FILE = 'instance.json';
@@ -133,8 +134,11 @@ export function builtinTemplatesDir(workspaceRoot) {
     const seaTemplates = join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules', '@tendriller', 'kit', 'templates');
     if (existsSync(seaTemplates)) return seaTemplates;
   }
-  const wsKit = join(resolve(workspaceRoot), 'node_modules', '@tendriller', 'kit', 'templates');
-  if (existsSync(wsKit)) return wsKit;
+  for (let dir = resolve(workspaceRoot); ; dir = dirname(dir)) {
+    const local = join(dir, 'node_modules', '@tendriller', 'kit', 'templates');
+    if (existsSync(local)) return local;
+    if (dirname(dir) === dir) break;
+  }
   try {
     const pkg = createRequire(import.meta.url).resolve('@tendriller/kit/package.json');
     const dir = join(dirname(pkg), 'templates');
@@ -143,9 +147,13 @@ export function builtinTemplatesDir(workspaceRoot) {
   return null;
 }
 
-function templateSearchRoots(workspaceRoot, { repoRoot } = {}) {
+function templateSearchRoots(workspaceRoot, { repoRoot, builtinOnly = false } = {}) {
   const roots = [];
   const resolvedWs = resolve(workspaceRoot);
+  if (builtinOnly) {
+    const dir = builtinTemplatesDir(resolvedWs);
+    return dir ? [{ scope: 'builtin', dir, repoRoot: null }] : [];
+  }
   if (repoRoot) {
     const resolvedRepo = resolve(repoRoot);
     roots.push({ scope: 'repo', dir: repoTemplatesDir(resolvedRepo), repoRoot: resolvedRepo });
@@ -177,8 +185,8 @@ export async function installedTemplateNames(root) {
   return [...new Set([...(await names(root)), ...(await names(join(root, '.install')))])].sort();
 }
 
-function findTemplateLocation(workspaceRoot, name, { repoRoot } = {}) {
-  for (const source of templateSearchRoots(workspaceRoot, { repoRoot })) {
+function findTemplateLocation(workspaceRoot, name, { repoRoot, builtinOnly } = {}) {
+  for (const source of templateSearchRoots(workspaceRoot, { repoRoot, builtinOnly })) {
     const dir = installedTemplateDir(source.dir, name);
     if (existsSync(join(dir, TEMPLATE_FILE))) {
       return { ...source, directory: dir };
@@ -188,15 +196,15 @@ function findTemplateLocation(workspaceRoot, name, { repoRoot } = {}) {
 }
 
 /** The manifests across repo (`.tendriller/templates/`), workspace (`templates/`), and built-in (`@tendriller/kit/templates/`), resolved through `extends`. */
-export async function listTemplates(workspaceRoot, { repoRoot } = {}) {
+export async function listTemplates(workspaceRoot, { repoRoot, builtinOnly } = {}) {
   const seen = new Set();
   const out = [];
-  for (const source of templateSearchRoots(workspaceRoot, { repoRoot })) {
+  for (const source of templateSearchRoots(workspaceRoot, { repoRoot, builtinOnly })) {
     for (const name of await installedTemplateNames(source.dir)) {
       if (seen.has(name)) continue;
       if (!existsSync(join(installedTemplateDir(source.dir, name), TEMPLATE_FILE))) continue;
       seen.add(name);
-      const template = await loadTemplate(workspaceRoot, name, { repoRoot });
+      const template = await loadTemplate(workspaceRoot, name, { repoRoot, builtinOnly });
       out.push(summary(template));
     }
   }
@@ -249,15 +257,15 @@ function presetOverlayManifest(baseName, baseManifest, presetKey, aliasName) {
   };
 }
 
-async function resolveVirtualPreset(workspaceRoot, name, { repoRoot, resolving }) {
+async function resolveVirtualPreset(workspaceRoot, name, { repoRoot, builtinOnly, resolving }) {
   const idx = name.indexOf('-');
   if (idx <= 0 || idx === name.length - 1) return null;
   for (let pos = idx; pos > 0 && pos < name.length - 1; pos = name.indexOf('-', pos + 1)) {
     const baseName = name.slice(0, pos);
     const presetKey = name.slice(pos + 1);
-    const loc = findTemplateLocation(workspaceRoot, baseName, { repoRoot });
+    const loc = findTemplateLocation(workspaceRoot, baseName, { repoRoot, builtinOnly });
     if (!loc) continue;
-    const { manifest: baseManifest } = await loadTemplate(workspaceRoot, baseName, { repoRoot, resolving });
+    const { manifest: baseManifest } = await loadTemplate(workspaceRoot, baseName, { repoRoot, builtinOnly, resolving });
     if (!baseManifest?.presets?.[presetKey]) continue;
     const overlay = presetOverlayManifest(baseName, baseManifest, presetKey, name);
     if (overlay) return { loc, baseName, presetKey, overlay };
@@ -270,17 +278,17 @@ async function resolveVirtualPreset(workspaceRoot, name, { repoRoot, resolving }
  * (higher precedence) and workspace `templates/`. Supports inline `presets` (`--preset <name>`
  * as well as `<base>-<preset>` aliases such as `session-review` for backwards compatibility).
  */
-export async function loadTemplate(workspaceRoot, name, { repoRoot, preset, resolving = new Set() } = {}) {
+export async function loadTemplate(workspaceRoot, name, { repoRoot, preset, builtinOnly, resolving = new Set() } = {}) {
   if (typeof name !== 'string' || !NAME.test(name)) throw failure('template_unknown', 'Name a template with lowercase letters, digits and dashes; see tendril template list.');
   if (preset !== undefined && preset !== null && preset !== '') {
     const presetKey = String(preset).trim().toLowerCase();
     if (!NAME.test(presetKey)) throw failure('template_preset_unknown', `Invalid preset "${preset}".`);
-    const base = await loadTemplate(workspaceRoot, name, { repoRoot });
+    const base = await loadTemplate(workspaceRoot, name, { repoRoot, builtinOnly });
     if (!base.manifest.presets?.[presetKey]) {
       const known = Object.keys(base.manifest.presets ?? {});
       throw failure('template_preset_unknown', `Template ${name} has no preset "${presetKey}".${known.length ? ` Available presets: ${known.join(', ')}.` : ''}`);
     }
-    return loadTemplate(workspaceRoot, `${name}-${presetKey}`, { repoRoot });
+    return loadTemplate(workspaceRoot, `${name}-${presetKey}`, { repoRoot, builtinOnly });
   }
   if (resolving.has(name)) throw failure('template_invalid', `Circular template preset inheritance through ${name}.`);
   const ancestors = new Set(resolving).add(name);
@@ -289,9 +297,9 @@ export async function loadTemplate(workspaceRoot, name, { repoRoot, preset, reso
   for (let current = name; current;) {
     if (chain.includes(current)) throw failure('template_invalid', `templates/${name} extends itself through ${chain.join(' -> ')}.`);
     if (chain.length >= 4) throw failure('template_invalid', `templates/${name} extends more than four levels.`);
-    const loc = findTemplateLocation(workspaceRoot, current, { repoRoot });
+    const loc = findTemplateLocation(workspaceRoot, current, { repoRoot, builtinOnly });
     if (!loc) {
-      const virtual = await resolveVirtualPreset(workspaceRoot, current, { repoRoot, resolving: ancestors });
+      const virtual = await resolveVirtualPreset(workspaceRoot, current, { repoRoot, builtinOnly, resolving: ancestors });
       if (virtual) {
         if (chain.length === 0) primaryScope = virtual.loc.scope;
         if (virtual.loc.repoRoot) usedRepoRoot = virtual.loc.repoRoot;
@@ -468,7 +476,7 @@ async function importEsbuild(root) {
   }
 }
 
-async function importSharedKitModule(root, subpath) {
+export async function importSharedKitModule(root, subpath) {
   const local = join(root, 'shared', subpath);
   if (existsSync(local)) return import(pathToFileURL(local).href);
   const spec = `@tendriller/kit/${subpath.replace(/\.mjs$/u, '')}`;
@@ -640,8 +648,18 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
  * for custom initialization, or falls back directly to `domain.mjs` + `@tendriller/kit` helpers
  * so declarative pages need no boilerplate `setup.mjs` shim.
  */
-export async function initializeWorkspacePage(workspace, slug, { context, source, genesis = {}, signal } = {}) {
+export async function initializeWorkspacePage(workspace, slug, { context, source, genesis = {}, signal, resume = false } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
+  try {
+    return await initializePageSource(workspace, slug, { context, resolved, genesis, signal });
+  } catch (error) {
+    if (!['APPLICATION_SCHEMA_INVALID', 'APPLICATION_SCHEMA_UNSUPPORTED'].includes(error?.code ?? error?.message)) throw error;
+    const { pageSchemaError } = await import('./schema-diagnostic.mjs');
+    throw await pageSchemaError(error, { directory: resolved.directory, slug, resume });
+  }
+}
+
+async function initializePageSource(workspace, slug, { context, resolved, genesis, signal }) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const declared = await import('./page-groups.mjs').then(m => m.pageGroupDeclarations(workspace.root, slug));
   const groupsConfig = Object.keys(declared.groups).length ? { declarations: declared.groups, bindings: declared.bindings, imports: declared.imports } : null;
@@ -992,12 +1010,17 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   if (!prior) await writeJson(instancePath(workspace.root, slug), instance);
   const result = { slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
   const context = await workspace.pageContext(slug, { signal });
-  const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context, genesis, signal }));
+  const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context, genesis, signal, resume: true }));
   // --no-publish stops before build and publish only: `tendril page publish` needs the initialized page.
   if (!publish) return { ...result, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
   const published = await buildAndPublishWorkspacePage(workspace, slug, { context, signal, timings });
   timings.total = Math.round(performance.now() - started);
-  return { ...result, creator: initialized.creator, publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion, timings,
+  // One-step publication must explain receiver status just like page publish.
+  // Read the schema retained by initialization rather than evaluating source again.
+  const declared = await readPreparedConversationDeclaration(workspace.paths?.pages, { id: page.id, initialized: true });
+  await recordConversationDeclaration(workspace.root, slug, { pageId: page.id, declared }).catch(() => {});
+  const conversationDelivery = await readConversationReport(workspace.root, slug, { pageId: page.id, declared });
+  return { ...result, creator: initialized.creator, publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion, timings, conversationDelivery,
     next: `Give the person ${page.open_url ? 'open_url (the first-open link; it lands on page_url, the address to bookmark)' : 'page_url'} now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.` };
 }
 

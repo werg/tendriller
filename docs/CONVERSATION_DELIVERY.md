@@ -558,3 +558,46 @@ or receiver implementation issue does not certify every Codex or ChatGPT host.
 For each newly supported route retain the exact host mechanism, authentication
 and thread-binding policy, restart/cursor behavior, and the live two-request
 report above. Until those exist for a selected route, keep its status unqualified.
+
+## Local delivery diagnostics and signed HTTPS receivers
+
+For a page declaring the agent chat command or feed, `tendril page publish`,
+`tendril agent run`, `tendril status` and `tendril --page SLUG doctor` distinguish
+an unconfirmed conversation receiver from transport readiness. A connected
+owner can save messages while nobody picks them up. A live authenticated
+listener is evidence of current presence only, not a promise of future wake
+or of an answer. Polling consumers may be absent from live presence between
+windows, so lack of evidence is reported as unconfirmed, not as proof that no
+separate receiver exists.
+
+For an exact setup hint, put `{"mode":"listen","route":"codex"}` in
+`pages/SLUG/conversation-delivery.json`. Supported route names are `codex`,
+`claude-code`, `antigravity`, `dot`, `mcp`, `worker`, and `signed-webhook`.
+Alternatively set `TENDRILLER_CONVERSATION_HARNESS` in the workspace terminal.
+Neither setting registers or verifies a receiver. If the person intentionally
+wants a passive page, set `{"mode":"passive"}`. Keep secrets out of this file.
+
+For a host you have explicitly approved to receive private owner-chat text
+over HTTPS, the starter ships `consumers/signed-webhook.mjs`. With
+`tendril agent run` already running, set `TENDRILLER_WEBHOOK_URL` and
+`TENDRILLER_WEBHOOK_SECRET` (at least 32 bytes) in a private environment.
+Run the command below once with `--init` to record the retained chat
+baseline without forwarding it, then
+supervise the same command **without** `--init`:
+
+```sh
+node consumers/signed-webhook.mjs --workspace /path/to/workspace --page SLUG --init
+```
+
+The bridge attaches to the existing owner and sends new verified owner chat
+requests addressed to that agent. It sends text and message routing identity,
+not attachments or arbitrary page changes. The destination must check
+`X-Tendriller-Signature` (HMAC-SHA256 of `<timestamp>.<raw body>`, with a
+`sha256=` prefix), reject stale timestamps, and deduplicate the stable
+`X-Tendriller-Delivery` value before returning 2xx. The checkpoint does not
+advance past the rejected request on a non-2xx; a crash before local
+acceptance is recorded can retry the same ID. Keep the private checkpoint:
+it distinguishes initial history, accepted handoffs, and completed receipts
+across revisions and restarts. A 2xx confirms only that the endpoint accepted the handoff; the receiving
+host still needs a qualified way to resume the intended conversation or
+record a reply. Do not send private content to an unapproved webhook.
