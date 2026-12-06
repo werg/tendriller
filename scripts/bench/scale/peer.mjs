@@ -304,7 +304,7 @@ const handlers = {
   /** Author one note now; returns the wall-clock time just before submit. */
   async put({ text, noteId }) {
     const t0 = Date.now();
-    const op = await session.submit({ operationId: `${label}-put-${++opCounter}`, updates: [{ topic: 'notes', input: { action: 'putNote', noteId: noteId ?? `${label}-${opCounter}`, text } }] });
+    const op = await session.submit({ operationId: `${label}-put-${++opCounter}`, updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: noteId ?? `${label}-${opCounter}`, text  } } }] });
     const done = await op.materialized().catch(error => ({ outcome: String(error?.message ?? error) }));
     return { t0, localMs: Date.now() - t0, outcome: done.outcome };
   },

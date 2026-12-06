@@ -14,7 +14,7 @@ Ask (or infer from the request, then confirm) five things:
 4. **What must become final?** Prices, ledger entries, published results, the reducer code itself. These get `$seals` and a history schedule.
 5. **What could an attacker or a removed member do?** Spam a public page, replay or backdate writes, keep reading after removal, lose every device, impersonate the assistant, or forge a snapshot of the page's state.
 
-Then pick the admission preset, key policy, groups, seals, history schedule, signal policy, snapshot trust and recovery from the tables, and report the choice.
+Then pick the admission preset, key policy, groups, seals, history schedule, signal policy, provisional presentation and recovery from the tables, and report the choice.
 
 ## Decision table
 
@@ -31,11 +31,13 @@ Pick the narrowest row that fits and adjust. Signal policy controls only ephemer
 
 ### Snapshot verification
 
-All pages independently verify state from signed history before using a foreign snapshot.
-Administrator signatures authenticate a publisher; they cannot certify computation. Pending
-candidates provide no reads or access decisions. Local verified reuse and qualified computation
-proofs may reduce replay work without changing that rule. The current bounded ZK profiles do
-not prove arbitrary application reducers. See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
+All pages independently verify state from signed history before using a foreign snapshot's
+state as verified. Administrator signatures authenticate a publisher; they cannot certify
+computation. Pending candidates provide no verified reads or access decisions. Non-paranoid
+owners may explicitly present provisional application data while replay runs; that presentation
+cannot grant access or release effects. Local verified reuse and qualified computation proofs
+may reduce replay work without changing that rule. The current bounded ZK profiles do not
+prove arbitrary application reducers. See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
 
 A mismatch discards the candidate, preserves independently derived state and reports
 `SNAPSHOT_REJECTED`. Original operations remain available for verification.
@@ -161,7 +163,7 @@ Connecting an assistant admits it as a member sealed to its OAuth grant's key, s
 - **First-visit browser trust.** Like every web app, the browser trusts the host on first visit to serve the shared open-source boot shell and Service Worker. Moving bespoke HTML and app code into the encrypted layer means private pages boot from one auditable generic shell instead of per-page server-rewritten HTML, and every decrypted file is checked against its SHA-256 in the signed private release (whose files rebuild its `treeRoot`) before execution. A member removed from a key group keeps the epoch keys it held, so it can still read releases published before its removal; the signed group rotation rewraps the retained release key while keeping the ciphertext and revision stable. Changed release files use a new release key, which a removed member cannot derive.
 - **Invite links carry a secret in the URL fragment** (`#invite=...`), which browsers do not send to servers. Treat the link like a password: use `--email` binding, `--max`, and `--expires` for anything sensitive, and `revoke-invite` if it leaks.
 - **Signals are ephemeral** presence and live frames, authorized by the signal policy and not part of durable history.
-- **Snapshot trust decides who can shortcut history.** With `administrators` (the default for new pages), an administrator could forge state, including content that looks written by someone else, until an audit catches it; administrator devices and the agent audit trusted bundles in the background when idle. With `verify` a forged snapshot is caught by replay and discarded with a notice. With `none` (and in paranoid mode), nothing is trusted and first visits replay everything.
+- **Snapshot verification is independent of the signer.** Every ordinary foreign snapshot remains a candidate until original signed facts reproduce its state. An administrator signature authenticates the publisher and cannot authorize computed state. Non-paranoid owners may explicitly present provisional application data while replay runs; verified reads, permissions, keys, receipts, outgoing effects and exports remain independently derived. Paranoid mode keeps verified presentation. Local verified reuse and separately qualified bounded proof profiles do not restore an administrator trust shortcut.
 - **A passkey is a key to the page.** The keyring's secret exists only while the passkey is used; nothing stores it. Whoever holds the synced passkey (the passkey provider's account) and a sign-in to the owner's account can let a device in and read every epoch sealed to the keyring. A host that serves malicious page or broker code during a passkey prompt could capture the keyring secret, the same first-visit trust every page already places in the host. With the account-wide passkey, that broker code sees a secret that opens every page; choose `page` scope if that matters. Removing a lost device does not remove the passkey on it: remove **Passkey unlock** too (it rotates), then set up a new passkey. A stolen sign-in still gets an owner device admitted by an online agent, with or without a passkey; paranoid mode is the protection against that.
 - **Public pages are public.** With `--authority open` the log is unencrypted; mount `mountGovernanceBanner` so visitors understand that.
 - **Org-group branch reads trust the host's group attestation, and lag membership.** A branch with `read.groups` (`tendril source branch-policy <slug> <branch> --read restricted --read-groups github-team:acme/eng`) serves members whose host-signed attestation names the group; the host attests only groups the page's policies name, so other memberships stay off the public log. A departure takes effect when an online administrator submits the refreshed attestation (seconds after a GitHub webhook; up to the 30-minute GitHub org sync otherwise). Use it for UI routing; protect the data itself with a key group when a departure must be immediate.
@@ -169,7 +171,7 @@ Connecting an assistant admits it as a member sealed to its OAuth grant's key, s
 
 ## Checklist before delivery
 
-1. Questions answered and the choice stated to the person, with the reason (including snapshot trust when it is not the default).
+1. Questions answered and the choice stated to the person, with the reason (including whether provisional presentation is enabled).
 2. Genesis options and CLI commands recorded in the page source (README or setup notes) so a later agent can reproduce them.
 3. Recovery configured when the page holds private data.
 4. Test the real flows in the browser: invite accept, device approve and remove, recovery request, and (if used) an assistant connect and disconnect.

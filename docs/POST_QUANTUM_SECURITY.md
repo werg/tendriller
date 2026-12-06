@@ -96,12 +96,12 @@ artifacts must use the current source and a clean, matching Chronolog archive.
 
 ## External dependencies and remaining qualification
 
-The device-registry proof backend has been retired in Chronolog. Its replacement
-is the sequence proof backend: reusable authentication of original signed
-operations, bounded attribute programs, native authority queries and commitments
-to replay-derived snapshots. The consolidated guest images are undergoing fresh
-receipt and portable-verifier qualification. Earlier receipts do not qualify
-changed images. The downstream Home migration remains in progress.
+Controller authority and outboxes are ordinary pinned programs. Home verifies
+their source queries through the same replay and observation boundary as other
+application programs. The optional sequence proof backend authenticates original
+signed operations, bounded attribute programs, and commitments to replay-derived
+snapshots. A proof receipt qualifies only its exact pinned guest image; receipts
+for an earlier image do not qualify a changed program.
 
 This change does not make every surrounding authentication or transport standard
 post-quantum:

@@ -153,7 +153,7 @@ export function mountTeamDeviceGrantHelper(container, { session, team, pages = [
         const outcome = await res.operation.materialized();
         if (outcome.outcome !== 'accepted') throw new Error(outcome.rejectionCode || 'Controller endorsement was rejected.');
         const active = await session.authority.query({kind:'grant',generation});
-        const view = (await session.query('$authority',null)).value;
+        const view = (await session.query('$authority',{query:'view',arguments:{}})).value;
         const count = view?.votes?.[generation]?.length ?? 0;
         outSlot.replaceChildren(el('p', {role:'status'}, active
           ? 'Access approved. Connected pages will pick it up when they connect.'

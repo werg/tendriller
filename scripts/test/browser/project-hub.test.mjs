@@ -87,6 +87,8 @@ p{margin:0;color:#4f5954;font-size:17px}
           resolveDir: root,
           contents: `
             import { serveLocalTunnel } from ${JSON.stringify(root + "session/tunnel.mjs")};
+            import { shapeHubView } from ${JSON.stringify(root + 'docs/tutorial/shared/helpers/programs/project-hub-views.mjs')};
+            import { definition } from ${JSON.stringify(root + 'docs/tutorial/templates/project-hub/domain.mjs')};
             export async function openBrowserOwner() {
               const meLaptop = '1'.repeat(3904);
               const mePhone = '2'.repeat(3904);
@@ -182,16 +184,17 @@ p{margin:0;color:#4f5954;font-size:17px}
                 ['copy-preview-manifest', new TextEncoder().encode(${JSON.stringify(JSON.stringify(sampleManifest))})],
                 ['home-html', new TextEncoder().encode(${JSON.stringify(sampleHomeHtml)})],
               ]);
-              const applyCopyToolUpdate = input => {
-                if (!input || typeof input !== 'object') return;
-                if (input.action === 'putEdit') {
+              const applyCopyToolUpdate = request => {
+                if (!request || typeof request.command !== 'string' || !Object.hasOwn(request, 'arguments')) throw Error('invalid tool command envelope');
+                const input = request.arguments;
+                if (request.command === 'putEdit') {
                   delete copyToolState.submitted[input.key];
                   if (input.after === input.before) delete copyToolState.edits[input.key];
                   else copyToolState.edits[input.key] = { key: input.key, before: input.before, after: input.after };
-                } else if (input.action === 'undoEdit') {
+                } else if (request.command === 'undoEdit') {
                   delete copyToolState.edits[input.key];
                   delete copyToolState.submitted[input.key];
-                } else if (input.action === 'submitBatch') {
+                } else if (request.command === 'submitBatch') {
                   const batch = { batchId: input.batchId, page: input.page, note: input.note || '', edits: input.edits || [], applied: false };
                   copyToolState.batches.push(batch);
                   for (const item of batch.edits) {
@@ -222,6 +225,7 @@ p{margin:0;color:#4f5954;font-size:17px}
 
               const owner = {
                 applicationId,
+                definition,
                 identity: { publicKey: meLaptop },
                 signal: new AbortController().signal,
                 async topic(name) {
@@ -300,24 +304,28 @@ p{margin:0;color:#4f5954;font-size:17px}
                   },
                 },
                 async readView() {
+                  // Named queries return the pinned program's projection at one captured view.
+                  const capturedRevision = revision();
+                  const capturedHub = structuredClone(raw), capturedFeed = buildFeed(), capturedTool = structuredClone(queryCopyTool());
                   return {
                     applicationId,
-                    revision: revision(),
+                    revision: capturedRevision,
                     release() {},
-                    query(topic) {
-                      if (topic === 'hub') return structuredClone(raw);
-                      if (topic === 'tool/copy-editor') return structuredClone(queryCopyTool());
-                      throw Error('unknown topic ' + topic);
+                    query(topic, request) {
+                      if (topic === 'hub' && request?.query === 'hubView' && request.arguments === null) return shapeHubView(capturedHub);
+                      if (topic === 'hub' && request?.query === 'agentFeed' && request.arguments === null) return structuredClone(capturedFeed);
+                      if (topic === 'tool/copy-editor' && (request == null || request.query === 'state')) return structuredClone(capturedTool);
+                      throw Error('unknown topic query ' + topic + ':' + request?.query);
                     },
-                    readEvents() { return { revision: revision(), events: [], cursor: '', hasMore: false }; },
+                    readEvents() { return { revision: capturedRevision, events: [], cursor: '', hasMore: false }; },
                   };
                 },
                 async submit({ updates = [], operationId } = {}) {
                   calls.push({ name: 'submit', updates, options: { operationId } });
                   for (const upd of updates) {
                     if (upd.topic === 'tool/copy-editor') applyCopyToolUpdate(upd.input);
-                    if (upd.topic === 'agent/message') {
-                      const input = upd.input;
+                    if (upd.topic === 'hub' && upd.input?.command === 'agentMessage') {
+                      const input = upd.input.arguments;
                       const entry = {
                         author: meLaptop, operationId: operationId || ('op-' + calls.length), eventId: 'ev-' + calls.length, atMs: Date.now(),
                         channel: input.channel || 'chat', room: input.room ?? (input.channel === 'agents' ? 'agents' : 'main'),
@@ -766,8 +774,8 @@ test('composable Repo Tools: pinned session launch, dynamic CAS copy-editor view
   await page.waitForFunction(() =>
     window.fixture.calls.some(c =>
       c.name === 'submit'
-      && c.updates.some(u => u.topic === 'tool/copy-editor' && u.input?.action === 'submitBatch')
-      && c.updates.some(u => u.topic === 'agent/message' && u.input?.toHandles?.includes('claude-auth'))));
+      && c.updates.some(u => u.topic === 'tool/copy-editor' && u.input?.command === 'submitBatch')
+      && c.updates.some(u => u.topic === 'hub' && u.input?.command === 'agentMessage' && u.input.arguments?.toHandles?.includes('claude-auth'))));
 
   // Verify submitted batch card & "Apply to checkout" action appear without unmounting the tool!
   await page.waitForSelector('.ce-batch-row');

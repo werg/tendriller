@@ -226,30 +226,30 @@ test('Home custom $admission, $publications, home, and homeAccess reducers enfor
     const badLogId = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'home', input: { action: 'upsert_link', id: 'l1', title: 'Bad', url: 'https://a.tendriller.site/', origin: 'https://a.tendriller.site', logId: 'not-hex' } }],
+      updates: [{ topic: 'home', input: { command: 'upsert_link', arguments: { id: 'l1', title: 'Bad', url: 'https://a.tendriller.site/', origin: 'https://a.tendriller.site', logId: 'not-hex'  } } }],
     });
     assert.equal((await badLogId.materialized()).rejectionCode, 'invalid_write');
 
     const credUrl = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'home', input: { action: 'upsert_link', id: 'l1', title: 'Cred', url: 'https://user:pass@a.tendriller.site/', origin: 'https://user:pass@a.tendriller.site' } }],
+      updates: [{ topic: 'home', input: { command: 'upsert_link', arguments: { id: 'l1', title: 'Cred', url: 'https://user:pass@a.tendriller.site/', origin: 'https://user:pass@a.tendriller.site'  } } }],
     });
     assert.equal((await credUrl.materialized()).rejectionCode, 'invalid_write');
 
     const okLink = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'home', input: { action: 'upsert_link', id: 'l1', title: 'Roadmap', url: 'https://roadmap.tendriller.site/#/plans', origin: 'https://roadmap.tendriller.site', folder: 'Work', notes: 'Review Friday', pinned: true } }],
+      updates: [{ topic: 'home', input: { command: 'upsert_link', arguments: { id: 'l1', title: 'Roadmap', url: 'https://roadmap.tendriller.site/#/plans', origin: 'https://roadmap.tendriller.site', folder: 'Work', notes: 'Review Friday', pinned: true  } } }],
     });
     assert.equal((await okLink.materialized()).outcome, 'accepted');
     const connect = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'home', input: { action: 'connect_link', id: 'service-page-id', title: 'Default title', url: 'https://roadmap.tendriller.site/', origin: 'https://roadmap.tendriller.site', logId: HEX_A } }],
+      updates: [{ topic: 'home', input: { command: 'connect_link', arguments: { id: 'service-page-id', title: 'Default title', url: 'https://roadmap.tendriller.site/', origin: 'https://roadmap.tendriller.site', logId: HEX_A  } } }],
     });
     assert.equal((await connect.materialized()).outcome, 'accepted');
-    const {links} = (await admin.query('home', {})).value;
+    const {links} = (await admin.query('home', { query: 'directory', arguments: {} })).value;
     assert.deepEqual(links.map(({id, title, url, folder, notes, pinned, log_id}) => [id, title, url, folder, notes, pinned, log_id]), [
       ['l1', 'Roadmap', 'https://roadmap.tendriller.site/#/plans', 'Work', 'Review Friday', 1, HEX_A],
     ]);
@@ -259,7 +259,7 @@ test('Home custom $admission, $publications, home, and homeAccess reducers enfor
     const stewardWrite = await steward.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'home', input: { action: 'upsert_link', id: 'l2', title: 'Steward', url: 'https://x.tendriller.site/', origin: 'https://x.tendriller.site' } }],
+      updates: [{ topic: 'home', input: { command: 'upsert_link', arguments: { id: 'l2', title: 'Steward', url: 'https://x.tendriller.site/', origin: 'https://x.tendriller.site'  } } }],
     });
     assert.equal((await stewardWrite.materialized()).outcome, 'rejected');
 
@@ -267,58 +267,70 @@ test('Home custom $admission, $publications, home, and homeAccess reducers enfor
     const hijack = await writer.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'home', input: { action: 'upsert_link', id: 'l1', title: 'Roadmap', url: 'https://evil.example/', origin: 'https://evil.example', logId: HEX_A } }],
+      updates: [{ topic: 'home', input: { command: 'upsert_link', arguments: { id: 'l1', title: 'Roadmap', url: 'https://evil.example/', origin: 'https://evil.example', logId: HEX_A  } } }],
     });
     assert.equal((await hijack.materialized()).rejectionCode, 'invalid_write');
 
     const writerDelete = await writer.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'home', input: { action: 'remove_link', id: 'l1' } }],
+      updates: [{ topic: 'home', input: { command: 'remove_link', arguments: { id: 'l1'  } } }],
     });
     assert.equal((await writerDelete.materialized()).rejectionCode, 'invalid_write');
+
+    // The pinned program carries its own interface; this session has no local definition.
+    const discovered = await admin.describe();
+    assert.deepEqual(discovered.commands.filter(entry=>entry.name.startsWith('homeAccess.')).map(entry=>entry.name),
+      ['homeAccess.abort','homeAccess.activate','homeAccess.prepare']);
+    assert.deepEqual(discovered.queries.filter(entry=>entry.name.startsWith('homeAccess.')).map(entry=>entry.name),
+      ['homeAccess.entry','homeAccess.list']);
+    const malformedAccess = await admin.submit({visibility:'public',updates:[{topic:'homeAccess',input:{
+      command:'prepare',arguments:{logId:HEX_A,expected:null,bridgeId:HEX_B,sourceGroup:HEX_C,
+        origin:'https://roadmap.tendriller.site',pageId:'note22222222',undeclared:true},
+    }}]});
+    assert.equal((await malformedAccess.materialized()).outcome,'rejected','VM schema validation rejects undeclared fields');
 
     // 9. homeAccess reducer: strict origin/pageId validation, prepare -> abort un-wedges, prepare -> activate works!
     const badOrigin = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeAccess', input: { action: 'prepare', logId: HEX_A, expected: null, bridgeId: HEX_B, sourceGroup: HEX_C, origin: 'https://evil.example/path', pageId: 'note00000001' } }],
+      updates: [{ topic: 'homeAccess', input: {command:'prepare',arguments:{logId: HEX_A, expected: null, bridgeId: HEX_B, sourceGroup: HEX_C, origin: 'https://evil.example/path', pageId: 'note00000001'}} }],
     });
     assert.equal((await badOrigin.materialized()).rejectionCode, 'invalid_home_access_transition');
 
     const prep1 = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeAccess', input: { action: 'prepare', logId: HEX_A, expected: null, bridgeId: HEX_B, sourceGroup: HEX_C, origin: 'https://roadmap.tendriller.site', pageId: 'note22222222' } }],
+      updates: [{ topic: 'homeAccess', input: {command:'prepare',arguments:{logId: HEX_A, expected: null, bridgeId: HEX_B, sourceGroup: HEX_C, origin: 'https://roadmap.tendriller.site', pageId: 'note22222222'}} }],
     });
     assert.equal((await prep1.materialized()).outcome, 'accepted');
-    const pendingRow = (await admin.query('homeAccess', { logId: HEX_A })).value;
+    const pendingRow = (await admin.query('homeAccess', {query:'entry',arguments:{ logId: HEX_A }})).value;
     assert.equal(pendingRow.pending, true);
 
     // Abort cleanly removes stuck pending entry!
     const abortOp = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeAccess', input: { action: 'abort', logId: HEX_A, expected: pendingRow.version } }],
+      updates: [{ topic: 'homeAccess', input: {command:'abort',arguments:{logId: HEX_A, expected: pendingRow.version}} }],
     });
     assert.equal((await abortOp.materialized()).outcome, 'accepted');
-    assert.equal((await admin.query('homeAccess', { logId: HEX_A })).value, null);
+    assert.equal((await admin.query('homeAccess', {query:'entry',arguments:{ logId: HEX_A }})).value, null);
 
     // Prepare + activate succeeds cleanly
     const prep2 = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeAccess', input: { action: 'prepare', logId: HEX_A, expected: null, bridgeId: HEX_B, sourceGroup: HEX_C, origin: 'https://roadmap.tendriller.site', pageId: 'note22222222' } }],
+      updates: [{ topic: 'homeAccess', input: {command:'prepare',arguments:{logId: HEX_A, expected: null, bridgeId: HEX_B, sourceGroup: HEX_C, origin: 'https://roadmap.tendriller.site', pageId: 'note22222222'}} }],
     });
     assert.equal((await prep2.materialized()).outcome, 'accepted');
-    const pending2 = (await admin.query('homeAccess', { logId: HEX_A })).value;
+    const pending2 = (await admin.query('homeAccess', {query:'entry',arguments:{ logId: HEX_A }})).value;
     const actOp = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeAccess', input: { action: 'activate', logId: HEX_A, expected: pending2.version, bridgeId: HEX_B } }],
+      updates: [{ topic: 'homeAccess', input: {command:'activate',arguments:{logId: HEX_A, expected: pending2.version, bridgeId: HEX_B}} }],
     });
     assert.equal((await actOp.materialized()).outcome, 'accepted');
-    const activeRow = (await admin.query('homeAccess', { logId: HEX_A })).value;
+    const activeRow = (await admin.query('homeAccess', {query:'entry',arguments:{ logId: HEX_A }})).value;
     assert.equal(activeRow.pending, false);
     assert.equal(activeRow.bridgeId, HEX_B);
     assert.equal(activeRow.sourceGroup, HEX_C);

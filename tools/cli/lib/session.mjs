@@ -330,6 +330,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const bp = await exportPageBlueprint(session, {
         ...(options.title ? { title: options.title } : {}),
         includeSchema: options['no-schema'] !== true,
+        includePrivatePrograms: options['include-private-programs'] === true,
       });
       if (args[1]) {
         mkdirSync(dirname(args[1]), { recursive: true });
@@ -338,7 +339,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       }
       return bp;
     }
-    throw Error('Use blueprint export [out.json] [--title TEXT] [--no-schema]');
+    throw Error('Use blueprint export [out.json] [--title TEXT] [--no-schema] [--include-private-programs]. The last option intentionally shares hidden source/configuration, which can contain secrets; rows, history, and keys are excluded.');
   }
   if (command === 'definition') return controlOf(owned).definition();
   if (command === 'publication') return controlOf(owned).publication();
@@ -433,20 +434,13 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     const sub = required(args[0], 'sql subcommand: query, exec, migrate, migrate-file, rls, schema, tables, audit, conflicts, resolve-conflict, or history');
     const topic = options.topic || 'sql';
     if (sub === 'schema' || sub === 'tables') {
-      return session.query(topic, { kind: sub });
+      return session.query(topic, { query: sub, arguments: {  } });
     }
     if (sub === 'audit') {
-      return session.query(topic, {
-        kind: 'audit',
-        ...(options.table ? { table: String(options.table) } : {}),
-        ...(options.limit !== undefined ? { limit: Number(options.limit) } : {}),
-      });
+      return session.query(topic, { query: 'audit', arguments: { ...(options.table ? { table: String(options.table) } : {}), ...(options.limit !== undefined ? { limit: Number(options.limit) } : {}) } });
     }
     if (sub === 'conflicts') {
-      return session.query(topic, {
-        kind: 'conflicts',
-        unresolvedOnly: options.all !== true,
-      });
+      return session.query(topic, { query: 'conflicts', arguments: { unresolvedOnly: options.all !== true } });
     }
     if (sub === 'resolve-conflict') {
       const conflictOpId = required(args[1], 'the conflicting operation ID');
@@ -454,11 +448,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         ...identity(options),
         updates: [{
           topic,
-          input: {
-            action: 'resolveConflict',
-            opId: conflictOpId,
-            ...(options.resolution ? { resolution: String(options.resolution) } : {}),
-          },
+          input: { command: 'resolveConflict', arguments: { opId: conflictOpId, ...(options.resolution ? { resolution: String(options.resolution) } : {}) } },
         }],
       });
       return observe(op, options, signal);
@@ -475,12 +465,12 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       if (!asOf || (asOf.timestampMs !== undefined && !Number.isFinite(asOf.timestampMs))) {
         throw Error('Supply --op <opId> or --at <epochMs> for sql history');
       }
-      return session.queryAsOf(topic, input, asOf);
+      return session.queryAsOf(topic, { query: 'sql', arguments: input }, asOf);
     }
     if (sub === 'query') {
       const input = args[1] ? (args[1].trim().startsWith('{') ? jsonInput(args[1], 'SQL query JSON') : { sql: args[1], format: 'objects' }) : null;
       if (!input) throw Error('Supply a SQL string or JSON query object');
-      return session.query(topic, input);
+      return session.query(`${topic}:sql`, input);
     }
     if (sub === 'migrate-file') {
       const filePath = required(args[1], 'a .sql migration file path');
@@ -493,7 +483,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const policies = options.policies ? jsonInput(readFileSync(options.policies, 'utf8'), 'RLS policies JSON file') : undefined;
       const op = await session.submit({
         ...identity(options),
-        updates: [{ topic, input: { action: 'migrate', statements, ...(policies ? { policies } : {}) } }],
+        updates: [{ topic, input: { command: 'migrate', arguments: { statements, ...(policies ? { policies } : {}) } } }],
       });
       return observe(op, options, signal);
     }
@@ -502,7 +492,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const action = sub === 'rls' ? 'setRls' : sub;
       const op = await session.submit({
         ...identity(options),
-        updates: [{ topic, input: { action, ...payload } }],
+        updates: [{ topic, input: { command: action, arguments: payload } }],
       });
       return observe(op, options, signal);
     }

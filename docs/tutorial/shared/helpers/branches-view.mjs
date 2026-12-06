@@ -63,7 +63,7 @@ const outcome = async operation => {
  * `openSource(logId)` returns {session,close()} for a readable source branch.
  * These explicit callbacks let browser-first and agent-owned pages share the UI.
  */
-export function mountPageBranches({ root, session, configuration, onFork, openSource, storage }) {
+export function mountPageBranches({ root, session, configuration, onFork, onBlueprintExport, openSource, storage }) {
   onFork ??= configuration ? createBrowserPageForkProvider({ session, configuration }) : undefined;
   storage ??= configuration ? openPageStorage({ profileId: browserProfileId(configuration.applicationId) }).storage : undefined;
   adoptDesign(document, { page: false });
@@ -116,10 +116,26 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
     forkForm.hidden = true;
     created.textContent = 'Your workspace can fork this page with tendril page fork SOURCE NEW-SLUG.';
   }
+  const sharePrivate = element('input', { id: `${prefix}-share-private`, type: 'checkbox' });
+  const blueprint = element('section', {}, element('h3', {}, 'Portable app blueprint'),
+    element('p', { className: 'hint', textContent: 'Download the app programs and empty schemas. Application rows, history, and encryption keys are excluded.' }),
+    element('label', { htmlFor: sharePrivate.id }, sharePrivate, ' Include private source and configuration'),
+    element('p', { className: 'hint', textContent: 'Including private programs intentionally shares their source and configuration, which can contain secrets. Review the file before sharing it.' }));
+  const exportBlueprint = onBlueprintExport ?? (session.extensions?.call
+    ? options => session.extensions.call('page.blueprint.export', [options], { timeoutMs: 120_000 }) : null);
+  blueprint.hidden = !exportBlueprint;
+  blueprint.append(button('Download blueprint', () => void run(async () => {
+    const value = await exportBlueprint({ title: baseTitle, includePrivatePrograms: sharePrivate.checked });
+    const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2) + '\n'], { type: 'application/json' }));
+    const link = element('a', { href: url, download: `${baseTitle.replace(/[^A-Za-z0-9_-]+/gu, '-').slice(0, 80) || 'page'}-blueprint.json` });
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    toast('Blueprint downloaded');
+  })));
   const review = element('section', { hidden: true, className: 'branch-review' });
   root.replaceChildren(title, lineage,
     element('section', {}, element('h3', {}, icon('plus'), 'Make your own copy'), forkForm, ...(!onFork ? [created] : [])),
-    element('section', {}, element('h3', {}, icon('list'), 'Copies people announced'), branches), review, status);
+    element('section', {}, element('h3', {}, icon('list'), 'Copies people announced'), branches), blueprint, review, status);
   let closed = false, busy = false, request = null, known = null, retryOnly = false, restartAllowed = false;
   try {
     request = JSON.parse(storage?.getItem('page-fork-pending') ?? 'null');

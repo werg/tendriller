@@ -5,12 +5,12 @@ export const native = await import(peerModule('native'));
 
 export const definition = p.defineApplication({
   id: 'native-owner-check',
-  version: '1',
+  version: '2',
   commands: {
     add: p.defineCommand({
       description: 'Add one attributed observation',
       input: { type: 'string' },
-      prepare: text => [{ topic: 'events', input: { eventTopic: 'note', payload: { text } } }],
+      topic: 'events', command: 'add',
     }),
     'collab.request': p.defineCommand({
       description: 'Retain the collaboration client intent for attachment qualification',
@@ -31,29 +31,29 @@ export const definition = p.defineApplication({
         required: ['interactionId', 'kind', 'title', 'input', 'target', 'context', 'source', 'responsePolicy', 'slots'],
         additionalProperties: false,
       },
-      prepare: input => [{ topic: 'events', input: { eventTopic: 'request', payload: input } }],
+      topic: 'events', command: 'request',
     }),
   },
   queries: {
     notes: p.defineQuery({
       description: 'Read accepted observations',
       input: { type: 'null' },
-      read: view => view.readEvents({ topics: ['note'] }).events.map(event => event.payload),
+      topic: 'events', query: 'notes',
     }),
     allNotes: p.defineQuery({
       description: 'Read every accepted observation (a large reply)',
       input: { type: 'null' },
-      read: view => view.readEvents({ topics: ['note'], limit: 128 }).events.map(event => event.payload),
+      topic: 'events', query: 'allNotes',
     }),
     types: p.defineQuery({
       description: 'Preserve exact native wire types',
       input: { type: 'null' },
-      read: () => ({ integer: 9223372036854775807n, bytes: new Uint8Array([0, 127, 255]) }),
+      topic: 'events', query: 'types',
     }),
     requests: p.defineQuery({
       description: 'Read the exact submitted collaboration intents',
       input: { type: 'null' },
-      read: view => view.readEvents({ topics: ['request'] }).events.map(event => event.payload),
+      topic: 'events', query: 'requests',
     }),
   },
 });
@@ -68,6 +68,13 @@ export async function openRetainedOwner({ devicePath, genesisBytes, casNodes, ke
       casNodes: casNodes.map(n => ({ hash: n.hash, bytes: new Uint8Array(n.bytes), partition: n.partition })),
       epochKeys: new Map([[0, new Uint8Array(key)]]),
     });
+    // The application interpreter emits JSON. This explicit test adapter exercises the
+    // native owner's separate structured-value transport boundary after a real pinned read.
+    const query = session.query.bind(session);
+    session.query = async (name, ...args) => {
+      const result = await query(name, ...args);
+      return name === 'types' ? {...result,value:{integer:BigInt(result.value.integer),bytes:new Uint8Array(result.value.bytes)}} : result;
+    };
     return worker.createApplicationOwner(session, {
       prepareCommand: (endpoint, name, input) => prepareCollaborationCommand(endpoint, name, input, session.identity.publicKey),
     });

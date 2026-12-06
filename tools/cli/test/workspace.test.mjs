@@ -88,15 +88,15 @@ import { createApplicationOwner } from '@chronolog/peer-session/worker';
 const NOTES_REDUCER = \`
 export default {
   reduce(state, tx) {
-    const list = Array.isArray(state?.notes) ? state.notes.concat([tx.payload]) : [tx.payload];
-    return { ok: true, state: { notes: list }, events: [{ topic: 'note', payload: tx.payload }] };
+    const list = Array.isArray(state?.notes) ? state.notes.concat([{ text: tx.payload.arguments }]) : [{ text: tx.payload.arguments }];
+    return { ok: true, state: { notes: list }, events: [{ topic: 'note', payload: { text: tx.payload.arguments } }] };
   },
   query(state) { return Array.isArray(state?.notes) ? state.notes : []; },
 };
 \`;
 export const definition = p.defineApplication({ id: 'workspace-notes', version: '1', commands: {
-  add: p.defineCommand({ description: 'Add a note', input: { type: 'string' }, prepare: text => [{ topic: 'notes', input: { text } }] }),
-}, queries: { notes: p.defineQuery({ description: 'Read notes', input: { type: 'null' }, read: view => view.topic('notes')?.notes ?? [] }) } });
+  add: p.defineCommand({ description: 'Add a note', input: { type: 'string' }, topic: 'notes', command: 'add' }),
+}, queries: { notes: p.defineQuery({ description: 'Read notes', input: { type: 'null' }, topic: 'notes', query: 'notes' }) } });
 export async function openPage(context) {
   const device = await context.openDevice({ create: !existsSync(context.devicePath) });
   if (device.identity.publicKey !== context.signer.publicKey) throw Error('SHARED_SIGNER_EXPECTED');

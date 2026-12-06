@@ -41,7 +41,7 @@ test('an ACTUAL public session advertises its retained DEVICE storage identity, 
     await until(() => server.advertisements.length === 1);
     assert.equal(server.advertisements[0].storageId, session.device.storageId);
     assert.equal(server.advertisements[0].peerId, session.identity.publicKey);
-    const operation = await session.submit({ operationId: 'independent-local-write', updates: [{ topic: 'events', input: { eventTopic: 'local', payload: { stored: true } } }] });
+    const operation = await session.submit({ operationId: 'independent-local-write', updates: [{ topic: 'events', input: { command: 'append', arguments: { eventTopic: 'local', payload: { stored: true } } } }] });
     assert.equal(operation.stored, true); assert.equal(session.status.canAuthor, true);
     assert.equal(controller.status.connectedPeers.length, 0);
     await operation.materialized();
@@ -213,7 +213,7 @@ test('a peer whose path died silently accepts the replacement its remote dials, 
     assert.ok(controllers[zombie].status.connectionRevision > revision, 'The remote\'s new invitation replaced the dead link');
     const [, second] = host.channels.values();
     assert.equal(second.joined.length, 2, 'Both ends joined the replacement introduction');
-    const operation = await sessions[dialer].submit({ operationId: 'after-replacement', updates: [{ topic: 'events', input: { eventTopic: 'replaced', payload: { ok: true } } }] });
+    const operation = await sessions[dialer].submit({ operationId: 'after-replacement', updates: [{ topic: 'events', input: { command: 'append', arguments: { eventTopic: 'replaced', payload: { ok: true } } } }] });
     await operation.materialized();
     // A redelivered copy of the replacement's own hint cannot tear it down.
     const settled = controllers[zombie].status.connectionRevision, replayed = host.invitations.at(-1);
@@ -269,7 +269,7 @@ test('a relay link is promoted to direct after a network change, and a failed pr
     await controllers[observer].reconsiderConnections();
     let current; await eventually(() => { void kinds().then(value => { current = value; }); return current?.join() === 'direct,direct'; });
     assert.equal(maxLinks, 1, 'The relay link is retired before the direct link authenticates: never two links to one peer');
-    const operation = await sessions[dialer].submit({ operationId: 'after-promotion', updates: [{ topic: 'events', input: { eventTopic: 'promoted', payload: { ok: true } } }] });
+    const operation = await sessions[dialer].submit({ operationId: 'after-promotion', updates: [{ topic: 'events', input: { command: 'append', arguments: { eventTopic: 'promoted', payload: { ok: true } } } }] });
     await operation.materialized();
     const count = index => sessions[index].readEvents({ topics: ['promoted'] }).events.length;
     await eventually(() => count(dialer) === 1 && count(observer) === 1);
@@ -333,7 +333,7 @@ test('a reloaded passive peer breaks the dialer zombie-link deadlock via its bou
       passiveDialDelayMs: 120, openDirectConnection: host.openDirectConnection });
     await eventually(() => host.channels.size === 2 && dialerController.status.connectionRevision > dialerRevision &&
       dialerController.status.connectedPeers.length === 1 && passiveController.status.connectedPeers.length === 1, 5000);
-    const op = await sessions[passive].submit({ operationId: 'after-passive-reload', updates: [{ topic: 'events', input: { eventTopic: 'reloaded', payload: { ok: true } } }] });
+    const op = await sessions[passive].submit({ operationId: 'after-passive-reload', updates: [{ topic: 'events', input: { command: 'append', arguments: { eventTopic: 'reloaded', payload: { ok: true } } } }] });
     await op.materialized();
     const count = index => sessions[index].readEvents({ topics: ['reloaded'] }).events.length;
     await eventually(() => count(passive) === 1 && count(dialer) === 1);

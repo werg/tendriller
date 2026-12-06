@@ -44,7 +44,7 @@ Signal rules (`$admission.signals.rules`, set at genesis or with `setSignalPolic
 
 Every device independently verifies computed state from original signed operations. A foreign
 bundle remains a candidate until that replay succeeds; its signer does not establish correctness.
-Pending candidates cannot grant membership or supply reads. The former snapshot trust modes
+Pending candidates cannot grant membership or supply verified reads. The former snapshot trust modes
 and configuration actions have been removed. See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
 
 ## Advisory minimum client version (`$admission.minClientVersion`)

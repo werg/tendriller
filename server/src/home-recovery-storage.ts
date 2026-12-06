@@ -10,7 +10,7 @@ interface NativeRecoveryState {
 }
 
 export function homeRecoveryAuthority(state: ControlState | null) {
-  return state?.control.topics.$authority as NativeRecoveryState | undefined;
+  return state?.control.authority as NativeRecoveryState | null | undefined;
 }
 
 export function activeBackupEnrollment(state: ControlState | null) {

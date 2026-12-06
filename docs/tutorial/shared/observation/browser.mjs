@@ -162,6 +162,7 @@ export function createObservationSource({
         producer: null,
         timer: null,
         sending: false,
+        inFlight: null,
         lastSendAt: -Infinity,
         streamId: crypto.randomUUID(),
         sequence: 0,
@@ -186,19 +187,25 @@ export function createObservationSource({
             state.sharing = false;
             notify();
           }
-          // An ephemeral stop marker speeds up UI feedback; expiry is the
-          // correctness fallback when this signal is lost or reordered.
-          if (!lifetime.aborted) {
-            void session.signals.send(
+          // Capture stops synchronously. An already admitted sample keeps its
+          // bounded handoff lifetime so its route can settle before the marker.
+          // A timeout does not prove that transport drained; the marker remains
+          // best-effort, with expiry as the fallback for loss or disconnection.
+          const inFlight = current.inFlight;
+          void (async () => {
+            await inFlight?.catch(() => {});
+            if (lifetime.aborted) return;
+            await session.signals.send(
               TOPICS.stop,
               { recipient: nativeDeviceId, streamId: current.streamId },
               {
                 ttlMs: 2000,
-                signal: AbortSignal.timeout(2000),
+                awaitDispatch: true,
+                signal: AbortSignal.any([lifetime, AbortSignal.timeout(2000)]),
                 stream: { streamId: current.streamId, target: nativeDeviceId },
               },
-            ).catch(() => {});
-          }
+            );
+          })().catch(() => {});
         },
       });
 
@@ -246,11 +253,13 @@ export function createObservationSource({
         current.sending = true;
         current.lastSendAt = now();
         try {
-          await session.signals.send(TOPICS.sample, sample, {
+          current.inFlight = session.signals.send(TOPICS.sample, sample, {
             ttlMs: Math.min(MAX_AGE_MS, 2000),
+            awaitDispatch: true,
             stream: { streamId: current.streamId, target: nativeDeviceId },
-            signal: AbortSignal.any([current.handle.signal, lifetime, AbortSignal.timeout(2000)]),
+            signal: AbortSignal.any([lifetime, AbortSignal.timeout(2000)]),
           });
+          await current.inFlight;
         } catch (error) {
           if (!current.handle.signal.aborted && run === current) {
             state.error = error.message;
@@ -258,6 +267,7 @@ export function createObservationSource({
             notify();
           }
         } finally {
+          current.inFlight = null;
           current.sending = false;
           scheduleFlush();
         }

@@ -10,8 +10,8 @@ const VALUE_REDUCER = `
 export default {
   reduce(state, tx) {
     const items = Array.isArray(state) ? [...state] : [];
-    items.push(tx.payload);
-    return { ok: true, state: items, events: [{ topic: 'value', payload: tx.payload }] };
+    items.push(tx.payload.arguments);
+    return { ok: true, state: items, events: [{ topic: 'value', payload: tx.payload.arguments }] };
   },
   query(state) { return { count: Array.isArray(state) ? state.length : 0 }; },
 };
@@ -24,14 +24,14 @@ const definition = p.defineApplication({
     add: p.defineCommand({
       description: 'Retain one value',
       input: { type: 'object', properties: { a: { type: 'integer' } }, required: ['a'], additionalProperties: false },
-      prepare: value => [{ topic: 'values', input: value }],
+      topic: 'values', command: 'add',
     }),
   },
   queries: {
     list: p.defineQuery({
       description: 'Read materialized values',
       input: { type: 'null' },
-      read: view => ({ count: view.readEvents({ topics: ['value'] }).events.length }),
+      topic: 'values', query: 'list',
     }),
   },
 });

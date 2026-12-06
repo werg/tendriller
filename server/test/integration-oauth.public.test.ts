@@ -1,3 +1,4 @@
+import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { beforeAll, expect, it } from 'vitest';
 import { evictDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
@@ -10,7 +11,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, createApplicationSession, createLogGenesis, createSigningIdentity, encodeLogGenesis,
-  exportSigningIdentity, genesisLogId, openApplicationDevice, hexToBytes,
+  exportSigningIdentity, genesisLogId, openApplicationDevice, hexToBytes, type JsonValue,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
@@ -126,7 +127,7 @@ async function seedPageGenesisV2(
   hosted: { publicKey: string; wrapKey: string },
   imports: Record<string, string>,
   topics: Record<string, { module: string; initialState?: any }>,
-  publicUpdate?: { topic: string; input: number },
+  publicUpdate?: { topic: string; input: JsonValue },
 ) {
   const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
   const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
@@ -630,13 +631,13 @@ it('independently replays archived signed originals for hosted MCP despite a ser
     await seedPageGenesisV2(f.page, f.settings, { publicKey: identity.publicKey, wrapKey: wrap }, {
       'app/public-count': `export default {
         reduce(state, tx) {
-          const amount = typeof tx.payload === 'number' ? tx.payload : tx.payload.input;
+          const amount = tx.payload.arguments;
           return { ok: true, state: state + amount, events: [{ topic: 'count', payload: { amount } }] };
         },
         query(state) { return state; },
         describe() { return { queries: [{ name: 'count', input: { type: 'null' } }], commands: [{ name: 'add', input: { type: 'number' } }] }; },
       };`,
-    }, { count: { module: 'app/public-count', initialState: 0 } }, { topic: 'count', input: 4 });
+    }, { count: { module: 'app/public-count', initialState: 0 } }, { topic: 'count', input: { command: 'add', arguments: 4 } });
     const applicationId = f.page.application.id;
     const wrapped = await sealHostedKeys(wrap, {
       signingSeedHex: identity.privateKey, signingPublicKey: identity.publicKey,
@@ -716,9 +717,9 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
     const notesReducer = `
       export default {
         reduce(state, tx) {
-          const input = tx.payload;
+          const input = tx.payload.arguments;
           const notes = Array.isArray(state?.notes) ? [...state.notes] : [];
-          if (input?.action === 'putNote') {
+          if (tx.payload.command === 'putNote') {
             if (typeof input.id !== 'string' || typeof input.text !== 'string') return { ok: false, code: 'invalid_note' };
             const next = notes.filter(n => n.id !== input.id).concat([{ id: input.id, text: input.text }]);
             return { ok: true, state: { notes: next }, events: [{ topic: 'note', payload: { id: input.id, text: input.text } }] };
@@ -745,21 +746,15 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
         },
       };
     `;
-    const agentMsgReducer = `
-      export default {
-        reduce(state, tx) {
-          return { ok: true, state: state ?? {}, events: [{ topic: 'agent/message', payload: tx.payload }] };
-        },
-      };
-    `;
+    const pipe = agentPipe();
     const { epoch0Key } = await seedPageGenesisV2(
       f.page,
       f.settings,
       { publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key },
-      { 'app/notes': notesReducer, 'app/agent-msg': agentMsgReducer },
+      { 'app/notes': notesReducer, ...pipe.imports },
       {
         notes: { module: 'app/notes', initialState: { notes: [] } },
-        'agent/message': { module: 'app/agent-msg', initialState: {} },
+        ...pipe.topics,
       },
     );
 
@@ -804,8 +799,8 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
 
     const described = await mcpCall(f.settings, issued.access_token, 'describe_application', { applicationId: f.page.application.id });
     expect(described.value.hostedParticipant).toMatchObject({ handle: 'chatgpt', isPrimary: true, keyCustody: 'oauth-token-wrapped' });
-    expect(described.value.commands.map((c: any) => c.name)).toContain('putNote');
-    expect(described.value.queries.map((q: any) => q.name)).toContain('notes');
+    expect(described.value.commands.map((c: any) => c.name)).toContain('notes.putNote');
+    expect(described.value.queries.map((q: any) => q.name)).toContain('notes.notes');
 
     const agents = await mcpCall(f.settings, issued.access_token, 'agents_list', { applicationId: f.page.application.id });
     expect(agents.value.selfHandle).toBe('chatgpt');
@@ -815,20 +810,20 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
       applicationId: f.page.application.id,
       command: 'putNote',
       input: { id: 'n1', text: 'Zero plaintext keys at rest!' },
-      operationId: 'op-note-1',
+      operationId: '__proto__',
     });
     expect(write.value, JSON.stringify(write.result)).toMatchObject({ materialized: { outcome: 'accepted' } });
     expect(write.result.isError).not.toBe(true);
 
-    // An exact retry reuses the original signed intent; a changed input under that operationId is refused.
+    // Caller-chosen IDs are data, including prototype property names. Exact retries retain signed intent.
     const retry = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id, command: 'putNote', input: { id: 'n1', text: 'Zero plaintext keys at rest!' }, operationId: 'op-note-1',
+      applicationId: f.page.application.id, command: 'putNote', input: { text: 'Zero plaintext keys at rest!', id: 'n1' }, operationId: '__proto__',
     });
     expect(retry.result.isError).not.toBe(true);
     expect(write.value.opId).toMatch(/^[0-9a-f-]+$/);
     expect(retry.value.opId).toBe(write.value.opId);
     const reused = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id, command: 'putNote', input: { id: 'n1', text: 'changed' }, operationId: 'op-note-1',
+      applicationId: f.page.application.id, command: 'putNote', input: { id: 'n1', text: 'changed' }, operationId: '__proto__',
     });
     expect(reused.result.isError).toBe(true);
 
@@ -846,7 +841,7 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
       expect(t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_envelopes')!.n).toBe(1);
       const sealed = t.db.one<{ v: ArrayBuffer }>("SELECT v FROM mcp_store WHERE k LIKE 'hosted-requests/%'");
       expect(sealed).toBeTruthy();
-      expect(new TextDecoder().decode(new Uint8Array(sealed!.v))).not.toContain('op-note-1');
+      expect(new TextDecoder().decode(new Uint8Array(sealed!.v))).not.toContain('__proto__');
       const snap = t.db.one<{ v: ArrayBuffer }>("SELECT v FROM mcp_store WHERE k LIKE 'snapshot/%'");
       expect(snap).toBeTruthy();
       expect(new TextDecoder().decode(new Uint8Array(snap!.v))).not.toContain('Zero plaintext keys at rest!');
@@ -868,7 +863,13 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
       expectReply: false,
       operationId: 'op-chat-1',
     });
-    expect(sent.result.isError).not.toBe(true);
+    expect(sent.result.isError, JSON.stringify(sent.result)).not.toBe(true);
+    const changedMessage = await mcpCall(f.settings, issued.access_token, 'agent_message', {
+      applicationId: f.page.application.id, channel: 'chat', text: 'Saved note n1 for you.',
+      expectReply: false, data: 'different intent', operationId: 'op-chat-1',
+    });
+    expect(changedMessage.result.isError).toBe(true);
+    expect(changedMessage.value.code).toBe('operation_id_conflict');
     const feed = await mcpCall(f.settings, issued.access_token, 'agent_feed', { applicationId: f.page.application.id });
     expect(feed.value.value.messages).toEqual([expect.objectContaining({ text: 'Saved note n1 for you.', expectReply: false })]);
 
@@ -958,11 +959,11 @@ it('executes hosted MCP chronolog:sqlite reducer with static sqlite-cas.wasm, se
       import { openDb } from 'chronolog:sqlite';
       export default {
         reduce(state, tx) {
-          const input = tx.payload;
+          const input = tx.payload.arguments;
           const db = openDb(state?.dbRoot ?? null);
-          if (input?.action === 'init') {
+          if (tx.payload.command === 'init') {
             db.exec('CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, qty INTEGER NOT NULL)');
-          } else if (input?.action === 'addItem') {
+          } else if (tx.payload.command === 'addItem') {
             db.exec('INSERT OR REPLACE INTO items (id, qty) VALUES (?, ?)', [input.id, input.qty]);
           } else {
             return { ok: false, code: 'unknown_action' };
@@ -1332,9 +1333,9 @@ it('rejects missing signed originals despite a served snapshot, and reads and au
     const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
     const notes = `export default {
       reduce(state, tx) { const notes = Array.isArray(state?.notes) ? state.notes : [];
-        return { ok: true, state: { notes: [...notes, tx.payload.text] }, events: [] }; },
+        return { ok: true, state: { notes: [...notes, tx.payload.arguments.text] }, events: [] }; },
       query(state) { return Array.isArray(state?.notes) ? state.notes : []; },
-      describe() { return { commands: [{ name: 'add', input: { type: 'object' } }], queries: [{ name: 'notes', input: { type: 'null' } }] }; },
+      describe() { return { commands: [{ name: 'add', input: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }], queries: [{ name: 'notes', input: { type: 'null' } }] }; },
     };`;
     const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
     const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
@@ -1355,7 +1356,7 @@ it('rejects missing signed originals despite a served snapshot, and reads and au
     let removedRows: Array<{ op_id: string; raw: ArrayBuffer | Uint8Array }> = [];
     try {
       await (await session.admitMember({ publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key, subject: 'agent', reader: true, writer: true, administrator: false, publisher: false })).materialized();
-      for (const text of ['old-1', 'old-2']) await (await session.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { text } }] })).materialized();
+      for (const text of ['old-1', 'old-2']) await (await session.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { command: 'add', arguments: { text } } }] })).materialized();
       const facts = await session.exportFacts();
       const pushed = await syncRequest((scope, body) => request(`${pageBase}_tendril/sync/${scope}`, f.settings, {
         method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body,

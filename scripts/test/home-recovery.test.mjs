@@ -49,7 +49,7 @@ test('a saved Home code recovers the access group and issues a device grant with
     assert.ok(phone.session.currentEpoch() > oldDefault, 'disabled recovery cannot read future Home operations');
     assert.ok(phone.session.currentEpoch(group.id) > epoch, 'the shared Home access key is also rotated before success');
     assert.equal(phone.session.isAdministrator(pk), true, 'the recovered manager keeps full management rights');
-    assert.equal(phone.session.topic('$authority').recovery, null);
+    assert.equal((await phone.session.authority.view()).recovery, null);
     assert.equal(passkeyCopy, null);
   } finally { await w.close(); }
 });
@@ -68,7 +68,7 @@ test('a Paranoid Personal Home manager can enroll a private code and recover wit
     const before = laptop.session.currentEpoch();
     await laptop.admission.call('admission.paranoid', true);
     assert.ok(laptop.session.currentEpoch() > before);
-    assert.equal(laptop.session.topic('$authority').recovery, null);
+    assert.equal((await laptop.session.authority.view()).recovery, null);
     const code = hex(secret());
     await laptop.admission.call('homeRecovery.enable', code);
     await laptop.admission.call('admission.paranoid', true);

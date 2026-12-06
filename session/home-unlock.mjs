@@ -2,7 +2,7 @@ import { createEvidenceExchange, hydrateObservation } from './evidence-exchange.
 import { requestHomeSharing } from './home-sharing.mjs';
 
 // Home routing and explicit receive-bridge enrollment. No bearer credential travels
-// through this transport: an admitted receiver verifies native authority and opens
+// through this transport: an admitted receiver verifies the pinned authority program and opens
 // its exact encrypted capsule in the owner Worker.
 export const HOME_UNLOCK_SOURCE = 'tendriller-home-unlock';
 export const HOME_ADMIT_HASH_PREFIX = '#home-admit=';
@@ -206,7 +206,7 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
           cancelReady?.();
           if (onConnected) { onConnected(); return; }
           sharing = requestHomeSharing(session, homeOrigin, { targetWindow, homeWindow: homeWindow });
-          void sharing.ready.catch(() => {});
+          void sharing.ready.catch(error => { if (!closed) onError?.(error); });
         };
         cancelReady = () => { targetWindow.removeEventListener('message', onReady); cancelReady = undefined; };
         targetWindow.addEventListener('message', onReady);
@@ -219,7 +219,7 @@ export function attachChildHomeUnlock(session, targetWindow = globalThis, fragme
     if (!homeOrigin || !homeWindow) return;
     attempted = true; stop();
     sharing = requestHomeSharing(session, homeOrigin, { targetWindow, homeWindow: homeWindow });
-    void sharing.ready.catch(() => {});
+    void sharing.ready.catch(error => { if (!closed) onError?.(error); });
   };
   unsubscribe = session.extensions.subscribe(message => { if (message.topic === 'admission') check(message.state); });
   session.signal?.addEventListener('abort', close, { once: true });

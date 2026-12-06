@@ -22,8 +22,9 @@ bundles retain `status.snapshot` / `status.controlSnapshot: 'pending-verificatio
 
 The `snapshotTrust` setting and administrator/sample trust modes have been removed. There is
 one computation-verification rule in all privacy modes. Actual proof-backed state support must
-bind the complete program, inputs, coverage and dependencies; the current bounded records and
-native-authority ZK profiles do not establish arbitrary QuickJS/SQL checkpoint correctness.
+bind the complete program, inputs, coverage and dependencies. Qualified bounded records proofs
+and historical authority guest receipts do not establish arbitrary QuickJS/SQL checkpoint
+correctness or the semantics of the current pinned authority composition.
 
 ## Local reuse
 

@@ -18,7 +18,7 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, decodeRecord, importSigningIdentity, destroySigningPrivateKey,
+  bytesToHex, normalizeJsonValue, decodeRecord, importSigningIdentity, destroySigningPrivateKey,
   type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { dryRunReducerUpgrade, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
@@ -72,52 +72,17 @@ const PRIV_CAS_PREFIX = 'priv-cas/';
 const HOSTED_REQUESTS_PREFIX = 'hosted-requests/';
 const SNAPSHOT_PREFIX = 'snapshot/';
 
-function validateSchemaInput(schema: any, value: unknown): string | null {
-  if (!schema || typeof schema !== 'object') return null;
-  if (Array.isArray(schema.anyOf)) {
-    for (const option of schema.anyOf) {
-      if (validateSchemaInput(option, value) === null) return null;
-    }
-    return 'Value does not match any allowed schema option';
+async function invokeApplicationCommand(session: ApplicationSession, name: string, input: unknown, operationId: string) {
+  try { return await session.command(name, input, { operationId }); }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.startsWith('APPLICATION_COMMAND_UNKNOWN')) throw new HttpError(404, 'command_not_found', `Unknown command "${name}".`);
+    throw new HttpError(400, 'invalid_input', message);
   }
-  if (schema.type === 'null') return value === null || value === undefined ? null : 'Expected null';
-  if (schema.type === 'string') return typeof value === 'string' ? null : 'Expected string';
-  if (schema.type === 'boolean') return typeof value === 'boolean' ? null : 'Expected boolean';
-  if (schema.type === 'number') return typeof value === 'number' && Number.isFinite(value) ? null : 'Expected number';
-  if (schema.type === 'integer') return typeof value === 'number' && Number.isSafeInteger(value) ? null : 'Expected integer';
-  if (schema.type === 'array') {
-    if (!Array.isArray(value)) return 'Expected array';
-    if (schema.items) {
-      for (const item of value) {
-        const err = validateSchemaInput(schema.items, item);
-        if (err) return err;
-      }
-    }
-    return null;
-  }
-  if (schema.type === 'object') {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Expected object';
-    const obj = value as Record<string, unknown>;
-    if (Array.isArray(schema.required)) {
-      for (const reqKey of schema.required) {
-        if (!Object.hasOwn(obj, reqKey) || obj[reqKey] === undefined) return `Missing required field "${reqKey}"`;
-      }
-    }
-    if (schema.properties && typeof schema.properties === 'object') {
-      for (const [k, propSchema] of Object.entries(schema.properties)) {
-        if (Object.hasOwn(obj, k) && obj[k] !== undefined) {
-          const err = validateSchemaInput(propSchema, obj[k]);
-          if (err) return `Field "${k}": ${err}`;
-        }
-      }
-    }
-    return null;
-  }
-  return null;
 }
 
 async function computeRequestFingerprint(kind: string, name: string, input: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify([kind, name, input ?? null]));
+  const bytes = new TextEncoder().encode(JSON.stringify([kind, name, normalizeJsonValue(input ?? null)]));
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return bytesToHex(hash);
 }
@@ -409,7 +374,7 @@ async function withHostedSession<T>(
   work: (ctx: {
     session: ApplicationSession;
     roster: ReturnType<typeof pageAgents>;
-    requests: Record<string, { fingerprint: string; opId: string; materialized?: any }>;
+    requests: Record<string, { fingerprint: string; opId: string }>;
     markRequestsDirty: () => void;
   }) => Promise<T>,
   options: { needsEventHistory?: boolean } = {},
@@ -489,13 +454,13 @@ async function withHostedSession<T>(
 
   const requestsKey = `${HOSTED_REQUESTS_PREFIX}${row.grant_id}`;
   const requestsContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:requests`;
-  let requests: Record<string, { fingerprint: string; opId: string; materialized?: any }> = {};
+  let requests: Record<string, { fingerprint: string; opId: string }> = Object.create(null);
   let requestsDirty = false;
   const savedReqRow = t.db.one<{ v: ArrayBuffer | Uint8Array }>('SELECT v FROM mcp_store WHERE k=?', requestsKey);
   if (savedReqRow) {
     const opened = await unsealHostedRequests(material.signingSeedHex, requestsContext, asBytes(savedReqRow.v));
     if (opened) {
-      try { requests = JSON.parse(new TextDecoder().decode(opened)); } catch { requests = {}; }
+      try { requests = Object.assign(Object.create(null), JSON.parse(new TextDecoder().decode(opened))); } catch { requests = Object.create(null); }
     }
   }
 
@@ -637,7 +602,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             if (name.startsWith('$')) continue;
             appTopics[name] = binding;
             if (caps.read && binding?.module === 'chronolog/sql') {
-              const s = await session.query(name, { kind: 'schema' } as any).catch(() => null);
+              const s = await session.query(`${name}:schema`, {}).catch(() => null);
               if (s?.value) {
                 const sv = s.value as Record<string, unknown>;
                 schemas[name] = {
@@ -809,7 +774,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           throw new HttpError(400, 'sql_topic_required', 'Specify "topic" because this page has zero or multiple SQL topics.');
         }
         try {
-          const result = await session.query(targetTopic, { sql, params: sqlParams, format } as any);
+          const result = await session.query(`${targetTopic}:sql`, { sql, params: sqlParams, format });
           return json({ value: { topic: targetTopic, revision: result.revision, value: result.value } });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -833,7 +798,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }
       const target = hasOpId ? { opId: params.opId as string } : { atTimestampMs: BigInt(params.atTimestampMs as number) };
       const queryInput = typeof params.sql === 'string'
-        ? { sql: string(params.sql, 8192), params: Array.isArray(params.params) ? params.params : [], format: params.format === 'rows' ? 'rows' : 'objects' }
+        ? { query: 'sql', arguments: { sql: string(params.sql, 8192), params: Array.isArray(params.params) ? params.params : [], format: params.format === 'rows' ? 'rows' : 'objects' } }
         : (params.input ?? null);
       return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
         try {
@@ -864,7 +829,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         if (!targetTopic) {
           throw new HttpError(400, 'sql_topic_required', 'Specify "topic" because this page has zero or multiple SQL topics.');
         }
-        const result = await session.query(targetTopic, { kind: 'conflicts', unresolvedOnly } as any);
+        const result = await session.query(`${targetTopic}:conflicts`, { unresolvedOnly });
         return json({ value: { topic: targetTopic, revision: result.revision, value: result.value } });
       });
     }
@@ -1003,34 +968,15 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         throw new HttpError(403, 'operation_not_approved');
       }
       return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        if (method === 'agent_feed') {
-          const view = await session.readView();
-          try {
-            const batch = await view.readEvents({ topics: ['agent/message', 'agent/receipt'], limit: 256 });
-            return json({ value: { revision: view.revision, value: deriveAgentFeed([...batch.events]) } });
-          } finally {
-            await view.release();
-          }
-        }
         try {
-          let result;
-          try {
-            result = await session.query(queryName, (params.input ?? null) as any);
-          } catch (firstErr) {
-            const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-            if (!firstMsg.startsWith('APPLICATION_QUERY_UNKNOWN') || queryName.includes(':')) throw firstErr;
-            const topics = Object.keys((session.topic('$reducers') as any)?.topics ?? {})
-              .filter(name => !name.startsWith('$') && !name.startsWith('agent/'));
-            if (topics.length !== 1) throw firstErr;
-            result = await session.query(`${topics[0]}:${queryName}`, (params.input ?? null) as any);
-          }
+          const result = await session.query(queryName, (params.input ?? null) as any);
           return json({ value: { revision: result.revision, value: result.value } });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.startsWith('APPLICATION_QUERY_UNKNOWN')) throw new HttpError(404, 'query_not_found', `Unknown query "${queryName}".`);
           throw new HttpError(400, 'invalid_input', msg);
         }
-      }, { needsEventHistory: method === 'agent_feed' });
+      });
     }
 
     if (method === 'call_application_command' || method === 'agent_message') {
@@ -1060,6 +1006,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             channel: params.channel === 'agents' ? 'agents' : 'chat',
             text: params.text ?? null,
             to: params.to ?? [],
+            data: params.data ?? null,
+            attachments: params.attachments ?? [],
+            inReplyTo: params.inReplyTo ?? null,
+            hopCount: params.hopCount ?? 0,
+            expectReply: params.expectReply !== false,
+            replyToUser: params.replyToUser === true,
           },
         );
         const existingReq = requests[operationId];
@@ -1070,7 +1022,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           const prior = await session.operations.get(existingReq.opId);
           if (prior) {
             const inspected = await prior.inspect();
-            const materialized = inspected.materialized ?? existingReq.materialized ?? await prior.materialized({ timeoutMs: 5_000 }).catch(() => ({ outcome: 'accepted', events: [] }));
+            const materialized = inspected.materialized;
+            // Outcomes can change with interpretation; a cached result is never authoritative.
             return json({
               value: {
                 operationId,
@@ -1079,6 +1032,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
                 handle: conn.handle,
                 stored: inspected.stored,
                 materialized,
+                pending: inspected.pending,
                 excluded: inspected.excluded ?? false,
               },
             });
@@ -1109,73 +1063,32 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             if (!hit) throw new HttpError(404, 'unknown_agent_handle', `No agent @${handle} on this page.`);
             return toHex(hit.public_key);
           });
-          op = await session.submit({
-            updates: [{
-              topic: 'agent/message',
-              input: {
-                channel,
-                to: resolvedTo,
-                text: textVal,
-                ...(params.data !== undefined ? { data: params.data as any } : {}),
-                ...(Array.isArray(params.attachments) ? { attachments: params.attachments as any } : {}),
-                ...(isPlainObject(params.inReplyTo) ? { inReplyTo: params.inReplyTo as any } : {}),
-                hopCount: typeof params.hopCount === 'number' ? params.hopCount : 0,
-                expectReply: params.expectReply !== false,
-                ...(params.replyToUser === true ? { replyToUser: true } : {}),
-              },
-            }],
-            operationId,
-          });
+          op = await invokeApplicationCommand(session, 'agentMessage', {
+            channel,
+            to: resolvedTo,
+            text: textVal,
+            ...(params.data !== undefined ? { data: params.data as any } : {}),
+            ...(Array.isArray(params.attachments) ? { attachments: params.attachments as any } : {}),
+            ...(isPlainObject(params.inReplyTo) ? { inReplyTo: params.inReplyTo as any } : {}),
+            hopCount: typeof params.hopCount === 'number' ? params.hopCount : 0,
+            expectReply: params.expectReply !== false,
+            ...(params.replyToUser === true ? { replyToUser: true } : {}),
+          }, operationId);
         } else {
           const commandName = string(params.command, 128);
           if (caps.commands && !caps.commands.includes(commandName)) {
             throw new HttpError(403, 'operation_not_approved');
           }
-          const described = await session.describe().catch(() => null);
-          const redTopicsMap = ((session.topic('$reducers') as any)?.topics ?? {}) as Record<string, any>;
-          const appTopics = Object.keys(redTopicsMap)
-            .filter(name => !name.startsWith('$') && !name.startsWith('agent/') && redTopicsMap[name]?.module !== 'chronolog/source');
-          const colonIdx = commandName.indexOf(':');
-          const cmdSpec = described?.commands.find(c => c.name === commandName)
-            ?? (colonIdx > 0 && appTopics.length === 1 && commandName.slice(0, colonIdx) === appTopics[0]
-              ? described?.commands.find(c => c.name === commandName.slice(colonIdx + 1))
-              : undefined)
-            ?? (colonIdx < 0 && appTopics.length === 1
-              ? described?.commands.find(c => c.name === `${appTopics[0]}:${commandName}`)
-              : undefined);
-          if (described && described.commands.length > 0 && !cmdSpec) {
-            throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
-          }
-          if (cmdSpec?.input) {
-            const schemaErr = validateSchemaInput(cmdSpec.input, params.input ?? null);
-            if (schemaErr) throw new HttpError(400, 'invalid_input', schemaErr);
-          }
-          const resolvedCommand = cmdSpec?.name ?? commandName;
-          try {
-            try {
-              op = await session.command(resolvedCommand, (params.input ?? null) as any, { operationId });
-            } catch (firstErr) {
-              const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-              if (!firstMsg.startsWith('APPLICATION_COMMAND_UNKNOWN') || resolvedCommand.includes(':')) throw firstErr;
-              if (appTopics.length !== 1) throw firstErr;
-              op = await session.command(`${appTopics[0]}:${resolvedCommand}`, (params.input ?? null) as any, { operationId });
-            }
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.startsWith('APPLICATION_COMMAND_UNKNOWN')) throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
-            throw new HttpError(400, 'invalid_input', msg);
-          }
+          op = await invokeApplicationCommand(session, commandName, params.input ?? null, operationId);
         }
 
-        const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(new Error('MATERIALIZE_TIMEOUT')), 10_000);
-        let materialized;
-        try {
-          materialized = await op.materialized({ signal: ac.signal });
-        } finally {
-          clearTimeout(timer);
-        }
-        requests[operationId] = { fingerprint, opId: op.id, materialized };
+        // Keep the durable request mapping even when execution is waiting on a dependency.
+        // A timeout is a pending observation, never an accepted outcome.
+        const materialized = await op.materialized({ timeoutMs: 10_000 }).catch(error => {
+          if (error instanceof Error && /TIMEOUT/u.test(error.message)) return null;
+          throw error;
+        });
+        requests[operationId] = { fingerprint, opId: op.id };
         markRequestsDirty();
         const inspected = await op.inspect();
         return json({
@@ -1186,6 +1099,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             handle: conn.handle,
             stored: inspected.stored,
             materialized,
+            pending: inspected.pending,
             excluded: inspected.excluded ?? false,
           },
         });
@@ -1194,34 +1108,4 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
 
     throw new HttpError(404, 'method_not_found');
   });
-}
-
-function deriveAgentFeed(events: any[]) {
-  const messages: any[] = [];
-  const activity: any[] = [];
-  const receipts: Record<string, any[]> = {};
-  for (const ev of events) {
-    const atMs = typeof ev.authorTimestampMs === 'string' && /^\d+$/.test(ev.authorTimestampMs) ? Number(ev.authorTimestampMs) : null;
-    if (ev.topic === 'agent/message') {
-      const entry = {
-        author: ev.author,
-        operationId: ev.operationId,
-        opId: ev.opId,
-        atMs,
-        ...ev.payload,
-      };
-      if (ev.payload?.channel === 'agents') activity.push(entry);
-      else messages.push(entry);
-    } else if (ev.topic === 'agent/receipt') {
-      const key = `${ev.payload?.messageAuthor}:${ev.payload?.messageOperationId}`;
-      (receipts[key] ??= []).push({
-        author: ev.author,
-        operationId: ev.operationId,
-        atMs,
-        runId: ev.payload?.runId,
-        state: ev.payload?.state ?? 'seen',
-      });
-    }
-  }
-  return { messages, activity, receipts };
 }

@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-05-pinned-application-programs"></a>
+
+### 2026-12-05 · [Feature] Pinned application programs and atomic reviewed changes
+
+Core `0.3.0-rc.17` · Slug `2026-12-05-pinned-application-programs` · Agent broadcast `announcement/info`
+
+Application definitions, native agents, browser workers, and hosted tools share one validated command and query interface. Reviewed SQL changes commit together with their workflow approval.
+
+Application logic and authoritative query projections now live in pinned programs. Serializable command and query definitions route through the same compiler and bounded schema language in every runtime. Program identity binds executable artifacts and runtime requirements separately from the descriptive interface. Operation observations distinguish retained intent, materialization, selection, and outcome finality; excluded requests remain inspectable and are never silently re-authored. Verified captured read views bind the exact materialized revision. Project and session notifications share their application transaction owner. Agent messages and receipts use one retained inbox state, and call aggregates use one call state. SQL proposal approval checks the exact reviewed payload and the signed operation's update order inside pinned code; partial reviewer votes, applied changes, and recorded conflicts have explicit durable results. The standard named API uses command/arguments and query/arguments envelopes; raw components remain available only through explicit Component exports for pinned composition. This unpublished format requires fresh roots and provides no compatibility decoder.
+
+Reference: [/docs/ARCHITECTURE.md](https://tendriller.dev/docs/ARCHITECTURE.md)
+
 <a id="2026-12-04-offline-private-access"></a>
 
 ### 2026-12-04 · [Feature] Recover private pages with every previous device offline

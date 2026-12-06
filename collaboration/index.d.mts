@@ -54,8 +54,12 @@ export interface CollaborationAggregate {
   readonly resultIds:readonly string[];readonly expectedVersion:number;readonly content:unknown;readonly allowPartial:boolean;
   readonly author:string;readonly disposition:'partial'|'complete';readonly operation:VerifiedOperationReference;
 }
+export interface CollaborationStateReference {
+  readonly format:'tendriller.collaboration.state/v1';readonly logId:string;readonly topic:'collab';
+  readonly root:string|null;readonly program:string;
+}
 export interface CollaborationTask {
-  readonly taskId:string;readonly creator:string;readonly revision:MaterializedRevision;readonly finality:'pending'|'finalized';readonly operation:VerifiedOperationReference;
+  readonly taskId:string;readonly creator:string;readonly state:CollaborationStateReference;readonly operation:VerifiedOperationReference;
   readonly taskVersion:number;readonly version:number;readonly title:string;readonly kind:string;readonly responsePolicy:ResponsePolicy;
   readonly slots:readonly ContributionSlot[];readonly input:unknown;readonly target:unknown;readonly context:unknown;readonly source:SignerAssertedSource;
   readonly status:'open'|'completed'|'cancelRequested'|'cancelled';
@@ -63,7 +67,7 @@ export interface CollaborationTask {
 }
 export interface CollaborationClaim {
   readonly taskId:string;readonly slotId:string;readonly taskVersion:number;readonly claimEpoch:number;readonly claimant:string;
-  readonly claimOpId:string;readonly revision:MaterializedRevision;readonly finality:'pending'|'finalized';
+  readonly claimOpId:string;readonly state:CollaborationStateReference;
   readonly runId:string|null;readonly endpointIncarnation:string|null;readonly operation:VerifiedOperationReference;
   readonly acknowledgement:VerifiedOperationReference|null;
   readonly status:'active'|'offered'|'completed'|'cancelRequested'|'cancelled';

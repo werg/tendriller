@@ -95,7 +95,7 @@ IP addresses or browser fingerprints. Separate profiles and storage resets creat
 separate browser identities. The association is a manager assertion, not hardware
 attestation or proof that two keys occupy the same machine.
 
-`retireDevice` needs the current native controller quorum. Its tombstone disables
+`retireDevice` needs the current controller quorum. Its tombstone disables
 all grants naming that device, including later grants and grants carried across
 controller rotation. Ungrouped grants use their own signing key as their group.
 Reconnecting a retired group requires a new Home browser identity. Pending votes
@@ -124,8 +124,8 @@ contains target keys encrypted to that epoch's derived ML-KEM recipient key,
 plus an explicit receive permit. Its identifier and source group are stored in
 Home's encrypted directory; there is no derived Home keyring, reusable recovery
 secret, or secret in a URL. The current bridge profile supports private,
-visible-history envelope groups. General native authority admission also supports
-public logs, which need no encrypted key receipt.
+visible-history envelope groups. The pinned authority admission composition also
+supports public logs, which need no encrypted key receipt.
 
 Use the Home browser flow with an authorized custodian device. The native
 `tendril home link <slug>` path additionally requires an attachment that already
@@ -133,7 +133,7 @@ holds the Home access-group key and can administer the target. An ordinary
 workspace agent cannot satisfy this on default `agents: false` Homes; the CLI
 must direct it to the Home browser instead of gaining custody implicitly.
 
-Opening a linked target first requires a native device grant valid for that
+Opening a linked target first requires a controller-issued device grant valid for that
 exact target. An allowed browser origin is only a routing condition. Unknown
 devices require an explicit Home controller decision showing the target and
 exact device keys. Browser approval issues only `member` for that target, without
@@ -175,15 +175,17 @@ offered a host-attested passkey path that the target policy would reject.
 
 The `risc0-sequence/v1` observation profile links reusable ML-DSA authentication receipts to a bounded attribute, authorization or records-snapshot projection. It uses a locally pinned transparent STARK verifier. The old device-only observation proof profile is rejected. Authenticating signed inputs does not by itself prove acceptance by arbitrary reducers; the selected profile determines that claim.
 
-The shipped native-authority receipts describe older guest semantics. Current authority proof observations fail with `OBSERVATION_AUTHORITY_PROOF_UNQUALIFIED`, including authority programs wrapped in generic sequence projections. Updated recovery, device retirement and delegation need new images and receipts before that path is enabled. Qualified closed records and signed-update proof profiles remain available. Historical receipts do not qualify changed images, and a clean Home integration package does not establish complete ZK or release qualification.
+Historical authority receipts describe their original guest semantics. Current authority proof observations fail with `OBSERVATION_AUTHORITY_PROOF_UNQUALIFIED`, including authority programs wrapped in generic sequence projections. The current pinned authority, interpretation, admission and request-ledger composition needs matching guest images and receipts before that path is enabled. Qualified closed records and signed-update proof profiles remain available. Historical receipts do not qualify changed images, and a clean Home integration package does not establish complete ZK or release qualification.
 
-Home uses the isolated native authority sequence and general signed-history replay exports for group and bridge queries. Its admission, accepted writes, source revocation and rejection of stale evidence remain separate positive tests. Full replay discloses its verification witness; it does not offer private-witness confidentiality. Enabling the optional proof path requires real ML-DSA-65 receipts, a pinned verifier, equivalent replay results, malformed-proof rejection, proof-system parameter review and measured Node/browser/workerd verification with fuel and memory bounds.
+Home uses a sealed authority program, its pinned interpretation/admission composition, and general signed-history replay exports for group and bridge queries. Authority and outbox commands use the same request ledger, selected command plan, atomic execution and declared history admission as other programs. Message delivery retains canonical request identity and stable effect slots so a re-signed attempt cannot duplicate the logical message. Its admission, accepted writes, source revocation and rejection of stale evidence remain separate positive tests. Full replay discloses its verification witness; it does not offer private-witness confidentiality. Enabling the optional proof path requires real ML-DSA-65 receipts, a pinned verifier, equivalent replay results, malformed-proof rejection, proof-system parameter review and measured Node/browser/workerd verification with fuel and memory bounds.
+
+Observation verification distinguishes missing CAS pages from missing original signed inputs. `pending` can request bounded CAS chunks or continue local work. `requires-inputs` names the source and required fact IDs when its pinned interpretation cannot execute the current cut. The source must obtain those facts and prepare new evidence; browser and native flows surface that requirement and release the old verification lease instead of retrying an immutable incomplete packet.
 
 The blind host retains verified replay observation and key-exposure facts independently of membership operations, including across restart, checkpointing and bootstrap. Host operational quotas still bound retained data and do not establish global completeness.
 
 ## Prerelease runtime boundary
 
-The deterministic context is pinned by `quickjs-ng@0.32.0-chronolog.3`. This unpublished application changes its signing and wrapping formats directly and creates fresh roots. It provides no compatibility decoder or migration path for prior development data.
+The deterministic context is pinned by `quickjs-ng@0.32.0-chronolog.4`. This unpublished application changes its signing and wrapping formats directly and creates fresh roots. It provides no compatibility decoder or migration path for prior development data.
 
 See the [reviewed design and implementation ledger](design/VERIFIABLE_INFORMATION_SHARING.md) for the precise contract, trade-offs and roadmap for broader proof programs and composition.
 
@@ -204,9 +206,10 @@ also checks an explicit coverage requirement for one-shot callers. No clock or
 individual checkpoint authority supplies completeness.
 
 Qualified observation profiles cover authored-content predicates and bounded
-records queries and snapshots. Native authority guest source implements queries
-and snapshots, but that proof admission path awaits current receipt qualification;
-current native authorization uses independent replay.
+records queries and snapshots. Historical authority guest source implements its
+original queries and snapshots. Current authority uses independent replay of its
+pinned program and interpretation; its proof admission path awaits matching guest
+and receipt qualification.
 Authored signatures alone do not prove source acceptance. Record snapshots are
 not native execution checkpoints. These standalone APIs do not automatically
 activate Home admission, replace key custody, or accept arbitrary QuickJS/SQLite
@@ -223,13 +226,13 @@ Rotation changes that key. Former holders retain access to old ciphertext, and a
 sender cannot know an unseen rotation while offline.
 
 Chronolog's exact-recipient invitation capsule pairs a target-admin receive
-permit with encrypted epoch keys and maintained native authority evidence. It
+permit with encrypted epoch keys and maintained, independently replayed authority evidence. It
 permits receiving specific keys before membership, then lets the named device
 author its own admission and durable key receipt with administrators offline.
 The permit grants no ordinary write or read capability. Potential key exposure
 is retained before delivering the capsule, so revocation can create rotation debt.
 The current profile supports visible-history envelope groups; bearer invitations
 and offline rotation by nonadministrators are not implied. Home uses group receive
-bridges and exact-recipient capsules for delivery. Their desktop/phone browser and
-native peerless lifecycle checks pass against the clean integration package;
-complete repository and release qualification remain separate gates.
+bridges and exact-recipient capsules for delivery. Their desktop/phone browser and native peerless lifecycle checks must run against
+the same clean package composition. Current integration results and release
+qualification are recorded separately from these protocol guarantees.

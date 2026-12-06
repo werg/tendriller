@@ -4,15 +4,19 @@ export interface ApplicationSubmitOptions { readonly operationId?: string; reado
 export interface ApplicationRevisionState {
   readonly digest: string;
   readonly view: 'local' | 'final';
-  readonly executionManifestDigest: string;
-  readonly policyDigest: string;
+  readonly stateRoot: string;
+  readonly historyDigest: string;
+  readonly orderLength: number;
+  readonly eventsFrom: number;
+  readonly basis: { readonly state: 'replayed' | 'provisional'; readonly control: 'replayed' };
 }
 export interface MaterializedApplicationOperation {
   readonly opId: string;
   readonly revision: ApplicationRevisionState;
   readonly outcome: 'accepted' | 'rejected';
   readonly rejectionCode: string | null;
-  readonly failingStatementIndex: number | null;
+  readonly rejectionDetail?: string;
+  readonly conflictRecorded?: boolean;
 }
 export interface ApplicationOperationInspection {
   readonly applicationId: string;
@@ -21,7 +25,7 @@ export interface ApplicationOperationInspection {
   readonly opId: string;
   readonly operationId: string;
   readonly stored: boolean;
-  readonly pending: 'body' | 'key' | 'authority' | 'materializer' | null;
+  readonly pending: 'dependency' | 'key' | null;
   readonly materialized: MaterializedApplicationOperation | null;
   readonly retained: readonly unknown[];
   readonly finalized: boolean;
@@ -31,7 +35,7 @@ export interface ApplicationWaitOptions { readonly signal?: AbortSignal; readonl
 export interface ApplicationOperation {
   readonly id: string;
   readonly operationId: string;
-  readonly stored: true;
+  readonly stored: boolean;
   inspect(): ApplicationOperationInspection | Promise<ApplicationOperationInspection>;
   materialized(options?: ApplicationWaitOptions): Promise<MaterializedApplicationOperation>;
   retained(options?: ApplicationWaitOptions): Promise<readonly unknown[]>;
@@ -63,7 +67,8 @@ export type ApplicationView = 'local' | 'final';
 export interface ApplicationReadView<QueryResult = unknown, Parameter = unknown> {
   readonly applicationId: string;
   readonly revision: ApplicationRevisionState;
-  query(query: string, parameters?: readonly Parameter[]): QueryResult | Promise<QueryResult>;
+  query(topic: string, input?: unknown): QueryResult | Promise<QueryResult>;
+  topicLastOpId?(topic: string): Promise<string | null>;
   readEvents(options?: ApplicationEventReadOptions): ApplicationEventBatch | Promise<ApplicationEventBatch>;
   release(): void | Promise<void>;
 }
@@ -89,6 +94,7 @@ export interface ApplicationTopicUpdate {
 export interface ApplicationBackend<Program = unknown, QueryResult = unknown, Parameter = unknown> {
   readonly applicationId: string;
   readonly identity?: { readonly publicKey: string };
+  readonly definition?: { readonly commands: Readonly<Record<string, { readonly topic: string }>>; readonly queries: Readonly<Record<string, { readonly topic: string }>> };
   readonly status: ApplicationStatus;
   readonly signal?: AbortSignal;
   onStatus(listener: (status: ApplicationStatus) => void): () => void;
@@ -103,7 +109,7 @@ export interface ApplicationBackend<Program = unknown, QueryResult = unknown, Pa
   };
   readonly genesis?: { readonly privateLog?: boolean } | null;
   changes(options?: ApplicationChangeOptions): AsyncIterable<ApplicationChange>;
-  readView(options?: { readonly view?: ApplicationView }): ApplicationReadView<QueryResult, Parameter> | Promise<ApplicationReadView<QueryResult, Parameter>>;
+  readView(options?: { readonly view?: ApplicationView; readonly provisional?: boolean }): ApplicationReadView<QueryResult, Parameter> | Promise<ApplicationReadView<QueryResult, Parameter>>;
   readonly operations: ApplicationOperations;
 }
 export interface ApplicationBinding {

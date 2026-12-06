@@ -6,6 +6,12 @@ import { sha256Hex } from '../src/ids';
 import { allocateFork, createPageFromBlueprint } from '../src/owner-pages';
 import { versionTreeRoot } from '../src/release-tree';
 import { preparePublication } from '../../session/publication.mjs';
+import { createPageGenesis } from '../../session/admission.mjs';
+import { exportPageBlueprint, type PageBlueprint } from '../../session/blueprint.mjs';
+import { createApplicationSession, openApplicationDevice } from '@chronolog/peer-session';
+import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteWasmModule from '@chronolog/peer-session/sqlite-cas.wasm';
 
 describe('One-click Remix / Fork isolation', () => {
   it('copies ONLY immutable public publication files with rewritten configuration.json and zero private state, and enforces owner/public boundaries', async () => {
@@ -77,24 +83,36 @@ describe('One-click Remix / Fork isolation', () => {
     expect(publicRemix.version).toBe(1);
 
     // Launching from a portable PageBlueprint clones UI from sourcePageId with embedded blueprint & zero private data
-    const fromBp = await createPageFromBlueprint(env, ownerAccount, {
-      sourcePageId: h.id,
-      blueprint: {
-        format: 'tendriller-page-blueprint/v1',
-        title: 'Portable SQL Tracker',
-        reducers: { imports: {}, topics: { db: { module: 'chronolog/sql' } } },
-        casModules: [],
-        schemas: [{ topic: 'db', statements: ['CREATE TABLE items (id TEXT PRIMARY KEY)'], policies: {}, allowUserDdl: true }],
-      },
-      visibility: 'private',
-    });
+    const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+    const created = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
+      admission: null, privateLog: true, topics: { db: { module: 'chronolog/sql' } } });
+    const session = await createApplicationSession({ device, genesis: created.genesisBytes,
+      casNodes: created.casNodes, epochKeys: new Map([[0, created.epoch0Key!]]),
+      wasmModule: quickJsWasm, sqliteWasmModule });
+    let blueprint: PageBlueprint;
+    try {
+      const migration = await session.submit({ updates: [{ topic: 'db', input: {
+        command: 'migrate', arguments: { statements: ['CREATE TABLE items (id TEXT PRIMARY KEY)'] },
+      } }] });
+      expect((await migration.materialized()).outcome).toBe('accepted');
+      // The public exporter retains only the exact program closure and canonical
+      // CAS node bytes. Unused standard modules are not a portable template.
+      blueprint = await exportPageBlueprint(session, { title: 'Portable SQL Tracker',
+        includePublication: false, wasmModule: quickJsWasm });
+    } finally { await session.close(); await device.close(); }
+    const fromBp = await createPageFromBlueprint(env, ownerAccount, { sourcePageId: h.id, blueprint, visibility: 'private' });
     expect(fromBp.name).toBe('Portable SQL Tracker');
     expect(fromBp.version).toBe(1);
     const bpCfgHash = await inDO(fromBp.id, t => t.db.one<{ hash: string }>('SELECT hash FROM version_files WHERE version = 1 AND path = ?', 'configuration.json'));
     const bpCfg = JSON.parse(await (await env.FILES.get(`t/${fromBp.id}/files/${bpCfgHash!.hash}`))!.text());
     expect(bpCfg.applicationId).toBe(fromBp.application.id);
-    expect(bpCfg.blueprint?.format).toBe('tendriller-page-blueprint/v1');
+    expect(bpCfg.blueprint).toEqual(blueprint);
     expect(bpCfg.blueprint?.schemas?.length).toBe(1);
+
+    await expect(createPageFromBlueprint(env, ownerAccount, {
+      blueprint: { ...blueprint, interpretation: { ...blueprint.interpretation, config: { custom: true } } },
+      visibility: 'private',
+    })).rejects.toMatchObject({ status: 400, code: 'invalid_blueprint' });
 
     // Invalid blueprint rejects cleanly with 400
     await expect(

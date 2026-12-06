@@ -9,10 +9,14 @@ import { authorityRecord, authorityRecordBytes } from '../../contract/authority.
 const app = 'ab'.repeat(32), hostKey = 'cd'.repeat(1952);
 const code = `export default { reduce(state, tx) { return { ok: true, state: { value: tx.payload.value } }; }, query(state) { return state; } };`;
 
-async function fixture({ privateLog = true, keysPolicy } = {}) {
+async function fixture({ privateLog = true, keysPolicy, governance = false } = {}) {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const parent = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
     hostKey: '11'.repeat(1952), accounts: ['parent-owner'], privateLog, keysPolicy,
+    ...(governance ? {
+      nativeAuthority: { format: 'chronolog-authority/v1', controllers: [device.identity.publicKey], threshold: 1 },
+      outbox: { format: 'chronolog-outbox/v1', authority: 'self', channels: ['messages'] },
+    } : {}),
     imports: { '@app/value': code }, topics: { value: { module: '@app/value' } } });
   const source = await createApplicationSession({ device, genesis: parent.genesisBytes, casNodes: parent.casNodes,
     ...(parent.epoch0Key ? { epochKeys: new Map([[0, parent.epoch0Key]]) } : {}) });
@@ -85,9 +89,10 @@ test('open page branches grant only parent application topics and preview retain
   } finally { await f.source.close(); }
 });
 
-test('fork initialization retains exact private intent before a lost reply and recovers the same target', async () => {
-  const f = await fixture();
+test('fork initialization replays pinned authority/outbox control with the owned SQLite runtime and retains exact intent after a lost reply', async () => {
+  const f = await fixture({ governance: true });
   try {
+    assert.equal(typeof f.parent.genesis.initialTopics.$reducers.runtime.builtins['chronolog:sqlite'], 'string');
     const prepared = await f.create();
     const store = new MemoryBytesStore();
     let hosted = null, requests = 0, upload;

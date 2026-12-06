@@ -9,21 +9,9 @@ import { openNativeDevice } from '@chronolog/peer-session/native';
 import { createHttpSyncHandler } from '@chronolog/peer-session/mirror';
 import { createAdmission, openPageGenesis } from '../../session/admission.mjs';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
-import { pageConnectionCommands, pageConnectionQueries, rekeyAllPageConnections } from '../../docs/tutorial/shared/helpers/connections.mjs';
+import { pageConnectionCommands, pageConnectionQueries, rekeyAllPageConnections, PAGE_CONNECTION_REDUCER_SOURCE } from '../../docs/tutorial/shared/helpers/connections.mjs';
 import { generateConnectionKey } from '../../contract/connections.mjs';
 
-const CONNECTION_REDUCER = `
-export default {
-  reduce(state, tx) {
-    const map = state && typeof state === 'object' ? { ...state } : {};
-    const payload = tx.payload ?? {};
-    if (!payload.connectionKey) delete map[payload.connectionId];
-    else map[payload.connectionId] = { ...payload, updatedBy: tx.author };
-    return { ok: true, state: map, events: [{ topic: 'connections/page-key', payload }] };
-  },
-  query(state) { return state ?? {}; },
-};
-`;
 
 const definition = p.defineApplication({
   id: 'org-admission-test',
@@ -32,7 +20,7 @@ const definition = p.defineApplication({
   queries: pageConnectionQueries,
 });
 
-const imports = { 'app/connections': CONNECTION_REDUCER };
+const imports = { 'app/connections': PAGE_CONNECTION_REDUCER_SOURCE };
 const topics = { 'connections/page-key': { module: 'app/connections' } };
 
 function createInMemoryHost({ hostIdentity, ownerAccount }) {

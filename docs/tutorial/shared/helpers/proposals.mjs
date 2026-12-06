@@ -1,5 +1,34 @@
-// AI Agent "Data PRs" helper: zero-copy SQLite branching (session.forkSql) +
-// row-level diffs + automatic based_on_row preconditions + chronolog/workflow approval queue.
+import sqlProposalProgram from './programs/sql-proposals.source.mjs';
+
+export const SQL_PROPOSALS_MODULE = 'tendriller/sql-proposals';
+export const SQL_PROPOSALS_IMPORTS = Object.freeze({ [SQL_PROPOSALS_MODULE]: `
+import sqlProgram, { sqlDatabaseComponent } from 'chronolog/sql';
+import { defineReducer } from 'chronolog/reducer';
+import { openDb } from 'chronolog:sqlite';
+${sqlProposalProgram}
+export const withSqlProposals = (program, options) => Program.withSqlProposals(program, sqlProgram, sqlDatabaseComponent, defineReducer, openDb, options);
+` });
+
+/** Bind a SQL program and its approval queue with one pinned, atomic review protocol. */
+export function sqlProposals({ sqlTopic = 'db', workflowTopic = 'proposals',
+  module = `app/${sqlTopic}/reviewed-sql`, programModule = 'chronolog/sql',
+  sqlConfig = {}, workflowConfig = {},
+} = {}) {
+  for (const value of [sqlTopic, workflowTopic, module, programModule]) {
+    if (typeof value !== 'string' || value.length === 0) throw Error('SQL_PROPOSAL_BINDING_INVALID');
+  }
+  return Object.freeze({
+    imports: Object.freeze({ ...SQL_PROPOSALS_IMPORTS, [module]: `
+import program from ${JSON.stringify(programModule)};
+import { withSqlProposals } from '${SQL_PROPOSALS_MODULE}';
+export default withSqlProposals(program, ${JSON.stringify({ sqlTopic, workflowTopic })});
+` }),
+    topics: Object.freeze({
+      [sqlTopic]: Object.freeze({ module, config: sqlConfig }),
+      [workflowTopic]: Object.freeze({ module: 'chronolog/workflow', export: 'stateMachine', config: workflowConfig }),
+    }),
+  });
+}
 
 /**
  * Run speculative SQL mutations inside an isolated zero-copy branch, compute the exact row diff
@@ -74,49 +103,47 @@ export function summarizeDiff(diff) {
 
 /** List pending AI/collaborator proposals from the workflow topic. */
 export async function listPendingProposals(session, workflowTopic = 'proposals') {
-  const res = await session.query(workflowTopic, { kind: 'list', state: 'proposed' });
+  const res = await session.query(`${workflowTopic}:list`, { state: 'proposed' });
   const items = Array.isArray(res?.value?.items) ? res.value.items : [];
   return items.filter(item => item?.payload?.kind === 'sql-branch-proposal');
 }
 
 /**
- * Human approves a pending SQL branch proposal: transitions the workflow item to 'approved'
- * and atomically applies its guarded SQL statements (failing safely into _chronolog_conflicts
- * if a human edited any of the same rows while reviewing).
+ * Approve the exact reviewed proposal and apply its SQL in one signed operation. The pinned
+ * coordinator checks the resulting workflow state: a partial vote leaves SQL untouched;
+ * the final vote applies guarded SQL or records an explicit conflict alternative.
  */
 export async function approveSqlProposal(session, {
-  id,
-  workflowTopic = 'proposals',
-  recordConflictOnRace = true,
-  note = '',
+  id, workflowTopic = 'proposals', recordConflictOnRace = true, note = '',
+  operationId = crypto.randomUUID(),
 }) {
-  const itemRes = await session.query(workflowTopic, { kind: 'item', id });
-  const item = itemRes?.value;
-  if (!item || item.payload?.kind !== 'sql-branch-proposal') {
-    throw Error(`PROPOSAL_NOT_FOUND:${id}`);
-  }
-  const { sqlTopic, statements, preconditions } = item.payload;
-  const approveOp = await session.command(`${workflowTopic}:transition`, {
-    id,
-    transition: 'approve',
-    ...(note ? { note } : {}),
+  const view = await session.readView({ provisional: false });
+  let item, lastOpId;
+  try {
+    if (typeof view.topicLastOpId !== 'function') throw Object.assign(Error('Wait for a verified view before approving this proposal.'), { code: 'PROPOSAL_VERIFIED_VIEW_REQUIRED' });
+    item = await view.query(workflowTopic, { query: 'item', arguments: { id } });
+    lastOpId = await view.topicLastOpId(workflowTopic);
+  } finally { await view.release(); }
+  if (!item || item.payload?.kind !== 'sql-branch-proposal') throw Object.assign(Error('This proposal is no longer available. Refresh the review queue.'), { code: 'PROPOSAL_NOT_FOUND' });
+  const { sqlTopic } = item.payload;
+  const operation = await session.submit({
+    operationId,
+    assumptions: { checks: [{ kind: 'topic_revision', topic: workflowTopic, lastOpId }], onFailed: 'reject' },
+    updates: [
+      { topic: workflowTopic, input: { command: 'transition', arguments: { id, transition: 'approve', ...(note ? { note } : {}) } } },
+      { topic: sqlTopic, input: { command: 'applyProposal', arguments: { id, reviewedPayload: item.payload, recordConflictOnRace } } },
+    ],
   });
-  const approveMat = await approveOp.materialized();
-  if (approveMat.outcome !== 'accepted') {
-    return { approved: false, applied: false, reason: approveMat.rejectionCode };
-  }
-  const applyOp = await session.command(`${sqlTopic}:exec`, {
-    statements,
-    preconditions,
-    ...(recordConflictOnRace ? { onPreconditionFailed: 'record_conflict' } : {}),
-  }, { afterOps: [approveOp.id] });
-  const applyMat = await applyOp.materialized();
-  return {
-    approved: true,
-    applied: applyMat.outcome === 'accepted',
-    reason: applyMat.rejectionCode,
-    approveOpId: approveOp.id,
-    applyOpId: applyOp.id,
+  const materialized = await operation.materialized();
+  if (materialized.outcome !== 'accepted') return {
+    opId: operation.id, approved: false, applied: false, approvalPending: false, conflictRecorded: false,
+    reason: materialized.rejectionCode,
+  };
+  const query = await session.query(`${sqlTopic}:proposalOutcome`, { opId: operation.id });
+  const result = query.value;
+  if (!result || result.id !== id || result.sqlTopic !== sqlTopic) throw Object.assign(Error('The proposal changed while its approval was settling. Refresh the queue to review its current result.'), { code: 'PROPOSAL_OUTCOME_NOT_CURRENT' });
+  return { opId: operation.id, revision: query.revision, ...result,
+    reason: result.conflictRecorded ? 'sql:precondition_failed' : result.approvalPending ? 'approval_pending' : null,
   };
 }
 

@@ -176,23 +176,14 @@ export async function evolveSqlSchema(session, {
   events,
   operationId,
 } = {}) {
-  const current = (await session.query(topic, { kind: 'schema' }))?.value ?? null;
+  const current = (await session.query(`${topic}:schema`, {}))?.value ?? null;
   if (expectedSchemaVersion !== undefined && current && current.schemaVersion !== expectedSchemaVersion) {
     throw Object.assign(
       new Error(`Expected schemaVersion ${expectedSchemaVersion}, found ${current.schemaVersion}`),
       { code: 'SCHEMA_VERSION_MISMATCH', currentSchemaVersion: current.schemaVersion },
     );
   }
-  const input = {
-    action: 'migrate',
-    statements,
-    ...(policies ? { policies } : {}),
-    ...(preconditions ? { preconditions } : {}),
-    ...(postconditions ? { postconditions } : {}),
-    ...(allowUserDdl === undefined ? {} : { allowUserDdl: Boolean(allowUserDdl) }),
-    ...(schemaVersion === undefined ? {} : { schemaVersion }),
-    ...(events ? { events } : {}),
-  };
+  const input = { command: 'migrate', arguments: { statements, ...(policies ? { policies } : {}), ...(preconditions ? { preconditions } : {}), ...(postconditions ? { postconditions } : {}), ...(allowUserDdl === undefined ? {} : { allowUserDdl: Boolean(allowUserDdl) }), ...(schemaVersion === undefined ? {} : { schemaVersion }), ...(events ? { events } : {}) } };
   const op = await session.submit({
     ...(operationId ? { operationId } : {}),
     updates: [{ topic, input }],
@@ -208,6 +199,6 @@ export async function runPersonalDdl(session, { topic = 'sql', statements, opera
   }
   return session.submit({
     ...(operationId ? { operationId } : {}),
-    updates: [{ topic, input: { action: 'exec', statements: list } }],
+    updates: [{ topic, input: { command: 'exec', arguments: { statements: list } } }],
   });
 }

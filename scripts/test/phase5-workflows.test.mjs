@@ -10,6 +10,7 @@ import {
   approveSqlProposal,
   listPendingProposals,
   proposeSqlBranch,
+  sqlProposals,
 } from '../../docs/tutorial/shared/helpers/proposals.mjs';
 import {
   describeOpSettlement,
@@ -33,6 +34,7 @@ import {
 test('Human + Agent Data PRs (proposals.mjs), conflict inbox (finality-ux.mjs), and offline allowances (allowances.mjs)', async () => {
   const adminDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const agentDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const reviewedSql = sqlProposals();
   const created = await createLogGenesis({
     creator: {
       publicKey: adminDev.identity.publicKey,
@@ -42,14 +44,14 @@ test('Human + Agent Data PRs (proposals.mjs), conflict inbox (finality-ux.mjs), 
       publisher: true,
     },
     privateLog: false,
+    imports: reviewedSql.imports,
     topics: {
       $admission: {
         module: 'chronolog/admission',
         export: 'openAdmission',
         initialState: { admins: [adminDev.identity.publicKey], members: {}, openRead: true, openWrite: true, admission: null },
       },
-      db: { module: 'chronolog/sql' },
-      proposals: { module: 'chronolog/workflow', export: 'stateMachine' },
+      ...reviewedSql.topics,
       ledger: { module: 'chronolog/ledger', export: 'doubleEntryLedger' },
     },
   });
@@ -92,7 +94,7 @@ test('Human + Agent Data PRs (proposals.mjs), conflict inbox (finality-ux.mjs), 
     assert.equal(approved.approved, true);
     assert.equal(approved.applied, true);
 
-    const settlement = await describeOpSettlement(sAdmin, approved.applyOpId);
+    const settlement = await describeOpSettlement(sAdmin, approved.opId);
     assert.equal(settlement.status, 'local');
     assert.equal(settlement.label, 'Saved locally');
 
@@ -111,7 +113,10 @@ test('Human + Agent Data PRs (proposals.mjs), conflict inbox (finality-ux.mjs), 
       params: [50, 'sku-1'],
     })).materialized();
     await sAdmin.mergeFacts(await sAgent.exportFacts());
-    await approveSqlProposal(sAdmin, { id: pr2.id, workflowTopic: 'proposals', recordConflictOnRace: true });
+    const conflicted = await approveSqlProposal(sAdmin, { id: pr2.id, workflowTopic: 'proposals', recordConflictOnRace: true });
+    assert.equal(conflicted.approved, true);
+    assert.equal(conflicted.applied, false);
+    assert.equal(conflicted.conflictRecorded, true);
 
     const conflicts = await listUnresolvedConflicts(sAdmin, 'db');
     assert.equal(conflicts.length, 1);
@@ -220,7 +225,7 @@ test('Trusted Backup Contacts social recovery helper (social-recovery.mjs)', asy
     const restored = await finishDeviceRecovery(sNew);
     assert.equal(restored.restoredEpochs, 1);
 
-    const recovered = (await sNew.query('notes', { key: 'pin' })).value;
+    const recovered = (await sNew.query('notes:get', { key: 'pin' })).value;
     assert.equal(recovered, 'hello-world');
   } finally {
     await sOwner.close();

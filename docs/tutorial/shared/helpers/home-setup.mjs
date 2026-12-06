@@ -164,13 +164,13 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
       approve.addEventListener('click',async()=>{
         approve.disabled=true;group.disabled=true;
         try {
-          if(group.checked&&(await session.query?.('$authority',null))?.value?.retiredDevices?.[local])throw Error('DEVICE_GROUP_RETIRED');
+          if(group.checked&&(await session.query?.('$authority',{query:'view',arguments:{}}))?.value?.retiredDevices?.[local])throw Error('DEVICE_GROUP_RETIRED');
           const issued=await session.authority.endorse({operationId:'home-device-'+generation,command});
           if((await issued.operation.materialized()).outcome!=='accepted')throw new Error('Controller endorsement was rejected.');
           proposal.value=JSON.stringify({source:session.logId,generation:issued.id,command},null,2);
           const update=async()=>{
             if(settled)return;
-            if(group.checked&&(await session.query?.('$authority',null))?.value?.retiredDevices?.[local]){finish(new Error('DEVICE_GROUP_RETIRED'));return;}
+            if(group.checked&&(await session.query?.('$authority',{query:'view',arguments:{}}))?.value?.retiredDevices?.[local]){finish(new Error('DEVICE_GROUP_RETIRED'));return;}
             if(await session.authority.query({kind:'authorized',generation:issued.id,publicKey,wrapKey,target:logId,capability:'member'})===true){finish(null,issued.id);return;}
             status.textContent=`Your approval is saved. This Home needs ${policy.threshold} approvals. Ask another manager to open Devices & access in Home and review this request. Access will open here automatically when approved.`;
             reject.textContent='Close for now';

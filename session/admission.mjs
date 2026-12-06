@@ -1,4 +1,5 @@
 import { pagePublicationBinding } from './publication.mjs';
+import { composeHomeGovernance } from './home-governance.mjs';
 import { attachAttachments } from './attachments.mjs';
 import { homeRecoveryActions, setHomeRecoveryKey } from './home-recovery.mjs';
 import { removeHomeDevice } from './home-device-removal.mjs';
@@ -12,10 +13,11 @@ import { HOME_INITIALIZATION_DOMAIN, homeAuthorityPolicy, homeInitializationPayl
 // HPKE lockboxes into `$keys` in one public-control operation).
 import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, normalizeGroupDeclaration } from './groups.mjs';
 import {
-  authorityCommandId, bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
+  authorityCommandId, authorityPolicyOf, outboxPolicyOf, bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
   decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, isValidSemver, operationIdDigest,
   keyedMapEntries, privateReducersTopic, signRecord, verifyHostAttestationV2, verifyRecord, verifySignedOperation,
 } from '@chronolog/peer-session';
+import { assertSupportedInterpretation } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { mark, markOnce, measure, now as timelineNow, span } from './timeline.mjs';
@@ -283,7 +285,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, hostKey) {
  */
 /** Exact first-device proposal. Controllers endorse this same value; quorum is never bypassed. */
 export function homeInitialDeviceCommand(genesis) {
-  const policy = genesis.initialTopics?.$authority;
+  const policy = authorityPolicyOf(genesis);
   const members = genesis.initialTopics?.$admission?.members;
   const rows = keyedMapEntries(members ?? {});
   if (!policy || rows.length !== 1) throw failure('HOME_AUTHORITY_POLICY_INVALID');
@@ -299,11 +301,11 @@ export function homeInitialDeviceCommand(genesis) {
 /** Retried with one persistent operation identity, including after an uncertain initialization reply. */
 export async function initializeHomeAuthority(session) {
   const genesis = decodeLogGenesis(session.genesisBytes);
-  if (!genesis.initialTopics?.$authority || genesis.initialTopics?.$outbox?.authority !== 'self') return null;
+  if (!authorityPolicyOf(genesis) || outboxPolicyOf(genesis)?.authority !== 'self') return null;
   const command = homeInitialDeviceCommand(genesis);
   if (command.grant.publicKey !== session.identity.publicKey) return null;
   const id = authorityCommandId(session.logId, command);
-  const view = session.topic('$authority');
+  const view = await session.authority.view();
   const controllers = await session.authority.query({kind:'controllers'});
   if (controllers?.epoch === 'root' && !view?.votes?.[id]?.includes(session.identity.publicKey)) {
     const operationId = `home-initial-authority-${id}`;
@@ -320,7 +322,8 @@ export async function createPageGenesis({
   identity, wrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
   agentGrant = DEFAULT_AGENT_GRANT, subject = 'device', authority = undefined, nativeAuthority = undefined, outbox = undefined, groupPolicy = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
   signalPolicy = 'writers', minClientVersion = undefined,
-  fuel = undefined, limits = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
+  privateReducerSeed: suppliedPrivateSeed, homeGovernance,
+  fuel = undefined, limits = undefined, runtime, interpretation, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!SIGNING.test(identity?.publicKey ?? '') || !WRAP.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
@@ -359,7 +362,8 @@ export async function createPageGenesis({
   let publicBundle = bundle;
   let publicTopics = resolvedTopics;
   let publicSeals = seals;
-  let privateReducerSeed = undefined;
+  if (suppliedPrivateSeed && (!resolvedPrivateLog || usePrivateReducers)) throw failure('GENESIS_INPUT_INVALID', 'A compiled private program seed requires a private log and cannot be combined with privateReducers.');
+  let privateReducerSeed = suppliedPrivateSeed;
   if (usePrivateReducers) {
     const pubTop = {};
     const privTop = {};
@@ -370,8 +374,7 @@ export async function createPageGenesis({
     // Keep any import or package referenced (directly or transitively) by a public `$*` control
     // topic in the public genesis partition so custom `$admission` / `$publications` overlays resolve.
     const publicControlSpecs = new Set();
-    const queue = Object.values(pubTop)
-      .map(seed => seed?.module)
+    const queue = [...Object.values(pubTop).map(seed => seed?.module), interpretation?.module]
       .filter(mod => typeof mod === 'string' && mod.length > 0);
     while (queue.length > 0) {
       const spec = queue.pop();
@@ -424,6 +427,14 @@ export async function createPageGenesis({
       };
     }
   }
+  const governance = homeGovernance === undefined ? null : composeHomeGovernance({
+    declaration:homeGovernance, authority:nativeAuthority, outbox, topics:publicTopics, imports:publicImports, interpretation, seals:publicSeals,
+  });
+  if (governance) {
+    publicTopics = governance.topics;
+    publicSeals = governance.seals;
+    interpretation = governance.interpretation;
+  }
   const customPerms = Boolean(publicTopics && Object.hasOwn(publicTopics, '$admission'));
   const customReplacesState = Boolean(customPerms && publicTopics.$admission?.initialState !== undefined);
   // A composable `$admission` overlay (`createAdmission({ base: attestedAdmission, ... })`) leaves
@@ -445,8 +456,10 @@ export async function createPageGenesis({
       publisher: true,
     },
     privateLog: resolvedPrivateLog,
-    ...(nativeAuthority === undefined ? {} : {authority:nativeAuthority}),
-    ...(outbox === undefined ? {} : {outbox}),
+    ...(runtime === undefined ? {} : { runtime }),
+    ...(interpretation === undefined ? {} : { interpretation }),
+    ...(governance || nativeAuthority === undefined ? {} : {authority:nativeAuthority}),
+    ...(governance || outbox === undefined ? {} : {outbox}),
     enableBranches,
     fuel: fuelTier,
     ...(limits === undefined ? {} : { limits }),
@@ -468,6 +481,11 @@ export async function createPageGenesis({
     ...(frozenReducers === undefined ? {} : { frozenReducers }),
     ...(salt === undefined ? {} : { salt }),
   });
+  assertSupportedInterpretation(created.genesis);
+  if (governance) {
+    authorityPolicyOf(created.genesis);
+    outboxPolicyOf(created.genesis);
+  }
   return {
     logId: created.logId,
     genesis: created.genesis,
@@ -487,8 +505,8 @@ export async function createPageGenesis({
  */
 export async function openPageGenesis({
   store, identity, wrapKey, peers, applicationId, create = true, prepareInitialReducers, subject = 'device', ownerGrant, agentGrant, authority,
-  imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, privateReducers = false,
-  admissionSchedule, seals, keysPolicy, signalPolicy, minClientVersion, fuel, limits, paranoid, frozenReducers, salt, signal, nativeAuthority, homeAuthority, outbox, groupPolicy,
+  imports, privateImports, packages, bundle, runtime, interpretation, enableMounts, builders, topics, privateLog, privateReducers = false, privateReducerSeed,
+  admissionSchedule, seals, keysPolicy, signalPolicy, minClientVersion, fuel, limits, paranoid, frozenReducers, salt, signal, nativeAuthority, homeAuthority, homeGovernance, outbox, groupPolicy,
 }) {
   if (typeof applicationId !== 'string' || applicationId.length === 0) {
     throw failure('GENESIS_INPUT_INVALID', 'openPageGenesis requires the page applicationId.');
@@ -562,7 +580,7 @@ export async function openPageGenesis({
       const expected = homeInitializationPayload(hosted.homeSetup, logId);
       if (hosted.homeSetup.applicationId !== applicationId || Object.keys(proof.payload).sort().join(',') !== 'applicationId,logId,pageId,scope' ||
           Object.entries(expected).some(([key,value]) => proof.payload[key] !== value) ||
-          (!validHomeOutbox(genesis.initialTopics.$outbox) || !validHomeAuthorityPolicy(hosted.homeSetup, genesis.initialTopics.$authority, proof.signer))) throw failure('HOME_INITIALIZATION_CONFLICT');
+          (!validHomeOutbox(outboxPolicyOf(genesis)) || !validHomeAuthorityPolicy(hosted.homeSetup, authorityPolicyOf(genesis), proof.signer))) throw failure('HOME_INITIALIZATION_CONFLICT');
     }
     const synced = hosted.control;
     if (!synced) throw failure('BOOTSTRAP_CONTROL_MISSING', 'The host returned genesis without its public control bundle.');
@@ -602,6 +620,7 @@ export async function openPageGenesis({
       ...(agentGrant === undefined ? {} : { agentGrant }),
       subject,
       authority,
+      homeGovernance,
       nativeAuthority: metadata.homeSetup ? homeAuthorityPolicy(metadata.homeSetup,identity.publicKey,homeAuthority) : nativeAuthority,
       outbox: metadata.homeSetup ? {format:'chronolog-outbox/v1',authority:'self',channels:['invitations','messages']} : outbox,
       groupPolicy: metadata.homeSetup?.organizationGroup ? {rules:[{group:metadata.homeSetup.organizationGroup,role:'writer'}]} : groupPolicy,
@@ -609,11 +628,14 @@ export async function openPageGenesis({
       privateImports,
       packages,
       bundle,
+      runtime,
+      interpretation,
       enableMounts,
       builders,
       topics,
       privateLog,
       privateReducers,
+      privateReducerSeed,
       ...(prepareInitialReducers ? await prepareInitialReducers() : {}),
       admissionSchedule,
       seals,
@@ -639,8 +661,8 @@ export async function openPageGenesis({
   const setup=metadata.homeSetup;
   if (setup) {
     const expected=homeAuthorityPolicy(setup,identity.publicKey,homeAuthority);
-    const actual=intent.genesis?.initialTopics?.$authority ?? decodeLogGenesis(intent.genesisBytes).initialTopics.$authority;
-    if (actual?.format!==expected.format || actual.threshold!==expected.threshold || !Array.isArray(actual.controllers) || actual.controllers.length!==expected.controllers.length || actual.controllers.some((key,index)=>key!==expected.controllers[index])) throw failure('HOME_AUTHORITY_RUNTIME_REQUIRED','This Home requires its explicitly selected native owner-controlled authority.');
+    const actual=authorityPolicyOf(intent.genesis ?? decodeLogGenesis(intent.genesisBytes));
+    if (actual?.format!==expected.format || actual.threshold!==expected.threshold || !Array.isArray(actual.controllers) || actual.controllers.length!==expected.controllers.length || actual.controllers.some((key,index)=>key!==expected.controllers[index])) throw failure('HOME_AUTHORITY_RUNTIME_REQUIRED','This Home requires its explicitly selected controller authority and pinned governance composition.');
   }
   if (setup && !intent.initializationProof) {
     intent.initializationProof=record(await signRecord(HOME_INITIALIZATION_DOMAIN,homeInitializationPayload(setup,intent.logId),identity));
@@ -711,15 +733,17 @@ export async function installPrivateReducers(session, seed, { group = 'default',
     bundle: seed.bundle,
     topics: cleanTopics,
   });
+  const unmetered = seed.unmetered?.filter(ref => !(current?.unmetered ?? []).includes(ref)) ?? [];
+  const input = unmetered.length ? { ...plan.input, unmetered: { add: unmetered } } : plan.input;
   let installed = false;
-  if (plan.input !== null) {
+  if (input !== null) {
     if (typeof session.currentEpoch === 'function' && (await Promise.resolve(session.currentEpoch(group))) < 0 && typeof session.rotateEpoch === 'function') {
       await session.rotateEpoch();
     }
     const op = await session.submit({
       operationId,
       awaitMaterialized: true,
-      updates: [{ topic, input: plan.input }],
+      updates: [{ topic, input }],
     });
     const outcome = await op.materialized();
     if (outcome.outcome !== 'accepted') {
@@ -912,6 +936,8 @@ export function createAdmission(session, {
 } = {}) {
   const identity = session.device.identity;
   const applicationId = session.logId ?? session.applicationId;
+  const hasControllerAuthority = Boolean(session.genesis?.initialTopics?.$reducers?.topics?.$authority);
+  const readControllerAuthority = () => hasControllerAuthority ? session.authority.view() : Promise.resolve(null);
   // Access and settledness of this device, from Chronolog's status and revision only.
   const readiness = readinessOf(session);
   const listeners = new Set();
@@ -1072,8 +1098,7 @@ export function createAdmission(session, {
       denied: me === null && !wasMember && removedOnLog(),
       keyrings,
       /** A passkey this page knows (a keyring member) could let this waiting device in now. */
-      homeRecoveryEnabled: rawMembers.some(m => m.subject === 'keyring' && m.reader &&
-        m.publicKey === session.topic('$authority')?.recovery?.key),
+      homeRecoveryEnabled: hasControllerAuthority && rawMembers.some(m => isKeyringMember(m) && m.reader && keyringScopeOf(m) === 'recovery'),
       keyringUnlock: keyringPolicy && keyrings.some(k => k.scope !== 'recovery') && phase === 'waiting-admission',
       passkeyUnlock: keyringPolicy && !sharingAccount && keyrings.some(k=>k.scope!=='recovery') && phase==='waiting-admission',
       canConnectHome: phase === 'admitted' && isAdmin && isPrivate && authorityMode === 'attested' &&
@@ -1811,7 +1836,7 @@ export function createAdmission(session, {
     const removed = [];
     for (const member of recordedKeyrings()) {
       if ((publicKey !== null && member.publicKey !== publicKey) || (scope !== null && keyringScopeOf(member) !== scope)) continue;
-      if (session.topic('$authority')?.recovery?.key === member.publicKey) await setHomeRecoveryKey(session, null);
+      if ((await readControllerAuthority())?.recovery?.key === member.publicKey) await setHomeRecoveryKey(session, null);
       await acceptedAccessChange(await session.removeMember(member.publicKey, { rotateEpoch: session.genesis.privateLog }));
       removed.push(member.publicKey);
     }
@@ -2043,7 +2068,7 @@ export function createAdmission(session, {
       return administer(async () => {
         if (on && paranoidOf(roster().admission)) return { paranoid: true };
         if (on && (roster().mode ?? 'attested') === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
-        const recovery = on && session.topic('$authority')?.recovery;
+        const recovery = on && (await readControllerAuthority())?.recovery;
         // Retire the existing credential before committing the stricter mode. An interruption
         // can then be retried without leaving an old account-held code active on a strict Home.
         const retirement = recovery ? await actions['homeRecovery.disable']() : null;
@@ -2283,7 +2308,7 @@ export function createAdmission(session, {
     },
     async 'admission.sharing.verifyStep'(packet, options) {
       const result=await session.observations.verifyStep(packet, options);
-      return result.status==='pending'?result:{status:'verified',verification:result.verification};
+      return result.status==='verified'?{status:'verified',verification:result.verification}:result;
     },
     'admission.sharing.cancelVerification': token=>session.observations.cancelVerification(token),
     'admission.sharing.releasePrepared': transfer=>session.observations.releasePrepared(transfer),
@@ -2343,7 +2368,7 @@ export function createAdmission(session, {
           // A recovery kit is enrolled by a native Home manager. It does not use host-attested
           // passkey admission, so a private Home may keep a user-held code in Paranoid Mode.
           const nativeRecovery = which === 'recovery' && state.privateLog && state.administrator &&
-            session.topic('$authority')?.recovery?.key === keys.publicKey;
+            (await readControllerAuthority())?.recovery?.key === keys.publicKey;
           if(!state.keyringEnroll && !nativeRecovery) {
             requireAdmin();
             throw failure('KEYRING_UNAVAILABLE','Passkey unlock needs an attested private page outside paranoid mode, with flat key distribution.');

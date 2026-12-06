@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
 const walk = directory => readdirSync(directory, { withFileTypes: true }).flatMap(entry =>
@@ -48,9 +48,24 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
       (rel === 'server/src/broadcasts.ts' && match[1] === '@chronolog/authority') ||
       // Explicit key handoffs load the portable HPKE owner only when used.
       (['contract/key-envelope.mjs', 'server/src/mcp-crypto.ts'].includes(rel) && match[1] === '@chronolog/peer-session') ||
-      (rel === 'server/src/authority.ts' && match[1] === '@chronolog/peer-session/sqlite-cas.wasm') ||
+      (rel === 'server/src/control-replay.ts' && match[1] === '@chronolog/peer-session/sqlite-cas.wasm') ||
       (hostedMcpImports.has(rel) && portablePeerSession.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);
+  }
+}
+// Main-window sharing helpers receive an owned session interface. Their local
+// dependency closure may use the portable browser API, never initialize an owner.
+const sharingHelpers = ['session/home-sharing.mjs', 'session/home-unlock.mjs'];
+const inspectedSharing = new Set();
+while (sharingHelpers.length) {
+  const path = resolve(root, sharingHelpers.pop());
+  if (inspectedSharing.has(path)) continue;
+  inspectedSharing.add(path);
+  for (const match of readFileSync(path, 'utf8').matchAll(/(?:from\s*|import\s*\()\s*["']([^"']+)/g)) {
+    const spec = match[1];
+    if (spec.startsWith('@chronolog/peer-session'))
+      assert.equal(spec, '@chronolog/peer-session/browser', `${relative(root,path)} loads an owner implementation in a main-window helper`);
+    if (spec.startsWith('.')) sharingHelpers.push(resolve(dirname(path),spec));
   }
 }
 const engine = JSON.parse(readFileSync(join(root, 'dist/engine/inputs.json')));

@@ -6,7 +6,7 @@ import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { deriveKeyringKeys, openKeyringBoxes, sessionCasReader } from './keyring.mjs';
 
 async function recoveryEnrollment(session) {
-  return (await session.query('$authority', null)).value?.recovery;
+  return (await session.query('$authority', {query:'view',arguments:{}})).value?.recovery;
 }
 
 export async function setHomeRecoveryKey(session, key, expectedEnrollment) {
@@ -106,7 +106,7 @@ export function homeRecoveryActions(session, { enroll, remove, sync, recordedKey
           const signed = await signOperationCore({
             version:1,logId:hexToBytes(session.logId),author:hexToBytes(keys.publicKey),authorTimestampMs:BigInt(Date.now()),
             nonce:crypto.getRandomValues(new Uint8Array(16)),visibility:'public',operationId:id,
-            updates:[{topic:'$authority',input:normalizeJsonValue({action:'endorse',command})}],
+            updates:[{topic:'$authority',input:normalizeJsonValue({command:'endorse',arguments:{command}})}],
           },keys.identity.privateKey);
           await session.mergeFacts({publicOps:[encodeSignedOperation(signed)],encryptedEnvelopes:[],casNodes:[],retentions:[],evidence:[]});
           grant = (await session.authority.query({kind:'devices',publicKey,target:session.logId}))

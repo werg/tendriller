@@ -86,7 +86,7 @@ async function buildMockedHomeBundle() {
             return { value: { links: arr, folders } };
           }
           if (topic === 'homeAccess') {
-            if (args?.list) return { value: [] };
+            if (args?.query === 'list') return { value: [] };
             return { value: null };
           }
           return { value: null };

@@ -114,15 +114,15 @@ test('readiness is judged before anyone types: undeclared command or feed, then 
   assert.deepEqual({ ...await createChatFeed(make({ commands: [{ name: 'putNote' }], queries: [] })).readiness() }, { ready: false, reason: 'command_undeclared', missing: ['agentMessage'] });
   assert.deepEqual({ ...await createChatFeed(make({ commands: [{ name: 'agentMessage' }], queries: [] })).readiness() }, { ready: false, reason: 'feed_undeclared', missing: ['agentFeed'] });
   const unbound = await createChatFeed(make(standard, { topics: { notes: { module: 'app/notes' } } })).readiness();
-  assert.deepEqual({ ...unbound }, { ready: false, reason: 'topic_unbound', missing: ['agent/message', 'agent/receipt'] });
+  assert.deepEqual({ ...unbound }, { ready: false, reason: 'topic_unbound', missing: ['agent/message'] });
   const half = await createChatFeed(make(standard, { topics: { 'agent/message': {} } })).readiness();
-  assert.deepEqual([...half.missing], ['agent/receipt']);
-  assert.equal((await createChatFeed(make(standard, { topics: { 'agent/message': {}, 'agent/receipt': {} } })).readiness()).ready, true);
+  assert.equal(half.ready, true);
+  assert.equal((await createChatFeed(make(standard, { topics: { 'agent/message': {} } })).readiness()).ready, true);
   // Bindings are read fresh: a live `$reducers` publication makes the same feed ready.
   let reducers = { topics: {} };
   const live = createChatFeed({ ...fakeBackend(), genesis: { privateLog: false }, describe: () => standard, topic: async name => name === '$reducers' ? reducers : null });
   assert.equal((await live.readiness()).ready, false);
-  reducers = { topics: { 'agent/message': {}, 'agent/receipt': {} } };
+  reducers = { topics: { 'agent/message': {} } };
   assert.equal((await live.readiness()).ready, true);
   // Unreadable bindings, or a page mapping the chat onto its own topics, are judged by the definition alone.
   assert.equal((await createChatFeed({ ...fakeBackend(), describe: () => standard, topic: async () => { throw new Error('denied'); } }).readiness()).ready, true);
@@ -135,8 +135,8 @@ test('readiness sees encrypted chat bindings without publishing them to the publ
   const registry = {
     '$reducers': { topics: {} },
     '$keys': { groups: { default: {}, [group]: {} } },
-    'chronolog.reducers.default': { topics: { 'agent/message': { module: 'app/session-events' } } },
-    [`chronolog.reducers.${group}`]: { topics: { 'agent/receipt': {}, [`g.${'f'.repeat(64)}.agent/receipt`]: {} } },
+    'chronolog.reducers.default': { topics: {} },
+    [`chronolog.reducers.${group}`]: { topics: { 'agent/message': {}, [`g.${'f'.repeat(64)}.agent/message`]: {} } },
   };
   let released = 0;
   const feed = createChatFeed({
@@ -145,8 +145,8 @@ test('readiness sees encrypted chat bindings without publishing them to the publ
     readView: async () => ({ topic: name => registry[name] ?? null, release: () => { released++; } }),
     topic: () => { assert.fail('Read bindings at the captured revision'); },
   });
-  assert.deepEqual(await feed.readiness(), { ready: false, reason: 'topic_unbound', missing: ['agent/receipt'] });
-  registry[`chronolog.reducers.${group}`].topics[`g.${group}.agent/receipt`] = { module: 'app/session-events' };
+  assert.deepEqual(await feed.readiness(), { ready: false, reason: 'topic_unbound', missing: ['agent/message'] });
+  registry[`chronolog.reducers.${group}`].topics[`g.${group}.agent/message`] = { module: 'app/session-events' };
   assert.deepEqual(await feed.readiness(), { ready: true, reason: null, missing: [] });
   assert.deepEqual(registry.$reducers.topics, {});
   assert.equal(released, 2);

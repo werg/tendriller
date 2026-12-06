@@ -1,7 +1,7 @@
 {
   "format": "tendriller-template/v1",
   "name": "inventory",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "title": "Shared inventory",
   "description": "Declarative SQL (chronolog/sql) with write RLS, preconditions and user-owned tables.",
   "icon": "📦",

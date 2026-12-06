@@ -2,7 +2,7 @@ import {offerHomeConnection} from './home-connection-offer.mjs';
 import {
   connectTabWorkerOwner,
   createTabWorkerIdentity,
-  describeApplication,
+  bindApplicationSession,
   persistentStorageState,
   requestPersistentStorage,
   SessionError,
@@ -45,46 +45,7 @@ const WIPE_ATTEMPTS = 8, WIPE_RETRY_MS = 25;
  * `WorkerApplicationSession` so a generic public Worker (`servePageWorker({ sqliteWasmUrl })`)
  * never needs to bundle private `domain.mjs` code, schemas, or command names.
  */
-export function wrapSessionWithDefinition(session, definition) {
-  if (!definition || typeof definition !== 'object') return session;
-  const commands = definition.commands && typeof definition.commands === 'object' ? definition.commands : {};
-  const queries = definition.queries && typeof definition.queries === 'object' ? definition.queries : {};
-  const description = typeof definition.id === 'string' && typeof definition.version === 'string'
-    ? describeApplication(definition)
-    : null;
-  return new Proxy(session, {
-    get(target, prop, receiver) {
-      if (prop === 'definition') return definition;
-      if (prop === 'command') {
-        return async (name, input, options = {}) => {
-          if (Object.hasOwn(commands, name)) {
-            return target.submit({ ...options, updates: commands[name].prepare(input) });
-          }
-          return target.command(name, input, options);
-        };
-      }
-      if (prop === 'query') {
-        return async (name, input = null) => {
-          if (Object.hasOwn(queries, name)) {
-            const view = await target.readView();
-            try {
-              const value = await queries[name].read(view, input);
-              return { applicationId: target.applicationId, revision: view.revision, value };
-            } finally {
-              await view.release();
-            }
-          }
-          return target.query(name, input);
-        };
-      }
-      if (prop === 'describe' && description) {
-        return async () => description;
-      }
-      const value = Reflect.get(target, prop, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
-}
+export { bindApplicationSession };
 
 export async function openBrowserOwner(options) {
   // Two-layer encrypted private pages already opened and synced the generic Worker in
@@ -95,7 +56,7 @@ export async function openBrowserOwner(options) {
     const handed = priv.takeOwner(options);
     if (handed && handed.session) {
       const def = options.definition ?? priv.definition ?? null;
-      return def ? Object.freeze({ ...handed, session: wrapSessionWithDefinition(handed.session, def) }) : handed;
+      return def ? Object.freeze({ ...handed, session: bindApplicationSession(handed.session, def) }) : handed;
     }
   }
   const fragment = takeHomeUnlockFragment();
@@ -111,7 +72,7 @@ export async function openBrowserOwner(options) {
         if (!fragment) offerHomeConnection(opened.session, options.configuration);
         if (handoff) handoff.complete(await opened.session.branchInfo());
         const def = options.definition ?? priv?.definition ?? null;
-        return def ? Object.freeze({ ...opened, session: wrapSessionWithDefinition(opened.session, def) }) : opened;
+        return def ? Object.freeze({ ...opened, session: bindApplicationSession(opened.session, def) }) : opened;
       } catch (error) {
         if (options.retry === false || options.signal?.aborted || !transientOpenError(error)) throw error;
         const delayMs = openRetryDelay(attempt, error);

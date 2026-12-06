@@ -1,8 +1,8 @@
 # Session readiness, one sync scheduler, explicit coverage (design)
 
 Status: scheduler design with the mandatory verification boundary updated.
-Foreign snapshots cannot supply state before independent verification. Validate
-changes with `npm run check`, chaos seeds 31 and 7, and the cold-agent bench.
+Foreign snapshots cannot supply verified state or control decisions before independent
+verification. Explicit provisional application display remains separate. Validate changes with `npm run check`, chaos seeds 31 and 7, and the cold-agent bench.
 
 ## Why
 

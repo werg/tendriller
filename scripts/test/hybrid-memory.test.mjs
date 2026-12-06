@@ -109,7 +109,7 @@ test('knowledge starter supports encrypted FTS5 + sqlite-vec hybrid search, writ
     const schemaA = (await peerA.query('schema', null)).value;
     const schemaB = (await peerB.query('schema', null)).value;
     assert.equal(schemaA.dbRoot, schemaB.dbRoot);
-    assert.ok(typeof schemaA.dbRoot === 'string' && schemaA.dbRoot.length === 64);
+    assert.match(schemaA.dbRoot, /^cas:sha256-[0-9a-f]{64}$/u);
     assert.equal((await peerA.query('overview', null)).value.total, 3);
   } finally {
     await peerA.close();

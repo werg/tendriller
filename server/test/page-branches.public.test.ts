@@ -7,6 +7,7 @@ import { sha256Hex } from '../src/ids';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { authorityRecord } from '../../contract/authority.mjs';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, createApplicationSession, createLogGenesis, decodeSignedOperation, encodeSignedOperation, hexToBytes, openApplicationDevice, signOperationCore, verifySignedOperation,
   type ApplicationSession,
@@ -32,7 +33,7 @@ it('retains the signed public target through tombstoning and applies revocation 
   const created = await createPageGenesis({ identity: owner.identity, wrapKey: owner.wrapKey.publicKey,
     authority: { mode: 'open', openRead: true, openWrite: true }, privateLog: false,
     topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } } });
-  const session = await createApplicationSession({ device: owner, genesis: created.genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm });
+  const session = await createApplicationSession({ device: owner, genesis: created.genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
   try {
     await json(await page.ownerApi('POST', 'peers/enrollment', { action: 'initialize', genesis: authorityRecord(created.genesisBytes),
       casNodes: created.casNodes.map(node => ({ hash: node.hash, bytes: bytesToHex(node.bytes) })) }));
@@ -78,9 +79,9 @@ it('initializes an open page fork from its signed origin and relays original par
     topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } },
   });
   const source = await createApplicationSession({ device: owner, genesis: parent.genesisBytes, casNodes: parent.casNodes,
-    epochKeys: new Map([[0, parent.epoch0Key!]]), wasmModule: quickJsWasm });
+    epochKeys: new Map([[0, parent.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
   const peer = await createApplicationSession({ device: parentWriter, genesis: parent.genesisBytes, casNodes: parent.casNodes,
-    wasmModule: quickJsWasm });
+    wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
   let child: ApplicationSession | undefined;
   try {
     await source.rotateEpoch({ newEpochKey: parent.epoch0Key!, authorTimestampMs: 50n });
@@ -95,7 +96,7 @@ it('initializes an open page fork from its signed origin and relays original par
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
       managedSigner: owner.identity, managedWrapKey: owner.wrapKey });
     child = await createApplicationSession({ device, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
-      epochKeys: new Map([[0, prepared.epoch0Key!]]), wasmModule: quickJsWasm });
+      epochKeys: new Map([[0, prepared.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
     await child.initializeBranchKeys(prepared.groupEpochKeys, { operationId: 'child-key' });
     expect((await child.query('notes')).value).toEqual({ example: 'PRIVATE_PARENT_BRANCH_VALUE' });
     await (await peer.command('notes:set', { key: 'later', value: 'PRIVATE_LATER_PARENT_VALUE' }, { operationId: 'later-parent-change' })).materialized();
@@ -110,7 +111,7 @@ it('initializes an open page fork from its signed origin and relays original par
       initialize: (input: object) => page.ownerApi('POST', 'peers/enrollment', { action: 'initialize', ...input }).then(json<HostApplication>),
     } as unknown as AuthorityClient;
     await initializePageFork({ store: device.store, peers, applicationId: metadata.selection.id, prepared,
-      publicOps: facts.publicOps, casNodes: facts.casNodes, wasmModule: quickJsWasm });
+      publicOps: facts.publicOps, casNodes: facts.casNodes, wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
     const initial = await peers.application();
     expect(initial.control!.publicOps.length).toBeLessThanOrEqual(32);
 

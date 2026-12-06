@@ -21,15 +21,16 @@ self.onmessage=async({data})=>{try{
     const b=await openApplicationDevice({store:new MemoryBytesStore(),create:true});
     const gen=await createLogGenesis({creator:{publicKey:a.identity.publicKey,reader:true,writer:true,administrator:true},
       members:[{publicKey:b.identity.publicKey,reader:true,writer:true}],privateLog:false,
-      imports:{kv:'export default {reduce(state,tx){return {ok:true,state:{...state,[tx.payload.key]:tx.payload.value}}},query(state){return state??{}}}'},
-      topics:{notes:{module:'kv',initialState:{}}}});
+      topics:{notes:{module:'chronolog/crdt',export:'lwwMap'}}});
     const open=device=>createApplicationSession({device,genesis:gen.genesisBytes,casNodes:gen.casNodes,wasmModule});
     source=await open(a);target=await open(b);
     const original=await source.command('notes:set',{key:'source',value:7},{authorTimestampMs:2000n});
-    await original.materialized();
+    const originalResult=await original.materialized();
+    if(originalResult.outcome!=='accepted')throw Error('Original note rejected: '+JSON.stringify(originalResult));
     const scratchDevice=await openApplicationDevice({store:new MemoryBytesStore(),create:true,managedSigner:a.identity,managedWrapKey:a.wrapKey});
     scratch=await open(scratchDevice);
-    await(await scratch.command('notes:set',{key:'source',value:999},{authorTimestampMs:2000n})).materialized();
+    const candidateResult=await(await scratch.command('notes:set',{key:'source',value:999},{authorTimestampMs:2000n})).materialized();
+    if(candidateResult.outcome!=='accepted')throw Error('Candidate note rejected: '+JSON.stringify(candidateResult));
     const snapshot=await openSnapshotBundle(await scratch.exportMaterializedSnapshot(),source.logId,false,()=>undefined);
     const cache={...snapshot.cache,frontierOpIds:[original.id],orderOpIds:[],outcomes:[]};
     await target.importMaterializedSnapshot(await encodeSnapshotBundle({logId:source.logId,cache,casNodes:snapshot.casNodes,partitions:snapshot.header.partitions,envelopes:snapshot.header.envelopes,evidence:[],sealer:a.identity}));
@@ -53,7 +54,7 @@ worker.onmessage=async({data})=>{try{
   if(data.kind==='ready'){
     await session.initialize({applicationId:data.applicationId});
     window.session=session;
-    const live=createLiveView(session,view=>view.query('notes'));
+    const live=createLiveView(session,view=>view.query('notes',{query:'get',arguments:{}}));
     live.subscribe(snapshot=>{
       document.querySelector('#notes').textContent=JSON.stringify(snapshot.value);
       document.querySelector('#notes').dataset.basis=snapshot.revision.basis.state;
@@ -103,7 +104,7 @@ test('a browser Worker presents candidate data and durable edits before covered 
   assert.equal(await page.locator('#saved').textContent(), 'Saved on this device');
   assert.equal(await page.getByRole('textbox').inputValue(), '');
   assert.equal(await page.getByRole('textbox').isEnabled(), true);
-  const verified = await page.evaluate(async () => (await window.session.query('notes', null, { provisional: false })).value);
+  const verified = await page.evaluate(async () => (await window.session.query('notes:get', {}, { provisional: false })).value);
   assert.deepEqual(verified, { mine: 8 });
   await page.getByRole('button', { name: 'Verify history' }).click();
   await page.waitForFunction(() => document.querySelector('#notes').dataset.basis === 'replayed');

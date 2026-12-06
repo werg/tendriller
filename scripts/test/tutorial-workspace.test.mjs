@@ -109,10 +109,10 @@ export const reducerSource = \`
 export default {
   reduce(state, tx) {
     const items = Array.isArray(state) ? [...state] : [];
-    items.push({ id: tx.operationId, text: tx.payload.text });
-    return { ok: true, state: items, events: [{ topic: 'observation', payload: { text: tx.payload.text } }] };
+    items.push({ id: tx.operationId, text: tx.payload.arguments.text });
+    return { ok: true, state: items, events: [{ topic: 'observation', payload: { text: tx.payload.arguments.text } }] };
   },
-  query(state) { return Array.isArray(state) ? state : []; },
+  query(state) { return (state ?? []).map(item => item.text); },
 };
 \`;
 export const imports = { 'app/field': reducerSource };
@@ -123,9 +123,9 @@ export const definition = defineApplication({
   id: 'field-observations', version: '7',
   commands: { record: defineCommand({ description: 'Record one observation',
     input: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
-    prepare: ({text}) => [{ topic: 'observations', input: { text } }] }) },
+    topic: 'observations', command: 'record' }) },
   queries: { entries: defineQuery({ description: 'Read retained observations', input: {type:'null'},
-    read: async view => (await view.readEvents({topics:['observation']})).events.map(event => event.payload.text) }) },
+    topic: 'observations', query: 'entries' }) },
 });
 `);
   const { context, reports, peers } = await pageContext(directory, slug);

@@ -11,7 +11,6 @@
 import { performance } from 'node:perf_hooks';
 import * as p from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
-import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import {
   createProjectHub,
   projectHubCommands,
@@ -20,12 +19,11 @@ import {
   projectHubTopics,
 } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
 
-const pipe = agentPipe({ module: 'app/hub-events' });
 const definition = p.defineApplication({
   id: 'project-hub-bench',
   version: '1',
-  commands: { ...projectHubCommands, ...pipe.commands },
-  queries: { ...projectHubQueries, ...pipe.queries },
+  commands: projectHubCommands,
+  queries: projectHubQueries,
 });
 
 function framedPair() {

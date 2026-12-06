@@ -40,7 +40,7 @@ export function renderProposalCard(session, item, { workflowTopic = 'proposals',
 
   const header = el('div.tendril-proposal-header', el('span.bubble', icon('inbox')),
     el('strong', item.title || 'Suggested changes',
-      el('small', [`${summary.totalChanges} change${summary.totalChanges === 1 ? '' : 's'}`, summary.tables?.length ? `in ${summary.tables.join(', ')}` : null, by ? `from ${String(by).slice(0, 12)}` : null, at ? timeAgo(at) : null].filter(Boolean).join(' · '))));
+      el('small', [`${summary.totalChanges} change${summary.totalChanges === 1 ? '' : 's'}`, summary.tables?.length ? `in ${summary.tables.map(table => typeof table === 'string' ? table : table.table).join(', ')}` : null, by ? `from ${String(by).slice(0, 12)}` : null, at ? timeAgo(at) : null].filter(Boolean).join(' · '))));
   // Kept for scripts: the compact "+inserted / ~updated / -deleted" line.
   const counts = el('div.tendril-proposal-counts.tendril-proposal-badge', { title: `${summary.totalChanges} change${summary.totalChanges === 1 ? '' : 's'} (+${summary.inserted} / ~${summary.updated} / -${summary.deleted})` },
     summary.inserted ? badge(`${summary.inserted} added`, 'ok') : null,
@@ -64,7 +64,7 @@ export function renderProposalCard(session, item, { workflowTopic = 'proposals',
     busy(true); status.textContent = 'Applying…';
     try {
       const res = await approveSqlProposal(session, { id: item.id, workflowTopic });
-      status.textContent = res.applied ? 'Applied.' : `Couldn’t apply: ${res.reason || 'the data changed meanwhile'}. Ask for a fresh suggestion.`;
+      status.textContent = res.applied ? 'Applied.' : res.approvalPending ? 'Your approval is recorded. Waiting for the other reviewers.' : res.conflictRecorded ? 'The data changed during review. A conflict is saved for you to resolve.' : `Couldn’t apply: ${res.reason || 'the data changed meanwhile'}. Ask for a fresh suggestion.`;
       if (res.applied) toast('Changes applied');
       onResolved?.(res);
     } catch (err) { status.textContent = err instanceof Error ? err.message : String(err); busy(false); }

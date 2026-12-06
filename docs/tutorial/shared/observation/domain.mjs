@@ -1,8 +1,9 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { validFix, id } from './protocol.mjs';
+import validationSource from '../helpers/programs/reviewed-observation-validation.source.mjs';
+import { RETAINED_FEED_IMPORTS } from '../helpers/retained-feed.mjs';
 
-// Version command/query behavior deliberately; no immutable definition or schema lock orders data.
-// Every query derives from one coherent materialized snapshot, with revisable outcomes.
+// The pinned program owns review validation and retained query behavior.
+// Each returned snapshot is labeled by the exact interpreted input cut.
 export const definition = defineApplication({ id: 'reviewed-observations', version: '1', commands: {
   retainObservation: defineCommand({
     description: 'Retain only a person-reviewed observation, with sample time, source, and stream correlation.',
@@ -16,24 +17,31 @@ export const definition = defineApplication({ id: 'reviewed-observations', versi
         accuracyM: { type: 'number', minimum: 0, maximum: 100 },
       }, required: ['source', 'sampledAtMs', 'latitude', 'longitude', 'accuracyM'], additionalProperties: false },
     }, required: ['text', 'streamId', 'sequence', 'requestId', 'fix'], additionalProperties: false },
-    prepare(input) {
-      if (!validFix(input.fix) || !id(input.streamId) || !(input.requestId === null || id(input.requestId)) || !input.text.trim()) throw Error('INVALID_REVIEWED_OBSERVATION');
-      // Deterministic history records the review; it does not certify hardware
-      // truth or consult the wall clock during replay.
-      return [{ topic: 'reviewed-observation', input }];
-    },
+    topic: 'reviewed-observation', command: 'retainObservation',
   }),
 }, queries: {
   observations: defineQuery({ description: 'Read retained observations from one coherent view.', input: { type: 'null' },
-    read(view) {
-      const observations = []; let cursor;
-      for (;;) {
-        const batch = view.readEvents({ topics: ['reviewed-observation'], limit: 128, ...(cursor === undefined ? {} : { cursor }) });
-        for (const event of batch.events) observations.push({ ...event.payload, author: event.author, operationId: event.operationId, opId: event.opId });
-        if (!batch.hasMore) return observations;
-        if (cursor === batch.cursor) throw Error('OBSERVATION_CURSOR_STALLED');
-        cursor = batch.cursor;
-      }
-    },
+    topic: 'reviewed-observation', query: 'observations',
   }),
 } });
+
+
+export const REVIEWED_OBSERVATION_REDUCER_SOURCE = String.raw`
+import { appendEvents, collectEvents } from 'tendriller/retained-feed';
+${validationSource}
+export default {
+  reduce(state, tx, ctx) {
+    if (tx.payload?.command !== 'retainObservation') return { ok: false, code: 'unknown_command' };
+    const input = tx.payload.arguments;
+    if (!Program.validRetentionInput(input)) return { ok: false, code: 'INVALID_REVIEWED_OBSERVATION' };
+    // Review is recorded; replay neither certifies sensor truth nor consults a clock.
+    return appendEvents(state, tx, ctx, [{ topic: 'reviewed-observation', payload: input }]);
+  },
+  query(state, request) {
+    if (request?.query !== 'observations') throw Error('unknown_query');
+    return collectEvents(state).map(event => ({ ...event.payload, author: event.author, operationId: event.operationId, opId: event.opId }));
+  },
+};
+`;
+export const imports = Object.freeze({ ...RETAINED_FEED_IMPORTS, 'app/reviewed-observation': REVIEWED_OBSERVATION_REDUCER_SOURCE });
+export const topics = Object.freeze({ 'reviewed-observation': Object.freeze({ module: 'app/reviewed-observation' }) });

@@ -14,10 +14,10 @@ const MESSAGE_REDUCER = `
 export default {
   reduce(state, tx) {
     const list = Array.isArray(state) ? [...state] : [];
-    list.push({ text: tx.payload, author: tx.author, opId: tx.opId });
-    return { ok: true, state: list, events: [{ topic: 'message', payload: tx.payload }] };
+    list.push({ text: tx.payload.arguments, author: tx.author, operationId: tx.operationId, authorTimestampMs: tx.authorTimestampMs, opId: tx.opId });
+    return { ok: true, state: list, events: [{ topic: 'message', payload: tx.payload.arguments }] };
   },
-  query(state) { return Array.isArray(state) ? state : []; },
+  query(state) { return { events: (state ?? []).map(item => ({ ...item, topic: 'message', payload: item.text })), hasMore: false, cursor: '' }; },
 };
 `;
 
@@ -28,14 +28,14 @@ const definition = defineApplication({
     say: defineCommand({
       description: 'Say',
       input: { type: 'string' },
-      prepare: text => [{ topic: 'messages', input: text }],
+      topic: 'messages', command: 'say',
     }),
   },
   queries: {
     messages: defineQuery({
       description: 'Messages',
       input: { type: 'null' },
-      read: view => view.readEvents(),
+      topic: 'messages', query: 'messages',
     }),
   },
 });

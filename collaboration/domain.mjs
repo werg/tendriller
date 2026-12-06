@@ -1,13 +1,12 @@
-import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
-import { canonicalJson, COLLABORATION_LIMITS, CollaborationError, identifier, signerId, hashId, validateTarget } from './protocol.mjs';
-import { COLLABORATION_CURSOR_BYTES, readCollaborationTasks, readCollaborationResults, readCollaborationMessages, readCollaborationThread, readCollaborationTask, readCollaborationSnapshot } from './paging-read.mjs';
+import { defineApplication, defineCommand, defineQuery, computeCasHash } from '@chronolog/peer-session';
+import { COLLABORATION_LIMITS, CollaborationError, signerId } from './protocol.mjs';
+import programSource from './program.source.mjs';
+import { COLLABORATION_CURSOR_BYTES } from './program.mjs';
 
 const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
 const id = text(160), signer = { type: 'string', minLength: 3904, maxLength: 3904 }, hash = { type: 'string', minLength: 64, maxLength: 64 }, json = text(8192);
 const integer = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
-const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required });
-const parse = (value, limit = 8192) => canonicalJson(JSON.parse(value), limit);
-const compositeRecordId = (type, ...parts) => `${type}:${parts.map(value => `${identifier(value).length}:${value}`).join('')}`;
+const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
 
 /**
  * Pure, static, content-addressable Chronolog ES Module reducer for addressed collaboration
@@ -16,6 +15,8 @@ const compositeRecordId = (type, ...parts) => `${type}:${parts.map(value => `${i
  */
 export const COLLABORATION_REDUCER_SOURCE = `
 import { openDb } from 'chronolog:sqlite';
+import { validate } from 'chronolog/schema';
+${programSource}
 
 const DEFAULT_LIMITS = ${JSON.stringify(COLLABORATION_LIMITS)};
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/;
@@ -89,7 +90,15 @@ function validSigner(v) { return typeof v === 'string' && SIGNER_RE.test(v); }
 export default {
   reduce(state, tx, ctx) {
   const LIMITS = resolveLimits(ctx);
-  const payload = tx.payload;
+  if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+  const command = tx.payload?.command;
+  const schema = ctx.config?.commandInputs?.[command];
+  if (!schema) return { ok: false, code: 'collab_command' };
+  const validation = validate(schema, tx.payload.arguments);
+  if (!validation.ok) return validation;
+  let payload;
+  try { payload = Program.prepareCommand(command, tx.payload.arguments, LIMITS); }
+  catch (error) { return { ok: false, code: error.code ?? 'collab_input', detail: error.message }; }
   if (!payload || typeof payload !== 'object' || typeof payload.type !== 'string' || typeof payload.recordId !== 'string') {
     return { ok: false, code: 'collab_envelope' };
   }
@@ -261,21 +270,26 @@ export default {
   };
   },
 
-  query(state, input) {
-    if (!state || !state.dbRoot) {
-      if (input && typeof input.sql === 'string') {
-        const s = input.sql.trim().toUpperCase();
-        if (s === 'SELECT 1') return { columns: ['1'], rows: [[1]] };
-        if (s.startsWith('SELECT COUNT(*)')) return { columns: ['COUNT(*)'], rows: [[0]] };
-        return { columns: [], rows: [] };
-      }
-      return { count: 0 };
-    }
-    const db = openDb(state.dbRoot);
-    if (input && typeof input.sql === 'string') {
-      return db.query(input.sql, Array.isArray(input.params) ? input.params : []);
-    }
-    return { count: db.query('SELECT COUNT(*) FROM collab_journal').rows[0][0] };
+  query(state, input, ctx) {
+    const db = state?.dbRoot ? openDb(state.dbRoot) : null;
+    const read = ({sql, params = []}) => {
+      if (db) return db.query(sql, params);
+      const normalized = sql.trim().toUpperCase();
+      if (normalized === 'SELECT 1') return { columns: ['1'], rows: [[1]] };
+      if (normalized.startsWith('SELECT COUNT(*)')) return { columns: ['COUNT(*)'], rows: [[0]] };
+      return { columns: [], rows: [] };
+    };
+    try {
+      if (typeof input?.sql === 'string') return read(input);
+      const view = { applicationId: ctx.logId, state: {
+        format: 'tendriller.collaboration.state/v1', logId: ctx.logId, topic: 'collab',
+        root: state?.dbRoot ?? null, program: ctx.config.readProgram,
+      }, query: (_topic, input) => read(input) };
+      return Program.query(view, input?.query, input?.arguments);
+    } catch (error) {
+      if (typeof error?.code === 'string') return ctx.reject(error.code, error.message);
+      throw error;
+    } finally { if (db) db.close(); }
   },
 };
 `.trimStart();
@@ -299,19 +313,13 @@ export function createCollaborationReducerSource({ administrators = [], limits: 
  */
 export function createCollaborationDefinition({
   id: definitionId = 'tendriller-collaboration',
-  version = '2',
+  version = '3',
   administrators = [],
   limits: configured = {},
 } = {}) {
   const limits = { ...COLLABORATION_LIMITS, ...configured };
   const reducerSource = createCollaborationReducerSource({ administrators, limits });
-  const update = (type, recordId, taskId, slotId, body) => {
-    identifier(taskId);
-    if (slotId) identifier(slotId);
-    return [{ topic: 'collab', input: { type, recordId, taskId, slotId, body } }];
-  };
-
-  const event = (type, description, input, prepare) => defineCommand({ description, input, prepare });
+  const event = (command, description, input) => defineCommand({ description, input, topic: 'collab', command });
   const claimInput = object({
     taskId: id, slotId: id, claimId: id, runId: id, endpointIncarnation: text(200),
     expectedEpoch: integer, taskVersion: { type: 'integer', minimum: 1, maximum: 1 },
@@ -326,17 +334,17 @@ export function createCollaborationDefinition({
     'collab.snapshot': defineQuery({
       description: 'Bounded coherent preview with explicit task, result and message continuations; presence is separate',
       input: { type: 'null' },
-      read: view => readCollaborationSnapshot(view),
+      topic: 'collab', query: "collab.snapshot",
     }),
     'collab.task': defineQuery({
       description: 'Current task/claim projection and bounded retained result evidence with explicit continuation',
       input: object({ taskId: id }),
-      read: (view, { taskId }) => readCollaborationTask(view, taskId),
+      topic: 'collab', query: "collab.task",
     }),
     'collab.interaction': defineQuery({
       description: 'Inspect the original addressed request after reconnect or an uncertain response',
       input: object({ interactionId: id }),
-      read: (view, { interactionId }) => readCollaborationTask(view, interactionId),
+      topic: 'collab', query: "collab.interaction",
     }),
     'collab.tasks': defineQuery({
       description: 'Page indexed current task cards, current claims and accepted result references; discovery grants no claim',
@@ -344,22 +352,22 @@ export function createCollaborationDefinition({
         ...pageOptions, limit: { type: 'integer', minimum: 1, maximum: 32 }, creator: signer, eligibleSigner: signer,
         state: { type: 'string', enum: ['all', 'open', 'closed'] },
       }, []),
-      read: (view, input) => readCollaborationTasks(view, input),
+      topic: 'collab', query: "collab.tasks",
     }),
     'collab.results': defineQuery({
       description: 'Page complete retained result evidence, including late and superseded work, within a captured revision',
       input: object({ ...pageOptions, taskId: id, slotId: id, disposition: { type: 'string', enum: ['accepted', 'superseded', 'cancelled'] } }, []),
-      read: (view, input) => readCollaborationResults(view, input),
+      topic: 'collab', query: "collab.results",
     }),
     'collab.messages': defineQuery({
       description: 'Page attributed durable messages, optionally selecting one thread',
       input: object({ ...pageOptions, threadId: id }, []),
-      read: (view, input) => readCollaborationMessages(view, input),
+      topic: 'collab', query: "collab.messages",
     }),
     'collab.thread': defineQuery({
       description: 'Page one durable thread without reading unrelated application history',
       input: object({ ...pageOptions, threadId: id }, ['threadId']),
-      read: (view, input) => readCollaborationThread(view, input),
+      topic: 'collab', query: "collab.thread",
     }),
   };
 
@@ -379,53 +387,30 @@ export function createCollaborationDefinition({
             agentBindingId: id,
           }, ['slotId', 'eligibleSigners']),
         },
-      }), ({ interactionId, ...value }) => {
-        validateTarget(JSON.parse(value.target));
-        for (const slot of value.slots) { identifier(slot.slotId); slot.eligibleSigners.forEach(signerId); }
-        return update('request', `request:${interactionId}`, interactionId, '', {
-          ...value,
-          input: parse(value.input, limits.payloadBytes),
-          source: parse(value.source, 8192),
-          context: parse(value.context, 2048),
-          target: parse(value.target, 8192),
-        });
-      }),
+      })),
       'collab.claim': event('claim', 'Provisionally claim one eligible slot at the current projection; late earlier operations can revise this outcome',
-        claimInput, ({ taskId, slotId, claimId, expectedEpoch, ...value }) =>
-          update('claim', `claim:${claimId}`, taskId, slotId, { ...value, claimId, epoch: expectedEpoch + 1 })),
+        claimInput),
       'collab.handoff': event('handoff', 'Explicitly supersede a claim and offer the slot to a named signing participant',
-        object({ taskId: id, slotId: id, actionId: id, expectedEpoch: integer, assignee: signer, reason: text(1000) }),
-        ({ taskId, slotId, actionId, expectedEpoch, ...value }) => {
-          signerId(value.assignee);
-          return update('handoff', `handoff:${actionId}`, taskId, slotId, { ...value, epoch: expectedEpoch + 1 });
-        }),
+        object({ taskId: id, slotId: id, actionId: id, expectedEpoch: integer, assignee: signer, reason: text(1000) })),
       'collab.result': event('result', 'Retain a result under its original complete claim fence; current derived disposition may revise after late earlier operations',
-        resultInput, ({ taskId, slotId, ...value }) => {
-          hashId(value.claimOpId);
-          return update('result', compositeRecordId('result', taskId, value.resultId), taskId, slotId, { ...value, content: parse(value.content, limits.payloadBytes) });
-        }),
+        resultInput),
       'collab.cancel': event('cancel', 'Request cancellation durably; existing external effects remain inspectable',
-        object({ taskId: id, actionId: id, expectedVersion: integer, reason: text(1000) }),
-        ({ taskId, actionId, ...value }) => update('cancel', `cancel:${actionId}`, taskId, '', value)),
+        object({ taskId: id, actionId: id, expectedVersion: integer, reason: text(1000) })),
       'collab.acknowledgeCancel': event('ackCancel', 'Acknowledge stopping this current claim without claiming an external effect was undone',
-        object({ taskId: id, slotId: id, actionId: id, claimEpoch: integer, claimOpId: hash, runId: id, endpointIncarnation: text(200) }),
-        ({ taskId, slotId, actionId, ...value }) => {
-          hashId(value.claimOpId);
-          return update('ackCancel', `ack:${actionId}`, taskId, slotId, value);
-        }),
+        object({ taskId: id, slotId: id, actionId: id, claimEpoch: integer, claimOpId: hash, runId: id, endpointIncarnation: text(200) })),
       'collab.finalize': event('finalize', 'Accept an attributed aggregate against the exact reviewed parent version and contribution set',
-        object({ taskId: id, actionId: id, expectedVersion: integer, resultIds: { type: 'array', items: id, minItems: 1, maxItems: limits.slots }, content: json, allowPartial: { type: 'boolean' } }),
-        ({ taskId, actionId, ...value }) => update('finalize', `finalize:${actionId}`, taskId, '', { ...value, content: parse(value.content, limits.payloadBytes) })),
+        object({ taskId: id, actionId: id, expectedVersion: integer, resultIds: { type: 'array', items: id, minItems: 1, maxItems: limits.slots }, content: json, allowPartial: { type: 'boolean' } })),
       'collab.message': event('message', 'Post a durable attributed thread message; observing a message grants no execution claim',
-        object({ threadId: id, messageId: id, text: text(4000), source: text(8192), inReplyTo: id }, ['threadId', 'messageId', 'text', 'source']),
-        ({ threadId, messageId, ...value }) =>
-          update('message', compositeRecordId('message', threadId, messageId), threadId, '', { ...value, messageId, source: parse(value.source, 8192) })),
+        object({ threadId: id, messageId: id, text: text(4000), source: text(8192), inReplyTo: id }, ['threadId', 'messageId', 'text', 'source'])),
     },
     queries,
   });
 
   const admins = [...new Set(administrators.map(signerId))];
-  const topicConfig = Object.freeze({ limits: Object.freeze(limits), administrators: Object.freeze(admins) });
+  const topicConfig = Object.freeze({ limits: Object.freeze(limits), administrators: Object.freeze(admins),
+    readProgram: computeCasHash(new TextEncoder().encode(programSource)),
+    commandInputs: Object.freeze(Object.fromEntries(Object.values(definition.commands).map(value => [value.command, value.input]))),
+  });
   return Object.freeze({
     definition,
     reducerSource,

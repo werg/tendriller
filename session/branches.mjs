@@ -462,7 +462,7 @@ export function decodePageFork(bytes) {
 }
 
 /** Retain/retry exactly one prepared branch when initializing its target host page. */
-export async function initializePageFork({ store, peers, applicationId, prepared, publicOps = [], casNodes = [], wasmModule, signal }) {
+export async function initializePageFork({ store, peers, applicationId, prepared, publicOps = [], casNodes = [], wasmModule, sqliteWasmModule, sqliteWasmLoader, signal }) {
   signal?.throwIfAborted();
   if (!store || typeof store.get !== 'function' || typeof store.put !== 'function' || !HEX.test(applicationId ?? '')) {
     throw failure('PAGE_FORK_STORAGE_REQUIRED', 'Use the target page device store and its exact application id.');
@@ -507,7 +507,8 @@ export async function initializePageFork({ store, peers, applicationId, prepared
         update.input?.action === 'rotateGroupEpoch' && (update.input.group === undefined || update.input.group === 'default'));
       initial.push({ bytes, core, opId, defaultKey });
     }
-    const bootstrap = await forkBootstrap(branch.genesis, record.casNodes, initial.sort((a, b) => Number(b.defaultKey) - Number(a.defaultKey)), wasmModule);
+    const bootstrap = await forkBootstrap(branch.genesis, record.casNodes,
+      initial.sort((a, b) => Number(b.defaultKey) - Number(a.defaultKey)), { wasmModule, sqliteWasmModule, sqliteWasmLoader });
     deferredControlOps = bootstrap.deferred;
     signal?.throwIfAborted();
     try {
@@ -549,9 +550,9 @@ export function controlDependencies(pending) {
 
 // Loading the execution package is deferred to the participant's initialization
 // call; importing this SDK into a passive page does not instantiate an engine.
-async function forkBootstrap(genesis, nodes, operations, wasmModule) {
+async function forkBootstrap(genesis, nodes, operations, { wasmModule, sqliteWasmModule, sqliteWasmLoader }) {
   const { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, openBlindHostControl,
-    collectReducerModuleImports, collectControlReferencedCasHashes } = await import('@chronolog/peer-session/kernel');
+    createReplaySqliteDriver, collectReducerModuleImports, collectControlReferencedCasHashes } = await import('@chronolog/peer-session/kernel');
   const publicNodes = new Map(nodes.filter(node => node.partition === 'public').map(node => [node.hash, node]));
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   await cas.putManyVerified([...publicNodes.values()]);
@@ -573,7 +574,13 @@ async function forkBootstrap(genesis, nodes, operations, wasmModule) {
     throw failure('PAGE_FORK_CONTROL_BOOTSTRAP_LIMIT', 'The destination control code and execution root exceed the host’s bounded initialization request.');
   }
   bytes = seed.bytes;
-  const probe = await openBlindHostControl({ genesis, publicCasNodes: [...selected.values()], ...(wasmModule ? { wasmModule } : {}) });
+  // Fork initialization executes the destination's pinned control programs. Reuse
+  // the owner's compiled modules; Node resolves the SDK's own SQLite artifact.
+  const sqliteDriver = reducers.runtime?.builtins?.['chronolog:sqlite']
+    ? await createReplaySqliteDriver(sqliteWasmModule ?? await sqliteWasmLoader?.())
+    : undefined;
+  const probe = await openBlindHostControl({ genesis, publicCasNodes: [...selected.values()],
+    ...(wasmModule ? { wasmModule } : {}), ...(sqliteDriver ? { sqliteDriver } : {}) });
   const publicOps = [], deferred = [];
   // Follow the kernel's missing paths, never expand the complete inherited
   // execution graph just to initialize a page. Each attempt adds at least one

@@ -65,8 +65,8 @@ export async function verifyFirstAppComposition({ release, composition, coreProo
     else {
       const proof = archive.json('provenance.json'), source = composition.chronolog[role];
       for (const key of ['repository', 'source', 'sourceTree', 'dirty']) assert.equal(proof[key], source[key]);
-      assert.equal(proof.profile, 'chronolog-crdt-v2');
-      assert.equal(proof.format, role === 'authority' ? 'chronolog-authority-package/v2' : 'chronolog-peer-session-package/v2');
+      assert.equal(proof.profile, 'chronolog-interpretation-v1');
+      assert.equal(proof.format, role === 'authority' ? 'chronolog-authority-package/v3' : 'chronolog-peer-session-package/v3');
       if (role === 'session') {
         assert.equal(proof.zeroNativeBuild, true);
       }

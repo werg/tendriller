@@ -2,6 +2,7 @@
 // In-memory bytes qualify local protocol boundaries, not disk/native/Internet persistence.
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { RETAINED_FEED_IMPORTS } from '../../docs/tutorial/shared/helpers/retained-feed.mjs';
 const packageRoot = process.env.CHRONOLOG_SESSION_PACKAGE;
 export const peerModule = suffix => packageRoot
   ? pathToFileURL(join(resolve(packageRoot), suffix ? suffix + '.mjs' : 'index.mjs')).href
@@ -14,14 +15,25 @@ const { MemoryBytesStore } = await import(peerModule('kernel'));
 export const memoryStore = () => new MemoryBytesStore();
 
 export const EVENT_EMITTER_REDUCER = `
+import { appendEvents, collectEvents, readFeed } from 'tendriller/retained-feed';
 export default {
-  reduce(state, tx) {
-    const input = tx.payload ?? {};
-    const topic = typeof input.eventTopic === 'string' ? input.eventTopic : 'event';
-    const payload = Object.hasOwn(input, 'payload') ? input.payload : input;
-    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic, payload }] };
+  reduce(state, tx, ctx) {
+    const {command, arguments: input} = tx.payload ?? {};
+    let event;
+    if(command === 'add' && typeof input === 'string') event = {topic:'note',payload:{text:input}};
+    else if(command === 'request' && input && typeof input === 'object') event = {topic:'request',payload:input};
+    else if(command === 'append' && typeof input?.eventTopic === 'string') event = {topic:input.eventTopic,payload:input.payload};
+    else return {ok:false,code:'fixture_command'};
+    return appendEvents(state,tx,ctx,[event]);
   },
-  query(state) { return state ?? { count: 0 }; },
+  query(state, request) {
+    const name=request?.query;
+    if(name === 'types') return {integer:'9223372036854775807',bytes:[0,127,255]};
+    if(name === 'feed') return readFeed(state,request.arguments);
+    if(name === 'notes' || name === 'allNotes') return collectEvents(state,['note']).slice(0,name === 'allNotes'?128:100).map(event=>event.payload);
+    if(name === 'requests') return collectEvents(state,['request']).map(event=>event.payload);
+    throw Error('fixture_query');
+  },
 };
 `;
 
@@ -47,8 +59,8 @@ export async function genesisForDevices(devices, { imports = {}, topics = {}, pr
     members,
     privateLog,
     ...(nativeAuthority ? {authority:{format:'chronolog-authority/v1',controllers:[creator.publicKey],threshold:1}} : {}),
-    imports: { 'app/events': EVENT_EMITTER_REDUCER, ...imports },
-    topics: { events: { module: 'app/events', initialState: { count: 0 } }, ...topics },
+    imports: { ...RETAINED_FEED_IMPORTS, 'app/events': EVENT_EMITTER_REDUCER, ...imports },
+    topics: { events: { module: 'app/events' }, ...topics },
   });
   return {
     logId: created.logId,

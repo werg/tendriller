@@ -1,6 +1,7 @@
 import { MLDSA65_SIGNATURE_BYTES } from '@chronolog/authority';
 import { describe, expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   casRef, ContentAddressedStore, MemoryBytesStore, putPackageDag, putTreeDag, signClaim,
 } from '@chronolog/peer-session/kernel';
@@ -131,6 +132,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
       casNodes: created.casNodes,
       epochKeys: new Map([[0, created.epoch0Key!]]),
       wasmModule: quickJsWasm,
+      sqliteWasmModule: sqliteCasWasm,
     });
     await session.submit({
       visibility: 'encrypted',
@@ -198,6 +200,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
       casNodes: created.casNodes,
       epochKeys: new Map([[0, created.epoch0Key!]]),
       wasmModule: quickJsWasm,
+      sqliteWasmModule: sqliteCasWasm,
     });
     try {
       const t0 = BigInt(Date.now());

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { authorizeHomeDevice, revokeHomeDevice } from '../helpers/native-home.mjs';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
 import { keyringWorld, until } from '../helpers/keyring-world.mjs';
@@ -11,8 +12,23 @@ import { createPhysicalSession } from '../../../collaboration/test/physical-fixt
 import * as domain from '../../../docs/tutorial/templates/home/domain.mjs';
 import { prepareHomeBridge } from '../../../session/home-sharing.mjs';
 
-const wire = value => value instanceof Uint8Array ? { $bytes: [...value] } : Array.isArray(value) ? value.map(wire)
+const browserModule = async relative => (await build({entryPoints:[fileURLToPath(new URL(relative,import.meta.url))],bundle:true,write:false,format:'esm',platform:'browser',target:'es2022'})).outputFiles[0].text;
+
+const wire = value => value instanceof Uint8Array ? { $bytes: Buffer.from(value).toString('base64') } : Array.isArray(value) ? value.map(wire)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v])=>[k,wire(v)])) : value;
+const revive = value => typeof value?.$bytes === 'string' ? new Uint8Array(Buffer.from(value.$bytes,'base64'))
+  : Array.isArray(value) ? value.map(revive)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v])=>[k,revive(v)])) : value;
+// Playwright validates exposed values recursively. Carry bytes as one bounded
+// base64 string across this test-only RPC, then revive the original binary data.
+// Real origin-to-origin evidence still travels as Uint8Array through postMessage.
+const browserBinary = `
+  const encodeBytes=bytes=>{let text='';for(let i=0;i<bytes.length;i+=32768)text+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(text);};
+  const decodeBytes=text=>Uint8Array.from(atob(text),character=>character.charCodeAt(0));
+  const wire=value=>value instanceof Uint8Array?{$bytes:encodeBytes(value)}:Array.isArray(value)?value.map(wire):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,item])=>[key,wire(item)])):value;
+  const revive=value=>typeof value?.$bytes==='string'?decodeBytes(value.$bytes):Array.isArray(value)?value.map(revive):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,item])=>[key,revive(item)])):value;
+`;
+
 
 test('Home verifies desktop and phone browsers; admitted offline reload, peer evidence convergence and revoked receive bridges', { timeout: 180_000 }, async () => {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
@@ -30,12 +46,12 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     await owner.admission.refresh();
     await owner.close();
     const peers=w.host.client({account:{accountId:'acct_owner',email:'owner@example.test'}});
-    const sharing=await readFile(new URL('../../../session/home-sharing.mjs',import.meta.url),'utf8');
-    const exchange=await readFile(new URL('../../../session/evidence-exchange.mjs',import.meta.url),'utf8');
+    const sharing=await browserModule('../../../session/home-sharing.mjs');
     const bundle=await build({stdin:{resolveDir:process.cwd(),sourcefile:'home-browser-fixture.mjs',contents:`
       import {openApplicationDevice,createApplicationSession,defineApplication,defineCommand,defineQuery} from '@chronolog/peer-session';
       import {createAdmission,openPageGenesis} from './session/admission.mjs';
       import {requestHomeSharing} from './session/home-sharing.mjs';
+      ${browserBinary}
       const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('home-qualification',1);r.onupgradeneeded=()=>r.result.createObjectStore('bytes');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
       const transaction=(mode,action)=>new Promise((resolve,reject)=>{const tx=db.transaction('bytes',mode);const r=action(tx.objectStore('bytes'));tx.oncomplete=()=>resolve(r.result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});
       const store={async get(k){const b=await transaction('readonly',s=>s.get(k));return b?new Uint8Array(b):null;},async put(k,b){await transaction('readwrite',s=>s.put(b.slice(),k));},async delete(k){await transaction('readwrite',s=>s.delete(k));},async keys(prefix=''){return (await transaction('readonly',s=>s.getAllKeys())).filter(k=>k.startsWith(prefix)).sort();}};
@@ -59,11 +75,11 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
         });
       };
       store.compareAndSwap=(key,expected,next,options)=>store.conditionalBatch({key,expected},[{key,value:next}],options);
-      const peers={...Object.fromEntries(['application','enroll','initialize','admissions'].map(name=>[name,(...args)=>window.hostCall(name,args)])),syncEndpoint:{baseUrl:'https://host.test/_tendril',async fetch(url,init){const r=new Request(url,init);const v=await window.hostFetch({url:r.url,method:r.method,headers:[...r.headers],body:r.method==='GET'?null:[...new Uint8Array(await r.arrayBuffer())]});return new Response(new Uint8Array(v.body),{status:v.status,headers:v.headers});}}};
+      const peers={...Object.fromEntries(['application','enroll','initialize','admissions'].map(name=>[name,(...args)=>window.hostCall(name,args)])),syncEndpoint:{baseUrl:'https://host.test/_tendril',async fetch(url,init){const r=new Request(url,init);const v=await window.hostFetch({url:r.url,method:r.method,headers:[...r.headers],body:r.method==='GET'?null:encodeBytes(new Uint8Array(await r.arrayBuffer()))});return new Response(decodeBytes(v.body),{status:v.status,headers:v.headers});}}};
       const device=await openApplicationDevice({store,create:true});
       const genesis=await openPageGenesis({store,identity:device.identity,wrapKey:device.wrapKey,peers,applicationId:'${logId}',create:false});
-      const definition=defineApplication({id:'keyring-test',version:'1',commands:{say:defineCommand({description:'Say',input:{type:'string'},prepare:text=>[{topic:'messages',input:text}]})},queries:{messages:defineQuery({description:'Messages',input:{type:'null'},read:view=>view.readEvents()})}});
-      const session=window.session=await createApplicationSession({device,definition,genesis:genesis.genesisBytes,casNodes:genesis.casNodes});
+      const definition=defineApplication({id:'keyring-test',version:'1',commands:{say:defineCommand({description:'Say',input:{type:'string'},topic:'messages',command:'say'})},queries:{messages:defineQuery({description:'Messages',input:{type:'null'},topic:'messages',query:'messages'})}});
+      const session=window.session=await createApplicationSession({device,definition,genesis:genesis.genesisBytes,casNodes:genesis.casNodes,sqliteWasmLoader:()=>WebAssembly.compileStreaming(fetch('/sqlite-cas.wasm'))});
       await session.mergeFacts({publicOps:genesis.publicOps,evidence:genesis.checkpoints ?? [],encryptedEnvelopes:[],casNodes:[],retentions:[]});
       const admission=window.admission=createAdmission(session,{peers,wrapKey:device.wrapKey,store,memberIntervalMs:5000,waitingIntervalMs:1000});
       const facade={extensions:{call:async(name,args)=>{
@@ -77,8 +93,8 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     `},bundle:true,write:false,format:'esm',platform:'browser',target:'es2022'});
     const homeScript=`
       import {attachHomeSharingResponder} from '/home-sharing.mjs';
-      const revive=v=>v?.$bytes?new Uint8Array(v.$bytes):Array.isArray(v)?v.map(revive):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,revive(x)])):v;
-      const call=async(name,args)=>revive(await window.homeCall(name,args));
+      ${browserBinary}
+      const call=async(name,args)=>revive(await window.homeCall(name,wire(args)));
       const listeners=new Set();window.homeChanged=()=>{for(const fn of listeners)fn();};
       const session={query:(...args)=>call('query',args),groups:{visibility:(...args)=>call('visibility',args)},observations:Object.fromEntries(['prepare','readNodes','verifyStep','cancelVerification','releasePrepared'].map(n=>[n,(...args)=>call(n,args)])),authority:{query:(...args)=>call('authority.query',args),prepare:(...args)=>call('authority.prepare',args)},openReceiveBridge:(...args)=>call('openReceiveBridge',args),extensions:{call:()=>Promise.resolve({logId:'${home.logId}'})},onChange(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
       window.responder=attachHomeSharingResponder({session,getPageBridge:()=>({bridgeId:'${bridgeId}',sourceGroup:'${bridge.sourceGroup}'}),async requestDeviceAuthorization(request){if(!confirm('Approve this device for '+request.origin+'?'))return null;return call('approveDevice',[request]);},isAllowedOrigin:(origin,id)=>origin==='https://child.example'&&id==='${logId}'});window.ready=true;
@@ -89,8 +105,9 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
       context.on('page',page=>page.on('dialog',dialog=>dialog.accept()));
       let offline=false;
       await context.exposeFunction('hostCall',async(name,args)=>{if(offline)throw Error('Host offline');return peers[name](...args);});
-      await context.exposeFunction('hostFetch',async request=>{if(offline)throw Error('Host offline');const response=await peers.syncEndpoint.fetch(request.url,{method:request.method,headers:request.headers,...(request.body?{body:new Uint8Array(request.body)}:{})});return{status:response.status,headers:[...response.headers],body:[...new Uint8Array(await response.arrayBuffer())]};});
+      await context.exposeFunction('hostFetch',async request=>{if(offline)throw Error('Host offline');const response=await peers.syncEndpoint.fetch(request.url,{method:request.method,headers:request.headers,...(request.body?{body:Buffer.from(request.body,'base64')}:{})});return{status:response.status,headers:[...response.headers],body:Buffer.from(await response.arrayBuffer()).toString('base64')};});
       await context.exposeFunction('homeCall',async(name,args)=>{
+        args=revive(args);
         if(name==='approveDevice'){const request=args[0];return (await authorizeHomeDevice(home,{target:request.logId,publicKey:request.publicKey,wrapKey:request.wrapKey})).generation;}
         if(name==='openReceiveBridge')return wire(await home.openReceiveBridge(...args));
         if(name.startsWith('authority.'))return wire(await home.authority[name.slice(10)](...args));
@@ -99,7 +116,7 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
       await context.route('https://*.example/**',async route=>{
         const u=new URL(route.request().url());
         if(u.pathname.endsWith('/emscripten-module.wasm'))return route.fulfill({contentType:'application/wasm',body:await readFile(new URL('../../../node_modules/@jitl/quickjs-ng-wasmfile-release-sync/dist/emscripten-module.wasm',import.meta.url))});
-        if(u.pathname==='/evidence-exchange.mjs')return route.fulfill({contentType:'text/javascript',body:exchange});
+        if(u.pathname==='/sqlite-cas.wasm')return route.fulfill({contentType:'application/wasm',body:await readFile(new URL('../../../node_modules/@chronolog/peer-session/wasm/sqlite-cas.wasm',import.meta.url))});
         if(u.pathname==='/home-sharing.mjs')return route.fulfill({contentType:'text/javascript',body:sharing});
         if(u.pathname==='/target.mjs')return route.fulfill({contentType:'text/javascript',body:bundle.outputFiles[0].text});
         return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><button>Authorize with Home</button><output></output><script type="module">'+(u.origin==='https://home.example'?homeScript:'import "/target.mjs";')+'</script>'});
@@ -110,7 +127,9 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
       console.log('Home browser ready',viewport.width);
       const [popup]=await Promise.all([page.waitForEvent('popup'),page.getByRole('button').click()]);
       popup.on('pageerror',error=>errors.push(error.message));
-      await page.waitForFunction(()=>document.querySelector('output').value==='admitted',null,{timeout:60_000}).catch(async error=>{throw Error(error.message+' '+errors.join('; ')+' '+await page.evaluate(()=>document.querySelector('output').value+' '+JSON.stringify(window.sharingErrors)));});
+      // Poll from the test owner: the target is behind its Home popup, where Chromium
+      // may suspend renderer timers even after the UI has already become admitted.
+      await until(()=>page.evaluate(()=>document.querySelector('output').value==='admitted'),'Home authorization UI',60_000).catch(async error=>{throw Error(error.message+' '+errors.join('; ')+' '+await page.evaluate(()=>document.querySelector('output').value+' '+JSON.stringify(window.sharingErrors)));});
       console.log('Home browser admitted',viewport.width);
       assert.equal(await page.evaluate(()=>window.session.isAdministrator(window.session.identity.publicKey)),true);
       assert.equal(await page.evaluate(()=>window.admission.state.passkeyUnlock),false);
@@ -133,20 +152,24 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     assert.ok((await first.page.evaluate(()=>window.messages())).includes('offline durable'),'IndexedDB restores encrypted offline write');
     console.log('Home offline IndexedDB reopen verified');
     assert.equal(await first.page.evaluate(()=>window.say('offline after reload')),'accepted');
+    console.log('Home offline writer reconnecting');
     first.setOffline(false);await first.page.evaluate(()=>window.admission.refresh());
+    console.log('Home offline writer refreshed');
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await until(()=>tabs[1].page.evaluate(async()=> (await window.messages()).includes('offline after reload')),'offline browser writes converge');
+    console.log('Home offline writes converged');
     // Changing Home's source epoch retires the old receive bridge. The second browser
     // receives it cross-origin; the first has no Home window and learns via host facts.
     const priorTargetEpoch=await first.page.evaluate(async()=>(await window.session.query('$keys',{kind:'currentEpoch'})).value);
     const priorBridgeHolder=await first.page.evaluate(async label=>(await window.session.query('$keys',{member:label})).value,bridgeLabel);
     assert.ok(Object.hasOwn(priorBridgeHolder.memberEpochs,String(priorTargetEpoch.epoch)),'bridge holds the target key before retirement');
     await home.rotateEpoch({group:bridge.sourceGroup,newEpochKey:crypto.getRandomValues(new Uint8Array(32))});
+    console.log('Home source epoch rotated');
     await until(()=>tabs[1].page.evaluate(async label=> (await window.session.keysNeedsRotation()).staleMembers.includes(label),bridgeLabel),'live Home browser observes bridge retirement',60_000);
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await first.page.evaluate(()=>window.admission.refresh());
     await until(()=>first.page.evaluate(async label=> (await window.session.keysNeedsRotation()).staleMembers.includes(label),bridgeLabel),'offline browser receives bridge retirement through host',60_000);
-    await first.page.waitForFunction(()=>window.session.isAdministrator(window.session.identity.publicKey),null,{timeout:60_000});
+    await first.page.waitForFunction(()=>window.session.isAdministrator(window.session.identity.publicKey),null,{timeout:60_000,polling:100});
     const expired=await first.page.evaluate(()=>window.session.keysNeedsRotation());
     if(expired.needsRotation)assert.ok(expired.staleMembers.includes(bridgeLabel));
     else {
@@ -159,7 +182,8 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     await first.page.evaluate(()=>window.admission.refresh());
     const revoked=await first.page.evaluate(()=>({key:window.session.identity.publicKey,generation:window.session.member(window.session.identity.publicKey).observation.projection.query.generation}));
     await revokeHomeDevice(home,revoked.generation);
-    await tabs[1].page.waitForFunction(pk=>!window.session.isReader(pk),revoked.key,{timeout:60_000});
+    console.log('Home device grant revoked');
+    await tabs[1].page.waitForFunction(pk=>!window.session.isReader(pk),revoked.key,{timeout:60_000,polling:100});
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await first.page.evaluate(()=>window.admission.refresh());
     await first.page.waitForFunction(()=>window.admission.state.phase==='removed');
@@ -177,15 +201,11 @@ test('target browser confirms Home enrollment even for a known source; declining
       dialogs.push({origin:new URL(page.url()).origin,message:dialog.message()});
       await dialog.dismiss();
     }));
-    const unlock=await readFile(new URL('../../../session/home-unlock.mjs',import.meta.url),'utf8');
-    const sharing=await readFile(new URL('../../../session/home-sharing.mjs',import.meta.url),'utf8');
-    const exchange=await readFile(new URL('../../../session/evidence-exchange.mjs',import.meta.url),'utf8');
+    const unlock=await browserModule('../../../session/home-unlock.mjs');
     const logId='a'.repeat(64), source='b'.repeat(64);
     await context.route('https://*.example/**',async route=>{
       const u=new URL(route.request().url());
       if(u.pathname==='/home-unlock.mjs')return route.fulfill({contentType:'text/javascript',body:unlock});
-      if(u.pathname==='/evidence-exchange.mjs')return route.fulfill({contentType:'text/javascript',body:exchange});
-        if(u.pathname==='/home-sharing.mjs')return route.fulfill({contentType:'text/javascript',body:sharing});
       const script=u.origin==='https://unrelated.example'?`
         import {attachHomeUnlockResponder} from '/home-unlock.mjs';
         const responder=attachHomeUnlockResponder();

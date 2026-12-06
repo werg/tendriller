@@ -127,7 +127,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const missing = assistant.missing.join(", ");
     return assistant.reason === "topic_unbound"
       ? `This page declares the chat command but ${missing} ${assistant.missing.length > 1 ? "are" : "is"} not bound in this page\'s reducer configuration. See BUILD_AN_APP.md, \"The built-in Assistant needs the agent request pipe\", to update this page\'s bindings without changing its privacy settings.`
-      : `This page does not declare ${missing}. Add agentRequestCommands and agentRequestQueries to its definition and bind the agent/message and agent/receipt topics, or start from a template that ships them (see BUILD_AN_APP.md, \"The built-in Assistant needs the agent request pipe\").`;
+      : `This page does not declare ${missing}. Add agentRequestCommands and agentRequestQueries to its definition and bind the declared state owner (agent/message for the standalone pipe), or start from a template that ships them (see BUILD_AN_APP.md, \"The built-in Assistant needs the agent request pipe\").`;
   };
   let assistantChecking = false;
   const checkAssistant = async (): Promise<void> => {

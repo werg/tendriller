@@ -24,3 +24,6 @@ dist/
 # Build outputs: the runtime identity and the generated deploy configs
 server/src/runtime-release.json
 server/*.deploy.jsonc
+
+# Local qualification evidence and exact tested release archives
+/artifacts/qualification/

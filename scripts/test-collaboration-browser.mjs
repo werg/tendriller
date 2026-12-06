@@ -66,7 +66,7 @@ const evidence = {
   scenarios: [],
   completedStages: [],
   diagnostics: [],
-  scope: 'Actual Chromium; local origin, events backend, single-active-tab dedicated Worker lock',
+  scope: 'Actual Chromium; local origin, pinned SQLite-CAS retained feed, single-active-tab dedicated Worker lock',
 };
 
 async function stage(name, run, timeoutMs = 25000) {

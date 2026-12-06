@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import * as p from '@chronolog/peer-session';
 import { genesisForDevices } from '../../collaboration/test/physical-fixture.mjs';
 import { openNativeDevice } from '@chronolog/peer-session/native';
+import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import {
   agentRequestCommands,
   agentRequestQueries,
@@ -17,27 +18,8 @@ import {
   shouldAgentRespond,
 } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 
-const AGENT_MESSAGE_REDUCER = `
-export default {
-  reduce(state, tx) {
-    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic: 'agent/message', payload: tx.payload }] };
-  },
-};
-`;
-const AGENT_RECEIPT_REDUCER = `
-export default {
-  reduce(state, tx) {
-    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic: 'agent/receipt', payload: tx.payload }] };
-  },
-};
-`;
-const agentBusGenesisOptions = {
-  imports: { 'app/agent-message': AGENT_MESSAGE_REDUCER, 'app/agent-receipt': AGENT_RECEIPT_REDUCER },
-  topics: {
-    'agent/message': { module: 'app/agent-message' },
-    'agent/receipt': { module: 'app/agent-receipt' },
-  },
-};
+const pipe = agentPipe();
+const agentBusGenesisOptions = { imports: pipe.imports, topics: pipe.topics };
 
 const definition = p.defineApplication({
   id: 'agent-bus-test',
@@ -55,7 +37,8 @@ async function fixture(t) {
     finally { await rm(directory, { recursive: true, force: true }); }
   });
   const { genesisBytes, casNodes, key: epoch0Key } = await genesisForDevices([device], agentBusGenesisOptions);
-  const open = async () => p.createApplicationSession({ device, definition, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, epoch0Key]]) });
+  // Hosted clients discover the pinned interface without a locally supplied definition.
+  const open = async () => p.createApplicationSession({ device, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, epoch0Key]]) });
   session = await open();
   return {
     get session() { return session; },
@@ -78,10 +61,11 @@ test('multi-agent bus retains chat messages, backchannel activity and receipts a
   const f = await fixture(t);
   const author = f.session.identity.publicKey;
   const opId = 'msg-' + 'x'.repeat(100);
-  await assert.rejects(
-    async () => f.session.command('agentMessage', { channel: 'chat', to: ['invalid-key'], text: 'Bad' }, { operationId: 'bad-1' }),
-    /AGENT_MESSAGE_RECIPIENT_INVALID/,
-  );
+  const invalid = await f.session.command('agentMessage', { channel: 'chat', to: ['invalid-key'], text: 'Bad' }, { operationId: 'bad-1' });
+  const rejected = await invalid.materialized();
+  assert.equal(rejected.outcome, 'rejected');
+  assert.equal(rejected.rejectionCode, 'AGENT_MESSAGE_RECIPIENT_INVALID');
+  assert.equal((await f.session.operations.retry('bad-1')).id, invalid.id);
 
   await f.command('agentMessage', { channel: 'chat', to: [], text: 'Summarize the budget' }, opId);
   let feed = (await f.session.query('agentFeed', null)).value;
@@ -206,12 +190,17 @@ test('evaluateFailover suppresses offline/no-backup cases and triggers on stoppe
   assert.equal(offline?.reason, 'offline');
 });
 
-test('a stalled retained-event cursor fails rather than spinning forever', async () => {
-  // Browser views read asynchronously; the helper awaits both sync and async readers.
-  await assert.rejects(readAgentFeed({ readEvents: async () => ({ events: [], hasMore: true, cursor: 'same' }) }),
-    /AGENT_FEED_CURSOR_STALLED/);
-  await assert.rejects(readAgentFeed({ readEvents: () => ({ events: [], hasMore: true, cursor: 'same' }) }),
-    /AGENT_FEED_CURSOR_STALLED/);
+test('agent feed helper forwards one pinned query at the supplied immutable view', async () => {
+  const expected = { messages: [], activity: [], rooms: {}, receipts: {} };
+  let calls = 0;
+  const view = { async query(topic, input) {
+    calls++;
+    assert.equal(topic, 'agent/message');
+    assert.deepEqual(input, { query: 'agentFeed', arguments: null });
+    return expected;
+  } };
+  assert.equal(await readAgentFeed(view), expected);
+  assert.equal(calls, 1);
 });
 
 import { readFile, stat } from 'node:fs/promises';
@@ -597,4 +586,20 @@ test('agentMessage accepts multi-recipient ML-DSA-65 payloads exceeding 16 KiB e
   assert.equal(feed.activity.length, 1);
   assert.equal(feed.activity[0].to.length, 4);
   assert.equal(feed.activity[0].inReplyTo.operationId, 'root-op-1');
+});
+
+test('one atomic request retains exactly the kernel effect identities for repeated message updates', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const operation = await f.session.submit({ operationId: 'two-messages', updates: ['First', 'Second'].map(text => ({
+    topic: 'agent/message', input: { command: 'agentMessage', arguments: { channel: 'chat', to: [], text } },
+  })) });
+  assert.equal((await operation.materialized()).outcome, 'accepted');
+  const feed = (await f.session.query('agentFeed', null)).value;
+  assert.deepEqual(feed.messages.map(message => message.text), ['First', 'Second']);
+  assert.equal(new Set(feed.messages.map(message => message.eventId)).size, 2);
+  const view = await f.session.readView();
+  try {
+    const emitted = await view.readEvents({ topics: ['agent/message'] });
+    assert.deepEqual(feed.messages.map(message => message.eventId), emitted.events.map(event => event.id));
+  } finally { await view.release(); }
 });

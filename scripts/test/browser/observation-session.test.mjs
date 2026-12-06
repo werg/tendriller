@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,18 +10,10 @@ import { chromium } from '@playwright/test';
 import * as peer from '@chronolog/peer-session';
 import { openNativeDevice } from '@chronolog/peer-session/native';
 import { genesisForDevices } from '../../../collaboration/test/physical-fixture.mjs';
-import { definition } from '../../../docs/tutorial/shared/observation/domain.mjs';
+import { definition, imports, topics } from '../../../docs/tutorial/shared/observation/domain.mjs';
 import { serveObservations } from '../../../docs/tutorial/shared/observation/receiver.mjs';
 import { createTestConnection } from '../../observation-fixture/connection.mjs';
 
-// The retained-review topic's reducer: each accepted command becomes one materialized event.
-const REVIEWED_OBSERVATION_REDUCER = `
-export default {
-  reduce(state, tx) {
-    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic: 'reviewed-observation', payload: tx.payload }] };
-  },
-};
-`;
 
 async function until(predicate, label, milliseconds = 10_000) {
   const deadline = Date.now() + milliseconds;
@@ -56,7 +48,14 @@ test('real Chromium to native session: consent, coalesced live fixes, correlated
     window.ready = true;
   `, resolveDir: root, sourcefile: 'observation-browser.mjs' }, bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022' });
   const script = bundle.outputFiles[0].text;
+  const wasmAssets = new Map([
+    ['emscripten-module.wasm', await readFile(fileURLToPath(import.meta.resolve('@jitl/quickjs-ng-wasmfile-release-sync/wasm')))],
+    ['sqlite-cas.wasm', await readFile(join(root, 'node_modules/@chronolog/peer-session/wasm/sqlite-cas.wasm'))],
+  ]);
   const server = createServer((request, response) => {
+    const asset = wasmAssets.get(new URL(request.url, 'http://fixture.test').pathname.split('/').at(-1));
+    if (asset) { response.writeHead(200, { 'Content-Type': 'application/wasm' }); response.end(asset); return; }
+
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Content-Type', request.url === '/app.mjs' ? 'text/javascript' : 'text/html');
     response.end(request.url === '/app.mjs' ? script : '<!doctype html><meta charset="utf-8"><title>Observation check</title><main></main><script type="module" src="/app.mjs"></script>');
@@ -78,8 +77,7 @@ test('real Chromium to native session: consent, coalesced live fixes, correlated
   cleanup.push(() => device?.close());
   // Real signed genesis: the native device administers; the browser identity is an explicit writer member.
   const { genesisBytes, casNodes, key: epochKey } = await genesisForDevices([device, { identity: { publicKey: browserId }, wrapKey: { publicKey: browserWrapKey } }], {
-    imports: { 'app/reviewed-observation': REVIEWED_OBSERVATION_REDUCER },
-    topics: { 'reviewed-observation': { module: 'app/reviewed-observation' } },
+    imports, topics,
   });
   let session = await peer.createApplicationSession({ device, definition, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, epochKey]]) });
   cleanup.push(() => session.close());
@@ -108,7 +106,10 @@ test('real Chromium to native session: consent, coalesced live fixes, correlated
   assert.equal((await session.query('observations', null)).value.length, 0, 'Live observation is not a domain write.');
   await page.fill('#observation-review', 'Human-reviewed simulated observation.');
   await page.click('#observation-retain');
-  await page.waitForFunction(() => document.querySelector('#observation-result').textContent.includes('Materialized: accepted'));
+  await page.waitForFunction(() => /Materialized: (accepted|rejected)/.test(document.querySelector('#observation-result').textContent), null, { timeout: 10_000 }).catch(async error => {
+    throw new Error(JSON.stringify(await page.evaluate(() => ({ result: document.querySelector('#observation-result').textContent, status: window.session.status }))), { cause: error });
+  });
+  assert.match(await page.locator('#observation-result').textContent(), /Materialized: accepted/);
   assert.equal((await session.query('observations', null)).value[0].text, 'Human-reviewed simulated observation.');
   // Refresh the synthetic device measurement itself; a later delivery time
   // must not make the original context-created geolocation fix fresh.

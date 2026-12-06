@@ -1,246 +1,196 @@
-// Portable, verifiable Chronolog PageBlueprint export & fresh-log instantiation.
-// Captures ONLY application logic (`$reducers` + public CAS ES Modules), optional SQL
-// schema DDL + write-RLS policies (strictly ZERO rows / ZERO private data), and optional
-// `$publications` manifest so any page can be safely shared, audited, or remixed into
-// an independent encrypted log with a fresh `logId` and epoch 0 key.
-import { computeCasHash, decodeCasNode, encodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
+// A blueprint carries selected program code/configuration and empty SQL schemas.
+// Hidden programs require explicit sharing; rows, history, members and keys stay out.
+import { privateReducersTopic, privateSealsTopic } from '@chronolog/peer-session';
+import {
+  collectReducerModuleImports, interpretationBinding,
+} from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from './admission.mjs';
 
-export const BLUEPRINT_FORMAT = 'tendriller-page-blueprint/v1';
-const HEX64 = /^[0-9a-f]{64}$/u;
+import { BLUEPRINT_FORMAT, BLUEPRINT_CAS_LIMITS, bytesToBase64, validatePageBlueprint, assertPageBlueprintScope } from './blueprint-codec.mjs';
+export { BLUEPRINT_FORMAT, validatePageBlueprint } from './blueprint-codec.mjs';
+const { maxNodes: MAX_NODES, maxBytes: MAX_BYTES } = BLUEPRINT_CAS_LIMITS;
+const failure = (code, message) => Object.assign(new Error(message), { code });
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const sameRuntime = (left, right) => left?.js === right?.js &&
+  record(left?.builtins) && record(right?.builtins) &&
+  Object.keys(left.builtins).length === Object.keys(right.builtins).length &&
+  Object.entries(left.builtins).every(([name, version]) => right.builtins[name] === version);
 
-function bytesToBase64(bytes) {
-  if (typeof Buffer === 'function') return Buffer.from(bytes).toString('base64');
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
+function mergeImports(...maps) {
+  const merged = new Map();
+  for (const imports of maps) for (const [name, ref] of Object.entries(imports)) {
+    if (merged.has(name) && merged.get(name) !== ref) {
+      throw failure('BLUEPRINT_IMPORT_BINDING_CONFLICT',
+        `Application and interpreter pin different versions of ${name}. Package the interpreter with its own dependencies before exporting.`);
+    }
+    merged.set(name, ref);
+  }
+  return Object.fromEntries([...merged].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
 }
 
-function base64ToBytes(b64) {
-  if (typeof Buffer === 'function') return new Uint8Array(Buffer.from(b64, 'base64'));
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function isStandardModule(spec) {
-  return typeof spec === 'string' && (spec.startsWith('chronolog/') || spec.startsWith('chronolog:'));
-}
-
-/**
- * Export a portable, secret-free `PageBlueprint` from an open Chronolog session.
- * Never exports private table rows, encrypted envelopes, epoch keys, device keys, or member PII.
- */
+/** Capture programs at one verified revision; hidden source/configuration requires explicit sharing. */
 export async function exportPageBlueprint(session, {
-  title = 'Remixed Page',
-  description = '',
-  includeSchema = true,
-  includePublication = true,
+  title = 'Remixed Page', description = '', includeSchema = true, includePublication = true, includePrivatePrograms = false, wasmModule,
 } = {}) {
-  const reducers = session.topic?.('$reducers') ?? { imports: {}, topics: {} };
-  const allTopics = reducers.topics ?? {};
-  const allImports = reducers.imports ?? {};
-
-  const appTopics = {};
-  const neededSpecifiers = new Set();
-  for (const [topicName, binding] of Object.entries(allTopics)) {
-    if (topicName.startsWith('$')) continue;
-    appTopics[topicName] = structuredClone(binding);
-    if (binding?.module && !isStandardModule(binding.module)) {
-      neededSpecifiers.add(binding.module);
-    }
+  if (typeof includePrivatePrograms !== 'boolean') throw failure('BLUEPRINT_INVALID', 'includePrivatePrograms must be true or false.');
+  if (!session.cas && session.extensions?.call) return session.extensions.call('page.blueprint.export', [
+    { title, description, includeSchema, includePublication, includePrivatePrograms },
+  ], { timeoutMs: 120_000 });
+  const genesis = session.genesis;
+  if (!genesis?.initialTopics?.$reducers || !session.cas) {
+    throw failure('BLUEPRINT_SOURCE_INVALID', 'Export a blueprint from the page owner with its verified genesis and public code available.');
   }
+  const view = await session.readView({ provisional: false });
+  try {
+    const publicReducers = await view.topic('$reducers');
+    if (publicReducers.topics?.$authority || publicReducers.topics?.$outbox) {
+      throw failure('BLUEPRINT_AUTHORITY_COMPOSITION', 'This page has a pinned controller authority or message delivery composition. Use a participant fork to preserve its governance, or prepare a separate template page with explicitly configured new governance.');
+    }
+    const keys = genesis.privateLog ? await view.topic('$keys') : null;
+    if (Object.keys(keys?.groups ?? {}).some(group => group !== 'default')) {
+      throw failure('BLUEPRINT_GROUPS_UNSUPPORTED', 'This page has independently scoped key groups. Use a participant fork, or prepare a single-group template with explicit new policies.');
+    }
+    const privateReducers = genesis.privateLog ? await view.topic(privateReducersTopic()) : null;
+    const privateTopics = Object.keys(privateReducers?.topics ?? {}).filter(name => !Object.hasOwn(publicReducers.topics, name));
+    if (privateTopics.length && !includePrivatePrograms) throw failure('BLUEPRINT_PRIVATE_PROGRAMS',
+      'This page keeps its programs private. Export with includePrivatePrograms: true (CLI --include-private-programs) only to intentionally share source and configuration; they can contain secrets.');
+    const privateImports = Object.keys(privateReducers?.imports ?? {}).filter(name => !Object.hasOwn(publicReducers.imports, name));
+    const privateSeals = genesis.privateLog ? await view.topic(privateSealsTopic()) : null;
+    if (privateSeals && Object.values(privateSeals).some(value => value && typeof value === 'object' && Object.keys(value).length)) {
+      throw failure('BLUEPRINT_POLICIES_UNSUPPORTED', 'This page has private seals tied to its source state or policy. Use a participant fork to preserve them, or prepare a separately governed template.');
+    }
+    const reducers = { ...publicReducers,
+      imports: { ...privateReducers?.imports, ...publicReducers.imports },
+      topics: { ...privateReducers?.topics, ...publicReducers.topics },
+      unmetered: [...new Set([...(publicReducers.unmetered ?? []), ...(privateReducers?.unmetered ?? [])])].sort(),
+    };
+    const interpreterConfig = genesis.initialTopics.$reducers;
+    if (!sameRuntime(reducers?.runtime, interpreterConfig.runtime)) {
+      throw failure('BLUEPRINT_RUNTIME_CONFLICT', 'Application and interpreter require different runtime manifests.');
+    }
+    const interpretation = structuredClone(interpretationBinding(genesis));
+    const appTopics = Object.fromEntries(Object.entries(reducers.topics)
+      .filter(([name]) => !name.startsWith('$'))
+      .map(([name, binding]) => {
+        // Preserve the effective per-binding budget. A fresh page does not inherit
+        // the source page's mutable permission to grant unmetered execution later.
+        const allowed = reducers.unmetered?.includes(reducers.imports[binding.module] ?? binding.module);
+        const fuel = binding.fuel?.mode === 'unmetered' && !allowed ? 'inherit' : binding.fuel ?? 'inherit';
+        return [name, { ...structuredClone(binding), fuel }];
+      }));
+    const closureOptions = { partition: includePrivatePrograms ? 'any' : 'public', maxModules: MAX_NODES, maxBytes: MAX_BYTES, ...(wasmModule ? { wasmModule } : {}) };
+    // Interpretation imports are immutable genesis bindings; application imports
+    // are the captured current bindings. Neither may silently rebind the other.
+    const [applicationCode, interpretationCode] = await Promise.all([
+      collectReducerModuleImports(reducers, Object.keys(appTopics), session.cas, closureOptions),
+      collectReducerModuleImports({ ...interpreterConfig, topics: { interpreter: interpretation } }, ['interpreter'], session.cas, { ...closureOptions, partition: 'public' }),
+    ]);
+    const imports = mergeImports(applicationCode.imports, interpretationCode.imports);
+    const roots = [...new Set([...applicationCode.roots, ...interpretationCode.roots])].sort();
+    const nodes = await session.exportCasNodes(roots, includePrivatePrograms, { subgraph: true, maxNodes: MAX_NODES, maxBytes: MAX_BYTES });
 
-  // Gather custom public CAS ES Modules & transitive chronolog-pkg/v1 DAGs referenced by `$reducers.imports`
-  const customImports = {};
-  const casModules = [];
-  const rootHashes = [];
-  const seenHashes = new Set();
-  for (const [spec, uri] of Object.entries(allImports)) {
-    if (isStandardModule(spec)) continue;
-    if (!neededSpecifiers.has(spec) && !spec.startsWith('@app/')) continue;
-    customImports[spec] = uri;
-    const m = /^cas:sha256-([0-9a-f]{64})$/u.exec(String(uri ?? ''));
-    if (m && !seenHashes.has(m[1])) {
-      seenHashes.add(m[1]);
-      rootHashes.push(m[1]);
-    }
-  }
-  if (rootHashes.length > 0 && typeof session.exportCasNodes === 'function') {
-    const sub = await session.exportCasNodes(rootHashes, false, { subgraph: true, maxNodes: 512, maxBytes: 16 * 1024 * 1024 });
-    for (const node of sub) {
-      casModules.push({ hash: node.hash, bytesBase64: bytesToBase64(node.bytes) });
-    }
-  } else {
-    for (const hash of rootHashes) {
-      const decoded = await session.readCasPayload(hash, 'public');
-      if (decoded?.payload instanceof Uint8Array) {
-        casModules.push({ hash, bytesBase64: bytesToBase64(decoded.payload) });
-      }
-    }
-  }
-
-  // Optional SQL DDL + write-RLS policies (strictly zero table rows!)
-  const schemas = [];
-  if (includeSchema) {
-    for (const [topicName, binding] of Object.entries(appTopics)) {
-      if (binding?.module !== 'chronolog/sql') continue;
-      let schema = null;
-      try {
-        schema = (await session.query(topicName, { kind: 'schema' }))?.value ?? null;
-      } catch { schema = null; }
-      if (!schema) continue;
+    const schemas = [];
+    if (includeSchema) for (const [topic, binding] of Object.entries(appTopics)) {
+      if (binding.module !== 'chronolog/sql') continue;
+      const schema = await view.query(topic, { query: 'schema', arguments: {} });
       const userOwned = new Set(Object.keys(schema.userOwnedObjects ?? {}));
-      const statements = [];
-      for (const obj of schema.objects ?? []) {
-        if (!obj || typeof obj.sql !== 'string' || !obj.sql.trim()) continue;
-        const name = String(obj.name ?? '');
-        if (name.startsWith('_rls_') || name.startsWith('sqlite_') || userOwned.has(name)) continue;
-        if (obj.type === 'trigger' && name.startsWith('_rls_')) continue;
-        if (['table', 'index', 'view'].includes(obj.type)) {
-          statements.push(obj.sql);
-        }
+      const statements = (schema.objects ?? []).filter(object =>
+        object && typeof object.sql === 'string' && object.sql.trim() &&
+        !String(object.name ?? '').startsWith('_rls_') && !String(object.name ?? '').startsWith('sqlite_') &&
+        !userOwned.has(object.name) && ['table', 'index', 'view'].includes(object.type)).map(object => object.sql);
+      schemas.push({ topic, statements, policies: structuredClone(schema.policies ?? {}), allowUserDdl: schema.allowUserDdl !== false });
+    }
+    let publication = null;
+    if (includePublication) {
+      const current = (await view.query('$publications', {}))?.current;
+      if (current && typeof current.entry === 'string' && Array.isArray(current.files)) {
+        publication = { entry: current.entry, files: current.files.map(({ path, hash, size, type }) => ({ path, hash, size, type })) };
       }
-      schemas.push({
-        topic: topicName,
-        statements,
-        policies: structuredClone(schema.policies ?? {}),
-        allowUserDdl: schema.allowUserDdl !== false,
-      });
     }
-  }
-
-  // Optional current `$publications` manifest (hashes & paths only)
-  let publication = null;
-  if (includePublication) {
-    const pub = (await session.query('$publications', {}).catch(() => null))?.value?.current ?? null;
-    if (pub && typeof pub.entry === 'string' && Array.isArray(pub.files)) {
-      publication = {
-        entry: pub.entry,
-        files: pub.files.map(f => ({ path: f.path, hash: f.hash, size: f.size, type: f.type })),
-      };
-    }
-  }
-
-  const perms = session?.admission?.roster?.() ?? {};
-  const authorityMode = perms.mode === 'open' ? 'open' : perms.mode === 'multisig' ? 'multisig' : 'attested';
-
-  return {
-    format: BLUEPRINT_FORMAT,
-    createdAt: new Date().toISOString(),
-    meta: {
-      title: String(title || 'Remixed Page').slice(0, 120),
-      description: String(description || '').slice(0, 500),
-      privateLog: session.genesis?.privateLog !== false,
-      authorityHint: authorityMode === 'open'
-        ? { mode: 'open', openRead: Boolean(perms.openReaders), openWrite: Boolean(perms.openWriters) }
-        : { mode: authorityMode },
-    },
-    reducers: {
-      imports: customImports,
-      topics: appTopics,
-      casModules,
-    },
-    schemas,
-    publication,
-  };
-}
-
-/** Validate a `PageBlueprint` structure and verify every included CAS module hash. */
-export function validatePageBlueprint(blueprint) {
-  if (!blueprint || typeof blueprint !== 'object' || blueprint.format !== BLUEPRINT_FORMAT) {
-    throw Object.assign(new Error(`Unsupported blueprint format; expected ${BLUEPRINT_FORMAT}`), { code: 'BLUEPRINT_INVALID' });
-  }
-  const topics = blueprint.reducers?.topics;
-  if (!topics || typeof topics !== 'object' || Array.isArray(topics)) {
-    throw Object.assign(new Error('Blueprint missing reducers.topics'), { code: 'BLUEPRINT_INVALID' });
-  }
-  for (const name of Object.keys(topics)) {
-    if (name.startsWith('$')) {
-      throw Object.assign(new Error(`Blueprint must not inject control topic ${name}`), { code: 'BLUEPRINT_INVALID' });
-    }
-  }
-  const moduleBytesByHash = new Map();
-  const casNodes = [];
-  for (const mod of blueprint.reducers?.casModules ?? []) {
-    if (!mod || !HEX64.test(mod.hash ?? '') || typeof mod.bytesBase64 !== 'string') {
-      throw Object.assign(new Error('Invalid CAS module entry in blueprint'), { code: 'BLUEPRINT_INVALID' });
-    }
-    const bytes = base64ToBytes(mod.bytesBase64);
-    if (hashCasNode(bytes) === mod.hash) {
-      const decoded = decodeCasNode(bytes);
-      moduleBytesByHash.set(mod.hash, decoded.bytes);
-      casNodes.push({ hash: mod.hash, bytes, partition: 'public' });
-    } else if (computeCasHash(bytes, []) === mod.hash) {
-      moduleBytesByHash.set(mod.hash, bytes);
-      casNodes.push({ hash: mod.hash, bytes: encodeCasNode(bytes, []), partition: 'public' });
-    } else {
-      throw Object.assign(new Error(`Blueprint CAS module hash mismatch for ${mod.hash}`), { code: 'BLUEPRINT_HASH_MISMATCH' });
-    }
-  }
-  return { moduleBytesByHash, casNodes };
-}
-
-/**
- * Instantiate a brand-new, independent Chronolog `LogGenesis` (fresh `salt`, fresh `logId`,
- * fresh `epoch0Key`) from a verified `PageBlueprint`, returning initial SQL schema migrations
- * ready to apply on first session open.
- */
-export async function createGenesisFromBlueprint({
-  blueprint,
-  identity,
-  wrapKey,
-  hostKey,
-  accounts = [],
-  ownerGrant,
-  authority,
-  admission,
-  privateLog,
-  admissionSchedule,
-  seals,
-  fuel,
-}) {
-  const { casNodes } = validatePageBlueprint(blueprint);
-  const bundleImports = {};
-  for (const [spec, uri] of Object.entries(blueprint.reducers?.imports ?? {})) {
-    if (isStandardModule(spec)) continue;
-    if (typeof uri === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(uri)) {
-      bundleImports[spec] = uri;
-    }
-  }
-  const resolvedPrivateLog = privateLog !== undefined ? privateLog : (blueprint.meta?.privateLog !== false);
-  const resolvedAuthority = authority !== undefined
-    ? authority
-    : (blueprint.meta?.authorityHint?.mode === 'open' ? blueprint.meta.authorityHint : undefined);
-
-  const created = await createPageGenesis({
-    identity,
-    wrapKey,
-    hostKey,
-    accounts,
-    ownerGrant,
-    authority: resolvedAuthority,
-    admission,
-    privateLog: resolvedPrivateLog,
-    ...(Object.keys(bundleImports).length > 0 ? { bundle: { imports: bundleImports, casNodes } } : {}),
-    topics: blueprint.reducers.topics,
-    admissionSchedule,
-    seals,
-    ...(fuel === undefined ? {} : { fuel }),
-  });
-
-  const initialMigrations = (blueprint.schemas ?? [])
-    .filter(s => s && typeof s.topic === 'string' && ((s.statements?.length ?? 0) > 0 || Object.keys(s.policies ?? {}).length > 0))
-    .map(s => ({
-      topic: s.topic,
-      input: {
-        action: 'migrate',
-        statements: [...(s.statements ?? [])],
-        ...(s.policies && Object.keys(s.policies).length > 0 ? { policies: structuredClone(s.policies) } : {}),
-        allowUserDdl: s.allowUserDdl !== false,
+    const roster = await view.query('$admission', { kind: 'roster' });
+    const mode = roster?.mode === 'open' ? 'open' : roster?.mode === 'multisig' ? 'multisig' : 'attested';
+    const blueprint = {
+      format: BLUEPRINT_FORMAT,
+      createdAt: new Date().toISOString(),
+      meta: {
+        title: String(title || 'Remixed Page').slice(0, 120),
+        description: String(description || '').slice(0, 500),
+        privateLog: genesis.privateLog,
+        authorityHint: mode === 'open' ? { mode, openRead: Boolean(roster.openReaders), openWrite: Boolean(roster.openWriters) } : { mode },
       },
-    }));
+      interpretation,
+      limits: structuredClone(genesis.limits),
+      fuel: Object.values(appTopics).some(binding => binding.fuel?.mode === 'unmetered') ? 'trusted' : 'metered',
+      reducers: {
+        runtime: structuredClone(reducers.runtime), imports, topics: appTopics,
+        privateTopics: privateTopics.sort(), privateImports: privateImports.filter(name => Object.hasOwn(imports, name)).sort(),
+        casModules: nodes.sort((left, right) => left.hash < right.hash ? -1 : left.hash > right.hash ? 1 : 0)
+          .map(({ hash, bytes, partition }) => ({ hash, bytesBase64: bytesToBase64(bytes), partition })),
+      },
+      schemas,
+      publication,
+    };
+    validatePageBlueprint(blueprint);
+    return blueprint;
+  } finally { await view.release(); }
+}
 
-  return { ...created, initialMigrations };
+/** One validated blueprint compiler for native creation and browser-first bootstrap. */
+export function preparePageBlueprint(blueprint, { privateLog, authority } = {}) {
+  const { casNodes } = validatePageBlueprint(blueprint);
+  privateLog ??= blueprint.meta?.privateLog !== false;
+  const interpretation = structuredClone(blueprint.interpretation);
+  assertPageBlueprintScope(blueprint, privateLog);
+  const selectedAuthority = authority ?? blueprint.meta.authorityHint;
+  const options = {
+    privateLog,
+    interpretation,
+    runtime: structuredClone(blueprint.reducers.runtime),
+    limits: structuredClone(blueprint.limits),
+    fuel: blueprint.fuel,
+    bundle: { imports: Object.fromEntries(Object.entries(blueprint.reducers.imports).filter(([name]) => !blueprint.reducers.privateImports.includes(name))), casNodes },
+    topics: structuredClone(Object.fromEntries(Object.entries(blueprint.reducers.topics).filter(([name]) => !blueprint.reducers.privateTopics.includes(name)))),
+    ...(blueprint.reducers.privateTopics.length || blueprint.reducers.privateImports.length ? { privateReducerSeed: {
+      bundle: { imports: Object.fromEntries(blueprint.reducers.privateImports.map(name => [name, blueprint.reducers.imports[name]])), casNodes },
+      topics: structuredClone(Object.fromEntries(blueprint.reducers.privateTopics.map(name => [name, blueprint.reducers.topics[name]]))),
+      unmetered: [...new Set(blueprint.reducers.privateTopics.filter(name => blueprint.reducers.topics[name].fuel?.mode === 'unmetered')
+        .map(name => blueprint.reducers.imports[blueprint.reducers.topics[name].module] ?? blueprint.reducers.topics[name].module))].sort(),
+    } } : {}),
+    ...(selectedAuthority === undefined ? {} : { authority: structuredClone(selectedAuthority) }),
+  };
+  const initialMigrations = blueprint.schemas
+    .filter(schema => schema.statements.length || Object.keys(schema.policies).length)
+    .map(schema => ({
+      topic: schema.topic,
+      input: { command: 'migrate', arguments: {
+        statements: [...schema.statements],
+        ...(Object.keys(schema.policies).length ? { policies: structuredClone(schema.policies) } : {}),
+        allowUserDdl: schema.allowUserDdl,
+      } },
+    }));
+  return { options, initialMigrations };
+}
+
+/** Create an independent page with fresh identity/keys and the exact exported programs. */
+export async function createGenesisFromBlueprint({
+  blueprint, identity, wrapKey, hostKey, accounts = [], ownerGrant, authority, admission,
+  privateLog, admissionSchedule, seals, fuel,
+}) {
+  const prepared = preparePageBlueprint(blueprint, { privateLog, authority });
+  const created = await createPageGenesis({
+    ...prepared.options, identity, wrapKey, hostKey, accounts, ownerGrant, admission,
+    admissionSchedule, seals, ...(fuel === undefined ? {} : { fuel }),
+  });
+  return { ...created, initialMigrations: prepared.initialMigrations };
+}
+
+
+/** Runs in the owning Worker/process; attached UIs receive only the requested blueprint. */
+export function createBlueprintOwnerExtensions(session, { wasmModule } = {}) {
+  return Object.freeze({
+    async call(name, args) {
+      if (name !== 'page.blueprint.export') throw failure('EXTENSION_UNKNOWN', 'Unknown blueprint operation.');
+      return exportPageBlueprint(session, { ...args?.[0], ...(wasmModule ? { wasmModule } : {}) });
+    },
+  });
 }

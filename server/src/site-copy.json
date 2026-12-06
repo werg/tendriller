@@ -275,7 +275,7 @@
         }
       ],
       "openSourceTitle": "Zero lock-in: open source, remixable, portable",
-      "openSourceNote": "Your data lives on your devices and your apps are plain signed bundles. **Remix** an app, share a secret-free blueprint without its private data, or move everything to your own Cloudflare account whenever you like."
+      "openSourceNote": "Your data lives on your devices and your apps are plain signed bundles. **Remix** an app, share a blueprint of its code and schema without copying its rows or keys, or move everything to your own Cloudflare account whenever you like."
     },
     "pricing": {
       "eyebrow": "Pricing & zero lock-in",

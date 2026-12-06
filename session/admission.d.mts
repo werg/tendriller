@@ -15,6 +15,10 @@ export declare const DEFAULT_OWNER_GRANT: Required<OwnerGrant>;
 /** The on-log `agentGrant` a genesis pins: attested owner agents are admitted as publishing writers. */
 export declare const DEFAULT_AGENT_GRANT: Required<OwnerGrant>;
 
+/** Deterministic execution budget policies. */
+export type PageFuelMode = 'metered' | 'trusted';
+export declare const FUEL_MODES: readonly PageFuelMode[];
+
 /** Managed signal presets: `writers` (default), `readers` or `open`. */
 export type SignalPolicyPreset = 'writers' | 'readers' | 'open';
 export declare const SIGNAL_POLICIES: readonly SignalPolicyPreset[];
@@ -46,6 +50,7 @@ export interface PrivateReducerSeed {
   readonly packages?: CreateLogGenesisOptions['packages'];
   readonly bundle?: CreateLogGenesisOptions['bundle'];
   readonly seals?: CreateLogGenesisOptions['seals'];
+  readonly unmetered?: readonly string[];
 }
 
 export interface CreatedPageGenesis {
@@ -65,13 +70,15 @@ export type PageAuthorityConfig =
 
 type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'enableBranches' | 'builders' | 'topics' |
-  'outbox' | 'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
+  'outbox' | 'runtime' | 'interpretation' | 'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
   readonly identity: Pick<SigningIdentity, 'publicKey'>;
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
   readonly agentGrant?: Partial<OwnerGrant>;
   readonly authority?: PageAuthorityConfig;
   readonly nativeAuthority?: HomeAuthorityPolicy;
+  /** Home's explicitly composed admission program, also declared in topics.$admission. */
+  readonly homeGovernance?: { readonly admission: { readonly module: string; readonly export?: string } };
   readonly groupPolicy?: { readonly rules: readonly { readonly group: string; readonly role: 'reader' | 'writer' | 'admin' }[] };
   /** Explicit additional organization controller keys and threshold; this device is included automatically. */
   readonly homeAuthority?: HomeAuthorityChoice;
@@ -81,8 +88,12 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly minClientVersion?: string;
   /** Keep application topics, imports, and reducer seals out of public genesis (`chronolog.reducers.default`). */
   readonly privateReducers?: boolean;
+  /** Compiled default-group programs, installed through the same encrypted initialization path. */
+  readonly privateReducerSeed?: PrivateReducerSeed;
   /** Paranoid mode from genesis: std policy mode `paranoid`, snapshot trust `none`, metered fuel. */
   readonly paranoid?: boolean;
+  /** Deterministic execution budget policy; defaults to metered. */
+  readonly fuel?: PageFuelMode;
   /** Genesis limits (Chronolog `GenesisLimits`); omitted fields take Chronolog's defaults. */
   readonly limits?: CreateLogGenesisOptions['limits'];
 };

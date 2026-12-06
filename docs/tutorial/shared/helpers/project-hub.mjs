@@ -1,3 +1,7 @@
+import { pinApplicationInterface } from './pinned-interface.mjs';
+import projectHubViewsSource from './programs/project-hub-views.source.mjs';
+import { shapeHubView, resolveHubIdentity, hubAgentAliases } from './programs/project-hub-views.mjs';
+export { shapeHubView, resolveHubIdentity, hubAgentAliases };
 // Central Project Command Center domain (`hub` topic, chronolog:sqlite + FTS5) + agent request pipe.
 //
 // One shared Tendril per project (or multi-repo codebase) where every coding agent across
@@ -7,16 +11,19 @@
 // task visualizations/widgets, reports machine telemetry, and executes human-authorized host
 // actions (like spawning a new session or kicking off a cross-harness review).
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { agentRequestTopics, normalizePublicKeyHex, parseAddressing, readAgentFeed, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
-import { RETAINED_FEED_REDUCER_SOURCE } from './retained-feed.mjs';
+import { normalizePublicKeyHex, parseAddressing, readAgentFeed as readPipeAgentFeed, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
+import { agentPipe } from './agent-pipe.mjs';
 
 export const HUB_TOPIC = 'hub';
+const projectHubPipe = agentPipe({ module: 'app/projectHub-agent', topic: HUB_TOPIC });
 export const HUB_MACHINE_SIGNAL_TOPIC = 'hub/machine';
 // Runner handles contain SHA-256 of the complete authenticated signer, not the key itself.
 const RUNNER_ID = /^runner-([0-9a-f]{64})-[0-9a-f]{32}$/;
 export const isHubRunnerId = value => typeof value === 'string' && RUNNER_ID.test(value);
 
-export const projectHubReducerSource = String.raw`
+const projectHubProgramSource = String.raw`
+import agentProgram from 'app/projectHub-agent';
+import { appendEvents } from 'tendriller/retained-feed';
 import { openDb } from 'chronolog:sqlite';
 import { sha256 } from 'chronolog:crypto';
 
@@ -616,7 +623,7 @@ function compactIdentityRows(raw) {
   return { ...out, identities };
 }
 
-export default {
+const implementation = {
   reduce(state, tx, ctx) {
     if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
     const input = tx.payload;
@@ -710,17 +717,46 @@ export default {
     });
   },
 };
+${projectHubViewsSource}
+const applicationProgram = {
+  ...implementation,
+  reduce(state, tx, ctx) {
+    const request = tx.payload;
+    if (!request || typeof request.command !== 'string' || !Object.hasOwn(request, 'arguments')) return { ok: false, code: 'invalid_command' };
+    if (request?.command === 'agentMessage' || request?.command === 'agentReceipt') {
+      const agent = agentProgram.reduce(state?.agent, tx, ctx);
+      return agent.ok ? { ...agent, state: { ...state, agent: agent.state } } : agent;
+    }
+    const payload = { ...request.arguments, action: request.command };
+    const result = implementation.reduce(state, { ...tx, payload }, ctx);
+    if (result.ok) result.state = { ...result.state, agent: state?.agent ?? null };
+    if (result.ok && payload.action === 'decide') {
+      const text = (/^approve$/i.test(payload.decision) ? 'Approved' : /^deny$/i.test(payload.decision) ? 'Denied' : payload.decision) + (payload.title ? ' “' + payload.title + '”' : '') + (payload.note ? ' — ' + payload.note : '');
+      const agent = appendEvents(state?.agent, tx, ctx, [{ topic: 'agent/message', payload: { channel: 'chat', to: [], ...(payload.room && payload.room !== 'main' ? { room: payload.room } : {}), text: text.slice(0, 8000), data: JSON.stringify({ kind: 'decision', id: payload.id, decision: payload.decision }) } }]);
+      if (!agent.ok) return agent;
+      result.state.agent = agent.state;
+      result.events = [...agent.events, ...result.events];
+    }
+    return result;
+  },
+  query(state, request, ctx) {
+    if (['agentFeed', 'feed', 'forkResources'].includes(request?.query)) return agentProgram.query(state?.agent, request, ctx);
+    const input = request && request.arguments;
+    switch (request && request.query) {
+      case 'hubView': return Program.shapeHubView(implementation.query(state, null));
+      case 'hubPlan': return { plan: Program.mapPlanFullRow(implementation.query(state, { planSlug: input.slug }).plan) };
+      case 'hubHistory': {
+        const raw = implementation.query(state, { history: true, ...input });
+        const identities = Program.identityTable(raw), ref = Program.checkedIdentityRef(identities);
+        return { identities, sessions: raw.sessions.map(row => Program.mapSessionRow(row, ref)), total: Number(raw.total || 0), hasMore: Boolean(raw.hasMore) };
+      }
+      case 'hubSearch': return implementation.query(state, { search: input.q });
+      case 'hubAudit': return implementation.query(state, { audit: true });
+      default: return request == null ? implementation.query(state, null) : ctx.reject('UNKNOWN_QUERY');
+    }
+  },
+};
 `;
-
-export const projectHubImports = Object.freeze({
-  'app/hub': projectHubReducerSource,
-  'app/hub-events': RETAINED_FEED_REDUCER_SOURCE,
-});
-
-export const projectHubTopics = Object.freeze({
-  [HUB_TOPIC]: Object.freeze({ module: 'app/hub' }),
-  ...Object.fromEntries(agentRequestTopics.map(name => [name, Object.freeze({ module: 'app/hub-events', config: Object.freeze({ eventTopic: name }) })])),
-});
 
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
 const idSchema = str(1, 128);
@@ -728,10 +764,11 @@ const handleSchema = str(2, 32);
 const hubCommand = (action, description, properties, required = []) => defineCommand({
   description,
   input: { type: 'object', properties, required, additionalProperties: false },
-  prepare: input => [{ topic: HUB_TOPIC, input: { action, ...input } }],
+  topic: HUB_TOPIC, command: action,
 });
 
 export const projectHubCommands = Object.freeze({
+  ...projectHubPipe.commands,
   setProject: hubCommand('setProject', 'Set project hub name, description, primary repo, or default harness.', { name: str(1, 160), description: str(0, 1000), primaryRepo: str(0, 128), defaultHarness: str(0, 48) }),
   upsertRepo: hubCommand('upsertRepo', 'Register or update a repository in this project hub.', { id: idSchema, name: str(1, 160), path: str(0, 500), remoteUrl: str(0, 2000), defaultBranch: str(0, 120), role: { type: 'string', enum: ['primary', 'linked'] }, notes: str(0, 1000) }, ['id']),
   removeRepo: hubCommand('removeRepo', 'Remove a linked repository.', { id: idSchema }, ['id']),
@@ -753,10 +790,7 @@ export const projectHubCommands = Object.freeze({
   decide: defineCommand({
     description: 'Approve, deny, or answer a request (humans only; agents are refused).',
     input: { type: 'object', properties: { id: idSchema, decision: str(1, 2000), note: str(0, 2000), title: str(0, 300), room: str(1, 64) }, required: ['id', 'decision'], additionalProperties: false },
-    prepare: ({ title, room, ...input }) => [
-      { topic: HUB_TOPIC, input: { action: 'decide', ...input } },
-      { topic: 'agent/message', input: { channel: 'chat', ...(room && room !== 'main' ? { room } : {}), to: [], text: `${/^approve$/i.test(input.decision) ? 'Approved' : /^deny$/i.test(input.decision) ? 'Denied' : input.decision}${title ? ` “${title}”` : ''}${input.note ? ` — ${input.note}` : ''}`.slice(0, 8000), data: JSON.stringify({ kind: 'decision', id: input.id, decision: input.decision }) } },
-    ],
+    topic: HUB_TOPIC, command: 'decide',
   }),
   proposeReview: hubCommand('proposeReview', 'Request approval for a specific review on a selected runner.', { id: idSchema, title: str(1, 300), detail: str(0, 4000), targetMachine: idSchema, payloadJson: str(2, 8192) }, ['id', 'title', 'targetMachine', 'payloadJson']),
   requestHostAction: hubCommand('requestHostAction', 'Enqueue a host-machine action (spawn_session, start_review, scan_worktrees, tool_action, custom) for the programmable per-repo runner.', { id: idSchema, kind: { type: 'string', enum: ['spawn_session', 'start_review', 'scan_worktrees', 'tool_action', 'custom'] }, targetMachine: str(0, 128), payloadJson: str(2, 8192) }, ['id', 'kind', 'payloadJson']),
@@ -765,201 +799,21 @@ export const projectHubCommands = Object.freeze({
   logEvent: hubCommand('logEvent', 'Log a searchable project timeline event.', { text: str(1, 500), kind: { type: 'string', enum: ['info', 'milestone', 'commit', 'test', 'review', 'warning', 'error', 'session', 'deploy'] }, detail: str(0, 4000), repoId: str(0, 128), sessionId: str(0, 128), handle: str(0, 32), url: str(0, 2000) }, ['text']),
 });
 
-const parseJsonSafe = (raw, fallback) => {
-  if (typeof raw !== 'string') return fallback;
-  try { return JSON.parse(raw); } catch { return fallback; }
-};
-
-/** Resolve a reference only against the dictionary from the same hub snapshot. */
-export function resolveHubIdentity(snapshot, ref) {
-  if (ref === null || ref === undefined) return null;
-  if (!Number.isSafeInteger(ref) || ref < 0 || !Array.isArray(snapshot?.identities) || ref >= snapshot.identities.length) throw Error('hub_identity_reference_invalid');
-  const key = snapshot.identities[ref];
-  if (typeof key !== 'string' || normalizePublicKeyHex(key) !== key) throw Error('hub_identity_invalid');
-  return key;
-}
-
-function identityTable(raw) {
-  const identities = raw?.identities ?? [];
-  if (!Array.isArray(identities) || new Set(identities).size !== identities.length || identities.some(key => typeof key !== 'string' || normalizePublicKeyHex(key) !== key)) throw Error('hub_identity_invalid');
-  return [...identities];
-}
-
-const checkedIdentityRef = identities => ref => {
-  resolveHubIdentity({ identities }, ref);
-  return ref ?? null;
-};
-
-/** Full authenticated keys for local message routing; do not persist a ref alone. */
-export function hubAgentAliases(snapshot) {
-  return [...(snapshot?.activeSessions ?? []), ...(snapshot?.archivedSessions ?? [])].flatMap(item => {
-    const publicKey = resolveHubIdentity(snapshot, item.publicKeyRef);
-    return publicKey === null ? [] : [{ ...item, publicKey }];
-  });
-}
-
-const mapSessionRow = ([id, h, harness, machineId, repoId, worktreePath, gitBranch, uiBranch, channel, title, goal, phase, statusText, detail, progress, state, startedTs, endedTs, updatedTs, summary, authorRef], identityRef) => ({
-  id: String(id), handle: String(h), harness: String(harness),
-  ...(authorRef === null || authorRef === undefined ? {} : { publicKeyRef: identityRef(authorRef) }),
-  machineId: machineId ? String(machineId) : null, repoId: repoId ? String(repoId) : null,
-  worktreePath: worktreePath ? String(worktreePath) : null, gitBranch: gitBranch ? String(gitBranch) : null,
-  uiBranch: uiBranch ? String(uiBranch) : null, channel: String(channel),
-  title: String(title), goal: goal ? String(goal) : null, phase: String(phase),
-  statusText: statusText ? String(statusText) : null, detail: detail ? String(detail) : null,
-  progress: progress === null ? null : Number(progress), state: String(state),
-  startedAt: Number(startedTs), endedAt: endedTs === null ? null : Number(endedTs),
-  updatedAt: Number(updatedTs), summary: summary ? String(summary) : null,
-});
-
-const mapPlanFullRow = row => {
-  if (!row) return null;
-  const [id, slug, title, repoId, filePath, contentMd, status, authorHandle, sessionId, updatedTs] = row;
-  return {
-    id: String(id), slug: String(slug), title: String(title),
-    repoId: repoId ? String(repoId) : null, filePath: filePath ? String(filePath) : null,
-    contentMd: String(contentMd), contentLength: String(contentMd).length, status: String(status),
-    authorHandle: authorHandle ? String(authorHandle) : null,
-    sessionId: sessionId ? String(sessionId) : null, updatedAt: Number(updatedTs),
-  };
-};
-
-export function shapeHubView(raw = {}) {
-  const identities = identityTable(raw), identityRef = checkedIdentityRef(identities);
-  const meta = {};
-  for (const [k, v, authorRef, ts] of raw.meta ?? []) meta[String(k)] = { ...parseJsonSafe(String(v), {}), authorRef: identityRef(authorRef), at: Number(ts) };
-  const milestonesByGoal = new Map();
-  for (const [id, goalId, title, done, ownerHandle, sessionId, position, updatedTs] of raw.milestones ?? []) {
-    const g = String(goalId);
-    (milestonesByGoal.get(g) ?? milestonesByGoal.set(g, []).get(g)).push({
-      id: String(id), goalId: g, title: String(title), done: Boolean(done),
-      ownerHandle: ownerHandle ? String(ownerHandle) : null,
-      sessionId: sessionId ? String(sessionId) : null,
-      position: Number(position), updatedAt: Number(updatedTs),
-    });
-  }
-  const goals = (raw.goals ?? []).map(([id, title, description, status, targetDate, position, updatedTs]) => {
-    const items = milestonesByGoal.get(String(id)) ?? [];
-    const doneCount = items.filter(m => m.done).length;
-    return {
-      id: String(id), title: String(title), description: description ? String(description) : null,
-      status: String(status), targetDate: targetDate ? String(targetDate) : null,
-      position: Number(position), updatedAt: Number(updatedTs),
-      milestones: items,
-      progress: items.length ? doneCount / items.length : (status === 'done' ? 1 : 0),
-    };
-  });
-  const activeSessions = (raw.activeSessions ?? (raw.sessions ?? []).filter(r => r[15] !== 'ended')).map(row => mapSessionRow(row, identityRef));
-  const archivedSessions = (raw.archivedSessions ?? (raw.sessions ?? []).filter(r => r[15] === 'ended')).map(row => mapSessionRow(row, identityRef));
-  const sessions = [...activeSessions, ...archivedSessions];
-  const worktrees = (raw.worktrees ?? []).map(([id, repoId, machineId, path, branch, headSha, dirty, ahead, behind, ownerSessionId, ownerHandle, orphaned, note, scannedTs]) => ({
-    id: String(id), repoId: String(repoId), machineId: machineId ? String(machineId) : null,
-    path: String(path), branch: branch ? String(branch) : null, headSha: headSha ? String(headSha) : null,
-    dirty: Boolean(dirty), ahead: Number(ahead), behind: Number(behind),
-    ownerSessionId: ownerSessionId ? String(ownerSessionId) : null,
-    ownerHandle: ownerHandle ? String(ownerHandle) : null,
-    orphaned: Boolean(orphaned), note: note ? String(note) : null, scannedAt: Number(scannedTs),
-  }));
-  return {
-    identities,
-    project: meta.project ?? null,
-    counts: {
-      archivedSessions: Number(raw.counts?.archivedSessions ?? archivedSessions.length),
-      events: Number(raw.counts?.events ?? (raw.events ?? []).length),
-    },
-    repos: (raw.repos ?? []).map(([id, name, path, remoteUrl, defaultBranch, role, notes, updatedTs]) => ({
-      id: String(id), name: String(name), path: path ? String(path) : null,
-      remoteUrl: remoteUrl ? String(remoteUrl) : null, defaultBranch: String(defaultBranch),
-      role: String(role), notes: notes ? String(notes) : null, updatedAt: Number(updatedTs),
-    })),
-    machines: (raw.machines ?? []).map(([id, hostname, os, arch, cpuPct, memUsedMb, memTotalMb, diskPct, loadAvg, harnessesJson, processesJson, runnerOnline, updatedTs]) => ({
-      id: String(id), hostname: String(hostname), os: os ? String(os) : null, arch: arch ? String(arch) : null,
-      cpuPct: cpuPct === null ? null : Number(cpuPct), memUsedMb: memUsedMb === null ? null : Number(memUsedMb),
-      memTotalMb: memTotalMb === null ? null : Number(memTotalMb), diskPct: diskPct === null ? null : Number(diskPct),
-      loadAvg: loadAvg ? String(loadAvg) : null,
-      harnesses: parseJsonSafe(String(harnessesJson), []),
-      processes: parseJsonSafe(String(processesJson), []),
-      runnerOnline: Boolean(runnerOnline), updatedAt: Number(updatedTs),
-    })),
-    sessions,
-    activeSessions,
-    archivedSessions,
-    worktrees,
-    orphanedWorktrees: worktrees.filter(w => w.orphaned),
-    goals,
-    plans: (raw.plans ?? []).map(row => {
-      // Summary rows have 11 cols (preview_md, content_len); tolerate legacy 10-col rows too.
-      if (row.length >= 11) {
-        const [id, slug, title, repoId, filePath, previewMd, contentLen, status, authorHandle, sessionId, updatedTs] = row;
-        return {
-          id: String(id), slug: String(slug), title: String(title),
-          repoId: repoId ? String(repoId) : null, filePath: filePath ? String(filePath) : null,
-          previewMd: String(previewMd ?? ''), contentLength: Number(contentLen ?? 0), contentMd: null,
-          status: String(status), authorHandle: authorHandle ? String(authorHandle) : null,
-          sessionId: sessionId ? String(sessionId) : null, updatedAt: Number(updatedTs),
-        };
-      }
-      return mapPlanFullRow(row);
-    }),
-    channels: (raw.channels ?? []).map(([id, title, kind, repoId, sessionId, description, archived, updatedTs]) => ({
-      id: String(id), title: String(title), kind: String(kind),
-      repoId: repoId ? String(repoId) : null, sessionId: sessionId ? String(sessionId) : null,
-      description: description ? String(description) : null, archived: Boolean(archived), updatedAt: Number(updatedTs),
-    })),
-    widgets: (raw.widgets ?? []).map(([id, title, kind, sessionId, channel, specJson, updatedTs]) => ({
-      id: String(id), title: String(title), kind: String(kind),
-      sessionId: sessionId ? String(sessionId) : null, channel: channel ? String(channel) : null,
-      spec: parseJsonSafe(String(specJson), {}), updatedAt: Number(updatedTs),
-    })),
-    tools: (raw.tools ?? []).map(([id, title, description, icon, kind, topic, facetModule, viewRefJson, viewSha, previewRefJson, previewMetaJson, sessionId, channel, status, updatedTs, executableGrant]) => ({
-      id: String(id), title: String(title), description: description ? String(description) : null,
-      icon: icon ? String(icon) : null, kind: String(kind), topic: topic ? String(topic) : null,
-      facetModule: facetModule ? String(facetModule) : null,
-      viewRef: viewRefJson ? parseJsonSafe(String(viewRefJson), null) : null,
-      viewSha: viewSha ? String(viewSha) : null,
-      executableApproved: typeof executableGrant === 'string' && executableGrant === JSON.stringify([facetModule, viewRefJson, viewSha]),
-      previewRef: previewRefJson ? parseJsonSafe(String(previewRefJson), null) : null,
-      previewMeta: parseJsonSafe(String(previewMetaJson), {}),
-      sessionId: sessionId ? String(sessionId) : null, channel: channel ? String(channel) : null,
-      status: String(status), updatedAt: Number(updatedTs),
-    })),
-    decisions: (raw.decisions ?? []).map(([id, kind, title, detail, options, by, ts, decision, note, decidedBy, decidedTs]) => ({
-      id: String(id), kind: String(kind), title: String(title), detail: detail ? String(detail) : null,
-      options: parseJsonSafe(String(options), []), requestedByRef: identityRef(by), requestedAt: Number(ts),
-      decision: decision ? String(decision) : null, note: note ? String(note) : null,
-      decidedByRef: identityRef(decidedBy), decidedAt: decidedTs === null ? null : Number(decidedTs),
-    })),
-    hostActions: (raw.hostActions ?? []).map(([id, kind, targetMachine, payloadJson, status, by, ts, resultJson, updatedTs]) => ({
-      id: String(id), kind: String(kind), targetMachine: targetMachine ? String(targetMachine) : null,
-      payload: parseJsonSafe(String(payloadJson), {}), status: String(status),
-      requestedByRef: identityRef(by), requestedAt: Number(ts),
-      result: resultJson ? parseJsonSafe(String(resultJson), null) : null, updatedAt: Number(updatedTs),
-    })),
-    events: (raw.events ?? []).map(([op, ts, kind, text, detail, repoId, sessionId, h, url, authorRef, authorFingerprint]) => ({
-      id: String(op), at: Number(ts), kind: String(kind), text: String(text),
-      detail: detail ? String(detail) : null, repoId: repoId ? String(repoId) : null,
-      sessionId: sessionId ? String(sessionId) : null, handle: h ? String(h) : null,
-      url: url ? String(url) : null, authorRef: identityRef(authorRef), authorFingerprint: String(authorFingerprint),
-    })),
-  };
-}
-
 export async function deriveHubView(view) {
-  return shapeHubView(await view.query(HUB_TOPIC, null));
+  return view.query(HUB_TOPIC, { query: 'hubView', arguments: null });
 }
 
 export const projectHubQueries = Object.freeze({
+  ...projectHubPipe.queries,
   hubView: defineQuery({
     description: 'Read the lightweight project command center snapshot (repos, machines, active + latest 50 archived sessions, worktrees, goals, plan headers, channels, widgets, decisions, actions, latest 100 events); identity *Ref fields index the complete keys in this snapshot\'s identities array.',
     input: { type: 'null' },
-    read: deriveHubView,
+    topic: HUB_TOPIC, query: 'hubView',
   }),
   hubPlan: defineQuery({
     description: 'Read the full markdown body of one plan document by slug or id.',
     input: { type: 'object', properties: { slug: idSchema }, required: ['slug'], additionalProperties: false },
-    read: async (view, { slug }) => {
-      const res = await view.query(HUB_TOPIC, { planSlug: slug });
-      return { plan: mapPlanFullRow(res?.plan ?? null) };
-    },
+    topic: HUB_TOPIC, query: 'hubPlan',
   }),
   hubHistory: defineQuery({
     description: 'Paginate historical sessions in descending updated order.',
@@ -972,27 +826,24 @@ export const projectHubQueries = Object.freeze({
       },
       additionalProperties: false,
     },
-    read: async (view, arg = {}) => {
-      const res = await view.query(HUB_TOPIC, { history: true, ...arg });
-      const identities = identityTable(res), identityRef = checkedIdentityRef(identities);
-      return {
-        identities,
-        sessions: (res?.sessions ?? []).map(row => mapSessionRow(row, identityRef)),
-        total: Number(res?.total ?? 0),
-        hasMore: Boolean(res?.hasMore),
-      };
-    },
+    topic: HUB_TOPIC, query: 'hubHistory',
   }),
   hubSearch: defineQuery({
     description: 'Full-text FTS5 search across sessions, plans, goals, worktrees, widgets, and project events.',
     input: { type: 'object', properties: { q: str(1, 200) }, required: ['q'], additionalProperties: false },
-    read: async (view, { q }) => view.query(HUB_TOPIC, { search: q }),
+    topic: HUB_TOPIC, query: 'hubSearch',
   }),
   hubAudit: defineQuery({
     description: 'Inspect row counts and FTS5 index consistency for diagnostics and testing.',
     input: { type: 'null' },
-    read: async view => view.query(HUB_TOPIC, { audit: true }),
+    topic: HUB_TOPIC, query: 'hubAudit',
   }),
+});
+
+export const projectHubReducerSource = pinApplicationInterface(projectHubProgramSource, { topic: HUB_TOPIC, commands: projectHubCommands, queries: projectHubQueries, diagnosticQuery: true });
+export const projectHubImports = Object.freeze({ ...projectHubPipe.imports, 'app/hub': projectHubReducerSource });
+export const projectHubTopics = Object.freeze({
+  [HUB_TOPIC]: Object.freeze({ module: 'app/hub', config: Object.freeze({ agentTopic: HUB_TOPIC }) }),
 });
 
 const slugId = (prefix = 'h') => `${prefix}-${globalThis.crypto.randomUUID().slice(0, 12)}`;
@@ -1160,4 +1011,4 @@ export function createProjectHub(session) {
   });
 }
 
-export { readAgentFeed };
+export const readAgentFeed = view => readPipeAgentFeed(view, { topic: HUB_TOPIC });

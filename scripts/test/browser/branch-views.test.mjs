@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { chromium } from '@playwright/test';
 import { setGlobalDispatcher } from 'undici';
 import {
-  createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
+  chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 
 // End-to-end browser verification of Published Branch Views (`P~<branch>/`) over one shared Chronolog state:
@@ -109,11 +109,17 @@ test('Published Branch Views serve distinct UIs over one live Chronolog state wi
   };
   await w.run('git', ['checkout', '-q', '-b', 'supervisor'], { cwd: workDir, env: gitEnv });
   const origHtml = await readFile(join(workDir, 'index.html'), 'utf8');
-  const supHtml = origHtml.replace(/<h1[^>]*>[\s\S]*?<\/h1>/u, '<h1 id="branch-heading">Supervisor Executive View</h1><div id="branch-switcher"></div>');
+  // Notes renders its application heading from document.title; there is no static <h1>.
+  assert.match(origHtml, /<title>[\s\S]*?<\/title>/u, 'Notes source must declare its application title');
+  const supHtml = origHtml.replace(/<title>[\s\S]*?<\/title>/u, '<title>Supervisor Executive View</title>');
+  assert.notEqual(supHtml, origHtml, 'Supervisor source must have its own application title');
   await writeFile(join(workDir, 'index.html'), supHtml);
   const origPage = await readFile(join(workDir, 'page.mjs'), 'utf8');
   const supPage = `import { mountBranchSwitcher, sessionBranch } from '@tendriller/kit';\n` + origPage +
-    `\nconst __sw = document.getElementById('branch-switcher'); if (__sw) mountBranchSwitcher(__sw, { label: 'Branch' });\n` +
+    `\nconst __main = document.querySelector('.ds-main');\n` +
+    `if (!__main) throw new Error('Notes application shell is missing');\n` +
+    `const __sw = document.createElement('div'); __sw.id = 'branch-switcher'; __main.prepend(__sw);\n` +
+    `mountBranchSwitcher(__sw, { label: 'Branch' });\n` +
     `window.__SUPERVISOR_BRANCH__ = sessionBranch();\n`;
   await writeFile(join(workDir, 'page.mjs'), supPage);
   await w.run('git', ['add', '-A'], { cwd: workDir, env: gitEnv });
@@ -126,22 +132,44 @@ test('Published Branch Views serve distinct UIs over one live Chronolog state wi
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
   const tab = await context.newPage();
+  const pageErrors = [], consoleLogs = [];
+  tab.on('pageerror', error => pageErrors.push(error.message));
+  tab.on('console', message => { if (message.type() === 'error' || message.type() === 'warning') consoleLogs.push(`[${message.type()}] ${message.text()}`); });
   await tab.goto(w.pageUrl);
-  await tab.waitForFunction(() => !document.getElementById('submit')?.disabled, null, { timeout: 120_000 });
+  await chooseSeparateAccess(tab);
+  try {
+    await tab.waitForFunction(() => {
+      const composer = document.querySelector('section[aria-label="Write a note"]');
+      const input = composer?.querySelector('textarea');
+      const submit = composer?.querySelector('button[type="submit"]');
+      return Boolean(window.tendril?.identity && input && !input.disabled && submit && !submit.disabled);
+    }, null, { timeout: 120_000 });
+  } catch (error) {
+    const state = await tab.evaluate(() => ({
+      href: location.href, title: document.title, headings: [...document.querySelectorAll('h1')].map(node => node.textContent),
+      runtime: window.tendril ? { keys: Object.keys(window.tendril), identity: window.tendril.identity } : null,
+      input: document.querySelector('#note') ? { disabled: document.querySelector('#note').disabled } : null,
+      submit: document.querySelector('#submit') ? { disabled: document.querySelector('#submit').disabled } : null,
+      connection: document.querySelector('#connection-status')?.textContent,
+      body: document.body.innerText,
+    })).catch(capture => ({ unavailable: capture.message }));
+    throw new Error('Main branch did not become ready: ' + JSON.stringify({ state, pageErrors, consoleLogs: consoleLogs.slice(-20) }), { cause: error });
+  }
   const mainIdentity = await tab.evaluate(() => window.tendril.identity);
   assert.equal(mainIdentity.branch?.id, 'main');
   assert.ok(mainIdentity.branch?.readable.includes('supervisor'));
 
-  await tab.locator('#note').fill('Milestone 1 delivered on main');
-  await tab.locator('#submit').click();
-  await tab.locator('#notes li', { hasText: 'Milestone 1 delivered on main' }).waitFor({ timeout: 60_000 });
+  const composer = tab.getByRole('region', { name: 'Write a note', exact: true });
+  await composer.getByRole('textbox', { name: 'New note', exact: true }).fill('Milestone 1 delivered on main');
+  await composer.getByRole('button', { name: 'Save note', exact: true }).click();
+  await tab.getByRole('list', { name: 'Notes', exact: true }).getByRole('link').filter({ hasText: 'Milestone 1 delivered on main' }).waitFor({ timeout: 60_000 });
 
   // Open `P~supervisor` (without trailing slash) -> redirects to `P~supervisor/` and displays the SAME live note!
   const supBareUrl = `${w.pageUrl.replace(/\/+$/u, '')}/~supervisor`;
   await tab.goto(supBareUrl);
   assert.ok(tab.url().endsWith('/~supervisor/'), `expected trailing slash redirect, got ${tab.url()}`);
-  await tab.locator('#branch-heading', { hasText: 'Supervisor Executive View' }).waitFor({ timeout: 60_000 });
-  await tab.locator('#notes li', { hasText: 'Milestone 1 delivered on main' }).waitFor({ timeout: 60_000 });
+  await tab.getByRole('heading', { name: 'Supervisor Executive View', exact: true }).waitFor({ timeout: 60_000 });
+  await tab.getByRole('list', { name: 'Notes', exact: true }).getByRole('link').filter({ hasText: 'Milestone 1 delivered on main' }).waitFor({ timeout: 60_000 });
 
   const supIdentity = await tab.evaluate(() => ({
     id: window.tendril.identity.branch?.id,
@@ -162,8 +190,8 @@ test('Published Branch Views serve distinct UIs over one live Chronolog state wi
   await tab.evaluate(() => window.tendril.publication.saveOffline());
   await context.setOffline(true);
   await tab.reload({ waitUntil: 'domcontentloaded' });
-  await tab.locator('#branch-heading', { hasText: 'Supervisor Executive View' }).waitFor({ timeout: 30_000 });
-  await tab.locator('#notes li', { hasText: 'Milestone 1 delivered on main' }).waitFor({ timeout: 30_000 });
+  await tab.getByRole('heading', { name: 'Supervisor Executive View', exact: true }).waitFor({ timeout: 30_000 });
+  await tab.getByRole('list', { name: 'Notes', exact: true }).getByRole('link').filter({ hasText: 'Milestone 1 delivered on main' }).waitFor({ timeout: 30_000 });
   await context.setOffline(false);
   await context.close();
 });

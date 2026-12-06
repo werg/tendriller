@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createApplicationSession, openApplicationDevice } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from '../../session/admission.mjs';
-import { closeHistoryOnce, restampExcluded } from '../../session/history-closing.mjs';
+import { closeHistoryOnce, resubmitExcluded } from '../../session/history-closing.mjs';
 
 const NOTES = `export default { reduce(state, tx) {
   const next = { ...(state && typeof state === 'object' ? state : {}) };
@@ -22,15 +22,17 @@ async function openWritePage() {
     imports: { 'app/notes': NOTES }, topics: { notes: { module: 'app/notes' } },
   });
   const open = device => createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes });
-  return { signer: await open(signerDev), visitor: await open(visitorDev), signerDev, open };
+  return { signer: await open(signerDev), visitor: await open(visitorDev), signerDev, visitorDev, open };
 }
 
 const exchange = async (from, to) => to.mergeFacts(await from.exportFacts());
 const note = (session, key, authorTimestampMs) => session.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { key, value: key } }],
   ...(authorTimestampMs === undefined ? {} : { authorTimestampMs }) }).then(op => op.materialized());
 
-test('the signer closes history on its cadence; a late op before the frontier is excluded everywhere and re-stamped by its author', async () => {
-  const { signer, visitor } = await openWritePage();
+test('the signer closes history on its cadence; a late op before the frontier is excluded everywhere and explicitly re-authored by its author', async () => {
+  const fixture = await openWritePage();
+  const { signer, visitorDev, open } = fixture;
+  let visitor = fixture.visitor;
   try {
     const now = Date.now();
     await note(signer, 'early', BigInt(now - 3 * 3_600_000));
@@ -53,11 +55,17 @@ test('the signer closes history on its cadence; a late op before the frontier is
     assert.equal(signer.admission.opStatus(lateId[0]), 'excluded', 'and on the signer');
     assert.equal(signer.topic('notes')?.late, undefined);
 
-    // Its author re-stamps it after the frontier; it then counts everywhere.
-    const restamped = await restampExcluded(visitor);
-    assert.equal(restamped.length, 1);
-    assert.equal((await restampExcluded(visitor)).length, 0, 're-stamped once');
-    await restamped[0].materialized();
+    // Its author explicitly requests a new intent after the frontier; retries retain it.
+    const resubmitted = await resubmitExcluded(visitor, lateId[0]);
+    const retried = await resubmitExcluded(visitor, lateId[0]);
+    assert.equal(retried.id, resubmitted.id, 'an explicit retry keeps the original signed new intent');
+    await resubmitted.materialized();
+    const retainedBytes = (await visitor.exportFactsById('public', [resubmitted.id])).publicOps;
+    await visitor.close();
+    visitor = await open(await openApplicationDevice({ store: visitorDev.store }));
+    const resumed = await resubmitExcluded(visitor, lateId[0]);
+    assert.equal(resumed.id, resubmitted.id, 'restart retries the same durable new intent');
+    assert.deepEqual((await visitor.exportFactsById('public', [resumed.id])).publicOps, retainedBytes, 'the signed request is not reconstructed or retimestamped');
     await exchange(visitor, signer);
     assert.equal(visitor.topic('notes')?.late, 'late');
     assert.equal(signer.topic('notes')?.late, 'late');

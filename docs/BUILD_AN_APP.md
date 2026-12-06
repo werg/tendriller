@@ -264,28 +264,23 @@ Every page has an Assistant (Page options -> Assistant, `@<agent-handle>`). It c
 
 1. the `agentMessage` (and `agentReceipt`) commands, from `agentRequestCommands`;
 2. the `agentFeed` query, from `agentRequestQueries`;
-3. Effective reducer bindings for the `agent/message` and `agent/receipt` topics. A private page normally keeps application bindings in its encrypted reducer registry; a public `$reducers` view without those topics is not evidence that they are missing.
+3. Effective reducer bindings for the declared state owner (`agent/message` for the standalone pipe). A private page normally keeps application bindings in its encrypted reducer registry; a public `$reducers` view without those topics is not evidence that they are missing.
 
-The built-in `notes`, `session` and `project-hub` starters already include all three through one helper, `agentPipe()` from `shared/helpers/agent-pipe.mjs` (`@tendriller/kit`): spread `pipe.imports` and `pipe.topics` into the domain's `imports` and `topics`, and `pipe.commands` and `pipe.queries` into its definition. A page you write from scratch does the same:
+The built-in starters include all three. The `notes` starter uses `agentPipe()` from `@tendriller/kit/helpers/agent-pipe`; `session` and `project-hub` compose the pipe inside their own state owner so decisions and notifications commit atomically. Their exported commands, queries, imports, and topics already include this composition. For an independent pipe in a new application, spread all four parts:
 
 ```js
 import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
-const pipe = agentPipe();                       // or agentPipe({ module: 'app/call' }) to share a reducer you already bind
+const pipe = agentPipe(); // optional fixed topic: agentPipe({ topic: 'conversation' })
 export const imports = { ...yourImports, ...pipe.imports };
 export const topics = { ...yourTopics, ...pipe.topics };
 // defineApplication({ commands: { ...yours, ...pipe.commands }, queries: { ...yours, ...pipe.queries } })
 ```
 
-The browser checks the command and query declarations before the person types. For the standard pipe it also checks whether the two required bindings are known to be missing from the participant’s readable public or encrypted registries. If those registries do not provide enough information, or the page uses a custom pipe with only `agentMessage` and `agentFeed`, the browser uses the definition alone; commands still run through the session’s normal authorization. The Assistant shows an unavailable notice and disables the dock microphone for a known configuration problem. It rechecks bindings as state changes.
+The browser checks the command and query declarations before the person types. For the standard pipe it also checks whether the actual declared state-owner bindings are known to be missing from the participant’s readable public or encrypted registries. If those registries do not provide enough information, or the page uses a custom pipe with only `agentMessage` and `agentFeed`, the browser uses the definition alone; commands still run through the session’s normal authorization. The Assistant shows an unavailable notice and disables the dock microphone for a known configuration problem. It rechecks bindings as state changes.
 
-Check effective bindings from an already admitted participant. If both are already configured, do not republish them. If a binding is missing, update the template or domain in the intended reducer partition; do not copy private bindings to public `$reducers`. See [encrypted application reducers](AUTHORITY_AND_PUBLICATIONS.md).
+Check effective bindings from an already admitted participant. If the declared owners are already configured, do not republish them. If a binding is missing, update the template or domain in the intended reducer partition; do not copy private bindings to public `$reducers`. See [encrypted application reducers](AUTHORITY_AND_PUBLICATIONS.md).
 
-For an app using the public or default encrypted registry, the following live CLI example publishes the retained-feed source (available as `RETAINED_FEED_REDUCER_SOURCE` or `pipe.imports['app/agent-pipe']`) through an authorized running agent. The command has no visibility flag. It uses public `$reducers` on public logs or if an explicitly requested topic is already bound there; otherwise, for this application module on a private log, it uses `chronolog.reducers.default` when the running session supports private reducer updates. Verify that capability before using the example on a private page. For named key groups or mixed visibility, update the app’s declared domain and group configuration instead.
-
-```sh
-npx tendril --page kitchen reducers publish app/agent-pipe pages/kitchen/agent-pipe.reducer.mjs \
-  --bind agent/message=app/agent-pipe,agent/receipt=app/agent-pipe --operation bind-1
-```
+Publish the complete domain import graph and its declared bindings through the page’s authorized publication path. The pipe imports a shared retained-feed module; publishing only its entry source omits an executable dependency. Keep private bindings in the intended encrypted registry and named-group configuration.
 
 For a template instance, see `tendril page sync-template` in the [CLI guide](tools/CLI.md). If a reducer operation is refused, check the running agent’s capabilities and the page’s permissions rather than changing the page’s privacy settings. Deploy the app definition separately when adding commands or queries.
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { callCommands, callQueries, callSignalTopics, mergeUtterances } from '../../docs/tutorial/shared/helpers/call-domain.mjs';
+import { callCommands, callQueries, callSignalTopics, callImports, callBindings, mergeUtterances } from '../../docs/tutorial/shared/helpers/call-domain.mjs';
 import { createRtpAudioPublisher, createRtpAudioReceiver, encodeWavPcm16, resampleInt16 } from '../../docs/tutorial/shared/media/native-audio.mjs';
 import { followCall } from '../../docs/tutorial/shared/media/call-agent.mjs';
 import { createMediaRoom } from '../../docs/tutorial/shared/media/call-room.mjs';
@@ -63,10 +63,10 @@ test('call-domain merges durable and live utterances deterministically and dedup
     ['u2', true],
     ['u3', false],
   ]);
-  assert.equal(typeof callCommands.callProfileSet.prepare, 'function');
-  assert.equal(typeof callCommands.callTranscriptAppend.prepare, 'function');
-  assert.equal(typeof callCommands.callNoteAdd.prepare, 'function');
-  assert.equal(typeof callQueries.callTranscript.read, 'function');
+  assert.equal(callCommands.callProfileSet.topic, 'call');
+  assert.equal(callCommands.callTranscriptAppend.command, 'callTranscriptAppend');
+  assert.equal(callCommands.callNoteAdd.topic, 'call');
+  assert.equal(callQueries.callTranscript.query, 'callTranscript');
 });
 
 test('native-audio encodes WAV, resamples 48k->16k, decodes RTP to VAD utterances, and supports barge-in clear', async () => {
@@ -607,4 +607,41 @@ test('createMediaRoom: a received track that never starts asks the sender to sen
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
     globalThis.MediaStream = origStream;
   }
+});
+
+
+test('call commands and read projections execute in one pinned topic', { timeout: 20_000 }, async t => {
+  const [{ mkdtemp, rm }, { tmpdir }, { join }, p, { openNativeDevice }, { genesisForDevices }] = await Promise.all([
+    import('node:fs/promises'), import('node:os'), import('node:path'), import('@chronolog/peer-session'),
+    import('@chronolog/peer-session/native'), import('../../collaboration/test/physical-fixture.mjs'),
+  ]);
+  const directory = await mkdtemp(join(tmpdir(), 'call-program-'));
+  const device = await openNativeDevice({ path: join(directory, 'device.sqlite'), create: true });
+  let session;
+  t.after(async () => { try { await (session ? session.close() : device.close()); } finally { await rm(directory, { recursive: true, force: true }); } });
+  const created = await genesisForDevices([device], { imports: callImports, topics: callBindings });
+  session = await p.createApplicationSession({ device,
+    genesis: created.genesisBytes, casNodes: created.casNodes, epochKeys: new Map([[0, created.key]]),
+  });
+  const submit = async (name, input, operationId) => {
+    const operation = await session.command(name, input, { operationId });
+    return operation.materialized();
+  };
+  assert.equal((await submit('callProfileSet', { displayName: '  Avery  ' }, 'profile')).outcome, 'accepted');
+  assert.equal((await submit('callTranscriptAppend', { callId: 'planning', utteranceId: 'u1', seq: 0,
+    text: '  The plan is ready.  ', startedAtMs: 0, endedAtMs: 0 }, 'utterance')).outcome, 'accepted');
+  assert.equal((await submit('callNoteAdd', { callId: 'planning', kind: 'decision', text: 'Proceed' }, 'note')).outcome, 'accepted');
+  const state = (await session.query('callState', { callId: 'planning' })).value;
+  assert.equal(state.profiles[device.identity.publicKey].displayName, 'Avery');
+  assert.equal(state.utterances[0].text, 'The plan is ready.');
+  assert.equal(state.utterances[0].displayName, 'Avery');
+  assert.equal(state.utterances[0].startedAtMs, 0);
+  assert.equal(state.utterances[0].endedAtMs, 0);
+  assert.equal(state.notes[0].kind, 'decision');
+  assert.deepEqual((await session.query('callTranscript', { callId: 'planning' })).value, state.utterances);
+  const invalid = await submit('callTranscriptAppend', { callId: 'planning', utteranceId: 'u2', seq: 1,
+    text: 'invalid interval', startedAtMs: 200, endedAtMs: 100 }, 'invalid');
+  assert.equal(invalid.outcome, 'rejected');
+  assert.equal(invalid.rejectionCode, 'CALL_UTTERANCE_INTERVAL_INVALID');
+  assert.equal((await session.query('callTranscript', {})).value.length, 1);
 });

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import { encodeRecord, evidenceDigest } from '@chronolog/authority';
 import { bytesToHex, createApplicationSession, createLogGenesis, openApplicationDevice } from '@chronolog/peer-session';
 import { computeCasHash, encodeCasNode, MemoryBytesStore, type ObservationCertificate } from '@chronolog/peer-session/kernel';
@@ -20,8 +21,8 @@ it('retains verified sharing facts in hosted sessions through revocation, bootst
   const init=await page.ownerApi('POST','peers/enrollment',{action:'initialize',genesis:authorityRecord(created.genesisBytes),casNodes:created.casNodes.map(n=>({hash:n.hash,bytes:bytesToHex(n.bytes)}))});
   expect(init.status).toBe(200);
   const id=(await (await page.api('GET','')).json() as {id:string}).id;
-  const target=await createApplicationSession({device,genesis:created.genesisBytes,casNodes:created.casNodes,epochKeys:new Map([[0,created.epoch0Key!]]),wasmModule:quickJsWasm});
-  const source=await createApplicationSession({device:sourceDevice,genesis:sourceCreated.genesisBytes,casNodes:sourceCreated.casNodes,wasmModule:quickJsWasm});
+  const target=await createApplicationSession({device,genesis:created.genesisBytes,casNodes:created.casNodes,epochKeys:new Map([[0,created.epoch0Key!]]),wasmModule:quickJsWasm,sqliteWasmModule:sqliteCasWasm});
+  const source=await createApplicationSession({device:sourceDevice,genesis:sourceCreated.genesisBytes,casNodes:sourceCreated.casNodes,wasmModule:quickJsWasm,sqliteWasmModule:sqliteCasWasm});
   const newcomer=await inDO(id,async t=>{
     const {registerCloudParticipantRole,attachCloudParticipant}=await import('../src/cloud-participants');
     registerCloudParticipantRole({kind:'observation-check',defaultLabel:'Observed reader',description:'Test maintained source authority',
@@ -83,7 +84,7 @@ it('refuses retired v1 and v2 device-only proof packets without admitting a devi
     casNodes: created.casNodes.map(node => ({ hash: node.hash, bytes: bytesToHex(node.bytes) })) })).status).toBe(200);
   const id = (await (await page.api('GET', '')).json() as { id: string }).id;
   const target = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm });
+    epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
   const inspect = () => inDO(id, async t => {
     const { readControlState } = await import('../src/control-replay');
     const state = (await readControlState(t))!.control;

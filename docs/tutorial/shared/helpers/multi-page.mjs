@@ -42,7 +42,7 @@ export async function queryMultipleSessions(entries, {
           targetTopic = sqlTopics.length === 1 ? sqlTopics[0] : (sqlTopics.includes('sql') ? 'sql' : Object.keys(redTopics).find(n => !n.startsWith('$') && !n.startsWith('agent/')));
         }
         if (!targetTopic) throw Object.assign(new Error('No SQL topic found on page'), { code: 'SQL_TOPIC_NOT_FOUND' });
-        res = await session.query(targetTopic, { sql, params, format });
+        res = await session.query(`${targetTopic}:sql`, { sql, params, format });
         results[idx] = { page: pageName, ok: true, topic: targetTopic, revision: res.revision, value: res.value };
       } else {
         res = await session.query(query, input);

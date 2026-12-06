@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { authorityRecord, authorityRecordBytes } from '../../dist/sdk/authority.mjs';
-import { checklist, intake, CHECKLIST_TOPICS, INTAKE_TOPICS } from './specimens/sql-domains.mjs';
+import { checklist, intake, CHECKLIST_TOPICS, intakeTopics, SQL_SPECIMEN_IMPORTS } from './specimens/sql-domains.mjs';
 import { signSpecimenGenesis } from './specimens/genesis.mjs';
 import type { PageClient } from '../../dist/sdk/client.mjs';
 
@@ -38,7 +38,7 @@ export async function runStagingSql({ consumer, handle, page, peers, privateInta
     };
     const aDevice = await openDevice('a', true), bDevice = await openDevice('b', true);
     const definition = privateIntake ? intake(log, aDevice.identity.publicKey) : checklist(log);
-    const topics = privateIntake ? INTAKE_TOPICS : CHECKLIST_TOPICS;
+    const topics = privateIntake ? intakeTopics(aDevice.identity.publicKey) : CHECKLIST_TOPICS;
     const signer = await log.createSigningIdentity();
     const prepared = await peers.prepare({
       executionProfile: 'chronolog-v2-sqlite',
@@ -56,7 +56,7 @@ export async function runStagingSql({ consumer, handle, page, peers, privateInta
       identity: aDevice.identity,
       members: [bDevice.identity.publicKey],
       key,
-      imports: {},
+      imports: SQL_SPECIMEN_IMPORTS,
       topics,
     });
     const initialized = await page.evaluate(async value => (window as any).tendril.host.peers.initialize(value), {

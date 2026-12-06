@@ -12,9 +12,9 @@ const bridge=createTestConnection((lane,bytes)=>new Promise((resolve,reject)=>{
 const device=await openBrowserDevice({name:'observation-qualification',create:true});
 // Only the test driver evaluates this in the Worker. No private signer or
 // epoch key is passed through the page or embedded in authored assets.
-self.initializeWorker=async ({authority,key,nativePublicKey})=>{
-  for(const membership of authority.memberships) membership.payload.authorTimeAfterMs=BigInt(membership.payload.authorTimeAfterMs);
-  const session=await createApplicationSession({device,definition,authority,epochKeys:new Map([[0,new Uint8Array(key)]])});
+self.initializeWorker=async ({genesisBytes,casNodes,key,nativePublicKey})=>{
+  const session=await createApplicationSession({device,definition,genesis:new Uint8Array(genesisBytes),
+    casNodes:casNodes.map(node=>({...node,bytes:new Uint8Array(node.bytes)})),epochKeys:new Map([[0,new Uint8Array(key)]])});
   owner=createApplicationOwner(session);ownerReady();
   await session.connectPeer({connection:bridge.connection,peerIdentity:nativePublicKey});
 };

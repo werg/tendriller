@@ -111,7 +111,7 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
     const seq=++revision;
     const focused=doc.activeElement?.closest?.('li[data-request]')?.dataset.request;
     const restoreFocus=()=>{if(focused&&doc.activeElement===doc.body)section.querySelector(`li[data-request="${focused}"] button`)?.focus();};
-    const [nextPolicy,{value:nextView},state]=await Promise.all([session.authority.query({kind:'controllers'}),session.query('$authority',null),session.extensions.call('admission.state',[])]);
+    const [nextPolicy,{value:nextView},state]=await Promise.all([session.authority.query({kind:'controllers'}),session.query('$authority',{query:'view',arguments:{}}),session.extensions.call('admission.state',[])]);
     if(closed||seq!==revision)return;
     policy=nextPolicy;view=nextView;local=state.publicKey;members=Array.isArray(state.members)?state.members:[];
     status.textContent=policy?`${policy.threshold===1?'One manager approval is':policy.threshold+' of '+policy.controllers.length+' manager approvals are'} needed.${policy.controllers.includes(local)?' This device can approve requests.':' Use a manager device to approve requests.'}`:'Access changes are not ready. Check your connection and try again. Your saved pages are still here.';

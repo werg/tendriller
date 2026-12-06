@@ -59,6 +59,30 @@ test('consumes earlier evidence before admission and retains revocation arriving
   } finally { transport.close(); }
 });
 
+test('incomplete original source history settles Home authorization without retrying its packet', async () => {
+  const w=windows(), factIds=['e'.repeat(64)];
+  let verifications=0, consumed=false;
+  const session={extensions:{async call(name){
+    if(name.endsWith('identity'))return device;
+    if(name.endsWith('verifyStep')){verifications++;return {status:'requires-inputs',source,factIds};}
+    if(name.endsWith('unlock'))consumed=true;
+  }}};
+  const transport=requestHomeSharing(session,'https://home.example',{targetWindow:w.child,homeWindow:w.home});
+  const settled=assert.rejects(transport.ready,error=>{
+    assert.equal(error.code,'OBSERVATION_INPUTS_REQUIRED');
+    assert.equal(error.source,source);
+    assert.deepEqual(error.factIds,factIds);
+    return true;
+  });
+  try{
+    await tick();reply(w,'admission',{id:'incomplete'});
+    await settled;
+    assert.equal(verifications,1);
+    assert.equal(consumed,false);
+    assert.equal(w.requests.at(-1).type,'detach','terminal verification releases the source transfer owner');
+  }finally{transport.close();}
+});
+
 test('close settles a pending authorization, including before identity arrives', async () => {
   const w = windows();
   let release;

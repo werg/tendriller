@@ -277,14 +277,13 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
     awaitMaterialized: true,
     updates: [{
       topic: 'home',
-      input: {
-        action: 'upsert_link',
+      input: { command: 'upsert_link', arguments: {
         id: linkIds[3],
         title: 'Owner App 3',
         url: 'https://owner-3.tendriller.site/',
         origin: 'https://owner-3.tendriller.site',
         logId: childLogs[3].logId,
-      },
+       } },
     }],
   });
   assert.notEqual((await injectLogIdOp.materialized()).outcome, 'accepted', 'non-admin must not inject logId into admin bookmark');
@@ -305,15 +304,15 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
         // Adversarial URL / logId / origin mismatch / Steward write attacks
         const attacker = [sessions.steward, sessions.agent, sessions.teammate, sessions.laptop][rng.int(0, 3)];
         const badPayloads = [
-          { action: 'upsert_link', id, title: 'XSS', url: 'javascript:alert(1)', origin: 'javascript:' },
-          { action: 'upsert_link', id, title: 'Creds', url: 'https://user:pass@evil.example/', origin: 'https://user:pass@evil.example' },
-          { action: 'upsert_link', id, title: 'Mismatch', url: 'https://a.example/path', origin: 'https://b.example' },
-          { action: 'upsert_link', id, title: 'Ctrl', url: 'https://a.example/\nfoo', origin: 'https://a.example' },
-          { action: 'upsert_link', id, title: 'BadLog', url: 'https://a.example/', origin: 'https://a.example', logId: 'xyz' },
-          { action: 'upsert_link', id, title: 'RemoteHttp', url: 'http://evil.example/', origin: 'http://evil.example' },
+          { command: 'upsert_link', arguments: { id, title: 'XSS', url: 'javascript:alert(1)', origin: 'javascript:'  } },
+          { command: 'upsert_link', arguments: { id, title: 'Creds', url: 'https://user:pass@evil.example/', origin: 'https://user:pass@evil.example'  } },
+          { command: 'upsert_link', arguments: { id, title: 'Mismatch', url: 'https://a.example/path', origin: 'https://b.example'  } },
+          { command: 'upsert_link', arguments: { id, title: 'Ctrl', url: 'https://a.example/\nfoo', origin: 'https://a.example'  } },
+          { command: 'upsert_link', arguments: { id, title: 'BadLog', url: 'https://a.example/', origin: 'https://a.example', logId: 'xyz'  } },
+          { command: 'upsert_link', arguments: { id, title: 'RemoteHttp', url: 'http://evil.example/', origin: 'http://evil.example'  } },
         ];
         const chosen = attacker === sessions.steward
-          ? { action: 'upsert_link', id, title: 'StewardSneak', url: 'https://sneak.example/', origin: 'https://sneak.example' }
+          ? { command: 'upsert_link', arguments: { id, title: 'StewardSneak', url: 'https://sneak.example/', origin: 'https://sneak.example'  } }
           : badPayloads[rng.int(0, badPayloads.length - 1)];
         const op = await attacker.submit({ awaitMaterialized: true, updates: [{ topic: 'home', input: chosen }] });
         const mat = await op.materialized();
@@ -326,10 +325,10 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
         const nonAdmin = rng.int(0, 1) === 0 ? sessions.agent : sessions.teammate;
         const attack = rng.int(0, 2);
         const input = attack === 0
-          ? { action: 'upsert_link', id: targetId, title: 'Hijacked', url: 'https://evil.example/', origin: 'https://evil.example', logId: orig.logId }
+          ? { command: 'upsert_link', arguments: { id: targetId, title: 'Hijacked', url: 'https://evil.example/', origin: 'https://evil.example', logId: orig.logId  } }
           : attack === 1
-            ? { action: 'upsert_link', id: targetId, title: 'LogHijack', url: `${orig.origin}/`, origin: orig.origin, logId: randomHex(rng, 32) }
-            : { action: 'remove_link', id: targetId };
+            ? { command: 'upsert_link', arguments: { id: targetId, title: 'LogHijack', url: `${orig.origin}/`, origin: orig.origin, logId: randomHex(rng, 32)  } }
+            : { command: 'remove_link', arguments: { id: targetId  } };
         const op = await nonAdmin.submit({ awaitMaterialized: true, updates: [{ topic: 'home', input }] });
         const mat = await op.materialized();
         assert.notEqual(mat.outcome, 'accepted', `non-admin hijacked/deleted admin link ${targetId}`);
@@ -362,7 +361,7 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
         // Owner-only homeAccess state machine transitions (concurrent prepare / activate / abort / re-prepare)
         const admin = rng.int(0, 1) === 0 ? sessions.laptop : sessions.phone;
         const child = childLogs[rng.int(0, childLogs.length - 1)];
-        const cur = (await admin.query('homeAccess', { logId: child.logId })).value;
+        const cur = (await admin.query('homeAccess', {query:'entry',arguments:{ logId: child.logId }})).value;
         const actionRoll = rng.int(0, 3);
         let op;
         if (!cur || actionRoll === 0) {
@@ -370,14 +369,7 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
             awaitMaterialized: true,
             updates: [{
               topic: 'homeAccess',
-              input: {
-                action: 'prepare',
-                logId: child.logId,
-                origin: child.origin,
-                pageId: child.pageId,
-                bridgeId: randomHex(rng, 32), sourceGroup: randomHex(rng, 32),
-                expected: cur?.version ?? null,
-              },
+              input: {command:'prepare',arguments:{logId: child.logId, origin: child.origin, pageId: child.pageId, bridgeId: randomHex(rng, 32), sourceGroup: randomHex(rng, 32), expected: cur?.version ?? null}},
             }],
           });
         } else if (cur.pending && actionRoll === 1) {
@@ -385,12 +377,7 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
             awaitMaterialized: true,
             updates: [{
               topic: 'homeAccess',
-              input: {
-                action: 'activate',
-                logId: child.logId,
-                bridgeId: cur.bridgeId,
-                expected: cur.version,
-              },
+              input: {command:'activate',arguments:{logId: child.logId, bridgeId: cur.bridgeId, expected: cur.version}},
             }],
           });
         } else if (cur.pending && actionRoll === 2) {
@@ -398,18 +385,14 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
             awaitMaterialized: true,
             updates: [{
               topic: 'homeAccess',
-              input: {
-                action: 'abort',
-                logId: child.logId,
-                expected: cur.version,
-              },
+              input: {command:'abort',arguments:{logId: child.logId, expected: cur.version}},
             }],
           });
         } else {
           // Intentionally stale expected token or mismatched bridge identifier -> must fail closed!
           const badInput = rng.int(0, 1) === 0
-            ? { action: 'activate', logId: child.logId, bridgeId: 'not-a-bridge', expected: cur.version }
-            : { action: 'abort', logId: child.logId, expected: 'stale-version-token' };
+            ? {command:'activate',arguments:{logId:child.logId,bridgeId:'not-a-bridge',expected:cur.version}}
+            : {command:'abort',arguments:{logId:child.logId,expected:'stale-version-token'}};
           op = await admin.submit({ awaitMaterialized: true, updates: [{ topic: 'homeAccess', input: badInput }] });
           const mat = await op.materialized();
           assert.notEqual(mat.outcome, 'accepted', 'invalid/stale homeAccess op must fail closed');
@@ -424,7 +407,7 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
         const op = rng.int(0, 1) === 0
           ? await attacker.submit({
             awaitMaterialized: true,
-            updates: [{ topic: 'homeAccess', input: { action: 'prepare', logId: child.logId, origin: child.origin, pageId: child.pageId, bridgeId: randomHex(rng, 32), sourceGroup: randomHex(rng, 32), expected: null } }],
+            updates: [{ topic: 'homeAccess', input: {command:'prepare',arguments:{logId: child.logId, origin: child.origin, pageId: child.pageId, bridgeId: randomHex(rng, 32), sourceGroup: randomHex(rng, 32), expected: null}} }],
           })
           : await sessions.laptop.submit({
             visibility: 'public',
@@ -481,7 +464,7 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
 
   // Verify strong convergence invariants across ALL surviving peers + cold observer
   const refDirectory = (await sessions.cold.query('directory', {})).value;
-  const refRecovery = (await sessions.cold.query('homeAccess', { list: true })).value
+  const refRecovery = (await sessions.cold.query('homeAccess', {query:'list',arguments:{}})).value
     .slice().sort((a, b) => a.logId.localeCompare(b.logId));
   const refRoster = (await sessions.cold.query('$admission', { kind: 'roster' })).value.members;
   const refPub = (await sessions.cold.query('$publications', {})).value;
@@ -529,15 +512,15 @@ test('Home reducers chaos: 6-peer partitioned CRDT bursts, adversarial writes, m
   for (const peer of [sessions.teammate, sessions.agent, sessions.cold]) {
     assert.deepEqual((await peer.query('directory', {})).value, finalDirectory, 'directory converged across peers');
     assert.deepEqual(
-      (await peer.query('homeAccess', { list: true })).value.slice().sort((a, b) => a.logId.localeCompare(b.logId)),
-      (await sessions.cold.query('homeAccess', { list: true })).value.slice().sort((a, b) => a.logId.localeCompare(b.logId)),
+      (await peer.query('homeAccess', {query:'list',arguments:{}})).value.slice().sort((a, b) => a.logId.localeCompare(b.logId)),
+      (await sessions.cold.query('homeAccess', {query:'list',arguments:{}})).value.slice().sort((a, b) => a.logId.localeCompare(b.logId)),
       'homeAccess converged across peers',
     );
   }
 
   // Verify every homeAccess entry satisfies structural invariants (exact bridge identifiers when active, valid origin)
   for (const entry of refRecovery) {
-    const full = (await sessions.cold.query('homeAccess', { logId: entry.logId })).value;
+    const full = (await sessions.cold.query('homeAccess', {query:'entry',arguments:{ logId: entry.logId }})).value;
     if (full && !full.pending) {
       assert.match(full.bridgeId, /^[0-9a-f]{64}$/u);
       assert.match(full.sourceGroup, /^[0-9a-f]{64}$/u);

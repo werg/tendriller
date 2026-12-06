@@ -40,10 +40,10 @@ function unbase64url(encoded) {
 const NOTES_REDUCER = `
 export default {
   reduce(state, tx) {
-    const list = Array.isArray(state?.notes) ? state.notes.concat([tx.payload]) : [tx.payload];
-    return { ok: true, state: { notes: list }, events: [{ topic: 'note', payload: tx.payload }] };
+    const list = Array.isArray(state?.notes) ? state.notes.concat([tx.payload.arguments]) : [tx.payload.arguments];
+    return { ok: true, state: { notes: list }, events: [{ topic: 'note', payload: tx.payload.arguments }] };
   },
-  query(state) { return Array.isArray(state?.notes) ? state.notes : []; },
+  query(state) { return (state?.notes ?? []).map(note => note.text); },
 };
 `;
 
@@ -54,14 +54,14 @@ const definition = defineApplication({
     putNote: defineCommand({
       description: 'Store a note',
       input: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
-      prepare: ({ text }) => [{ topic: 'notes', input: { text } }],
+      topic: 'notes', command: 'putNote',
     }),
   },
   queries: {
     notes: defineQuery({
       description: 'Read notes',
       input: { type: 'null' },
-      read: view => view.readEvents({ topics: ['note'] }).events.map(e => e.payload.text),
+      topic: 'notes', query: 'notes',
     }),
   },
 });

@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { bytesToHex, hexToBytes, createLogGenesis, createSigningIdentity, encodeRecord, exportSigningIdentity, signRecord } from '@chronolog/peer-session';
+import { authorityPolicyOf, bytesToHex, hexToBytes, createLogGenesis, createSigningIdentity, encodeRecord, exportSigningIdentity, signRecord } from '@chronolog/peer-session';
 import { encodeSignedOperation, signOperationCore, verifySignedOperation } from '@chronolog/peer-session/kernel';
 import { blob } from '../src/bytes';
 import { authorityRecord } from '../../contract/authority.mjs';
@@ -200,7 +200,7 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     const native = await inDO(created.team.home_tendril_id, async t => {
       const { readControlState } = await import('../src/control-replay');
       const state = (await readControlState(t))!;
-      return { authority: state.genesis.initialTopics.$authority, administrators: state.control.roster.administrators };
+      return { authority: authorityPolicyOf(state.genesis), administrators: state.control.roster.administrators };
     });
     expect(native.authority).toEqual({ format: 'chronolog-authority/v1', controllers: [initializer.publicKey, second.publicKey].sort(), threshold: 2 });
     expect(native.administrators).toEqual([initializer.publicKey]);

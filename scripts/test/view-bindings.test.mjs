@@ -11,15 +11,9 @@ import {
   resolveViewBinding,
   viewBindingCommands,
   viewBindingQueries,
+  VIEW_BINDING_REDUCER_SOURCE,
 } from '../../docs/tutorial/shared/helpers/view-bindings.mjs';
 
-const VIEW_BINDING_REDUCER = `
-export default {
-  reduce(state, tx) {
-    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic: 'ui/view-binding', payload: tx.payload }] };
-  },
-};
-`;
 
 const definition = p.defineApplication({
   id: 'view-bindings-test',
@@ -37,7 +31,7 @@ async function fixture(t) {
     finally { await rm(directory, { recursive: true, force: true }); }
   });
   const { genesisBytes, casNodes, key: epoch0Key } = await genesisForDevices([device], {
-    imports: { 'app/view-binding': VIEW_BINDING_REDUCER },
+    imports: { 'app/view-binding': VIEW_BINDING_REDUCER_SOURCE },
     topics: { 'ui/view-binding': { module: 'app/view-binding' } },
   });
   const open = async () => p.createApplicationSession({ device, definition, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, epoch0Key]]) });
@@ -56,14 +50,14 @@ async function fixture(t) {
 test('view bindings enforce validation, resolve device > participant > role precedence, notify live, and persist across reopen', { timeout: 20_000 }, async t => {
   const f = await fixture(t);
 
-  await assert.rejects(
-    async () => f.session.command('setViewBinding', { targetKind: 'device', targetId: 'bad id!', facetId: 'kiosk' }),
-    /VIEW_BINDING_TARGET_INVALID/,
-  );
-  await assert.rejects(
-    async () => f.session.command('setViewBinding', { targetKind: 'role', targetId: 'guest', facetId: 'INVALID' }),
-    /VIEW_BINDING_FACET_INVALID/,
-  );
+  for (const [input, code] of [
+    [{ targetKind: 'device', targetId: 'bad id!', facetId: 'kiosk' }, 'VIEW_BINDING_TARGET_INVALID'],
+    [{ targetKind: 'role', targetId: 'guest', facetId: 'INVALID' }, 'VIEW_BINDING_FACET_INVALID'],
+  ]) {
+    const result = await (await f.session.command('setViewBinding', input)).materialized();
+    assert.equal(result.outcome, 'rejected');
+    assert.equal(result.rejectionCode, code);
+  }
 
   const source = createViewBindingSource(f.session, {
     deviceId: 'dev_kitchen',
