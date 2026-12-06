@@ -18,7 +18,7 @@
 // `groups.requests` topic, `chronolog/groups:groupRequests`), and the owner's browser
 // materializes it on its next visit. A removal that needs a group the remover does not hold goes
 // the same way.
-import { keyedMapKeys, matchesPolicy, ownerAccountsOf, policyHolders, privateReducersTopic } from '@chronolog/peer-session';
+import { keyedMapKeys, matchesPolicy, ownerAccountsOf, policyHolders, controlFamilyTopic } from '@chronolog/peer-session';
 
 export const GROUP_REQUESTS_TOPIC = 'groups.requests';
 export const GROUP_REQUESTS_BINDING = Object.freeze({ module: 'chronolog/groups', export: 'groupRequests' });
@@ -151,7 +151,7 @@ const actsFor = (session, decl) => session.isAdministrator(selfKey(session)) && 
 /** Topics a declaration names that the page cannot (re)bind to the group, with the reason. */
 export function topicConflicts(session, id, decl) {
   const conflicts = [];
-  const defaults = session.topic(privateReducersTopic('default'))?.topics ?? {};
+  const defaults = session.topic(controlFamilyTopic('reducers', 'default'))?.topics ?? {};
   const publicTopics = session.topic('$reducers')?.topics ?? {};
   for (const name of decl.topics) {
     if (Object.hasOwn(defaults, name) || Object.hasOwn(publicTopics, name)) {
@@ -166,7 +166,7 @@ export function topicConflicts(session, id, decl) {
 }
 
 async function ensureRequestsTopic(session) {
-  const bound = session.topic(privateReducersTopic('default'))?.topics ?? {};
+  const bound = session.topic(controlFamilyTopic('reducers', 'default'))?.topics ?? {};
   if (Object.hasOwn(bound, GROUP_REQUESTS_TOPIC)) return;
   const op = await session.updatePrivateReducers({ topics: { [GROUP_REQUESTS_TOPIC]: { ...GROUP_REQUESTS_BINDING } } });
   const outcome = await op.materialized();
@@ -241,7 +241,7 @@ export async function declareGroup(session, decl, { id = randomGroupId(), bindin
     return { id, status: 'created', members };
   }
   // Compare this group's own pins and bindings before changing its policy or holders.
-  const reducerTopic = privateReducersTopic(id);
+  const reducerTopic = controlFamilyTopic('reducers', id);
   const groupSeals = session.topic(`chronolog.seals.${id}`);
   const publicSeals = session.topic('$seals');
   const qualified = Object.fromEntries(Object.entries(topicBindings).map(([topic, { initialState: _initialState, ...binding }]) => [`g.${id}.${topic}`, binding]));

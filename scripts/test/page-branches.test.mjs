@@ -184,7 +184,7 @@ for (const privateLog of [false, true]) test(`fork bootstrap reads only needed e
     const checkpoint = await f.source.checkpoint();
     const execution = await f.source.exportCasNodes([checkpoint.snapshot.executionState.public.slice('cas:sha256-'.length)], false,
       { subgraph: true, maxNodes: 4096, maxBytes: 8 * 1024 * 1024 });
-    assert(execution.length > 128, 'the source execution graph exceeds one initialization request');
+    assert(execution.length > 16, 'the source execution graph spans many CAS nodes');
     const prepared = await f.create();
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
       managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey });
@@ -205,6 +205,9 @@ for (const privateLog of [false, true]) test(`fork bootstrap reads only needed e
       publicOps: facts.publicOps, casNodes: facts.casNodes });
     assert(uploaded.casNodes.length <= 128);
     assert(uploaded.publicOps.length > 0);
+    const sourceExecution = new Set(execution.map(node => node.hash));
+    assert(uploaded.casNodes.filter(node => sourceExecution.has(node.hash)).length < execution.length,
+      'the upload carries only the source execution paths the fork needs');
     const verified = await Promise.all(uploaded.publicOps.map(async record => verifySignedOperation(decodeSignedOperation(authorityRecordBytes(record)))));
     const result = await replayBlindHostControl({ genesis: prepared.genesis,
       publicOps: verified.map(({ core, opId }) => ({ core, opId, verified: true })),

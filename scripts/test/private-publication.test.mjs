@@ -4,7 +4,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { createApplicationSession, createLogGenesis, openApplicationDevice, privatePublicationsTopic } from '@chronolog/peer-session';
+import { createApplicationSession, createLogGenesis, openApplicationDevice, controlFamilyTopic } from '@chronolog/peer-session';
 import { MemoryBytesStore, verifyClaim } from '@chronolog/peer-session/kernel';
 import { createBytesStoreCasMirrorStore, createCasMirrorClient, createCasMirrorHandler } from '@chronolog/peer-session/mirror';
 import {
@@ -92,7 +92,7 @@ describe('private releases', () => {
       // A member with no peer reads it from the mirror.
       sMember = await reader(gen, member, mirror.url);
       await sMember.mergeFacts(await agent.exportFacts({ includePrivateCas: false }));
-      const state = sMember.topic(privatePublicationsTopic('default'));
+      const state = sMember.topic(controlFamilyTopic('publications', 'default'));
       const release = state.branches.main.current;
       assert.equal(release.treeRoot, await privateReleaseTreeRoot(release.files));
       assert.deepEqual(privateReleaseRoots(release), published.roots);
@@ -134,14 +134,14 @@ describe('private releases', () => {
       sOther = await reader(gen, other, mirror.url);
       const sync = async () => { const facts = await agent.exportFacts({ includePrivateCas: false }); await sMember.mergeFacts(facts); await sOther.mergeFacts(facts); };
       await sync();
-      const first = sMember.topic(privatePublicationsTopic('default')).branches.main.current;
+      const first = sMember.topic(controlFamilyTopic('publications', 'default')).branches.main.current;
       assert.ok((await openPrivateRelease(sMember, first)).files.has('app.mjs'));
 
       const removed = await agent.removeMember(member.identity.publicKey, { rotateEpoch: true });
       assert.equal((await removed.materialized()).outcome, 'accepted');
       await sync();
 
-      const next = sOther.topic(privatePublicationsTopic('default')).branches.main.current;
+      const next = sOther.topic(controlFamilyTopic('publications', 'default')).branches.main.current;
       assert.equal(next.treeRoot, first.treeRoot);
       assert.equal(next.opId, first.opId);
       assert.ok(agent.keysState().groups.default.releaseKeys[first.files[0].content.epoch + '/' + first.files[0].content.releaseKey]);
@@ -180,7 +180,7 @@ describe('private releases', () => {
       try {
         sMember = await reader(gen, member, agentMirror.url);
         await sMember.mergeFacts(await agent.exportFacts({ includePrivateCas: false }));
-        const release = sMember.topic(privatePublicationsTopic('default')).branches.main.current;
+        const release = sMember.topic(controlFamilyTopic('publications', 'default')).branches.main.current;
         assert.equal(dec((await openPrivateRelease(sMember, release)).files.get('app.mjs').bytes), dec(APP[1].bytes));
       } finally {
         await agentMirror.close();
@@ -235,7 +235,7 @@ describe('private releases', () => {
         );
       }
       assert.equal(uploads, 4, 'attempted mirror upload before activation');
-      const currentAfterFail = (await agent.query(privatePublicationsTopic('default'), { branch: 'main' })).value;
+      const currentAfterFail = (await agent.query(controlFamilyTopic('publications', 'default'), { branch: 'main' })).value;
       assert.equal(currentAfterFail.revision, 1, 'failed mirror upload never advances the selected release');
       assert.equal(currentAfterFail.current.treeRoot, first.treeRoot);
       assert.deepEqual(Object.keys(agent.topic('$publications').retained), [first.retainKey]);
@@ -263,7 +263,7 @@ describe('private releases', () => {
       const published = await publishPrivateRelease(agent, {
         files: APP.slice(0, 2), entry: 'app.mjs', derivation, runtime: 'tendriller-private-page-build/v1', signer,
       });
-      const release = (await agent.query(privatePublicationsTopic('default'), { branch: 'main' })).value.current;
+      const release = (await agent.query(controlFamilyTopic('publications', 'default'), { branch: 'main' })).value.current;
       assert.equal(release.derivation, derivation);
       assert.equal(release.claim.payload.outputRef, published.treeRoot);
       assert.equal(release.claim.signer, signer.publicKey);
@@ -288,7 +288,7 @@ describe('private releases', () => {
       finish.resolve();
       await assert.rejects(slow, { code: 'publication_revision_conflict' });
       assert.deepEqual(Object.keys(agent.topic('$publications').retained), [fast.retainKey]);
-      assert.equal((await agent.query(privatePublicationsTopic('default'), { branch: 'main' })).value.current.treeRoot, fast.treeRoot);
+      assert.equal((await agent.query(controlFamilyTopic('publications', 'default'), { branch: 'main' })).value.current.treeRoot, fast.treeRoot);
     } finally {
       finish.resolve();
       await slow.catch(() => {});
@@ -312,7 +312,7 @@ describe('private releases', () => {
         // Delete preview branch so its blobs fall out of current + history -> keeper must unpin them.
         await (await agent.submit({
           awaitMaterialized: true,
-          updates: [{ topic: privatePublicationsTopic('default'), input: { action: 'deleteBranch', branch: 'preview' } }],
+          updates: [{ topic: controlFamilyTopic('publications', 'default'), input: { action: 'deleteBranch', branch: 'preview' } }],
         })).materialized();
         const cleaned = await keeper.keepNow();
         assert.ok(cleaned.unpinned >= 2 || unpinned.length >= 2, 'retired preview blobs were unpinned');
@@ -335,8 +335,8 @@ describe('private releases', () => {
         hasKey: g => held.has(g),
       },
       topic: name => {
-        if (name === privatePublicationsTopic('default')) return defaultState;
-        if (name === privatePublicationsTopic(ownerGroup)) return ownerState;
+        if (name === controlFamilyTopic('publications', 'default')) return defaultState;
+        if (name === controlFamilyTopic('publications', ownerGroup)) return ownerState;
         return null;
       },
     };

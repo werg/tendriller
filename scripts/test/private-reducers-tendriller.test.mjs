@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { createApplicationSession, openApplicationDevice, privatePublicationsTopic, privateReducersTopic } from '@chronolog/peer-session';
+import { createApplicationSession, openApplicationDevice, controlFamilyTopic } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
 import { buildTwoLayerPrivatePage, generatePrivateShellHtml } from '../../tools/cli/lib/page-derivation.mjs';
@@ -56,7 +56,7 @@ describe('Tendriller private reducers + private releases', () => {
       const res = await installPrivateReducers(session, created.privateReducerSeed);
       assert.equal(res.installed, true);
       assert.deepEqual(res.changedTopics, ['journal']);
-      assert.ok(session.topic(privateReducersTopic('default')));
+      assert.ok(session.topic(controlFamilyTopic('reducers', 'default')));
 
       const addOp = await session.submit({
         awaitMaterialized: true,
@@ -87,7 +87,7 @@ describe('Tendriller private reducers + private releases', () => {
       }
 
       // A reader opens it from `chronolog.publications.default`.
-      const pubState = (await session.query(privatePublicationsTopic('default'), { branch: 'main' })).value;
+      const pubState = (await session.query(controlFamilyTopic('publications', 'default'), { branch: 'main' })).value;
       const opened = await openPrivateRelease(session, pubState.current);
       assert.equal(opened.params.title, 'My Private Journal');
       assert.ok(new TextDecoder().decode(opened.files.get('app.mjs').bytes).includes('Private App'));

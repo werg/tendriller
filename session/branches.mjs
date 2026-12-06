@@ -1,6 +1,6 @@
 // Page branching stays on an admitted participant. The host receives only the
 // public, verifiable branch origin and public CAS; private state stays encrypted.
-import { bytesToHex, decodeLogGenesis, decodeRecord, decodeSignedOperation, encodeLogGenesis, encodeRecord, inspectBranch, isApplicationTopic, privatePublicationsTopic, privateReducersTopic, privateSealsTopic, selfIdentifiedGroupOf, verifySignedOperation } from '@chronolog/peer-session';
+import { bytesToHex, decodeLogGenesis, decodeRecord, decodeSignedOperation, encodeLogGenesis, encodeRecord, inspectBranch, isApplicationTopic, selfIdentifiedGroupOf, verifySignedOperation, controlFamilyTopic } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
 import { createPageGenesis } from './admission.mjs';
 
@@ -41,10 +41,10 @@ export async function createPageFork(source, {
     reducers = await view.topic('$reducers');
     sourceKeys = await view.topic('$keys');
     if (info.privateLog) for (const group of Object.keys(sourceKeys?.groups ?? {})) {
-      const config = await view.topic(privateReducersTopic(group));
-      if (config?.topics && config.imports) privateRegistries.set(group, { config, seals: await view.topic(privateSealsTopic(group)) });
+      const config = await view.topic(controlFamilyTopic('reducers', group));
+      if (config?.topics && config.imports) privateRegistries.set(group, { config, seals: await view.topic(controlFamilyTopic('seals', group)) });
       if (copyPrivatePublications) {
-        const publications = await view.topic(privatePublicationsTopic(group));
+        const publications = await view.topic(controlFamilyTopic('publications', group));
         if (publications?.branches) privatePublications.set(group, publications);
       }
     }
@@ -132,10 +132,10 @@ export async function createPageFork(source, {
     const retained = Object.fromEntries(Object.entries(config.topics).filter(([topic]) => selectedNames.has(topic) && !Object.hasOwn(reducers.topics, topic)).map(([topic, binding]) => [topic, bound(binding)]));
     if (!Object.keys(retained).length) continue;
     const { unmetered: privateUnmetered, verifierFuel: privateVerifierFuel, ...privateConfig } = config;
-    rewrite[privateReducersTopic(group)] = { ...privateConfig, topics: retained,
+    rewrite[controlFamilyTopic('reducers', group)] = { ...privateConfig, topics: retained,
       ...(!metered && privateUnmetered?.length ? { unmetered: privateUnmetered } : {}),
       ...(!metered && privateVerifierFuel ? { verifierFuel: privateVerifierFuel } : {}) };
-    if (seals) rewrite[privateSealsTopic(group)] = {
+    if (seals) rewrite[controlFamilyTopic('seals', group)] = {
       reducers: Object.fromEntries(Object.entries(seals.reducers ?? {}).filter(([topic]) => Object.hasOwn(retained, topic))),
       paths: Object.fromEntries(Object.entries(seals.paths ?? {}).filter(([topic]) => Object.hasOwn(retained, topic))),
     };
@@ -303,7 +303,7 @@ export async function initializePageForkPublications(session, prepared) {
     defaults.set(seed.group, seed.defaultBranch);
   }
   for (const [group, defaultBranch] of defaults) {
-    const topic = privatePublicationsTopic(group), current = await session.topic(topic);
+    const topic = controlFamilyTopic('publications', group), current = await session.topic(topic);
     if (current?.defaultBranch === defaultBranch || !current?.branches?.[defaultBranch]?.current) continue;
     const identity = await sha256Hex(encodeRecord([branch.originHash, group, defaultBranch]));
     const op = await session.submit({ operationId: `fork-ui-default-${identity}`, awaitMaterialized: true,

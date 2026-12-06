@@ -387,11 +387,11 @@ describe('history archive: control tier', () => {
     const sealer = await createSigningIdentity(), other = await createSigningIdentity();
     const derivation = { drvRef: `cas:sha256-${'aa'.repeat(32)}`, outputRef: `cas:sha256-${'bb'.repeat(32)}`, runtime: 'chronolog/replay/v1' };
     const claim = await signClaim({ kind: 'control', ...derivation }, sealer.publicKey, sealer.privateKey);
-    const header = { scope: 'control' as const, sealer: sealer.publicKey, derivation, claim };
+    const header = { partition: 'public' as const, sealer: sealer.publicKey, derivation, claim };
     expect(verifiedSealClaim(header)).toEqual(claim);
     expect(verifiedSealClaim({ ...header, derivation: null, claim: null })).toBeNull();
     const refused = (h: Parameters<typeof verifiedSealClaim>[0]) => { try { verifiedSealClaim(h); return null; } catch (e) { return (e as { code?: string }).code; } };
-    expect(refused({ ...header, scope: 'state' })).toBe('invalid_snapshot');
+    expect(refused({ ...header, partition: 'log' })).toBe('invalid_snapshot');
     expect(refused({ ...header, claim: { ...claim, signature: '00'.repeat(MLDSA65_SIGNATURE_BYTES) } })).toBe('invalid_snapshot');
     expect(refused({ ...header, claim: await signClaim({ kind: 'control', ...derivation }, other.publicKey, other.privateKey) })).toBe('invalid_snapshot');
     expect(refused({ ...header, derivation: { ...derivation, drvRef: `cas:sha256-${'cc'.repeat(32)}` } })).toBe('invalid_snapshot');

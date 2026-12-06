@@ -148,8 +148,8 @@ async function retainRelease(session, key, roots, release) {
 export async function publishPrivateRelease(session, { files, entry, css = [], params = {}, group = 'default', branch = 'main', derivation, runtime, signer, mirror, operationId, retainKey: requestedRetainKey, expectedRevision } = {}) {
   if (requestedRetainKey !== undefined && !HEX32.test(requestedRetainKey)) throw fail('private_release_retention_invalid', 'A retained publication intent needs a 64-hex retention key.');
   const resolvedGroup = groupOf(group);
-  const { privatePublicationsTopic } = await import('@chronolog/peer-session');
-  const topic = privatePublicationsTopic(resolvedGroup);
+  const { controlFamilyTopic } = await import('@chronolog/peer-session');
+  const topic = controlFamilyTopic('publications', resolvedGroup);
   const previous = (await session.query(topic, { branch }))?.value ?? null;
   const prevRev = previous?.revision ?? 0;
   if (expectedRevision !== undefined && expectedRevision !== prevRev) throw fail('revision_conflict', 'The branch changed while preparing its private release.');
@@ -266,7 +266,7 @@ export async function openPrivateRelease(session, release, { signal, eagerBytes 
  * immediately with `CONTENT_KEY_MISSING`.
  */
 export async function collectDecryptedPublications(session) {
-  const { privatePublicationsTopic } = await import('@chronolog/peer-session');
+  const { controlFamilyTopic } = await import('@chronolog/peer-session');
   const groups = new Set(['default']);
   if (typeof session?.groups?.list === 'function') {
     const listed = await Promise.resolve(session.groups.list()).catch(() => []);
@@ -278,7 +278,7 @@ export async function collectDecryptedPublications(session) {
       const held = await Promise.resolve(session.groups.hasKey(group)).catch(() => false);
       if (!held) continue;
     }
-    const state = await Promise.resolve(session?.topic?.(privatePublicationsTopic(group))).catch(() => null);
+    const state = await Promise.resolve(session?.topic?.(controlFamilyTopic('publications', group))).catch(() => null);
     if (state && typeof state === 'object' && state.branches && Object.keys(state.branches).length > 0) {
       publicationsByGroup[group] = state;
     }
@@ -336,14 +336,14 @@ export function attachPrivateReleaseKeeper(session, { signal, report } = {}) {
   const pinned = new Map();
   let closed = false, running = null, again = false;
   const pass = async () => {
-    const { privatePublicationsTopic } = await import('@chronolog/peer-session');
+    const { controlFamilyTopic } = await import('@chronolog/peer-session');
     let pinnedCount = 0, unpinnedCount = 0;
     let enumerated = true;
     const wanted = new Set();
     for (const group of heldGroups(session)) {
       if (closed || signal?.aborted) break;
       let state;
-      try { state = (await session.query(privatePublicationsTopic(group), {}))?.value; }
+      try { state = (await session.query(controlFamilyTopic('publications', group), {}))?.value; }
       catch (error) {
         enumerated = false;
         report?.({ privateReleaseQueryFailed: String(error?.message ?? error) });

@@ -326,7 +326,7 @@ test('a blueprint recreates the current source settlement policy on a fresh owne
   let source,target;
   try {
     const created=await createPageGenesis({identity:devices[0].identity,wrapKey:devices[0].wrapKey.publicKey,privateLog:false,executionEnvironment:'on-log',admission:null,
-      consensus:{scope:'log',members:[devices[0].identity.publicKey],threshold:1},
+      consensus:{partition:'log',members:[devices[0].identity.publicKey],threshold:1},
       imports:{'app/value':'export default {reduce(state,tx){return {ok:true,state:tx.payload.value}},query(state){return state}}'},
       topics:{value:{module:'app/value'}}});
     source=await createApplicationSession({device:devices[0],genesis:created.genesisBytes,casNodes:created.casNodes});
@@ -348,7 +348,7 @@ test('a blueprint recreates the current source settlement policy on a fresh owne
     await target.admission.submitEvidence([evidence]);
     assert.equal(target.admission.consensus().frontier,null,'an old-owner certificate cannot settle the new page');
     assert.equal((await target.query('value',null)).value,null);
-    const changed=preparePageBlueprint(bp,{consensus:{scope:'log',members:[devices[1].identity.publicKey],threshold:1}});
+    const changed=preparePageBlueprint(bp,{consensus:{partition:'log',members:[devices[1].identity.publicKey],threshold:1}});
     assert.deepEqual(changed.options.consensus.members,[devices[1].identity.publicKey]);
   } finally {await source?.close();await target?.close();await Promise.all(devices.map(device=>device.close()));}
 });
@@ -359,7 +359,7 @@ test('custom public consensus code retains its exact transitive closure beside p
     const verifier="export { default } from '@verify/check';";
     const check="import {verifyMLDSA65,canonicalJson} from 'chronolog:crypto'; export default {query(config,input){ const s=input.proof?.signatures?.[0];return {valid:!!s&&s.signer===config.key&&verifyMLDSA65(s.signer,canonicalJson(['chronolog/input-settlement-signature/v1',input.phase,input.statement]),s.signature)};}};";
     const policyBytes=new TextEncoder().encode('DECLARED_PUBLIC_POLICY_RESOURCE'),policyHash=computeCasHash(policyBytes);
-    const contract={format:'chronolog-consensus-contract/v1',epoch:0,scope:'log',verifier:{module:'cas:sha256-'+computeCasHash(new TextEncoder().encode(verifier)),export:'default'},config:{key:device.identity.publicKey,externalPolicy:'retained-origin',resource:'cas:sha256-'+policyHash}};
+    const contract={format:'chronolog-consensus-contract/v1',epoch:0,partition:'log',verifier:{module:'cas:sha256-'+computeCasHash(new TextEncoder().encode(verifier)),export:'default'},config:{key:device.identity.publicKey,externalPolicy:'retained-origin',resource:'cas:sha256-'+policyHash}};
     const created=await createPageGenesis({identity:device.identity,wrapKey:device.wrapKey.publicKey,privateLog:true,privateReducers:true,admission:null,
       consensus:contract,bundle:{imports:{},casNodes:[{hash:policyHash,bytes:policyBytes,partition:'public'}]},imports:{'@verify/root':verifier,'@verify/check':check,'@private/app':'export default {reduce(s){return {ok:true,state:s}},query(s){return s}}'},
       topics:{privateValue:{module:'@private/app'}}});
@@ -372,7 +372,7 @@ test('custom public consensus code retains its exact transitive closure beside p
     assert.equal(new TextDecoder().decode(validatePageBlueprint(bp).moduleBytesByHash.get(policyHash)),'DECLARED_PUBLIC_POLICY_RESOURCE');
     assert.ok(bp.reducers.imports['@verify/check']);
     assert.throws(()=>preparePageBlueprint(bp),error=>error.code==='BLUEPRINT_CONSENSUS_POLICY_REQUIRED');
-    const explicit=preparePageBlueprint(bp,{consensus:{scope:'log',members:[device.identity.publicKey],threshold:1}});
+    const explicit=preparePageBlueprint(bp,{consensus:{partition:'log',members:[device.identity.publicKey],threshold:1}});
     assert.equal(explicit.options.consensus.threshold,1);
     const missing=structuredClone(bp);missing.reducers.casModules=missing.reducers.casModules.filter(node=>node.hash!==contract.verifier.module.slice(11));
     assert.throws(()=>validatePageBlueprint(missing),error=>error.code==='BLUEPRINT_DEPENDENCY_MISSING');
@@ -389,7 +389,7 @@ test('a blueprint preserves sealed release code and empty initialization while s
   assert.deepEqual(bp.seals,{reducers:['effects'],paths:[{topic:'$reducers',path:'runtime',mode:'frozen'}]});
   assert.equal(bp.executionEnvironment,'on-log');
   const fresh=await createGenesisFromBlueprint({blueprint:bp,identity:device.identity,wrapKey:device.wrapKey.publicKey,admission:null,
-    consensus:{scope:'log',members:[device.identity.publicKey],threshold:1}});
+    consensus:{partition:'log',members:[device.identity.publicKey],threshold:1}});
   assert.equal(fresh.genesis.initialTopics.$seals.reducers.effects,true);
   assert.equal(fresh.genesis.initialTopics.$seals.paths.$reducers.runtime,'frozen');
   assert.equal(fresh.genesis.executionEnvironment,'on-log');
@@ -442,7 +442,7 @@ test('createPageGenesis with privateLog and privateReducers keeps sealed effectR
       privateReducers: true,
       executionEnvironment: 'on-log',
       admission: null,
-      consensus: { scope: 'log', members: [device.identity.publicKey], threshold: 1 },
+      consensus: { partition: 'log', members: [device.identity.publicKey], threshold: 1 },
       imports: { 'app/payment': paymentSource, ...fx.imports },
       topics: { payment: { module: 'app/payment' }, ...fx.topics },
       seals: fx.seals,

@@ -37,8 +37,7 @@ At the same time, **95%+ of a page's byte weight** (`tendril.js`, `worker.mjs`, 
 Mirrors Chronolog's existing `chronolog.seals.<group>` pattern:
 
 - **Topic naming (`@chronolog/protocol`):**
-  - `PRIVATE_REDUCERS_PREFIX = 'chronolog.reducers.'`
-  - `privateReducersTopic(group = 'default')` → `'chronolog.reducers.' + group`
+  - `controlFamilyTopic('reducers', group)` → `'chronolog.reducers.' + group` (and `controlFamilyTopic('reducers', null)` → `'$reducers'`)
 - **Implicit kernel binding on `privateLog: true`:**
   - The kernel implicitly binds `chronolog.reducers.<g>` (for `g === 'default'` or any key group `g` in `$keys.groups`) to `{ module: 'chronolog/admission', export: 'privateReducers', group: g }` using the standard `chronolog/admission` module from public `$reducers.imports` — **without** naming `chronolog.reducers.<g>` in public `$reducers`.
   - Similarly, `chronolog.seals.<g>` is implicitly bound to `{ module: 'chronolog/seals', export: 'privateSeals', group: g }` when not explicitly bound in public `$reducers`.

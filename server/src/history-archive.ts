@@ -24,7 +24,7 @@ import { collectRetainedCas } from './retained-cas';
 import { bytesToHex, decodeRecord, encodeRecord } from '@chronolog/authority';
 import {
   decodeCasNode, decodeDerivationNode, decodeSignedOperation, derivationInput, encryptedEnvelopeDigest, hashCasNode,
-  operationIdDigest, parseCasRef, verifyClaim, type SignedClaim, type SnapshotBundleHeader,
+  operationIdDigest, parseCasRef, replayClaimKind, verifyClaim, type SignedClaim, type SnapshotBundleHeader,
 } from '@chronolog/peer-session/kernel';
 import { decodeHttpSyncPayload, encodeHttpSyncPayload, HTTP_SYNC_V3_MEDIA_TYPE } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
@@ -87,13 +87,13 @@ export type SealClaim = SignedClaim<'state' | 'control'>;
 
 /**
  * The seal claim of a bundle header, checked: null for an unproven cache (no derivation); throws
- * `invalid_snapshot` when the claim does not verify (`verifyClaim`, kind = the bundle scope), was
+ * `invalid_snapshot` when the claim does not verify (`verifyClaim`, kind `replayClaimKind(partition)`), was
  * not signed by the sealer, or does not state the header's derivation.
  */
-export function verifiedSealClaim(header: Pick<SnapshotBundleHeader, 'scope' | 'sealer' | 'derivation' | 'claim'>): SealClaim | null {
+export function verifiedSealClaim(header: Pick<SnapshotBundleHeader, 'partition' | 'sealer' | 'derivation' | 'claim'>): SealClaim | null {
   const { claim, derivation } = header;
   if (claim === null && derivation === null) return null;
-  if (claim === null || derivation === null || !verifyClaim(claim, header.scope) || claim.signer !== header.sealer ||
+  if (claim === null || derivation === null || !verifyClaim(claim, replayClaimKind(header.partition)) || claim.signer !== header.sealer ||
       claim.payload.drvRef !== derivation.drvRef || claim.payload.outputRef !== derivation.outputRef || claim.payload.runtime !== derivation.runtime) {
     throw new HttpError(400, 'invalid_snapshot', 'The snapshot\'s derivation claim does not verify');
   }

@@ -36,7 +36,7 @@ export async function replayUpstreamRelease(upstream, descriptor) {
     for (const topic of ['$publications', '$reducers', '$builders']) {
       const certificate = await core.createSequenceObservation({ genesis, operations, cas,
         observationRefs: witness.observationRefs, projection: { kind: 'json-path', topic, path: [] },
-        scope: 'state', fuelBudget: 500_000_000, maxMemoryBytes: 256 * 1024 * 1024 });
+        partition: 'log', fuelBudget: 500_000_000, maxMemoryBytes: 256 * 1024 * 1024 });
       topics[topic] = certificate.result.present ? certificate.result.value : null;
       const ref = await core.putObservationCertificate(cas, certificate);
       packets.push({ certificate, casNodes: await cas.collectSubgraph([core.parseCasRef(ref)], {

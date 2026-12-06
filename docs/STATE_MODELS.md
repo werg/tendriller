@@ -295,7 +295,7 @@ or another history. Local saves and ordinary views do not wait for settlement.
 Use **`$admission.schedule`** when you only want periodic author-time checkpoints
 (`signed-frontier`, `member-quorum`, `optimistic-challenge`, etc.). Use **`consensus` +
 `executionEnvironment: 'on-log'`** when you need continuous input settlement (via a
-Raft/BFT driver or quorum certificates), `session.settledReadView({ scope })`, or prefix-stable
+Raft/BFT driver or quorum certificates), `session.settledReadView({ partition })`, or prefix-stable
 irreversible external effects (`effectReleaseProgram` + `createSessionEffects(session, { scope })` +
 `createEffectDispatcher` from `@tendriller/core/collaboration/effects`).
 
@@ -324,7 +324,7 @@ if (settled.kind === 'settled') {
 
 // 2. Post-genesis consensus activation (monotonic, write-once in $admission):
 await (await session.admission.activateConsensus({
-  scope: 'log',
+  partition: 'log',
   members: [validatorA, validatorB, validatorC],
   threshold: 2,
 })).materialized();

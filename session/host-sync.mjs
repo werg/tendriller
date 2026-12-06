@@ -458,14 +458,14 @@ function createEntry(session, peers) {
     entry.link.resetRefused?.(); entry.link.resetUnavailable?.();
   };
   entry.stopAccess = readinessOf(session).subscribe(() => entry.resetRefusals(), { fields: ['access'] });
-  // A disproved snapshot (`status.snapshotRejections`, scope `state`) ends its coverage.
+  // A disproved snapshot (`status.snapshotRejections`, partition `log`) ends its coverage.
   const rejectionKey = item => `${item?.sealer}:${item?.frontier?.stateRoot}:${item?.frontier?.historyDigest}`;
   const rejected = new Set((session.status?.snapshotRejections ?? []).map(rejectionKey));
   entry.stopStatus = session.onStatus?.(status => {
     let fresh = false;
     for (const item of status?.snapshotRejections ?? []) {
       const key = rejectionKey(item);
-      if (item?.scope === 'control' || rejected.has(key)) continue;
+      if (item?.partition === 'public' || rejected.has(key)) continue;
       rejected.add(key); fresh = true;
     }
     if (fresh) { entry.coverage.mailbox.rejected(); entry.coverage.control.rejected(); }

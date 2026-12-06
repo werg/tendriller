@@ -1,7 +1,7 @@
 import { recreateConsensusContract } from '@chronolog/peer-session/settlement';
 // A blueprint carries selected program code/configuration and empty SQL schemas.
 // Hidden programs require explicit sharing; rows, history, members and keys stay out.
-import { privateReducersTopic, privateSealsTopic } from '@chronolog/peer-session';
+import { controlFamilyTopic, DEFAULT_KEY_GROUP } from '@chronolog/peer-session';
 import {
   collectReducerModuleImports, interpretationBinding, contentResourceHashes,
 } from '@chronolog/peer-session/kernel';
@@ -41,10 +41,10 @@ export async function exportPageBlueprint(session, {
   if (!genesis?.initialTopics?.$reducers || !session.cas) {
     throw failure('BLUEPRINT_SOURCE_INVALID', 'Export a blueprint from the page owner with its verified genesis and public code available.');
   }
-  const consensusStates = session.admission?.consensusScopes?.() ?? [];
+  const consensusStates = session.admission?.consensusPartitions?.() ?? [];
   const view = await session.readView({ provisional: false });
   try {
-    const currentConsensusStates = session.admission?.consensusScopes?.() ?? [];
+    const currentConsensusStates = session.admission?.consensusPartitions?.() ?? [];
     if(JSON.stringify(consensusStates)!==JSON.stringify(currentConsensusStates))throw failure('BLUEPRINT_SOURCE_CHANGED','The source policy changed while exporting. Export the blueprint again.');
     if(consensusStates.some(s => !s.ready))throw failure('BLUEPRINT_CONSENSUS_UNAVAILABLE','The current consensus policy is awaiting its verified frontier. Synchronize before exporting.');
     const consensusContracts = consensusStates.map(s => s.contract);
@@ -57,12 +57,12 @@ export async function exportPageBlueprint(session, {
     if (Object.keys(keys?.groups ?? {}).some(group => group !== 'default')) {
       throw failure('BLUEPRINT_GROUPS_UNSUPPORTED', 'This page has independently scoped key groups. Use a participant fork, or prepare a single-group template with explicit new policies.');
     }
-    const privateReducers = genesis.privateLog ? await view.topic(privateReducersTopic()) : null;
+    const privateReducers = genesis.privateLog ? await view.topic(controlFamilyTopic('reducers', DEFAULT_KEY_GROUP)) : null;
     const privateTopics = Object.keys(privateReducers?.topics ?? {}).filter(name => !Object.hasOwn(publicReducers.topics, name));
     if (privateTopics.length && !includePrivatePrograms) throw failure('BLUEPRINT_PRIVATE_PROGRAMS',
       'This page keeps its programs private. Export with includePrivatePrograms: true (CLI --include-private-programs) only to intentionally share source and configuration; they can contain secrets.');
     const privateImports = Object.keys(privateReducers?.imports ?? {}).filter(name => !Object.hasOwn(publicReducers.imports, name));
-    const privateSeals = genesis.privateLog ? await view.topic(privateSealsTopic()) : null;
+    const privateSeals = genesis.privateLog ? await view.topic(controlFamilyTopic('seals', DEFAULT_KEY_GROUP)) : null;
     if (privateSeals && Object.values(privateSeals).some(value => value && typeof value === 'object' && Object.keys(value).length)) {
       throw failure('BLUEPRINT_POLICIES_UNSUPPORTED', 'This page has private seals tied to its source state or policy. Use a participant fork to preserve them, or prepare a separately governed template.');
     }
