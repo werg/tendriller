@@ -235,10 +235,14 @@ export function controlBranchAdmission(state: ControlState, nowMs: number): Bran
     memberIndexes.set(roster, byKey);
   }
   const members = byKey;
+  const expired = (key: string): boolean => {
+    const expiry = roster.expiresAtMs as Readonly<Record<string, number>> | undefined;
+    return expiry !== undefined && Object.hasOwn(expiry, key) && nowMs > expiry[key]!;
+  };
   return {
     isAdministrator: key => controlCan(roster, 'administrator', key, nowMs),
-    member: key => members.get(key),
-    visit: visit => { for (const [key, m] of members) if (visit(m, key)) return; },
+    member: key => expired(key) ? undefined : members.get(key),
+    visit: visit => { for (const [key, m] of members) if (!expired(key) && visit(m, key)) return; },
   };
 }
 
