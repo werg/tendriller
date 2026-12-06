@@ -717,10 +717,19 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     }));
     const id = (await body(await page.api('GET', ''))).id;
     const host = (key: string) => inDO(id, async t => {
-      const { isReader, canWrite } = await import('../src/control/state');
+      const { controlBranchAdmission, isReader, canWrite } = await import('../src/control/state');
       const { readControlState } = await import('../src/control/replay');
       const state = (await readControlState(t))!;
-      return { read: isReader(state, key, t.now()), write: canWrite(state, key, t.now()) };
+      const now = t.now();
+      const branch = controlBranchAdmission(state, now);
+      let visited = false;
+      branch.visit((_m, k) => { if (k === key) { visited = true; return true; } return false; });
+      return {
+        read: isReader(state, key, now),
+        write: canWrite(state, key, now),
+        branchMember: branch.member(key) !== undefined,
+        branchVisited: visited,
+      };
     });
     const expiresAtMs = Date.now() + 60_000;
     const admit = await signControlOp(hexToBytes(created.logId), owner.identity, [{
@@ -729,9 +738,9 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
         member: { publicKey: guest.identity.publicKey, wrapKey: guest.wrapKey, reader: true, writer: true, administrator: false, publisher: false, expiresAtMs } },
     }], { authorTimestampMs: BigInt(Date.now()) });
     await syncOps(page.ownerSync, [admit]);
-    expect(await host(guest.identity.publicKey)).toEqual({ read: true, write: true });
+    expect(await host(guest.identity.publicKey)).toEqual({ read: true, write: true, branchMember: true, branchVisited: true });
     await page.advance(120_000);
-    expect(await host(guest.identity.publicKey)).toEqual({ read: false, write: false });
+    expect(await host(guest.identity.publicKey)).toEqual({ read: false, write: false, branchMember: false, branchVisited: false });
     expect((await host(owner.identity.publicKey)).read).toBe(true);
   });
 

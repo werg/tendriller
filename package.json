@@ -60,9 +60,9 @@
     "programs:check": "node scripts/compile-program-sources.mjs --check"
   },
   "devDependencies": {
-    "@chronolog/authority": "file:test/artifacts/chronolog-authority-04b883e5.tgz",
-    "@chronolog/pack": "file:test/artifacts/chronolog-pack-04b883e5.tgz",
-    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-04b883e5.tgz",
+    "@chronolog/authority": "file:test/artifacts/chronolog-authority-ed370e82.tgz",
+    "@chronolog/pack": "file:test/artifacts/chronolog-pack-ed370e82.tgz",
+    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-ed370e82.tgz",
     "@cloudflare/vitest-plugin": "^1.8.1",
     "@cloudflare/workers-types": "^5.20261113.1",
     "@playwright/test": "^1.65.0",
