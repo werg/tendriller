@@ -1,8 +1,8 @@
 import { declaredGroups, partitionGroupReducers } from '@tendriller/core/groups';
 import { createPeersClient } from '@tendriller/core/peers';
 import { createAdmission, initializeHomeAuthority, installPrivateReducers, enrollEarly, isFirstVisit, openPageGenesis } from '@tendriller/core/admission';
-import { receiveBrowserPageFork } from '@tendriller/core/browser-branches';
-import { decodePageFork } from '@tendriller/core/branches';
+import { receiveBrowserPageFork } from '@tendriller/core/browser-forks';
+import { decodePageFork } from '@tendriller/core/forks';
 import { preparePageBlueprint } from '@tendriller/core/blueprint';
 import { authorityRecordBytes } from '@tendriller/core/authority';
 import { publishSeededRelease } from '@tendriller/core/publication';

@@ -10,7 +10,7 @@ export { createSubmissionState } from './helpers/submission-state.mjs';
 export { createOperationView } from './helpers/operation-view.mjs';
 export { mountDevices } from './helpers/devices-view.mjs';
 export { mountHistoryAdmission } from './helpers/admission-view.mjs';
-export { mountPageBranches } from './helpers/branches-view.mjs';
+export { mountPageForks } from './helpers/forks-view.mjs';
 export { mountDiagnosticsPanel, registerLifecycleFlush } from './helpers/diagnostics-panel.mjs';
 export { mountDevTelemetry } from './helpers/dev-telemetry.mjs';
 export { mountGovernanceBanner } from './helpers/governance.mjs';

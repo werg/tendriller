@@ -65,7 +65,7 @@ main{max-width:1200px;margin:0 auto;padding:18px 18px calc(28px + var(--tendril-
 details.devices{background:transparent;border:1px solid transparent;border-radius:12px;padding:6px 10px;transition:background .15s,border-color .15s}
 details.devices[open]{background:var(--surface-1);border-color:var(--border);padding:14px 18px}
 details.devices summary{cursor:pointer;font-weight:600;font-size:.84rem;color:var(--text-secondary);list-style-position:inside}
-#devices,#branches{border:0;padding:8px 0 0;margin:0}
+#devices,#forks{border:0;padding:8px 0 0;margin:0}
 @media(max-width:860px){
  :root{--tab-bar-height:calc(var(--tendril-utility-height,54px) + 18px)}
  .top{backdrop-filter:none;background:var(--bg)}
@@ -102,7 +102,7 @@ details.devices summary{cursor:pointer;font-weight:600;font-size:.84rem;color:va
   <div class="layout"><div class="column" id="main-column"></div><div class="column chat-column" id="chat-column"></div></div>
   <footer class="admin-footer" data-tab="now">
     <details class="devices"><summary>Devices and access</summary><section id="devices"><p role="status">Opening this device…</p></section></details>
-    <details class="devices"><summary>Forks and branches</summary><section id="branches"><p role="status">Opening branch tools…</p></section></details>
+    <details class="devices"><summary>Forks</summary><section id="forks"><p role="status">Opening fork tools…</p></section></details>
   </footer>
 </main>
 <script type="module" src="./page.mjs"></script></body></html>

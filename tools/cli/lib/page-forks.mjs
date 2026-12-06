@@ -68,7 +68,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
   attach,
 } = {}) {
   signal?.throwIfAborted();
-  const { decodePageFork, encodePageFork, forkPage, initializePageFork, initializePageForkPublications, initializePageForkSource } = await import('@tendriller/core/branches');
+  const { decodePageFork, encodePageFork, forkPage, initializePageFork, initializePageForkPublications, initializePageForkSource } = await import('@tendriller/core/forks');
   if (!SLUG.test(targetSlug ?? '') || !['closed', 'open'].includes(mode)) throw fail('invalid_fork_request', 'Use page fork SOURCE NEW-SLUG, optionally --follow-parent or --clean.');
   if (starter === 'clean' && mode !== 'closed') throw fail('invalid_fork_request', '--clean starts a closed copy; it cannot follow the parent.');
   if (keepParentWriters && mode !== 'open') throw fail('invalid_fork_request', '--keep-parent-writers requires --follow-parent.');
@@ -113,7 +113,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
         child = await createApplicationSession({ device, applicationId: page.application.id,
           genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
           ...(prepared.epoch0Key ? { epochKeys: new Map([[0, prepared.epoch0Key]]) } : {}) });
-        await child.initializeBranchKeys(prepared.groupEpochKeys, { operationId: `fork-key-${prepared.originHash}` });
+        await child.initializeForkKeys(prepared.groupEpochKeys, { operationId: `fork-key-${prepared.originHash}` });
         await initializePageForkSource(child, prepared);
         await initializePageForkPublications(child, prepared);
         const facts = await child.exportFacts();
@@ -133,11 +133,11 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
     let notice = { status: 'not-requested' };
     if (announce) {
       try {
-        const registered = await source.registerBranch({ genesisBytes: prepared.genesisBytes, label: request.name }, { operationId: `page-fork-${prepared.logId}` });
+        const registered = await source.registerFork({ genesisBytes: prepared.genesisBytes, label: request.name }, { operationId: `page-fork-${prepared.logId}` });
         const outcome = await registered.materialized({ signal });
         notice = outcome.outcome === 'accepted' ? { status: 'announced', opId: registered.id }
-          : { status: 'rejected', code: outcome.rejectionCode, next: `Enable branching on ${sourcePage.slug} and retry this same fork request.` };
-      } catch (error) { notice = { status: 'failed', code: error.code ?? error.message, next: `The child is initialized. Enable branching on ${sourcePage.slug} and retry this same fork request.` }; }
+          : { status: 'rejected', code: outcome.rejectionCode, next: `Enable forks on ${sourcePage.slug} and retry this same fork request.` };
+      } catch (error) { notice = { status: 'failed', code: error.code ?? error.message, next: `The child is initialized. Enable forks on ${sourcePage.slug} and retry this same fork request.` }; }
     }
     let publication;
     if (publish) {
@@ -157,7 +157,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
 /** A bounded snapshot merge. Future source operations need another explicit merge. A dry run writes nothing. */
 export async function mergeWorkspacePages(workspace, sourceRef, targetRef, { operations, dryRun = false, operationId, attach, signal } = {}) {
   const [{ decodeRecord, encodeRecord }, { mergePages, previewPageMerge }] = await Promise.all([
-    import('@chronolog/peer-session'), import('@tendriller/core/branches'),
+    import('@chronolog/peer-session'), import('@tendriller/core/forks'),
   ]);
   const sourcePage = await workspace.page(sourceRef), targetPage = await workspace.page(targetRef);
   if (sourcePage.id === targetPage.id) throw fail('branch_same_page', 'Choose different source and destination pages.');

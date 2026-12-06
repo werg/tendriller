@@ -29,7 +29,7 @@ A retained event has the same stable identity as its emitted kernel effect. Pinn
 | Pipe / transport | Package | Role and boundary |
 | --- | --- | --- |
 | Full peer session | `@chronolog/peer-session` (`/native`, `/worker`, `/browser`) | Durable local storage (`node:sqlite` / IndexedDB), `TopicKernel`, QuickJS-NG + `sqlite-cas.wasm`, operation journal, signals, chunked content, direct WebRTC + WS relay. |
-| Blind-host control kernel | `@chronolog/peer-session/kernel` + `@chronolog/authority` | Pure `TopicKernel({ blindHostMode: true })` running in Tendriller's Cloudflare Worker Durable Object over *only* public `$*` control operations (`$reducers`, `$admission`, `$seals`, `$keys`, `$publications`, `$mounts`, `$builders`, `$branches`), also extracting `mailboxVerifyKeys` for padded envelopes, `onlog_group_rules` from `$admission.admission.groupPolicy`, committed public execution-state roots and the normalized `admissionSchedule`. The host and every session derive control state through the same `materializeControl`. |
+| Blind-host control kernel | `@chronolog/peer-session/kernel` + `@chronolog/authority` | Pure `TopicKernel({ blindHostMode: true })` running in Tendriller's Cloudflare Worker Durable Object over *only* public `$*` control operations (`$reducers`, `$admission`, `$seals`, `$keys`, `$publications`, `$mounts`, `$builders`, `$forks`), also extracting `mailboxVerifyKeys` for padded envelopes, `onlog_group_rules` from `$admission.admission.groupPolicy`, committed public execution-state roots and the normalized `admissionSchedule`. The host and every session derive control state through the same `materializeControl`. |
 | Host fact sync | `session/host-sync.mjs` (`connectHttpSync` from `@chronolog/peer-session`) + `server/src/sync-store.ts` | One sync-v3 link per session carries every fact to and from the host (`more` continuation; replies report `accepted`, `rejected` and `casRejected` with retryable flags and `unavailable` ids, plus `controlRevision`, `mailboxRevision`, `casWant`; the client keeps permanent refusals as `refused`). Every reconcile merges what it pulled once (`stageHttpSyncFacts`). A busy host answers 429 `sync_busy`. |
 | CAS & derivation mirror | `@chronolog/peer-session/mirror` (`createCasMirrorHandler`, `isServableTree`) | Serves only the public partition at `/_tendril/{cas,derivations,audits,trees}/*`. Derivation claims (Chronolog `SignedClaim`, challengeable by re-derivation) are kept per drv hash and audit claims per audited output hash. CAS writes come only from owners and publishers; trees are served only for the served release (anything else is an inert sandboxed attachment with nosniff and private caching). |
 | Reactive views & draft store | `@chronolog/peer-session` (`createLiveView`, `createViewStore`) | Coherent snapshot reads + separate local drafts and retained operation references. |
@@ -77,7 +77,7 @@ Local operation inspection is asynchronous because a retained receipt can requir
 a CAS read. `chronolog_history` is a local top-level query diagnostic and is empty
 during reductions, assumptions and nested queries. Applications that need a durable
 feed retain it in topic state; see [State models](STATE_MODELS.md) and
-[Page branches](PAGE_BRANCHES.md).
+[Page forks](PAGE_FORKS.md).
 
 ## Build boundaries
 

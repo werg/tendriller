@@ -290,7 +290,7 @@ reducer bindings and starts application state from scratch. The fork transfers
 verified reachable Git objects and refs, rebuilds the destination source index
 under its own content keys, and preserves Git SHAs. Retried source initialization
 reuses the retained import operation identities. Larger repositories beyond the
-bounded handoff use a separate Git export/import; see [page forks](PAGE_BRANCHES.md).
+bounded handoff use a separate Git export/import; see [page forks](PAGE_FORKS.md).
 Further source changes use the fork's Git remotes. Following parent application updates
 keeps the destination log unencrypted and requires a peer to deliver future
 parent operations. With **Try with agent**, the closed page expires after 24

@@ -190,8 +190,8 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
                                                Inspect/audit $seals, irreversibly freeze reducers/paths, or install/tighten $seals.specs verification gates
   simulate <topic> <json> | simulate <updates-json-array>   Dry-run against the current state without signing
   blueprint export [out.json] [--title TEXT] [--no-schema]
-  branches [status|enable|include|close|select] [LOG_HASH] [--operations HASH,HASH] --operation ID
-      Inspect lineage, enable branch admission, or grant/revoke imports on --page
+  forks [status|enable|include|close|select] [LOG_HASH] [--operations HASH,HASH] --operation ID
+      Inspect lineage, enable fork admission, or grant/revoke imports on --page
   definition | publication | publication-history | publication-operation <id> | publication-recover <rev|opId> [dir] | publication-rollback <rev|opId> --operation ID
   content put <file> [--visibility public|private] [--no-dedup] [--type mime] | content get <hash|ref-json> [out]
   publish <directory> [--operation ID] [--entry index.html]
@@ -205,7 +205,7 @@ Chronolog owns signing, exact retry and durable identity. History admission is o
 a timed out waiter preserves its original stored proposal and author timestamp.`;
 
 const sessionCommands = new Set(['self', 'endpoints', 'doctor', 'describe', 'query', 'command', 'command-batch', 'operation', 'retry',
-  'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'mount', 'builders', 'derive', 'admission', 'groups', 'seals', 'simulate', 'blueprint', 'branches', 'content',
+  'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'mount', 'builders', 'derive', 'admission', 'groups', 'seals', 'simulate', 'blueprint', 'forks', 'content',
   'definition', 'publication', 'publication-history', 'publication-operation', 'publication-recover', 'publication-rollback', 'publish']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
 const flagsByCommand = {
@@ -220,7 +220,7 @@ const flagsByCommand = {
   derive: ['wasi'],
   registry: ['name'],
   seals: ['operation', 'author-time', 'wait'], simulate: [], groups: ['registry', 'admin', 'operation', 'author-time', 'wait', 'apply'],
-  admission: ['through', 'kind', 'signer', 'validators', 'threshold', 'effective-after', 'include', 'operation', 'author-time', 'wait'], blueprint: ['title', 'no-schema'], branches: ['operation', 'author-time', 'wait', 'operations'], content: ['visibility', 'no-dedup', 'type'], definition: [], publication: [], 'publication-history': [], 'publication-operation': [],
+  admission: ['through', 'kind', 'signer', 'validators', 'threshold', 'effective-after', 'include', 'operation', 'author-time', 'wait'], blueprint: ['title', 'no-schema'], forks: ['operation', 'author-time', 'wait', 'operations'], content: ['visibility', 'no-dedup', 'type'], definition: [], publication: [], 'publication-history': [], 'publication-operation': [],
   'publication-recover': [], 'publication-rollback': ['operation', 'author-time', 'wait'], publish: ['operation', 'entry'],
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
@@ -238,7 +238,7 @@ const flagsByCommand = {
 const arity = { self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], mount: [0, 3], builders: [0, 3], derive: [1, 1], registry: [1, 2], admission: [0, 2], groups: [0, 3], seals: [0, 2], simulate: [1, 2],
-  blueprint: [1, 2], branches: [0, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
+  blueprint: [1, 2], forks: [0, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
   'publication-operation': [1, 1], 'publication-recover': [1, 2], 'publication-rollback': [1, 1],
   publish: [1, 1], guide: [0, 0], probe: [0, 0], handoff: [2, 2], checkpoint: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
@@ -447,12 +447,12 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       if (flags.clear) return clearPageErrors(workspace, slug ?? null);
       return readPageErrors(workspace, slug ?? null, { limit: flags.limit !== undefined ? intFlag(flags.limit, 'limit') : 50 });
     }
-    if (action === 'fork' && args.length === 3) return (await import('./page-branches.mjs')).forkWorkspacePage(workspace, slug, id, {
+    if (action === 'fork' && args.length === 3) return (await import('./page-forks.mjs')).forkWorkspacePage(workspace, slug, id, {
       name: flags.name, mode: flags['follow-parent'] ? 'open' : 'closed', ...(flags.clean ? { starter: 'clean' } : {}),
       announce: Boolean(flags.announce), keepParentWriters: Boolean(flags['keep-parent-writers']),
       publish: !flags['no-publish'], attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });
-    if (action === 'merge' && args.length === 3) return (await import('./page-branches.mjs')).mergeWorkspacePages(workspace, slug, id, {
+    if (action === 'merge' && args.length === 3) return (await import('./page-forks.mjs')).mergeWorkspacePages(workspace, slug, id, {
       operations: flags.operations, dryRun: Boolean(flags['dry-run']), operationId: flags.operation,
       attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });
@@ -589,8 +589,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     };
     const resolveForkRemotes = async session => {
       try {
-        const { describePageBranches } = await import('@tendriller/core/branches');
-        const info = await describePageBranches(session);
+        const { describePageForks } = await import('@tendriller/core/forks');
+        const info = await describePageForks(session);
         const byLogId = new Map();
         for (const p of await workspace.pages()) {
           const rec = await workspace.page(p.slug).catch(() => null);
@@ -601,7 +601,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           } catch { /* optional */ }
         }
         const remotes = [];
-        for (const b of info?.branches ?? []) {
+        for (const b of info?.forks ?? []) {
           const match = byLogId.get(b.logId);
           if (match && match.slug !== slug) remotes.push({ name: `fork-${match.slug}`, url: match.url });
         }

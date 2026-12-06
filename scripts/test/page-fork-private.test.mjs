@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createApplicationSession, openApplicationDevice, privateGroupTopic, controlFamilyTopic, DEFAULT_KEY_GROUP } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
-import { createPageFork, decodePageFork, encodePageFork, initializePageFork, initializePageForkPublications, initializePageForkSource } from '../../session/branches.mjs';
+import { createPageFork, decodePageFork, encodePageFork, initializePageFork, initializePageForkPublications, initializePageForkSource } from '../../session/forks.mjs';
 import { openPrivateRelease, publishPrivateRelease } from '../../session/private-publication.mjs';
 import { createSourceRepo, defaultGitIdentity } from '../../contract/source.mjs';
 
@@ -33,7 +33,7 @@ async function fixture(t) {
     const child = await createApplicationSession({ device: target, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
       epochKeys: new Map([[0, prepared.epoch0Key]]) });
     t.after(() => child.close());
-    await child.initializeBranchKeys(prepared.groupEpochKeys, { operationId: `fork-key-${prepared.originHash}` });
+    await child.initializeForkKeys(prepared.groupEpochKeys, { operationId: `fork-key-${prepared.originHash}` });
     return child;
   };
   return { source, target, targetStore, fork, open };
@@ -42,7 +42,7 @@ async function fixture(t) {
 test('modern private page forks select encrypted bindings and seals without publishing omitted code or state', async t => {
   const f = await fixture(t);
   assert.deepEqual(Object.keys(f.source.topic('$reducers').topics).filter(topic => !topic.startsWith('$')), []);
-  await assert.rejects(f.fork({ topics: ['keep'], mode: 'open' }), { code: 'BRANCH_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY' });
+  await assert.rejects(f.fork({ topics: ['keep'], mode: 'open' }), { code: 'FORK_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY' });
   await assert.rejects(f.fork({ topics: ['keep'], privateLog: false }), { code: 'PAGE_FORK_PRIVATE_REDUCERS_REQUIRE_ENCRYPTION' });
   const prepared = await f.fork({ topics: ['keep'] });
   const child = await f.open(prepared);

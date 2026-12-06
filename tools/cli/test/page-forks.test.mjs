@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { copyForkSource, selectedOperationIds } from '../lib/page-branches.mjs';
+import { copyForkSource, selectedOperationIds } from '../lib/page-forks.mjs';
 import { runSessionCommand } from '../lib/session.mjs';
 import { parseArgs } from '../lib/args.mjs';
 
@@ -54,20 +54,20 @@ test('source copying refuses symlinks instead of following them into another wor
 test('branch selection submits exact original hashes with a stable operation id and never includes the whole branch', async () => {
   const calls = [], logId = 'aa'.repeat(32), opId = 'bb'.repeat(32);
   const operation = { async inspect() { return { operationId: 'approve' }; } };
-  const session = { async setBranchStatus(input, options) { calls.push({ input, options }); return operation; } };
-  assert.deepEqual(await runSessionCommand({ session }, 'branches', ['select', logId], { operation: 'approve', operations: `${opId},${opId}` }), { operationId: 'approve' });
+  const session = { async setForkStatus(input, options) { calls.push({ input, options }); return operation; } };
+  assert.deepEqual(await runSessionCommand({ session }, 'forks', ['select', logId], { operation: 'approve', operations: `${opId},${opId}` }), { operationId: 'approve' });
   assert.deepEqual(calls, [{ input: { action: 'select', logId, opIds: [opId] }, options: { operationId: 'approve' } }]);
-  await assert.rejects(runSessionCommand({ session }, 'branches', ['select', logId], { operations: opId }), /stable operation/);
+  await assert.rejects(runSessionCommand({ session }, 'forks', ['select', logId], { operations: opId }), /stable operation/);
   assert.equal(calls.length, 1);
 });
 
 test('merge previews the real atomic outcome and retries its retained selection without importing later source edits', async () => {
   const { createApplicationSession, createLogGenesis, openApplicationDevice } = await import('@chronolog/peer-session');
   const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
-  const { mergeWorkspacePages } = await import('../lib/page-branches.mjs');
+  const { mergeWorkspacePages } = await import('../lib/page-forks.mjs');
   const root = await mkdtemp(join(tmpdir(), 'tendril-merge-retained-'));
   const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const genesis = await createLogGenesis({ creator: { publicKey: owner.identity.publicKey }, privateLog: false, enableBranches: true,
+  const genesis = await createLogGenesis({ creator: { publicKey: owner.identity.publicKey }, privateLog: false, enableForks: true,
     imports: { '@test/counter': 'export default { reduce(s, tx) { return { ok: true, state: (s || 0) + tx.payload.add }; } };' },
     topics: { counter: { module: '@test/counter', initialState: 0 } } });
   const target = await createApplicationSession({ device: owner, genesis: genesis.genesisBytes, casNodes: genesis.casNodes });
@@ -78,7 +78,7 @@ test('merge previews the real atomic outcome and retries its retained selection 
     source = await createApplicationSession({ device: sourceDevice, genesis: branch.genesisBytes, casNodes: branch.casNodes });
     const put = async (add, operationId) => (await source.submit({ operationId, updates: [{ topic: 'counter', input: { add } }], awaitMaterialized: true }));
     const one = await put(1, 'one'), two = await put(2, 'two');
-    assert.equal((await (await target.registerBranch({ genesisBytes: branch.genesisBytes })).materialized()).outcome, 'accepted');
+    assert.equal((await (await target.registerFork({ genesisBytes: branch.genesisBytes })).materialized()).outcome, 'accepted');
     const pages = { source: { id: 'source-page', slug: 'source' }, target: { id: 'target-page', slug: 'target' } };
     const workspace = { paths: { secret: join(root, 'private') }, async page(ref) { return pages[ref]; } };
     const attaches = [];
@@ -92,7 +92,7 @@ test('merge previews the real atomic outcome and retries its retained selection 
     await assert.rejects(readFile(join(root, 'private', 'merge-intents')), { code: 'ENOENT' });
     assert.equal(denied.preview.simulation.ok, false);
     assert.equal(target.topic('counter'), 0);
-    assert.equal((await (await target.setBranchStatus({ action: 'include', logId: source.logId })).materialized()).outcome, 'accepted');
+    assert.equal((await (await target.setForkStatus({ action: 'include', logId: source.logId })).materialized()).outcome, 'accepted');
     const reviewed = await mergeWorkspacePages(workspace, 'source', 'target', { dryRun: true, attach });
     assert.equal(reviewed.preview.simulation.ok, true, JSON.stringify(reviewed.preview.simulation));
     assert(reviewed.preview.simulation.changedTopics.includes('counter'));

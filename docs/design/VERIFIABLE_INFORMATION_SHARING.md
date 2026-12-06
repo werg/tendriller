@@ -104,7 +104,7 @@ These are starting points, not a requirement to preserve current internal interf
 
 ### Observation correctness
 
-Let `G_B` identify B's genesis and any verified branch ancestry; `H` be a finite committed set of source facts; and `D` be a closed collection of required code, CAS, control, and upstream observation dependencies. Let `V` identify the exact replay semantics, including runtime, limits, and cryptographic suites.
+Let `G_B` identify B's genesis and any verified fork ancestry; `H` be a finite committed set of source facts; and `D` be a closed collection of required code, CAS, control, and upstream observation dependencies. Let `V` identify the exact replay semantics, including runtime, limits, and cryptographic suites.
 
 Define:
 

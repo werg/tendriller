@@ -223,7 +223,7 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert(reports.some(value => value.state === 'fixture_opened' && value.hostPage === `${fake.origin}/api/agent/pages/${PAGE}`));
   const self = JSON.parse((await tendril(directory, ['--page', 'notes', 'self'])).stdout);
   assert.equal(self.identity.publicKey, opened.publicKey); assert.equal(self.mode, 'attach'); assert.equal(self.applicationId, opened.applicationId);
-  const branches = JSON.parse((await tendril(directory, ['--page', 'notes', 'branches', 'status'])).stdout);
+  const branches = JSON.parse((await tendril(directory, ['--page', 'notes', 'forks', 'status'])).stdout);
   assert.equal(branches.depth, 0, 'the native attachment exposes the real page lineage');
   const applied = JSON.parse((await tendril(directory, ['--page', PAGE, 'command', 'add', '"from the terminal"', '--operation', 'first', '--wait', 'materialized'])).stdout);
   assert.equal(applied.stored, true); assert.equal(applied.materialized.outcome, 'accepted');
@@ -236,17 +236,17 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   const workspace = await openWorkspace({ root: directory });
   const attached = await attachPage(workspace, 'notes');
   try {
-    const enabled = await attached.session.enableBranches({ operationId: 'native-enable-branches' });
+    const enabled = await attached.session.enableForks({ operationId: 'native-enable-branches' });
     assert.equal((await enabled.materialized()).outcome, 'accepted');
     const child = await attached.session.fork({ label: 'Native fork' });
     assert.equal(child.parentLogId, branches.logId);
-    const notice = await attached.session.registerBranch({ genesisBytes: child.genesisBytes }, { operationId: 'native-fork-notice' });
+    const notice = await attached.session.registerFork({ genesisBytes: child.genesisBytes }, { operationId: 'native-fork-notice' });
     const outcome = await notice.materialized();
     assert.equal(outcome.outcome, 'accepted', JSON.stringify(outcome));
     assert.equal(notice.operationId, attached.session.scopeOperationId('native-fork-notice'));
     assert.equal((await attached.session.operations.get('native-fork-notice')).id, notice.id);
-    const history = await attached.session.exportBranchHistory();
-    assert.equal(history.opIds.length, 1, 'export includes the authored application change, not the branch notice');
+    const history = await attached.session.exportForkHistory();
+    assert.equal(history.opIds.length, 1, 'export includes the authored application change, not the fork notice');
   } finally { await attached.detach(); }
   const watched = await tendril(directory, ['watch', '--events', '--timeout', '2']).catch(error => error);
   const batch = JSON.parse(watched.stdout.trim().split('\n')[0]);

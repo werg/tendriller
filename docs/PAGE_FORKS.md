@@ -2,7 +2,7 @@
 
 A page fork is a real Chronolog descendant with its own page URL, publication,
 owner policy and encryption keys. Its identity is the original log hash followed
-by a Merkle chain of signed branch origins. The origin can rewrite state, including
+by a Merkle chain of signed fork origins. The origin can rewrite state, including
 control policy. Tendriller preserves the application and resets page ownership,
 publication authority and envelope keys for the new page.
 
@@ -28,7 +28,7 @@ page fork for application data and verifiable ancestry.
 ## Fork in the browser
 
 The Notes, Inventory, Knowledge, Session and Call starter pages include a
-**Forks and branches** panel. Open the source as its signed-in page owner, enter a
+**Forks** panel. Open the source as its signed-in page owner, enter a
 name, then choose **Copy current data** or **Start clean (keep app and source)**
 under **Starting data**. **Parent changes** defaults to **Independent copy**;
 choosing **Copy that can receive this page’s later changes** requires current
@@ -73,7 +73,7 @@ or `follow` (copy state and admit later parent operations; exactly the open mode
 A closed copy (`state` or `clean`) is an encrypted log. A following fork keeps the
 parent log's encryption mode so it can accept original signed operations.
 Hidden private reducer topics currently support closed state and clean copies.
-Following them is rejected with `BRANCH_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY`:
+Following them is rejected with `FORK_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY`:
 their names cannot be placed in the public admission allowlist. Publicly named
 application topics retain the existing explicit follow behavior.
 
@@ -109,7 +109,7 @@ child and can admit the owner's browser with the child's keys.
 | `--clean` | A closed copy that keeps the source and reducer bindings and resets application state. |
 | `--follow-parent` | Copy the same checkpointed state and also admit later parent operations under the child’s rules. |
 | `--keep-parent-writers` | With `--follow-parent`, explicitly grant current parent contributors writer-only roles. Needs an administrator of the source. |
-| `--announce` | Submit a branch notice in the parent after the child initializes. |
+| `--announce` | Submit a fork notice in the parent after the child initializes. |
 | `--no-publish` | Prepare the child and local source; publish later with `tendril page publish NEW-SLUG`. |
 
 The exact private intent is retained before initialization. Repeat the same
@@ -225,14 +225,14 @@ and checkpoint profile supply the minimal state needed by replay and admission.
 
 ## Register and review branches
 
-New pages have the standard branch registry. To enable it explicitly on a page
+New pages have the standard fork registry. To enable it explicitly on a page
 whose controls do not yet bind it, use the panel's **Enable branch announcements**
 action or:
 
 ```sh
-tendril --page notes branches enable --operation enable-branches-v1 --wait materialized
+tendril --page notes forks enable --operation enable-branches-v1 --wait materialized
 tendril page fork notes notes-experiment --name "Notes experiment" --announce
-tendril --page notes branches status
+tendril --page notes forks status
 ```
 
 `enable` installs the standard branch reducer and its state-sensitive target
@@ -265,7 +265,7 @@ selection can therefore correctly preview as rejected.
 Approve and merge two exact original operations from an announced child:
 
 ```sh
-tendril --page notes branches select CHILD_LOG_HASH \
+tendril --page notes forks select CHILD_LOG_HASH \
   --operations OP_HASH_ONE,OP_HASH_TWO --operation approve-notes-changes --wait materialized
 tendril page merge notes-experiment notes \
   --operations OP_HASH_ONE,OP_HASH_TWO --operation import-notes-changes
@@ -285,9 +285,9 @@ another delivery, even when policy already permits them.
 Persistent admission is a separate choice:
 
 ```sh
-tendril --page notes branches include CHILD_LOG_HASH --operation include-notes-branch --wait materialized
+tendril --page notes forks include CHILD_LOG_HASH --operation include-notes-branch --wait materialized
 tendril page merge notes-experiment notes --operation merge-notes-branch-current
-tendril --page notes branches close CHILD_LOG_HASH --operation stop-notes-branch --wait materialized
+tendril --page notes forks close CHILD_LOG_HASH --operation stop-notes-branch --wait materialized
 ```
 
 `close` blocks subsequent imports; it does not undo accepted changes. Chronolog's
@@ -309,7 +309,7 @@ parent is not registered as a descendant of its own child.
 
 ## Public APIs and custom pages
 
-`@tendriller/core/branches` exports:
+`@tendriller/core/forks` exports:
 
 | API | Purpose |
 | --- | --- |
@@ -322,20 +322,20 @@ parent is not registered as a descendant of its own child.
 | `initializePageForkSource(session, prepared)` | Restore the retained verified source graph with child content keys and exact retry identities. |
 | `initializePageForkPublications(session, prepared)` | Re-encrypt and publish the retained private UI with child keys, preserving exact retries. |
 | `initializePageFork({store, peers, applicationId, prepared, publicOps, casNodes})` | Retain exact target bytes and freshly authored key/publication CAS, initialize with bounded public records and cache the confirmed genesis. |
-| `describePageBranches(session)` | Return lineage, registry status and target policy. |
+| `describePageForks(session)` | Return lineage, registry status and target policy. |
 | `previewPageMerge(source, {opIds})` | Verify selected original operations and export their exact reachable history graph for destination preview/import. |
 
-The CLI in `tools/cli/lib/page-branches.mjs` shows native composition. Create the
+The CLI in `tools/cli/lib/page-forks.mjs` shows native composition. Create the
 child session from the prepared bytes/CAS, call
-`initializeBranchKeys(prepared.groupEpochKeys)`, `initializePageForkSource` and
+`initializeForkKeys(prepared.groupEpochKeys)`, `initializePageForkSource` and
 `initializePageForkPublications`, then export facts for host initialization.
 The copied application state already covers its source history; no historical
 operations need reapplying. Close the temporary device before the resident agent opens it.
 Host account access and Chronolog membership are separate authorities.
 
-`@tendriller/core/browser-branches` supplies the concrete browser provider,
+`@tendriller/core/browser-forks` supplies the concrete browser provider,
 recipient Worker handoff and source Worker extensions. The authenticated host
-allocation endpoint is `POST /_tendril/branches`, with
+allocation endpoint is `POST /_tendril/forks`, with
 `{requestId, name, mode, announce, keepParentWriters, starter?, lifetime?}`. It
 accepts no private state. Same-request retries return the same allocated
 application identity; an uncertain dispatch is reconciled by that identity (an
@@ -348,9 +348,9 @@ lock and copies the publication by content hash.
 All starter templates mount this panel with the real provider:
 
 ```js
-import { mountPageBranches } from './shared/helpers/branches-view.mjs';
+import { mountPageForks } from './shared/helpers/forks-view.mjs';
 
-const panel = mountPageBranches({
+const panel = mountPageForks({
   root: document.querySelector('#branches'),
   session,
   configuration,
@@ -360,13 +360,13 @@ const panel = mountPageBranches({
 A custom app can replace `onFork(request)` and provide
 `openSource(logId) -> {session, close()}` for reviewing readable source branches.
 With that source opener, the panel supports exact-hash approval, atomic preview
-and selected merge. Browser source discovery is explicit; a branch notice is not
+and selected merge. Browser source discovery is explicit; a fork notice is not
 a URL, a credential, or access to that source's private data. The built-in panels
 provide fork creation, lineage and admission management; cross-page merge access
 is supplied by a custom provider or the workspace CLI.
 
-Chronolog's lower-level APIs include `fork`, `branchInfo`, `enableBranches`,
-`registerBranch`, `setBranchStatus`, `setLogTargets`, `exportBranchOperations`,
-`exportBranchHistory`, `previewBranchMerge`, `includeHistory`, `cherryPick` and
-`mergeBranch`. Fork/history export over an owner attachment require its
+Chronolog's lower-level APIs include `fork`, `forkInfo`, `enableForks`,
+`registerFork`, `setForkStatus`, `setLogTargets`, `exportForkOperations`,
+`exportForkHistory`, `previewForkMerge`, `includeHistory`, `cherryPick` and
+`mergeFork`. Fork/history export over an owner attachment require its
 `replication` capability; independently restricted attachments need that grant.

@@ -1,7 +1,7 @@
 // Cross-origin browser forks exchange public device keys and recipient-encrypted
 // packages. Source and target Workers retain all plaintext state and epoch keys.
 import { decodeRecord, encodeRecord, unsealRecipientBox } from '@chronolog/peer-session';
-import { decodePageFork, encodePageFork, forkPage } from './branches.mjs';
+import { decodePageFork, encodePageFork, forkPage } from './forks.mjs';
 import { assertValid } from '../contract/index.mjs';
 
 const PROTOCOL = 'tendriller/page-fork/v1';
@@ -55,7 +55,7 @@ export async function receiveBrowserPageFork({ configuration, device, metadata, 
   const key = receivedKey(configuration.applicationId, handoff.requestId);
   const cached = await device.store.get(key);
   if (cached) return decodePageFork(cached);
-  if (configuration.forkReceiverPresent !== true) throw failure('PAGE_FORK_SOURCE_REQUIRED', 'Return to the source page’s Forks and branches panel and retry this fork. Keep that page open until transfer completes.');
+  if (configuration.forkReceiverPresent !== true) throw failure('PAGE_FORK_SOURCE_REQUIRED', 'Return to the source page’s Forks panel and retry this fork. Keep that page open until transfer completes.');
   const channel = new BroadcastChannel(channelName(configuration.applicationId, handoff.requestId));
   const keys = { type: 'keys', publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey,
     hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts,
@@ -87,7 +87,7 @@ export async function receiveBrowserPageFork({ configuration, device, metadata, 
 }
 
 /** Source Worker extension: exact private intent, target-owned creator, sealed transfer. */
-export function browserBranchExtensions({ session, opened }) {
+export function browserForkExtensions({ session, opened }) {
   const inflight = new Map();
   const prepare = async request => {
     if (!requestId(request?.requestId) || !HEX.test(request.applicationId ?? '') || !SIGNING.test(request.publicKey ?? '') ||
@@ -132,7 +132,7 @@ export function browserBranchExtensions({ session, opened }) {
         if (!retained) throw failure('PAGE_FORK_INTENT_MISSING');
         const record = decodeRecord(retained), prepared = decodePageFork(record.bytes);
         if (prepared.logId !== input.logId) throw failure('PAGE_FORK_IDENTITY_MISMATCH');
-        const op = await session.registerBranch({ genesisBytes: prepared.genesisBytes, label: record.request.name }, { operationId: `page-fork-${prepared.logId}` });
+        const op = await session.registerFork({ genesisBytes: prepared.genesisBytes, label: record.request.name }, { operationId: `page-fork-${prepared.logId}` });
         return op.materialized();
       }
       if (name === 'page.branch.result') {
@@ -159,7 +159,7 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
     if (!popup) throw failure('PAGE_FORK_POPUP_BLOCKED', 'Allow this page to open the new fork in another tab, then retry.');
     let allocated;
     try {
-      const response = await fetcher(new URL('branches', base), { method: 'POST', credentials: 'same-origin',
+      const response = await fetcher(new URL('forks', base), { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
       allocated = await response.json();
       if (!response.ok) throw failure(allocated.error?.code ?? 'PAGE_FORK_ALLOCATION_FAILED', allocated.error?.message ?? 'The host could not allocate the fork.');
@@ -193,7 +193,7 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
               // package. A later failed retry must never relabel a sent intent.
               if (error && typeof error === 'object') {
                 error.canStartAnotherCopy = !prepared && !transferStarted.has(request.requestId) &&
-                  ['PAGE_FORK_RESOURCE_REKEY_REQUIRED', 'BRANCH_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY'].includes(error.code);
+                  ['PAGE_FORK_RESOURCE_REKEY_REQUIRED', 'FORK_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY'].includes(error.code);
               }
               throw error;
             }

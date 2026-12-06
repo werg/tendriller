@@ -103,11 +103,11 @@ const agent = createAgentSuggestions(session);
 
 // ─────────────────────────────────────────────── shell + system tools
 const system = mountSheet({
-  path: '/system', title: id => ({ devices: 'Devices & access', branches: 'Versions of this page', diagnostics: 'Diagnostics', install: 'Use it offline', developer: 'Developer details' }[id] ?? 'Settings'),
+  path: '/system', title: id => ({ devices: 'Devices & access', forks: 'Versions of this page', diagnostics: 'Diagnostics', install: 'Use it offline', developer: 'Developer details' }[id] ?? 'Settings'),
   render(id, body) {
     const copy = {
       devices: ['Who can open this pantry, and on which devices.', 'Templates mount mountDevices() here: invite someone, link your phone, remove a lost laptop.'],
-      branches: ['Try changes without disturbing everyone else.', 'Templates mount mountPageBranches() here.'],
+      forks: ['Try changes without disturbing everyone else.', 'Templates mount mountPageForks() here.'],
       diagnostics: ['If something feels off, this is where to look.', 'Templates mount mountDiagnosticsPanel() here, collapsed by default.'],
       install: ['Add the pantry to your home screen; it works without a connection.', 'Templates offer the install prompt here.'],
       developer: ['Protocol facts for the curious: operation IDs, keys, raw records.', 'Raw values belong here and nowhere else.'],
@@ -121,7 +121,7 @@ const shell = mountAppShell(document.body, {
   menu: [
     { section: 'This page' },
     { label: 'Devices & access', hint: 'Invite people, link devices', icon: 'devices', run: () => system.open('devices') },
-    { label: 'Versions', hint: 'Branches and drafts', icon: 'branch', run: () => system.open('branches') },
+    { label: 'Versions', hint: 'Branches and drafts', icon: 'branch', run: () => system.open('forks') },
     { label: 'Use it offline', icon: 'download', run: () => system.open('install') },
     '-',
     { section: 'Behind the scenes' },

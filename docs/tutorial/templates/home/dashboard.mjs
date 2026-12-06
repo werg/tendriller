@@ -10,7 +10,7 @@ import { attachHomeSharingResponder } from '@tendriller/core/home-sharing';
 import { createSourceRepo } from '@tendriller/core/source';
 import { openHomeRecoveryDialog } from '@tendriller/kit/helpers/home-recovery';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
-import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
+import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountDiagnosticsPanel } from '@tendriller/kit/helpers/diagnostics-panel';
 import { attachHomeUnlockResponder } from '@tendriller/kit/helpers/home-unlock';
 import { mountRecoveryPanel } from '@tendriller/kit/ui/recovery-panel';
@@ -209,7 +209,7 @@ function buildShellMenu(origin) {
   const items = [
     { section: 'This Home' },
     { label: 'Devices & access', hint: 'Invite people, add your phone, passkeys', icon: 'devices', run: () => systemSheet.open('devices') },
-    { label: 'Page forks & lineage', hint: 'Fork or inspect branch history', icon: 'branch', run: () => systemSheet.open('branches') },
+    { label: 'Page forks & lineage', hint: 'Fork or inspect fork history', icon: 'branch', run: () => systemSheet.open('forks') },
   ];
   if (origin) {
     items.push(
@@ -237,7 +237,7 @@ const shell = mountAppShell(document.body, {
   menu: buildShellMenu(''),
 });
 
-const systemTitles = { devices: 'Devices & access', authority: 'Access to connected pages', branches: 'Page forks & lineage', diagnostics: 'Diagnostics' };
+const systemTitles = { devices: 'Devices & access', authority: 'Access to connected pages', forks: 'Page forks & lineage', diagnostics: 'Diagnostics' };
 const systemSheet = mountSheet({
   path: '/system',
   title: id => systemTitles[id] || 'Home settings',
@@ -259,8 +259,8 @@ const systemSheet = mountSheet({
         if (eagerAuthorityHost.parentNode === body) body.removeChild(eagerAuthorityHost);
       };
     }
-    if (id === 'branches') {
-      const handle = mountPageBranches({ root: body, session, pageUrl: configuration?.page_url || location.href, configuration });
+    if (id === 'forks') {
+      const handle = mountPageForks({ root: body, session, pageUrl: configuration?.page_url || location.href, configuration });
       return () => handle?.close?.();
     }
     if (id === 'diagnostics') {

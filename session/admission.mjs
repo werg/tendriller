@@ -323,7 +323,7 @@ export async function createPageGenesis({
   agentGrant = DEFAULT_AGENT_GRANT, subject = 'device', authority = undefined, authorityPolicy = undefined, outbox = undefined, groupPolicy = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
   signalPolicy = 'writers', minClientVersion = undefined,
   privateReducerSeed: suppliedPrivateSeed, homeGovernance,
-  fuel = undefined, limits = undefined, runtime, interpretation, executionEnvironment, consensus, wasmModule, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
+  fuel = undefined, limits = undefined, runtime, interpretation, executionEnvironment, consensus, wasmModule, imports, privateImports, packages, bundle, enableMounts, enableForks = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!SIGNING.test(identity?.publicKey ?? '') || !WRAP.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
@@ -450,7 +450,7 @@ export async function createPageGenesis({
     ...(consensus === undefined ? {} : { consensus }),
     ...(governance || authorityPolicy === undefined ? {} : {authority:authorityPolicy}),
     ...(governance || outbox === undefined ? {} : {outbox}),
-    enableBranches,
+    enableForks,
     fuel: fuelTier,
     ...(limits === undefined ? {} : { limits }),
     ...(hostAttested

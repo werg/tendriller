@@ -1,4 +1,4 @@
-import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
+import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend, createLiveView } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -27,7 +27,7 @@ if (params.title) { $('#page-title').textContent = params.title; document.title 
 $('#page-goal').textContent = params.goal ?? ''; $('#page-goal').hidden = !params.goal;
 if (params.chat === false) $('#chat-tab').hidden = true;
 
-let session, attachment, live, devices, pageBranches, chat, presence, closeTicker;
+let session, attachment, live, devices, pageForks, chat, presence, closeTicker;
 let sending = Promise.resolve(), syncStatus = null, shown = null, viewProblem = false;
 const command = (name, input) => {
   if (!session) return Promise.reject(Error('This device is still opening its local copy.'));
@@ -234,7 +234,7 @@ async function connect() {
       $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
-    pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
+    pageForks = mountPageForks({ root: $('#forks'), session, configuration });
     live = createLiveView(adoptedSnapshotReads(session), deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}.`; } });
     live.subscribe(render);
     watchPresence();
@@ -252,7 +252,7 @@ route();
 closeTicker = tickRelativeTimes();
 void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) render(saved); });
 let shutDown = false;
-function shutdown() { if (shutDown) return; shutDown = true; closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageBranches?.close(); void attachment?.detach().catch(() => {}); }
+function shutdown() { if (shutDown) return; shutDown = true; closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
 window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().catch(() => {}); });
 window.tendril?.local?.onClose?.(shutdown);

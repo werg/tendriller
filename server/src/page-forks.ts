@@ -1,5 +1,5 @@
 /**
- * The browser fork panel's allocation (`POST _tendril/branches`): a retained, retryable fork
+ * The browser fork panel's allocation (`POST _tendril/forks`): a retained, retryable fork
  * intent over `allocateFork`. All state and key transfer stays between browser devices.
  *
  * The source's authority lock covers only the intent bookkeeping; the allocation (account,
@@ -74,7 +74,7 @@ function admitIntent(t: Tendril, accountId: string): void {
   if (total >= FORK_INTENTS_PER_PAGE) throw new HttpError(429, 'fork_intent_limit', 'This page has too many fork requests in progress. Try again later.');
 }
 
-export async function handlePageBranches(t: Tendril, req: Request, principal: Principal): Promise<Response> {
+export async function handlePageForks(t: Tendril, req: Request, principal: Principal): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   const openPublicSource = t.db.get<boolean>('open_readers', false);
   const isOwner = principal.kind === 'page' && Boolean(principal.accountId) && allows(principal, 'page.owner');

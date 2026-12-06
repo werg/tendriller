@@ -13,11 +13,11 @@ import {
   type ApplicationSession,
 } from '@chronolog/peer-session';
 import { decodeEncryptedEnvelope, encodeEncryptedEnvelope, encryptedEnvelopeDigest, MemoryBytesStore } from '@chronolog/peer-session/kernel';
-import { createPageFork, initializePageFork } from '../../session/branches.mjs';
+import { createPageFork, initializePageFork } from '../../session/forks.mjs';
 import type { AuthorityClient, HostApplication } from '../../contract/authority.mjs';
 import { createTestPage } from './public-fixture';
 import { syncPullAll, syncRequest } from './sync-v3';
-import { FORK_INTENT_TTL, FORK_INTENTS_PER_ACCOUNT, handlePageBranches } from '../src/page-branches';
+import { FORK_INTENT_TTL, FORK_INTENTS_PER_ACCOUNT, handlePageForks } from '../src/page-forks';
 
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json() as T & { error?: { code?: string; message?: string } };
@@ -97,10 +97,10 @@ it('initializes an open page fork from its signed origin and relays original par
       managedSigner: owner.identity, managedWrapKey: owner.wrapKey });
     child = await createApplicationSession({ device, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
       epochKeys: new Map([[0, prepared.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
-    await child.initializeBranchKeys(prepared.groupEpochKeys, { operationId: 'child-key' });
+    await child.initializeForkKeys(prepared.groupEpochKeys, { operationId: 'child-key' });
     expect((await child.query('notes')).value).toEqual({ example: 'PRIVATE_PARENT_BRANCH_VALUE' });
     await (await peer.command('notes:set', { key: 'later', value: 'PRIVATE_LATER_PARENT_VALUE' }, { operationId: 'later-parent-change' })).materialized();
-    await child.followOperations(await peer.exportBranchOperations());
+    await child.followOperations(await peer.exportForkOperations());
     expect((await child.query('notes')).value).toEqual({ example: 'PRIVATE_PARENT_BRANCH_VALUE', later: 'PRIVATE_LATER_PARENT_VALUE' });
     expect(child.isWriter(parentWriter.identity.publicKey)).toBe(true);
     expect(child.isReader(parentWriter.identity.publicKey)).toBe(false);
@@ -141,7 +141,7 @@ it('initializes an open page fork from its signed origin and relays original par
 
 it('retains one owner allocation across retries, copies public UI only and refuses changed or cross-origin requests', async () => {
   const handle = await create();
-  const endpoint = `${handle.page_url}_tendril/branches`;
+  const endpoint = `${handle.page_url}_tendril/forks`;
   const headers = { ...ownerHeaders(handle.page_url), 'Content-Type': 'application/json' };
   const send = (body: object, extra: Record<string, string> = {}) => req(endpoint, { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body) });
   const metadata = await json<HostApplication>(await req(`${handle.page_url}_tendril/application`));
@@ -204,7 +204,7 @@ it('retains one owner allocation across retries, copies public UI only and refus
 
 it('bounds fork intents per account, expires them, and only names a routed page origin as the handoff source', async () => {
   const handle = await create();
-  const endpoint = `${handle.page_url}_tendril/branches`;
+  const endpoint = `${handle.page_url}_tendril/forks`;
   const headers = { ...ownerHeaders(handle.page_url), 'Content-Type': 'application/json' };
   const send = (body: object) => req(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
   const metadata = await json<HostApplication>(await req(`${handle.page_url}_tendril/application`));
@@ -249,7 +249,7 @@ it('bounds fork intents per account, expires them, and only names a routed page 
     const spoofed = await inDO(handle.id, async t => {
       const principal = { kind: 'page' as const, name: 'owner', role: 'owner' as const, accountId: handle.account!, linkId: 'l_main', sessionHash: null };
       try {
-        await handlePageBranches(t, new Request('https://tendril.internal/page', { method: 'POST',
+        await handlePageForks(t, new Request('https://tendril.internal/page', { method: 'POST',
           headers: { 'x-tendril-origin': 'https://attacker.example', Origin: 'https://attacker.example', 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...base, requestId: 'spoofed-origin-request' }) }), principal);
         return null;
@@ -266,7 +266,7 @@ it('lets only the owner carry parent writers into a fork', async () => {
     const principal = { kind: 'page' as const, name: 'visitor', role: 'guest' as const, accountId: 'acct_some_visitor', linkId: 'l_main', sessionHash: null };
     const origin = new URL(handle.page_url).origin;
     try {
-      await handlePageBranches(t, new Request('https://tendril.internal/page', { method: 'POST',
+      await handlePageForks(t, new Request('https://tendril.internal/page', { method: 'POST',
         headers: { 'x-tendril-origin': origin, Origin: origin, 'Content-Type': 'application/json' },
         body: JSON.stringify({ requestId: 'visitor-keeps-writers', name: 'Mine', mode: 'open', starter: 'follow', announce: false, keepParentWriters: true }) }), principal as any);
       return null;

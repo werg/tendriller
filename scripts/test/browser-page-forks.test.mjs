@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createApplicationSession, openApplicationDevice, unsealRecipientBox } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from '../../session/admission.mjs';
-import { decodePageFork } from '../../session/branches.mjs';
-import { browserBranchExtensions, createBrowserPageForkProvider, openForkHandoffReceiver, receiveBrowserPageFork } from '../../session/browser-branches.mjs';
+import { decodePageFork } from '../../session/forks.mjs';
+import { browserForkExtensions, createBrowserPageForkProvider, openForkHandoffReceiver, receiveBrowserPageFork } from '../../session/browser-forks.mjs';
 
 const protocol = 'tendriller/page-fork/v1';
 const hostKey = 'bb'.repeat(1952), targetId = 'cc'.repeat(32), accounts = ['owner-account'];
@@ -26,7 +26,7 @@ async function sourceFixture() {
     epochKeys: new Map([[0, genesis.epoch0Key]]) });
   await session.rotateEpoch({ newEpochKey: genesis.epoch0Key });
   assert.equal((await (await session.command('notes:set', { key: 'private', value: 'PRIVATE_BROWSER_FORK_VALUE' })).materialized()).outcome, 'accepted');
-  return { device, genesis, session, extensions: browserBranchExtensions({ session, opened: { peers: {
+  return { device, genesis, session, extensions: browserForkExtensions({ session, opened: { peers: {
     async application() { return { hostAttestationKey: hostKey, admissionAccounts: accounts }; },
   } } }) };
 }
@@ -73,7 +73,7 @@ test('browser Workers transfer an exact private fork only to the target-owned de
       wrapKey: stranger.wrapKey.publicKey, hostKey, accounts, mode: 'closed', name: 'My fork' }]), { code: 'PAGE_FORK_INTENT_MISMATCH' });
     child = await createApplicationSession({ device: target, applicationId: targetId, genesis: branch.genesisBytes,
       casNodes: branch.casNodes, epochKeys: new Map([[0, branch.epoch0Key]]) });
-    await child.initializeBranchKeys(branch.groupEpochKeys);
+    await child.initializeForkKeys(branch.groupEpochKeys);
     assert.deepEqual((await child.query('notes')).value, { private: 'PRIVATE_BROWSER_FORK_VALUE' });
     const original = await f.extensions.call('page.branch.result', [{ requestId }]);
     assert.equal(original.logId, child.logId);
@@ -126,7 +126,7 @@ test('browser provider validates the returned page and ignores messages from oth
     const provider = createBrowserPageForkProvider({ session, configuration: { page_url: 'https://source.example/page/', applicationId: 'ee'.repeat(32) },
       openWindow: () => popup,
       async fetch(url, options) {
-        assert.equal(url.href, 'https://source.example/page/_tendril/branches');
+        assert.equal(url.href, 'https://source.example/page/_tendril/forks');
         assert.deepEqual(JSON.parse(options.body), request);
         return Response.json({ id: 'abcdefghijkl', name: request.name, page_url: 'https://target.example/page/', application: { id: targetId },
           forkHandoff: { requestId, parentLogId: parent, mode: 'closed', sourceOrigin: view.location.origin, label: request.name, keepParentWriters: false, lifetime: 'ad_hoc', starter: 'state' } });
@@ -151,7 +151,7 @@ test('browser provider validates the returned page and ignores messages from oth
   } finally { globalThis.window = previous; }
 });
 
-for (const code of ['PAGE_FORK_RESOURCE_REKEY_REQUIRED', 'BRANCH_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY']) {
+for (const code of ['PAGE_FORK_RESOURCE_REKEY_REQUIRED', 'FORK_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY']) {
   test(`browser provider identifies ${code} only before any encrypted transfer`, async () => {
     const previous = globalThis.window, view = fakeWindow('https://source.example'); globalThis.window = view;
     const request = { requestId: 'fork-rejected-preparation', name: 'A different copy', mode: 'closed', starter: 'state', announce: false, keepParentWriters: false };

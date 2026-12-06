@@ -110,8 +110,8 @@ function scopedOperationId(applicationId, bindingId, value, publication = false)
 // Chronolog adds an authoring method missing here; any other method's `operationId` option is
 // scoped too (by default, wherever it appears).
 export const OWNER_OPERATION_OPTIONS = Object.freeze({
-  enableBranches: 0, setLogTargets: 1, registerBranch: 1, setBranchStatus: 1,
-  initializeBranchKeys: 1, cherryPick: 1, mergeBranch: 1, includeHistory: 1,
+  enableForks: 0, setLogTargets: 1, registerFork: 1, setForkStatus: 1,
+  initializeForkKeys: 1, cherryPick: 1, mergeFork: 1, includeHistory: 1,
   updateReducers: 0, updatePrivateReducers: 0, publishRelease: 0, installPackage: 1, mountLog: 2,
   seal: 0, setKeysPolicy: 1, quarantine: 1, rotateEpoch: 0, rotateTreeEpoch: 0, rotateWrapKey: 0,
   setupSocialRecovery: 0, requestSocialRecovery: 0, approveSocialRecovery: 1,

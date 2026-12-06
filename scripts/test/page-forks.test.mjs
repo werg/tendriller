@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createApplicationSession, decodeRecord, decodeSignedOperation, inspectBranch, openApplicationDevice, verifySignedOperation } from '@chronolog/peer-session';
+import { createApplicationSession, decodeRecord, decodeSignedOperation, inspectFork, openApplicationDevice, verifySignedOperation } from '@chronolog/peer-session';
 import { MemoryBytesStore, computeCasHash, replayBlindHostControl } from '@chronolog/peer-session/kernel';
 import { createPageGenesis, openPageGenesis } from '../../session/admission.mjs';
-import { controlDependencies, createPageFork, followParent, forkPage, initializePageFork, mergePages, validatePageFork, previewPageMerge } from '../../session/branches.mjs';
+import { controlDependencies, createPageFork, followParent, forkPage, initializePageFork, mergePages, validatePageFork, previewPageMerge } from '../../session/forks.mjs';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 
 const app = 'ab'.repeat(32), hostKey = 'cd'.repeat(1952);
@@ -31,7 +31,7 @@ test('page fork preserves state and Merkle ancestry while resetting target contr
   let child;
   try {
     const fork = await f.create({ label: 'Experiment' });
-    const info = inspectBranch(fork.genesisBytes);
+    const info = inspectFork(fork.genesisBytes);
     assert.equal(info.parentLogId, f.parent.logId);
     assert.equal(info.rootLogId, f.parent.logId);
     assert.equal(info.depth, 1);
@@ -51,7 +51,7 @@ test('page fork preserves state and Merkle ancestry while resetting target contr
       managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey });
     child = await createApplicationSession({ device: target, genesis: fork.genesisBytes, casNodes: fork.casNodes,
       epochKeys: new Map([[0, fork.epoch0Key]]) });
-    await child.initializeBranchKeys(fork.groupEpochKeys, { operationId: 'initialize-fork' });
+    await child.initializeForkKeys(fork.groupEpochKeys, { operationId: 'initialize-fork' });
     assert.deepEqual(child.topic('value'), { value: 'PRIVATE_FORK_VALUE_98234' });
     assert.deepEqual(f.source.topic('value'), { value: 'PRIVATE_FORK_VALUE_98234' });
     assert.throws(() => validatePageFork({ ...fork, parentLogId: 'ee'.repeat(32) }), { code: 'PAGE_FORK_IDENTITY_MISMATCH' });
@@ -71,11 +71,11 @@ test('closed forks of a public page can keep their new application writes encryp
   } finally { await f.source.close(); }
 });
 
-test('open page branches grant only parent application topics and preview retains original signed identity', async () => {
+test('open page forks grant only parent application topics and preview retains original signed identity', async () => {
   const f = await fixture({ privateLog: false });
   try {
     const fork = await f.create({ mode: 'open' });
-    assert.equal(inspectBranch(fork.genesisBytes).sourceCheckpoint.derivation.runtime, 'chronolog/replay/v1');
+    assert.equal(inspectFork(fork.genesisBytes).sourceCheckpoint.derivation.runtime, 'chronolog/replay/v1');
     const rule = fork.genesis.initialTopics.$admission.logTargets.sources[0];
     assert.equal(rule.logId, f.parent.logId);
     assert(rule.topics.includes('value'));
@@ -133,7 +133,7 @@ test('fork bootstrap carries freshly created TreeKEM nodes and bounds unrelated 
       managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey });
     child = await createApplicationSession({ device, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
       epochKeys: new Map([[0, prepared.epoch0Key]]) });
-    await child.initializeBranchKeys(prepared.groupEpochKeys);
+    await child.initializeForkKeys(prepared.groupEpochKeys);
     await child.rotateEpoch();
     const facts = await child.exportFacts();
     const before = new Set(prepared.casNodes.map(node => node.hash));
@@ -190,7 +190,7 @@ for (const privateLog of [false, true]) test(`fork bootstrap reads only needed e
       managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey });
     child = await createApplicationSession({ device, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
       ...(privateLog ? { epochKeys: new Map([[0, prepared.epoch0Key]]) } : {}) });
-    if (privateLog) await child.initializeBranchKeys(prepared.groupEpochKeys);
+    if (privateLog) await child.initializeForkKeys(prepared.groupEpochKeys);
     const control = await child.submit({ visibility: 'public', operationId: 'first-child-control', updates: [{
       topic: '$admission', input: { action: 'setMember', member: child.topic('$admission').members[device.identity.publicKey] },
     }] });
@@ -298,7 +298,7 @@ test('a dry-run merge leaves the target unchanged', async () => {
     assert.deepEqual(after.value, before.value);
     assert.equal(after.facts.publicOps.length, before.facts.publicOps.length);
     assert.equal(after.facts.encryptedEnvelopes.length, before.facts.encryptedEnvelopes.length);
-    // Chronolog's previewBranchMerge itself stores the content-addressed replay history it
+    // Chronolog's previewForkMerge itself stores the content-addressed replay history it
     // simulates (unreferenced CAS, no state); mergePages imports no source history for a dry run.
     await assert.rejects(mergePages(f.source, child, {}), { code: 'PAGE_MERGE_OPERATION_REQUIRED' });
   } finally { await child?.close(); await f.source.close(); }

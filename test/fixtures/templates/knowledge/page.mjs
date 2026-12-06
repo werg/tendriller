@@ -1,4 +1,4 @@
-import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
+import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -33,7 +33,7 @@ const viewKey = liveViewKey('knowledge');
 const readDraft = (k, fb) => { try { return local.readDraft(k) ?? fb; } catch { return fb; } };
 const writeDraft = (k, v) => { try { local.writeDraft(v, k); } catch { /* storage closed */ } };
 
-let session, attachment, live, devices, pageBranches, govBanner, hostedMcp, offChange, agent = null, me = null;
+let session, attachment, live, devices, pageForks, govBanner, hostedMcp, offChange, agent = null, me = null;
 let canWrite = false, canReadPersonal = false, syncStatus = null, lastSnapshot = null, members = [], openError = null, retryNotice = '';
 // Plaintext of sealed bodies this device opened (null: not in that private circle).
 const opened = new Map();
@@ -93,7 +93,7 @@ const shell = mountAppShell(document.body, {
   menu: [
     { section: 'This memory' },
     { label: 'Devices & access', hint: 'Invite people, add your phone', icon: 'devices', run: () => system.open('devices') },
-    { label: 'Versions & branches', hint: 'Try changes on a copy', icon: 'branch', run: () => system.open('branches') },
+    { label: 'Versions & forks', hint: 'Try changes on a copy', icon: 'branch', run: () => system.open('forks') },
     '-', { section: 'Behind the scenes' },
     { label: 'How search works', hint: 'Words, meaning, and privacy', icon: 'info', run: () => system.open('search') },
   ],
@@ -326,7 +326,7 @@ function newCircle(form) {
 // ───────────────────────────────────────── system sheets
 const SYSTEM = {
   devices: ['Devices & access', 'Who can open this memory, and on which devices.'],
-  branches: ['Versions & branches', 'Try changes on a copy, then bring them back.'],
+  forks: ['Versions & forks', 'Try changes on a copy, then bring them back.'],
   search: ['How search works', 'Everything runs inside this page, on your device.'],
 };
 let autoOpenedDevices = false;
@@ -481,7 +481,7 @@ try {
   hostedMcp = enableHostedMcp({ session, label: 'Knowledge & AI memory' });
   devices = mountDevices({ root: $('#devices'), session, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
     onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });
-  pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
+  pageForks = mountPageForks({ root: $('#forks'), session, configuration });
   session.onStatus?.(status => {
     const changed = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
     syncStatus = status;
@@ -503,7 +503,7 @@ try {
   collection.setError({ title: 'Couldn’t open your memory', detail: 'Nothing is lost. This is usually a hiccup; try again.', retry: () => location.reload() });
 }
 let shutDown = false;
-function shutdown() { if (shutDown) return; shutDown = true; offChange?.(); live?.close(); devices?.close(); pageBranches?.close(); govBanner?.destroy(); hostedMcp?.close(); agent?.destroy?.(); void attachment?.detach().catch(() => {}); }
+function shutdown() { if (shutDown) return; shutDown = true; offChange?.(); live?.close(); devices?.close(); pageForks?.close(); govBanner?.destroy(); hostedMcp?.close(); agent?.destroy?.(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { if (!event.persisted) shutdown(); });
 // A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
 window.tendril?.local?.onClose?.(shutdown);

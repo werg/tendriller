@@ -32,7 +32,7 @@ async function fixture(privateLog: boolean) {
 }
 
 async function importSelected(parent: ApplicationSession, child: ApplicationSession, opIds: string[]) {
-  const history = await child.exportBranchHistory({ opIds, includeControl: true });
+  const history = await child.exportForkHistory({ opIds, includeControl: true });
   await parent.mergeFacts({ publicOps: [], encryptedEnvelopes: [], casNodes: history.casNodes, retentions: [], evidence: [] });
   const inclusion = await parent.includeHistory({ historyRef: history.historyRef });
   expect((await inclusion.materialized()).outcome).toBe('accepted');
@@ -103,7 +103,7 @@ it('relays application-only public history without treating it as control, and r
       { topic: '$admission', input: { action: 'setMember', member: { publicKey: 'ad'.repeat(1952), reader: true, writer: false, administrator: false } } },
     ], awaitMaterialized: true });
     expect((await control.materialized()).outcome).toBe('accepted');
-    const history = await f.child.exportBranchHistory({ opIds: [app.id, control.id], includeControl: true });
+    const history = await f.child.exportForkHistory({ opIds: [app.id, control.id], includeControl: true });
     // Bypass the honest SDK's one-partition authoring guard to exercise the
     // transport boundary with a valid signature over a mixed manifest.
     const signed = await signOperationCore({ version: 1, logId: hexToBytes(f.parent.logId), author: hexToBytes(f.signer.publicKey),

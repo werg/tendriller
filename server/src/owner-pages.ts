@@ -200,7 +200,7 @@ export interface ForkAllocation {
   name?: string;
   /** Retained before dispatch so a retried allocation finds its page (`findAllocatedPage`). */
   applicationId?: string;
-  /** Browser state transfer: the target opens with this handoff (page-branches.ts). */
+  /** Browser state transfer: the target opens with this handoff (page-forks.ts). */
   handoff?: Record<string, unknown>;
 }
 

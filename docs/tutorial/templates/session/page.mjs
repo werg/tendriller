@@ -1,4 +1,4 @@
-import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
+import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 // Session companion page: the agent's status, tasks, burn-down, key points, timeline,
 // charts, machine metrics, artifacts and decisions from one coherent snapshot, plus chat and
 // voice (mountConnectedAgentChat) and quick actions that reach the running session.
@@ -36,7 +36,7 @@ if (params.title) { $('#page-title').textContent = params.title; document.title 
 $('#page-goal').textContent = params.goal ?? ''; $('#page-goal').hidden = !params.goal;
 if (!layout.includes('chat')) $('#chat-tab').hidden = true;
 
-let session, attachment, live, devices, pageBranches, chat, presence, closeTicker;
+let session, attachment, live, devices, pageForks, chat, presence, closeTicker;
 let current = null, sending = Promise.resolve();
 // The latest session status and live snapshot: the first result renders at once (on a first visit,
 // the adopted snapshot), marked "Syncing…" and with no empty claims until this device is current.
@@ -186,7 +186,7 @@ async function connect() {
       $('#connection').title = `${status.connectedPeers} connected peers. Saving never waits for the network.`;
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
-    pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
+    pageForks = mountPageForks({ root: $('#forks'), session, configuration });
     live = createLiveView(session, deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
     live.subscribe(render);
     watchPresence();
@@ -204,7 +204,7 @@ route();
 closeTicker = tickRelativeTimes();
 void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) render(saved); });
 let shutDown = false;
-function shutdown() { if (shutDown) return; shutDown = true; closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageBranches?.close(); void attachment?.detach().catch(() => {}); }
+function shutdown() { if (shutDown) return; shutDown = true; closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
 window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().catch(() => {}); });
 window.tendril?.local?.onClose?.(shutdown);

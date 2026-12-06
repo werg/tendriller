@@ -14,7 +14,7 @@ import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrin
 import { canReadBranch, isAdministrator, principalKeys, publicationsBranches, resolveBranchDelivery } from "./control/state";
 import { readControlState } from "./control/replay";
 import { handleManagement } from "./management";
-import { handlePageBranches } from './page-branches';
+import { handlePageForks } from './page-forks';
 import { handleHistoryHead, handleHistorySegment } from './history-archive';
 import { currentIconRaster, iconRasterResponse, iconRasterTag, resolvedIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, pageIconUrl, resolvePageIcon, resolvedSvgResponse } from "./page-icon";
@@ -206,7 +206,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const res = await handleApplication(t, req, principal);
     return principal.openPublic && (m === "GET" || m === "HEAD") ? withPublicCors(res) : res;
   }
-  if (sub === 'branches') return handlePageBranches(t, req, principal);
+  if (sub === 'forks') return handlePageForks(t, req, principal);
   // The page-origin form of the owner's lifecycle actions (page-lifecycle.ts): its lifetime, and `keep`.
   if ((sub === 'lifecycle' && m === 'GET') || (sub === 'lifecycle/keep' && m === 'POST')) {
     if (!allows(principal, 'page.owner') || !principal.accountId) throw new HttpError(403, 'owner_required', 'Only the page owner can change its lifetime.');

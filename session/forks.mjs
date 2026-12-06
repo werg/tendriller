@@ -1,6 +1,6 @@
-// Page branching stays on an admitted participant. The host receives only the
-// public, verifiable branch origin and public CAS; private state stays encrypted.
-import { bytesToHex, decodeLogGenesis, decodeRecord, decodeSignedOperation, encodeLogGenesis, encodeRecord, inspectBranch, isApplicationTopic, selfIdentifiedGroupOf, verifySignedOperation, controlFamilyTopic } from '@chronolog/peer-session';
+// Page forking stays on an admitted participant. The host receives only the
+// public, verifiable fork origin and public CAS; private state stays encrypted.
+import { bytesToHex, decodeLogGenesis, decodeRecord, decodeSignedOperation, encodeLogGenesis, encodeRecord, inspectFork, isApplicationTopic, selfIdentifiedGroupOf, verifySignedOperation, controlFamilyTopic } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
 import { createPageGenesis } from './admission.mjs';
 
@@ -32,7 +32,7 @@ export async function createPageFork(source, {
   if (!['closed', 'open'].includes(mode)) throw failure('PAGE_BRANCH_MODE_INVALID', 'Choose closed or open.');
   if (keepParentWriters && mode !== 'open') throw failure('PAGE_BRANCH_POLICY_INVALID', 'Retaining parent writers requires follow-parent mode.');
   if (!SIGNING.test(source.identity?.publicKey ?? '') || !SIGNING.test(creatorPublicKey ?? '') || !WRAP.test(wrapKey ?? '')) throw failure('PAGE_FORK_IDENTITY_REQUIRED');
-  const info = await source.branchInfo();
+  const info = await source.forkInfo();
   const view = await source.readView();
   const privateRegistries = new Map(), privatePublications = new Map();
   let reducers, sourceKeys, sourceRoster, expectedStateRoot, effectiveBindings, selectedBindings;
@@ -70,7 +70,7 @@ export async function createPageFork(source, {
     throw failure('PAGE_BRANCH_OWNER_REQUIRED', 'Only an administrator of the source page can keep its writers in a fork.');
   }
   if (!reducers?.topics || !reducers.imports || !HEX.test(expectedStateRoot ?? '')) throw failure('PAGE_FORK_SOURCE_INVALID');
-  if (mode === 'open' && selectedBindings.some(([topic]) => !Object.hasOwn(reducers.topics, topic))) throw failure('BRANCH_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY', 'Following hidden private topics requires an encrypted target policy. Choose a closed state or clean fork.');
+  if (mode === 'open' && selectedBindings.some(([topic]) => !Object.hasOwn(reducers.topics, topic))) throw failure('FORK_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY', 'Following hidden private topics requires an encrypted target policy. Choose a closed state or clean fork.');
   const sourceTopics = selectedBindings.filter(([, binding]) => binding.module === 'chronolog/source' && binding.export === 'sourceRepo').map(([topic]) => topic);
   // Source Git objects live outside its SQL cells. Rebuild that repository from
   // verified Git objects, using destination content keys and the same Git SHAs.
@@ -357,7 +357,7 @@ export async function forkPage(source, target, { mode = 'closed', starter = mode
  */
 export async function followParent(parent, child, { opIds, signal } = {}) {
   signal?.throwIfAborted();
-  const [childInfo, parentInfo] = await Promise.all([child.branchInfo(), parent.branchInfo()]);
+  const [childInfo, parentInfo] = await Promise.all([child.forkInfo(), parent.forkInfo()]);
   if (childInfo.parentLogId !== parentInfo.logId || childInfo.mode !== 'open') throw failure('PAGE_BRANCH_NOT_FOLLOWING', 'The target is not a following fork of this page.');
   const view = await parent.readView();
   let roster;
@@ -365,7 +365,7 @@ export async function followParent(parent, child, { opIds, signal } = {}) {
   const now = Date.now();
   const current = new Set((roster?.members ?? []).filter(member => (member.writer || member.administrator) &&
     (member.expiresAtMs === undefined || member.expiresAtMs === null || Number(member.expiresAtMs) > now)).map(member => member.publicKey));
-  const operations = await parent.exportBranchOperations(opIds === undefined ? {} : { opIds });
+  const operations = await parent.exportForkOperations(opIds === undefined ? {} : { opIds });
   const followed = [], dropped = [];
   for (const bytes of operations) {
     const { core, opId } = await verifySignedOperation(decodeSignedOperation(bytes));
@@ -386,14 +386,14 @@ export async function mergePages(source, target, { opIds, dryRun = false, operat
   signal?.throwIfAborted();
   if (!dryRun && (typeof operationId !== 'string' || !operationId)) throw failure('PAGE_MERGE_OPERATION_REQUIRED', 'A merge needs a stable operation identity.');
   const chosen = selection ?? await previewPageMerge(source, { opIds });
-  const destination = await describePageBranches(target);
+  const destination = await describePageForks(target);
   if (!chosen.rows.length) return { dryRun, source: chosen.source, destination, operations: [], result: [] };
   if (dryRun) {
-    const preview = await target.previewBranchMerge({ operations: chosen.operations }, operationId ? { operationId } : {});
+    const preview = await target.previewForkMerge({ operations: chosen.operations }, operationId ? { operationId } : {});
     return { dryRun: true, source: chosen.source, destination, operations: chosen.rows, preview };
   }
   await target.mergeFacts({ casNodes: chosen.history.casNodes, publicOps: [], encryptedEnvelopes: [], retentions: [], evidence: [] });
-  const result = await target.mergeBranch({ operations: chosen.operations, ...(opIds ? { opIds } : {}) }, { operationId });
+  const result = await target.mergeFork({ operations: chosen.operations, ...(opIds ? { opIds } : {}) }, { operationId });
   return { dryRun: false, source: chosen.source, destination, operations: chosen.rows, result };
 }
 
@@ -403,7 +403,7 @@ export function validatePageFork(prepared) {
       !HEX.test(prepared.rootLogId ?? '') || !HEX.test(prepared.originHash ?? '') || !['closed', 'open'].includes(prepared.mode) ||
       !(prepared.genesisBytes instanceof Uint8Array) || !Array.isArray(prepared.casNodes)) throw failure('PAGE_FORK_INVALID');
   const genesis = decodeLogGenesis(prepared.genesisBytes);
-  const lineage = inspectBranch(prepared.genesisBytes);
+  const lineage = inspectFork(prepared.genesisBytes);
   if (!lineage.depth || ['logId', 'parentLogId', 'rootLogId', 'originHash', 'mode'].some(key => lineage[key] !== prepared[key])) throw failure('PAGE_FORK_IDENTITY_MISMATCH');
   if (genesis.privateLog && (!(prepared.epoch0Key instanceof Uint8Array) || prepared.epoch0Key.length !== 32)) throw failure('PAGE_FORK_KEY_REQUIRED');
   if (!prepared.groupEpochKeys || typeof prepared.groupEpochKeys !== 'object' || Object.values(prepared.groupEpochKeys).some(key => !(key instanceof Uint8Array) || key.length !== 32)) throw failure('PAGE_FORK_KEY_REQUIRED');
@@ -625,18 +625,18 @@ async function forkBootstrap(genesis, nodes, operations, { wasmModule, sqliteWas
 }
 
 /** A small, serializable lineage/registry model for page UI and CLI. */
-export async function describePageBranches(session) {
-  const lineage = await session.branchInfo();
-  const registry = await session.topic('$branches');
+export async function describePageForks(session) {
+  const lineage = await session.forkInfo();
+  const registry = await session.topic('$forks');
   const admission = await session.topic('$admission');
   const reducers = await session.topic('$reducers');
-  const branches = Object.values(registry?.branches ?? {}).sort((a, b) => String(a.logId).localeCompare(String(b.logId)));
-  return { ...lineage, enabled: Boolean(reducers?.topics?.$branches), branches, logTargets: admission?.logTargets ?? null };
+  const forks = Object.values(registry?.forks ?? {}).sort((a, b) => String(a.logId).localeCompare(String(b.logId)));
+  return { ...lineage, enabled: Boolean(reducers?.topics?.$forks), forks, logTargets: admission?.logTargets ?? null };
 }
 
 /** Review source operation identities before selecting an import. No mutation. */
 export async function previewPageMerge(source, { opIds } = {}) {
-  const operations = await source.exportBranchOperations({ ...(opIds === undefined ? {} : { opIds }) });
+  const operations = await source.exportForkOperations({ ...(opIds === undefined ? {} : { opIds }) });
   const rows = await Promise.all(operations.map(async bytes => {
     const { core, opId } = await verifySignedOperation(decodeSignedOperation(bytes));
     return { opId: bytesToHex(opId), operationId: core.operationId,
@@ -646,6 +646,6 @@ export async function previewPageMerge(source, { opIds } = {}) {
   }));
   // Export only this exact selection's reachable graph. Unrelated private CAS
   // from the source must not travel to the receiving page during a review.
-  const history = await source.exportBranchHistory({ opIds: rows.map(row => row.opId) });
-  return { source: await source.branchInfo(), operations, rows, history };
+  const history = await source.exportForkHistory({ opIds: rows.map(row => row.opId) });
+  return { source: await source.forkInfo(), operations, rows, history };
 }

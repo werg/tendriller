@@ -156,7 +156,7 @@ async function createHomeCluster(t) {
       },
     ],
     privateLog: true,
-    enableBranches: true,
+    enableForks: true,
     fuel: 'metered',
     admission: {
       hostKey: hostId.publicKey,
