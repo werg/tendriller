@@ -262,9 +262,14 @@ Neither Chronolog nor Tendriller forces a single governance model. `TopicKernel`
 
 Home declares `homeGovernance` alongside its domain bindings. Browser and CLI initialization compile the selected controller policy, self-authorized outbox, and Home admission guards into one genesis. The admission program composes the standard pinned programs and imports them by immutable references; its closed binding is sealed alongside `$authority` and `$outbox`. Generic helpers reject a custom admission program combined with implicit governance. Stewardship limits membership, application writes, and messaging. Explicitly appointing the same key as a controller grants governance endorsement power without granting writer or administrator privileges; the outer authority wrapper ensures its accepted endorsements match the pinned interpretation. Home's private `homeAccess` component exposes the same named `prepare`, `activate`, `abort`, `entry`, and `list` contract through its friendly command/query aliases; descriptor versions use stable logical effect identity so a retry cannot strand a prepared bridge.
 
-## Pinned interpretation and portable blueprints
+## Pinned interpretation, fast-path modes and portable blueprints
 
-Pages may choose a pinned interpretation with `createPageGenesis({ privateLog: false, interpretation: { module, export, config }, imports })`; `openPageGenesis`, agent initialization, and browser configuration pass the same contract through. The interpreter derives command selection, execution order, and immutable `ctx.views` from the exact authenticated input cut. Its code, named export, configuration, and genesis import bindings are part of the page's identity. On private pages, the interpreter receives only facts for its authorized application scope. Its context remains isolated from other private groups and from public control; blind hosts execute the public control view without learning private application history.
+Pages may choose a pinned interpretation with `createPageGenesis({ privateLog: false, interpretation: { module, export, mode, primary, config }, imports })`; `openPageGenesis`, agent initialization, and browser configuration pass the same contract through. Three algebraic modes share the same `TopicKernel`:
+- **`mode: 'order-key'`** (default for `chronological`): pure per-fact `orderKey(fact, ctx)` returns a canonical sort-key tuple (or `null` to omit), cached O(1) per `opId` with incremental insertion, suffix-only rewinds, and checkpoint folding. Setting `primary: 'authorTimestampMs'` prepends `fact.authorTimestampMs` and qualifies for `stability: 'prefix'`.
+- **`mode: 'append-only'`** (built-in `chronolog/interpretation:settlementOrder` or custom `orderBatch(facts, ctx)`): height-monotonic SMR batch ordering where each settled height strictly appends after earlier heights with zero settled rewinds, O(1) incremental batching, checkpoint folding, and `stability: 'prefix'`.
+- **`mode: 'derive'`**: general full-cut retrospective interpreter (`stability: 'membership'`).
+
+Its code, named export, mode, configuration, and genesis import bindings are part of the page's identity. On private pages, the interpreter receives only facts for its authorized application scope. Its context remains isolated from other private groups and from public control; blind hosts execute the public control view without learning private application history.
 
 `exportPageBlueprint(session)` captures public application code, the interpreter's complete static dependency graph, runtime manifest, execution limits, and optional empty SQL schema/RLS at one verified revision. The v2 format retains canonical CAS nodes, including reached standard modules and package dependencies. It carries no application rows, signed operations, admission roster, or encryption keys. A page with hidden program bindings refuses export by default. Choose **Include private source and configuration** in the Forks and branches panel, pass `includePrivatePrograms: true` to the SDK, or use CLI `--include-private-programs` to intentionally share those programs. Source and configuration can themselves contain secrets; review the resulting file before sharing it. Import preserves the original public/private placement of code, bindings, and imports. An imported blueprint creates a fresh log with a new creator and keys while preserving the pinned program bindings. An interpreter and current application that bind the same alias to different code must first use separately packaged dependencies; the exporter reports that conflict instead of choosing one version.
 
@@ -276,22 +281,22 @@ The default local-first interpretation orders by `(signed authorTimestampMs, aut
 
 For optimistic concurrency, `createGuardedTx(session, options)` records what a command read and submits the operation with those assumptions: `readRow` / `readSql` / `readQuery` capture `row_matches` / `based_on_row` assumptions, `requireTopicUnchanged(topic)`, `requireOwnHistory()` and `requireOp(opId, kind)` add explicit ones, and `addSqlPrecondition` / `addSqlPostcondition` attach SQL checks. When a late earlier operation invalidates an assumption, the guarded operation rejects without committing mutations, or accepts an explicit conflict-recording alternative with `onFailed: 'record_conflict'`. Every replica evaluates the same chosen alternative.
 
-## Optional source settlement and external effects
+## Optional partition-scoped settlement and external effects
 
-Pages remain eventually consistent unless their creator explicitly supplies a
-`consensus` contract at genesis (`--consensus <json>`) or activates one monotonically
-after genesis via `session.admission.activateConsensus(seed)` (write-once in `$admission`;
-cannot be downgraded or removed once active). The standard configuration is
-`{scope:'log', members:[publicKey], threshold:1}` for a deliberately selected single
-authority; a larger committee or a custom pinned verifier belongs to the same
-admission and evidence path. It does not create another application owner or another
-history. Local saves and ordinary views do not wait for settlement.
+Pages remain eventually consistent unless their creator explicitly supplies one or more disjoint
+`consensus` contracts at genesis (`--consensus <json>`) or activates them monotonically
+after genesis via `session.admission.activateConsensus(seed)` (write-once per scope in `$admission`;
+cannot overlap, downgrade, or be removed once active). Scopes can cover `'public'`, `'log'`, a
+public topic partition (`{ kind: 'topics', topics: ['ledger', 'effects'] }` with kernel-enforced
+read/write isolation so open topics like `notes` keep collaborating freely), or an encrypted key
+group on a private log (`{ kind: 'group', group }`). It does not create another application owner
+or another history. Local saves and ordinary views do not wait for settlement.
 
 Use **`$admission.schedule`** when you only want periodic author-time checkpoints
 (`signed-frontier`, `member-quorum`, `optimistic-challenge`, etc.). Use **`consensus` +
 `executionEnvironment: 'on-log'`** when you need continuous input settlement (via a
-Raft/BFT driver or quorum certificates), `session.settledReadView()`, or prefix-stable
-irreversible external effects (`effectReleaseProgram` + `createSessionEffects` +
+Raft/BFT driver or quorum certificates), `session.settledReadView({ scope })`, or prefix-stable
+irreversible external effects (`effectReleaseProgram` + `createSessionEffects(session, { scope })` +
 `createEffectDispatcher` from `@tendriller/core/collaboration/effects`).
 
 ```js

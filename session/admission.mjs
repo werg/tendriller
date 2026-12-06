@@ -12,6 +12,7 @@ import { HOME_INITIALIZATION_DOMAIN, homeAuthorityPolicy, homeInitializationPayl
 // atomically via `session.admitMember(...)` (which updates `$admission` AND seals
 // HPKE lockboxes into `$keys` in one public-control operation).
 import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, normalizeGroupDeclaration } from './groups.mjs';
+import { isSealedEffectTopicBinding } from '@chronolog/peer-session/effects';
 import {
   authorityCommandId, authorityPolicyOf, outboxPolicyOf, bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
   decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, isValidSemver, operationIdDigest,
@@ -366,11 +367,8 @@ export async function createPageGenesis({
   if (usePrivateReducers) {
     const pubTop = {};
     const privTop = {};
-    const isPublicEffectTopic = seed =>
-      Boolean(seed && typeof seed === 'object' && seed.export === 'effects' && seed.closedImports === true &&
-        typeof seed.module === 'string' && seed.module.startsWith('cas:'));
     for (const [name, seed] of Object.entries(resolvedTopics ?? {})) {
-      if (name.startsWith('$') || isPublicEffectTopic(seed)) pubTop[name] = seed;
+      if (name.startsWith('$') || isSealedEffectTopicBinding(seed)) pubTop[name] = seed;
       else privTop[name] = seed;
     }
     // Keep any import or package referenced (directly or transitively) by a public `$*` control

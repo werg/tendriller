@@ -2,7 +2,7 @@ import { normalizeConsensusContract } from '@chronolog/peer-session/settlement';
 // Canonical blueprint bytes and structure, shared by hosts and participant owners.
 // This module verifies metadata and CAS content; it never evaluates program code.
 import { checkRuntimeManifestCompatibility, normalizeJsonValue } from '@chronolog/peer-session';
-import { decodeCasNode, hashCasNode, STANDARD_MODULE_IMPORTS, contentResourceHashes } from '@chronolog/peer-session/kernel';
+import { decodeCasNode, hashCasNode, STANDARD_MODULE_IMPORTS, contentResourceHashes, normalizeInterpretationBinding } from '@chronolog/peer-session/kernel';
 export const BLUEPRINT_FORMAT = 'tendriller-page-blueprint/v2';
 export const BLUEPRINT_IMPORT_BODY_BYTES = 48 * 1024 * 1024;
 export const BLUEPRINT_CAS_LIMITS = Object.freeze({ maxNodes: 4096, maxBytes: 32 * 1024 * 1024 });
@@ -44,18 +44,20 @@ export function validatePageBlueprint(blueprint) {
   const compatibility = checkRuntimeManifestCompatibility(reducers.runtime);
   if (!compatibility.ok) throw failure('BLUEPRINT_RUNTIME_UNSUPPORTED', compatibility.reason);
   const binding = blueprint.interpretation;
-  if (!record(binding) || !CAS_REF.test(binding.module ?? '') || !/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/u.test(binding.export ?? '') ||
-      Object.keys(binding).some(key => !['module', 'export', 'config', 'fuel'].includes(key))) invalid('Blueprint requires an exact pinned interpretation binding.');
-  if (binding.module === STANDARD_MODULE_IMPORTS['chronolog/interpretation'] && binding.export === 'authorityChronological') {
+  if (!record(binding)) invalid('Blueprint requires an exact pinned interpretation binding.');
+  let normalizedBinding;
+  try { normalizedBinding = normalizeInterpretationBinding(binding); } catch { invalid('Blueprint requires an exact pinned interpretation binding.'); }
+  if (!CAS_REF.test(normalizedBinding.module ?? '')) invalid('Blueprint requires an exact pinned interpretation binding.');
+  if (normalizedBinding.module === STANDARD_MODULE_IMPORTS['chronolog/interpretation'] && normalizedBinding.export === 'authorityChronological') {
     throw failure('BLUEPRINT_AUTHORITY_COMPOSITION', 'A controller authority interpretation requires its complete governance composition. Use a participant fork, or prepare a separate template page with explicitly configured new governance.');
   }
-  if (binding.config !== undefined) normalizeJsonValue(binding.config);
-  if(binding.fuel!==undefined&&binding.fuel!=='inherit'&&!(record(binding.fuel)&&(
-    binding.fuel.mode==='unmetered'&&Object.keys(binding.fuel).length===1||
-    binding.fuel.mode==='metered'&&Object.keys(binding.fuel).length===2&&Number.isSafeInteger(binding.fuel.max)&&binding.fuel.max>0)))invalid('Invalid pinned interpretation fuel policy.');
   if(blueprint.executionEnvironment!==undefined&&blueprint.executionEnvironment!=='on-log')invalid('Invalid immutable execution environment.');
+  const consensusList = blueprint.consensus === undefined ? [] : (Array.isArray(blueprint.consensus) ? blueprint.consensus : [blueprint.consensus]);
   if(blueprint.consensus!==undefined){
-    try{normalizeConsensusContract(blueprint.consensus);}catch{invalid('Blueprint consensus requires a complete pinned verifier and configuration.');}
+    if(Array.isArray(blueprint.consensus)&&blueprint.consensus.length===0)invalid('Blueprint consensus list cannot be empty.');
+    for(const entry of consensusList){
+      try{normalizeConsensusContract(entry);}catch{invalid('Blueprint consensus requires a complete pinned verifier and configuration.');}
+    }
   }
   if (!record(blueprint.limits) || ['maxFuel', 'maxMemoryBytes', 'maxTopicStateBytes', 'maxUpdatesPerOp']
     .some(name => !Number.isSafeInteger(blueprint.limits[name]) || blueprint.limits[name] < 1)) invalid('Blueprint requires positive execution limits.');
@@ -97,9 +99,9 @@ export function validatePageBlueprint(blueprint) {
     for (const link of decoded.links) links.add(link);
     casNodes.push({ hash: node.hash, bytes, partition: node.partition });
   }
-  for (const ref of [binding.module, ...(blueprint.consensus?[blueprint.consensus.verifier.module]:[]), ...Object.values(reducers.imports),
+  for (const ref of [binding.module, ...consensusList.map(c => c.verifier.module), ...Object.values(reducers.imports),
     ...Object.values(reducers.topics).map(topic => topic.module).filter(module => CAS_REF.test(module))]) links.add(CAS_REF.exec(ref)[1]);
-  for(const hash of contentResourceHashes([binding.config,blueprint.consensus?.config,...Object.values(reducers.topics).map(topic=>topic.config)]))links.add(hash);
+  for(const hash of contentResourceHashes([binding.config,...consensusList.map(c => c.config),...Object.values(reducers.topics).map(topic=>topic.config)]))links.add(hash);
   for (const hash of links) if (!moduleBytesByHash.has(hash)) {
     throw failure('BLUEPRINT_DEPENDENCY_MISSING', `Blueprint omits pinned dependency ${hash}.`);
   }
