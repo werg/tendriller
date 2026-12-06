@@ -1,7 +1,7 @@
 /**
  * Every blind-host control replay, and the materialized control state cache.
  *
- * All replays of the stored public control inputs (`control-state.ts`) go
+ * All replays of the stored public control inputs (`state.ts`) go
  * through this module:
  * - a kept `BlindHostControl` replica per page and isolate judges pushes: a push
  *   folds only the ops sorting after its earliest new op, per-op outcomes and
@@ -25,8 +25,8 @@
  * state) is written after the response. A read before that write uses the memo,
  * or, if the memo is gone, finds the persisted fingerprint stale and rederives.
  */
-import { recordControlMirror, syncControlMirror } from './control-mirror';
-import { pruneHomeRecoveryBackup } from './home-recovery-storage';
+import { recordControlMirror, syncControlMirror } from './mirror';
+import { pruneHomeRecoveryBackup } from '../home-recovery-storage';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import { bytesToHex, decodeRecord, hexToBytes, type AdmissionEvidence } from '@chronolog/authority';
@@ -37,11 +37,11 @@ import {
 import {
   GENESIS_KEY, isParanoid, listCheckpointRows, listControlCasRows, listHotControlOpRows, readStoredGenesisBytes, storedKernelOp,
   type ControlState, type VerifiedControlOp,
-} from './control-state';
-import { loadControlCasRows, loadControlOpRows } from './history-archive';
-import { sha256Hex } from './ids';
-import runtimeRelease from './runtime-release.json';
-import type { Tendril } from './tendril';
+} from './state';
+import { loadControlCasRows, loadControlOpRows } from '../history-archive';
+import { sha256Hex } from '../ids';
+import runtimeRelease from '../runtime-release.json';
+import type { Tendril } from '../tendril';
 
 // Warm QuickJS memory images only while a kept replica is rebuilt (the setting is per isolate and
 // also covers hosted MCP sandboxes). Images need a dedicated QuickJS instance per call depth, and

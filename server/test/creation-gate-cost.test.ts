@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
-import { Admission } from '../src/admission';
+import { Admission } from '../src/creation-gate';
 import type { Env } from '../src/env';
 
 const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';

@@ -1,7 +1,7 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 /**
  * The one way facts reach or leave the blind host: Chronolog's sync-v3
- * `BlindSyncStore` over the control store (`control-state.ts`, merged through
+ * `BlindSyncStore` over the control store (`control/state.ts`, merged through
  * `syncControlState`) and the blind mailbox (`mailbox.ts`). Browsers, native
  * agents (`connectHttpSync` against `/_tendril/sync/{control,mailbox}`) and the
  * hosted MCP participant (`storeSyncFacts`) all use it.
@@ -15,7 +15,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
  * device observes its own admission); public application ops and envelopes
  * only reach admitted readers. Writes never throw for authorization: refused
  * facts are simply not stored, so one unwritable fact never wedges a replica's
- * synchronization. Callers hold `withAuthorityMutation`.
+ * synchronization. Callers hold `withControlMutation`.
  */
 import { snapshotSyncMeta } from './app-snapshot';
 import { bytesToHex, decodeRecord, evidenceDigest, hasCheckpointCoverage, type AdmissionEvidence } from '@chronolog/authority';
@@ -23,10 +23,10 @@ import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decode
   OperationalTimeoutError, UnsupportedReducerRuntimeError, observationVerificationBudget, verifyPublicObservation, operationIdDigest, parseCasRef, readCoverageIds, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
 import { FactIdSet, type BlindSyncStore, type HttpSyncFactItem, type HttpSyncScope, type MirrorCasNode } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
-import { CONTROL_CAS_LIMITS, isAnonymousPrincipal, syncControlState, type CasRefusal } from './authority';
+import { CONTROL_CAS_LIMITS, isAnonymousPrincipal, syncControlState, type CasRefusal } from './control/engine';
 import { asBytes, verifyCasNodes, type CasNodeInput } from './bytes';
-import { canWrite, principalHasRole, storedKernelOp, type ControlState } from './control-state';
-import { canAct, readControlState } from './control-replay';
+import { canWrite, principalHasRole, storedKernelOp, type ControlState } from './control/state';
+import { canAct, readControlState } from './control/replay';
 import { hostRevision } from './discovery';
 import { passArrivalAllowed } from './host-attestation';
 import { HttpError } from './http';

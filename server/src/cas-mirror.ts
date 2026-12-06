@@ -22,11 +22,11 @@ import {
   type MirrorDerivationClaim,
 } from '@chronolog/peer-session/mirror';
 import { allows, currentPrincipal, hasAgentScope, participantIdentity, type Principal } from './access';
-import { authorityError, CONTROL_CAS_LIMITS, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
+import { controlError, CONTROL_CAS_LIMITS, freshControlAccess, isAnonymousPrincipal, isPageOrigin, withControlMutation } from './control/engine';
 import { asBytes, blob } from './bytes';
-import { canReadBranch, mayUploadPublicationContent, principalHasRole, principalKeys, publicationsBranches, servedReleasesByBranch, type ControlState } from './control-state';
+import { canReadBranch, mayUploadPublicationContent, principalHasRole, principalKeys, publicationsBranches, servedReleasesByBranch, type ControlState } from './control/state';
 import { lease } from './capacity';
-import { readControlState } from './control-replay';
+import { readControlState } from './control/replay';
 import { fileKey } from './files';
 import { errorResponse, HttpError } from './http';
 import { immutableObject } from './immutable-cache';
@@ -206,8 +206,8 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
       return hardened(response, 'private, no-store');
     }
     // Authorize against the same control state used by reconciliation.
-    return withAuthorityMutation(t, async () => {
-      await freshAuthorityAccess(t, principal);
+    return withControlMutation(t, async () => {
+      await freshControlAccess(t, principal);
       const current = await readControlState(t);
       if (!current) throw new HttpError(409, 'application_uninitialized');
       if (sub === 'sync/mailbox' && !principalHasRole(t, current, principal, 'read')) {
@@ -215,7 +215,7 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
       }
       const handler = createHttpSyncHandler({ store: createTendrilBlindSyncStore(t, current, principal), maxRequestBytes: MAX_SYNC_REQUEST_BYTES });
       return hardened(await handler(forwarded), 'private, no-store');
-    }).catch(authorityError).finally(slot.release);
+    }).catch(controlError).finally(slot.release);
   }
 
   const state = await readControlState(t);

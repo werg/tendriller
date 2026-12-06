@@ -36,7 +36,7 @@ it('retains verified sharing facts in hosted sessions through revocation, bootst
     expect(result.status).toBe(200);expect(result.rejected).toEqual([]);expect(result.casRejected.every(r=>r.code==='unreferenced')).toBe(true);
   };
   const host=()=>inDO(id,async t=>{
-    const {readControlState}=await import('../src/control-replay');
+    const {readControlState}=await import('../src/control/replay');
     const state=await readControlState(t);
     return {readers:state!.control.roster.readers,evidence:state!.control.verifiedFactEvidence,root:state!.control.stateRoot};
   });
@@ -86,7 +86,7 @@ it('refuses retired v1 and v2 device-only proof packets without admitting a devi
   const target = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes,
     epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
   const inspect = () => inDO(id, async t => {
-    const { readControlState } = await import('../src/control-replay');
+    const { readControlState } = await import('../src/control/replay');
     const state = (await readControlState(t))!.control;
     return { readers: state.roster.readers, evidence: state.verifiedFactEvidence, root: state.stateRoot };
   });

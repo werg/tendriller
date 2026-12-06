@@ -11,10 +11,10 @@ import { selectedApplication } from './application';
 import { requireHostAttestationIdentity } from './host-attestation';
 import { HttpError } from './http';
 import { notifyDiscoveryWatchers } from './discovery';
-import { withAuthorityMutation } from './authority';
-import { activeLogId, admissionPolicy, isParanoid, memberAccountIds, publicationsBranches, recordMemberAccount, rosterMembers, type ControlInvite, type ControlState } from './control-state';
+import { withControlMutation } from './control/engine';
+import { activeLogId, admissionPolicy, isParanoid, memberAccountIds, publicationsBranches, recordMemberAccount, rosterMembers, type ControlInvite, type ControlState } from './control/state';
 import { sendPushNotification, vapidConfig } from './push';
-import { readControlState } from './control-replay';
+import { readControlState } from './control/replay';
 import type { Tendril } from './tendril';
 
 /** Attestations are short-lived evidence; online members admit within minutes. */
@@ -123,7 +123,7 @@ async function signAttestation(
   const now = t.now();
   const logId = activeLogId(t);
   // One host-attestation primitive: a member record (`grant: 'member'`) here; a host pass is the
-  // same record with `grant: 'pass'` (`issueHostPass`, authority.ts).
+  // same record with `grant: 'pass'` (`issueHostPass`, control/engine.ts).
   const payload: HostAttestationV2Payload = {
     grant: 'member',
     subject: fields.subject,
@@ -284,7 +284,7 @@ export async function issueAgentAttestation(t: Tendril, agentId: string): Promis
 }
 
 export async function attestGrantedAgent(t: Tendril, agentId: string): Promise<void> {
-  try { await withAuthorityMutation(t, () => issueAgentAttestation(t, agentId)); }
+  try { await withControlMutation(t, () => issueAgentAttestation(t, agentId)); }
   catch (error) {
     if (error instanceof HttpError && ['attestation_unconfigured', 'agent_grant_changed', 'agent_grant_required'].includes(error.code)) return;
     throw error;

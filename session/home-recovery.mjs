@@ -3,7 +3,7 @@
 import { authorityCommandId, bytesToHex, encodeRecord, encodeSignedOperation, hexToBytes, normalizeJsonValue, signOperationCore } from '@chronolog/peer-session';
 import { authorityRecord } from '../contract/authority.mjs';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
-import { deriveKeyringKeys, openKeyringBoxes, sessionCasReader } from './keyring.mjs';
+import { deriveKeyringKeys, openKeyringBoxes, sessionCasReader } from '../contract/keyring.mjs';
 
 async function recoveryEnrollment(session) {
   return (await session.query('$authority', {query:'view',arguments:{}})).value?.recovery;

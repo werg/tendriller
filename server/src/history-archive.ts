@@ -29,10 +29,10 @@ import {
 import { decodeHttpSyncPayload, encodeHttpSyncPayload, HTTP_SYNC_V3_MEDIA_TYPE } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
 import { servedSnapshotCoveredEnvelopes, servedSnapshotCoveredOps, servedSnapshotMeta } from './app-snapshot';
-import { controlSnapshotCoveredIds, controlSnapshotReferencedCas, servedControlSnapshotMeta } from './control-snapshot';
+import { controlSnapshotCoveredIds, controlSnapshotReferencedCas, servedControlSnapshotMeta } from './control/snapshot';
 import { asBytes, blob, isHex32 } from './bytes';
-import { readControlState } from './control-replay';
-import { activeLogId, hasFinalizingPolicy, listControlCasRows, requirePrincipalRole, type ControlState } from './control-state';
+import { readControlState } from './control/replay';
+import { activeLogId, hasFinalizingPolicy, listControlCasRows, requirePrincipalRole, type ControlState } from './control/state';
 import { hostRevision } from './discovery';
 import { hostAttestationKey } from './host-attestation';
 import { HttpError } from './http';

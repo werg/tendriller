@@ -2,7 +2,12 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { errorResponse, json } from "./http";
 
-/** Exact service-wide admission for anonymous creations. One named instance. */
+/**
+ * The service-wide creation gate: exact admission counting for anonymous page creations, one named
+ * instance. Unrelated to Chronolog's on-log `$admission`. The Durable Object class keeps its
+ * exported name `Admission` (binding `ADMISSION`) because deployed Workers and the packaged
+ * engine's public exports name it; renaming it needs a new storage revision.
+ */
 export class Admission extends DurableObject<Env> {
   private live: number | undefined;
   private hourly: { count: number; checkedAt: number; expiresAt: number } | undefined;

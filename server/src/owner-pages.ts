@@ -1,5 +1,5 @@
-import { assertPageBlueprintScope, validatePageBlueprint } from '../../session/blueprint-codec.mjs';
-import type { PageBlueprint } from '../../session/blueprint.mjs';
+import { assertPageBlueprintScope, validatePageBlueprint } from '../../contract/blueprint-codec.mjs';
+import type { PageBlueprint } from '../../contract/blueprint-codec.mjs';
 /**
  * Owner-direct page allocation: forks (`allocateFork`) and blueprints.
  *

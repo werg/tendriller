@@ -5,7 +5,7 @@ import { addActivity } from './activity';
 import { HttpError, json, readJson } from './http';
 import { AGENT_ID_RE } from './ids';
 import { notifyAgentsWatchers } from './publication-watch';
-import { agentKeyHex, attestGrantedAgent, dropPendingAdmission } from './admissions';
+import { agentKeyHex, attestGrantedAgent, dropPendingAdmission } from './attestation-issuer';
 import { closeAgentHubSubscribers, type HubSubscriber } from './hub-streams';
 import { closeDiscoveryHubStream, type DiscoveryState } from './discovery';
 import { closePeerHubStream, type PeerState } from './peers';

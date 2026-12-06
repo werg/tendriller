@@ -6,6 +6,9 @@ import type {
 /** Signed `$admission` history evidence (structurally the Chronolog authority record). */
 export interface AdmissionEvidence { readonly kind: string; readonly payload: unknown; readonly data: unknown }
 import type { AuthorityClient, AuthorityRecord, HostApplication } from '../contract/authority.mjs';
+import type { PageAuthorityConfig, PageFuelMode } from '../contract/blueprint-codec.mjs';
+import type { KeyringScope } from '../contract/keyring.mjs';
+export { deriveKeyringKeys, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf, openKeyringBoxes, signKeyringAdmission, type KeyringKeys, type KeyringScope } from '../contract/keyring.mjs';
 import type { PeersClient } from '../contract/peers.mjs';
 
 export type BytesStore = ApplicationDevice['store'];
@@ -15,8 +18,6 @@ export declare const DEFAULT_OWNER_GRANT: Required<OwnerGrant>;
 /** The on-log `agentGrant` a genesis pins: attested owner agents are admitted as publishing writers. */
 export declare const DEFAULT_AGENT_GRANT: Required<OwnerGrant>;
 
-/** Deterministic execution budget policies. */
-export type PageFuelMode = 'metered' | 'trusted';
 export declare const FUEL_MODES: readonly PageFuelMode[];
 
 /** Managed signal presets: `writers` (default), `readers` or `open`. */
@@ -62,11 +63,6 @@ export interface CreatedPageGenesis {
   /** Application reducers/seals kept out of public genesis when `privateReducers: true` on a private log. */
   readonly privateReducerSeed?: PrivateReducerSeed;
 }
-
-export type PageAuthorityConfig =
-  | { readonly mode: 'attested' }
-  | { readonly mode: 'multisig'; readonly signers?: readonly string[]; readonly threshold?: number }
-  | { readonly mode: 'open'; readonly openRead?: boolean; readonly openWrite?: boolean };
 
 type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'enableBranches' | 'builders' | 'topics' |
@@ -315,47 +311,6 @@ export declare function enrollEarly(options: {
   readonly applicationId: string;
   readonly now?: () => number;
 }): Promise<EarlyEnrollment | null>;
-// ---- passkey keyrings (session/keyring.mjs) ----
-/** `account`: service passkey broker; `page`: page-origin passkey. */
-export type KeyringScope = 'account' | 'page' | 'recovery';
-export declare const KEYRING_SCOPES: readonly KeyringScope[];
-export declare const KEYRING_SUBJECT: 'keyring';
-export declare const KEYRING_LABEL: string;
-export interface KeyringKeys {
-  readonly publicKey: string;
-  readonly identity: SigningIdentity;
-  readonly wrapKey: DeviceWrapKey;
-  /** Zero the ML-KEM-768 seed. */
-  wipe(): void;
-}
-/** PRF input of a page-scope passkey: SHA-256("tendriller/keyring/v1" ‖ logId). */
-export declare function keyringPrfSalt(logId: string): Promise<Uint8Array>;
-/** Derive a keyring's ML-DSA-65 and ML-KEM-768 keys from its 32-byte secret and the log id. */
-export declare function deriveKeyringKeys(secret: Uint8Array, logId: string): Promise<KeyringKeys>;
-export declare function isKeyringMember(member: unknown): boolean;
-export declare function keyringScopeOf(member: unknown): KeyringScope;
-/** The reader-only member record an administrator admits for a keyring. */
-export declare function keyringMemberRecord(keys: KeyringKeys, scope?: KeyringScope): {
-  readonly publicKey: string; readonly wrapKey: string; readonly subject: 'keyring'; readonly label: string;
-  readonly scopes: readonly string[]; readonly reader: true; readonly writer: false; readonly administrator: false; readonly publisher: false;
-};
-/** Open the keyring's lockboxes in every flat envelope group, checked against each epoch's `keyCommitment`. */
-export declare function openKeyringBoxes(keysState: unknown, keys: KeyringKeys, logId: string, getCas?: (hash: string) => Promise<Uint8Array | null>): Promise<{ readonly group: string; readonly epoch: number; readonly key: Uint8Array }[]>;
-/** Sign ordinary attested admission + key delivery; with observed, deviceSigner signs only its own key receipt after verified self-admission. Null opBytes means every epoch box already exists. */
-export declare function signKeyringAdmission(options: {
-  readonly logId: string;
-  readonly keys: KeyringKeys;
-  readonly keysState: unknown;
-  /** Public CAS bytes by hash (CAS lockbox sets and grant nodes of large groups); null when not held. */
-  readonly getCas?: (hash: string) => Promise<Uint8Array | null>;
-  readonly attestation?: unknown;
-  readonly observed?: { readonly source: string; readonly generation: string };
-  /** Required with observed; its public key must equal device.publicKey. */
-  readonly deviceSigner?: SigningIdentity;
-  readonly device: { readonly publicKey: string; readonly wrapKey?: string; readonly label?: string; readonly subject?: string };
-  readonly grant: OwnerGrant & { readonly publisher: boolean; readonly scopes?: readonly string[] };
-  readonly now?: number | bigint;
-}): Promise<{ readonly opBytes: Uint8Array | null; readonly exposures: readonly AdmissionEvidence[]; readonly keys: { readonly group: string; readonly epoch: number; readonly key: Uint8Array }[] }>;
 export declare function composeOwnerExtensions(...extensions: readonly ApplicationOwnerExtensions[]): ApplicationOwnerExtensions;
 
 /** Exact first-device proposal for explicit endorsement by every required controller. */

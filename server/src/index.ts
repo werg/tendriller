@@ -10,30 +10,30 @@ import { runScheduledQuotaChecks } from "./page-lifecycle";
 
 import { Tendril } from "./tendril";
 export { Tendril };
-export { Admission } from "./admission";
+export { Admission } from "./creation-gate";
 export { AgentHub } from "./agent-hub";
 // Storage revision 19 runs in fresh namespaces of the deployed Workers.
 // S13–S18 stay exported because applied staging/production migrations declare them; Cloudflare rejects a deploy that drops a migrated class without a `deleted_classes` migration.
 export { Tendril as TendrilS13 };
-export { Admission as AdmissionS13 } from "./admission";
+export { Admission as AdmissionS13 } from "./creation-gate";
 export { AgentHub as AgentHubS13 } from "./agent-hub";
 export { Tendril as TendrilS14 };
-export { Admission as AdmissionS14 } from "./admission";
+export { Admission as AdmissionS14 } from "./creation-gate";
 export { AgentHub as AgentHubS14 } from "./agent-hub";
 export { Tendril as TendrilS15 };
-export { Admission as AdmissionS15 } from "./admission";
+export { Admission as AdmissionS15 } from "./creation-gate";
 export { AgentHub as AgentHubS15 } from "./agent-hub";
 export { Tendril as TendrilS16 };
-export { Admission as AdmissionS16 } from "./admission";
+export { Admission as AdmissionS16 } from "./creation-gate";
 export { AgentHub as AgentHubS16 } from "./agent-hub";
 export { Tendril as TendrilS17 };
-export { Admission as AdmissionS17 } from "./admission";
+export { Admission as AdmissionS17 } from "./creation-gate";
 export { AgentHub as AgentHubS17 } from "./agent-hub";
 export { Tendril as TendrilS18 };
-export { Admission as AdmissionS18 } from "./admission";
+export { Admission as AdmissionS18 } from "./creation-gate";
 export { AgentHub as AgentHubS18 } from "./agent-hub";
 export { Tendril as TendrilS19 };
-export { Admission as AdmissionS19 } from "./admission";
+export { Admission as AdmissionS19 } from "./creation-gate";
 export { AgentHub as AgentHubS19 } from "./agent-hub";
 
 export default {

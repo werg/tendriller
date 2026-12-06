@@ -28,12 +28,12 @@ import {
 import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import type { Principal } from './access';
 import { addActivity } from './activity';
-import type { SignedHostAttestationV2 } from './admissions';
-import { withAuthorityMutation } from './authority';
-import { readControlState } from './control-replay';
+import type { SignedHostAttestationV2 } from './attestation-issuer';
+import { withControlMutation } from './control/engine';
+import { readControlState } from './control/replay';
 import {
   canWrite, isAdministrator, isParanoid, isReader, listCheckpointRows, readStoredGenesisBytes, type ControlState,
-} from './control-state';
+} from './control/state';
 import type { Env } from './env';
 import { envelopeHistory, loadControlCasRows, loadControlOpRows } from './history-archive';
 import { HttpError, isPlainObject, json, readJson } from './http';
@@ -435,7 +435,7 @@ export async function listCloudParticipants(t: Tendril): Promise<CloudParticipan
  * Execute `work(session)` as an active cloud participant in an ephemeral in-memory Chronolog
  * `ApplicationSession`, committing signed control ops and encrypted envelopes via `storeSyncFacts`
  * and zeroing all plaintext key material in `finally`.
- * Callers must already hold `withAuthorityMutation(t)` if committing control/mailbox mutations.
+ * Callers must already hold `withControlMutation(t)` if committing control/mailbox mutations.
  */
 export async function runCloudParticipantSession<T, Config = Record<string, unknown>>(
   t: Tendril,

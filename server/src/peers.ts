@@ -13,9 +13,9 @@ import { readSocketAttachment, writeSocketAttachment, deleteSocketAttachment } f
 import { handleDiscoveryWatch, exchangeDiscovery } from './discovery';
 import { handleInvitations, sendPeerInvitation } from './peer-invitations';
 import { handleRelay } from './peer-relay';
-import { handleEnrollment } from './authority';
+import { handleEnrollment } from './control/engine';
 import { handleSnapshot } from './app-snapshot';
-import { handleControlSnapshot } from './control-snapshot';
+import { handleControlSnapshot } from './control/snapshot';
 import { exchangePeerPublication } from './peer-publications';
 import { handleRealtimeIce, handleRealtimeSfu } from './realtime';
 

@@ -9,7 +9,7 @@ import { MemoryBytesStore, readSnapshotBundleHeader } from '@chronolog/peer-sess
 import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
-import { readControlState, replayStoredControl } from '../src/control-replay';
+import { readControlState, replayStoredControl } from '../src/control/replay';
 import { create, inDO, req, type Handle } from './helpers';
 
 /**

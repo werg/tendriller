@@ -659,7 +659,7 @@ it('independently replays archived signed originals for hosted MCP despite a ser
     // The hot mailbox moves signed originals into the archive. Every call, including ordinary
     // queries, reconstructs state from those originals rather than trusting checkpoint output.
     const { archiveHistory } = await import('../src/history-archive');
-    const { readControlState } = await import('../src/control-replay');
+    const { readControlState } = await import('../src/control/replay');
     expect(await inDO(f.page.id, async t => archiveHistory(t, (await readControlState(t))!, { segmentOps: 1, controlSegmentOps: 10_000 }))).toBeGreaterThan(0);
     expect(await inDO(f.page.id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) > 0')!.n)).toBe(0);
 

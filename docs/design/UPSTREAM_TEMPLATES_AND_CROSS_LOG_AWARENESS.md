@@ -25,7 +25,7 @@ Rather than inventing parallel mechanisms, this design connects primitives that 
 
 | Capability | Existing Primitive | Where |
 |---|---|---|
-| Lossless Git commits, trees, refs, and `upstreamUrl` | `chronolog/source` (`createSourceRepo`, `git-remote-tendril`) | `session/source.mjs`, `docs/SELF_HOSTED_SOURCE.md` |
+| Lossless Git commits, trees, refs, and `upstreamUrl` | `chronolog/source` (`createSourceRepo`, `git-remote-tendril`) | `contract/source.mjs`, `docs/SELF_HOSTED_SOURCE.md` |
 | Fork lineage (`parentLogId`, clean/state/follow) | `forkPage`, `followParent` | `session/branches.mjs`, `docs/PAGE_BRANCHES.md` |
 | Attested build derivations & reusable outputs | `chronolog-drv/v2`, `$builders`, `chronolog-tree/v1` | `chronolog/docs/DERIVATIONS.md`, `/_tendril/cas/*` |
 | Reducer graph inspection & seal checks | `planReducerSync`, `dryRunReducerUpgrade`, `$seals` | `chronolog/docs/TEMPLATES.md` |
@@ -137,7 +137,7 @@ A small, composable watcher built directly on `session.observations` and `follow
 ## 5. Phased Implementation Plan
 
 ### Phase 1 — Official Template Tendrils & Agent-Free Fast-Forward Upgrades
-- `session/source.mjs`: structured `upstream` metadata helpers (`repo.upstream()`, `repo.setUpstream(...)`, `repo.isAncestor(ancestorSha, descendantSha)`).
+- `contract/source.mjs`: structured `upstream` metadata helpers (`repo.upstream()`, `repo.setUpstream(...)`, `repo.isAncestor(ancestorSha, descendantSha)`).
 - `session/upstream.mjs`: `inspectUpstream()`, `applyFastForwardUpgrade()` (supports both Tendril-hosted `openRead` upstreams and host-seeded bundle manifests for bootstrapping Home on fresh/self-hosted hosts, handles both `public` and `encrypted` releases, verifies signatures/derivations/seals/dry-run).
 - `docs/tutorial/shared/helpers/upstream-upgrade.mjs` (`@tendriller/kit/helpers/upstream-upgrade`): `mountUpstreamUpdateBanner()` with changelog disclosure, 1-click **Upgrade now**, and agent handoff for diverged forks.
 - `server/src/steward.ts` & `server/src/router.ts`: record canonical Home upstream pointer on provisioned Homes; expose `/_tendril/home-bundle/manifest.json` with version/commit/files; automatic application also requires an independently obtained exact manifest hash.

@@ -19,12 +19,12 @@
 import { readSnapshotBundleHeader, snapshotEvidence, type SnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import type { AdmissionEvidence } from '@chronolog/authority';
 import type { Principal } from './access';
-import { freshAuthorityAccess, isAnonymousPrincipal, withAuthorityMutation } from './authority';
-import { readControlState, replayStoredControl } from './control-replay';
+import { freshControlAccess, isAnonymousPrincipal, withControlMutation } from './control/engine';
+import { readControlState, replayStoredControl } from './control/replay';
 import {
   canWrite, isAdministrator, isBlocked, principalHasRole, reachedEpoch, requirePrincipalRole, isParanoid,
   type ControlState,
-} from './control-state';
+} from './control/state';
 import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
 import { HISTORY_OBJECT_MAX_AGE_S, scheduleHistoryArchive, verifiedSealClaim, type SealClaim } from './history-archive';
@@ -242,7 +242,7 @@ export async function handleSnapshot(t: Tendril, req: Request, principal: Princi
   if (req.method === 'POST') {
     if (requestedHash !== undefined) throw new HttpError(405, 'method_not_allowed');
     const rawBuf = await readBody(req, MAX_SNAPSHOT_BYTES);
-    return withAuthorityMutation(t, () => storeSnapshot(t, rawBuf, principal));
+    return withControlMutation(t, () => storeSnapshot(t, rawBuf, principal));
   }
   const state = await readControlState(t);
   if (!state) throw new HttpError(409, 'application_uninitialized');
@@ -339,9 +339,9 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   }
   const hash = await sha256Hex(rawBuf);
   const compact = await compactableEnvelopes(t, state, header);
-  await freshAuthorityAccess(t, principal);
+  await freshControlAccess(t, principal);
   await t.env.FILES.put(`t/${t.tid}/snapshots/${hash}`, rawBuf, { httpMetadata: { contentType: 'application/octet-stream' } });
-  await freshAuthorityAccess(t, principal);
+  await freshControlAccess(t, principal);
   const stored = t.db.get<StoredSnapshotMeta | null>(META_KEY, null);
   t.transaction(() => {
     const { opChunks, envChunks } = writeStoredCoverage(t, stored, coverage);

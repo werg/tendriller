@@ -1,6 +1,6 @@
 import {env} from 'cloudflare:workers';
 import {expect, it} from 'vitest';
-import {recordControlMirror, syncControlMirror} from '../src/control-mirror';
+import {recordControlMirror, syncControlMirror} from '../src/control/mirror';
 import {createTestPage} from './public-fixture';
 import {inDO} from './helpers';
 import {deferred, interceptD1} from './helpers/scheduled-d1';

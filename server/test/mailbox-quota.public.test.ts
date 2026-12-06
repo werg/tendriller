@@ -15,7 +15,7 @@ import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { MAILBOX_LIMITS } from '../src/mailbox';
-import { readControlState } from '../src/control-replay';
+import { readControlState } from '../src/control/replay';
 import { archiveHistory } from '../src/history-archive';
 import { create, inDO, req, type Handle } from './helpers';
 

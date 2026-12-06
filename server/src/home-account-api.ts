@@ -1,4 +1,4 @@
-import { BLUEPRINT_IMPORT_BODY_BYTES } from '../../session/blueprint-codec.mjs';
+import { BLUEPRINT_IMPORT_BODY_BYTES } from '../../contract/blueprint-codec.mjs';
 /**
  * Same-origin account management API served ONLY on an account's canonical Personal Home Tendril
  * (`/_tendril/account/*`). Lets the Home Tendril act as the user's complete E2EE Dashboard

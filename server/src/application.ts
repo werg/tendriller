@@ -1,7 +1,7 @@
 import { applicationSelection, type ApplicationSelection } from '../../contract/application.mjs';
 import { currentPrincipal, type Principal } from './access';
 import { HttpError, json, readJson } from './http';
-import { applicationMetadata, prepareApplication, freshAuthorityAccess, withAuthorityMutation } from './authority';
+import { applicationMetadata, prepareApplication, freshControlAccess, withControlMutation } from './control/engine';
 import type { Tendril } from './tendril';
 
 /** Page storage holds identity only. Application state belongs to the owned session. */
@@ -16,11 +16,11 @@ export async function handleApplication(t: Tendril, req: Request, principal: Pri
   if (req.method === 'POST') return json(await prepareApplication(t, principal, await readJson(req, 256 * 1024)));
   if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
   // Page routes were just admitted by one page-policy read; only host credentials need a fresh check here.
-  if (principal.kind === 'agent') await freshAuthorityAccess(t, principal);
+  if (principal.kind === 'agent') await freshControlAccess(t, principal);
   const url = new URL(req.url);
   const includeControl = url.searchParams.get('bootstrap') === '1';
   const metadata = includeControl
-    ? await withAuthorityMutation(t, () => applicationMetadata(t, { includeControl: true }))
+    ? await withControlMutation(t, () => applicationMetadata(t, { includeControl: true }))
     : await applicationMetadata(t);
   // Bootstrap carries authorization facts only. Optional upstream discovery has
   // its own endpoint and push stream; it must never delay opening this page.

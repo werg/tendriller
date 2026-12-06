@@ -9,7 +9,7 @@ import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { preparePublication } from '../../session/publication.mjs';
 import { pruneOldestNonCurrentVersion, servedVersion } from '../src/files';
-import { inviteEmailDigest } from '../src/admissions';
+import { inviteEmailDigest } from '../src/attestation-issuer';
 import { sha256Hex } from '../src/ids';
 import { createTestPage } from './public-fixture';
 import { inDO, ownerHeaders, req, testWrapKey } from './helpers';

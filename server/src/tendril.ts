@@ -4,12 +4,12 @@ import { cleanupPageCustomDomain } from './custom-domains';
 import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeDiscoveryHubStream, type DiscoveryState } from './discovery';
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot, versionTreeRoot } from './release-tree';
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
-import { applicationPrepared, withAuthorityMutation } from './authority';
-import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
-import {controlMirrorDeadline, syncControlMirror} from './control-mirror';
-import { persistControlReplica, readControlState, takeReplicaBuilds } from './control-replay';
+import { applicationPrepared, withControlMutation } from './control/engine';
+import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './attestation-issuer';
+import {controlMirrorDeadline, syncControlMirror} from './control/mirror';
+import { persistControlReplica, readControlState, takeReplicaBuilds } from './control/replay';
 import { historyDeadline, historyMaintenance } from './history-archive';
-import { activeLogId, isParanoid, publicationsBranches, resolveBranchDeliveryForAccount, versionFinalized } from './control-state';
+import { activeLogId, isParanoid, publicationsBranches, resolveBranchDeliveryForAccount, versionFinalized } from './control/state';
 import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { EXPIRES as LIFETIME_EXPIRES, ephemeralExpiry, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
@@ -1136,7 +1136,7 @@ export class Tendril extends DurableObject<Env> {
   }
 
   private claimOwner(accountId: string, identities: unknown[]): Promise<Response> {
-    return withAuthorityMutation(this, () => this.claimOwnerSerialized(accountId, identities));
+    return withControlMutation(this, () => this.claimOwnerSerialized(accountId, identities));
   }
 
   private async claimOwnerSerialized(accountId: string, identities: unknown[]): Promise<Response> {

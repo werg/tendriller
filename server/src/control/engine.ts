@@ -1,16 +1,16 @@
-import { HOME_SETUP_KEY, HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, validHomeAuthorityPolicy, validHomeOutbox, type HomeSetup } from '../../contract/home-setup.mjs';
-import { readSocketAttachment } from './socket-state';
+import { HOME_SETUP_KEY, HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, validHomeAuthorityPolicy, validHomeOutbox, type HomeSetup } from '../../../contract/home-setup.mjs';
+import { readSocketAttachment } from '../socket-state';
 /**
  * Chronolog blind-host control engine inside the Tendril Durable Object.
  *
  * The host stores only the canonical LogGenesis, verified public `$*` control
  * operations, their reachable public CAS nodes and admission evidence
- * (see `control-state.ts`), plus the blind store-and-forward mailbox
+ * (see `state.ts`), plus the blind store-and-forward mailbox
  * (`mailbox.ts`). Upstream `replayBlindHostControl()` derives `$admission`,
  * `$keys`, `$seals` and `$publications` bit-for-bit like every replica, without
  * ever seeing encrypted application data or epoch keys.
  */
-import { versionTreeRoot } from './release-tree';
+import { versionTreeRoot } from '../release-tree';
 import {
   bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest, hasCheckpointCoverage,
   recordDigest, signAdmissionCheckpoint, signHostPass, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
@@ -22,38 +22,38 @@ import {
 } from '@chronolog/peer-session/kernel';
 import {
   authorityRecord, authorityRecordBytes, type AuthorityRecord, type HostAppConfig, type HostApplication,
-} from '../../contract/authority.mjs';
-import { currentPrincipal, freshPrincipal, pageAccessAllowed, accountActive, localAgentGrant, requireAgentScope, type Principal } from './access';
+} from '../../../contract/authority.mjs';
+import { currentPrincipal, freshPrincipal, pageAccessAllowed, accountActive, localAgentGrant, requireAgentScope, type Principal } from '../access';
 import {
   admissionAccounts, agentKeyHex, attestDevice, issueAgentAttestation, pageReferencedGroups, pendingAdmissions,
   prunePendingAdmissions, type InviteRedemption,
-} from './admissions';
-import { selectedApplication } from './application';
-import { asBytes, blob, isHex32, isSigningKey, isWrapKey, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
+} from '../attestation-issuer';
+import { selectedApplication } from '../application';
+import { asBytes, blob, isHex32, isSigningKey, isWrapKey, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from '../bytes';
 import {
   GENESIS_KEY, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
   isBlocked, isReader, listCheckpointRows, listControlCasRows, listHotControlOpRows, principalKeys, readStoredGenesisBytes, recordMemberAccount,
   memberAccountIds, publicationsBranches, requirePrincipalRole, rosterKeys, servedRelease, servedReleasesByBranch, storedKernelOp, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
-} from './control-state';
-import { commitControlState, controlReplayRuntime, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
-import { bootstrapControlCas, bootstrapControlSnapshot, controlSnapshotReferencedCas } from './control-snapshot';
-import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, queueAdmissionPush, type DiscoveryState } from './discovery';
-import { notifyUpstreamSubscribers } from './upstream-hints';
-import { closeHubSubscriber, listHubSubscribers, type HubSubscriber } from './hub-streams';
-import { closePeerHubStream, type PeerState } from './peers';
-import { hostAttestationKey, loadHostAttestationIdentity } from './host-attestation';
-import { isAllowedPageHost } from './hostnames';
-import { HttpError, json, readJson } from './http';
-import { listMailboxCasRows, MailboxInputError } from './mailbox';
-import { historyRowsRemoved, loadControlCasRows, loadControlOpRows, publicHistory, scheduleHistoryArchive } from './history-archive';
-import { accountRequiresParanoid, forbiddenDowngrades, requireParanoidFor } from './paranoid';
-import { recordColdVisit } from './app-snapshot';
-import { notifyPublicationWatchers } from './publication-watch';
-import { pageUrl, publicBase } from './urls';
-import { dispatchDeviceAttestedToParticipants } from './cloud-participants';
-import './steward';
-import type { Tendril } from './tendril';
+} from './state';
+import { commitControlState, controlReplayRuntime, readControlState, replayBlindHostControl, withControlCandidate } from './replay';
+import { bootstrapControlCas, bootstrapControlSnapshot, controlSnapshotReferencedCas } from './snapshot';
+import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, queueAdmissionPush, type DiscoveryState } from '../discovery';
+import { notifyUpstreamSubscribers } from '../upstream-hints';
+import { closeHubSubscriber, listHubSubscribers, type HubSubscriber } from '../hub-streams';
+import { closePeerHubStream, type PeerState } from '../peers';
+import { hostAttestationKey, loadHostAttestationIdentity } from '../host-attestation';
+import { isAllowedPageHost } from '../hostnames';
+import { HttpError, json, readJson } from '../http';
+import { listMailboxCasRows, MailboxInputError } from '../mailbox';
+import { historyRowsRemoved, loadControlCasRows, loadControlOpRows, publicHistory, scheduleHistoryArchive } from '../history-archive';
+import { accountRequiresParanoid, forbiddenDowngrades, requireParanoidFor } from '../paranoid';
+import { recordColdVisit } from '../app-snapshot';
+import { notifyPublicationWatchers } from '../publication-watch';
+import { pageUrl, publicBase } from '../urls';
+import { dispatchDeviceAttestedToParticipants } from '../cloud-participants';
+import '../steward';
+import type { Tendril } from '../tendril';
 
 const CONFIG = 'application_configuration';
 const ENROLLMENT_NONCES = 'enrollment_nonces';
@@ -78,7 +78,7 @@ export const CONTROL_OP_LIMITS = { total: 65_536, perAuthor: 4096, administrator
 export const CONTROL_CAS_LIMITS = {
   nodes: 4096, nodeBytes: 2 * 1024 * 1024, totalBytes: 32 * 1024 * 1024,
   lockboxBytes: 8 * 1024, lockboxSetNodes: 258,
-  // The host replays control with every retained node in memory (`control-replay.ts`), within
+  // The host replays control with every retained node in memory (`replay.ts`), within
   // the Durable Object's 128 MB isolate: the ceiling leaves room for the kernel.
   maxNodes: 16_384, maxTotalBytes: 48 * 1024 * 1024,
 };
@@ -146,13 +146,13 @@ const tails = new WeakMap<Tendril, Promise<unknown>>();
 const UNPREPARED = 'Prepare or initialize the application first. See /docs/BUILD_AN_APP.md.';
 
 /** Serializes host control and mailbox mutations, never application transactions or their order. */
-export function withAuthorityMutation<T>(t: Tendril, work: () => Promise<T>): Promise<T> {
+export function withControlMutation<T>(t: Tendril, work: () => Promise<T>): Promise<T> {
   const result = (tails.get(t) ?? Promise.resolve()).then(work);
   tails.set(t, result.catch(() => undefined));
   return result;
 }
 
-export function decodeRequestAuthorityRecord<T>(value: unknown, limit = 1024 * 1024): T {
+export function decodeRequestControlRecord<T>(value: unknown, limit = 1024 * 1024): T {
   try {
     const record = decodeRecord<T>(authorityRecordBytes(value, limit));
     if (record === null || typeof record !== 'object' || Array.isArray(record) || record instanceof Uint8Array) {
@@ -165,7 +165,7 @@ export function decodeRequestAuthorityRecord<T>(value: unknown, limit = 1024 * 1
   }
 }
 
-export function authorityError(error: unknown): never {
+export function controlError(error: unknown): never {
   if (error instanceof HttpError) throw error;
   if (error instanceof MailboxInputError) throw new HttpError(400, error.code);
   const code = error && typeof error === 'object' && 'code' in error ? String((error as { code: unknown }).code) : '';
@@ -178,7 +178,7 @@ export function authorityError(error: unknown): never {
   throw error;
 }
 
-export function authorityAccount(t: Tendril, principal: Principal, ownerOnly = false): string {
+export function controlAccount(t: Tendril, principal: Principal, ownerOnly = false): string {
   const current = currentPrincipal(t, principal), owner = t.db.get<string | null>('owner_account', null);
   if (!current) throw new HttpError(403, 'forbidden');
   if (current.kind === 'page' && current.openPublic === true) {
@@ -195,15 +195,15 @@ export function authorityAccount(t: Tendril, principal: Principal, ownerOnly = f
   return account;
 }
 
-export async function freshAuthorityAccess(t: Tendril, principal: Principal): Promise<void> {
-  const account = authorityAccount(t, principal);
-  if (!await freshPrincipal(t, principal) || !await pageAccessAllowed(t) || authorityAccount(t, principal) !== account) {
+export async function freshControlAccess(t: Tendril, principal: Principal): Promise<void> {
+  const account = controlAccount(t, principal);
+  if (!await freshPrincipal(t, principal) || !await pageAccessAllowed(t) || controlAccount(t, principal) !== account) {
     throw new HttpError(403, 'forbidden');
   }
 }
 
 export function withUnconfiguredApplication<T>(t: Tendril, work: () => Promise<T>): Promise<T> {
-  return withAuthorityMutation(t, async () => {
+  return withControlMutation(t, async () => {
     if (t.db.get(GENESIS_KEY, null)) throw new HttpError(409, 'application_authority_requires_owner');
     return work();
   });
@@ -428,9 +428,9 @@ function object(value: unknown, fields: readonly string[]): Record<string, any> 
 
 /** Optional pre-genesis metadata preparation (publisher keys, optional tool descriptions). */
 export async function prepareApplication(t: Tendril, principal: Principal, input: unknown): Promise<HostApplication> {
-  authorityAccount(t, principal, true);
+  controlAccount(t, principal, true);
   if (principal.kind === 'agent') requireAgentScope(principal, 'control:write');
-  return withAuthorityMutation(t, async () => {
+  return withControlMutation(t, async () => {
     const value = object(input, ['publisherKeys', 'tools', 'executionProfile']);
     if (value.publisherKeys !== undefined) {
       if (!Array.isArray(value.publisherKeys) || !value.publisherKeys.length || value.publisherKeys.length > 32 ||
@@ -450,18 +450,18 @@ export async function prepareApplication(t: Tendril, principal: Principal, input
     const toolDigest = value.tools === undefined ? undefined : await applicationDescriptionDigest(validateApplicationDescription(value.tools));
     const fingerprint = await recordDigest({ ...value, ...(toolDigest === undefined ? {} : { tools: toolDigest }) });
     const existing = t.db.get<string | null>('application_configuration_digest', null);
-    await freshAuthorityAccess(t, principal);
-    authorityAccount(t, principal, true);
+    await freshControlAccess(t, principal);
+    controlAccount(t, principal, true);
     if (existing !== null && existing !== fingerprint) throw new HttpError(409, 'application_configuration_immutable');
     if (existing === null) {
       t.transaction(() => {
-        authorityAccount(t, principal, true);
+        controlAccount(t, principal, true);
         t.db.set(CONFIG, value);
         t.db.set('application_configuration_digest', fingerprint);
       });
     }
     return applicationMetadata(t);
-  }).catch(authorityError);
+  }).catch(controlError);
 }
 
 /** Whether `key` is (or was) part of the log's membership. */
@@ -470,7 +470,7 @@ const memberKey = (state: ControlState, key: string): boolean =>
 
 /**
  * Merge verified public-control ops, public CAS nodes and checkpoints into the
- * blind host. Callers must hold `withAuthorityMutation`.
+ * blind host. Callers must hold `withControlMutation`.
  *
  * - Any authenticated participant may read the public control plane (pending
  *   devices must observe their own admission); anonymous public visitors may only
@@ -511,7 +511,7 @@ export async function syncControlState(
   principal: Principal | null,
   input: ControlSyncInput,
 ): Promise<ControlSyncResult> {
-  const fresh = () => principal ? freshAuthorityAccess(t, principal) : Promise.resolve();
+  const fresh = () => principal ? freshControlAccess(t, principal) : Promise.resolve();
   const genesisBytes = readStoredGenesisBytes(t);
   const current = genesisBytes ? await readControlState(t) : null;
   if (!genesisBytes || !current) throw new HttpError(409, 'application_uninitialized');
@@ -638,7 +638,7 @@ export async function syncControlState(
 
     await fresh();
     t.transaction(() => {
-      if (principal) authorityAccount(t, principal);
+      if (principal) controlAccount(t, principal);
       // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`
       // segments (a replay from genesis may need it again; `archiveControlCas`).
       for (const node of acceptedNewCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
@@ -736,9 +736,9 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
   // Genesis initialization carries reducer packages as hex CAS nodes: room for large bundles.
   const input = object(await readJson(req, 32 * 1024 * 1024), ENROLLMENT_FIELDS);
   try {
-    return await withAuthorityMutation(t, async () => {
-      await freshAuthorityAccess(t, principal);
-      const accountId = authorityAccount(t, principal);
+    return await withControlMutation(t, async () => {
+      await freshControlAccess(t, principal);
+      const accountId = controlAccount(t, principal);
       const browserOnly = () => { if (principal.kind !== 'page' || !principal.accountId) throw new HttpError(403, 'browser_account_required'); };
       const fields = (...allowed: string[]) => {
         if (Object.keys(input).some(key => key !== 'action' && !allowed.includes(key))) throw new HttpError(400, 'bad_request');
@@ -747,7 +747,7 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
       if (input.action === 'enroll') {
         browserOnly(); fields('proof', 'invite');
         if (!applicationPrepared(t)) throw new HttpError(409, 'application_unprepared', UNPREPARED);
-        const proof = decodeRequestAuthorityRecord<Signed<EnrollmentRequestPayload>>(input.proof, 32 * 1024);
+        const proof = decodeRequestControlRecord<Signed<EnrollmentRequestPayload>>(input.proof, 32 * 1024);
         let invite: InviteRedemption | undefined;
         if (input.invite !== undefined) {
           const value = object(input.invite, ['inviteId', 'secret']);
@@ -767,14 +767,14 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
         // The proof names the page's selection id, which a device knows from its configuration
         // before it holds the genesis, so it can enroll at the very start of its first boot.
         if (request.applicationId !== selectedApplication(t).id) throw new HttpError(403, 'enrollment_application_mismatch');
-        await freshAuthorityAccess(t, principal);
+        await freshControlAccess(t, principal);
         const attestation = await attestDevice(t, {
           accountId,
           publicKey: request.publicKey,
           wrapKey: request.wrapKey,
           invite,
           commit() {
-            authorityAccount(t, principal);
+            controlAccount(t, principal);
             consumeEnrollmentNonce(t, request.publicKey, request.nonce);
           },
         });
@@ -813,7 +813,7 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
         browserOnly(); fields('request');
         const state = await readControlState(t);
         if (!state) throw new HttpError(409, 'application_uninitialized', 'Application genesis has not been initialized');
-        const signed = decodeRequestAuthorityRecord<Signed<JoinRequestPayload>>(input.request, 32 * 1024);
+        const signed = decodeRequestControlRecord<Signed<JoinRequestPayload>>(input.request, 32 * 1024);
         await verifyRecord(JOIN_REQUEST_DOMAIN, signed);
         const p = signed.payload;
         if (!p || signed.signer !== p.publicKey || !isSigningKey(p.publicKey) || !isWrapKey(p.wrapKey) ||
@@ -865,7 +865,7 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
       throw new HttpError(400, 'enrollment_action_invalid');
     });
   } catch (error) {
-    return authorityError(error);
+    return controlError(error);
   }
 }
 
@@ -937,7 +937,7 @@ async function initializeGenesis(
   try {
     state = await replayBlindHostControl({ genesisBytes, publicCas: casNodes, publicOps: verifiedOps.map(o => o.kernelInput), checkpoints: [] });
   } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'UNSUPPORTED_REDUCER_RUNTIME') authorityError(error);
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'UNSUPPORTED_REDUCER_RUNTIME') controlError(error);
     throw new HttpError(400, 'authority_genesis_invalid', 'Genesis failed deterministic blind-host replay');
   }
   const admins = state.control.roster.administrators.filter(pk => isReader(state, pk) && canWrite(state, pk));
@@ -968,9 +968,9 @@ async function initializeGenesis(
   }
 
   const acceptedGenesisCas = casNodes.filter(node => state.control.referencedCasHashes.has(node.hash));
-  await freshAuthorityAccess(t, principal);
+  await freshControlAccess(t, principal);
   t.transaction(() => {
-    authorityAccount(t, principal);
+    controlAccount(t, principal);
     if (t.db.get(GENESIS_KEY, null) !== null) throw new HttpError(409, 'application_initialized');
     t.db.set(GENESIS_KEY, authorityRecord(genesisBytes));
     if (homeSetup) t.db.set('home_initialization_proof',initializationProofInput);
@@ -991,7 +991,7 @@ async function initializeGenesis(
  * Checkpoint exact readable history: control facts for a private page, all signed
  * public facts for a public page. Opaque mailbox receipts never claim private
  * replay or private finality. Prior checkpoint inputs survive mailbox eviction.
- * Callers hold withAuthorityMutation and have checked current reader access.
+ * Callers hold withControlMutation and have checked current reader access.
  */
 export async function notarizeBlindFrontier(
   t: Tendril,
@@ -1072,9 +1072,9 @@ export async function notarizeBlindFrontier(
       throw new HttpError(413, 'notary_checkpoint_cas_limit', 'The retained replay checkpoint graph exceeds the hosted control CAS budget.');
     }
     const stale = existingCas.filter(node => !referenced.has(node.hash)).map(node => node.hash);
-    await freshAuthorityAccess(t, principal);
+    await freshControlAccess(t, principal);
     t.transaction(() => {
-      authorityAccount(t, principal);
+      controlAccount(t, principal);
       // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`
       // segments (a replay from genesis may need it again; `archiveControlCas`).
       for (const node of publicCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));

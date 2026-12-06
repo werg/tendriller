@@ -1,46 +1,7 @@
-import type { ConsensusContract } from '@chronolog/peer-session/settlement';
-import type { ApplicationSession, AdmissionScheduleEntry, SigningIdentity, LogGenesis, CreateLogGenesisOptions, SessionCasNode, RuntimeManifest, ApplicationOwnerExtensions } from '@chronolog/peer-session';
-import type { CreatedPageGenesis, OwnerGrant, PageAuthorityConfig, PageFuelMode, PrivateReducerSeed } from './admission.d.mts';
-
-export declare const BLUEPRINT_FORMAT: 'tendriller-page-blueprint/v2';
-
-export interface PageBlueprintSchema {
-  readonly topic: string;
-  readonly statements: readonly string[];
-  readonly policies: Readonly<Record<string, Readonly<Record<string, string>>>>;
-  readonly allowUserDdl: boolean;
-}
-
-export interface PageBlueprint {
-  readonly format: typeof BLUEPRINT_FORMAT;
-  readonly createdAt: string;
-  readonly meta: {
-    readonly title: string;
-    readonly description: string;
-    readonly privateLog: boolean;
-    readonly authorityHint: PageAuthorityConfig;
-  };
-  readonly interpretation: NonNullable<LogGenesis['interpretation']>;
-  readonly executionEnvironment?: LogGenesis['executionEnvironment'];
-  readonly seals?: {readonly reducers: readonly string[]; readonly paths: readonly {readonly topic: '$reducers'; readonly path: 'runtime'; readonly mode: 'frozen'}[]};
-  /** Source policy only. Import creates a new owner at epoch zero and inherits no settlement evidence. */
-  readonly consensus?: ConsensusContract;
-  readonly limits: LogGenesis['limits'];
-  readonly fuel: PageFuelMode;
-  readonly reducers: {
-    readonly runtime: RuntimeManifest;
-    readonly imports: Readonly<Record<string, string>>;
-    readonly topics: NonNullable<CreateLogGenesisOptions['topics']>;
-    readonly privateTopics: readonly string[];
-    readonly privateImports: readonly string[];
-    readonly casModules: readonly { readonly hash: string; readonly bytesBase64: string; readonly partition: 'public' | 'private' }[];
-  };
-  readonly schemas: readonly PageBlueprintSchema[];
-  readonly publication: {
-    readonly entry: string;
-    readonly files: readonly { readonly path: string; readonly hash: string; readonly size: number; readonly type: string }[];
-  } | null;
-}
+import type { ApplicationSession, AdmissionScheduleEntry, SigningIdentity, CreateLogGenesisOptions, ApplicationOwnerExtensions } from '@chronolog/peer-session';
+import type { PageAuthorityConfig, PageBlueprint, PageFuelMode } from '../contract/blueprint-codec.mjs';
+import type { CreatedPageGenesis, OwnerGrant, PrivateReducerSeed } from './admission.d.mts';
+export { BLUEPRINT_FORMAT, validatePageBlueprint, type PageBlueprint, type PageBlueprintSchema } from '../contract/blueprint-codec.mjs';
 
 export declare function exportPageBlueprint(
   session: ApplicationSession | { readonly extensions: { call(name: string, args: readonly unknown[], options?: { readonly timeoutMs?: number }): Promise<unknown> } },
@@ -54,11 +15,6 @@ export declare function exportPageBlueprint(
     readonly wasmModule?: WebAssembly.Module;
   },
 ): Promise<PageBlueprint>;
-
-export declare function validatePageBlueprint(blueprint: unknown): {
-  readonly moduleBytesByHash: Map<string, Uint8Array>;
-  readonly casNodes: readonly SessionCasNode[];
-};
 
 export type BlueprintMigration = { readonly topic: string; readonly input: Record<string, unknown> };
 

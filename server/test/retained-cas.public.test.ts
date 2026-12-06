@@ -13,7 +13,7 @@ import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { synchronizeHost } from '../../session/host-sync.mjs';
 import { collectRetainedCas, putRetainedNode } from '../src/retained-cas';
-import { readControlState } from '../src/control-replay';
+import { readControlState } from '../src/control/replay';
 import { create, inDO, req, type Handle } from './helpers';
 
 const origin = (h: Handle) => new URL(h.page_url).origin;
@@ -160,7 +160,7 @@ describe('retained CAS', () => {
       await retain(session, key, null);
       await synchronizeHost(session, peers);
       await inDO(h.id, async t => {
-        const { readControlState } = await import('../src/control-replay');
+        const { readControlState } = await import('../src/control/replay');
         const { collectRetainedCas } = await import('../src/retained-cas');
         await collectRetainedCas(t, (await readControlState(t))!);
       });
@@ -183,7 +183,7 @@ describe('retained CAS', () => {
       await retain(session, 'b'.repeat(64), [ref.id]);
       await synchronizeHost(session, peers);
       await inDO(h.id, async t => {
-        const { readControlState } = await import('../src/control-replay');
+        const { readControlState } = await import('../src/control/replay');
         const { collectRetainedCas } = await import('../src/retained-cas');
         await collectRetainedCas(t, (await readControlState(t))!);
       });

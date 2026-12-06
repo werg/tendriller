@@ -94,7 +94,7 @@ Current mounts accept configured snapshot signers or administrator-provided snap
 
 Source references for implementation planning:
 
-- Tendriller: `session/home-unlock.mjs`, `session/keyring.mjs`, `session/admission.mjs`, `docs/tutorial/templates/home/`, and `server/src/home-tendrils.ts`.
+- Tendriller: `session/home-unlock.mjs`, `contract/keyring.mjs`, `session/admission.mjs`, `docs/tutorial/templates/home/`, and `server/src/home-tendrils.ts`.
 - Chronolog: `docs/CRDT_CONTRACT.md`, `docs/DERIVATIONS.md`, and `docs/PACKAGES_AND_DERIVATIONS.md`.
 - Chronolog implementation: `packages/materializer/src/std/mounts.ts`, `replay-derivation.ts`, `claim-verifier.ts`, `replay-steps.ts`, and `json-tree.ts`; `packages/peer-session/src/session.ts` and `derivation-trust.ts`.
 

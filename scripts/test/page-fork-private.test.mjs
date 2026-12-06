@@ -5,7 +5,7 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
 import { createPageFork, decodePageFork, encodePageFork, initializePageFork, initializePageForkPublications, initializePageForkSource } from '../../session/branches.mjs';
 import { openPrivateRelease, publishPrivateRelease } from '../../session/private-publication.mjs';
-import { createSourceRepo, defaultGitIdentity } from '../../session/source.mjs';
+import { createSourceRepo, defaultGitIdentity } from '../../contract/source.mjs';
 
 const hostKey = 'cd'.repeat(1952), encode = text => new TextEncoder().encode(text);
 const KEEP = `export default { reduce(state, tx) { return { ok: true, state: { value: tx.payload.value } }; }, query(state) { return state; } };`;

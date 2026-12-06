@@ -7,8 +7,8 @@ import {
 } from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from './admission.mjs';
 
-import { BLUEPRINT_FORMAT, BLUEPRINT_CAS_LIMITS, bytesToBase64, validatePageBlueprint, assertPageBlueprintScope } from './blueprint-codec.mjs';
-export { BLUEPRINT_FORMAT, validatePageBlueprint } from './blueprint-codec.mjs';
+import { BLUEPRINT_FORMAT, BLUEPRINT_CAS_LIMITS, bytesToBase64, validatePageBlueprint, assertPageBlueprintScope } from '../contract/blueprint-codec.mjs';
+export { BLUEPRINT_FORMAT, validatePageBlueprint } from '../contract/blueprint-codec.mjs';
 const { maxNodes: MAX_NODES, maxBytes: MAX_BYTES } = BLUEPRINT_CAS_LIMITS;
 const failure = (code, message) => Object.assign(new Error(message), { code });
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);

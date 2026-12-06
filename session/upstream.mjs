@@ -14,7 +14,7 @@ import { replayUpstreamRelease, bindUpstreamDescriptor, assertUpstreamApplicable
 import { createCrossLogWatcher } from '@chronolog/peer-session/browser';
 import { preparePublication, publicationFileHash } from './publication.mjs';
 import { openPrivateRelease, publishPrivateRelease } from './private-publication.mjs';
-import { createSourceRepo, redactGitRemoteUrl } from './source.mjs';
+import { createSourceRepo, redactGitRemoteUrl } from '../contract/source.mjs';
 
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 const GIT_SHA_RE = /^[0-9a-f]{40}$/u;

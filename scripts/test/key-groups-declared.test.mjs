@@ -237,7 +237,7 @@ test('shipped knowledge template declares the owner-only personal group (agents:
 });
 
 test('source topic in a declared non-default group encrypts blobs under that group and resolvePublicationGroup resolves labels fail-closed', async () => {
-  const { createSourceRepo, SOURCE_BINDING } = await import('../../session/source.mjs');
+  const { createSourceRepo, SOURCE_BINDING } = await import('../../contract/source.mjs');
   const { resolvePublicationGroup } = await import('../../tools/cli/lib/templates.mjs');
   const w = await world();
   try {

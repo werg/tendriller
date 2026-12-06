@@ -1,6 +1,6 @@
 import { DAY } from './limits';
 import { HttpError } from './http';
-import { applicationPrepared } from './authority';
+import { applicationPrepared } from './control/engine';
 import { activeLimitError } from './page-lifecycle';
 import { addActivity } from './activity';
 import { accountActive } from './access';

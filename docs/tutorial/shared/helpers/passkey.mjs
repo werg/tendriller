@@ -1,7 +1,7 @@
 // Passkey unlock for the owner's own devices (see docs/PASSKEY_UNLOCK.md).
 //
 // A passkey with the WebAuthn PRF extension yields a secret from which the page's admission
-// controller derives a keyring member's keys (session/keyring.mjs). This module only runs the
+// controller derives a keyring member's keys (contract/keyring.mjs). This module only runs the
 // ceremony in the page and hands the secret to the controller:
 // - scope `account` (default): ONE passkey for all of the owner's pages, on the service origin.
 //   The service's broker iframe (`/passkey/broker`) runs the ceremony and returns a secret derived

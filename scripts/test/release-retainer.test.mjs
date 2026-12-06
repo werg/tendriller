@@ -6,7 +6,7 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createApplicationOwner } from '@chronolog/peer-session/worker';
 import { connectApplicationOwner } from '@chronolog/peer-session/browser';
 import { attachReleaseRetainer, recoverPublication } from '../../session/publication-blobs.mjs';
-import { createSourceOwnerExtensions } from '../../session/source.mjs';
+import { createSourceOwnerExtensions } from '../../contract/source.mjs';
 import { preparePublication } from '../../session/publication.mjs';
 
 const encoder = new TextEncoder();

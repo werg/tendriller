@@ -17,8 +17,8 @@
 import { decodeCasNode, decodeEncBlobManifest } from '@chronolog/peer-session/kernel';
 import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
 import { cachedAccountEntitlements } from './billing/entitlements';
-import { publications, type ControlState } from './control-state';
-import { readControlState } from './control-replay';
+import { publications, type ControlState } from './control/state';
+import { readControlState } from './control/replay';
 import { immutableObject } from './immutable-cache';
 import type { Tendril } from './tendril';
 

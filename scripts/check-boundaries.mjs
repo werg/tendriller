@@ -14,11 +14,30 @@ const tooling = /(?:^|[/\\])tools(?:[/\\]|$)|(?:node_modules[/\\])(?:ws|@modelco
 // `@chronolog/peer-session` + deterministic `sqlite-cas.wasm` + QuickJS-NG WASM
 // without storing plaintext keys or plaintext application data at rest.
 const authorityImports = new Set([
-  'server/src/home-recovery.ts', 'server/src/authority.ts', 'server/src/admissions.ts', 'server/src/host-attestation.ts',
+  'server/src/home-recovery.ts', 'server/src/control/engine.ts', 'server/src/attestation-issuer.ts', 'server/src/host-attestation.ts',
   'server/src/peer-publications.ts', 'server/src/sync-store.ts', 'server/src/cas-mirror.ts',
-  'server/src/control-state.ts', 'server/src/control-replay.ts', 'server/src/control-snapshot.ts', 'server/src/mailbox.ts', 'server/src/bytes.ts',
+  'server/src/control/state.ts', 'server/src/control/replay.ts', 'server/src/control/snapshot.ts', 'server/src/mailbox.ts', 'server/src/bytes.ts',
   'server/src/app-snapshot.ts', 'server/src/history-archive.ts', 'server/src/retained-cas.ts', 'server/src/release-tree.ts',
 ]);
+// Pure wire, Git and key codecs live in `contract/` so the host and the participant owners
+// share one implementation. They may use only these portable Chronolog entry points; the
+// `.d.mts` declarations may also name the types of those entry points.
+const contractCodecImports = new Map([
+  ['contract/blueprint-codec.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/settlement'])],
+  ['contract/blueprint-codec.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/settlement'])],
+  ['contract/keyring.mjs', new Set(['@chronolog/peer-session'])],
+  ['contract/keyring.d.mts', new Set(['@chronolog/peer-session'])],
+  ['contract/source.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
+  ['contract/source.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/mirror'])],
+]);
+// Layering: `contract/` is the lowest layer, then the host (`server/`), and `session/` (participant
+// owners) sits above both. A lower layer never imports a higher one; code both need moves down
+// into `contract/`. There is no allowlisted exception.
+const lowerLayers = new Map([
+  ['server/src', /^session\//],
+  ['contract', /^(?:session|server|runtime)\//],
+]);
+const importSpecifier = /(?:\bfrom|\bimport\s*\(|\bimport|\brequire\s*\()\s*["']([^"']+)["']/g;
 const hostedMcpImports = new Set([
   'server/src/mcp-participant.ts',
   'server/src/cloud-participants.ts',
@@ -48,9 +67,19 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
       (rel === 'server/src/broadcasts.ts' && match[1] === '@chronolog/authority') ||
       // Explicit key handoffs load the portable HPKE owner only when used.
       (['contract/key-envelope.mjs', 'server/src/mcp-crypto.ts'].includes(rel) && match[1] === '@chronolog/peer-session') ||
-      (rel === 'server/src/control-replay.ts' && match[1] === '@chronolog/peer-session/sqlite-cas.wasm') ||
+      contractCodecImports.get(rel)?.has(match[1]) ||
+      (rel === 'server/src/control/replay.ts' && match[1] === '@chronolog/peer-session/sqlite-cas.wasm') ||
       (hostedMcpImports.has(rel) && portablePeerSession.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);
+  }
+}
+for (const [directory, higher] of lowerLayers) for (const path of walk(join(root, directory))) {
+  const rel = relative(root, path);
+  if (!/\.(ts|mjs|mts)$/.test(rel) || /(?:^|\/)test\//.test(rel)) continue;
+  for (const match of readFileSync(path, 'utf8').matchAll(importSpecifier)) {
+    if (!match[1].startsWith('.')) continue;
+    const target = relative(root, resolve(dirname(path), match[1])).replaceAll('\\', '/');
+    assert.ok(!higher.test(target), `${rel} imports ${match[1]}: ${directory} sits below that layer. Move the shared code into contract/.`);
   }
 }
 // Main-window sharing helpers receive an owned session interface. Their local
@@ -69,6 +98,7 @@ while (sharingHelpers.length) {
   }
 }
 const engine = JSON.parse(readFileSync(join(root, 'dist/engine/inputs.json')));
+for (const input of engine) assert.ok(!/^session\//.test(input), `Worker includes participant-owner code ${input}`);
 for (const input of engine) assert.ok((isPortableAuthorityArtifact(input) || isPortablePeerSessionArtifact(input) || !application.test(input)) && !tooling.test(input), `Worker includes application/tool dependency ${input}`);
 const workerSource = readFileSync(join(root, 'dist/engine/worker.mjs'), 'utf8');
 for (const match of workerSource.matchAll(/(?:from\s*|import\s*\()\s*["'](node:[^"']+)/g))

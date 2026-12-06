@@ -2,10 +2,10 @@
 // home-account-api. Every copy is scoped to the signed enrollment that created it.
 import { verifyHostAttestationV2, type HostAttestationPayload } from '@chronolog/authority';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
-import { deriveKeyringKeys } from '../../session/keyring.mjs';
-import { decodeRequestAuthorityRecord, withAuthorityMutation } from './authority';
-import { readControlState } from './control-replay';
-import { admissionPolicy, isBlocked, isParanoid, isReader } from './control-state';
+import { deriveKeyringKeys } from '../../contract/keyring.mjs';
+import { decodeRequestControlRecord, withControlMutation } from './control/engine';
+import { readControlState } from './control/replay';
+import { admissionPolicy, isBlocked, isParanoid, isReader } from './control/state';
 import { hostAttestationKey } from './host-attestation';
 import { HttpError, json, readJson } from './http';
 import { sealHostConfigSecret, unsealHostConfigSecret } from './oauth-outbound/crypto';
@@ -18,7 +18,7 @@ const seedBytes = (hex: string) => Uint8Array.from(hex.match(/../gu)!, value => 
 
 export async function completeHomeAccess(t: Tendril, account: string, method: unknown): Promise<Response> {
   if (method !== 'hosted' && method !== 'passkey' && method !== 'code') throw new HttpError(400, 'invalid_method');
-  return withAuthorityMutation(t, async () => {
+  return withControlMutation(t, async () => {
     const state = await readControlState(t);
     const authority = homeRecoveryAuthority(state);
     const recovery = authority?.recovery;
@@ -78,7 +78,7 @@ export async function homeRecoveryBackup(t: Tendril, req: Request, account: stri
       return json({ saved: true }, 200, headers);
     }
     if (input.action !== 'open-hosted' || !backup?.hosted?.startsWith('enc:v1:')) throw new HttpError(404, 'recovery_copy_unavailable');
-    const proof = decodeRequestAuthorityRecord<{payload:HostAttestationPayload;signature:string}>(input.attestation);
+    const proof = decodeRequestControlRecord<{payload:HostAttestationPayload;signature:string}>(input.attestation);
     const key = hostAttestationKey(t.env);
     const p = proof?.payload;
     const policy = admissionPolicy(state);
@@ -93,5 +93,5 @@ export async function homeRecoveryBackup(t: Tendril, req: Request, account: stri
       return json({ box }, 200, headers);
     } finally { seed.fill(0); }
   };
-  return req.method === 'GET' ? perform() : withAuthorityMutation(t, perform);
+  return req.method === 'GET' ? perform() : withControlMutation(t, perform);
 }

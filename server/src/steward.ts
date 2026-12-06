@@ -15,16 +15,16 @@ import { HOME_SETUP_FORMAT, HOME_SETUP_KEY, type HomeSetup } from '../../contrac
 import { decodeRecord, type JsonValue } from '@chronolog/peer-session';
 import { authorityRecordBytes } from '../../contract/authority.mjs';
 import { addActivity } from './activity';
-import { admissionAccounts, pendingAdmissions, prunePendingAdmissions, type SignedHostAttestationV2 } from './admissions';
+import { admissionAccounts, pendingAdmissions, prunePendingAdmissions, type SignedHostAttestationV2 } from './attestation-issuer';
 import { selectedApplication } from './application';
-import { withAuthorityMutation } from './authority';
+import { withControlMutation } from './control/engine';
 import { getAccountEntitlements } from './billing/entitlements';
 import {
   registerCloudParticipantRole, runCloudParticipantSession,
   updateCloudParticipantConfig, type CloudParticipantRole, type StoredCloudParticipant,
 } from './cloud-participants';
-import { readControlState } from './control-replay';
-import { admissionPolicy, isParanoid, readStoredGenesisBytes, rosterMembers } from './control-state';
+import { readControlState } from './control/replay';
+import { admissionPolicy, isParanoid, readStoredGenesisBytes, rosterMembers } from './control/state';
 import { notifyDiscoveryWatchers } from './discovery';
 import type { Env } from './env';
 import { createVersion, storeContent, type VersionFile } from './files';
@@ -120,7 +120,7 @@ function determineStewardRoleGrant(
 
 /**
  * Admit a freshly attested browser device using an active Steward cloud participant.
- * Must be called inside `withAuthorityMutation(t)`.
+ * Must be called inside `withControlMutation(t)`.
  */
 export async function admitAttestedDeviceViaSteward(
   t: Tendril,
@@ -169,7 +169,7 @@ export const STEWARD_ROLE: CloudParticipantRole<StewardConfig> = {
   },
   async handleAction({ t, req, principal, participant, action, isOwner }) {
     if (action === 'admit') {
-      return withAuthorityMutation(t, async () => {
+      return withControlMutation(t, async () => {
         if (!participant) return json({ admitted: false, reason: 'not_attached' }, 200, HEADERS);
         const state = await readControlState(t);
         if (!state) throw new HttpError(409, 'application_uninitialized');
@@ -312,7 +312,7 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
 
   const computedTreeRoot = releaseTreeRoot(entries);
   let version = 0;
-  await withAuthorityMutation(t, async () => {
+  await withControlMutation(t, async () => {
     if (readStoredGenesisBytes(t) !== null) throw new HttpError(409, 'application_initialized');
     const reserved = t.db.get<HomeSetup | null>(HOME_SETUP_KEY, null);
     if (reserved && JSON.stringify(reserved) !== JSON.stringify(homeSetup)) throw new HttpError(409, 'home_setup_conflict');

@@ -9,7 +9,7 @@ import { MemoryBytesStore, parseCasRef, readSnapshotBundleHeader } from '@chrono
 import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
-import { readControlState } from '../src/control-replay';
+import { readControlState } from '../src/control/replay';
 import { archiveHistory } from '../src/history-archive';
 import { create, inDO, req, type Handle } from './helpers';
 
@@ -89,7 +89,7 @@ describe('control snapshot bundles on the blind host', () => {
       const bundle = (await alice.exportControlSnapshot({ includeReachableCas: false }))!;
       const header = (await readSnapshotBundleHeader(bundle, logId))!;
       expect(header.scope).toBe('control');
-      const executionRoot = await inDO(h.id, async t => parseCasRef((await (await import('../src/control-replay')).readControlState(t))!.control.executionState.public));
+      const executionRoot = await inDO(h.id, async t => parseCasRef((await (await import('../src/control/replay')).readControlState(t))!.control.executionState.public));
 
       // Refused: tampered, a non-member sealer, and a control bundle on the state route.
       const tampered = bundle.slice(); tampered[tampered.length - 1] ^= 1;

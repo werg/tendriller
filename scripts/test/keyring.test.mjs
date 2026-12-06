@@ -1,4 +1,4 @@
-// Passkey self-admission (session/keyring.mjs + the admission controller's keyring actions) with
+// Passkey self-admission (contract/keyring.mjs + the admission controller's keyring actions) with
 // real Chronolog sessions, ML-DSA-65 signatures, ML-KEM-768 lockboxes and the blind TopicKernel host
 // double. A random 32-byte secret stands in for the passkey's per-page secret.
 import test from 'node:test';

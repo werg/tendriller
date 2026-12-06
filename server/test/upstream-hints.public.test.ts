@@ -179,8 +179,8 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
     });
     await inDO(page.id, async t => {
       const { authorityRecord } = await import('../../contract/authority.mjs');
-      const { GENESIS_KEY } = await import('../src/control-state');
-      const { replayBlindHostControl, commitControlState } = await import('../src/control-replay');
+      const { GENESIS_KEY } = await import('../src/control/state');
+      const { replayBlindHostControl, commitControlState } = await import('../src/control/replay');
       t.db.set(GENESIS_KEY, authorityRecord(created.genesisBytes));
       const replayed = await replayBlindHostControl({ genesisBytes: created.genesisBytes, publicCas: created.casNodes, publicOps: [], checkpoints: [] });
       commitControlState(t, replayed);

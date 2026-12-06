@@ -14,7 +14,7 @@ import { participantIdentity, type PagePrincipal } from '../src/access';
 import { handleCasMirror } from '../src/cas-mirror';
 import { ALLOWANCES, chargesOwner } from '../src/capacity';
 import { sha256Hex } from '../src/ids';
-import { readControlState } from '../src/control-replay';
+import { readControlState } from '../src/control/replay';
 import { storeSyncFacts } from '../src/sync-store';
 import { archiveHistory, HISTORY_SEGMENT_FORMAT, historySegmentKey, publicHistory, type HistoryManifest } from '../src/history-archive';
 import { admitPageTraffic } from '../src/traffic-budget';

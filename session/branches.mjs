@@ -217,7 +217,7 @@ async function assertForkResourcesTransferable(source, roots, signal) {
 async function captureForkSources(session, topics, signal) {
   if (!topics.length) return [];
   if (topics.length > 32) throw failure('PAGE_FORK_SOURCE_TOO_LARGE', 'This fork supports at most 32 source repositories. Export and import additional repositories separately.');
-  const { createSourceRepo } = await import('./source.mjs');
+  const { createSourceRepo } = await import('../contract/source.mjs');
   const seeds = [];
   let bytes = 0, count = 0;
   for (const topic of topics) {
@@ -246,7 +246,7 @@ async function captureForkSources(session, topics, signal) {
 export async function initializePageForkSource(session, prepared) {
   const branch = validatePageFork(prepared);
   if (session.logId !== branch.logId) throw failure('PAGE_FORK_IDENTITY_MISMATCH');
-  const { createSourceRepo, decodeGitTree } = await import('./source.mjs');
+  const { createSourceRepo, decodeGitTree } = await import('../contract/source.mjs');
   const { sha256Hex } = await import('./private-publication.mjs');
   const restored = [];
   for (const seed of branch.sourceSeeds ?? []) {

@@ -13,12 +13,12 @@ import { authorityRecordBytes } from '../../contract/authority.mjs';
 import { assertFilePath } from '../../contract/index.mjs';
 import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
 import { requireAgentScope, type Principal } from './access';
-import { authorityAccount, authorityError, freshAuthorityAccess, reconcileHostEffects, withAuthorityMutation } from './authority';
+import { controlAccount, controlError, freshControlAccess, reconcileHostEffects, withControlMutation } from './control/engine';
 import {
   activeLogId, canReadBranch, finalizedPublications, hasFinalizingPolicy, principalKeys, publicationsBranches, readStoredGenesisBytes,
   servedRelease, verifyPublicControlOp, type ControlRelease, type ControlState,
-} from './control-state';
-import { readControlState, withControlCandidate } from './control-replay';
+} from './control/state';
+import { readControlState, withControlCandidate } from './control/replay';
 import type { HostAppConfig } from '../../contract/authority.mjs';
 import { notifyDiscoveryWatchers } from './discovery';
 import { createVersion, storeContent, type VersionFile } from './files';
@@ -43,7 +43,7 @@ async function storeSuppliedAssets(
   supplied: Map<string, Uint8Array>,
   required: Map<string, { path: string; hash: string; size: number; type: string }>,
 ): Promise<void> {
-  await freshAuthorityAccess(t, principal);
+  await freshControlAccess(t, principal);
   if (supplied.size === 0) return;
   const owner = t.db.get<string | null>('owner_account', null);
   const pageLimit = owner
@@ -56,7 +56,7 @@ async function storeSuppliedAssets(
       storeContent(t, bytes.slice().buffer, required.get(hash)!.type, { pageLimit }),
     ));
   }
-  await freshAuthorityAccess(t, principal);
+  await freshControlAccess(t, principal);
 }
 
 /** Authorization refusals of the `$publications` reducer (and the admission layer before it). */
@@ -121,9 +121,9 @@ export async function exchangePeerPublication(
 ): Promise<unknown> {
   // A receipt read observes committed state only, so it need not wait behind
   // an in-flight publication that is still uploading assets.
-  const run = action === 'read' ? <T>(work: () => Promise<T>) => work() : <T>(work: () => Promise<T>) => withAuthorityMutation(t, work);
+  const run = action === 'read' ? <T>(work: () => Promise<T>) => work() : <T>(work: () => Promise<T>) => withControlMutation(t, work);
   return run(async () => {
-    await freshAuthorityAccess(t, principal);
+    await freshControlAccess(t, principal);
     const genesisBytes = readStoredGenesisBytes(t);
     const state = genesisBytes ? await readControlState(t) : null;
     const config = t.db.get<HostAppConfig | null>('application_configuration', null);
@@ -175,7 +175,7 @@ export async function exchangePeerPublication(
       return structuredClone(receipt);
     }
 
-    authorityAccount(t, principal, !genesisBytes || !state);
+    controlAccount(t, principal, !genesisBytes || !state);
     if (principal.kind === 'page' && principal.openPublic === true) throw new HttpError(403, 'forbidden');
     if (principal.kind === 'agent') requireAgentScope(principal, 'publication:write');
 
@@ -307,7 +307,7 @@ export async function exchangePeerPublication(
       let receipt: PeerPublicationReceipt | null = null;
       await createVersion(t, files, null, parsed.author, {
         entry: payload.entry,
-        beforeCommit: () => freshAuthorityAccess(t, principal),
+        beforeCommit: () => freshControlAccess(t, principal),
         commit(version) {
           t.db.set(`pub_version:${parsed.opId}`, version);
           setVersionTreeRoot(t, version, payload.treeRoot as string);
@@ -349,7 +349,7 @@ export async function exchangePeerPublication(
       await createVersion(t, files, null, parsed.author, {
         entry,
         branch: targetBranch,
-        beforeCommit: () => freshAuthorityAccess(t, principal),
+        beforeCommit: () => freshControlAccess(t, principal),
         commit(version) {
           t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)',
             parsed.opId, parsed.author, Number(parsed.authorTimestampMs), rawOp.slice().buffer);
@@ -371,5 +371,5 @@ export async function exchangePeerPublication(
       if (receipt === null) throw new HttpError(500, 'peer_publication_receipt_missing');
       return structuredClone(receipt);
     });
-  }).catch(authorityError);
+  }).catch(controlError);
 }

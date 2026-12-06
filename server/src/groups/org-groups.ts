@@ -7,18 +7,18 @@ import { readSocketAttachment } from '../socket-state';
  * administrator like any other admission change, and so do branch `read.groups`
  * (`$publications`); the host mirrors the groups they name in `reconcileHostEffects` for
  * webhook lookups. An account's groups reach the log only inside its host attestation
- * (`groups`, see admissions.ts): at admission, and as `refreshAttestation` when they change.
+ * (`groups`, see attestation-issuer.ts): at admission, and as `refreshAttestation` when they change.
  */
 import { signRecord, type Signed } from '../host-attestation';
 import { requireHostAttestationIdentity } from '../host-attestation';
-import { groupAttestationRefreshes } from '../admissions';
+import { groupAttestationRefreshes } from '../attestation-issuer';
 import type { Env } from '../env';
 import type { Tendril } from '../tendril';
 import type { PagePrincipal } from '../access';
 import { allows } from '../access';
 import { addActivity } from '../activity';
-import { activeLogId, isAdministrator, principalKeys, rosterMembers } from '../control-state';
-import { readControlState } from '../control-replay';
+import { activeLogId, isAdministrator, principalKeys, rosterMembers } from '../control/state';
+import { readControlState } from '../control/replay';
 import { notifyDiscoveryWatchers } from '../discovery';
 import { HttpError, json, readBody } from '../http';
 import { TENDRIL_ID_RE } from '../ids';

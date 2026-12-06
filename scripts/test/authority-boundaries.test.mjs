@@ -14,7 +14,7 @@ function fixture(t) {
   };
   for (const name of ['scripts', 'server/src', 'runtime/src', 'contract', 'dist/sdk']) mkdirSync(join(root, name), { recursive: true });
   copyFileSync(resolve(import.meta.dirname, '../check-boundaries.mjs'), join(root, 'scripts/check-boundaries.mjs'));
-  write('server/src/authority.ts', "import {evaluateAdmission} from '@chronolog/authority';\n");
+  write('server/src/control/engine.ts', "import {evaluateAdmission} from '@chronolog/authority';\n");
   write('session/home-sharing.mjs', "export { bridge } from './evidence-exchange.mjs';\n");
   write('session/home-unlock.mjs', 'export const unlock = true;\n');
   write('session/evidence-exchange.mjs', "export { bridge } from '@chronolog/peer-session/browser';\n");
@@ -32,14 +32,44 @@ test('portable authority is allowed in declared host controls and tools consume 
 });
 
 for (const [name, file, source] of [
-  ['host cannot import an application session', 'server/src/authority.ts', "import {createApplicationSession} from '@chronolog/peer-session';"],
+  ['host cannot import an application session', 'server/src/control/engine.ts', "import {createApplicationSession} from '@chronolog/peer-session';"],
   ['unrelated host files cannot import authority', 'server/src/unrelated.ts', "import {evaluateAdmission} from '@chronolog/authority';"],
   ['browser runtime cannot import authority', 'runtime/src/kernel.ts', "import {evaluateAdmission} from '@chronolog/authority';"],
-  ['retired ordering packages are not authority', 'server/src/authority.ts', "import {select} from '@chronolog/peer-generation/control';"],
-  ['host cannot import tools', 'server/src/authority.ts', "import {pack} from '../../tools/pack.mjs';"],
+  ['retired ordering packages are not authority', 'server/src/control/engine.ts', "import {select} from '@chronolog/peer-generation/control';"],
+  ['host cannot import tools', 'server/src/control/engine.ts', "import {pack} from '../../tools/pack.mjs';"],
 ]) test(name, t => {
   const f = fixture(t); f.write(file, source);
   const result = f.run(); assert.notEqual(result.status, 0); assert.match(result.stderr, /imports application\/tool implementation/);
+});
+
+for (const [name, file, source] of [
+  ['host cannot import a participant owner', 'server/src/page.ts', "import { createPageGenesis } from '../../session/admission.mjs';"],
+  ['nested host files cannot import a participant owner', 'server/src/control/state.ts', "export { derive } from '../../../session/keyring.mjs';"],
+  ['host cannot hide a participant owner in a dynamic import', 'server/src/page.ts', "const { createSourceRepo } = await import('../../session/source.mjs');"],
+  ['host cannot import a participant owner for side effects', 'server/src/page.ts', "import '../../session/source.mjs';"],
+  ['host cannot import a participant owner through a sibling path', 'server/src/page.ts', "import { x } from '../../server/../session/source.mjs';"],
+  ['the contract cannot import a participant owner', 'contract/keyring.mjs', "import { x } from '../session/admission.mjs';"],
+  ['the contract cannot import the host', 'contract/limits.mjs', "import { x } from '../server/src/page';"],
+]) test(name, t => {
+  const f = fixture(t); f.write(file, source);
+  const result = f.run(); assert.notEqual(result.status, 0); assert.match(result.stderr, /sits below that layer/);
+});
+
+test('the host and tests may use the shared contract codecs and participant owners respectively', t => {
+  const f = fixture(t);
+  f.write('server/src/page.ts', "import { createSourceRepo } from '../../contract/source.mjs';\nexport { derive } from '../../contract/keyring.mjs';\n");
+  f.write('contract/test/native.test.mjs', "import { open } from '../../session/native-rtc.mjs';\n");
+  assert.match(f.succeed(), /boundaries passed/);
+});
+
+test('contract codecs may use only their declared portable Chronolog entry points', t => {
+  const f = fixture(t); f.write('contract/keyring.mjs', "import { x } from '@chronolog/peer-session/native';\n");
+  const result = f.run(); assert.notEqual(result.status, 0); assert.match(result.stderr, /imports application\/tool implementation/);
+});
+
+test('the compiled host Worker cannot include participant-owner code', t => {
+  const f = fixture(t); f.write('dist/engine/inputs.json', ['server/src/index.ts', 'session/keyring.mjs', 'node_modules/@chronolog/authority/index.mjs']);
+  const result = f.run(); assert.notEqual(result.status, 0); assert.match(result.stderr, /Worker includes participant-owner code session\/keyring\.mjs/);
 });
 
 for (const [name, path] of [
@@ -56,7 +86,7 @@ test('native imports cannot hide in the compiled host Worker', t => {
   const result = f.run(); assert.notEqual(result.status, 0); assert.match(result.stderr, /Unexpected native Worker dependency/);
 });
 
-for (const path of ['contract/application.mjs', 'server/src/authority.ts', '../chronolog/packages/peer-session/src/session.ts', 'node_modules/@chronolog/materializer/index.mjs'])
+for (const path of ['contract/application.mjs', 'server/src/control/engine.ts', '../chronolog/packages/peer-session/src/session.ts', 'node_modules/@chronolog/materializer/index.mjs'])
   test(`tools reject private application implementation: ${path}`, t => {
     const f = fixture(t); f.write('dist/tools-inputs.json', [path]);
     const result = f.run(); assert.notEqual(result.status, 0); assert.match(result.stderr, /Tools must consume public artifacts/);

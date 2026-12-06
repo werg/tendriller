@@ -14,7 +14,7 @@ import { syncRequest } from './sync-v3';
 import { createTestPage } from './public-fixture';
 import { inDO, testWrapKey } from './helpers';
 import type { Tendril } from '../src/tendril';
-import { REPLICA_STATE_CHUNK_BYTES, REPLICA_STATE_CHUNK_PREFIX, REPLICA_STATE_MAX_BYTES } from '../src/control-replay';
+import { REPLICA_STATE_CHUNK_BYTES, REPLICA_STATE_CHUNK_PREFIX, REPLICA_STATE_MAX_BYTES } from '../src/control/replay';
 import { sha256Hex } from '../src/ids';
 
 const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
@@ -63,8 +63,8 @@ const timings = (header: string | null): Record<string, { dur: number; desc?: st
 
 /** The stored inputs replayed from scratch in one shot (no kept replica, no VM images). */
 const reference = async (t: Tendril) => {
-  const { replayStoredControl } = await import('../src/control-replay');
-  const { readStoredGenesisBytes } = await import('../src/control-state');
+  const { replayStoredControl } = await import('../src/control/replay');
+  const { readStoredGenesisBytes } = await import('../src/control/state');
   return (await replayStoredControl(t, readStoredGenesisBytes(t)!)).control;
 };
 const roots = (c: { stateRoot: string; historyDigest: string; executionState: Readonly<Record<string, string>> }) =>
@@ -72,7 +72,7 @@ const roots = (c: { stateRoot: string; historyDigest: string; executionState: Re
 
 /** Flush the debounced replica-state save, then run `work` on the page object. */
 const flushed = <T>(id: string, work: (t: Tendril, key: string) => T | Promise<T>) => inDO(id, async t => {
-  const { persistControlReplica, REPLICA_STATE_KEY } = await import('../src/control-replay');
+  const { persistControlReplica, REPLICA_STATE_KEY } = await import('../src/control/replay');
   await persistControlReplica(t);
   return work(t, REPLICA_STATE_KEY);
 });
@@ -118,7 +118,7 @@ const changedState = async (original: SavedSnapshot, bytes: Uint8Array): Promise
 /** Push `ops` through the authority in batches of 50 (warm, no Server-Timing). */
 async function pushAll(id: string, ops: readonly Uint8Array[]): Promise<void> {
   for (let i = 0; i < ops.length; i += 50) {
-    const pushed = await inDO(id, async t => (await (await import('../src/authority')).syncControlState(t, null, { publicOps: ops.slice(i, i + 50) })).addedOps);
+    const pushed = await inDO(id, async t => (await (await import('../src/control/engine')).syncControlState(t, null, { publicOps: ops.slice(i, i + 50) })).addedOps);
     expect(pushed).toBe(Math.min(50, ops.length - i));
   }
 }
@@ -138,7 +138,7 @@ async function coldPush(page: Awaited<ReturnType<typeof rootedPage>>) {
 
 /** The current control state (the replica the pushes were judged on) equals a one-shot replay. */
 const expectFullReplayRoots = (id: string) => inDO(id, async t => {
-  const { readControlState } = await import('../src/control-replay');
+  const { readControlState } = await import('../src/control/replay');
   expect(roots((await readControlState(t))!.control)).toEqual(roots(await reference(t)));
 });
 
@@ -260,8 +260,8 @@ it('keeps the previous complete replica cache when replacing its manifest fails'
   const before = await snapshot(page.id);
   const newer = await page.memberOp();
   await inDO(page.id, async t => {
-    const { syncControlState } = await import('../src/authority');
-    const { persistControlReplica, REPLICA_STATE_KEY } = await import('../src/control-replay');
+    const { syncControlState } = await import('../src/control/engine');
+    const { persistControlReplica, REPLICA_STATE_KEY } = await import('../src/control/replay');
     expect((await syncControlState(t, null, { publicOps: [newer] })).addedOps).toBe(1);
     const original = t.db.set.bind(t.db);
     let attempts = 0;

@@ -1,7 +1,7 @@
 import { currentPrincipal, pagePolicy, type PagePrincipal } from './access';
 import { pageAgents } from './agent-grants';
-import { readControlState } from './control-replay';
-import { canReadBranch } from './control-state';
+import { readControlState } from './control/replay';
+import { canReadBranch } from './control/state';
 import { servedVersion } from './files';
 import { HttpError } from './http';
 import type { Tendril } from './tendril';

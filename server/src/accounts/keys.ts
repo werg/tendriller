@@ -1,4 +1,4 @@
-import { BLUEPRINT_IMPORT_BODY_BYTES } from '../../../session/blueprint-codec.mjs';
+import { BLUEPRINT_IMPORT_BODY_BYTES } from '../../../contract/blueprint-codec.mjs';
 import { accessPage, accountLanding } from "./access";
 import type { Env } from "../env";
 import { errorResponse, HttpError, isPlainObject, json, readBody, toErrorResponse } from "../http";

@@ -25,13 +25,13 @@ import { synchronizeHost, syncRevisions } from './host-sync.mjs';
 import { readinessOf, reads } from './readiness.mjs';
 import { awaitingFallbackDelay, schedulerOf } from './sync-scheduler.mjs';
 import { onlinePeersOf } from './overlay.mjs';
-import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, keyringScopeOf, sessionCasReader, signKeyringAdmission } from './keyring.mjs';
+import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, keyringScopeOf, sessionCasReader, signKeyringAdmission } from '../contract/keyring.mjs';
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 export { synchronizeHost } from './host-sync.mjs';
 export {
   deriveKeyringKeys, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
   openKeyringBoxes, signKeyringAdmission,
-} from './keyring.mjs';
+} from '../contract/keyring.mjs';
 
 const PENDING_REDUCERS = logId => `tendriller/admission/initial-reducers/${logId}`;
 const GENESIS = applicationId => `tendriller/admission/genesis/${applicationId}`;
