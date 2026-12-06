@@ -1,8 +1,9 @@
+import { recreateConsensusContract } from '@chronolog/peer-session/settlement';
 // A blueprint carries selected program code/configuration and empty SQL schemas.
 // Hidden programs require explicit sharing; rows, history, members and keys stay out.
 import { privateReducersTopic, privateSealsTopic } from '@chronolog/peer-session';
 import {
-  collectReducerModuleImports, interpretationBinding,
+  collectReducerModuleImports, interpretationBinding, contentResourceHashes,
 } from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from './admission.mjs';
 
@@ -40,8 +41,13 @@ export async function exportPageBlueprint(session, {
   if (!genesis?.initialTopics?.$reducers || !session.cas) {
     throw failure('BLUEPRINT_SOURCE_INVALID', 'Export a blueprint from the page owner with its verified genesis and public code available.');
   }
+  const consensusState=session.admission?.consensus?.()??null;
   const view = await session.readView({ provisional: false });
   try {
+    const currentConsensus=session.admission?.consensus?.()??null;
+    if(JSON.stringify(consensusState)!==JSON.stringify(currentConsensus))throw failure('BLUEPRINT_SOURCE_CHANGED','The source policy changed while exporting. Export the blueprint again.');
+    if(consensusState&&!consensusState.ready)throw failure('BLUEPRINT_CONSENSUS_UNAVAILABLE','The current consensus policy is awaiting its verified frontier. Synchronize before exporting.');
+    const consensus=consensusState?.contract;
     const publicReducers = await view.topic('$reducers');
     if (publicReducers.topics?.$authority || publicReducers.topics?.$outbox) {
       throw failure('BLUEPRINT_AUTHORITY_COMPOSITION', 'This page has a pinned controller authority or message delivery composition. Use a participant fork to preserve its governance, or prepare a separate template page with explicitly configured new governance.');
@@ -78,15 +84,35 @@ export async function exportPageBlueprint(session, {
         const fuel = binding.fuel?.mode === 'unmetered' && !allowed ? 'inherit' : binding.fuel ?? 'inherit';
         return [name, { ...structuredClone(binding), fuel }];
       }));
+    const sourceSeals=await view.topic('$seals')??{}, portableReducers=[];
+    const unsupportedSeals=()=>{throw failure('BLUEPRINT_POLICIES_UNSUPPORTED','This page seals source state or control governance that a new empty page cannot preserve. Use a participant fork, or prepare a template with explicitly configured new policies.');};
+    const portablePaths=[];
+    for(const [topic,paths]of Object.entries(sourceSeals.paths??{}))for(const [path,mode]of Object.entries(paths??{})){
+      if(topic!=='$reducers'||path!=='runtime'||mode!=='frozen')unsupportedSeals();
+      portablePaths.push({topic,path,mode});
+    }
+    const freezesRuntime=portablePaths.some(item=>item.topic==='$reducers'&&item.path==='runtime'&&item.mode==='frozen');
+    for(const [name,value]of Object.entries(sourceSeals.reducers??{})){
+      if(value!==true)unsupportedSeals();
+      if(name==='$reducers'&&freezesRuntime)continue;
+      if(!Object.hasOwn(appTopics,name)||privateTopics.includes(name))unsupportedSeals();
+      portableReducers.push(name);
+    }
+    const portableSeals=portableReducers.length||portablePaths.length?{reducers:portableReducers.sort(),paths:portablePaths}:null;
     const closureOptions = { partition: includePrivatePrograms ? 'any' : 'public', maxModules: MAX_NODES, maxBytes: MAX_BYTES, ...(wasmModule ? { wasmModule } : {}) };
     // Interpretation imports are immutable genesis bindings; application imports
     // are the captured current bindings. Neither may silently rebind the other.
-    const [applicationCode, interpretationCode] = await Promise.all([
+    const [applicationCode, interpretationCode, consensusCode] = await Promise.all([
       collectReducerModuleImports(reducers, Object.keys(appTopics), session.cas, closureOptions),
       collectReducerModuleImports({ ...interpreterConfig, topics: { interpreter: interpretation } }, ['interpreter'], session.cas, { ...closureOptions, partition: 'public' }),
+      consensus?collectReducerModuleImports({...interpreterConfig,topics:{consensus:consensus.verifier}},['consensus'],session.cas,{...closureOptions,partition:'public'}):null,
     ]);
-    const imports = mergeImports(applicationCode.imports, interpretationCode.imports);
-    const roots = [...new Set([...applicationCode.roots, ...interpretationCode.roots])].sort();
+    const imports = mergeImports(applicationCode.imports, interpretationCode.imports, consensusCode?.imports??{});
+    const publicResources=contentResourceHashes([interpretation.config,consensus?.config]);
+    // Interpretation and consensus execute in public CAS even on a private page.
+    if(publicResources.length)await session.cas.collectSubgraph(publicResources,{allowedPartition:'public',maxNodes:MAX_NODES,maxBytes:MAX_BYTES});
+    const configResources=contentResourceHashes(Object.values(appTopics).map(binding=>binding.config));
+    const roots = [...new Set([...applicationCode.roots, ...interpretationCode.roots, ...(consensusCode?.roots??[]),...publicResources,...configResources])].sort();
     const nodes = await session.exportCasNodes(roots, includePrivatePrograms, { subgraph: true, maxNodes: MAX_NODES, maxBytes: MAX_BYTES });
 
     const schemas = [];
@@ -119,6 +145,9 @@ export async function exportPageBlueprint(session, {
         authorityHint: mode === 'open' ? { mode, openRead: Boolean(roster.openReaders), openWrite: Boolean(roster.openWriters) } : { mode },
       },
       interpretation,
+      ...(genesis.executionEnvironment?{executionEnvironment:genesis.executionEnvironment}:{}),
+      ...(portableSeals?{seals:portableSeals}:{}),
+      ...(consensus?{consensus:structuredClone(consensus)}:{}),
       limits: structuredClone(genesis.limits),
       fuel: Object.values(appTopics).some(binding => binding.fuel?.mode === 'unmetered') ? 'trusted' : 'metered',
       reducers: {
@@ -136,15 +165,23 @@ export async function exportPageBlueprint(session, {
 }
 
 /** One validated blueprint compiler for native creation and browser-first bootstrap. */
-export function preparePageBlueprint(blueprint, { privateLog, authority } = {}) {
+export function preparePageBlueprint(blueprint, { privateLog, authority, consensus } = {}) {
   const { casNodes } = validatePageBlueprint(blueprint);
   privateLog ??= blueprint.meta?.privateLog !== false;
   const interpretation = structuredClone(blueprint.interpretation);
+  if(consensus===undefined&&blueprint.consensus){
+    try{consensus=recreateConsensusContract(blueprint.consensus);}
+    catch(error){if(error.message!=='CUSTOM_CONSENSUS_OVERRIDE_REQUIRED')throw error;
+      throw failure('BLUEPRINT_CONSENSUS_POLICY_REQUIRED','This custom verifier may bind its original owner or epoch. Supply an explicit consensus policy for the new page, or use a participant fork.');}
+  }
   assertPageBlueprintScope(blueprint, privateLog);
   const selectedAuthority = authority ?? blueprint.meta.authorityHint;
   const options = {
     privateLog,
     interpretation,
+    ...(blueprint.executionEnvironment?{executionEnvironment:blueprint.executionEnvironment}:{}),
+    ...(blueprint.seals?{seals:structuredClone(blueprint.seals)}:{}),
+    ...(consensus?{consensus:structuredClone(consensus)}:{}),
     runtime: structuredClone(blueprint.reducers.runtime),
     limits: structuredClone(blueprint.limits),
     fuel: blueprint.fuel,
@@ -171,15 +208,27 @@ export function preparePageBlueprint(blueprint, { privateLog, authority } = {}) 
   return { options, initialMigrations };
 }
 
+function mergeBlueprintSeals(required,extra){
+  if(!required)return extra;
+  if(!extra)return required;
+  const paths=new Map((required.paths??[]).map(item=>[item.topic+'\0'+item.path,item]));
+  for(const item of extra.paths??[]){
+    const key=item.topic+'\0'+item.path,prior=paths.get(key);
+    if(prior&&(item.mode??'frozen')!==prior.mode)throw failure('BLUEPRINT_POLICIES_UNSUPPORTED','An added seal cannot weaken the blueprint runtime policy.');
+    if(!prior)paths.set(key,item);
+  }
+  return {reducers:[...new Set([...(required.reducers??[]),...(extra.reducers??[])])],paths:[...paths.values()]};
+}
+
 /** Create an independent page with fresh identity/keys and the exact exported programs. */
 export async function createGenesisFromBlueprint({
   blueprint, identity, wrapKey, hostKey, accounts = [], ownerGrant, authority, admission,
-  privateLog, admissionSchedule, seals, fuel,
+  privateLog, admissionSchedule, seals, fuel, consensus,
 }) {
-  const prepared = preparePageBlueprint(blueprint, { privateLog, authority });
+  const prepared = preparePageBlueprint(blueprint, { privateLog, authority, consensus });
   const created = await createPageGenesis({
     ...prepared.options, identity, wrapKey, hostKey, accounts, ownerGrant, admission,
-    admissionSchedule, seals, ...(fuel === undefined ? {} : { fuel }),
+    admissionSchedule, seals: mergeBlueprintSeals(prepared.options.seals,seals), ...(fuel === undefined ? {} : { fuel }),
   });
   return { ...created, initialMigrations: prepared.initialMigrations };
 }

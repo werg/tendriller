@@ -677,9 +677,12 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
     importSharedKitModule(workspace.root, 'helpers/page-data.mjs'),
     import(pathToFileURL(domainScript).href),
   ]);
-  const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, minClientVersion, fuel, paranoid } = genesis;
+  const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, minClientVersion, fuel, paranoid, consensus, executionEnvironment, interpretation } = genesis;
   const executionProfile = domain.executionProfile ?? 'chronolog-v2-sqlite';
   const prepared = await prepareHost(page, { definition: domain.definition, executionProfile, admissionSchedule, seals });
+  const resolvedConsensus = consensus ?? domain.consensus;
+  const resolvedExecutionEnvironment = executionEnvironment ?? domain.executionEnvironment;
+  const resolvedInterpretation = interpretation ?? domain.interpretation;
   const initialized = await initializePageData(page, {
     imports: domain.imports,
     topics: domain.topics,
@@ -688,6 +691,9 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
     ownerGrant,
     ...(domain.agentGrant ? { agentGrant: domain.agentGrant } : {}),
     ...(domain.homeGovernance ? { homeGovernance: domain.homeGovernance } : {}),
+    ...(resolvedConsensus === undefined ? {} : { consensus: resolvedConsensus }),
+    ...(resolvedExecutionEnvironment === undefined ? {} : { executionEnvironment: resolvedExecutionEnvironment }),
+    ...(resolvedInterpretation === undefined ? {} : { interpretation: resolvedInterpretation }),
     authority,
     admissionSchedule,
     seals: seals ?? domain.seals,

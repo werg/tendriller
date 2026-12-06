@@ -70,13 +70,15 @@ export type PageAuthorityConfig =
 
 type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'enableBranches' | 'builders' | 'topics' |
-  'outbox' | 'runtime' | 'interpretation' | 'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
+  'outbox' | 'runtime' | 'interpretation' | 'executionEnvironment' | 'consensus' | 'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
   readonly identity: Pick<SigningIdentity, 'publicKey'>;
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
   readonly agentGrant?: Partial<OwnerGrant>;
   readonly authority?: PageAuthorityConfig;
-  readonly nativeAuthority?: HomeAuthorityPolicy;
+  readonly authorityPolicy?: HomeAuthorityPolicy;
+  /** Optional already compiled parser/runtime used only for public source closure during creation. */
+  readonly wasmModule?: WebAssembly.Module;
   /** Home's explicitly composed admission program, also declared in topics.$admission. */
   readonly homeGovernance?: { readonly admission: { readonly module: string; readonly export?: string } };
   readonly groupPolicy?: { readonly rules: readonly { readonly group: string; readonly role: 'reader' | 'writer' | 'admin' }[] };
@@ -90,7 +92,7 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly privateReducers?: boolean;
   /** Compiled default-group programs, installed through the same encrypted initialization path. */
   readonly privateReducerSeed?: PrivateReducerSeed;
-  /** Paranoid mode from genesis: std policy mode `paranoid`, snapshot trust `none`, metered fuel. */
+  /** Paranoid mode from genesis: standard policy mode `paranoid`, replay-verified reads and metered fuel. */
   readonly paranoid?: boolean;
   /** Deterministic execution budget policy; defaults to metered. */
   readonly fuel?: PageFuelMode;

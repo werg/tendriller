@@ -1,8 +1,10 @@
+import { createEffectDispatcher, type EffectOwner, type EffectSink, type VerifiedEffectRelease } from '../effects.mjs';
+import { NativeBytesStore } from '@chronolog/peer-session/native';
 import type { ApplicationSession } from '@chronolog/peer-session';
 import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
 import { connectApplicationOwner } from '@chronolog/peer-session/browser';
-import { createCollaborationClient, createViewStore, createEffectDispatcher, mountParticipantPanel, captureCollaborationReader, type ParticipantEntry } from '../index.mjs';
-import { createSqliteEffectJournal, attachNativeSession } from '../../session/native.mjs';
+import { createCollaborationClient, createViewStore, mountParticipantPanel, captureCollaborationReader, type ParticipantEntry } from '../index.mjs';
+import { attachNativeSession } from '../../session/native.mjs';
 import { serveBrowserOwner } from '../../session/worker.mjs';
 declare const native: ApplicationSession;
 declare const attached: WorkerApplicationSession;
@@ -41,9 +43,14 @@ await nativeClient.inspectOperation({applicationId:'app',operationId:'operation'
 store.writeDraft({text:'hello'});const text:string|undefined=store.readDraft()?.text;void text;
 const people:ParticipantEntry[]=[{deviceId:'key',authorized:true,kind:'person'}];
 mountParticipantPanel({container:document.body,participants:people,onSelect:participant=>{const available:boolean=participant.canRequest;void available;}});
-const journal=await createSqliteEffectJournal({path:'effects.db',applicationId:'app',providerId:'provider'});
-const effects=createEffectDispatcher({journal,session:native,authorize:async()=>{},dispatch:async({idempotencyKey})=>({id:idempotencyKey})});
-await effects.execute({effectId:'effect',fence:{claimOpId:'a'.repeat(64)},input:{}});
+declare const effectOwner:EffectOwner, sink:EffectSink, release:VerifiedEffectRelease;
+const effectStore=await NativeBytesStore.open('separate-effects.db');
+const effects=createEffectDispatcher({store:effectStore,owner:effectOwner,sink});
+await effects.execute({release});
+// @ts-expect-error a history-inclusion flag is not an source-settled release handle
+await effects.execute({release:{finalized:true}});
+await effects.list({status:'outcomeUnknown',limit:20});
+await effectStore.close();
 // @ts-expect-error request policy is a closed domain contract
 await attachedClient.request({kind:'review',title:'Review',input:null,target:{kind:'signer',deviceId:'key'},slots:[],responsePolicy:'all-connected-tabs'});
 // @ts-expect-error claims do not accept an arbitrary operation reference as an epoch
@@ -60,3 +67,6 @@ await generated.shared();
 // @ts-expect-error revisions do not contain a global ordering head
 materialized.revision.generation;
 void locallyStored;void signedProposal;void digest;void coverage;void finalized;
+
+const witness = await attached.createWitness({queries:[{topic:'events',input:{query:'notes',arguments:null}}]});
+if(witness.kind==='created'){const witnessId:string=witness.id;void witnessId;}

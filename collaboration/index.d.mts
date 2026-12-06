@@ -154,19 +154,4 @@ export declare function participantModel<Entry extends ParticipantEntry>(entries
 export interface ReceiptEvidence {readonly status?:string;readonly outcome?:string;readonly reference?:OperationReference|null}
 export declare function receiptModel(evidence?:ReceiptEvidence|null):{status:string;label:string;detail:string;reference:OperationReference|null};
 export declare function mountParticipantPanel<Entry extends ParticipantEntry>(options:{container:HTMLElement;participants?:readonly Entry[];selfEndpoint?:EndpointReference;onSelect?:(participant:PresentedParticipant<Entry>)=>void}):{update(entries?:readonly Entry[]):ParticipantModel<Entry>;close():void};
-export interface EffectRecord<Fence=unknown,Receipt=unknown> {
-  readonly effectId:string;readonly payload:string;readonly fence:Fence;readonly idempotencyKey?:string;
-  readonly status:'dispatching'|'outcomeUnknown'|'completed';readonly receipt?:Receipt;readonly reason?:string;readonly nextAction?:string;
-}
-export interface EffectJournal<Fence=unknown,Receipt=unknown> {
-  idempotencyKey?(effectId:string):string;
-  transact<Value>(effectId:string,update:(previous:EffectRecord<Fence,Receipt>|undefined)=>{record:EffectRecord<Fence,Receipt>;value:Value}):Promise<Value>;
-}
-export declare function createEffectDispatcher<Fence=unknown,Input=unknown,Receipt=unknown>(options:{
-  session?:Pick<CollaborationSession,'applicationId'|'operations'>;
-  /** Explicit opt-in to external-effect risk; this never establishes global claim exclusivity or finality. */
-  allowProvisionalEffects?:boolean;
-  journal:EffectJournal<Fence,Receipt>;dispatch:(input:{effectId:string;idempotencyKey:string;fence:Fence;input:Input})=>Receipt|Promise<Receipt>;
-  authorize:(fence:Fence)=>void|Promise<void>;reconcile?:(id:string,record:EffectRecord<Fence,Receipt>)=>Receipt|null|undefined|Promise<Receipt|null|undefined>;
-}):{execute(input:{effectId:string;fence:Fence;input:Input}):Promise<EffectRecord<Fence,Receipt>>};
 export * from './paging.mjs';

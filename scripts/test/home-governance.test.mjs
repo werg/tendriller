@@ -21,10 +21,10 @@ test('complete private Home pins governance, initializes grants and delivery, an
   const setup={format:'tendriller-home-setup/v1',kind:'organization',scope:'org:test',pageId:'home-test',applicationId:'33'.repeat(32)};
   const metadata={homeSetup:setup,genesis:null,hostAttestationKey:host.publicKey,admissionAccounts:['owner']};
   const peers={application:async()=>metadata,initialize:async input=>({...metadata,genesis:input.genesis})};
-  const nativeAuthority={format:'chronolog-authority/v1',controllers:[owner.identity.publicKey,steward.identity.publicKey].sort(),threshold:1};
+  const authorityPolicy={format:'chronolog-authority/v1',controllers:[owner.identity.publicKey,steward.identity.publicKey].sort(),threshold:1};
   const outbox={format:'chronolog-outbox/v1',authority:'self',channels:['invitations','messages']};
   const options={identity:owner.identity,wrapKey:owner.wrapKey.publicKey,hostKey:host.publicKey,
-    privateLog:true,privateReducers:true,imports:domain.imports,topics:domain.topics,nativeAuthority,outbox};
+    privateLog:true,privateReducers:true,imports:domain.imports,topics:domain.topics,authorityPolicy,outbox};
   try {
     await assert.rejects(createPageGenesis(options),/GENESIS_AUTHORITY_ADMISSION_COMPOSITION_REQUIRED/);
     await assert.rejects(createPageGenesis({...options,homeGovernance:{admission:{module:'unrelated'}}}),
@@ -33,7 +33,7 @@ test('complete private Home pins governance, initializes grants and delivery, an
       peers,applicationId:setup.applicationId,imports:domain.imports,topics:domain.topics,
       homeGovernance:domain.homeGovernance,homeAuthority:{controllers:[steward.identity.publicKey],threshold:1},agentGrant:domain.agentGrant,privateLog:true,privateReducers:true});
     const bindings=created.genesis.initialTopics.$reducers.topics;
-    assert.deepEqual(authorityPolicyOf(created.genesis),nativeAuthority);
+    assert.deepEqual(authorityPolicyOf(created.genesis),authorityPolicy);
     assert.deepEqual(outboxPolicyOf(created.genesis),outbox);
     assert.equal(bindings.$authority.module,AUTHORITY_PROGRAM_REF);
     assert.equal(bindings.$outbox.module,OUTBOX_PROGRAM_REF);

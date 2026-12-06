@@ -14,7 +14,7 @@ async function fixture({ privateLog = true, keysPolicy, governance = false } = {
   const parent = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
     hostKey: '11'.repeat(1952), accounts: ['parent-owner'], privateLog, keysPolicy,
     ...(governance ? {
-      nativeAuthority: { format: 'chronolog-authority/v1', controllers: [device.identity.publicKey], threshold: 1 },
+      authorityPolicy: { format: 'chronolog-authority/v1', controllers: [device.identity.publicKey], threshold: 1 },
       outbox: { format: 'chronolog-outbox/v1', authority: 'self', channels: ['messages'] },
     } : {}),
     imports: { '@app/value': code }, topics: { value: { module: '@app/value' } } });

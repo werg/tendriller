@@ -36,8 +36,8 @@ const portablePeerSession = new Set([
   '@chronolog/peer-session/mirror',
   '@chronolog/peer-session/sqlite-cas.wasm',
 ]);
-const controlArtifacts = new Set(['index', 'codec', 'definition', 'finality'].map(name => 'node_modules/@chronolog/authority/' + name + '.mjs'));
-const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|mirror)\.mjs|chunks\/[^/]+\.mjs|wasm\/sqlite-cas\.wasm)$/.test(input);
+const isPortableAuthorityArtifact = input => /^node_modules\/@chronolog\/authority\/(?:(?:index|codec|definition|admission|interpretation|settlement|effects)\.mjs|chunks\/[^/]+\.mjs)$/.test(input);
+const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|mirror|settlement)\.mjs|chunks\/[^/]+\.mjs|wasm\/sqlite-cas\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) for (const path of walk(join(root, directory))) {
   if (!/\.(ts|mjs|mts)$/.test(path)) continue;
   const rel = relative(root, path);
@@ -69,11 +69,11 @@ while (sharingHelpers.length) {
   }
 }
 const engine = JSON.parse(readFileSync(join(root, 'dist/engine/inputs.json')));
-for (const input of engine) assert.ok((controlArtifacts.has(input) || isPortablePeerSessionArtifact(input) || !application.test(input)) && !tooling.test(input), `Worker includes application/tool dependency ${input}`);
+for (const input of engine) assert.ok((isPortableAuthorityArtifact(input) || isPortablePeerSessionArtifact(input) || !application.test(input)) && !tooling.test(input), `Worker includes application/tool dependency ${input}`);
 const workerSource = readFileSync(join(root, 'dist/engine/worker.mjs'), 'utf8');
 for (const match of workerSource.matchAll(/(?:from\s*|import\s*\()\s*["'](node:[^"']+)/g))
   assert.fail(`Unexpected native Worker dependency ${match[1]}`);
-assert.ok(engine.some(input => controlArtifacts.has(input)), 'The deployed engine must include the public portable authority artifact');
+assert.ok(engine.some(input => isPortableAuthorityArtifact(input)), 'The deployed engine must include the public portable authority artifact');
 const toolGraph = join(root, 'dist/tools-inputs.json');
 if (existsSync(toolGraph)) for (const input of JSON.parse(readFileSync(toolGraph))) {
   const path = input.replaceAll('\\', '/');

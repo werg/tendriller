@@ -110,7 +110,7 @@ describe('One-click Remix / Fork isolation', () => {
     expect(bpCfg.blueprint?.schemas?.length).toBe(1);
 
     await expect(createPageFromBlueprint(env, ownerAccount, {
-      blueprint: { ...blueprint, interpretation: { ...blueprint.interpretation, config: { custom: true } } },
+      blueprint: { ...blueprint, interpretation: { ...blueprint.interpretation, export: 'authorityChronological' } },
       visibility: 'private',
     })).rejects.toMatchObject({ status: 400, code: 'invalid_blueprint' });
 

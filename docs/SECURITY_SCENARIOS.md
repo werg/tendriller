@@ -142,10 +142,11 @@ Say it plainly: "With a passkey, your new devices open this page instantly. Anyo
 
 `tendril --page <slug> admission recovery-setup '{"threshold":2,"guardians":[...]}'`, then `recovery-request`, `recovery-approve <requestId>`, `recovery-status` (and `recovery-complete` on the new device). The browser side uses `docs/tutorial/shared/helpers/social-recovery.mjs` (`setupTrustedContacts`, `mountRecoveryPanel`). A threshold of guardians must approve before the new device becomes an administrator, so choose guardians the person trusts with full access. Set it up before the person depends on the page.
 
-### Seals and history schedule
+### Seals, history schedule, and source settlement consensus
 
 - `--seals '{"reducers":["notes"],"paths":[...]}'` at init, or `tendril --page <slug> seals seal <json> --operation ID`. Irreversible: sealing a reducer ends live evolution for that topic. Dry-run first with `tendril simulate`. `tendril seals` inspects.
 - `--admission-schedule '{"kind":"member-quorum","threshold":2,"scope":"admission:attest"}'` (or `signed-frontier`, `threshold-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`). Closing checkpoints need real signers online: exercise `tendril --page <slug> admission notarize` before promising finality. History schedules never order operations and never block local saving.
+- `--consensus '{"scope":"log","members":["<pk>"],"threshold":1}' --execution-environment on-log` (or post-genesis `session.admission.activateConsensus(...)` in `$admission`, write-once and irreversible). Use `$admission.schedule` for periodic author-time checkpoints; use `consensus` + `executionEnvironment: 'on-log'` when you need continuous input settlement (`session.settledReadView()`), Raft/BFT drivers, or sealed irreversible external effects (`effectReleaseProgram()` + `createSessionEffects()` + `createEffectDispatcher()`). On private logs, `scope: 'log'` settles opaque envelope digests without exposing plaintext to blind validators.
 
 ### Hosted MCP
 

@@ -1,7 +1,8 @@
+import { normalizeConsensusContract } from '@chronolog/peer-session/settlement';
 // Canonical blueprint bytes and structure, shared by hosts and participant owners.
 // This module verifies metadata and CAS content; it never evaluates program code.
 import { checkRuntimeManifestCompatibility, normalizeJsonValue } from '@chronolog/peer-session';
-import { assertSupportedInterpretation, decodeCasNode, hashCasNode, STANDARD_MODULE_IMPORTS } from '@chronolog/peer-session/kernel';
+import { decodeCasNode, hashCasNode, STANDARD_MODULE_IMPORTS, contentResourceHashes } from '@chronolog/peer-session/kernel';
 export const BLUEPRINT_FORMAT = 'tendriller-page-blueprint/v2';
 export const BLUEPRINT_IMPORT_BODY_BYTES = 48 * 1024 * 1024;
 export const BLUEPRINT_CAS_LIMITS = Object.freeze({ maxNodes: 4096, maxBytes: 32 * 1024 * 1024 });
@@ -44,11 +45,18 @@ export function validatePageBlueprint(blueprint) {
   if (!compatibility.ok) throw failure('BLUEPRINT_RUNTIME_UNSUPPORTED', compatibility.reason);
   const binding = blueprint.interpretation;
   if (!record(binding) || !CAS_REF.test(binding.module ?? '') || !/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/u.test(binding.export ?? '') ||
-      Object.keys(binding).some(key => !['module', 'export', 'config'].includes(key))) invalid('Blueprint requires an exact pinned interpretation binding.');
+      Object.keys(binding).some(key => !['module', 'export', 'config', 'fuel'].includes(key))) invalid('Blueprint requires an exact pinned interpretation binding.');
   if (binding.module === STANDARD_MODULE_IMPORTS['chronolog/interpretation'] && binding.export === 'authorityChronological') {
     throw failure('BLUEPRINT_AUTHORITY_COMPOSITION', 'A controller authority interpretation requires its complete governance composition. Use a participant fork, or prepare a separate template page with explicitly configured new governance.');
   }
   if (binding.config !== undefined) normalizeJsonValue(binding.config);
+  if(binding.fuel!==undefined&&binding.fuel!=='inherit'&&!(record(binding.fuel)&&(
+    binding.fuel.mode==='unmetered'&&Object.keys(binding.fuel).length===1||
+    binding.fuel.mode==='metered'&&Object.keys(binding.fuel).length===2&&Number.isSafeInteger(binding.fuel.max)&&binding.fuel.max>0)))invalid('Invalid pinned interpretation fuel policy.');
+  if(blueprint.executionEnvironment!==undefined&&blueprint.executionEnvironment!=='on-log')invalid('Invalid immutable execution environment.');
+  if(blueprint.consensus!==undefined){
+    try{normalizeConsensusContract(blueprint.consensus);}catch{invalid('Blueprint consensus requires a complete pinned verifier and configuration.');}
+  }
   if (!record(blueprint.limits) || ['maxFuel', 'maxMemoryBytes', 'maxTopicStateBytes', 'maxUpdatesPerOp']
     .some(name => !Number.isSafeInteger(blueprint.limits[name]) || blueprint.limits[name] < 1)) invalid('Blueprint requires positive execution limits.');
   if (!['metered', 'trusted'].includes(blueprint.fuel)) invalid('Blueprint requires an explicit execution budget policy.');
@@ -59,6 +67,14 @@ export function validatePageBlueprint(blueprint) {
   for (const [name, topic] of Object.entries(reducers.topics)) {
     if (!name || name.startsWith('$') || name.startsWith('chronolog.') || !record(topic) || typeof topic.module !== 'string' || (topic.group !== undefined && topic.group !== 'default') ||
         Object.hasOwn(topic, 'initialState')) invalid(`Invalid application binding ${name}; a blueprint cannot seed application data or control topics.`);
+    if(topic.config!==undefined)normalizeJsonValue(topic.config);
+  }
+  if(blueprint.seals!==undefined){
+    const seals=blueprint.seals;
+    if(!record(seals)||Object.keys(seals).some(key=>!['reducers','paths'].includes(key))||!Array.isArray(seals.reducers)||!Array.isArray(seals.paths)||
+       new Set(seals.reducers).size!==seals.reducers.length||seals.reducers.some(topic=>typeof topic!=='string'||!Object.hasOwn(reducers.topics,topic)||reducers.privateTopics.includes(topic))||
+       seals.paths.length>1||seals.paths.some(item=>!record(item)||Object.keys(item).sort().join(',')!=='mode,path,topic'||item.topic!=='$reducers'||item.path!=='runtime'||item.mode!=='frozen'))
+      invalid('Blueprint seals must pin public application programs or their runtime; source-state and control-policy paths need an explicit new governance design.');
   }
   for (const [name, ref] of Object.entries(reducers.imports)) {
     if (!name || name.startsWith('chronolog:') || !CAS_REF.test(ref)) invalid(`Invalid pinned import ${name}.`);
@@ -81,8 +97,9 @@ export function validatePageBlueprint(blueprint) {
     for (const link of decoded.links) links.add(link);
     casNodes.push({ hash: node.hash, bytes, partition: node.partition });
   }
-  for (const ref of [binding.module, ...Object.values(reducers.imports),
+  for (const ref of [binding.module, ...(blueprint.consensus?[blueprint.consensus.verifier.module]:[]), ...Object.values(reducers.imports),
     ...Object.values(reducers.topics).map(topic => topic.module).filter(module => CAS_REF.test(module))]) links.add(CAS_REF.exec(ref)[1]);
+  for(const hash of contentResourceHashes([binding.config,blueprint.consensus?.config,...Object.values(reducers.topics).map(topic=>topic.config)]))links.add(hash);
   for (const hash of links) if (!moduleBytesByHash.has(hash)) {
     throw failure('BLUEPRINT_DEPENDENCY_MISSING', `Blueprint omits pinned dependency ${hash}.`);
   }
@@ -98,12 +115,9 @@ export function validatePageBlueprint(blueprint) {
 }
 
 
-/** Apply the kernel's exact privacy boundary before allocating a new page. */
+/** Preserve explicitly selected program privacy before allocating a new page. */
 export function assertPageBlueprintScope(blueprint, privateLog = blueprint.meta.privateLog) {
   if (!privateLog && (blueprint.reducers.privateTopics.length || blueprint.reducers.privateImports.length || blueprint.reducers.casModules.some(node => node.partition === 'private'))) {
     throw failure('BLUEPRINT_PRIVATE_PLACEMENT', 'This blueprint preserves private program storage. Import it as a private page; publish a separate public template to change that boundary.');
   }
-  // Blueprints deliberately exclude control governance. The shared scope check must
-  // therefore evaluate this interpreter without a qualified authority composition.
-  assertSupportedInterpretation({ privateLog, interpretation: blueprint.interpretation, initialTopics: {} });
 }

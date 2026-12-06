@@ -96,15 +96,43 @@ local draft before the uncertain owner boundary, then retains the authenticated
 proposal reference after local storage succeeds. This is not an application queue
 or replicated state. Preserve drafts separately from derived shared snapshots.
 
-`createEffectDispatcher({journal, session, authorize, dispatch, reconcile?})` uses a
-separate durable provider-idempotency journal. By default, the fence's
-`claimOpId` must inspect as accepted and finalized in the real session before
-new irreversible dispatch. `authorize` checks permissions; its return value cannot
-assert finality. Missing finality yields `EFFECT_FINALITY_PENDING` without dispatch.
-`allowProvisionalEffects: true` is an explicit risk policy, never a global exclusion
-guarantee. Existing uncertain effects reconcile under their original effect ID;
-replay, new projection revisions and local callbacks never establish exactly-once
-external effects or permission to redispatch.
+Irreversible provider work is an explicit opt-in import from
+`@tendriller/core/collaboration/effects`. `createEffectDispatcher({store,owner,sink})`
+is the shared Chronolog delivery supervisor. Use a separate durable `BytesStore`
+for delivery intentions and receipts. Ordinary collaboration imports, local saves
+and projection forwarding do not open this subsystem.
+
+Install the pinned `effectReleaseProgram` when creating a source log and explicitly
+configure that log's ordinary consensus contract and immutable
+`executionEnvironment: 'on-log'`. This restriction permanently rejects foreign
+observations, external mounts and key-exposure context inside execution. Logs that
+need those dependencies retain them and report membership settlement without an
+irreversible release. `createSessionEffects(session)`
+submits a normal `release` command. The program reads its configured same-owner
+intention query, checks the reviewed payload digest and destination, and retains
+one immutable decision. `effects.release(effectId)` reads the source's common
+settled view. It returns a release handle only for an accepted, covered decision
+under a qualified stable interpretation with the sealed program and runtime.
+Arbitrary retrospective interpreters return `unsupported`; membership inclusion,
+provisional display, a delay, or a permission callback never authorizes delivery.
+There is no second effect committee or approval channel.
+
+Run this facade inside the actual owner Worker or native process; its verified
+release handle is local and cannot be copied over RPC as authority. A receiving
+owner verifies ordinary source facts and evidence through its own session.
+
+Pass the returned handle to `execute({release})`. The sink declares its
+deduplication contract and reconciles the original idempotency key. A cooperating
+transactional sink independently verifies its replicated source session, then
+commits business state and a permanent receipt together. A remote provider must
+supply the equivalent durable idempotency contract. An uncertain uncooperative
+send stays `outcomeUnknown` and is never redispatched automatically. Finite windows
+require the receiver to reject requests after their original expiry before any
+business mutation. `inspect`, bounded `list`, and explicit `reconcile` keep pending
+work reviewable without inventing a replacement effect. Keep these records outside
+application rollback or profile recovery so a restored page cannot erase a sent
+receipt. A process or network failure can leave an unknown outcome; the supervisor
+preserves that uncertainty until the same provider key is reconciled.
 
 ## Bounded current state and retained evidence
 
@@ -163,3 +191,20 @@ Repeated advertisements of the same endpoint do not increase participant counts.
 Verified reader membership (`canRead: true` with `authorized: false`) is displayed
 as read-only and cannot be selected to execute a request. Expiring presence cannot
 restore revoked rights or turn an unenrolled participant into a reader.
+
+## Export a bounded execution witness
+
+A fully authorized owner attachment can call
+`session.createWitness({queries:[{topic,input}]})`. The producer captures one actual
+pinned read and its original inputs; it does not replay the full history for every
+query. The result is transport data, not permission to trust a computation.
+A recipient uses the shared verifier from `@chronolog/peer-session/proofs` to check
+original signatures, declared dependencies, exact interpretation and query results
+through the normal executor. Incomplete inputs remain missing or unsupported.
+
+Witnesses can contain decrypted private originals and private CAS content. Native
+and Worker attachments therefore require both full replication and unrestricted
+queries; a narrow query grant cannot export one. Treat the returned bytes with the
+same confidentiality as the source owner's data. A witness proves that captured
+computation; irreversible delivery additionally requires the source's release and
+settlement contract described above.
