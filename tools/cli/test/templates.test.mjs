@@ -439,9 +439,10 @@ test('page new identifies literal schema violations and tells the caller to reus
     t.after(() => rm(root, { recursive: true, force: true }));
     const directory = join(root, 'templates', 'tiny');
     await writeFile(join(directory, 'setup.mjs'), 'export { initializePage } from "./domain.mjs";');
+    const routeField = helper === 'defineCommand' ? `command:${JSON.stringify(name)}` : `query:${JSON.stringify(name)}`;
     await writeFile(join(directory, 'domain.mjs'), `import {${helper}} from ${JSON.stringify(peer)};
       const methods = {
-        ${name}: ${helper}({description:"test",input:${schema},prepare(){},read(){}}),
+        ${name}: ${helper}({description:"test",topic:"items",${routeField},input:${schema}}),
       };
       export function initializePage() { return methods; }
     `);

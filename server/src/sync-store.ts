@@ -141,16 +141,6 @@ class HistoryCas extends ContentAddressedStore {
   }
 }
 
-/**
- * A table-shape aggregate (row count, newest seq) used to validate the id-set caches below,
- * memoized by the table's write generation (`table-memo.ts`). `COUNT(*)`/`SUM` scan every row,
- * and the platform bills every row scanned: run per request, an idle "anything new?" sync cost
- * O(history) rows (a looping client exhausted the account's daily row-read quota).
- */
-function tableShape<T>(t: Tendril, table: string, query: string): T | null {
-  return tableMemo(t, table, `shape:${query}`, () => t.db.one<T>(query));
-}
-
 /** Admission evidence held by the host, by evidence digest. */
 function storedEvidence(t: Tendril): Promise<Map<string, Uint8Array>> {
   return t.db.cachedAsync('sync-evidence', async () => {
@@ -187,54 +177,41 @@ function mailboxIdSet(t: Tendril): FactIdSet {
 
 /**
  * Public application ops the host lists but holds no bytes for (archived into a history segment,
- * or evicted): a sorted base for the control scope's id set (`FactIdSet.setBase`), so a request
- * neither enumerates nor hashes them again. Rebuilt only when that set changes (an archive pass,
- * an eviction or a purge): `COUNT(*)` and `MAX(seq)` of the bytes-less rows (archived and evicted
- * rows are never revived; a purge removes rows, which changes the count).
+ * or evicted): a sorted base for the control scope's id set (`FactIdSet.setBase`), memoized
+ * directly on `mailbox_ops`'s write generation (`table-memo.ts`) with zero `COUNT(*)` scans.
  */
 /** Chronolog's `FactIdBase` (the argument of `FactIdSet.setBase`). */
 type FactIdBase = NonNullable<Parameters<FactIdSet['setBase']>[0]>;
-const archivedBases = new WeakMap<Tendril, { key: string; base: FactIdBase }>();
 function archivedBase(t: Tendril): FactIdBase {
-  const shape = tableShape<{ n: number; s: number | null }>(t, 'mailbox_ops', "SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) = 0");
-  const key = `${shape?.n ?? 0}:${shape?.s ?? 0}`;
-  const cached = archivedBases.get(t);
-  if (cached?.key === key) return cached.base;
-  const sorted = t.db.all<{ op_id: string }>("SELECT op_id FROM mailbox_ops WHERE LENGTH(raw) = 0").map(row => row.op_id).sort();
-  const has = (id: string): boolean => {
-    let lo = 0, hi = sorted.length;
-    while (lo < hi) { const mid = (lo + hi) >>> 1; if (sorted[mid]! < id) lo = mid + 1; else hi = mid; }
-    return sorted[lo] === id;
-  };
-  const base: FactIdBase = { size: sorted.length, has, sorted: () => sorted };
-  archivedBases.set(t, { key, base });
-  return base;
+  return tableMemo(t, 'mailbox_ops', 'sync:archived-base', () => {
+    const sorted = t.db.all<{ op_id: string }>("SELECT op_id FROM mailbox_ops WHERE LENGTH(raw) = 0").map(row => row.op_id).sort();
+    const has = (id: string): boolean => {
+      let lo = 0, hi = sorted.length;
+      while (lo < hi) { const mid = (lo + hi) >>> 1; if (sorted[mid]! < id) lo = mid + 1; else hi = mid; }
+      return sorted[lo] === id;
+    };
+    return { size: sorted.length, has, sorted: () => sorted };
+  });
 }
 
-/** Control ops whose original bytes are in history segments, reused while their count is unchanged. */
-const archivedControl = new WeakMap<Tendril, { n: number; ids: ReadonlySet<string> }>();
+/** Control ops whose original bytes are in history segments, memoized on `control_ops`'s write generation. */
 function archivedControlIds(t: Tendril): ReadonlySet<string> {
-  const n = tableShape<{ n: number }>(t, 'control_ops', 'SELECT COUNT(*) AS n FROM control_ops WHERE LENGTH(raw) = 0')?.n ?? 0;
-  const cached = archivedControl.get(t);
-  if (cached?.n === n) return cached.ids;
-  const ids = new Set(n ? t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops WHERE LENGTH(raw) = 0').map(row => row.op_id) : []);
-  archivedControl.set(t, { n, ids });
-  return ids;
+  return tableMemo(t, 'control_ops', 'sync:archived-control-ids', () =>
+    new Set(t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops WHERE LENGTH(raw) = 0').map(row => row.op_id)));
 }
 
 /**
  * The control scope's reconcile id set (control ops, evidence and, for a public log's readers,
  * every public application op the host lists: hot rows as own members, archived and evicted ones
- * as the shared base), reused while none of its inputs changed. A blocked author's rows are
- * purged from the store (`reconcileHostEffects`), so the lists hold none.
+ * as the shared base), keyed directly on table write generations (`Db.generation`) and `evidence`
+ * with zero `COUNT(*)` scans.
  */
 const controlIds = new WeakMap<Tendril, Map<string, { key: string; evidence: Map<string, Uint8Array>; ids: FactIdSet }>>();
 async function controlIdSet(t: Tendril, state: ControlState, withAppOps: boolean): Promise<FactIdSet> {
   const evidence = await storedEvidence(t);
-  const control = tableShape<{ n: number }>(t, 'control_ops', 'SELECT COUNT(*) AS n FROM control_ops')?.n ?? 0;
-  const live = withAppOps ? tableShape<{ n: number; s: number | null }>(t, 'mailbox_ops', 'SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) > 0') : null;
-  const base = withAppOps ? archivedBase(t) : null;
-  const key = `${state.logId}:${control}:${live?.n ?? -1}:${live?.s ?? 0}:${base?.size ?? -1}`;
+  const controlGen = t.db.generation('control_ops');
+  const mailboxGen = withAppOps ? t.db.generation('mailbox_ops') : '';
+  const key = `${state.logId}:${controlGen}:${mailboxGen}`;
   const variants = controlIds.get(t) ?? new Map<string, { key: string; evidence: Map<string, Uint8Array>; ids: FactIdSet }>();
   controlIds.set(t, variants);
   const variant = withAppOps ? 'app' : 'control';
@@ -245,7 +222,7 @@ async function controlIdSet(t: Tendril, state: ControlState, withAppOps: boolean
   for (const id of evidence.keys()) ids.add(id);
   if (withAppOps) {
     for (const row of t.db.all<{ op_id: string }>('SELECT op_id FROM mailbox_ops WHERE LENGTH(raw) > 0')) ids.add(row.op_id);
-    ids.setBase(base);
+    ids.setBase(archivedBase(t));
   }
   variants.set(variant, { key, evidence, ids });
   return ids;

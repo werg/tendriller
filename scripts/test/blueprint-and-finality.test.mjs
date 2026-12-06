@@ -479,6 +479,25 @@ test('createPageGenesis with privateLog and privateReducers keeps sealed effectR
     const released = await effects.release(intention.id);
     assert.equal(released.kind, 'released');
     assert.deepEqual(released.release.record.payload, { amount: 42 });
+    // Verify effect release operations on a private log are strictly encrypted (never in publicOps).
+    const exported = await session.exportFacts({ includePrivateCas: false });
+    assert.equal(exported.publicOps.length, 0, 'non-$* effects ops must remain encrypted on private logs');
+    assert.ok(exported.encryptedEnvelopes.length >= 2, 'app and effects ops are encrypted envelopes');
+
+    // Verify a spoofed topic with export: 'effects' & closedImports: true (wrong module hash) NEVER leaks into public $reducers!
+    const spoofSrc = 'export const effects = { reduce(s) { return { ok: true, state: s }; }, query(s) { return s; } };';
+    const spoofHash = computeCasHash(new TextEncoder().encode(spoofSrc));
+    const spoofCreated = await createPageGenesis({
+      identity: device.identity,
+      wrapKey: device.wrapKey.publicKey,
+      privateLog: true,
+      privateReducers: true,
+      admission: null,
+      bundle: { imports: {}, casNodes: [{ hash: spoofHash, bytes: new TextEncoder().encode(spoofSrc), partition: 'private' }] },
+      topics: { secretEffects: { module: 'cas:sha256-' + spoofHash, export: 'effects', closedImports: true } },
+    });
+    assert.equal(spoofCreated.genesis.initialTopics.$reducers.topics.secretEffects, undefined, 'spoofed export:"effects" topic must NOT leak into public $reducers');
+    assert.ok(spoofCreated.privateReducerSeed?.topics?.secretEffects, 'spoofed topic stays in privateReducerSeed');
   } finally {
     await session?.close();
     await device.close();

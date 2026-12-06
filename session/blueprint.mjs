@@ -41,13 +41,14 @@ export async function exportPageBlueprint(session, {
   if (!genesis?.initialTopics?.$reducers || !session.cas) {
     throw failure('BLUEPRINT_SOURCE_INVALID', 'Export a blueprint from the page owner with its verified genesis and public code available.');
   }
-  const consensusState=session.admission?.consensus?.()??null;
+  const consensusStates = session.admission?.consensusScopes?.() ?? [];
   const view = await session.readView({ provisional: false });
   try {
-    const currentConsensus=session.admission?.consensus?.()??null;
-    if(JSON.stringify(consensusState)!==JSON.stringify(currentConsensus))throw failure('BLUEPRINT_SOURCE_CHANGED','The source policy changed while exporting. Export the blueprint again.');
-    if(consensusState&&!consensusState.ready)throw failure('BLUEPRINT_CONSENSUS_UNAVAILABLE','The current consensus policy is awaiting its verified frontier. Synchronize before exporting.');
-    const consensus=consensusState?.contract;
+    const currentConsensusStates = session.admission?.consensusScopes?.() ?? [];
+    if(JSON.stringify(consensusStates)!==JSON.stringify(currentConsensusStates))throw failure('BLUEPRINT_SOURCE_CHANGED','The source policy changed while exporting. Export the blueprint again.');
+    if(consensusStates.some(s => !s.ready))throw failure('BLUEPRINT_CONSENSUS_UNAVAILABLE','The current consensus policy is awaiting its verified frontier. Synchronize before exporting.');
+    const consensusContracts = consensusStates.map(s => s.contract);
+    const consensus = consensusContracts.length === 0 ? undefined : (consensusContracts.length === 1 ? consensusContracts[0] : consensusContracts);
     const publicReducers = await view.topic('$reducers');
     if (publicReducers.topics?.$authority || publicReducers.topics?.$outbox) {
       throw failure('BLUEPRINT_AUTHORITY_COMPOSITION', 'This page has a pinned controller authority or message delivery composition. Use a participant fork to preserve its governance, or prepare a separate template page with explicitly configured new governance.');
@@ -102,17 +103,17 @@ export async function exportPageBlueprint(session, {
     const closureOptions = { partition: includePrivatePrograms ? 'any' : 'public', maxModules: MAX_NODES, maxBytes: MAX_BYTES, ...(wasmModule ? { wasmModule } : {}) };
     // Interpretation imports are immutable genesis bindings; application imports
     // are the captured current bindings. Neither may silently rebind the other.
-    const [applicationCode, interpretationCode, consensusCode] = await Promise.all([
+    const [applicationCode, interpretationCode, ...consensusCodes] = await Promise.all([
       collectReducerModuleImports(reducers, Object.keys(appTopics), session.cas, closureOptions),
       collectReducerModuleImports({ ...interpreterConfig, topics: { interpreter: interpretation } }, ['interpreter'], session.cas, { ...closureOptions, partition: 'public' }),
-      consensus?collectReducerModuleImports({...interpreterConfig,topics:{consensus:consensus.verifier}},['consensus'],session.cas,{...closureOptions,partition:'public'}):null,
+      ...consensusContracts.map((c, idx) => collectReducerModuleImports({ ...interpreterConfig, topics: { [`consensus_${idx}`]: c.verifier } }, [`consensus_${idx}`], session.cas, { ...closureOptions, partition: 'public' })),
     ]);
-    const imports = mergeImports(applicationCode.imports, interpretationCode.imports, consensusCode?.imports??{});
-    const publicResources=contentResourceHashes([interpretation.config,consensus?.config]);
+    const imports = mergeImports(applicationCode.imports, interpretationCode.imports, ...consensusCodes.map(c => c.imports));
+    const publicResources=contentResourceHashes([interpretation.config,...consensusContracts.map(c => c.config)]);
     // Interpretation and consensus execute in public CAS even on a private page.
     if(publicResources.length)await session.cas.collectSubgraph(publicResources,{allowedPartition:'public',maxNodes:MAX_NODES,maxBytes:MAX_BYTES});
     const configResources=contentResourceHashes(Object.values(appTopics).map(binding=>binding.config));
-    const roots = [...new Set([...applicationCode.roots, ...interpretationCode.roots, ...(consensusCode?.roots??[]),...publicResources,...configResources])].sort();
+    const roots = [...new Set([...applicationCode.roots, ...interpretationCode.roots, ...consensusCodes.flatMap(c => [...c.roots]),...publicResources,...configResources])].sort();
     const nodes = await session.exportCasNodes(roots, includePrivatePrograms, { subgraph: true, maxNodes: MAX_NODES, maxBytes: MAX_BYTES });
 
     const schemas = [];
@@ -170,7 +171,11 @@ export function preparePageBlueprint(blueprint, { privateLog, authority, consens
   privateLog ??= blueprint.meta?.privateLog !== false;
   const interpretation = structuredClone(blueprint.interpretation);
   if(consensus===undefined&&blueprint.consensus){
-    try{consensus=recreateConsensusContract(blueprint.consensus);}
+    try{
+      consensus = Array.isArray(blueprint.consensus)
+        ? blueprint.consensus.map(c => recreateConsensusContract(c))
+        : recreateConsensusContract(blueprint.consensus);
+    }
     catch(error){if(error.message!=='CUSTOM_CONSENSUS_OVERRIDE_REQUIRED')throw error;
       throw failure('BLUEPRINT_CONSENSUS_POLICY_REQUIRED','This custom verifier may bind its original owner or epoch. Supply an explicit consensus policy for the new page, or use a participant fork.');}
   }
