@@ -29,9 +29,10 @@ legacy verifier, algorithm negotiation, or upgrade path.
 Implementation details, exact key formats and remaining external boundaries are
 recorded in [Post-quantum security](POST_QUANTUM_SECURITY.md). The obsolete
 device-registry proof backend has been removed. The unified sequence backend
-proves authored attributes, bounded records and native authority computations;
-its rebuilt images require fresh receipt and portable-verifier qualification.
-Home uses independently verified native authority history during that work.
+supports qualified authored attributes and bounded records. Historical authority
+receipts bind their original guest computation and do not qualify the current
+pinned authority program. Home verifies that program through ordinary source
+replay, including its declared interpretation, admission and request identity.
 
 ## Implementation checklist
 

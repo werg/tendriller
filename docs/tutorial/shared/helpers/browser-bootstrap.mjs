@@ -3,33 +3,12 @@ import { createPeersClient } from '@tendriller/core/peers';
 import { createAdmission, initializeHomeAuthority, installPrivateReducers, enrollEarly, isFirstVisit, openPageGenesis } from '@tendriller/core/admission';
 import { receiveBrowserPageFork } from '@tendriller/core/browser-branches';
 import { decodePageFork } from '@tendriller/core/branches';
+import { preparePageBlueprint } from '@tendriller/core/blueprint';
 import { authorityRecordBytes } from '@tendriller/core/authority';
 import { publishSeededRelease } from '@tendriller/core/publication';
 import { decodeRecord } from '@chronolog/peer-session';
 
 const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((value, index) => value === b[index]);
-
-function decodeBlueprintImports(blueprint) {
-  const casList = blueprint?.reducers?.casModules;
-  if (!Array.isArray(casList)) return { imports: { ...(blueprint?.reducers?.imports ?? {}) }, casNodes: [] };
-  const decoder = new TextDecoder();
-  const byHash = new Map();
-  const casNodes = [];
-  for (const mod of casList) {
-    if (!mod || typeof mod.hash !== 'string' || typeof mod.bytesBase64 !== 'string') continue;
-    const bin = atob(mod.bytesBase64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    byHash.set(mod.hash, bytes);
-    casNodes.push({ hash: mod.hash, bytes, partition: 'public' });
-  }
-  const imports = {};
-  for (const [spec, uri] of Object.entries(blueprint.reducers?.imports ?? {})) {
-    const m = /^cas:sha256-([0-9a-f]{64})$/u.exec(String(uri ?? ''));
-    imports[spec] = (m && byHash.has(m[1])) ? decoder.decode(byHash.get(m[1])) : uri;
-  }
-  return { imports, casNodes };
-}
 
 /**
  * The page base URL host requests go under. It keeps the configured origin and takes the
@@ -80,7 +59,7 @@ export async function readHostResponse(response) {
  * template's imports/topics or an embedded portable `configuration.blueprint`);
  * on an initialized page it pins the host's genesis and opens from local cache first.
  */
-export async function bootstrapBrowser({ configuration, device, imports, topics, authority, wasmModule, signal }) {
+export async function bootstrapBrowser({ configuration, device, imports, topics, authority, homeGovernance, agentGrant, wasmModule, signal }) {
   const base = new URL('_tendril/', pageApiBase(configuration));
   if (base.origin !== globalThis.location.origin) throw Error('Open the signed page at its own authorized origin');
   const peers = createPeersClient({
@@ -131,15 +110,14 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     }
   }
   const bp = configuration.blueprint ?? null;
-  let effectiveImports = imports ?? configuration.imports;
-  let effectiveTopics = topics ?? configuration.topics;
-  let extraCasNodes = [];
-  if (bp?.reducers) {
-    const decoded = decodeBlueprintImports(bp);
-    effectiveImports = decoded.imports;
-    effectiveTopics = { ...(bp.reducers.topics ?? {}) };
-    extraCasNodes = decoded.casNodes;
+  if (bp && configuration.groups) {
+    throw Object.assign(Error('A blueprint preserves its pinned topic bindings; configure new key groups after creating the page.'), { code: 'BLUEPRINT_GROUPS_UNSUPPORTED' });
   }
+  const prepared = bp ? preparePageBlueprint(bp, {
+    privateLog: configuration.privateLog, authority: authority ?? configuration.authority,
+  }) : null;
+  const effectiveImports = imports ?? configuration.imports;
+  const effectiveTopics = prepared?.options.topics ?? topics ?? configuration.topics;
   // A never-opened device enrolls (fresh single-use proof of its keys) and fetches the sealed
   // snapshot at once, beside the genesis bootstrap: both need no control state. A warm device
   // does neither here; its admission controller attests only if it is still no member.
@@ -159,20 +137,23 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     wrapKey,
     peers,
     applicationId: configuration.applicationId,
-    imports: effectiveImports,
-    topics: effectiveTopics,
+    ...(prepared?.options ?? {
+      imports: effectiveImports, topics: effectiveTopics,
+      interpretation: configuration.interpretation, runtime: configuration.runtime,
+      privateLog: configuration.privateLog,
+    }),
     ...(configuration.groups && {prepareInitialReducers: async () => {
       const partition = await partitionGroupReducers({groups:declaredGroups(configuration), imports:effectiveImports, topics:effectiveTopics, wasmModule:await wasmModule});
       return {imports:partition.defaultImports, topics:partition.defaultTopics, privateReducers:true};
     }}),
     ...(configuration.homeAuthority ? {homeAuthority:configuration.homeAuthority} : {}),
+    ...(homeGovernance === undefined ? {} : {homeGovernance}),
+    ...(agentGrant === undefined ? {} : {agentGrant}),
     ...(authority !== undefined || configuration.authority !== undefined ? { authority: authority ?? configuration.authority } : {}),
     signal,
   });
-  const casNodes = extraCasNodes.length
-    ? [...opened.casNodes, ...extraCasNodes.filter(c => !opened.casNodes.some(o => o.hash === c.hash))]
-    : opened.casNodes;
-  return { ...opened, homeSetup: configuration.homeSetup, casNodes, peers, wrapKey, blueprint: bp, enrollment, snapshotPrefetch };
+  return { ...opened, homeSetup: configuration.homeSetup, peers, wrapKey,
+    initialMigrations: prepared?.initialMigrations ?? [], enrollment, snapshotPrefetch };
 }
 
 /**
@@ -195,26 +176,16 @@ export async function finalizeFirstBrowserGenesis({ session, opened }) {
       }
     }
   } catch { /* best-effort; never block local authoring */ }
-  try {
-    const schemas = opened.blueprint?.schemas;
-    if (Array.isArray(schemas) && schemas.length > 0) {
-      for (const s of schemas) {
-        if (!s?.topic || !Array.isArray(s.statements) || s.statements.length === 0) continue;
-        await session.submit({
-          operationId: `blueprint-schema-${s.topic}`,
-          updates: [{
-            topic: s.topic,
-            input: {
-              action: 'migrate',
-              statements: s.statements,
-              ...(s.policies && Object.keys(s.policies).length ? { policies: s.policies } : {}),
-              allowUserDdl: s.allowUserDdl !== false,
-            },
-          }],
-        });
-      }
+  for (const migration of opened.initialMigrations ?? []) {
+    const operation = await session.submit({
+      operationId: `blueprint-schema-${migration.topic}`,
+      updates: [migration],
+    });
+    const outcome = await operation.materialized();
+    if (outcome.outcome !== 'accepted') {
+      throw Object.assign(Error(`Could not initialize ${migration.topic}: ${outcome.rejectionCode ?? outcome.outcome}`), { code: 'BLUEPRINT_SCHEMA_REJECTED' });
     }
-  } catch { /* best-effort */ }
+  }
 }
 
 /** Start the one admission controller beside an open browser session; pass its extensions to the owner. */

@@ -22,8 +22,8 @@ export function browserSqlArchive(root, identity) {
   }
   writeFileSync(join(dir, 'package/provenance.json'), JSON.stringify({
     ...identity,
-    format: 'chronolog-peer-session-package/v2',
-    profile: 'chronolog-crdt-v2',
+    format: 'chronolog-peer-session-package/v3',
+    profile: 'chronolog-interpretation-v1',
     zeroNativeBuild: true,
     sha256: hashes,
   }));

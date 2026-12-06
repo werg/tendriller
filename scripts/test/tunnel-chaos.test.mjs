@@ -24,7 +24,6 @@ import {
   createTunnelClient,
   serveLocalTunnel,
 } from '../../session/tunnel.mjs';
-import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import {
   createToolSessionBridge,
   mountAssetTree,
@@ -413,12 +412,11 @@ test('Chaos Storm 3: live $admission revocation terminates open WebSocket (4403)
 
 test('Chaos Storm 4: 4-peer encrypted Composable Repo Tools (tool/copy-editor + hub.tools + CAS trees) converge identically under opposite sync orders', { timeout: 60_000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'tools-chaos-'));
-  const pipe = agentPipe({ module: 'app/hub-events' });
   const definition = p.defineApplication({
     id: 'project-hub-tools-chaos',
     version: '1',
-    commands: { ...projectHubCommands, ...pipe.commands },
-    queries: { ...projectHubQueries, ...pipe.queries },
+    commands: projectHubCommands,
+    queries: projectHubQueries,
   });
 
   const devices = [];
@@ -489,12 +487,12 @@ test('Chaos Storm 4: 4-peer encrypted Composable Repo Tools (tool/copy-editor + 
   const tree1 = await publishAssetTree(sessions[1], [{ path: 'pages/home.html', bytes: '<h1 data-copy="k0">v1</h1>', type: 'text/html' }]);
 
   await Promise.all([
-    settle(await bridges[0].submit({ action: 'putEdit', key: 'home.hero.title', before: 'Old', after: 'Peer 0 Hero' })),
-    settle(await bridges[1].submit({ action: 'putEdit', key: 'home.hero.lead', before: 'Lead', after: 'Peer 1 Lead' })),
-    settle(await bridges[2].submit({ action: 'putEdit', key: 'home.hero.title', before: 'Old', after: 'Peer 2 Contested Hero' })),
-    settle(await bridges[3].submit({ action: 'submitBatch', batchId: 'b-p3', page: 'home', note: 'Batch from P3', edits: [{ key: 'home.cta', before: 'Go', after: 'Ship now' }] })),
-    settle(await bridges[0].submit({ action: 'setPreview', manifestRef: tree0.manifestRef, treeId: tree0.treeId, pages: [{ id: 'home', title: 'Home', group: 'Public', path: 'pages/home.html' }] })),
-    settle(await bridges[1].submit({ action: 'setPreview', manifestRef: tree1.manifestRef, treeId: tree1.treeId, pages: [{ id: 'home', title: 'Home', group: 'Public', path: 'pages/home.html' }] })),
+    settle(await bridges[0].submit({ command: 'putEdit', arguments: { key: 'home.hero.title', before: 'Old', after: 'Peer 0 Hero'  } })),
+    settle(await bridges[1].submit({ command: 'putEdit', arguments: { key: 'home.hero.lead', before: 'Lead', after: 'Peer 1 Lead'  } })),
+    settle(await bridges[2].submit({ command: 'putEdit', arguments: { key: 'home.hero.title', before: 'Old', after: 'Peer 2 Contested Hero'  } })),
+    settle(await bridges[3].submit({ command: 'submitBatch', arguments: { batchId: 'b-p3', page: 'home', note: 'Batch from P3', edits: [{ key: 'home.cta', before: 'Go', after: 'Ship now' }]  } })),
+    settle(await bridges[0].submit({ command: 'setPreview', arguments: { manifestRef: tree0.manifestRef, treeId: tree0.treeId, pages: [{ id: 'home', title: 'Home', group: 'Public', path: 'pages/home.html' }]  } })),
+    settle(await bridges[1].submit({ command: 'setPreview', arguments: { manifestRef: tree1.manifestRef, treeId: tree1.treeId, pages: [{ id: 'home', title: 'Home', group: 'Public', path: 'pages/home.html' }]  } })),
     settle(await hubs[0].tools.upsert('copy-editor', { title: 'Site Copy Editor', icon: '✏️', kind: 'editor', topic: 'tool/copy-editor', status: 'ready' })),
     settle(await hubs[2].tools.upsert('live-preview', { title: 'Live Preview', icon: '🌐', kind: 'preview', topic: 'hub', status: 'ready' })),
   ]);

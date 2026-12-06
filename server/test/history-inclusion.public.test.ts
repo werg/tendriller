@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import { bytesToHex, createApplicationSession, decodeSignedOperation, encodeSignedOperation, hexToBytes, openApplicationDevice, signOperationCore, verifySignedOperation, type ApplicationSession } from '@chronolog/peer-session';
 import { computeCasHash, encodeCasNode, MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from '../../session/admission.mjs';
@@ -15,7 +16,7 @@ async function fixture(privateLog: boolean) {
   const created = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
     hostKey: metadata.hostAttestationKey!, accounts: metadata.admissionAccounts, privateLog,
     topics: { data: { module: 'chronolog/crdt', export: 'lwwMap' } } });
-  const parent = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm,
+  const parent = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm,
     ...(created.epoch0Key ? { epochKeys: new Map([[0, created.epoch0Key]]) } : {}) });
   const response = await page.ownerApi('POST', 'peers/enrollment', { action: 'initialize', genesis: authorityRecord(created.genesisBytes),
     casNodes: created.casNodes.filter(node => node.partition === 'public').map(node => ({ hash: node.hash, bytes: bytesToHex(node.bytes) })) });
@@ -24,7 +25,7 @@ async function fixture(privateLog: boolean) {
   const childDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
     managedSigner: device.identity, managedWrapKey: device.wrapKey });
   const child = await createApplicationSession({ device: childDevice, genesis: branch.genesisBytes, casNodes: branch.casNodes,
-    groupEpochKeys: branch.groupEpochKeys, wasmModule: quickJsWasm });
+    groupEpochKeys: branch.groupEpochKeys, wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
   await (await parent.setLogTargets({ sources: [{ logId: child.logId, topics: ['$admission', 'data'], importsOnly: true }] })).materialized();
   expect((await syncRequest(page.ownerSync, 'control', (await parent.exportFacts()).publicOps)).rejected).toEqual([]);
   return { page, parent, child, signer: device.identity, async close() { await child.close(); await parent.close(); } };
@@ -77,7 +78,7 @@ for (const privateLog of [true, false]) {
       expect(ids).toContain(selected.inclusion.id);
       observer = await createApplicationSession({ device: await openApplicationDevice({ store: new MemoryBytesStore(), create: true }),
         genesis: authorityRecordBytes(metadata.genesis!), casNodes: bootstrap.casNodes.map(node => ({ hash: node.hash,
-          bytes: hexToBytes(node.bytes), partition: 'public' })), wasmModule: quickJsWasm });
+          bytes: hexToBytes(node.bytes), partition: 'public' })), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
       await observer.mergeFacts({ publicOps: bootstrap.publicOps.map(record => authorityRecordBytes(record)), encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
       expect(observer.isReader(admitted)).toBe(true);
     } finally { await observer?.close(); await f.close(); }

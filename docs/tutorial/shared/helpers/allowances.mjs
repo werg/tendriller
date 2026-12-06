@@ -46,7 +46,7 @@ export async function spendAgentAllowance(session, {
 
 /** List active allowances (optionally filtered to one grantee publicKey). */
 export async function listAgentAllowances(session, { ledgerTopic = 'ledger', grantee } = {}) {
-  const res = await session.query(ledgerTopic, { kind: 'allowances', ...(grantee ? { grantee } : {}) });
+  const res = await session.query(`${ledgerTopic}:allowances`, { ...(grantee ? { grantee } : {}) });
   return Array.isArray(res?.value?.allowances) ? res.value.allowances : [];
 }
 

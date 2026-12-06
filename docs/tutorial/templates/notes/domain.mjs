@@ -1,6 +1,7 @@
+import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
-import { contentResourceRoots } from '@tendriller/kit/helpers/retained-feed';
+import { RETAINED_FEED_IMPORTS } from '@tendriller/kit/helpers/retained-feed';
 
 const reference = {
   type: 'object',
@@ -36,8 +37,9 @@ const noteId = { type: 'string', minLength: 1, maxLength: 128 };
  * `notes` returns one page of at most 500 notes, newest first by a keyset cursor
  * (`{ limit, before: { authorTimestampMs, id } }`), and `{ count: true }` returns the total.
  */
-export const NOTES_REDUCER_SOURCE = `
+const notesProgramSource = `
 import { withDb } from 'chronolog/sqlite-helpers';
+import { contentResourceRoots } from 'tendriller/retained-feed';
 
 const SCHEMA = 'CREATE TABLE IF NOT EXISTS notes (' +
   'id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, op_id TEXT NOT NULL, ' +
@@ -53,7 +55,7 @@ function noteOf(row) {
   return note;
 }
 
-export default {
+const implementation = {
   reduce(state, tx, ctx) {
     if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
     const cur = state && typeof state === 'object' ? state : {};
@@ -67,6 +69,7 @@ export default {
       return db.commit();
     });
     if (input.action === 'putNote' || input.action === 'addEvidence') {
+      if (input.action === 'addEvidence' && (!input.source || !input.source.reference || ![input.source.sha256, input.source.reference.applicationId, input.source.reference.id].every(value => /^[a-f0-9]{64}$/.test(value)))) return { ok: false, code: 'EVIDENCE_SOURCE_INVALID' };
       if (typeof input.text !== 'string' || !input.text) return { ok: false, code: 'invalid_note' };
       const dbRoot = write([[
         'INSERT INTO notes (' + COLUMNS + ') VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET ' +
@@ -113,15 +116,40 @@ export default {
     };
   },
 };
+function noteResourceRoots(state) {
+  const roots = new Set();
+  let before = null;
+  for (;;) {
+    const page = implementation.query(state, before ? { limit: PAGE, before } : { limit: PAGE });
+    for (const root of contentResourceRoots(page.map(note => note.source?.reference))) roots.add(root);
+    if (page.length < PAGE) return [...roots].sort();
+    before = { authorTimestampMs: page[0].authorTimestampMs, id: page[0].id };
+  }
+}
+const applicationProgram = {
+  ...implementation,
+  reduce(state, tx, ctx) {
+    const request = tx.payload;
+    if (!request || typeof request.command !== 'string' || !Object.hasOwn(request, 'arguments')) return { ok: false, code: 'invalid_command' };
+    return implementation.reduce(state, { ...tx, payload: { ...request.arguments, action: request.command } }, ctx);
+  },
+  query(state, request, ctx) {
+    if (request && request.query === 'notes') return implementation.query(state, request.arguments);
+    if (request && request.query === 'forkResources') {
+      const input = request.arguments;
+      const own = input.topics.includes('notes') ? noteResourceRoots(state) : [];
+      const messages = ctx.query('agent/message', { query: 'forkResources', arguments: input });
+      return [...new Set([...own, ...messages])].sort();
+    }
+    return request == null ? implementation.query(state, null) : ctx.reject('UNKNOWN_QUERY');
+  },
+};
 `.trimStart();
 
 // The agent request pipe (`agentMessage`, `agentFeed`, `agent/message`, `agent/receipt`) is what the built-in
 // Assistant (Page options -> Assistant) needs; a page without it cannot take a message. Its fork resources
 // join the notes' own photos.
-const pipe = agentPipe({ forkRoots: async (view, input) => input.topics.includes('notes') ? contentResourceRoots((await deriveNotes(view)).map(note => note.source?.reference)) : [] });
-export const imports = Object.freeze({ 'app/notes': NOTES_REDUCER_SOURCE, ...pipe.imports });
-export const topics = Object.freeze({ notes: Object.freeze({ module: 'app/notes' }), ...pipe.topics });
-
+const pipe = agentPipe();
 /** Notes per query page (the reducer caps a page at 500). */
 export const NOTES_PAGE = 200;
 
@@ -133,12 +161,12 @@ export async function readNotes(view, { limit = NOTES_PAGE } = {}) {
   let notes = [], before = null;
   while (notes.length < limit) {
     const size = Math.min(NOTES_PAGE, limit - notes.length);
-    const page = await view.query('notes', before ? { limit: size, before } : { limit: size });
+    const page = await view.query('notes', { query: 'notes', arguments: before ? { limit: size, before } : { limit: size } });
     notes = page.concat(notes);
     if (page.length < size) break;
     before = { authorTimestampMs: page[0].authorTimestampMs, id: page[0].id };
   }
-  return { notes, total: await view.query('notes', { count: true }) };
+  return { notes, total: await view.query('notes', { query: 'notes', arguments: { count: true } }) };
 }
 
 /** The newest `limit` notes (default one page), in author-time order: the starter page's list. */
@@ -154,30 +182,30 @@ export const definition = defineApplication({
     putNote: defineCommand({
       description: 'Create or edit a shared note; the current author-time projection is revisable.',
       input: { type: 'object', properties: { noteId, text: { type: 'string', minLength: 1, maxLength: 2000 } }, required: ['noteId', 'text'], additionalProperties: false },
-      prepare: input => [{ topic: 'notes', input: { action: 'putNote', ...input } }],
+      topic: 'notes', command: 'putNote',
     }),
     addEvidence: defineCommand({
       description: 'Retain a deliberately reviewed observation and authorized encrypted content reference.',
       input: { type: 'object', properties: { noteId, text: { type: 'string', minLength: 1, maxLength: 2000 }, source: evidenceSource, capturedRevision: { type: 'string', maxLength: 16384 } }, required: ['noteId', 'text', 'source', 'capturedRevision'], additionalProperties: false },
-      prepare: input => {
-        if (![input.source.sha256, input.source.reference.applicationId, input.source.reference.id].every(value => /^[a-f0-9]{64}$/.test(value))) {
-          throw Error('EVIDENCE_SOURCE_INVALID');
-        }
-        return [{ topic: 'notes', input: { action: 'addEvidence', ...input } }];
-      },
+      topic: 'notes', command: 'addEvidence',
     }),
     deleteNote: defineCommand({
       description: 'Remove a shared note in the current projection.',
       input: { type: 'object', properties: { noteId }, required: ['noteId'], additionalProperties: false },
-      prepare: input => [{ topic: 'notes', input: { action: 'deleteNote', ...input } }],
+      topic: 'notes', command: 'deleteNote',
     }),
   },
   queries: {
     ...pipe.queries,
+    forkResources: defineQuery({ description: 'Content needed by this exact notes and message view.', input: { type: 'object', properties: { topics: { type: 'array', items: { type: 'string' } } }, required: ['topics'], additionalProperties: false }, topic: 'notes', query: 'forkResources' }),
     notes: defineQuery({
-      description: 'Derive the newest notes (null: one page; { limit }: up to limit), or their count ({ count: true }), from one coherent materialized snapshot.',
-      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 100000 }, count: { type: 'boolean' } }, additionalProperties: false }] },
-      read: (view, input) => input?.count === true ? view.query('notes', { count: true }) : deriveNotes(view, input),
+      description: 'Read one bounded page of notes (null: newest page; before: older page), or their count, from one exact materialized revision.',
+      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 500 }, before: { type: 'object', properties: { authorTimestampMs: { type: 'string' }, id: { type: 'string' } }, required: ['authorTimestampMs', 'id'], additionalProperties: false }, count: { type: 'boolean' } }, additionalProperties: false }] },
+      topic: 'notes', query: 'notes',
     }),
   },
 });
+
+export const NOTES_REDUCER_SOURCE = pinApplicationInterface(notesProgramSource, { topic: 'notes', ...definition, diagnosticQuery: true });
+export const imports = Object.freeze({ 'app/notes': NOTES_REDUCER_SOURCE, ...RETAINED_FEED_IMPORTS, ...pipe.imports });
+export const topics = Object.freeze({ notes: Object.freeze({ module: 'app/notes' }), ...pipe.topics });

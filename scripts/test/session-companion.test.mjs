@@ -8,18 +8,15 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as p from '@chronolog/peer-session';
 import { openNativeDevice } from '@chronolog/peer-session/native';
-import { agentRequestCommands, agentRequestQueries } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
-import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
 import { createChatFeed } from '../../session/chat-feed.mjs';
 import { burndown, createCompanion, deriveSessionView, pendingMessages, sessionCommands, sessionImports, sessionQueries, sessionTopics } from '../../docs/tutorial/shared/helpers/session-companion.mjs';
 
 const definition = p.defineApplication({ id: 'session-companion-test', version: '1',
-  commands: { ...sessionCommands, ...agentRequestCommands }, queries: { ...sessionQueries, ...agentRequestQueries } });
+  commands: sessionCommands, queries: sessionQueries });
 
-const pipe = agentPipe({ module: 'app/session-events' });
 const privateDefinition = p.defineApplication({ id: 'session-companion', version: '1',
-  commands: { ...sessionCommands, ...pipe.commands }, queries: { ...sessionQueries, ...pipe.queries } });
+  commands: sessionCommands, queries: sessionQueries });
 
 async function fixture(t, { agentMember = false, privateReducers = false, groupChat = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'session-companion-'));
@@ -27,7 +24,7 @@ async function fixture(t, { agentMember = false, privateReducers = false, groupC
   let session;
   t.after(async () => { try { if (session) await session.close(); else await device.close(); } finally { await rm(directory, { recursive: true, force: true }); } });
   const creator = { publicKey: device.identity.publicKey, wrapKey: device.wrapKey?.publicKey, reader: true, writer: true, administrator: true, publisher: true, ...(agentMember ? { subject: 'agent' } : {}) };
-  const topics = groupChat ? Object.fromEntries(Object.entries(sessionTopics).filter(([name]) => !Object.hasOwn(pipe.topics, name))) : sessionTopics;
+  const topics = groupChat ? {} : sessionTopics;
   const created = privateReducers
     ? await createPageGenesis({ identity: device.identity, wrapKey: creator.wrapKey, hostKey: creator.publicKey,
         privateLog: true, privateReducers: true, imports: sessionImports, topics })
@@ -38,8 +35,7 @@ async function fixture(t, { agentMember = false, privateReducers = false, groupC
   const settle = async operation => (await operation.materialized({ signal: AbortSignal.timeout(10_000) }));
   let chatGroup;
   if (groupChat) {
-    const group = await session.groups.create({ members: [creator.publicKey], topics: Object.fromEntries(
-      Object.keys(pipe.topics).map(name => [name, sessionTopics[name]])), imports: sessionImports });
+    const group = await session.groups.create({ members: [creator.publicKey], topics: sessionTopics, imports: sessionImports });
     assert.equal((await settle(group.operation)).outcome, 'accepted');
     chatGroup = group.groupId;
   }
@@ -48,7 +44,7 @@ async function fixture(t, { agentMember = false, privateReducers = false, groupC
 
 test('a session dashboard can render an empty topic before the browser materializes it', async () => {
   const view = await deriveSessionView({ async query(topic, input) {
-    assert.equal(topic, 'session'); assert.equal(input, null);
+    assert.equal(topic, 'session'); assert.deepEqual(input, { query: 'sessionView', arguments: null });
     return null; // Read succeeded, but this snapshot has no materialized session rows.
   } });
   assert.equal(view.session, null);
@@ -117,13 +113,13 @@ test('the agent-side API renders status, todos, burn-down, points, timeline, cha
 
 test('the reducer rejects invalid input and unsafe links, and keeps bounded collections', { timeout: 60_000 }, async t => {
   const { session, settle } = await fixture(t);
-  const bad = await settle(await session.submit({ operationId: 'bad-url', updates: [{ topic: 'session', input: { action: 'addArtifact', id: 'x', title: 'X', url: 'javascript:alert(1)' } }] }));
+  const bad = await settle(await session.submit({ operationId: 'bad-url', updates: [{ topic: 'session', input: { command: 'addArtifact', arguments: { id: 'x', title: 'X', url: 'javascript:alert(1)'  } } }] }));
   assert.equal(bad.outcome, 'rejected');
   assert.equal(bad.rejectionCode, 'invalid_url');
-  const unknown = await settle(await session.submit({ operationId: 'unknown', updates: [{ topic: 'session', input: { action: 'dropTables' } }] }));
-  assert.equal(unknown.rejectionCode, 'unknown_action');
-  const phase = await settle(await session.submit({ operationId: 'phase', updates: [{ topic: 'session', input: { action: 'setStatus', text: 'x', phase: 'sleeping' } }] }));
-  assert.equal(phase.rejectionCode, 'invalid_phase');
+  const unknown = await settle(await session.submit({ operationId: 'unknown', updates: [{ topic: 'session', input: { command: 'dropTables', arguments: {  } } }] }));
+  assert.equal(unknown.rejectionCode, 'unknown_command');
+  const phase = await settle(await session.submit({ operationId: 'phase', updates: [{ topic: 'session', input: { command: 'setStatus', arguments: { text: 'x', phase: 'sleeping'  } } }] }));
+  assert.equal(phase.rejectionCode, 'schema:enum');
 });
 
 test('people decide requests in one operation that also reaches the agent inbox; an agent cannot decide', { timeout: 60_000 }, async t => {
@@ -173,10 +169,10 @@ for (const groupChat of [false, true]) {
     const { session, settle, chatGroup } = await fixture(t, { privateReducers: true, groupChat });
     const control = await session.topic('$reducers');
     const app = await session.topic(`chronolog.reducers.${groupChat ? chatGroup : 'default'}`);
-    for (const topic of Object.keys(pipe.topics)) {
+    for (const topic of Object.keys(sessionTopics)) {
       const boundName = groupChat ? `g.${chatGroup}.${topic}` : topic;
       assert.equal(control.topics[boundName], undefined, 'chat topics must not be exposed in public control state');
-      assert.equal(app.topics[boundName].module, 'app/session-events');
+      assert.equal(app.topics[boundName].module, 'app/session');
     }
     const feed = createChatFeed(p.createApplicationBackend(session));
     assert.deepEqual(await feed.readiness(), { ready: true, reason: null, missing: [] });

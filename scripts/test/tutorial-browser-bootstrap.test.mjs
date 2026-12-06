@@ -66,14 +66,14 @@ test('host requests use the link the page was opened through: a guest link keeps
 const MSG_REDUCER = `
 export default {
   reduce(state, tx) {
-    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic: 'message', payload: tx.payload }] };
+    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic: 'message', payload: { text: tx.payload.arguments } }] };
   },
 };
 `;
 const definition = peer.defineApplication({
   id: 'bootstrap-test',
   version: '1',
-  commands: { say: peer.defineCommand({ description: 'Say', input: { type: 'string' }, prepare: text => [{ topic: 'messages', input: { text } }] }) },
+  commands: { say: peer.defineCommand({ description: 'Say', input: { type: 'string' }, topic: 'messages', command: 'say' }) },
   queries: {},
 });
 const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');

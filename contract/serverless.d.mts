@@ -43,7 +43,7 @@ export interface ServerlessSessionInspection {
   readonly opId: string;
   readonly operationId: string;
   readonly stored: boolean;
-  readonly pending: 'body' | 'key' | 'authority' | 'materializer' | null;
+  readonly pending: 'dependency' | 'key' | null;
   readonly materialized: {
     readonly outcome: 'accepted' | 'rejected';
     readonly rejectionCode: string | null;

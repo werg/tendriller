@@ -48,7 +48,7 @@ test('team setup waits for explicit consent, validates shared approval, and neve
 });
 
 test('owner-signed Home initialization retains exact genesis and proof across uncertain replies',async()=>{
-  const {createSigningIdentity,openApplicationDevice,decodeRecord,verifyRecord}=await import('@chronolog/peer-session');
+  const {createSigningIdentity,openApplicationDevice,decodeRecord,verifyRecord,authorityPolicyOf,outboxPolicyOf}=await import('@chronolog/peer-session');
   const {MemoryBytesStore}=await import('@chronolog/peer-session/kernel');
   const {openPageGenesis}=await import('../../session/admission.mjs');
   const {authorityRecordBytes}=await import('../../contract/authority.mjs');
@@ -66,8 +66,8 @@ test('owner-signed Home initialization retains exact genesis and proof across un
     await assert.rejects(openPageGenesis(options),/reply uncertain/);
     const opened=await openPageGenesis(options);
     assert.deepEqual(attempts[0],attempts[1]);
-    assert.deepEqual(opened.genesis.initialTopics.$authority.controllers,[device.identity.publicKey]);
-    assert.deepEqual(opened.genesis.initialTopics.$outbox.channels,['invitations','messages']);
+    assert.deepEqual(authorityPolicyOf(opened.genesis).controllers,[device.identity.publicKey]);
+    assert.deepEqual(outboxPolicyOf(opened.genesis).channels,['invitations','messages']);
     assert.equal(opened.created,true);
   } finally {await device.close();}
 });

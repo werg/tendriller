@@ -133,13 +133,16 @@ test('a multi-member genesis names no creator: keyed $admission.members order is
   } finally { admission.close(); await session.close(); }
 });
 
-test("fuel: 'trusted' opts a page in: std control unmetered, the page's own reducers allowlisted", async () => {
+test("fuel: 'trusted' commits explicit permissions for page and standard control programs", async () => {
   const created = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), imports, topics, fuel: 'trusted' });
   const reducers = created.genesis.initialTopics.$reducers;
   assert.equal(reducers.fuelPolicy, 1);
-  assert.deepEqual(reducers.unmetered, [reducers.imports['app/messages']], 'only the page\'s own pinned module');
+  const allowed = new Set(reducers.unmetered);
+  assert.ok(allowed.has(reducers.imports['app/messages']), 'the page program has an explicit fuel grant');
   for (const topic of ['$admission', '$keys', '$reducers', '$seals', '$publications']) {
     assert.deepEqual(reducers.topics[topic].fuel, { mode: 'unmetered' }, topic);
+    const binding = reducers.topics[topic];
+    assert.ok(allowed.has(reducers.imports[binding.module] ?? binding.module), `${topic} has an explicit pinned fuel grant`);
   }
   assert.deepEqual(reducers.topics.messages.fuel, { mode: 'unmetered' });
 });
@@ -160,7 +163,7 @@ test('every page is metered by default (page code and control bindings); trusted
     identity: device.identity, wrapKey: device.wrapKey.publicKey, hostKey: 'ab'.repeat(1952), ...options,
   })).genesisBytes);
   const imports = { 'app/x': 'export default { reduce: (s) => ({ ok: true, state: s }) }' };
-  const unmeteredBindings = (g) => Object.entries(g.initialTopics.$reducers?.topics ?? {}).filter(([, b]) => b?.fuel === 'unmetered').map(([t]) => t);
+  const unmeteredBindings = (g) => Object.entries(g.initialTopics.$reducers?.topics ?? {}).filter(([, b]) => b?.fuel?.mode === 'unmetered').map(([t]) => t);
   for (const options of [{ privateLog: true, imports, topics: { x: { module: 'app/x' } } }, { privateLog: false, authority: { mode: 'open' }, imports }]) {
     const g = await genesisOf(options);
     assert.deepEqual(g.initialTopics.$reducers?.unmetered ?? [], [], 'no pinned code runs unmetered');

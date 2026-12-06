@@ -13,7 +13,6 @@ import { createHash } from 'node:crypto';
 import * as p from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createRng, parseSeed } from '../../test/chaos/prng.mjs';
-import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { shouldAgentRespond } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import {
   createProjectHub,
@@ -24,12 +23,11 @@ import {
   resolveHubIdentity,
 } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
 
-const pipe = agentPipe({ module: 'app/hub-events' });
 const definition = p.defineApplication({
   id: 'project-hub-chaos',
   version: '1',
-  commands: { ...projectHubCommands, ...pipe.commands },
-  queries: { ...projectHubQueries, ...pipe.queries },
+  commands: projectHubCommands,
+  queries: projectHubQueries,
 });
 
 function framedPair() {

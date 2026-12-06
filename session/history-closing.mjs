@@ -12,11 +12,8 @@
 //   once the last one is at least `cadenceMs` old, and submit it as admission evidence (the next
 //   host sync carries it). Cadence and lag come from page policy (`$admission.historyClosing`:
 //   `{ cadenceMs, lagMs }`), defaulting to a daily checkpoint 24 h behind now.
-// - `restampExcluded(session)`: an op of this device that sorts before the closed frontier and the
-//   checkpoint did not include is excluded on every peer (and refused by the host, `closed`). Its
-//   content is submitted again as a new op after the frontier: same updates and visibility, a new
-//   timestamp and a derived operation id (`<original>~r<n>`). The excluded original stays
-//   inspectable (`operations.get`), as every excluded op does.
+// Excluded inputs remain inspectable. A new interpretation input is authored only when the
+// caller explicitly requests resubmission; a background checkpoint writer never rewrites intent.
 import { bytesToHex, decodeSignedOperation, operationIdDigest } from '@chronolog/peer-session';
 import { decodeOperationCore } from '@chronolog/peer-session/kernel';
 
@@ -57,38 +54,33 @@ export async function closeHistoryOnce(session, { now = Date.now(), cadenceMs, l
   return through;
 }
 
-const restamped = new WeakMap();
-
 /**
- * Submit again, after the closed frontier, every op this device authored that the frontier
- * excluded. Returns the new operations. Each original is re-stamped once per session.
+ * Explicitly re-author one excluded public request after the accepted closure boundary.
+ * The new request is a separate intent. Its stable identity survives uncertain replies and
+ * restart; repeated calls retry the retained signed bytes, never invent another generation.
  */
-export async function restampExcluded(session) {
+export async function resubmitExcluded(session, opId) {
   const status = session.admission.status();
   const closed = status.closedThroughMs;
-  if (closed === null || closed === undefined || !status.excludedOpIds?.size) return [];
-  const done = restamped.get(session) ?? new Set();
-  restamped.set(session, done);
-  const ids = [...status.excludedOpIds].filter(id => !done.has(id));
-  if (!ids.length) return [];
-  const facts = await session.exportFactsById('public', ids);
-  const out = [];
-  for (const bytes of facts.publicOps ?? []) {
-    const signed = decodeSignedOperation(bytes);
-    const id = bytesToHex(operationIdDigest(signed.coreBytes));
-    const core = decodeOperationCore(signed.coreBytes);
-    if (done.has(id) || bytesToHex(core.author) !== session.identity.publicKey || core.authorTimestampMs > BigInt(closed)) continue;
-    done.add(id);
-    const operationId = `${core.operationId || id}~r${done.size}`;
-    const now = BigInt(Date.now());
-    out.push(await session.submit({
-      operationId,
-      visibility: core.visibility,
-      // After the frontier, whatever this device's clock says.
-      authorTimestampMs: now > BigInt(closed) ? now : BigInt(closed) + 1n,
-      updates: core.updates,
-      ...(core.attestation === undefined ? {} : { attestation: core.attestation }),
-    }));
+  if (closed === null || closed === undefined || !status.excludedOpIds?.has(opId)) {
+    throw Object.assign(new Error('The request is not excluded by the current closure.'), { code: 'REQUEST_NOT_EXCLUDED' });
   }
-  return out;
+  const operationId = `resubmit:${opId}`;
+  const existing = await session.operations.get(operationId);
+  if (existing) return session.operations.retry(operationId);
+  const facts = await session.exportFactsById('public', [opId]);
+  const bytes = (facts.publicOps ?? []).find(bytes => bytesToHex(operationIdDigest(decodeSignedOperation(bytes).coreBytes)) === opId);
+  if (!bytes) throw Object.assign(new Error('The original signed request is unavailable.'), { code: 'RESUBMISSION_INPUT_MISSING' });
+  const core = decodeOperationCore(decodeSignedOperation(bytes).coreBytes);
+  if (bytesToHex(core.author) !== session.identity.publicKey) {
+    throw Object.assign(new Error('Only the original author can re-author this request.'), { code: 'RESUBMISSION_AUTHOR_REQUIRED' });
+  }
+  return session.submit({
+    operationId,
+    visibility: core.visibility,
+    authorTimestampMs: BigInt(closed) + 1n,
+    updates: core.updates,
+    ...(core.assumptions === undefined ? {} : { assumptions: core.assumptions }),
+    ...(core.attestation === undefined ? {} : { attestation: core.attestation }),
+  });
 }

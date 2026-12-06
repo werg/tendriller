@@ -1,3 +1,5 @@
+import { applicationCommand } from '@chronolog/peer-session/browser';
+
 // Composable Repo Tools & Encrypted CAS Asset Tree helpers (`@tendriller/kit/helpers/hub-tools`).
 //
 // Enables any repository to ship self-contained interactive tools (`.tendriller/tools/<id>/`)
@@ -356,33 +358,20 @@ export function createToolSessionBridge(session, {
       text: String(text ?? `Updated ${toolId}`).slice(0, 8000),
       ...(data !== null && data !== undefined ? { data: typeof data === 'string' ? data : JSON.stringify(data) } : {}),
     };
-    return submitUpdates([
-      { topic, input },
-      { topic: 'agent/message', input: msgInput },
-    ], { operationId });
+    const route = session.definition?.commands?.agentMessage;
+    if (!route) throw Error('CHAT_COMMAND_UNDECLARED');
+    return submitUpdates([{ topic, input }, applicationCommand(route, msgInput)], { operationId });
   };
 
   const requestHostAction = (action, payload = {}, { targetMachine, operationId } = {}) => {
     const actionId = opUuid(`tool-${toolId}`);
     const body = { ...payload, tool: toolId, action };
-    if (typeof session.command === 'function') {
-      return session.command('requestHostAction', {
-        id: actionId,
-        kind: 'tool_action',
-        ...(targetMachine ? { targetMachine } : {}),
-        payloadJson: JSON.stringify(body),
-      }, { operationId: operationId ?? actionId });
-    }
-    return submitUpdates([{
-      topic: 'hub',
-      input: {
-        action: 'requestHostAction',
-        id: actionId,
-        kind: 'tool_action',
-        ...(targetMachine ? { targetMachine } : {}),
-        payloadJson: JSON.stringify(body),
-      },
-    }], { operationId: operationId ?? actionId });
+    return session.command('requestHostAction', {
+      id: actionId,
+      kind: 'tool_action',
+      ...(targetMachine ? { targetMachine } : {}),
+      payloadJson: JSON.stringify(body),
+    }, { operationId: operationId ?? actionId });
   };
 
   const subscribe = (listener, arg = null) => {

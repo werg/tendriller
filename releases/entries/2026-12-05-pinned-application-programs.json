@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-05-pinned-application-programs",
+  "date": "2026-12-05",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Pinned application programs and atomic reviewed changes",
+  "summary": "Application definitions, native agents, browser workers, and hosted tools share one validated command and query interface. Reviewed SQL changes commit together with their workflow approval.",
+  "body": "Application logic and authoritative query projections now live in pinned programs. Serializable command and query definitions route through the same compiler and bounded schema language in every runtime. Program identity binds executable artifacts and runtime requirements separately from the descriptive interface. Operation observations distinguish retained intent, materialization, selection, and outcome finality; excluded requests remain inspectable and are never silently re-authored. Verified captured read views bind the exact materialized revision. Project and session notifications share their application transaction owner. Agent messages and receipts use one retained inbox state, and call aggregates use one call state. SQL proposal approval checks the exact reviewed payload and the signed operation's update order inside pinned code; partial reviewer votes, applied changes, and recorded conflicts have explicit durable results. The standard named API uses command/arguments and query/arguments envelopes; raw components remain available only through explicit Component exports for pinned composition. This unpublished format requires fresh roots and provides no compatibility decoder.",
+  "docs_url": "/docs/ARCHITECTURE.md",
+  "broadcast": true,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

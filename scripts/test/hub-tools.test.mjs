@@ -13,7 +13,6 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import * as p from '@chronolog/peer-session';
 import { openNativeDevice } from '@chronolog/peer-session/native';
-import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { shouldAgentRespond } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import {
   createToolSessionBridge,
@@ -30,12 +29,11 @@ import {
 import { publishReducers } from '../../tools/cli/lib/reducer-publish.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const pipe = agentPipe({ module: 'app/hub-events' });
 const definition = p.defineApplication({
   id: 'project-hub-tools-test',
   version: '1',
-  commands: { ...projectHubCommands, ...pipe.commands },
-  queries: { ...projectHubQueries, ...pipe.queries },
+  commands: projectHubCommands,
+  queries: projectHubQueries,
 });
 
 const settle = async op => {
@@ -155,8 +153,7 @@ test('encrypted privateLog hub dynamically binds .tendriller/tools/copy-editor r
     defaultTargetHandle: 'copy-pilot',
   });
 
-  await settle(await bridge.submit({
-    action: 'setPreview',
+  await settle(await bridge.submit({ command: 'setPreview', arguments: {
     manifestRef: uploaded.manifestRef,
     treeId: uploaded.treeId,
     gitSha: 'abc1234',
@@ -164,24 +161,22 @@ test('encrypted privateLog hub dynamically binds .tendriller/tools/copy-editor r
       { id: 'home', title: 'Home', group: 'Public', path: 'pages/home.html' },
       { id: 'pricing', title: 'Pricing', group: 'Public', path: 'pages/pricing.html' },
     ],
-  }));
+   } }));
 
-  await settle(await bridge.submit({
-    action: 'putEdit',
+  await settle(await bridge.submit({ command: 'putEdit', arguments: {
     key: 'hero.title',
     before: 'Build local-first apps',
     after: 'Ship collaborative local-first apps',
     pageId: 'home',
-  }));
+   } }));
 
   const atomicOp = await bridge.submitAndNotify(
-    {
-      action: 'submitBatch',
+    { command: 'submitBatch', arguments: {
       batchId: 'batch-1',
       page: 'home',
       note: 'Punchier homepage hero headline',
       edits: [{ key: 'hero.title', before: 'Build local-first apps', after: 'Ship collaborative local-first apps' }],
-    },
+     } },
     {
       room: 'main',
       toHandles: ['copy-pilot'],
@@ -254,7 +249,7 @@ test('encrypted privateLog hub dynamically binds .tendriller/tools/copy-editor r
 
   // Cold peer B marks the batch applied via its own agent key -> converges back on peer A!
   const markOp = await sessB.submit({
-    updates: [{ topic: 'tool/copy-editor', input: { action: 'markApplied', batchId: 'batch-1', keys: ['hero.title'] } }],
+    updates: [{ topic: 'tool/copy-editor', input: { command: 'markApplied', arguments: { batchId: 'batch-1', keys: ['hero.title']  } } }],
   });
   await settle(markOp);
   await syncAll(sessB, sessA);

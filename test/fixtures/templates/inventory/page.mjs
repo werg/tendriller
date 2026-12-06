@@ -3,7 +3,7 @@ import { mountDiagnosticsPanel, registerLifecycleFlush } from '@tendriller/kit/h
 import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 import { createOperationView } from '@tendriller/kit/helpers/operation-view';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createLiveView, createViewStore, createApplicationBackend, isSigningPublicKeyHex } from '@chronolog/peer-session/browser';
+import { createLiveView, createViewStore, createApplicationBackend, isSigningPublicKeyHex, applicationCommand } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -446,7 +446,7 @@ async function command(name, input, intent = undefined) {
 // so the signed delete keeps its own author-time precondition.
 async function dryRunThen(name, input) {
   if (typeof session?.simulate === 'function') {
-    const preview = await session.simulate({ updates: [definition.commands[name].prepare(input)].flat() });
+    const preview = await session.simulate({ updates: [applicationCommand(definition.commands[name], input)] });
     if (!preview.ok) { toast(`${rejection(preview.rejectionCode)} Nothing was changed.`, { tone: 'danger' }); $('#result').textContent = `Dry run rejected (${preview.rejectionCode}${preview.rejectionDetail ? `: ${preview.rejectionDetail}` : ''}). Nothing was signed.`; return false; }
   }
   return command(name, input);

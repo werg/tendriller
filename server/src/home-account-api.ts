@@ -1,3 +1,4 @@
+import { BLUEPRINT_IMPORT_BODY_BYTES } from '../../session/blueprint-codec.mjs';
 /**
  * Same-origin account management API served ONLY on an account's canonical Personal Home Tendril
  * (`/_tendril/account/*`). Lets the Home Tendril act as the user's complete E2EE Dashboard
@@ -384,7 +385,7 @@ export async function handleHomeAccountRequest(
   }
 
   if (sub === 'account/pages/from-blueprint' && m === 'POST') {
-    const body = await readJson(req, 512 * 1024);
+    const body = await readJson(req, BLUEPRINT_IMPORT_BODY_BYTES);
     const blueprint = body.blueprint ?? body;
     const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
     const sourcePageId = typeof body.sourcePageId === 'string' && body.sourcePageId.trim() ? body.sourcePageId.trim() : undefined;

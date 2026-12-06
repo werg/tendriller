@@ -17,7 +17,7 @@ function storage() {
 }
 
 function backend() {
-  const operations = new Map(), applicationId = '12'.repeat(32), revision = { digest: 'one', view: 'local', executionManifestDigest: 'execution', policyDigest: 'none' };
+  const operations = new Map(), applicationId = '12'.repeat(32), revision = { digest: 'one', view: 'local', stateRoot: 'state', historyDigest: 'inputs', orderLength: 0, eventsFrom: 0, basis: { state: 'replayed', control: 'replayed' } };
   const submit = async ({ program, operationId }) => {
     if (!operations.has(operationId)) {
       const inspection = { applicationId, author: 'author', opId: `proposal:${operationId}`, operationId, stored: true, pending: null, materialized: null, retained: [], finalized: false, excluded: false };

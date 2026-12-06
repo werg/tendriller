@@ -1,7 +1,7 @@
-import type { ApplicationSession, AdmissionScheduleEntry, SealsTopicState, SigningIdentity } from '@chronolog/peer-session';
-import type { CreatedPageGenesis, OwnerGrant, PageAuthorityConfig } from './admission.d.mts';
+import type { ApplicationSession, AdmissionScheduleEntry, SealsTopicState, SigningIdentity, LogGenesis, CreateLogGenesisOptions, SessionCasNode, RuntimeManifest, ApplicationOwnerExtensions } from '@chronolog/peer-session';
+import type { CreatedPageGenesis, OwnerGrant, PageAuthorityConfig, PageFuelMode, PrivateReducerSeed } from './admission.d.mts';
 
-export declare const BLUEPRINT_FORMAT: 'tendriller-page-blueprint/v1';
+export declare const BLUEPRINT_FORMAT: 'tendriller-page-blueprint/v2';
 
 export interface PageBlueprintSchema {
   readonly topic: string;
@@ -19,10 +19,16 @@ export interface PageBlueprint {
     readonly privateLog: boolean;
     readonly authorityHint: PageAuthorityConfig;
   };
+  readonly interpretation: NonNullable<LogGenesis['interpretation']>;
+  readonly limits: LogGenesis['limits'];
+  readonly fuel: PageFuelMode;
   readonly reducers: {
+    readonly runtime: RuntimeManifest;
     readonly imports: Readonly<Record<string, string>>;
-    readonly topics: Readonly<Record<string, unknown>>;
-    readonly casModules: readonly { readonly hash: string; readonly bytesBase64: string }[];
+    readonly topics: NonNullable<CreateLogGenesisOptions['topics']>;
+    readonly privateTopics: readonly string[];
+    readonly privateImports: readonly string[];
+    readonly casModules: readonly { readonly hash: string; readonly bytesBase64: string; readonly partition: 'public' | 'private' }[];
   };
   readonly schemas: readonly PageBlueprintSchema[];
   readonly publication: {
@@ -32,17 +38,35 @@ export interface PageBlueprint {
 }
 
 export declare function exportPageBlueprint(
-  session: ApplicationSession,
+  session: ApplicationSession | { readonly extensions: { call(name: string, args: readonly unknown[], options?: { readonly timeoutMs?: number }): Promise<unknown> } },
   options?: {
     readonly title?: string;
     readonly description?: string;
     readonly includeSchema?: boolean;
     readonly includePublication?: boolean;
+    /** Intentionally share hidden source/configuration. These can contain secrets; data and keys remain excluded. */
+    readonly includePrivatePrograms?: boolean;
+    readonly wasmModule?: WebAssembly.Module;
   },
 ): Promise<PageBlueprint>;
 
 export declare function validatePageBlueprint(blueprint: unknown): {
   readonly moduleBytesByHash: Map<string, Uint8Array>;
+  readonly casNodes: readonly SessionCasNode[];
+};
+
+export type BlueprintMigration = { readonly topic: string; readonly input: Record<string, unknown> };
+
+export declare function preparePageBlueprint(blueprint: PageBlueprint, options?: {
+  readonly privateLog?: boolean;
+  readonly authority?: PageAuthorityConfig;
+}): {
+  readonly options: Required<Pick<CreateLogGenesisOptions, 'privateLog' | 'interpretation' | 'runtime' | 'limits' | 'bundle' | 'topics'>> & {
+    readonly fuel: PageFuelMode;
+    readonly authority?: PageAuthorityConfig;
+    readonly privateReducerSeed?: PrivateReducerSeed;
+  };
+  readonly initialMigrations: readonly BlueprintMigration[];
 };
 
 export declare function createGenesisFromBlueprint(options: {
@@ -57,6 +81,9 @@ export declare function createGenesisFromBlueprint(options: {
   readonly privateLog?: boolean;
   readonly admissionSchedule?: readonly AdmissionScheduleEntry[];
   readonly seals?: Partial<SealsTopicState>;
+  readonly fuel?: PageFuelMode;
 }): Promise<CreatedPageGenesis & {
-  readonly initialMigrations: readonly { readonly topic: string; readonly input: Record<string, unknown> }[];
+  readonly initialMigrations: readonly BlueprintMigration[];
 }>;
+
+export declare function createBlueprintOwnerExtensions(session: ApplicationSession, options?: { readonly wasmModule?: WebAssembly.Module }): ApplicationOwnerExtensions;

@@ -10,11 +10,11 @@ import { acquireHostSync, hostRoundsStarted, synchronizeHost } from '../../sessi
 import { publishHistory } from '../../session/worker.mjs';
 
 const REDUCER = `export default {
-  reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload], events: [] }; },
+  reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload.arguments], events: [] }; },
   query(state) { return Array.isArray(state) ? state : []; },
 };`;
 const definition = defineApplication({ id: 'history-test', version: '1', commands: {
-  say: defineCommand({ description: 'Say', input: { type: 'string' }, prepare: text => [{ topic: 'notes', input: text }] }),
+  say: defineCommand({ description: 'Say', input: { type: 'string' }, topic: 'notes', command: 'say' }),
 }, queries: {} });
 
 function memoryHost() {

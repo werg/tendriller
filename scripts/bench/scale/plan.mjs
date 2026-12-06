@@ -57,22 +57,22 @@ export function authorStream(options, author) {
         if (o.largeEvery > 0 && emitted % o.largeEvery === 0) {
           const index = created++, id = noteId(o.seed, author, index);
           alive.push({ id, index }); revisions.set(id, 0); largeRecords++;
-          out.push({ action: 'putNote', noteId: id, text: text(o.seed, author, index, 0, o.largeBytes) });
+          out.push({ command: 'putNote', arguments: { noteId: id, text: text(o.seed, author, index, 0, o.largeBytes)  } });
           continue;
         }
         const roll = random();
         if (alive.length < 2 || roll < o.createShare) {
           const index = created++, id = noteId(o.seed, author, index);
           alive.push({ id, index }); revisions.set(id, 0);
-          out.push({ action: 'putNote', noteId: id, text: text(o.seed, author, index, 0, size()) });
+          out.push({ command: 'putNote', arguments: { noteId: id, text: text(o.seed, author, index, 0, size())  } });
         } else if (roll < o.createShare + o.deleteShare) {
           const [item] = alive.splice(Math.floor(random() * alive.length), 1);
           deleted++;
-          out.push({ action: 'deleteNote', noteId: item.id });
+          out.push({ command: 'deleteNote', arguments: { noteId: item.id  } });
         } else {
           const item = alive[Math.floor(random() * alive.length)], revision = revisions.get(item.id) + 1;
           revisions.set(item.id, revision);
-          out.push({ action: 'putNote', noteId: item.id, text: text(o.seed, author, item.index, revision, size()) });
+          out.push({ command: 'putNote', arguments: { noteId: item.id, text: text(o.seed, author, item.index, revision, size())  } });
         }
       }
       return out;

@@ -28,9 +28,10 @@
 import { recordControlMirror, syncControlMirror } from './control-mirror';
 import { pruneHomeRecoveryBackup } from './home-recovery-storage';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import { bytesToHex, decodeRecord, hexToBytes, type AdmissionEvidence } from '@chronolog/authority';
 import {
-  decodeLogGenesis, genesisLogId, openBlindHostControl, replayBlindHostControl as chronologReplayBlindHostControl, setVmImageBudget,
+  createReplaySqliteDriver, decodeLogGenesis, genesisLogId, openBlindHostControl, replayBlindHostControl as chronologReplayBlindHostControl, setVmImageBudget,
   type BlindHostControl, type BlindHostControlResult, type ControlAdmissionSummary, type KernelOperationInput, type KernelOperationOutcome,
 } from '@chronolog/peer-session/kernel';
 import {
@@ -72,6 +73,20 @@ const CONTROL_STATE_DEPS = ['control_ops', 'control_cas', 'checkpoints', `meta:$
 
 type CasInput = { readonly hash: string; readonly bytes: Uint8Array };
 
+// Public control and checkpoint replay use the same explicitly supplied host runtime.
+// A pinned control program may import SQLite (including standard outbox admission).
+// One driver per isolate avoids per-page initialization; an unknown pin still fails
+// the kernel's exact runtime compatibility check.
+let replaySqlite: ReturnType<typeof createReplaySqliteDriver> | null = null;
+export async function controlReplayRuntime() {
+  const pending = replaySqlite ??= createReplaySqliteDriver(sqliteCasWasm);
+  try { return { wasmModule: quickJsWasm, sqliteDriver: await pending }; }
+  catch (error) {
+    if (replaySqlite === pending) replaySqlite = null;
+    throw error;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // One-shot replay
 
@@ -88,7 +103,7 @@ export async function replayBlindHostControl(input: {
     publicOps: input.publicOps,
     publicCasNodes: input.publicCas,
     evidence: input.checkpoints,
-    wasmModule: quickJsWasm,
+    ...await controlReplayRuntime(),
   });
   return { logId: bytesToHex(genesisLogId(input.genesisBytes)), genesis, genesisBytes: input.genesisBytes, control };
 }
@@ -200,17 +215,18 @@ async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Rep
     const saved = await readReplicaState(t, logId);
     // From genesis: every op and every CAS node, cold ones included.
     const cas = await loadControlCasRows(t), ops = (await loadControlOpRows(t)).map(storedKernelOp);
+    const runtime = await controlReplayRuntime();
     const loaded = Date.now();
     let control: BlindHostControl, build: ReplicaBuild;
     if (saved) {
       control = await withRebuildVmImages(() => openBlindHostControl({
-        genesis, publicCasNodes: cas, wasmModule: quickJsWasm,
+        genesis, publicCasNodes: cas, ...runtime,
         restore: { state: saved, publicOps: ops, evidence: evidence.map(item => item.evidence) },
       }));
       const restore = control.restored ?? { resumed: false, replayed: ops.length };
       build = { ops: ops.length, loadMs: loaded - started, openMs: Date.now() - loaded, foldMs: 0, restore };
     } else {
-      control = await openBlindHostControl({ genesis, publicCasNodes: cas, wasmModule: quickJsWasm });
+      control = await openBlindHostControl({ genesis, publicCasNodes: cas, ...runtime });
       const opened = Date.now();
       try {
         await withRebuildVmImages(() => control.apply({ publicOps: ops, evidence: evidence.map(item => item.evidence) }));
@@ -447,9 +463,10 @@ export function withControlCandidate<T>(
       }));
       const rejected = candidate.publicOps.filter(op => outcomes.get(op.opId)?.outcome === 'rejected');
       const judged = rejected.length ? await replica.control.roster() : null;
-      // Native controller history is independent of ordinary roster membership.
-      // Even inert endorsements can matter after another earlier operation arrives.
-      const declined = new Set(rejected.filter(op => !replica.control.isAuthorityContributor(op.opId) && !retain(op, outcomes.get(op.opId)!, judged!)).map(op => op.opId));
+      // The pinned authority program identifies controller history independently of the
+      // ordinary roster. Inert endorsements can matter after an earlier fact arrives.
+      const authorityContributors = await Promise.all(rejected.map(op => replica.control.isAuthorityContributor(op.opId)));
+      const declined = new Set(rejected.filter((op, index) => !authorityContributors[index] && !retain(op, outcomes.get(op.opId)!, judged!)).map(op => op.opId));
       const acceptedOps = candidate.publicOps.filter(op => !declined.has(op.opId));
       if (declined.size) await replica.control.retract([...declined]);
       const state = await replicaState(replica, genesisBytes);

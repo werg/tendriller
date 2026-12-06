@@ -9,7 +9,8 @@ import { build } from 'esbuild';
 // The actual session companion template (docs/tutorial/templates/session) in Chromium: its
 // components, phone tabs, deep links and Back, decisions, task ticks, quick actions and the
 // text chat. Deterministic session boundary: the browser owner is a fixture whose
-// `readView().query('session')` returns the reducer's row shape and which records commands.
+// `readView().query('session', { query: 'sessionView', arguments: null })` returns the
+// pinned program's projection using its maintained pure shaper, and records commands.
 // The reducer itself is covered by scripts/test/session-companion.test.mjs on a real session.
 // Run: node --test scripts/test/browser/session-template.test.mjs
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -31,6 +32,8 @@ async function bundles() {
         `export * from ${JSON.stringify(session)}; export const createApplicationBackend = () => ({});
          export { createIndexedDbSnapshotStorage, persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};` }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ resolveDir: root, contents: `
+        import { definition } from ${JSON.stringify(root + 'docs/tutorial/templates/session/domain.mjs')};
+        import { shapeSessionView } from ${JSON.stringify(root + 'docs/tutorial/shared/helpers/programs/session-views.mjs')};
         export async function openBrowserOwner() {
           const me = 'b'.repeat(64), agent = 'a'.repeat(64), applicationId = 'c'.repeat(64), now = Date.now();
           const raw = window.fixtureRaw ?? {
@@ -55,7 +58,7 @@ async function bundles() {
           const revision = () => ({ digest: 'revision-' + version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
           const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); };
           const feed = () => ({ messages: messages.map(m => ({ ...m })), activity: [], receipts: {} });
-          const owner = { applicationId, identity: { publicKey: me }, signal: new AbortController().signal,
+          const owner = { applicationId, definition, identity: { publicKey: me }, signal: new AbortController().signal,
             extensions: { async call(name) { if (name !== 'admission.state') throw Error('unsupported ' + name);
               return { phase: 'admitted', publicKey: me, mode: 'attested', administrator: true, canAdmit: true, members: [{ publicKey: me, self: true, reader: true, writer: true, administrator: true, label: 'Browser device' }], pending: [], invites: [], notices: [] }; },
               subscribe() { return () => {}; } },
@@ -66,8 +69,14 @@ async function bundles() {
             async *changes({ signal } = {}) { while (!signal?.aborted) { await new Promise(resolve => { const off = owner.onChange(() => { off(); resolve(); }); signal?.addEventListener('abort', resolve); }); if (!signal?.aborted) yield { revision: revision() }; } },
             async diagnostics() { return []; },
             // \`window.fixtureHang\`: the Worker never answers a read (a reload whose session is still opening).
-            async readView() { if (window.fixtureHang) await new Promise(() => {}); return { applicationId, revision: revision(), release() {}, query(topic) { if (topic !== 'session') throw Error('unknown topic ' + topic); return structuredClone(raw); },
-              readEvents() { return { revision: revision(), events: [], cursor: '', hasMore: false }; } }; },
+            async readView() {
+              if (window.fixtureHang) await new Promise(() => {});
+              const capturedRevision = revision(), value = shapeSessionView(structuredClone(raw));
+              return { applicationId, revision: capturedRevision, release() {}, query(topic, input) {
+                if (topic !== 'session' || input?.query !== 'sessionView' || input.arguments !== null || Object.keys(input).length !== 2) throw Error('unsupported session query');
+                return structuredClone(value);
+              }, readEvents() { return { revision: capturedRevision, events: [], cursor: '', hasMore: false }; } };
+            },
             async query(name) { if (name === 'agentFeed') return { value: feed() }; throw Error('unknown query ' + name); },
             async command(name, input, options) {
               calls.push({ name, input, options });
@@ -249,7 +258,7 @@ test('first visit: the first result renders while the device still catches up, m
   const { page, errors } = await open(t, { init: status => {
     window.fixtureStatus = status;
     const now = Date.now();
-    // The adopted snapshot so far: the session's status, no tasks or points yet.
+    // The provisional presentation so far: the session's status, no tasks or points yet.
     window.fixtureRaw = { meta: [['status', JSON.stringify({ text: 'Running the auth tests', phase: 'working' }), 'a'.repeat(64), now]],
       todos: [], points: [], events: [], charts: [], series: [], artifacts: [], decisions: [] };
   }, initArg: CATCHING_UP });

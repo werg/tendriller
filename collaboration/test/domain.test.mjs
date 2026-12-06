@@ -25,8 +25,8 @@ async function harness() {
       { publicKey: C, reader: true, writer: true, administrator: false, publisher: false },
     ],
     privateLog: true,
-    imports,
-    topics,
+    imports: { ...imports, 'app/unrelated': `export default { reduce(state, tx) { if(tx.payload?.command !== 'increment') return {ok:false,code:'command'}; return {ok:true,state:(state??0)+1}; } };` },
+    topics: { ...topics, unrelated: { module: 'app/unrelated', initialState: 0 } },
   });
   const epochKeys = new Map([[0, created.epoch0Key]]);
   const sessions = {
@@ -256,6 +256,15 @@ test('task discovery, thread paging, owner MessagePort transport, and captured s
   assert.deepEqual(first.value.messages.map(v => v.messageId), ['message-0', 'message-1']);
   checkOwnerFrame({ id: 1, value: first, snapshot: {} });
 
+  // A change to another owner does not invalidate this table's continuation.
+  const unrelated = await h.sessionA.submit({ updates: [{ topic: 'unrelated', input: { command: 'increment', arguments: null } }] });
+  assert.equal((await unrelated.materialized()).outcome, 'accepted');
+  await h.syncAll();
+  const stable = await h.sessionA.query('collab.thread', { threadId: 'selected', limit: 2, cursor: first.value.page.nextCursor });
+  assert.deepEqual(stable.value.messages.map(v => v.messageId), ['message-2', 'message-3']);
+  assert.deepEqual(stable.value.page.state, first.value.page.state);
+  assert.notEqual(stable.revision.digest, first.revision.digest);
+
   // Author a new message while reader is pinned to the earlier snapshot!
   await h.execute('collab.message', { threadId: 'selected', messageId: 'message-late', text: 'After capture', source: '{}' }, h.A);
 
@@ -295,4 +304,27 @@ test('late earlier claims revise current outcomes identically across replicas in
   assert.deepEqual(snapA, snapC);
   assert.equal(h.sessions[h.A].revision().stateRoot, h.sessions[h.B].revision().stateRoot);
   assert.equal(h.sessions[h.A].revision().stateRoot, h.sessions[h.C].revision().stateRoot);
+});
+
+test('direct proposals cannot bypass pinned envelope, identity or JSON admission', async t => {
+  const h = await harness(); t.after(() => h.close());
+  const submit = async input => {
+    const operation = await h.sessionA.submit({updates:[{topic:'collab',input}]});
+    const result = await operation.materialized();
+    assert.equal(result.outcome,'rejected');
+    return result;
+  };
+  const valid = {threadId:'thread',messageId:'message',text:'Retain this',source:'{}'};
+  await submit({...valid,type:'message'});
+  await submit({command:'message',arguments:{...valid,text:42}});
+  await submit({command:'message',arguments:{...valid,threadId:'invalid space'}});
+  await submit({command:'message',arguments:{...valid,unexpected:true}});
+  const tooDeep = '['.repeat(25) + '0' + ']'.repeat(25);
+  const deep = await submit({command:'message',arguments:{...valid,source:tooDeep}});
+  assert.equal(deep.rejectionCode,'PAYLOAD_TOO_COMPLEX');
+  assert.equal((await h.query('collab.messages',{})).page.total,0);
+  await h.execute('collab.message',valid);
+  const read = await h.query('collab.messages',{});
+  assert.equal(read.page.total,1);
+  assert.equal(read.messages[0].text,valid.text);
 });

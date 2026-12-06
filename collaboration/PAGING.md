@@ -3,8 +3,10 @@
 The journal contains the current materialized task and conversation records. Reads
 project current task state and page historical evidence separately, so a long
 conversation or repeated claim handoffs cannot make task inspection unusable.
-The admission triggers, authenticated proposal references and command version
-checks are re-evaluated during authored-time replay. Late earlier operations can revise outcomes and remove rows.
+Command validation, authenticated proposal references and version guards run inside
+the content-pinned collaboration program. Under the default chronological interpretation,
+late earlier operations can revise outcomes and remove rows. The selected interpretation
+and captured revision determine which journal is being queried.
 
 ## Public queries
 
@@ -51,14 +53,20 @@ Every page includes:
   total: 0,        // All matching records in this captured view.
   returned: 0,
   limit: 16,
-  revision: {}     // The complete captured MaterializedRevision.
+  state: {
+    format: 'tendriller.collaboration.state/v1',
+    logId, topic: 'collab', root: dbRoot, program: queryProgramHash
+  }
 }
 ```
 
 Pages use ascending journal sequence within one immutable captured view and keyset continuation. A cursor
-binds the query, filters and complete captured
-revision (operation-set digest, local/final view kind, execution manifest and policy). Changing any of those produces `CURSOR_RESET_REQUIRED`; it does not
-silently skip to a different projection. The requested limit can change between
+binds the query, filters, log identity, committed collaboration database root and
+pinned query program. A change to that state, program or filter produces
+`CURSOR_RESET_REQUIRED`; it does not silently skip to another projection. A write
+to an unrelated topic leaves the continuation usable. The outer `{revision,value}`
+response authenticates the complete captured materialization, while `page.state`
+names the specific input used by this query. The caller cannot inject either value. The requested limit can change between
 pages. Cursors are read positions, not execution capabilities or provenance proofs.
 
 A normal `session.query()` captures a fresh view for each call. Use the maintained
@@ -98,8 +106,8 @@ to 16 results or 20 messages and permit at most 64. Current-task groups have a
 384 KiB data budget; result and message pages each have a 128 KiB data budget.
 A page may contain fewer records than its requested limit and still have more.
 The continuation always starts after its last included record. Inner raw SQL reads
-fetch at most eight journal records at a time, so a captured Worker view does not
-first construct an oversized transport response before applying the outer budget.
+fetch at most eight journal records at a time inside the pinned program. Budgeting
+and projection happen before the value crosses the application or Worker boundary.
 
 Pages also account for the facade's structured-clone costs: primitive values,
 UTF-8 property names and array indexes count even when their JSON representation
@@ -122,21 +130,24 @@ into unrestricted SQL; use its approved named queries instead. An unrestricted
 query-only attachment can capture SQL without receiving the separate events grant.
 Releasing a view remains permitted cleanup after any read denial.
 
-## Raw-program admission and readable history
+## Executable command admission and readable history
 
-The SQL schema enforces the payload shape required by the public projections,
-including for a writer submitting a raw change program. JSON-bearing fields are
-encoded JSON strings with their declared byte bounds; an object-valued `input`,
-`content` or `source` cannot be admitted and later break `JSON.parse` during a read.
-The row envelope and each decoded JSON document allow at most 4,096 nodes and 24
-nested levels, matching command preparation, and reject nonfinite numeric atoms.
-Required projected fields also retain their declared scalar types and bounds.
+The definition declares a fixed topic and command name for every operation. The
+SDK forwards the exact `{command,arguments}` envelope; validation, JSON
+normalization, authorization, idempotency and SQL changes all run in the pinned
+program. Submitting directly through the low-level operation API reaches the same
+checks. Arbitrary SQL changes are not a collaboration command.
 
-Duplicate object keys are rejected at every depth because SQLite and JavaScript
-otherwise select different occurrences. Validation uses decoded key identities
-and actual tree-parent relationships, so punctuation within a legitimate key does
-not create false nesting. Every encoded document has its own unique validation
-identity, including when the surrounding invalid envelope repeats a field.
-Failures report `collab_json_fields`, `collab_json_structure` or `collab_envelope`
-through the deterministic assertion outcome. The malformed proposal cannot add a
-row, change a current claim or poison another participant's next read.
+JSON-bearing inputs are encoded strings with explicit byte bounds. The program
+parses them and serializes a canonical form before storing them. Each decoded
+document permits at most 4,096 nodes and 24 nested levels, matching the public
+input helper, and rejects nonfinite numeric atoms. Canonical serialization gives
+SQLite and JavaScript the same stored object, including when a manually authored
+input used duplicate object keys. Required scalar fields and recipient identities
+are validated before any SQL mutation.
+
+A malformed proposal produces a deterministic rejected outcome and cannot add a
+row, change a current claim or poison the next read. Named queries and captured
+readers invoke the same compiled query program. Typed query failures cross the
+sandbox through `ctx.reject(code,message)`, preserving actionable codes such as
+`CURSOR_RESET_REQUIRED` through local and attached sessions.

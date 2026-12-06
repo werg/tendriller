@@ -3,7 +3,7 @@
   "name": "home",
   "version": "2.0.0",
   "title": "Personal / Org Home & Template Library",
-  "description": "Canonical E2EE Home Tendril with an encrypted page directory, browsable chronolog/source template library, native device authority, and private group receive bridges.",
+  "description": "Canonical E2EE Home Tendril with an encrypted page directory, browsable chronolog/source template library, controller-approved device authority, and private group receive bridges.",
   "icon": "🏠",
   "choose": [
     "personal E2EE workspace home and template library",

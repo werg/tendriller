@@ -180,7 +180,7 @@ export function mount(container, initialCtx) {
         const curPending = (state.edits ?? []).find(e => e.key === key);
         if ((curPending ? curPending.after : before) === after) return;
         setStatus(`Saving ${key}…`);
-        void ctx.bridge.submit({ action: 'putEdit', key, before, after }).then(() => {
+        void ctx.bridge.submit({ command: 'putEdit', arguments: { key, before, after  } }).then(() => {
           setStatus(`Saved ${key}`, 'ok');
         }).catch(err => setStatus(err.message, 'warn'));
       });
@@ -363,7 +363,7 @@ export function mount(container, initialCtx) {
         body.append(diff);
         const undo = el('button', 'ce-btn', 'Undo');
         undo.type = 'button';
-        undo.addEventListener('click', () => void ctx.bridge.submit({ action: 'undoEdit', key: item.key }));
+        undo.addEventListener('click', () => void ctx.bridge.submit({ command: 'undoEdit', arguments: { key: item.key  } }));
         row.append(body, undo);
         editsList.append(row);
       }
@@ -427,14 +427,13 @@ export function mount(container, initialCtx) {
     submitBtn.disabled = true;
     setStatus('Submitting batch…');
     void ctx.bridge.submitAndNotify(
-      {
-        action: 'submitBatch',
+      { command: 'submitBatch', arguments: {
         batchId,
         page,
         note,
         ...(state.preview?.treeId ? { previewTreeId: state.preview.treeId } : {}),
         edits: edits.map(({ key, before, after }) => ({ key, before, after })),
-      },
+       } },
       {
         text,
         room: ctx.room || 'main',

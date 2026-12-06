@@ -1,3 +1,4 @@
+import { BLUEPRINT_IMPORT_BODY_BYTES } from '../../../session/blueprint-codec.mjs';
 import { accessPage, accountLanding } from "./access";
 import type { Env } from "../env";
 import { errorResponse, HttpError, isPlainObject, json, readBody, toErrorResponse } from "../http";
@@ -252,13 +253,13 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
       let blueprint: unknown, name: string | undefined, sourcePageId: string | undefined, visibility: "private" | "public-read" | "public-write" | undefined;
       if (isJson) {
-        const body = JSON.parse(new TextDecoder().decode(await readBody(req, 512 * 1024)) || "{}") as Record<string, unknown>;
+        const body = JSON.parse(new TextDecoder().decode(await readBody(req, BLUEPRINT_IMPORT_BODY_BYTES)) || "{}") as Record<string, unknown>;
         blueprint = body.blueprint ?? body;
         if (typeof body.name === "string" && body.name.trim()) name = body.name.trim();
         if (typeof body.sourcePageId === "string" && body.sourcePageId.trim()) sourcePageId = body.sourcePageId.trim();
         if (typeof body.visibility === "string") visibility = body.visibility as typeof visibility;
       } else {
-        const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 512 * 1024)));
+        const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, BLUEPRINT_IMPORT_BODY_BYTES)));
         const rawBp = form.get("blueprint") ?? "";
         try { blueprint = JSON.parse(rawBp); }
         catch { throw new HttpError(400, "bad_json", "PageBlueprint must be valid JSON."); }

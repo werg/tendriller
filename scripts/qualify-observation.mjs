@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
 import * as p from '@chronolog/peer-session';
 import { openNativeDevice } from '@chronolog/peer-session/native';
-import { definition } from '../docs/tutorial/shared/observation/domain.mjs';
+import { definition, imports, topics } from '../docs/tutorial/shared/observation/domain.mjs';
 import { serveObservations } from '../docs/tutorial/shared/observation/receiver.mjs';
 import { servePeerInference } from '../docs/tutorial/shared/media/inference-service.mjs';
 import { createTestConnection } from './observation-fixture/connection.mjs';
@@ -62,7 +62,7 @@ try {
     const chain = await p.createLogGenesis({
       creator: { publicKey: device.identity.publicKey, reader: true, writer: true, administrator: true, publisher: true },
       members: [{ publicKey: browserId, reader: true, writer: true, administrator: false, publisher: false }],
-      privateLog: true,
+      privateLog: true, imports, topics,
     });
     const applicationId = chain.logId;
     const key = chain.epoch0Key;

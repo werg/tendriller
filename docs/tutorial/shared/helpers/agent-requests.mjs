@@ -1,4 +1,7 @@
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import { pinApplicationInterface } from './pinned-interface.mjs';
+import { retainedFeedInput, forkResourcesInput } from './retained-feed.mjs';
+import agentPipeProgram from './programs/agent-pipe-source.mjs';
 
 // Multi-agent Chronolog communication pipe.
 // Use the authenticated event.author, never a claimed author in an input.
@@ -6,7 +9,8 @@ const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength })
 const signingKey = { type: 'string', minLength: 3904, maxLength: 3904 };
 const targetItem = { type: 'string', minLength: 1, maxLength: 3904 };
 
-export const agentRequestTopics = Object.freeze(['agent/message', 'agent/receipt']);
+export const agentRequestTopics = Object.freeze(['agent/message']);
+export const agentEventTopics = Object.freeze(['agent/message', 'agent/receipt']);
 export const agentBusTopics = agentRequestTopics;
 
 /** Normalize a 3904-char hex or 1952-byte base64url/base64 ML-DSA-65 public key to lowercase hex. */
@@ -34,10 +38,6 @@ export function normalizePublicKeyHex(value) {
   }
   return null;
 }
-
-const validRecipient = value => value === '*' || (typeof value === 'string' && /^[a-f0-9]{3904}$/u.test(value));
-const validHandle = value => value === '*' || (typeof value === 'string' && /^[a-z][a-z0-9_-]{1,31}$/u.test(value));
-const validRoom = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_:/-]{0,63}$/u.test(value);
 
 export const agentRequestCommands = Object.freeze({
   agentMessage: defineCommand({
@@ -80,24 +80,7 @@ export const agentRequestCommands = Object.freeze({
       required: ['channel', 'to', 'text'],
       additionalProperties: false,
     },
-    prepare(input) {
-      if (!Array.isArray(input.to) || input.to.some(item => !validRecipient(item))) {
-        throw Error('AGENT_MESSAGE_RECIPIENT_INVALID');
-      }
-      if (input.room !== undefined && !validRoom(input.room)) {
-        throw Error('AGENT_MESSAGE_ROOM_INVALID');
-      }
-      if (input.fromHandle !== undefined && !/^[a-z][a-z0-9_-]{1,31}$/u.test(input.fromHandle)) {
-        throw Error('AGENT_MESSAGE_FROM_HANDLE_INVALID');
-      }
-      if (input.toHandles !== undefined && (!Array.isArray(input.toHandles) || input.toHandles.some(item => !validHandle(item)))) {
-        throw Error('AGENT_MESSAGE_TO_HANDLES_INVALID');
-      }
-      if (input.inReplyTo && !/^[a-f0-9]{3904}$/u.test(input.inReplyTo.author)) {
-        throw Error('AGENT_MESSAGE_REPLY_AUTHOR_INVALID');
-      }
-      return [{ topic: 'agent/message', input }];
-    },
+    topic: 'agent/message', command: 'agentMessage',
   }),
   agentReceipt: defineCommand({
     description: 'Record a durable seen/thinking/done receipt for an agent message.',
@@ -112,12 +95,7 @@ export const agentRequestCommands = Object.freeze({
       required: ['messageAuthor', 'messageOperationId', 'runId', 'state'],
       additionalProperties: false,
     },
-    prepare(input) {
-      if (!/^[a-f0-9]{3904}$/u.test(input.messageAuthor)) {
-        throw Error('AGENT_RECEIPT_AUTHOR_INVALID');
-      }
-      return [{ topic: 'agent/receipt', input }];
-    },
+    topic: 'agent/message', command: 'agentReceipt',
   }),
 });
 
@@ -125,84 +103,28 @@ export const agentBusCommands = agentRequestCommands;
 
 const refKey = (author, operationId) => `${author}:${operationId}`;
 
-function parseTimestamp(value) {
-  if (typeof value !== 'string' || !/^\d+$/.test(value)) return null;
-  const result = Number(value);
-  return Number.isSafeInteger(result) ? result : null;
-}
-
 /** One coherent materialized snapshot of chat messages, rooms, agent backchannel activity, and receipts. */
-export async function readAgentFeed(view) {
-  const messages = [];
-  const activity = [];
-  const rooms = new Map();
-  const receipts = {};
-  let cursor;
-  for (;;) {
-    const batch = await view.readEvents({
-      topics: agentRequestTopics,
-      limit: 128,
-      ...(cursor === undefined ? {} : { cursor }),
-    });
-    for (const event of batch.events) {
-      const payload = event.payload ?? {};
-      const atMs = parseTimestamp(event.authorTimestampMs);
-      if (event.topic === 'agent/message') {
-        const channel = payload.channel === 'agents' ? 'agents' : 'chat';
-        const room = typeof payload.room === 'string' && payload.room ? payload.room : (channel === 'agents' ? 'agents' : 'main');
-        const entry = {
-          author: event.author,
-          operationId: event.operationId,
-          eventId: event.id,
-          atMs,
-          channel,
-          room,
-          ...(typeof payload.fromHandle === 'string' && payload.fromHandle ? { fromHandle: payload.fromHandle.toLowerCase() } : {}),
-          to: Array.isArray(payload.to) ? payload.to : [],
-          ...(Array.isArray(payload.toHandles) && payload.toHandles.length ? { toHandles: payload.toHandles.map(h => String(h).toLowerCase()) } : {}),
-          text: String(payload.text ?? ''),
-          ...(payload.data !== undefined ? { data: payload.data } : {}),
-          ...(Array.isArray(payload.attachments) ? { attachments: payload.attachments } : {}),
-          ...(payload.inReplyTo ? { inReplyTo: payload.inReplyTo } : {}),
-          hopCount: typeof payload.hopCount === 'number' ? payload.hopCount : 0,
-          expectReply: payload.expectReply !== false,
-          replyToUser: payload.replyToUser === true,
-        };
-        if (!rooms.has(room)) rooms.set(room, []);
-        rooms.get(room).push(entry);
-        if (entry.channel === 'agents') activity.push(entry);
-        else messages.push(entry);
-      } else if (event.topic === 'agent/receipt') {
-        const key = refKey(payload.messageAuthor, payload.messageOperationId);
-        const list = (receipts[key] ??= []);
-        const item = {
-          author: event.author,
-          operationId: event.operationId,
-          eventId: event.id,
-          runId: payload.runId,
-          state: payload.state ?? 'seen',
-          atMs,
-        };
-        const existingIdx = list.findIndex(r => r.author === item.author && r.runId === item.runId);
-        if (existingIdx >= 0) list[existingIdx] = item;
-        else list.push(item);
-      }
-    }
-    if (!batch.hasMore) return { messages, activity, rooms: Object.fromEntries(rooms), receipts };
-    if (batch.cursor === cursor) throw Error('AGENT_FEED_CURSOR_STALLED');
-    cursor = batch.cursor;
-  }
+export function readAgentFeed(view, { topic = 'agent/message' } = {}) {
+  return view.query(topic, { query: 'agentFeed', arguments: null });
 }
 
 export const agentRequestQueries = Object.freeze({
   agentFeed: defineQuery({
     description: 'Read materialized chat messages, named rooms, agent backchannel activity, and receipts.',
     input: { type: 'null' },
-    read: readAgentFeed,
+    topic: 'agent/message', query: 'agentFeed',
   }),
 });
 
 export const agentBusQueries = agentRequestQueries;
+export const agentProgramQueries = Object.freeze({
+  ...agentRequestQueries,
+  feed: defineQuery({ topic: 'agent/message', query: 'feed', description: 'Read an ordered page from the retained event feed.', input: retainedFeedInput }),
+  forkResources: defineQuery({ topic: 'agent/message', query: 'forkResources', description: 'Content references retained by the selected agent message topic.', input: forkResourcesInput }),
+});
+export const AGENT_PIPE_REDUCER_SOURCE = pinApplicationInterface(agentPipeProgram, {
+  topic: 'agent/message', commands: agentRequestCommands, queries: agentProgramQueries,
+});
 
 /** Parse @handle, @all, and spoken prefixes ("Hey <handle>, ...") against the page roster and active session handles. */
 export function parseAddressing(text, roster, { extraAgents = [], allowUnknownHandles = false } = {}) {

@@ -11,15 +11,13 @@ import { readSocketAttachment } from './socket-state';
  * ever seeing encrypted application data or epoch keys.
  */
 import { versionTreeRoot } from './release-tree';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest, hasCheckpointCoverage,
   recordDigest, signAdmissionCheckpoint, signHostPass, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
   type AdmissionCheckpointPayload, type AdmissionEvidence, type Signed,
 } from '@chronolog/authority';
 import {
-  ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, createReplaySqliteDriver, decodeSignedOperation, parseCasRef, putCoverage,
+  authorityPolicyOf, outboxPolicyOf, ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, decodeSignedOperation, parseCasRef, putCoverage,
   decodeLogGenesis, genesisLogId, keyedMapEntries, MAX_CONTROL_OP_BYTES, type ControlAdmissionSummary, type KeyedMap,
 } from '@chronolog/peer-session/kernel';
 import {
@@ -38,7 +36,7 @@ import {
   memberAccountIds, publicationsBranches, requirePrincipalRole, rosterKeys, servedRelease, servedReleasesByBranch, storedKernelOp, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
-import { commitControlState, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
+import { commitControlState, controlReplayRuntime, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
 import { bootstrapControlCas, bootstrapControlSnapshot, controlSnapshotReferencedCas } from './control-snapshot';
 import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, queueAdmissionPush, type DiscoveryState } from './discovery';
 import { notifyUpstreamSubscribers } from './upstream-hints';
@@ -171,6 +169,9 @@ export function authorityError(error: unknown): never {
   if (error instanceof HttpError) throw error;
   if (error instanceof MailboxInputError) throw new HttpError(400, error.code);
   const code = error && typeof error === 'object' && 'code' in error ? String((error as { code: unknown }).code) : '';
+  if (code === 'UNSUPPORTED_REDUCER_RUNTIME') {
+    throw new HttpError(503, 'unsupported_reducer_runtime', 'This host does not provide the pinned execution runtime required by this log.');
+  }
   if (code) {
     throw new HttpError(/SIGNATURE|FORBIDDEN|REQUIRED|DENIED/.test(code) ? 403 : /CONFLICT|MISMATCH|CHANGED/.test(code) ? 409 : 400, code.toLowerCase());
   }
@@ -905,7 +906,7 @@ async function initializeGenesis(
       if (Object.keys(proof.payload).sort().join(',')!=='applicationId,logId,pageId,scope' ||
           Object.entries(expected).some(([key,value])=>proof.payload[key]!==value) ||
           homeSetup.pageId!==t.tid || homeSetup.applicationId!==selectedApplication(t).id ||
-          !genesis.privateLog || genesis.branch || !validHomeOutbox(genesis.initialTopics.$outbox) || !validHomeAuthorityPolicy(homeSetup,genesis.initialTopics.$authority,proof.signer)) throw new Error('Home binding mismatch');
+          !genesis.privateLog || genesis.branch || !validHomeOutbox(outboxPolicyOf(genesis)) || !validHomeAuthorityPolicy(homeSetup,authorityPolicyOf(genesis),proof.signer)) throw new Error('Home binding mismatch');
       const admission=genesis.initialTopics.$admission as {members?:KeyedMap<{publicKey:string;subject?:string;reader?:boolean;writer?:boolean;administrator?:boolean}>};
       const members=keyedMapEntries(admission?.members ?? {});
       if (members.length!==1 || members[0]![0]!==proof.signer || members[0]![1].publicKey!==proof.signer ||
@@ -935,7 +936,8 @@ async function initializeGenesis(
   let state: ControlState;
   try {
     state = await replayBlindHostControl({ genesisBytes, publicCas: casNodes, publicOps: verifiedOps.map(o => o.kernelInput), checkpoints: [] });
-  } catch {
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'UNSUPPORTED_REDUCER_RUNTIME') authorityError(error);
     throw new HttpError(400, 'authority_genesis_invalid', 'Genesis failed deterministic blind-host replay');
   }
   const admins = state.control.roster.administrators.filter(pk => isReader(state, pk) && canWrite(state, pk));
@@ -1033,7 +1035,7 @@ export async function notarizeBlindFrontier(
   const derived = await createReplayCheckpoint({ genesis: state.genesisBytes, cas,
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
     evidence: [...decision.verifiedEvidence, ...state.control.verifiedFactEvidence], scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
-    sandboxOptions: { wasmModule: quickJsWasm, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
+    sandboxOptions: await controlReplayRuntime() });
   const covered = new Set(derived.opIds);
   if ([...decision.includedOpIds].some(opId => !covered.has(opId))) {
     throw new HttpError(409, 'notary_history_incomplete', 'Previously finalized signed history must remain available before the frontier advances');

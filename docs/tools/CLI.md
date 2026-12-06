@@ -447,7 +447,7 @@ See [Page branches](../PAGE_BRANCHES.md) for privacy, retry and browser UI detai
 
 ## Unified `$admission`, `$seals`, `simulate`, live SQL evolution, reducers & portable blueprints
 
-Chronolog session commands let you manage unified `$admission` (membership, history admission schedules, moderation, multisig, social recovery), irreversibly lock rules with `$seals`, dry-run edits with `simulate`, evolve live SQL/reducers, move lazy P2P blobs, and export secret-free blueprints directly through the running agent owner:
+Chronolog session commands let you manage unified `$admission` (membership, history admission schedules, moderation, multisig, social recovery), irreversibly lock rules with `$seals`, dry-run edits with `simulate`, evolve live SQL/reducers, move lazy P2P blobs, and export blueprints of pinned code and schema directly through the running agent owner:
 
 ```sh
 # History admission status, scheduling, checkpointing, and blind-host notarization ($admission)
@@ -483,8 +483,8 @@ tendril --page notes seals inspect
 tendril --page notes seals seal '{"reducers":["notes"],"paths":[{"topic":"$admission","path":"schedule","mode":"append-only"}]}' --operation seal-1
 
 # Pre-flight dry-run without signing or mutating the log (one topic input, or a JSON updates array)
-tendril --page notes simulate notes '{"action":"putNote","noteId":"n1","text":"Preview"}'
-tendril --page notes simulate '[{"topic":"notes","input":{"action":"deleteNote","noteId":"n1"}}]'
+tendril --page notes simulate notes '{"command":"putNote","arguments":{"noteId":"n1","text":"Preview"}}'
+tendril --page notes simulate '[{"topic":"notes","input":{"command":"deleteNote","arguments":{"noteId":"n1"}}}]'
 
 # Live chronolog-db SQL migrations (optional --policies policies.json for Postgres-style write RLS)
 tendril --page inventory sql migrate-file ./002_add_priority.sql --policies ./rls.json --operation mig-2 --wait materialized
@@ -505,9 +505,11 @@ tendril --page notes content put ./photo.jpg --visibility private
 tendril --page notes content get <sha256-or-ref-json> ./restored.jpg
 tendril --page notes publication-history
 
-# Portable secret-free PageBlueprint (zero rows, zero epoch keys, zero PII)
+# Portable PageBlueprint: pinned source/configuration and schema, excluding rows, history and keys
 tendril --page inventory blueprint export ./inventory-blueprint.json --title "Shared Inventory"
 ```
+
+Private programs require explicit `--include-private-programs`. Review the source and configuration before sharing: either can contain secrets or personal information. The default export refuses to omit hidden programs silently.
 
 Command reference (`tendril help`):
 

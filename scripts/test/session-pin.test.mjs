@@ -15,7 +15,7 @@ function tar(entries){
 function fixture(t,{proof={},source='a'.repeat(40),pin='file:archives/session.tgz',native=true,duplicate=false,transform=x=>x}={}){
  const dir=mkdtempSync(join(tmpdir(),'session-pin-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));mkdirSync(join(dir,'archives'));
  writeFileSync(join(dir,'package.json'),JSON.stringify({devDependencies:{'@chronolog/peer-session':pin}}));
- const provenance={format:'chronolog-peer-session-package/v2',repository:'werg/chronolog',source,sourceTree:'b'.repeat(40),dirty:false,profile:'chronolog-crdt-v2',zeroNativeBuild:true,...proof};
+ const provenance={format:'chronolog-peer-session-package/v3',repository:'werg/chronolog',source,sourceTree:'b'.repeat(40),dirty:false,profile:'chronolog-interpretation-v1',zeroNativeBuild:true,...proof};
  const entries=[['package/package.json',JSON.stringify({name:'@chronolog/peer-session',exports:{'./webrtc-native':{types:'./native.d.ts',import:'./native.mjs'}}})],['package/provenance.json',JSON.stringify(provenance)]];
  if(native)entries.push(['package/native.mjs','export const rtc = true;']);if(duplicate)entries.push(entries[1]);
  writeFileSync(join(dir,'archives/session.tgz'),transform(gzipSync(tar(entries))));return dir;

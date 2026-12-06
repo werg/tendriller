@@ -20,13 +20,10 @@ test('queryMultipleSessions fans out read-only SQL queries across multiple Chron
       operationId: 'init',
       updates: [{
         topic: topicName,
-        input: {
-          action: 'migrate',
-          statements: [
+        input: { command: 'migrate', arguments: { statements: [
             `CREATE TABLE ${tableName} (id TEXT PRIMARY KEY, label TEXT NOT NULL)`,
             ...rows.map(([id, label]) => ({ sql: `INSERT INTO ${tableName}(id, label) VALUES (?, ?)`, params: [id, label] })),
-          ],
-        },
+          ] } },
       }],
     });
     return { dev, session };

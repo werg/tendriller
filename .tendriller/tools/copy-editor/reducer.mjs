@@ -7,7 +7,8 @@ const MAX_BATCHES = 200;
 export default {
   reduce(state, tx, ctx) {
     if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
-    const input = tx.payload;
+    if (!tx.payload || typeof tx.payload.command !== 'string' || !Object.hasOwn(tx.payload, 'arguments')) return { ok: false, code: 'invalid_command' };
+    const input = { ...tx.payload.arguments, action: tx.payload.command };
     if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, code: 'invalid_input' };
 
     const edits = state && state.edits ? { ...state.edits } : {};
@@ -140,7 +141,8 @@ export default {
     return { ok: false, code: 'unknown_action' };
   },
 
-  query(state) {
+  query(state, request, ctx) {
+    if (request != null && request.query !== 'state') return ctx.reject('UNKNOWN_QUERY');
     const edits = state && state.edits
       ? Object.values(state.edits).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
       : [];

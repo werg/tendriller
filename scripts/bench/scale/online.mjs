@@ -84,7 +84,7 @@ async function startBrowserParticipant(browser, world, label) {
   await page.waitForFunction(() => window.__bench?.marks.canAuthor !== undefined, null, { timeout: 300_000, polling: 100 });
   return { kind: 'browser', label, profile, page, admittedMs: Date.now() - t0,
     put: text => page.evaluate(async text => { const t0 = Date.now(); const backend = window.tendril.application.backend;
-      const op = await backend.submit({ operationId: crypto.randomUUID(), updates: [{ topic: 'notes', input: { action: 'putNote', noteId: crypto.randomUUID(), text } }] });
+      const op = await backend.submit({ operationId: crypto.randomUUID(), updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: crypto.randomUUID(), text  } } }] });
       await op.materialized(); return { t0 }; }, text),
     watch: (texts, timeoutMs) => page.evaluate(({ texts, timeoutMs }) => new Promise(resolve => {
       const done = () => { const have = new Set([...document.querySelectorAll('#notes a, #notes li')].map(node => node.textContent)); return texts.every(text => [...have].some(value => value.includes(text))); };

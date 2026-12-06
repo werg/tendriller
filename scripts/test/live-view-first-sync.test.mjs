@@ -10,11 +10,12 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 const reducer = topic => `
 export default {
   reduce(state, tx) {
-    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic: '${topic}', payload: tx.payload }] };
+    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic: '${topic}', payload: tx.payload.arguments }] };
   },
+  query(state, input, ctx) { return { obligations: ctx.topic('obligation')?.count ?? 0, threads: ctx.topic('thread')?.count ?? 0 }; },
 };
 `;
-const command = topic => p.defineCommand({ description: `Add ${topic}`, input: { type: 'object', properties: { i: { type: 'integer' } }, required: ['i'], additionalProperties: false }, prepare: input => [{ topic, input }] });
+const command = topic => p.defineCommand({ description: `Add ${topic}`, input: { type: 'object', properties: { i: { type: 'integer' } }, required: ['i'], additionalProperties: false }, topic, command: 'add' });
 const readAll = async (view, topic, { pause = false } = {}) => {
   const out = []; let cursor;
   for (;;) {
@@ -33,7 +34,7 @@ const dashboard = async (view, options) => {
 };
 const definition = p.defineApplication({ id: 'live-view-first-sync', version: '1',
   commands: { addObligation: command('obligation'), addThread: command('thread'), addFixture: command('fixture') },
-  queries: { dashboard: p.defineQuery({ description: 'Counts', input: { type: 'null' }, read: view => dashboard(view) }) } });
+  queries: { dashboard: p.defineQuery({ description: 'Counts', input: { type: 'null' }, topic: 'fixture', query: 'dashboard' }) } });
 
 function framedPair() {
   const stop = new AbortController(), queues = [[], []], wakes = [[], []];

@@ -1,6 +1,6 @@
 import type { MaterializedRevision } from '@chronolog/peer-session';
 import type { CollaborationSession, CollaborationTask, CollaborationClaim, CollaborationResult, CollaborationMessage,
-  CollaborationQuery, CollaborationTaskSnapshot, CollaborationSnapshot } from './index.mjs';
+  CollaborationQuery, CollaborationTaskSnapshot, CollaborationSnapshot, CollaborationStateReference } from './index.mjs';
 
 export interface CollaborationTaskPageOptions {
   readonly limit?:number;readonly cursor?:string;readonly creator?:string;readonly eligibleSigner?:string;
@@ -14,7 +14,7 @@ export interface CollaborationMessagePageOptions {readonly limit?:number;readonl
 export interface CollaborationThreadPageOptions extends CollaborationMessagePageOptions {readonly threadId:string}
 export interface CollaborationPage {
   readonly nextCursor:string|null;readonly hasMore:boolean;readonly total:number;readonly returned:number;
-  readonly limit:number;readonly revision:MaterializedRevision;
+  readonly limit:number;readonly state:CollaborationStateReference;
 }
 /** Current accepted evidence keeps its complete identity/fence without large content. */
 export type CollaborationAcceptedResult = Omit<CollaborationResult,'content'|'disposition'>&{readonly disposition:'accepted'};

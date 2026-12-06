@@ -53,7 +53,7 @@ try {
   for (const artifact of packagesProof.artifacts)
     assert.equal(createHash('sha256').update(readFileSync(join(root, 'dist', artifact.file))).digest('hex'), artifact.sha256);
   const peerProof = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/authority-provenance.json')));
-  assert.equal(peerProof.dirty, false); assert.equal(peerProof.profile, 'chronolog-crdt-v2');
+  assert.equal(peerProof.dirty, false); assert.equal(peerProof.profile, 'chronolog-interpretation-v1');
   assert.ok(peerProof.inputs.every(input => !/(?:materializer|peer-session|transport-ssb|node-core\/src\/node\.ts|node:)/.test(input)));
   assert.equal(existsSync(join(directory, 'node_modules/@chronolog')), false, 'The engine embeds its portable participant dependency');
   for (const key of ['./records', './members', './scopes', './host', './assistant']) assert.equal(core.exports[key], undefined);
@@ -326,7 +326,7 @@ const browserView = createLiveView(attached.session, async view => {
   const rows = await view.query('collab', { kind: 'notes' });
   return Array.isArray(rows) ? rows.map(String) : [];
 });
-const viewDefinition = defineApplication({id:'views',version:'1',commands:{},queries:{notes:defineQuery({description:'Read notes',input:{type:'null'},read:()=>['typed']})}});
+const viewDefinition = defineApplication({id:'views',version:'1',commands:{},queries:{notes:defineQuery({description:'Read notes',input:{type:'null'},topic:'notes',query:'notes'})}});
 declare const device: ApplicationDevice;
 const opened = await createApplicationSession({device,definition:viewDefinition,genesis:new Uint8Array()});
 const initialized = await nativeSession.submit({updates:[{topic:'collab',input:{kind:'note.put',title:'Hello'}}],operationId:'root-initialization',authorTimestampMs:1n});

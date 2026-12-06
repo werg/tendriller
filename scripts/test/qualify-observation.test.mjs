@@ -32,7 +32,7 @@ test('Root observation composition uses installed public sessions and the select
 
 test('an owning Worker retains its signer and fixture keys and attaches a restricted MessagePort facade', () => {
   assert.match(worker, /openBrowserDevice\(\{name:'observation-qualification',create:true\}\)/);
-  assert.match(worker, /createApplicationSession\(\{device,definition,authority,epochKeys:/);
+  assert.match(worker, /createApplicationSession\(\{device,definition,genesis:new Uint8Array\(genesisBytes\)/);
   assert.match(worker, /createApplicationOwner\(session\)/);
   assert.match(worker, /owner\.attach\(data\.port,/);
   assert.match(page, /new MessageChannel\(\)/);

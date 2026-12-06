@@ -39,7 +39,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function fixture() {
   const identity = { repository: 'werg/chronolog', source: 'a'.repeat(40), sourceTree: 'b'.repeat(40), dirty: false };
   const files = new Map(Object.entries({ 'index.mjs': 'export {};' }).map(([name, text]) => [name, Buffer.from(text)]));
-  const proof = { ...identity, format: 'chronolog-peer-session-package/v2', profile: 'chronolog-crdt-v2', zeroNativeBuild: true };
+  const proof = { ...identity, format: 'chronolog-peer-session-package/v3', profile: 'chronolog-interpretation-v1', zeroNativeBuild: true };
   const pkg = { name: '@chronolog/peer-session', exports: Object.fromEntries(['.', './browser', './worker', './kernel', './websocket'].map(key => [key, './index.mjs'])) };
   const archive = {
     package: pkg,

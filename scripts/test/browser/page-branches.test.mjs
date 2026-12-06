@@ -20,6 +20,7 @@ const secret = 'Private state copied into my own branch';
 const html = await readFile(root + 'docs/tutorial/templates/notes/index.html', 'utf8');
 const css = html.match(/<style>([\s\S]*?)<\/style>/u)[1];
 const wasm = await readFile(fileURLToPath(import.meta.resolve('@jitl/quickjs-ng-wasmfile-release-sync/wasm')));
+const sqliteWasm = await readFile(fileURLToPath(import.meta.resolve('@chronolog/peer-session/sqlite-cas.wasm')));
 const plugin = { name: 'public-branch-sdk', setup(builder) {
   builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches|home-unlock|home-sharing)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
 } };
@@ -84,14 +85,15 @@ const workerCode = await bundle(`
       const metadata = await request('GET', '/_tendril/application');
       const prepared = await receiveBrowserPageFork({ configuration, device, metadata });
       const wasmModule = await WebAssembly.compile(await (await fetch('/quickjs.wasm')).arrayBuffer());
+      const sqliteWasmModule = await WebAssembly.compile(await (await fetch('/sqlite-cas.wasm')).arrayBuffer());
       session = await createApplicationSession({ device, applicationId: configuration.applicationId,
-        genesis: prepared.genesisBytes, casNodes: prepared.casNodes, epochKeys: new Map([[0, prepared.epoch0Key]]), wasmModule });
+        genesis: prepared.genesisBytes, casNodes: prepared.casNodes, epochKeys: new Map([[0, prepared.epoch0Key]]), wasmModule, sqliteWasmModule });
       await session.initializeBranchKeys(prepared.groupEpochKeys, { operationId: 'fork-key-' + prepared.originHash });
       const facts = await session.exportFacts();
       const peers = { application: () => request('GET', '/_tendril/application'),
         initialize: input => request('POST', '/_tendril/initialize', input) };
       await initializePageFork({ store: device.store, peers, applicationId: configuration.applicationId, prepared,
-        publicOps: facts.publicOps, casNodes: facts.casNodes, wasmModule });
+        publicOps: facts.publicOps, casNodes: facts.casNodes, wasmModule, sqliteWasmModule });
       self.postMessage({ type: 'ready', info: await session.branchInfo(), value: (await session.query('notes')).value,
         creator: device.identity.publicKey, administrator: session.isAdministrator(device.identity.publicKey),
         sourceReader: session.isReader(configuration.sourceAuthor), sourceWriter: session.isWriter(configuration.sourceAuthor),
@@ -148,6 +150,7 @@ for (const { viewport, starter } of [
         return sendJson(response, metadata);
       }
       if (request.url === '/quickjs.wasm') { response.setHeader('content-type', 'application/wasm'); return response.end(wasm); }
+      if (request.url === '/sqlite-cas.wasm') { response.setHeader('content-type', 'application/wasm'); return response.end(sqliteWasm); }
       if (request.url === '/worker.mjs' || request.url === '/page.mjs') {
         response.setHeader('content-type', 'text/javascript'); return response.end(request.url === '/worker.mjs' ? workerCode : targetCode);
       }

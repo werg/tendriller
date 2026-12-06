@@ -119,6 +119,9 @@ export declare function initializePageFork(options: {
   readonly casNodes?: readonly SessionCasNode[];
   /** Reuse the compiled QuickJS module on browser/Worker runtimes. */
   readonly wasmModule?: WebAssembly.Module;
+  /** Supply the host's SQLite runtime for pinned control programs that require it. */
+  readonly sqliteWasmModule?: WebAssembly.Module;
+  readonly sqliteWasmLoader?: () => Promise<WebAssembly.Module>;
   readonly signal?: AbortSignal;
 }): Promise<CreatedPageFork & { readonly publicOps: readonly Uint8Array[]; readonly created: boolean;
   /** Control ops left out of initialization because they wait for history (or a checkpoint excludes them); ordinary sync delivers them. */

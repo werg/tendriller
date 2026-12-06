@@ -1,3 +1,4 @@
+import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { build } from "esbuild";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
@@ -306,7 +307,7 @@ async function buildEngine() {
   const authoritySnapshot = () => {
     const bytes = readFileSync(join(authorityRoot, 'provenance.json'));
     const proof = JSON.parse(bytes.toString('utf8'));
-    if (proof.profile !== 'chronolog-crdt-v2' || proof.format !== 'chronolog-authority-package/v2')
+    if (proof.profile !== 'chronolog-interpretation-v1' || proof.format !== 'chronolog-authority-package/v3')
       throw new Error('Build requires the Chronolog v2 authored-operation authority package');
     const files = Object.fromEntries(Object.entries(proof.sha256).map(([name, expected]) => {
       const actual = sha256(readFileSync(join(authorityRoot, name)));

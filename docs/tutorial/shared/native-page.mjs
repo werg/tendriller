@@ -7,6 +7,7 @@ import { createNodeReducerHost } from '@chronolog/peer-session/native';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
 import { composeOwnerExtensions, createAdmission, openPageGenesis } from '@tendriller/core/admission';
 import { createSourceOwnerExtensions } from '@tendriller/core/source';
+import { createBlueprintOwnerExtensions } from '@tendriller/core/blueprint';
 import { participateNativeApplication } from '@tendriller/core/native-rtc';
 import { watchApplicationSetup } from '@tendriller/core/setup';
 import { createHash } from 'node:crypto';
@@ -173,7 +174,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
     catch (error) { context.report({ state: 'optional_assistant_unavailable', code: /^[A-Za-z0-9_]{1,96}$/.test(error?.code ?? '') ? error.code : 'assistant_configuration_unavailable', participantRunning: true }); }
     const owned = { session, participation };
     lifecycle = superviseParticipant({ owned, signal: context.signal, report: context.report, watch: callbacks => watchApplicationSetup({ page: context.host, ...callbacks }), ...optional });
-    const owner = createApplicationOwner(session, { extensions: composeOwnerExtensions(admission.extensions, createSourceOwnerExtensions(session)) });
+    const owner = createApplicationOwner(session, { extensions: composeOwnerExtensions(admission.extensions, createSourceOwnerExtensions(session), createBlueprintOwnerExtensions(session)) });
     startReducerWorkersSoon();
     const close = owner.close.bind(owner);
     let closing;

@@ -12,6 +12,7 @@ import {
   openApplicationDevice,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { agentRequestCommands, agentRequestQueries } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 
 const built = await build({
@@ -186,23 +187,10 @@ function mountModal({ backend, roster, sessionStorageMap = new Map(), diagnostic
   return { controller, textarea, sendBtn, statusStrip, pageSendNotice, feed, dockStates, sessionStorageMap, updateRoster, get openedCount() { return openedCount; } };
 }
 
-const eventReducerSource = topic => `
-export default {
-  reduce(state, tx) {
-    return {
-      ok: true,
-      state: { count: ((state && state.count) || 0) + 1 },
-      events: [{ topic: ${JSON.stringify(topic)}, payload: tx.payload }],
-    };
-  },
-  query(state) { return state || { count: 0 }; },
-};
-`.trimStart();
-
-async function createRealV2Session(definition, topicNames = ['agent/message', 'agent/receipt']) {
+async function createRealV2Session(definition, topicNames = ['agent/message']) {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const imports = Object.fromEntries(topicNames.map((name, i) => [`app/events_${i}`, eventReducerSource(name)]));
-  const topics = Object.fromEntries(topicNames.map((name, i) => [name, { module: `app/events_${i}`, initialState: { count: 0 } }]));
+  const pipe = agentPipe({ topic: topicNames[0] });
+  const { imports, topics } = pipe;
   const created = await createLogGenesis({
     creator: {
       publicKey: device.identity.publicKey,
@@ -322,49 +310,8 @@ test('built-in chat routes through real Chronolog v2 agentMessage command, reads
 });
 
 test('built-in chat respects custom reducer topic mapping declared via agentMessage/agentFeed', async t => {
-  // Application binds agentMessage to a custom topic `custom_chat_log`, NOT `agent/message`.
-  const definition = defineApplication({
-    id: 'v2-custom-chat-topic',
-    version: '1',
-    commands: {
-      agentMessage: defineCommand({
-        description: 'Custom-topic chat message',
-        input: {
-          type: 'object',
-          properties: {
-            channel: { type: 'string', enum: ['chat', 'agents'] },
-            to: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 64 }, maxItems: 32 },
-            text: { type: 'string', minLength: 1, maxLength: 8000 },
-          },
-          required: ['channel', 'to', 'text'],
-          additionalProperties: false,
-        },
-        prepare(input) { return [{ topic: 'custom_chat_log', input }]; },
-      }),
-    },
-    queries: {
-      agentFeed: defineQuery({
-        description: 'Custom-topic chat feed',
-        input: { type: 'null' },
-        async read(view) {
-          const batch = await view.readEvents({ topics: ['custom_chat_log'], limit: 128 });
-          return {
-            messages: batch.events.map(ev => ({
-              author: ev.author,
-              operationId: ev.operationId,
-              eventId: ev.id,
-              atMs: Number(ev.authorTimestampMs),
-              channel: ev.payload?.channel ?? 'chat',
-              to: ev.payload?.to ?? [],
-              text: String(ev.payload?.text ?? ''),
-            })),
-            activity: [],
-            receipts: {},
-          };
-        },
-      }),
-    },
-  });
+  const custom = agentPipe({ topic: 'custom_chat_log' });
+  const definition = defineApplication({ id: 'v2-custom-chat-topic', version: '1', commands: custom.commands, queries: custom.queries });
   const { session } = await createRealV2Session(definition, ['custom_chat_log']);
   t.after(() => session.close());
 
@@ -623,12 +570,12 @@ test('the Assistant is disabled when the standard pipe is declared but its chat 
   mounted.controller.onOpen();
   await flush();
   assert.equal(mounted.textarea.disabled, true);
-  assert.match(noticeOf(mounted).textContent, /agent\/message, agent\/receipt are not bound in this page's reducer configuration/);
+  assert.match(noticeOf(mounted).textContent, /agent\/message is not bound in this page's reducer configuration/);
   assert.match(noticeOf(mounted).textContent, /without changing its privacy settings/);
   assert.doesNotMatch(noticeOf(mounted).textContent, /\$reducers|tendril reducers publish/);
   // The publication that binds them re-enables the composer without a reload.
-  await session.updateReducers({ imports: { 'app/pipe': eventReducerSource('agent/message') }, topics: {
-    'agent/message': { module: 'app/pipe' }, 'agent/receipt': { module: 'app/pipe' } }, operationId: 'bind-chat' });
+  const pipe = agentPipe();
+  await session.updateReducers({ imports: pipe.imports, topics: pipe.topics, operationId: 'bind-chat' });
   for (let i = 0; i < 40 && mounted.textarea.disabled; i++) { await flush(5); await new Promise(r => setTimeout(r, 25)); }
   assert.equal(mounted.textarea.disabled, false);
   assert.equal(noticeOf(mounted).hidden, true);

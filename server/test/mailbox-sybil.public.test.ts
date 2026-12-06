@@ -11,7 +11,7 @@ import { decodeDerivationNode, decodeOperationCore, derivationInput, MemoryBytes
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPeersClient } from '../../contract/peers.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
-import { closeHistoryOnce, restampExcluded } from '../../session/history-closing.mjs';
+import { closeHistoryOnce, resubmitExcluded } from '../../session/history-closing.mjs';
 import { acquireHostSync } from '../../session/host-sync.mjs';
 import { MAILBOX_SHARES } from '../src/capacity';
 import { readControlState } from '../src/control-replay';
@@ -85,7 +85,7 @@ const count = (session: ApplicationSession, authorTimestampMs?: bigint) =>
 const authorOf = (bytes: Uint8Array) => bytesToHex(decodeOperationCore(decodeSignedOperation(bytes).coreBytes).author);
 
 describe('history closing on open-write pages', () => {
-  it('retains anonymous and member originals across a signed frontier; late ops are refused and re-stamped; cold devices independently converge', async () => {
+  it('retains anonymous and member originals across a signed frontier; late ops are refused and explicitly resubmitted; cold devices independently converge', async () => {
     const { h, admin, adminIdentity, adminKey, open } = await openWritePage();
     const { dev: spamDev, session: spam } = await open();
     const spamKey = spamDev.identity.publicKey;
@@ -152,12 +152,13 @@ describe('history closing on open-write pages', () => {
       await syncWithHost(h, spam, { anonymous: true });
       const lateHeld = await inDO(h.id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE author = ?', spamKey)!.n);
       expect(lateHeld).toBe(5);
-      // ...excluded by its own client once it learns the frontier, and re-stamped after it.
+      // ...excluded by its own client once it learns the frontier, and explicitly resubmitted as a new intent after it.
       await spam.mergeFacts(await admin.exportFacts());
       expect(spam.admission.status().excludedOpIds.size).toBe(1);
-      const restamped = await restampExcluded(spam);
-      expect(restamped).toHaveLength(1);
-      await restamped[0]!.materialized();
+      const excluded = [...spam.admission.status().excludedOpIds][0]!;
+      const resubmitted = await resubmitExcluded(spam, excluded);
+      expect((await resubmitExcluded(spam, excluded)).id).toBe(resubmitted.id);
+      await resubmitted.materialized();
       await syncWithHost(h, spam, { anonymous: true });
       expect(await inDO(h.id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE author = ?', spamKey)!.n)).toBe(6);
       await syncWithHost(h, admin);

@@ -1,3 +1,7 @@
+import { pinApplicationInterface } from './pinned-interface.mjs';
+import sessionViewsSource from './programs/session-views.source.mjs';
+import { shapeSessionView, burndown } from './programs/session-views.mjs';
+export { shapeSessionView, burndown };
 // Session companion pages: one page per agentic session (a Claude Code, Codex or other agent
 // conversation) that shows what the agent is doing and lets the person steer it.
 //
@@ -13,10 +17,11 @@
 //   await c.metrics.push('cpu', 42);            await c.chart.series('tests', 'passed', [[Date.now(), 12]]);
 //   await c.notes.keyPoint('Chose SQLite');     await c.log.event('Build passed', { kind: 'milestone' });
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { agentRequestTopics, readAgentFeed } from './agent-requests.mjs';
-import { RETAINED_FEED_REDUCER_SOURCE } from './retained-feed.mjs';
+import { readAgentFeed as readPipeAgentFeed } from './agent-requests.mjs';
+import { agentPipe } from './agent-pipe.mjs';
 
 export const SESSION_TOPIC = 'session';
+const sessionPipe = agentPipe({ module: 'app/session-agent', topic: SESSION_TOPIC });
 export const PHASES = Object.freeze(['starting', 'working', 'waiting', 'blocked', 'paused', 'done', 'ended']);
 export const TODO_STATES = Object.freeze(['pending', 'active', 'done', 'blocked', 'skipped']);
 export const POINT_KINDS = Object.freeze(['decision', 'finding', 'risk', 'question', 'note']);
@@ -33,7 +38,9 @@ export const LIMITS = Object.freeze({ todos: 500, points: 200, events: 1000, cha
  * Every writer may publish progress. Only a non-agent member may decide a request, so an
  * agent can never approve its own request (`ctx.can('agent')`).
  */
-export const SESSION_REDUCER_SOURCE = String.raw`
+const sessionProgramSource = String.raw`
+import agentProgram from 'app/session-agent';
+import { appendEvents } from 'tendriller/retained-feed';
 import { withDb } from 'chronolog/sqlite-helpers';
 
 const SCHEMA = [
@@ -281,7 +288,7 @@ const ROWS = {
   itemMeta: 'SELECT kind, id, meta FROM item_meta',
 };
 
-export default {
+const implementation = {
   reduce(state, tx, ctx) {
     if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
     const input = tx.payload;
@@ -337,16 +344,45 @@ export default {
     };
   },
 };
+${sessionViewsSource}
+const applicationProgram = {
+  ...implementation,
+  reduce(state, tx, ctx) {
+    const request = tx.payload;
+    if (!request || typeof request.command !== 'string' || !Object.hasOwn(request, 'arguments')) return { ok: false, code: 'invalid_command' };
+    if (request?.command === 'agentMessage' || request?.command === 'agentReceipt') {
+      const agent = agentProgram.reduce(state?.agent, tx, ctx);
+      return agent.ok ? { ...agent, state: { ...state, agent: agent.state } } : agent;
+    }
+    const payload = { ...request.arguments, action: request.command };
+    if (payload.action === 'sessionControl') {
+      if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+      const action = request.arguments.action;
+      const text = { pause: 'Please pause after the current step and wait for me.', resume: 'Please resume the work.', stop: 'Please stop: finish the current step safely, then end the work.', status: 'What are you doing right now?' }[action];
+      if (!text) return { ok: false, code: 'invalid_control' };
+      const agent = appendEvents(state?.agent, tx, ctx, [{ topic: 'agent/message', payload: { channel: 'chat', to: [], text: (text + (payload.note ? ' ' + payload.note : '')).slice(0, 8000), data: JSON.stringify({ kind: 'control', action }) } }]);
+      return agent.ok ? { ...agent, state: { ...state, agent: agent.state } } : agent;
+    }
+    const result = implementation.reduce(state, { ...tx, payload }, ctx);
+    if (result.ok) result.state = { ...result.state, agent: state?.agent ?? null };
+    if (result.ok && payload.action === 'decide') {
+      const subject = payload.title ? '“' + payload.title + '”' : 'request ' + payload.id;
+      const text = (/^approve$/i.test(payload.decision) ? 'Approved' : /^deny$/i.test(payload.decision) ? 'Denied' : 'Answered') + ' ' + subject + (/^(approve|deny)$/i.test(payload.decision) ? '' : ': ' + payload.decision) + (payload.note ? ' — ' + payload.note : '');
+      const agent = appendEvents(state?.agent, tx, ctx, [{ topic: 'agent/message', payload: { channel: 'chat', to: [], text: text.slice(0, 8000), data: JSON.stringify({ kind: 'decision', id: payload.id, decision: payload.decision }) } }]);
+      if (!agent.ok) return agent;
+      result.state.agent = agent.state;
+      result.events = [...agent.events, ...result.events];
+    }
+    return result;
+  },
+  query(state, request, ctx) {
+    if (['agentFeed', 'feed', 'forkResources'].includes(request?.query)) return agentProgram.query(state?.agent, request, ctx);
+    const result = implementation.query(state);
+    if (request == null) return result;
+    return request.query === 'sessionView' ? Program.shapeSessionView(result) : ctx.reject('UNKNOWN_QUERY');
+  },
+};
 `.trimStart();
-
-/** `$reducers` imports and topic bindings: the session topic plus the agent request pipe. */
-export const SESSION_EVENT_REDUCER_SOURCE = RETAINED_FEED_REDUCER_SOURCE;
-
-export const sessionImports = Object.freeze({ 'app/session': SESSION_REDUCER_SOURCE, 'app/session-events': SESSION_EVENT_REDUCER_SOURCE });
-export const sessionTopics = Object.freeze({
-  [SESSION_TOPIC]: Object.freeze({ module: 'app/session' }),
-  ...Object.fromEntries(agentRequestTopics.map(name => [name, Object.freeze({ module: 'app/session-events', config: Object.freeze({ eventTopic: name }) })])),
-});
 
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
 const idSchema = { type: 'string', minLength: 1, maxLength: 128 };
@@ -360,10 +396,11 @@ const todoItem = {
 const sessionCommand = (action, description, properties, required = []) => defineCommand({
   description,
   input: { type: 'object', properties, required, additionalProperties: false },
-  prepare: input => [{ topic: SESSION_TOPIC, input: { action, ...input } }],
+  topic: SESSION_TOPIC, command: action,
 });
 
 export const sessionCommands = Object.freeze({
+  ...sessionPipe.commands,
   setStatus: sessionCommand('setStatus', 'Say what the agent is doing now.', { text: str(1, 280), phase: { type: 'string', enum: [...PHASES] }, detail: str(0, 2000), progress: { type: 'number', minimum: 0, maximum: 1 } }, ['text']),
   setSession: sessionCommand('setSession', 'Set the session title, goal, host, repo or state.', { title: str(1, 200), goal: str(0, 2000), state: { type: 'string', enum: ['active', 'paused', 'ended'] }, host: str(0, 64), repo: str(0, 300) }),
   setTodos: sessionCommand('setTodos', 'Replace the task list; tasks it no longer names leave the plan but stay in the burn-down.', { items: { type: 'array', maxItems: LIMITS.todos, items: todoItem } }, ['items']),
@@ -387,16 +424,13 @@ export const sessionCommands = Object.freeze({
   decide: defineCommand({
     description: 'Approve, deny or answer a request. Agents cannot decide.',
     input: { type: 'object', properties: { id: idSchema, decision: str(1, 2000), note: str(0, 2000), title: str(0, 300) }, required: ['id', 'decision'], additionalProperties: false },
-    prepare: ({ title, ...input }) => [
-      { topic: SESSION_TOPIC, input: { action: 'decide', ...input } },
-      { topic: 'agent/message', input: { channel: 'chat', to: [], text: decisionText({ title, ...input }).slice(0, 8000), data: JSON.stringify({ kind: 'decision', id: input.id, decision: input.decision }) } },
-    ],
+    topic: SESSION_TOPIC, command: 'decide',
   }),
   // A remote-control quick action is a chat message with structured data the agent reads.
   sessionControl: defineCommand({
     description: 'Ask the agent to pause, resume, stop or report its status.',
     input: { type: 'object', properties: { action: { type: 'string', enum: [...CONTROL_ACTIONS] }, note: str(0, 2000) }, required: ['action'], additionalProperties: false },
-    prepare: ({ action, note }) => [{ topic: 'agent/message', input: { channel: 'chat', to: [], text: controlText(action, note), data: JSON.stringify({ kind: 'control', action }) } }],
+    topic: SESSION_TOPIC, command: 'sessionControl',
   }),
 });
 
@@ -409,94 +443,28 @@ export function controlText(action, note) {
   return note ? `${base} ${note}`.slice(0, 8000) : base;
 }
 
-const parseMeta = rows => Object.fromEntries(rows.map(([key, value, author, ts]) => {
-  try { return [key, { ...JSON.parse(String(value)), author: String(author), at: Number(ts) }]; } catch { return [key, null]; }
-}));
-
-/** Remaining and total planned work over time, from the task rows (estimates default to 1). */
-export function burndown(todos) {
-  const changes = [];
-  for (const todo of todos) {
-    changes.push([todo.createdAt, todo.estimate, 0]);
-    const end = todo.removedAt ?? null;
-    if (todo.doneAt !== null && (end === null || todo.doneAt <= end)) changes.push([todo.doneAt, -todo.estimate, 0]);
-    else if (end !== null) changes.push([end, -todo.estimate, -todo.estimate]);
-  }
-  changes.sort((a, b) => a[0] - b[0]);
-  const points = [];
-  let remaining = 0, scope = 0;
-  for (const [at, delta, scopeDelta] of changes) {
-    remaining += delta;
-    scope += delta > 0 ? delta : scopeDelta;
-    const value = { at, remaining: Math.max(0, round(remaining)), scope: Math.max(0, round(scope)) };
-    if (points.length && points.at(-1).at === at) points[points.length - 1] = value;
-    else points.push(value);
-  }
-  return points;
-}
-const round = value => Math.round(value * 1000) / 1000;
-
-/** Shape the reducer's rows into the companion page model. Pure; usable in tests and on the agent side. */
-export function shapeSessionView(raw) {
-  const meta = parseMeta(raw.meta ?? []);
-  const itemMeta = new Map();
-  for (const [kind, itemId, encoded] of raw.itemMeta ?? []) {
-    try { itemMeta.set(`${kind}:${itemId}`, JSON.parse(String(encoded))); } catch { /* ignore */ }
-  }
-  const data = {};
-  const dataMeta = {};
-  for (const [key, encoded, author, ts] of raw.data ?? []) {
-    try {
-      data[String(key)] = JSON.parse(String(encoded));
-      dataMeta[String(key)] = { author: String(author), at: Number(ts) };
-    } catch { /* ignore */ }
-  }
-  const todos = (raw.todos ?? []).map(([id, title, state, estimate, note, position, created, done, removed, updated]) => ({
-    id: String(id), title: String(title), state: String(state), estimate: Number(estimate), note: note === null ? null : String(note), position: Number(position),
-    createdAt: Number(created), doneAt: done === null ? null : Number(done), removedAt: removed === null ? null : Number(removed), updatedAt: Number(updated),
-    ...(itemMeta.has(`todo:${id}`) ? { meta: itemMeta.get(`todo:${id}`) } : {}),
-  }));
-  const charts = (raw.charts ?? []).map(([id, title, kind, unit, ts]) => ({ id: String(id), title: String(title), kind: String(kind), unit: String(unit), updatedAt: Number(ts), series: {} }));
-  const byChart = new Map(charts.map(chart => [chart.id, chart]));
-  for (const [chart, name, x, y] of raw.series ?? []) {
-    const target = byChart.get(String(chart));
-    if (target) (target.series[String(name)] ??= []).push([Number(x), Number(y)]);
-  }
-  const plan = todos.filter(todo => todo.removedAt === null);
-  const done = plan.filter(todo => todo.state === 'done' || todo.state === 'skipped');
-  return {
-    session: meta.session ?? null,
-    status: meta.status ?? null,
-    todos: plan,
-    progress: { done: done.length, total: plan.length, points: round(done.reduce((sum, t) => sum + t.estimate, 0)), totalPoints: round(plan.reduce((sum, t) => sum + t.estimate, 0)) },
-    burndown: burndown(todos),
-    points: (raw.points ?? []).map(([id, text, kind, ts, author]) => ({ id: String(id), text: String(text), kind: String(kind), at: Number(ts), author: String(author), ...(itemMeta.has(`point:${id}`) ? { meta: itemMeta.get(`point:${id}`) } : {}) })),
-    events: (raw.events ?? []).map(([op, ts, kind, text, detail, url, author]) => ({ id: String(op), at: Number(ts), kind: String(kind), text: String(text), detail: detail === null ? null : String(detail), url: url === null ? null : String(url), author: String(author), ...(itemMeta.has(`event:${op}`) ? { meta: itemMeta.get(`event:${op}`) } : {}) })),
-    charts,
-    artifacts: (raw.artifacts ?? []).map(([id, title, kind, url, note, ts]) => ({ id: String(id), title: String(title), kind: String(kind), url: url === null ? null : String(url), note: note === null ? null : String(note), at: Number(ts), ...(itemMeta.has(`artifact:${id}`) ? { meta: itemMeta.get(`artifact:${id}`) } : {}) })),
-    decisions: (raw.decisions ?? []).map(([id, kind, title, detail, options, by, ts, decision, note, decidedBy, decidedTs]) => ({
-      id: String(id), kind: String(kind), title: String(title), detail: detail === null ? null : String(detail), options: JSON.parse(String(options)),
-      requestedBy: String(by), requestedAt: Number(ts), decision: decision === null ? null : String(decision), note: note === null ? null : String(note),
-      decidedBy: decidedBy === null ? null : String(decidedBy), decidedAt: decidedTs === null ? null : Number(decidedTs),
-    })),
-    data,
-    dataMeta,
-  };
-}
-
 /** The whole companion page from one coherent materialized snapshot. */
 export async function deriveSessionView(view) {
   // A fresh device can read a coherent snapshot before this topic materializes.
   // Only an absent topic is empty; a query failure still reaches the error UI.
-  return shapeSessionView((await view.query(SESSION_TOPIC, null)) ?? {});
+  const result = await view.query(SESSION_TOPIC, { query: 'sessionView', arguments: null });
+  return result ?? shapeSessionView({});
 }
 
 export const sessionQueries = Object.freeze({
+  ...sessionPipe.queries,
   sessionView: defineQuery({
     description: 'Read status, tasks, burn-down, key points, timeline, charts, artifacts and decisions from one coherent snapshot.',
     input: { type: 'null' },
-    read: deriveSessionView,
+    topic: SESSION_TOPIC, query: 'sessionView',
   }),
+});
+
+export const SESSION_REDUCER_SOURCE = pinApplicationInterface(sessionProgramSource, { topic: SESSION_TOPIC, commands: sessionCommands, queries: sessionQueries, diagnosticQuery: true });
+/** Session state and its agent inbox share one transactional owner. */
+export const sessionImports = Object.freeze({ ...sessionPipe.imports, 'app/session': SESSION_REDUCER_SOURCE });
+export const sessionTopics = Object.freeze({
+  [SESSION_TOPIC]: Object.freeze({ module: 'app/session', config: Object.freeze({ agentTopic: SESSION_TOPIC }) }),
 });
 
 /**
@@ -605,4 +573,4 @@ export function createCompanion(session, { flushMs = 5_000, now = () => Date.now
   });
 }
 
-export { readAgentFeed };
+export const readAgentFeed = view => readPipeAgentFeed(view, { topic: SESSION_TOPIC });

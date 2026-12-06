@@ -13,6 +13,7 @@ import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission
 import { ensureDeclaredGroups } from '@tendriller/core/groups';
 import { initializePageFork, initializePageForkPublications, initializePageForkSource } from '@tendriller/core/branches';
 import { browserBranchExtensions } from '@tendriller/core/browser-branches';
+import { createBlueprintOwnerExtensions } from '@tendriller/core/blueprint';
 import { collectDecryptedPublications, openPrivateRelease } from '@tendriller/core/private-publication';
 import { recoverPublicationAsset, releaseBlobRefs } from '@tendriller/core/publication-blobs';
 import { publishSeededRelease } from '@tendriller/core/publication';
@@ -102,6 +103,8 @@ export function servePageWorker({
   definition,
   imports,
   topics,
+  homeGovernance,
+  agentGrant,
   sqliteWasmUrl = null,
   configUrl = './configuration.json',
   extraExtensions,
@@ -139,7 +142,7 @@ export function servePageWorker({
           try {
             quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
             const [opened, wasmModule] = await Promise.all([
-              span('worker:genesis', () => bootstrapBrowser({ configuration, device, imports, topics, wasmModule:quickJsWasmPromise, signal: openSignal })),
+              span('worker:genesis', () => bootstrapBrowser({ configuration, device, imports, topics, homeGovernance, agentGrant, wasmModule:quickJsWasmPromise, signal: openSignal })),
               quickJsWasmPromise,
             ]);
             mark('worker:genesis-opened', { from: opened.created ? 'created' : opened.fromCache ? 'cache' : 'host',
@@ -175,7 +178,8 @@ export function servePageWorker({
               }
               const facts = await session.exportFacts();
               await initializePageFork({ store: device.store, peers: opened.peers, applicationId: configuration.applicationId,
-                prepared: opened, publicOps: facts.publicOps, casNodes: facts.casNodes, wasmModule, signal: openSignal });
+                prepared: opened, publicOps: facts.publicOps, casNodes: facts.casNodes, wasmModule,
+                ...(sqliteWasmLoader ? { sqliteWasmLoader } : {}), signal: openSignal });
             }
             // A never-opened device starts from the host's member-sealed control bundle instead of
             // replaying the control log; the merge below then folds only the ops newer than it.
@@ -322,6 +326,7 @@ export function servePageWorker({
               privatePubExtension,
               groupsEnsureExtension,
               browserBranchExtensions({ session, opened }),
+              createBlueprintOwnerExtensions(session, { wasmModule }),
               ...(Array.isArray(custom) ? custom : custom ? [custom] : []),
             ];
             return {

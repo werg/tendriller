@@ -22,7 +22,7 @@ import { perfCounters } from '@chronolog/peer-session';
 import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { paranoidOf } from './admission.mjs';
 import { readinessOf } from './readiness.mjs';
-import { closeHistoryOnce, restampExcluded } from './history-closing.mjs';
+import { closeHistoryOnce } from './history-closing.mjs';
 
 export const CHECKPOINT_DEFAULTS = Object.freeze({
   minOps: 16,
@@ -189,8 +189,8 @@ export function createCheckpointWriter({
 
   /** Evaluate the rule (after a completed host sync). */
   // History closing (history-closing.mjs): the page's scheduled frontier signer (a member device or
-  // the agent program, never the host) signs a checkpoint on its cadence, and any device re-stamps
-  // its own ops the frontier excluded. Both run after a completed host sync, one at a time.
+  // the agent program, never the host) signs a checkpoint on its cadence. Excluded requests
+  // stay inspectable until their author explicitly chooses a new intent.
   let closingBusy = false;
   function closeHistory() {
     if (closingBusy || session.genesis?.privateLog !== false || typeof session.admission?.status !== 'function') return;
@@ -198,8 +198,6 @@ export function createCheckpointWriter({
     void (async () => {
       const through = await closeHistoryOnce(session, { now: now() });
       if (through !== null) emit('history-closed', { closedThroughMs: through.toString() });
-      const restamped = await restampExcluded(session);
-      if (restamped.length) emit('restamped', { count: restamped.length });
     })().catch(error => emit('history-closing-failed', { message: error?.message ?? String(error) })).finally(() => { closingBusy = false; });
   }
 

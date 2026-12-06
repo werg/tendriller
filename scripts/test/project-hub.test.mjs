@@ -8,17 +8,15 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as p from '@chronolog/peer-session';
 import { openNativeDevice } from '@chronolog/peer-session/native';
-import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { parseAddressing, shouldAgentRespond, verifiedAgentHandle } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { createProjectHub, hubAgentAliases, projectHubCommands, projectHubImports, projectHubQueries, projectHubTopics, resolveHubIdentity, shapeHubView } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
 import { branchRouteUrl, formatRouteHash, parseRouteHash } from '../../docs/tutorial/shared/helpers/router.mjs';
 
-const pipe = agentPipe({ module: 'app/hub-events' });
 const definition = p.defineApplication({
   id: 'project-hub-test',
   version: '1',
-  commands: { ...projectHubCommands, ...pipe.commands },
-  queries: { ...projectHubQueries, ...pipe.queries },
+  commands: projectHubCommands,
+  queries: projectHubQueries,
 });
 
 async function fixture(t, { agentMember = false } = {}) {

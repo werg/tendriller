@@ -11,11 +11,11 @@ import { schedulerOf } from '../../session/sync-scheduler.mjs';
 import { readinessOf } from '../../session/readiness.mjs';
 
 const NOTES = `export default {
-  reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload], events: [] }; },
+  reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload.arguments], events: [] }; },
   query(state) { return Array.isArray(state) ? state : []; },
 };`;
 const definition = defineApplication({ id: 'scheduler-idle', version: '1', commands: {
-  add: defineCommand({ description: 'Add a note', input: { type: 'string' }, prepare: text => [{ topic: 'notes', input: text }] }),
+  add: defineCommand({ description: 'Add a note', input: { type: 'string' }, topic: 'notes', command: 'add' }),
 }, queries: {} });
 
 const until = async (predicate, label, timeoutMs = 10_000) => {

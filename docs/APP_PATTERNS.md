@@ -414,7 +414,7 @@ the command accepted. Materialized outcomes remain revisable.
 
 ## 4. Ordinary schema and permission edits
 
-The SQL starter's `initialize`, `addLabels`, and `grantBinWrites` commands submit the same canonical programs as data edits. Authorized DDL/DML/platform grants share author-time replay and atomic rollback. There is no static schema digest, special initialization channel or mandatory code publication.
+The SQL starter's `initialize`, `addLabels`, and `grantBinWrites` commands submit the same canonical programs as data edits. Authorized DDL/DML/platform grants run through the same pinned interpretation and atomic rollback. There is no static schema digest, special initialization channel or mandatory code publication.
 
 A late earlier DDL transaction can revise an already displayed SQL outcome. Do not dependency-sort DDL ahead of author time. Query the current catalog from each captured snapshot and adapt the next form/query. Existing column grants and approved tool schemas do not silently expand when columns appear. Keep creation-namespace/object ALTER/DROP/index/trigger permissions distinct from ordinary data writing and from `$admission` roles (checked in reducers with `ctx.can('writer')`, `ctx.can('administrator')` or `ctx.can('scope:<name>')`, and in SQL with `chronolog_can(...)`).
 

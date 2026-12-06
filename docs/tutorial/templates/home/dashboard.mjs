@@ -814,11 +814,12 @@ const addSheet = mountSheet({
     if (scopeParam === 'account') {
       const bpName = el('input.ds-input', { type: 'text', placeholder: 'Page name (optional)' });
       const bpVis = el('select.ds-input', { 'aria-label': 'Visibility' },
-        el('option', { value: 'private' }, 'Private · E2EE (Recommended)'),
+        el('option', { value: 'preserve' }, 'Keep blueprint privacy (Recommended)'),
+        el('option', { value: 'private' }, 'Private · E2EE'),
         el('option', { value: 'public-read' }, 'Public · Read-only'),
         el('option', { value: 'public-write' }, 'Public · Open write'),
       );
-      const bpJson = el('textarea.ds-input', { rows: 4, placeholder: '{"format":"tendriller-page-blueprint/v1",...}' });
+      const bpJson = el('textarea.ds-input', { rows: 4, placeholder: '{"format":"tendriller-page-blueprint/v2",...}' });
       const bpBtn = el('button.ds-btn.secondary.sm', {
         type: 'button',
         onclick: async () => {
@@ -830,7 +831,7 @@ const addSheet = mountSheet({
             const created = await accountPost('./_tendril/account/pages/from-blueprint', {
               blueprint: parsed,
               ...(bpName.value.trim() ? { name: bpName.value.trim() } : {}),
-              visibility: bpVis.value,
+              ...(bpVis.value === 'preserve' ? {} : { visibility: bpVis.value }),
             });
             toast('Created page from blueprint');
             await refreshAccountOverview();
@@ -2747,7 +2748,7 @@ async function refreshTeamOverview() {
 
 async function getPageBridge(origin, logId) {
   if (!enrolledChildren.some(row => row.origin === origin && row.logId === logId && !row.pending)) return null;
-  const { value } = await session.query('homeAccess', { origin, logId });
+  const { value } = await session.query('homeAccess', {query:'entry',arguments:{origin,logId}});
   return value && !value.pending ? { bridgeId: value.bridgeId, sourceGroup: value.sourceGroup } : null;
 }
 
@@ -2777,7 +2778,7 @@ async function readDirectory() {
       session.query('directory', {}),
       (async () => {
         const visibility = await session.groups?.visibility?.('homeAccess').catch(() => null);
-        return visibility?.canRead && !visibility.everyone ? (await session.query('homeAccess', {list:true})).value : [];
+        return visibility?.canRead && !visibility.everyone ? (await session.query('homeAccess', {query:'list',arguments:{}})).value : [];
       })(),
     ]);
     enrolledChildren = entries;

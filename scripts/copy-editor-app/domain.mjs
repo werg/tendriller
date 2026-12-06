@@ -1,3 +1,4 @@
+import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
 
 /**
@@ -5,15 +6,16 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
  * Hash-pinned in `$reducers.imports['app/copy-editor']` and executed identically
  * inside QuickJS-NG on every replica (browser, native agent, and opt-in hosted MCP).
  */
-export const COPY_EDITOR_REDUCER_SOURCE = `
+const copyEditorProgramSource = `
 function isWriter(ctx, author) {
   return ctx.can('writer', author);
 }
 
-export default {
+const applicationProgram = {
   reduce(state, tx, ctx) {
     if (!isWriter(ctx, tx.author)) return { ok: false, code: 'writer_required' };
-    const input = tx.payload;
+    if (!tx.payload || typeof tx.payload.command !== 'string' || !Object.hasOwn(tx.payload, 'arguments')) return { ok: false, code: 'invalid_command' };
+    const input = { ...tx.payload.arguments, action: tx.payload.command };
     if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_input' };
 
     const edits = state && state.edits ? { ...state.edits } : {};
@@ -103,7 +105,8 @@ export default {
     return { ok: false, code: 'unknown_action' };
   },
 
-  query(state) {
+  query(state, request, ctx) {
+    if (request != null && request.query !== 'state') return ctx.reject('UNKNOWN_QUERY');
     const edits = state && state.edits
       ? Object.values(state.edits).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
       : [];
@@ -132,7 +135,6 @@ export default {
 };
 `.trimStart();
 
-export const imports = Object.freeze({ 'app/copy-editor': COPY_EDITOR_REDUCER_SOURCE });
 export const topics = Object.freeze({
   copy: Object.freeze({
     module: 'app/copy-editor',
@@ -161,12 +163,12 @@ export const definition = defineApplication({
     putEdit: defineCommand({
       description: 'Store a revisable inline copy edit in the shared Chronolog session.',
       input: editItem,
-      prepare: (input) => [{ topic: 'copy', input: { action: 'putEdit', ...input } }],
+      topic: 'copy', command: 'putEdit',
     }),
     undoEdit: defineCommand({
       description: 'Revert a pending inline copy edit.',
       input: { type: 'object', properties: { key: copyKey }, required: ['key'], additionalProperties: false },
-      prepare: (input) => [{ topic: 'copy', input: { action: 'undoEdit', ...input } }],
+      topic: 'copy', command: 'undoEdit',
     }),
     submitBatch: defineCommand({
       description: 'Submit pending copy edits and an optional note to the repo agent.',
@@ -181,7 +183,7 @@ export const definition = defineApplication({
         required: ['batchId', 'page', 'note', 'edits'],
         additionalProperties: false,
       },
-      prepare: (input) => [{ topic: 'copy', input: { action: 'submitBatch', ...input } }],
+      topic: 'copy', command: 'submitBatch',
     }),
     markApplied: defineCommand({
       description: 'Record that the agent applied submitted keys into server/src/site-copy.json.',
@@ -194,14 +196,17 @@ export const definition = defineApplication({
         required: ['batchId', 'keys'],
         additionalProperties: false,
       },
-      prepare: (input) => [{ topic: 'copy', input: { action: 'markApplied', ...input } }],
+      topic: 'copy', command: 'markApplied',
     }),
   },
   queries: {
     state: defineQuery({
       description: 'Derive pending inline copy edits and submitted batches from one coherent snapshot.',
       input: { type: 'null' },
-      read: deriveCopyState,
+      topic: 'copy', query: 'state',
     }),
   },
 });
+
+export const COPY_EDITOR_REDUCER_SOURCE = pinApplicationInterface(copyEditorProgramSource, { topic: 'copy', ...definition, diagnosticQuery: true });
+export const imports = Object.freeze({ 'app/copy-editor': COPY_EDITOR_REDUCER_SOURCE });

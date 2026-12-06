@@ -1,6 +1,6 @@
 # Teams, Directory-Tree URLs, & Cross-Log Authority Delegation
 
-> Status: Implemented (Team directory, consent-based invites, Team Home UX, native 1-hop & 2-hop Personal Home delegation, and multi-capability role mapping)
+> Status: Implemented (Team directory, consent-based invites, Team Home UX, pinned-program 1-hop & 2-hop Personal Home delegation, and multi-capability role mapping)
 > Scope: `chronolog`, `tendriller`, `tendriller-contrib`
 
 ## 1. Why Refactor Teams Now
@@ -14,7 +14,7 @@ Because we are pre-public, we can establish the right architecture cleanly from 
 
 1. **A Team is a first-class entity whose cryptographic root of trust is its canonical Team Home Tendril.**
 2. **Directory-tree URLs (`/templates/<name>`, `/@<team>/<path>`) provide human-friendly hierarchy without ever breaking per-Tendril browser origin isolation.**
-3. **Subsidiary Tendrils pin a Team Home root and independently replay its native authority grants — supporting both 1-hop direct device grants (`action: 'issue'`) and 2-hop Personal Home ↔ Team Home delegation (`action: 'delegate'` + `query: { kind: 'delegated' }`) with per-capability target-local role mapping (`capabilities: { ... }`).**
+3. **Subsidiary Tendrils pin a Team Home root and independently replay its pinned authority program and grants — supporting both 1-hop direct device grants (`action: 'issue'`) and 2-hop Personal Home ↔ Team Home delegation (`action: 'delegate'` + `query: { kind: 'delegated' }`) with per-capability target-local role mapping (`capabilities: { ... }`).**
 
 ---
 
@@ -37,7 +37,7 @@ The blind host stores only lightweight directory, routing, quota, and billing po
   - Nullable FK to `teams(id)` so team pages, quotas, subdomains, and recovery belong to the **Team** (manageable by any team `owner`/`admin`), not to one employee's email.
 
 ### 2.2 Team Home Tendril UX
-A Team Home is a normal encrypted Tendril reserved with `scope: "team:<slug>"` using the same Home design system. Reservation creates a setup shell and leaves `home_log_id` null. The owner browser explicitly chooses controller keys and a quorum, then signs genesis and the page-bound initialization envelope. The host independently verifies that initialization before publishing its exact root to the Team directory; an exact retry repairs interrupted directory publication. Team account roles never manufacture native controller authority. The Home access group selects ordinary administrators and excludes agents; a native controller key alone does not grant custody keys.
+A Team Home is a normal encrypted Tendril reserved with `scope: "team:<slug>"` using the same Home design system. Reservation creates a setup shell and leaves `home_log_id` null. The owner browser explicitly chooses controller keys and a quorum, then signs genesis and the page-bound initialization envelope. The host independently verifies that initialization before publishing its exact root to the Team directory; an exact retry repairs interrupted directory publication. Team account roles never manufacture controller authority. The Home access group selects ordinary administrators and excludes agents; a controller key alone does not grant custody keys.
 
 The Team Home presents:
 - **Pages & Directory tab:** Lists all team-owned Tendrils with their clean `/@<slug>/<path>` URLs, isolated origins, and live upstream update badges.
@@ -72,7 +72,7 @@ Public (`openRead`) Tendrils also serve `Access-Control-Allow-Origin: *` on anon
 
 ### 4.1 Implemented: Team Home → device → subsidiary
 
-Team Homes use the same `chronolog-authority/v1` genesis policy and isolated `$authority` operation lane as personal Homes. Controllers endorse an exact `issue`, `revoke`, or `rotate` command through `session.authority.endorse({operationId, command})`. Controller keys and threshold come from the pinned genesis and replayed governance history, never from a caller-supplied policy.
+Team Homes use the same sealed `chronolog/authority` program and `chronolog-authority/v1` policy as personal Homes. Genesis binds its code and policy together with the `authorityChronological` interpretation and admission composition. Controllers endorse an exact `issue`, `revoke`, or `rotate` command through `session.authority.endorse({operationId, command})`. Controller keys and threshold come from the pinned genesis and replayed governance history, never from a caller-supplied policy. The facade emits `{command: "endorse", arguments: {command}}`; the pinned program runs through the common request ledger and atomic execution path. Its history obeys the declared admission and frontier rules. Use an independent source log when authority must evolve independently of another application’s closed history.
 
 A device grant binds its signing key, ML-KEM wrap key, capabilities, audience, and generation. Use `audiences: 'any'` for intentionally broad grants, or an explicit sorted target-root list for scoped access. Each target independently installs a role ceiling with `session.authority.trust({source: teamRoot, capability: 'team:member', writer: true})`. This does not grant controllers ordinary target membership or custody keys.
 

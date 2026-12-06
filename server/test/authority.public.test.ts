@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, computeAdmissionScopeId, createApplicationSession, createLogGenesis, createSigningIdentity, decodeRecord, encodeLogGenesis, encodeRecord, openApplicationDevice,
   encodeSignedOperation, genesisLogId, hexToBytes, signAdmissionCheckpoint, signOperationCore, signRecord,
@@ -650,7 +651,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     // using the same derivation/attestation format as builds.
     const checkpointDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true, managedSigner: root.identity });
     const replica = await createApplicationSession({ device: checkpointDevice, genesis: fixture.genesisBytes,
-      casNodes: fixture.casNodes.map(node => ({ ...node, partition: 'public' as const })), wasmModule: quickJsWasm });
+      casNodes: fixture.casNodes.map(node => ({ ...node, partition: 'public' as const })), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
     let checkpoint: AdmissionEvidence, checkpointCas: Array<{ hash: string; bytes: Uint8Array }>;
     try {
       await replica.mergeFacts({ publicOps: [pubOp.raw], encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });

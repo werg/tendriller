@@ -1,4 +1,6 @@
-import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
+import { AUTHORITY_PROGRAM_REF, OUTBOX_PROGRAM_REF, defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import { STANDARD_MODULE_IMPORTS } from '@chronolog/peer-session/kernel';
 
 // Composable custom `$admission` overlay built on Chronolog's `attestedAdmission`:
 // 1. Enforces a hard privilege ceiling on `scope:steward` members (never administrator or writer).
@@ -7,13 +9,15 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 // 3. Blocks removing Cloud Steward until at least one human `subject: 'device'` administrator is admitted.
 // 4. Once a human device administrator exists, blocks removing or demoting the last human device administrator.
 const HOME_ADMISSION = `
-import { createAdmission, attestedAdmission } from 'chronolog/admission';
+import { createAdmission, attestedAdmission } from '${STANDARD_MODULE_IMPORTS['chronolog/admission']}';
+import { withAuthorityAdmission } from '${AUTHORITY_PROGRAM_REF}';
+import { withOutboxAdmission } from '${OUTBOX_PROGRAM_REF}';
 
 const hasScope = (m, s) => Array.isArray(m?.scopes) && m.scopes.includes(s);
 const isHumanAdmin = m => Boolean(m && m.administrator && m.subject === 'device' && !hasScope(m, 'steward'));
 
-export default createAdmission({
-  base: attestedAdmission,
+export default withAuthorityAdmission(createAdmission({
+  base: withOutboxAdmission(attestedAdmission),
   authorize(state, tx, ctx) {
     const members = attestedAdmission.query(state, { kind: 'roster' }, ctx)?.members ?? [];
     const actor = members.find(m => m.publicKey === tx.author) ?? null;
@@ -60,7 +64,7 @@ export default createAdmission({
     }
     return res;
   },
-});
+}));
 `;
 
 // Composable custom `$publications` overlay wrapping `chronolog/publications:signedReleases`:
@@ -152,7 +156,7 @@ export default {
 };
 `;
 
-const REDUCER = `
+const homeProgramSource = `
 import { rowsToObjects, withDb } from 'chronolog/sqlite-helpers';
 
 const HEX32 = /^[0-9a-f]{64}$/;
@@ -296,23 +300,25 @@ function read(db, args) {
   const folders = rowsToObjects(db.query('SELECT DISTINCT folder FROM home_links ORDER BY folder ASC')).map(r => r.folder);
   return { links, folders };
 }
-export default {
+const applicationProgram = {
   reduce(state, tx, ctx) {
     const isSteward = !ctx.can('administrator') && ctx.can('scope:steward');
     if (!ctx.can('writer') || isSteward) return { ok: false, code: 'writer_required' };
     try {
       return withDb(state?.dbRoot, db => {
         ensureSchema(db);
-        apply(db, tx.payload, tx, ctx);
+        if (!tx.payload || typeof tx.payload.command !== 'string' || !Object.hasOwn(tx.payload, 'arguments')) throw Error('invalid_command');
+        apply(db, { ...tx.payload.arguments, action: tx.payload.command }, tx, ctx);
         return { ok: true, state: { dbRoot: db.commit() } };
       });
     } catch (error) {
       return { ok: false, code: 'invalid_write', detail: String(error.message) };
     }
   },
-  query(state, args) {
+  query(state, request, ctx) {
+    if (request != null && request.query !== 'directory') return ctx.reject('UNKNOWN_QUERY');
     if (!state?.dbRoot) return { links: [], folders: [] };
-    return withDb(state.dbRoot, db => read(db, args));
+    return withDb(state.dbRoot, db => read(db, request?.arguments));
   },
 };
 `;
@@ -321,21 +327,21 @@ export default {
 // signing identities. The actual receive permission lives in the target's $keys.
 // Personal Homes select owner devices; organization Homes select administrators.
 // Both private access groups exclude agents.
-const RECOVERY = `
+const homeAccessProgramSource = `
 const hex = /^[0-9a-f]{64}$/;
 const pageIdRe = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const originRe = /^(?:https:\\/\\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:localhost|127\\.0\\.0\\.1):\\d{1,5})$/i;
 
-export default {
+const applicationProgram = {
   reduce(state, tx, ctx) {
     if (!ctx.can('administrator')) return { ok: false, code: 'admin_required' };
     const member = ctx.query('$admission', { publicKey: tx.author });
     if (Array.isArray(member?.scopes) && member.scopes.includes('steward')) return { ok: false, code: 'steward_forbidden' };
-    const input = tx.payload;
+    const {command, arguments:input} = tx.payload;
     if (!input || !hex.test(input.logId)) return { ok: false, code: 'invalid_child' };
     const current = state?.[input.logId] ?? null;
     if ((current?.version ?? null) !== input.expected) return { ok: false, code: 'home_access_changed' };
-    if (input.action === 'prepare' && hex.test(input.bridgeId) && (input.sourceGroup === 'recovery' || hex.test(input.sourceGroup)) &&
+    if (command === 'prepare' && hex.test(input.bridgeId) && (input.sourceGroup === 'recovery' || hex.test(input.sourceGroup)) &&
         typeof input.origin === 'string' && originRe.test(input.origin) &&
         typeof input.pageId === 'string' && pageIdRe.test(input.pageId)) {
       const next = {
@@ -343,28 +349,28 @@ export default {
         pageId: input.pageId,
         bridgeId: input.bridgeId,
         sourceGroup: input.sourceGroup,
-        version: tx.opId,
+        version: ctx.effectId('home-access/' + input.logId),
         previous: current?.pending ? current.previous : current,
         pending: true,
       };
       return { ok: true, state: { ...state, [input.logId]: next } };
     }
-    if (input.action === 'activate' && current?.pending && input.bridgeId === current.bridgeId) {
+    if (command === 'activate' && current?.pending && input.bridgeId === current.bridgeId) {
       const next = {
         origin: current.origin,
         pageId: current.pageId,
         bridgeId: current.bridgeId,
         sourceGroup: current.sourceGroup,
-        version: tx.opId,
+        version: ctx.effectId('home-access/' + input.logId),
         previous: null,
         pending: false,
       };
       return { ok: true, state: { ...state, [input.logId]: next } };
     }
-    if (input.action === 'abort' && current?.pending) {
+    if (command === 'abort' && current?.pending) {
       const nextState = { ...state };
       if (current.previous) {
-        nextState[input.logId] = { ...current.previous, version: tx.opId };
+        nextState[input.logId] = { ...current.previous, version: ctx.effectId('home-access/' + input.logId) };
       } else {
         delete nextState[input.logId];
       }
@@ -372,10 +378,12 @@ export default {
     }
     return { ok: false, code: 'invalid_home_access_transition' };
   },
-  query(state, args) {
-    if (args?.list) return Object.entries(state ?? {}).map(([logId, row]) =>
+  query(state, request, ctx) {
+    const args = request.arguments;
+    if (request.query === 'list') return Object.entries(state ?? {}).map(([logId, row]) =>
       ({ logId, pageId: row.pageId, pending: row.pending, origin: row.origin, bridgeId: row.bridgeId, sourceGroup: row.sourceGroup }));
-    const row = state?.[args?.logId];
+    if (request.query !== 'entry') return ctx.reject('UNKNOWN_QUERY');
+    const row = state?.[args.logId];
     if (!row || (args.origin !== undefined && row.origin !== args.origin)) return null;
     return row;
   },
@@ -383,14 +391,6 @@ export default {
 `;
 
 export const agentGrant = { reader: true, writer: true, administrator: false, publisher: false };
-
-export const imports = {
-  'app/home-admission': HOME_ADMISSION,
-  'app/home-publications': HOME_PUBLICATIONS,
-  'app/home-keys': HOME_KEYS,
-  'app/home': REDUCER,
-  'app/home-access': RECOVERY,
-};
 
 export const topics = {
   $admission: { module: 'app/home-admission', export: 'default' },
@@ -417,33 +417,78 @@ export const topics = {
   homeAccess: { module: 'app/home-access' },
 };
 
+// An explicit construction contract: the owner compiles this program with the
+// selected controller/outbox policies before hashing and signing genesis.
+export const homeGovernance = {admission:topics.$admission};
+
+const homeAccessId = {type:'string',pattern:'^[0-9a-f]{64}$',minLength:64,maxLength:64};
+const homeAccessExpected = {anyOf:[{type:'null'},homeAccessId]};
+const homeAccessIdentity = {logId:homeAccessId,expected:homeAccessExpected};
+
 export const definition = defineApplication({
   id: 'home',
   version: '1',
   commands: {
+    prepareHomeAccess: defineCommand({
+      description:'Prepare a private receive bridge for a linked page.',
+      topic:'homeAccess',command:'prepare',
+      input:{type:'object',properties:{...homeAccessIdentity,bridgeId:homeAccessId,
+        sourceGroup:{anyOf:[{type:'string',enum:['recovery']},homeAccessId]},
+        origin:{type:'string',maxLength:256},pageId:{type:'string',pattern:'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$',maxLength:64}},
+        required:['logId','expected','bridgeId','sourceGroup','origin','pageId']},
+    }),
+    activateHomeAccess: defineCommand({
+      description:'Activate the exact prepared bridge after its page confirms enrollment.',
+      topic:'homeAccess',command:'activate',
+      input:{type:'object',properties:{...homeAccessIdentity,bridgeId:homeAccessId},required:['logId','expected','bridgeId']},
+    }),
+    abortHomeAccess: defineCommand({
+      description:'Cancel a prepared bridge and restore its previous active descriptor.',
+      topic:'homeAccess',command:'abort',
+      input:{type:'object',properties:homeAccessIdentity,required:['logId','expected']},
+    }),
     upsertLink: defineCommand({
       description: 'Upsert link in the home page.',
       input: { type: 'object', properties: { id: { type: 'string', maxLength: 64 }, slug: { type: 'string', maxLength: 80 }, title: { type: 'string', maxLength: 200 }, url: { type: 'string', maxLength: 2048 }, origin: { type: 'string', maxLength: 256 }, logId: { type: 'string', maxLength: 64 }, folder: { type: 'string', maxLength: 64 }, notes: { type: 'string', maxLength: 2000 }, pinned: { type: 'boolean' } }, required: ['id', 'title', 'url', 'origin'], additionalProperties: false },
-      prepare: input => [{ topic: 'home', input: { ...input, action: 'upsert_link' } }],
+      topic: 'home', command: 'upsert_link',
     }),
     connectLink: defineCommand({
       description: 'Record a connected Tendril and preserve existing bookmarks.',
       input: {type:'object', properties:{id:{type:'string',maxLength:64}, title:{type:'string',maxLength:200},
         url:{type:'string',maxLength:2048}, origin:{type:'string',maxLength:256}, logId:{type:'string',maxLength:64}},
         required:['id','title','url','origin','logId'], additionalProperties:false},
-      prepare: input => [{topic:'home', input:{...input, action:'connect_link'}}],
+      topic: 'home', command: 'connect_link',
     }),
     removeLink: defineCommand({
       description: 'Remove link in the home page.',
       input: { type: 'object', properties: { id: { type: 'string', maxLength: 64 } }, required: ['id'], additionalProperties: false },
-      prepare: input => [{ topic: 'home', input: { ...input, action: 'remove_link' } }],
+      topic: 'home', command: 'remove_link',
     }),
   },
   queries: {
+    homeAccessEntry: defineQuery({
+      description:'Read one private page bridge, optionally matching its browser origin.',
+      topic:'homeAccess',query:'entry',
+      input:{type:'object',properties:{logId:homeAccessId,origin:{type:'string',maxLength:256}},required:['logId']},
+    }),
+    homeAccessEntries: defineQuery({
+      description:'List private receive-bridge descriptors without exposing any key material.',
+      topic:'homeAccess',query:'list',input:{type:'object',properties:{}},
+    }),
     directory: defineQuery({
       description: 'Read the home page.',
       input: { anyOf: [{ type: 'null' }, { type: 'object', properties: { q: { type: 'string', maxLength: 200 }, folder: { type: 'string', maxLength: 64 } }, additionalProperties: false }] },
-      read: (view, input) => view.query('home', input),
+      topic: 'home', query: 'directory',
     }),
   },
 });
+
+export const HOME_REDUCER_SOURCE = pinApplicationInterface(homeProgramSource, { topic: 'home', ...definition, diagnosticQuery: true });
+export const HOME_ACCESS_REDUCER_SOURCE = pinApplicationInterface(homeAccessProgramSource, { topic: 'homeAccess', ...definition });
+export const imports = {
+  'app/home-admission': HOME_ADMISSION,
+  'app/home-publications': HOME_PUBLICATIONS,
+  'app/home-keys': HOME_KEYS,
+  'app/home': HOME_REDUCER_SOURCE,
+  'app/home-access': HOME_ACCESS_REDUCER_SOURCE,
+};

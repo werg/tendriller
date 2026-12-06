@@ -297,3 +297,10 @@ parent operations. With **Try with agent**, the closed page expires after 24
 hours unless the owner uses **Keep this Tendril** to make it resident. The
 service's `/fork` confirmation also offers a standalone copy of the published
 app files.
+
+
+## Portable application blueprints
+
+To share the executable application without its data, use `tendril blueprint export page-blueprint.json` or `exportPageBlueprint(session)` from `@tendriller/core/blueprint`. A v2 blueprint contains the exact selected application and interpretation programs, their dependency graph, runtime and execution limits, and optional empty SQL schemas with RLS policies. Hidden programs require an explicit choice: the Forks and branches panel has an unchecked **Include private source and configuration** option; the CLI accepts `--include-private-programs`, and the SDK accepts `includePrivatePrograms: true`. That choice shares source/configuration, which can contain secrets, while retaining their private placement in an imported page. Review the file before sharing it. `createGenesisFromBlueprint` and browser-first import validate the same canonical bytes and preserve the interpreter's module, named export, and configuration. Custom interpretation requires a public log; the importer never changes privacy to make a program fit.
+
+The blueprint is distinct from a Git source export: it contains the code needed to execute the page, while the self-hosted repository retains the files, commits, and provenance used to develop it. Neither blueprint export nor a clean page fork copies application rows or encryption keys.

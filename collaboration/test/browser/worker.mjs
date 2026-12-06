@@ -4,19 +4,32 @@ import {
 } from '@chronolog/peer-session';
 import { openBrowserDevice } from '@chronolog/peer-session/worker';
 import quickjsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { serveBrowserOwner } from '../../../session/worker.mjs';
+import { RETAINED_FEED_IMPORTS } from '../../../docs/tutorial/shared/helpers/retained-feed.mjs';
 
-let quickjsWasmPromise;
-const loadQuickJsWasm = () => (quickjsWasmPromise ??= fetch(new URL(quickjsWasmUrl, import.meta.url))
-  .then(r => { if (!r.ok) throw Error(`QuickJS WASM fetch failed: ${r.status}`); return r.arrayBuffer(); })
-  .then(buf => WebAssembly.compile(buf)));
+function wasmLoader(url) {
+  let compiled;
+  return () => (compiled ??= fetch(new URL(url, import.meta.url)).then(response => {
+    if (!response.ok) throw Error('Fixture WASM fetch failed: ' + response.status);
+    return response.arrayBuffer();
+  }).then(bytes => WebAssembly.compile(bytes)));
+}
+const loadQuickJsWasm = wasmLoader(quickjsWasmUrl);
+const loadSqliteWasm = wasmLoader(sqliteWasmUrl);
 
 const profileId = new URL(import.meta.url).searchParams.get('profile') || 'browser-owner-test';
 const MSG_REDUCER = `
+import {appendEvents,readFeed} from 'tendriller/retained-feed';
 export default {
-  reduce(state, tx) {
-    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic: 'message', payload: tx.payload }] };
+  reduce(state, tx, ctx) {
+    if(tx.payload?.command !== 'say' || typeof tx.payload.arguments !== 'string' || !tx.payload.arguments || tx.payload.arguments.length>128) return {ok:false,code:'message_input'};
+    return appendEvents(state,tx,ctx,[{topic:'message',payload:{text:tx.payload.arguments}}]);
   },
+  query(state,request) {
+    if(request?.query !== 'messages') throw Error('message_query');
+    return readFeed(state);
+  }
 };
 `;
 
@@ -27,14 +40,14 @@ const definition = defineApplication({
     say: defineCommand({
       description: 'Retain test message',
       input: { type: 'string', minLength: 1, maxLength: 128 },
-      prepare: text => [{ topic: 'messages', input: { text } }],
+      topic: 'messages', command: 'say',
     }),
   },
   queries: {
     messages: defineQuery({
       description: 'Coherent test messages',
       input: { type: 'null' },
-      read: view => view.readEvents(),
+      topic: 'messages', query: 'messages',
     }),
   },
 });
@@ -54,9 +67,9 @@ serveBrowserOwner({
         const device = await openBrowserDevice({ name: profileId, create: true });
         let session;
         try {
-          let genesisBytes = await device.store.get('test/genesis-v2');
-          let casRaw = await device.store.get('test/cas-v2');
-          let key = await device.store.get('test/epoch-v2');
+          let genesisBytes = await device.store.get('test/genesis-v3');
+          let casRaw = await device.store.get('test/cas-v3');
+          let key = await device.store.get('test/epoch-v3');
           let casNodes = [];
           if (!genesisBytes) {
             const created = await createLogGenesis({
@@ -68,15 +81,15 @@ serveBrowserOwner({
                 administrator: true,
                 publisher: true,
               },
-              imports: { 'app/messages': MSG_REDUCER },
-              topics: { messages: { module: 'app/messages', initialState: { count: 0 } } },
+              imports: { ...RETAINED_FEED_IMPORTS, 'app/messages': MSG_REDUCER },
+              topics: { messages: { module: 'app/messages' } },
             });
             genesisBytes = created.genesisBytes;
             casNodes = created.casNodes;
             key = created.epoch0Key;
-            await device.store.put('test/genesis-v2', genesisBytes);
-            await device.store.put('test/cas-v2', encodeRecord(casNodes));
-            await device.store.put('test/epoch-v2', key);
+            await device.store.put('test/genesis-v3', genesisBytes);
+            await device.store.put('test/cas-v3', encodeRecord(casNodes));
+            await device.store.put('test/epoch-v3', key);
           } else if (casRaw) {
             casNodes = decodeRecord(casRaw);
           }
@@ -89,6 +102,7 @@ serveBrowserOwner({
             casNodes,
             epochKeys: new Map([[0, key]]),
             wasmModule: await loadQuickJsWasm(),
+            sqliteWasmLoader: loadSqliteWasm,
           });
           return { session };
         } catch (error) {

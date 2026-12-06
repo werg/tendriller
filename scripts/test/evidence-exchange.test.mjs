@@ -84,6 +84,30 @@ test('verification retains every input through consumption and releases on rejec
   assert.equal(held.size,0);
 });
 
+for (const retained of [false, true]) test(`missing original inputs stop verification and release retained work (retained: ${retained})`, async () => {
+  const source = 'c'.repeat(64), factIds = [nextHash], cancelled = [];
+  let steps = 0, requests = 0, consumed = false;
+  await assert.rejects(hydrateObservation({certificate:{source}}, {
+    step: async (_packet, options) => {
+      steps++;
+      if (retained && steps === 1) return {status:'pending',missing:[],verification:hash};
+      assert.deepEqual(options, retained ? {verification:hash} : {});
+      return {status:'requires-inputs',source,factIds};
+    },
+    requestNodes: async () => { requests++; return []; },
+    cancelVerification: async token => { cancelled.push(token); },
+  }, () => { consumed = true; }), error => {
+    assert.equal(error.code,'OBSERVATION_INPUTS_REQUIRED');
+    assert.equal(error.source,source);
+    assert.deepEqual(error.factIds,factIds);
+    return true;
+  });
+  assert.equal(steps,retained ? 2 : 1,'an incomplete immutable certificate is never retried');
+  assert.equal(requests,0,'signed operation inputs are not CAS node requests');
+  assert.equal(consumed,false);
+  assert.deepEqual(cancelled,retained ? [hash] : []);
+});
+
 test('closing during the final verification step prevents dependent consumption', async () => {
   let closed=false, release, consumed=false, cancelled;
   const step=new Promise(resolve=>{release=resolve;});

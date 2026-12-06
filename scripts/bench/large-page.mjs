@@ -185,8 +185,8 @@ export function planLargePage(input = {}) {
 /** The `putNote`/`deleteNote` inputs of one op step. */
 export function opInputs(plan, ops) {
   const seed = plan.options.seed;
-  return ops.map(op => op.action === 'deleteNote' ? { action: 'deleteNote', noteId: noteIdOf(seed, op.note) }
-    : { action: 'putNote', noteId: noteIdOf(seed, op.note), text: noteText(seed, op.note, op.revision, op.bytes) });
+  return ops.map(op => op.action === 'deleteNote' ? { command: 'deleteNote', arguments: { noteId: noteIdOf(seed, op.note)  } }
+    : { command: 'putNote', arguments: { noteId: noteIdOf(seed, op.note), text: noteText(seed, op.note, op.revision, op.bytes)  } });
 }
 
 const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';

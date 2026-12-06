@@ -281,8 +281,8 @@ async function linkChild(workspace, home, slug, { rotate, signal, org, folder, n
     const { logId } = await child.extensions.call('admission.state', []);
     if (expectedLogId && expectedLogId !== logId) throw failure('home_child_changed', 'The child application ID changed.');
     const topic = await accessTopic(home);
-    const query = async () => (await home.query(topic, { logId })).value;
-    const write = input => accepted(home.submit({ updates: [{ topic, input: { ...input, logId } }] }), signal);
+    const query = async () => (await home.query(topic, {query:'entry',arguments:{logId}})).value;
+    const write = (command,args) => accepted(home.submit({ updates: [{ topic, input:{command,arguments:{...args,logId}} }] }), signal);
     let entry = await query();
     if (rotate && !entry) throw failure('home_link_required', 'Link this child before rotating it.');
     if (entry?.pending && entry.origin !== origin) throw failure('home_origin_changed', 'Finish the pending child rotation at its recorded origin first.');
@@ -290,13 +290,13 @@ async function linkChild(workspace, home, slug, { rotate, signal, org, folder, n
     try {
     if(!entry?.pending || entry.sourceGroup!==bridge.sourceGroup) {
       const {randomBytes}=await import('node:crypto');
-      await write({action:'prepare',expected:entry?.version??null,bridgeId:randomBytes(32).toString('hex'),sourceGroup:bridge.sourceGroup,origin,pageId:page.id});
+      await write('prepare',{expected:entry?.version??null,bridgeId:randomBytes(32).toString('hex'),sourceGroup:bridge.sourceGroup,origin,pageId:page.id});
       entry=await query();
     }
     if(!entry?.pending)throw failure('home_access_changed','The Home connection changed. Retry the link.');
     const {bridgeId}=await hydrateObservation(bridge.packet,{step:(packet,options)=>child.extensions.call('admission.sharing.verifyStep',[packet,options]),cancelVerification:token=>child.extensions.call('admission.sharing.cancelVerification',[token]),requestNodes:hashes=>home.observations.readNodes(hashes),closed:()=>signal?.aborted===true},()=>child.extensions.call('admission.sharing.enroll',[{id:entry.bridgeId,...bridge}]));
     if(bridgeId!==entry.bridgeId)throw failure('home_access_changed','The target returned a different receive bridge.');
-    await write({action:'activate',expected:entry.version,bridgeId});
+    await write('activate',{expected:entry.version,bridgeId});
     if (!rotate) await accepted(home.command('upsertLink', { id: page.id, slug, title: page.name || slug, url, origin, logId,
       folder: folder || 'General', notes: notes || '' }), signal);
     return { linked: slug, logId, url, enrolled: true, bridgeReady: true };

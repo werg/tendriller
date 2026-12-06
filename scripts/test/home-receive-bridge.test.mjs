@@ -35,7 +35,7 @@ test('Home replaces interrupted bridges, supports peerless device admission and 
     let interrupted=false,detached=0;
     const attach=async(_,id)=>({session:id===pages.home.id?home:{applicationId:'endpoint',extensions:{async call(name,args){if(interrupted && name==='admission.sharing.enroll')throw Error('Child unavailable');return child.admission.call(name,...args);}}},async detach(){detached++;}});
     const run=action=>homeCommand(workspace,[action,'child'],{},{attach});
-    const read=async()=>(await home.query('homeAccess',{logId:child.session.logId})).value;
+    const read=async()=>(await home.query('homeAccess',{query:'entry',arguments:{logId:child.session.logId}})).value;
     assert.equal((await run('link')).bridgeReady,true);
     const first=await read();assert.equal(first.pending,false);assert.equal('secret' in first,false);assert.equal('keyring' in first,false);
     interrupted=true;await assert.rejects(run('rotate'),/Child unavailable/u);

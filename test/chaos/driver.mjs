@@ -907,7 +907,7 @@ export async function readTabRows(page) {
       const dom = [...document.querySelectorAll('#stock a.ds-item[data-ds-item]')].map(link => link.dataset.dsItem);
       const view = await backend.readView();
       try {
-        const res = await view.query('inventory', { sql: 'SELECT id, owner FROM inventory ORDER BY id' });
+        const res = await view.query('inventory', { query: 'sql', arguments: { sql: 'SELECT id, owner FROM inventory ORDER BY id' } });
         const rows = (res?.rows ?? []).map(([id, owner]) => ({ text: String(id), author: String(owner), operationId: null }));
         return { isSql: true, dom, rows };
       } catch {

@@ -366,7 +366,7 @@ try {
     const selectedCaret=values['ux-second-pass']?await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]):null;
     await page.evaluate(async () => {
       const operation = await window.tendril.application.backend.submit({ operationId: 'late-earlier-note', authorTimestampMs: 0n,
-        updates: [{ topic: 'notes', input: { action: 'putNote', noteId: 'earlier-stable-id', text: 'late earlier note' } }] });
+        updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'earlier-stable-id', text: 'late earlier note'  } } }] });
       await operation.materialized();
     });
     await expect(page.locator('#notes a.ds-item')).toHaveCount(2);
@@ -554,7 +554,7 @@ try {
     await expect.poll(() => page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()).finalized, originalOperation), { timeout: 30_000 }).toBe(true);
     const excluded = await page.evaluate(async timestamp => {
       const operation = await window.tendril.application.backend.submit({ operationId: 'explicit-late-behind-frontier', authorTimestampMs: BigInt(timestamp),
-        updates: [{ topic: 'notes', input: { action: 'putNote', noteId: 'late-excluded', text: 'keep this original signed intent' } }] });
+        updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'late-excluded', text: 'keep this original signed intent'  } } }] });
       return { opId: operation.id, operationId: operation.operationId };
     }, through);
     await expect.poll(() => page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()).excluded, excluded.operationId), { timeout: 30_000 }).toBe(true);

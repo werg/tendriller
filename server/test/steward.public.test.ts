@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import { createSigningIdentity, encodeRecord, signRecord } from '@chronolog/authority';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { ENROLLMENT_REQUEST_DOMAIN } from '../src/authority';
-import { bytesToHex, createLogGenesis, encodeSignedOperation, genesisLogId, hexToBytes, signOperationCore } from '@chronolog/peer-session';
+import { authorityPolicyOf, bytesToHex, createLogGenesis, encodeLogGenesis, encodeSignedOperation, genesisLogId, hexToBytes, signOperationCore, type JsonValue, type RuntimeManifest } from '@chronolog/peer-session';
 import { HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, type HomeSetup } from '../../contract/home-setup.mjs';
 import { readControlState } from '../src/control-replay';
 import { isAdministrator, rosterMembers, servedRelease } from '../src/control-state';
@@ -185,10 +185,10 @@ describe('Owner-founded Home and optional Cloud Steward', () => {
       authority:{format:'chronolog-authority/v1',controllers:[dev1.identity.publicKey],threshold:1},
       outbox:{format:'chronolog-outbox/v1',authority:'self',channels:['invitations','messages']},
     });
-    const initialize=(initializationProof?:unknown)=>req(`${pageOrigin}/_tendril/peers/enrollment`,{
+    const initialize=(initializationProof?:unknown,candidate=created)=>req(`${pageOrigin}/_tendril/peers/enrollment`,{
       method:'POST',headers:{Cookie:pageCookie,Origin:pageOrigin,'Content-Type':'application/json'},
-      body:JSON.stringify({action:'initialize',genesis:authorityRecord(created.genesisBytes),
-        casNodes:created.casNodes.filter(node=>node.partition!=='private').map(node=>({hash:node.hash,bytes:bytesToHex(node.bytes)})),initializationProof}),
+      body:JSON.stringify({action:'initialize',genesis:authorityRecord(candidate.genesisBytes),
+        casNodes:candidate.casNodes.filter(node=>node.partition!=='private').map(node=>({hash:node.hash,bytes:bytesToHex(node.bytes)})),initializationProof}),
     });
     const missing=await initialize();expect(missing.status).toBe(400);
     expect((await missing.json() as {error:{code:string}}).error.code).toBe('home_initialization_proof_invalid');
@@ -197,6 +197,26 @@ describe('Owner-founded Home and optional Cloud Steward', () => {
     expect((await initialize(alienProof)).status).toBe(400);
     expect(await inDO(provisioned.id, async t => await readControlState(t))).toBeNull();
     const proof=authorityRecord(encodeRecord(await signRecord(HOME_INITIALIZATION_DOMAIN,homeInitializationPayload(cfg.homeSetup,created.logId),dev1.identity)));
+    // A correctly signed Home requiring an unavailable runtime stays uninitialized
+    // and retryable; malformed bytes are a permanent request validation failure.
+    const reducers = created.genesis.initialTopics.$reducers as Record<string, JsonValue>;
+    const runtime = reducers.runtime as unknown as RuntimeManifest;
+    const unavailableBytes = encodeLogGenesis({ ...created.genesis, initialTopics: {
+      ...created.genesis.initialTopics,
+      $reducers: { ...reducers, runtime: { ...runtime, builtins: {
+        ...runtime.builtins, 'chronolog:sqlite': 'sqlite-cas@1#sha256-' + '0'.repeat(64),
+      } } as unknown as JsonValue },
+    } });
+    const unavailable = { ...created, genesisBytes: unavailableBytes, logId: bytesToHex(genesisLogId(unavailableBytes)) };
+    const unavailableProof = authorityRecord(encodeRecord(await signRecord(HOME_INITIALIZATION_DOMAIN,
+      homeInitializationPayload(cfg.homeSetup, unavailable.logId), dev1.identity)));
+    const unavailableReply = await initialize(unavailableProof, unavailable);
+    expect(unavailableReply.status, await unavailableReply.clone().text()).toBe(503);
+    expect((await unavailableReply.json() as {error:{code:string}}).error.code).toBe('unsupported_reducer_runtime');
+    expect(await inDO(provisioned.id, async t => await readControlState(t))).toBeNull();
+    const malformedReply = await initialize(proof, { ...created, genesisBytes: new Uint8Array([0]) });
+    expect(malformedReply.status).toBe(400);
+    expect((await malformedReply.json() as {error:{code:string}}).error.code).toBe('home_initialization_proof_invalid');
     const initialized=await initialize(proof);
     expect(initialized.status,await initialized.clone().text()).toBe(200);
     expect((await initialize(proof)).status).toBe(200);
@@ -212,7 +232,7 @@ describe('Owner-founded Home and optional Cloud Steward', () => {
     const afterAdmit=await inDO(provisioned.id,async t=>{
       const state=(await readControlState(t))!;
       return {isAdmin:isAdministrator(state,dev1.identity.publicKey),members:rosterMembers(state).map(member=>member.publicKey),
-        authority:state.genesis.initialTopics.$authority,publication:servedRelease(state),authors:t.db.all<{author:string}>('SELECT DISTINCT author FROM control_ops').map(row=>row.author)};
+        authority:authorityPolicyOf(state.genesis),publication:servedRelease(state),authors:t.db.all<{author:string}>('SELECT DISTINCT author FROM control_ops').map(row=>row.author)};
     });
     expect(afterAdmit.isAdmin).toBe(true);
     expect(afterAdmit.members).toEqual([dev1.identity.publicKey]);

@@ -117,7 +117,7 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       }), 'mailbox');
       expect(pulled).toHaveLength(facts.encryptedEnvelopes.length);
       await bob.mergeFacts({ publicOps: [], encryptedEnvelopes: pulled.map(item => item.bytes), casNodes: [], retentions: [], evidence: [] });
-      const bobRows = await bob.query('sql', { sql: 'SELECT id, msg FROM inbox', format: 'objects' });
+      const bobRows = await bob.query('db:sql', { sql: 'SELECT id, msg FROM inbox', format: 'objects' });
       expect((bobRows.value as { rows: unknown[] }).rows).toEqual([{ id: 'm1', msg: 'Secret async message' }]);
     } finally {
       await alice.close();
@@ -178,7 +178,7 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
 
       // Anonymous guest opens later while admin is offline -> host serves ONLY admin's post (spammer purged!)
       await syncWithHost(h, guest, { anonymous: true });
-      const rows = await guest.query('sql', { sql: 'SELECT id, body FROM posts', format: 'objects' });
+      const rows = await guest.query('db:sql', { sql: 'SELECT id, body FROM posts', format: 'objects' });
       expect((rows.value as { rows: unknown[] }).rows).toEqual([{ id: 'p1', body: 'Welcome everyone' }]);
     } finally {
       await admin.close();

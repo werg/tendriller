@@ -687,6 +687,7 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
     browserFirst,
     ownerGrant,
     ...(domain.agentGrant ? { agentGrant: domain.agentGrant } : {}),
+    ...(domain.homeGovernance ? { homeGovernance: domain.homeGovernance } : {}),
     authority,
     admissionSchedule,
     seals: seals ?? domain.seals,

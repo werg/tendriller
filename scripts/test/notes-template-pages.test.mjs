@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as p from '@chronolog/peer-session';
 import { openNativeDevice } from '@chronolog/peer-session/native';
-import { definition, imports, topics, NOTES_PAGE } from '../../docs/tutorial/templates/notes/domain.mjs';
+import { definition, imports, topics, NOTES_PAGE, readNotes } from '../../docs/tutorial/templates/notes/domain.mjs';
 import { genesisForDevices } from '../../collaboration/test/physical-fixture.mjs';
 
 // The starter notes query never returns the whole collection (a VM result is at most 16,384 JSON
@@ -25,7 +25,12 @@ test('the notes template reads the newest notes page by page, in author-time ord
   assert.equal((await session.query('notes', { count: true })).value, total);
   const page = (await session.query('notes', null)).value;
   assert.equal(page.length, NOTES_PAGE, 'null reads one page');
-  const all = (await session.query('notes', { limit: total + 10 })).value;
+  const captured = await session.readView();
+  let all;
+  try { all = (await readNotes(captured, { limit: total + 10 })).notes; } finally { captured.release(); }
+  await assert.rejects(session.query('notes', { limit: 501 }), /APPLICATION_INPUT_INVALID/);
+  const older = (await session.query('notes', { limit: NOTES_PAGE, before: { authorTimestampMs: page[0].authorTimestampMs, id: page[0].id } })).value;
+  assert.equal(older.length, total - NOTES_PAGE);
   assert.equal(all.length, total, 'a limit past one page follows the keyset cursor across pages');
   assert.equal(new Set(all.map(note => note.id)).size, total, 'no note is read twice or skipped at a page boundary');
   const order = all.map(note => [BigInt(note.authorTimestampMs), note.id]);

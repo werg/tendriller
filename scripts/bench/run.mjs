@@ -159,7 +159,7 @@ try {
         const pending = [];
         for (let offset = index; offset < Math.min(count, index + 16); offset++)
           pending.push(await backend.submit({ operationId: crypto.randomUUID(),
-            updates: [{ topic: 'notes', input: { action: 'putNote', noteId: crypto.randomUUID(), text: body(offset) } }] }));
+            updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: crypto.randomUUID(), text: body(offset)  } } }] }));
         await Promise.all(pending.map(operation => operation.materialized()));
       }
     }, { count, large });

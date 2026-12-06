@@ -34,8 +34,8 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     writeFileSync(tutorialSource(root, file), `fixture ${file}\n`);
   }
   const chronolog = { repository: 'werg/chronolog', source: 'a'.repeat(40), sourceTree: 'b'.repeat(40),
-    dirty: false, profile: 'chronolog-crdt-v2' };
-  const authorityProof = { ...chronolog, source: authoritySource, format: 'chronolog-authority-package/v2',
+    dirty: false, profile: 'chronolog-interpretation-v1' };
+  const authorityProof = { ...chronolog, source: authoritySource, format: 'chronolog-authority-package/v3',
     sha256: { 'control.mjs': digest('authority fixture') } };
   const authorityInputs = { provenanceSha256: corruptAuthorityBinding ? '0'.repeat(64) : digest(JSON.stringify(authorityProof)), files: authorityProof.sha256 };
   const pack = (name, files, destination) => {
@@ -48,7 +48,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-czf', destination, '-C', directory, 'package']);
   };
   pack('session', { 'package.json': { name: '@chronolog/peer-session', dependencies: { werift }, exports: Object.fromEntries(['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native', './websocket'].map(key => [key, './index.mjs'])) },
-    'index.mjs': 'export const session = true;', 'provenance.json': { ...chronolog, format: 'chronolog-peer-session-package/v2', dirty: sessionDirty, zeroNativeBuild: sqlEngines.length === 0 && nativeRtc, ...sessionProof } }, join(root, 'session.tgz'));
+    'index.mjs': 'export const session = true;', 'provenance.json': { ...chronolog, format: 'chronolog-peer-session-package/v3', dirty: sessionDirty, zeroNativeBuild: sqlEngines.length === 0 && nativeRtc, ...sessionProof } }, join(root, 'session.tgz'));
   pack('authority', { 'package.json': { name: '@chronolog/authority', version: '0.0.0-gaaaaaaaa',
     exports: { '.': './control.mjs' } },
     'control.mjs': 'authority fixture', 'provenance.json': authorityProof }, join(root, 'authority.tgz'));

@@ -4,10 +4,6 @@ import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 // Lets one Chronolog stateful pipe render dedicated UIs for different people or devices
 // with live hot-swapping via `window.tendril.publication.mountFacets(..., { bindings })`.
 
-const FACET_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
-const TARGET_ID = /^[A-Za-z0-9_.:@-]{1,128}$/u;
-const KINDS = new Set(['device', 'participant', 'role']);
-
 export const viewBindingTopics = Object.freeze(['ui/view-binding']);
 
 export const viewBindingCommands = Object.freeze({
@@ -24,66 +20,55 @@ export const viewBindingCommands = Object.freeze({
       required: ['targetKind', 'targetId'],
       additionalProperties: false,
     },
-    prepare(input) {
-      if (!KINDS.has(input.targetKind) || !TARGET_ID.test(input.targetId)) {
-        throw Error('VIEW_BINDING_TARGET_INVALID');
-      }
-      const facetId = input.facetId ?? '';
-      if (facetId !== '' && !FACET_ID.test(facetId)) {
-        throw Error('VIEW_BINDING_FACET_INVALID');
-      }
-      return [{ topic: 'ui/view-binding', input: {
-        targetKind: input.targetKind,
-        targetId: input.targetId,
-        facetId: facetId || null,
-        ...(typeof input.label === 'string' && input.label.trim() ? { label: input.label.trim() } : {}),
-      } }];
-    },
+    topic: 'ui/view-binding', command: 'setViewBinding',
   }),
 });
 
 /** Deterministically materialize the current view binding per (targetKind, targetId). */
 export async function readViewBindings(view) {
-  const byKey = new Map();
-  let cursor;
-  for (;;) {
-    const batch = await view.readEvents({
-      topics: viewBindingTopics,
-      limit: 128,
-      ...(cursor === undefined ? {} : { cursor }),
-    });
-    for (const event of batch.events) {
-      if (event.topic !== 'ui/view-binding') continue;
-      const p = event.payload ?? {};
-      if (!KINDS.has(p.targetKind) || !TARGET_ID.test(p.targetId ?? '')) continue;
-      const key = `${p.targetKind}:${p.targetId}`;
-      if (p.facetId === null) {
-        byKey.delete(key);
-      } else if (FACET_ID.test(p.facetId ?? '')) {
-        byKey.set(key, {
-          key,
-          targetKind: p.targetKind,
-          targetId: p.targetId,
-          facetId: p.facetId,
-          ...(typeof p.label === 'string' && p.label.trim() ? { label: p.label.trim() } : {}),
-          updatedBy: event.author,
-          atMs: /^\d+$/.test(String(event.authorTimestampMs ?? '')) ? Number(event.authorTimestampMs) : null,
-        });
-      }
-    }
-    if (!batch.hasMore) return { bindings: [...byKey.values()] };
-    if (batch.cursor === cursor) throw Error('VIEW_BINDINGS_CURSOR_STALLED');
-    cursor = batch.cursor;
-  }
+  return view.query('ui/view-binding', { query: 'viewBindings', arguments: null });
 }
 
 export const viewBindingQueries = Object.freeze({
   viewBindings: defineQuery({
     description: 'Read materialized per-device, per-participant, and per-role UI view bindings.',
     input: { type: 'null' },
-    read: readViewBindings,
+    topic: 'ui/view-binding', query: 'viewBindings',
   }),
 });
+
+export const VIEW_BINDING_REDUCER_SOURCE = String.raw`
+import { validate } from 'chronolog/schema';
+const schema = ${JSON.stringify(viewBindingCommands.setViewBinding.input)};
+const FACET_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+const TARGET_ID = /^[A-Za-z0-9_.:@-]{1,128}$/u;
+const KINDS = new Set(['device', 'participant', 'role']);
+export default {
+  reduce(state, tx, ctx) {
+    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+    if (tx.payload?.command !== 'setViewBinding') return { ok: false, code: 'unknown_command' };
+    const input = tx.payload.arguments;
+    const checked = validate(schema, input); if (!checked.ok) return checked;
+    if (!KINDS.has(input.targetKind) || !TARGET_ID.test(input.targetId)) return { ok: false, code: 'VIEW_BINDING_TARGET_INVALID' };
+    const facetId = input.facetId ?? '';
+    if (facetId !== '' && !FACET_ID.test(facetId)) return { ok: false, code: 'VIEW_BINDING_FACET_INVALID' };
+    const payload = { targetKind: input.targetKind, targetId: input.targetId, facetId: facetId || null,
+      ...(typeof input.label === 'string' && input.label.trim() ? { label: input.label.trim() } : {}) };
+    const key = input.targetKind + ':' + input.targetId;
+    const byKey = new Map((state?.bindings ?? []).map(item => [item.key, item]));
+    const atMs = Number(tx.authorTimestampMs);
+    if (facetId) byKey.set(key, { key, ...payload, updatedBy: tx.author, atMs: Number.isSafeInteger(atMs) ? atMs : null }); else byKey.delete(key);
+    const bindings = [...byKey.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    return { ok: true, state: { bindings }, events: [{ topic: 'ui/view-binding', payload }] };
+  },
+  query(state, request) {
+    if (request?.query !== 'viewBindings') throw Error('unknown_query');
+    return { bindings: state?.bindings ?? [] };
+  },
+};
+`;
+export const viewBindingImports = Object.freeze({ 'tendriller/view-bindings': VIEW_BINDING_REDUCER_SOURCE });
+export const viewBindingBindings = Object.freeze({ 'ui/view-binding': Object.freeze({ module: 'tendriller/view-bindings' }) });
 
 /** Resolve the highest-precedence bound facet for a viewer: device -> participant -> role. */
 export function resolveViewBinding(bindings, { deviceId, participantId, role } = {}) {
@@ -154,7 +139,8 @@ export function createViewBindingSource(session, { deviceId, participantId, role
         ...(label ? { label } : {}),
       };
       const op = await session.command('setViewBinding', payload, operationId ? { operationId } : undefined);
-      await op.materialized({ signal: lifetime });
+      const result = await op.materialized({ signal: lifetime });
+      if (result.outcome === 'rejected') throw Object.assign(new Error(result.rejectionCode ?? 'VIEW_BINDING_REJECTED'), { code: result.rejectionCode });
       await refresh();
       return op;
     },

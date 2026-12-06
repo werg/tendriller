@@ -149,6 +149,69 @@ test('one slow send retains only the newest source fix and no backlog survives S
 });
 
 
+test('Stop ends acquisition immediately and orders its marker after the admitted sample handoff', async t => {
+  const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
+  const session = net.endpoint(browser), original = session.signals.send, attempts = [], handedOff = [], cleared = [];
+  let success, releaseSample, releaseStop, busy = false;
+  const sampleHeld = new Promise(resolve => { releaseSample = resolve; });
+  const stopHeld = new Promise(resolve => { releaseStop = resolve; });
+  // Model local-first sends separately from actual route settlement. Only a
+  // dispatch-confirmed send waits for the admitted transport work to finish.
+  session.signals.send = (topic, payload, options = {}) => {
+    if (![TOPICS.sample, TOPICS.stop].includes(topic)) return original(topic, payload, options);
+    attempts.push({ topic, options });
+    if (busy) {
+      return options.awaitDispatch === true
+        ? Promise.reject(Error('SIGNAL_BACKPRESSURE'))
+        : Promise.resolve({ topic, payload });
+    }
+    busy = true;
+    const handoff = (async () => {
+      await (topic === TOPICS.sample ? sampleHeld : stopHeld);
+      options.signal?.throwIfAborted();
+      const result = await original(topic, payload, options);
+      handedOff.push(topic);
+      return result;
+    })().finally(() => { busy = false; });
+    if (options.awaitDispatch === true) return handoff;
+    void handoff.catch(() => {});
+    return Promise.resolve({ topic, payload });
+  };
+  const navigator = { geolocation: { watchPosition(fn) { success = fn; return 7; }, clearWatch(id) { cleared.push(id); } } };
+  const receiver = serveObservations({ session: net.endpoint(native), allowedDevices: [browser] });
+  const source = createObservationSource({ session, runtime: track, nativeDeviceId: native, document, window, navigator, coalesceMs: 100 });
+  t.after(async () => { releaseSample(); releaseStop(); await source.close(); await receiver.close(); });
+  source.start({ isTrusted: true }, 'location');
+  const capture = latitude => success({ timestamp: Date.now(), coords: { latitude, longitude: 13.405, accuracy: 3 } });
+  capture(1);
+  await until(() => attempts.length === 1);
+  assert.equal(attempts[0].options.awaitDispatch, true);
+  capture(2); // This newest queued fix must be discarded by Stop.
+  source.stop();
+  assert.deepEqual(cleared, [7], 'Stop releases the physical watch before waiting for transport.');
+  assert.deepEqual(track.sensors.status(), []);
+  assert.equal(source.snapshot().sharing, false);
+  assert.equal(attempts[0].options.signal.aborted, false, 'Acquisition cancellation must not end the already-admitted handoff waiter.');
+  capture(3); // A late browser callback cannot enqueue another sample.
+  await Promise.resolve();
+  assert.deepEqual(attempts.map(value => value.topic), [TOPICS.sample], 'The terminal marker must not race a busy sample route.');
+  assert.deepEqual(handedOff, []);
+  releaseSample();
+  await until(() => attempts.length === 2);
+  assert.deepEqual(handedOff, [TOPICS.sample]);
+  assert.equal(attempts[1].topic, TOPICS.stop);
+  assert.equal(attempts[1].options.awaitDispatch, true);
+  assert.equal(attempts[1].options.signal.aborted, false);
+  await until(() => receiver.snapshot()[browser].phase === 'fresh');
+  releaseStop();
+  await until(() => receiver.snapshot()[browser].phase === 'stopped');
+  assert.deepEqual(handedOff, [TOPICS.sample, TOPICS.stop]);
+  const samples = net.sent.filter(value => value.topic === TOPICS.sample);
+  assert.equal(samples.length, 1, 'Neither the queued fix nor a late callback survives Stop.');
+  assert.equal(samples[0].payload.fix.latitude, 1);
+});
+
+
 const opId = 'f'.repeat(64);
 const facts = (operationId, materialized = { opId, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }) => ({
   applicationId: app, author: browser, authorTimestampMs: '1', opId, operationId, stored: true, pending: null,

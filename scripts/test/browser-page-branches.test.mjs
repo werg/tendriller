@@ -12,11 +12,20 @@ const hostKey = 'bb'.repeat(1952), targetId = 'cc'.repeat(32), accounts = ['owne
 async function sourceFixture() {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
-    hostKey, accounts, topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } } });
+    hostKey, accounts, imports: { 'app/notes': `
+      export default {
+        reduce(state, tx, ctx) {
+          if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+          if (tx.payload?.command !== 'set' || typeof tx.payload.arguments?.key !== 'string') return { ok: false, code: 'invalid_command' };
+          return { ok: true, state: { ...state, [tx.payload.arguments.key]: tx.payload.arguments.value } };
+        },
+        query(state) { return state ?? {}; },
+      };
+    ` }, topics: { notes: { module: 'app/notes' } } });
   const session = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes,
     epochKeys: new Map([[0, genesis.epoch0Key]]) });
   await session.rotateEpoch({ newEpochKey: genesis.epoch0Key });
-  await (await session.command('notes:set', { key: 'private', value: 'PRIVATE_BROWSER_FORK_VALUE' })).materialized();
+  assert.equal((await (await session.command('notes:set', { key: 'private', value: 'PRIVATE_BROWSER_FORK_VALUE' })).materialized()).outcome, 'accepted');
   return { device, genesis, session, extensions: browserBranchExtensions({ session, opened: { peers: {
     async application() { return { hostAttestationKey: hostKey, admissionAccounts: accounts }; },
   } } }) };

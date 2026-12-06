@@ -16,11 +16,11 @@ import { publishHistory } from '../../session/worker.mjs';
 import { syncState } from '../../docs/tutorial/shared/helpers/persisted-view.mjs';
 
 const NOTES = `export default {
-  reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload], events: [] }; },
+  reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload.arguments], events: [] }; },
   query(state) { return Array.isArray(state) ? state : []; },
 };`;
 const definition = defineApplication({ id: 'first-data', version: '1', commands: {
-  add: defineCommand({ description: 'Add a note', input: { type: 'string' }, prepare: text => [{ topic: 'notes', input: text }] }),
+  add: defineCommand({ description: 'Add a note', input: { type: 'string' }, topic: 'notes', command: 'add' }),
 }, queries: {} });
 const derive = async view => await view.query('notes', null);
 

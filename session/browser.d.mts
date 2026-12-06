@@ -50,7 +50,7 @@ export declare function transientOpenError(error: unknown): boolean;
 /** Jittered backoff for open attempt `attempt` (1 s doubling to 30 s), never shorter than the host's Retry-After. */
 export declare function openRetryDelay(attempt: number, error?: unknown, random?: () => number): number;
 export declare const TAB_OWNER_PROTOCOL: 'tendriller/tab-owner';
-export declare function wrapSessionWithDefinition<S>(session: S, definition: unknown): S;
+export { bindApplicationSession } from '@chronolog/peer-session/browser';
 export declare function openBrowserOwner(options: BrowserOwnerOptions): Promise<BrowserOwnerAttachment>;
 export declare function createBrowserIdentity(options: Pick<BrowserOwnerOptions, 'workerUrl' | 'profileId' | 'configuration' | 'signal' | 'timeoutMs'>): Promise<string>;
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile } from '@chronolog/peer-session/browser';

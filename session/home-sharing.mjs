@@ -111,7 +111,13 @@ export function attachHomeSharingResponder({session,getPageBridge,isAllowedOrigi
     try {while(again && !closed){again=false;for(const [id,p]of peers){if(p.window.closed){forget(id,p);continue;}if(!p.pending && p.admitted)post(p,{type:'evidence',...await evidence(p)});}}}
     finally{sending=false;}
   }
-  function scheduleRetry(){if(!closed && !retryTimer)retryTimer=setTimeout(()=>{retryTimer=undefined;void publish().catch(scheduleRetry);},1000);}
+  function scheduleRetry(error){
+    if(error?.code==='OBSERVATION_INPUTS_REQUIRED'){
+      for(const peer of peers.values())if(peer.admitted)post(peer,{type:'error',message:error.message});
+      return;
+    }
+    if(!closed && !retryTimer)retryTimer=setTimeout(()=>{retryTimer=undefined;void publish().catch(scheduleRetry);},1000);
+  }
   const stop=session.onChange(()=>{sourceRevision++;void publish().catch(scheduleRetry);});
   const close=()=>{closed=true;stop();clearTimeout(retryTimer);for(const peer of peers.values())peer.cas.close();peers.clear();targetWindow.removeEventListener('message',listener);session.signal?.removeEventListener('abort',close);};
   session.signal?.addEventListener('abort',close,{once:true});
@@ -167,6 +173,13 @@ export function requestHomeSharing(session,homeUrl,{targetWindow=globalThis,home
               return session.extensions.call('admission.sharing.unlock',[{capsule:d.capsule,packet:d.packet,sourcePacket:d.sourcePacket,requestId:nonce}]);
             });
           } catch(error) {
+            if(error?.code==='OBSERVATION_INPUTS_REQUIRED'){
+              cas.acknowledge(d.packet,d.sourcePacket,d.capsule?.authority);
+              queue.splice(index,1);
+              if(!admitted){fail(error);break;}
+              reportError(error);
+              continue;
+            }
             if (d.type === 'admission' && epochChanged(error)) {
               cas.acknowledge(d.packet,d.sourcePacket,d.capsule?.authority);
               queue.splice(index,1);

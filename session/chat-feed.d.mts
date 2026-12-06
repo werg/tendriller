@@ -3,7 +3,7 @@ import type { ApplicationBackend, ApplicationOperation } from '../contract/appli
 export declare const CHAT_COMMAND: 'agentMessage';
 export declare const CHAT_RECEIPT_COMMAND: 'agentReceipt';
 export declare const CHAT_FEED_QUERY: 'agentFeed';
-export declare const CHAT_TOPICS: readonly ['agent/message', 'agent/receipt'];
+export declare const CHAT_TOPICS: readonly ['agent/message'];
 
 /** Why a page cannot take a chat message: the command or feed query is not declared, or a topic has no `$reducers` binding. */
 export type ChatUnavailableReason = 'command_undeclared' | 'feed_undeclared' | 'topic_unbound';
@@ -51,7 +51,7 @@ export interface ChatFeedStorage {
   removeItem(key: string): void;
 }
 export interface ChatFeed {
-  declared(): Promise<{ readonly send: boolean; readonly feed: boolean; readonly standardPipe: boolean }>;
+  declared(): Promise<{ readonly send: boolean; readonly feed: boolean; readonly standardPipe: boolean; readonly requiredTopics: readonly string[] }>;
   /** Whether the page can take a chat message at all, checked before anyone types. */
   readiness(): Promise<ChatReadiness>;
   read(): Promise<ChatFeedSnapshot | null>;

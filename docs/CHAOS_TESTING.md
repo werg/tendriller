@@ -288,7 +288,7 @@ sync-v3 CBOR by `readHistoryManifest`).
   then `admission submit`, through a moment 0-20 s ago). An anonymous note stamped at or before the
   frontier that the agent had not applied is *closed*; one it applied between its two reads around the
   close is uncertain. Invariants: `closed-anon-excluded` (a closed note's original operation ID is never
-  applied; a restamped copy may be), and at heal `open-member-writes-kept`, `open-peers-agree` and
+  applied; an explicitly requested new intent may be), and at heal `open-member-writes-kept`, `open-peers-agree` and
   `open-readiness-settles` (each visitor tab's waiting-history and excluded dependency counts are
   recorded).
 - `--preset hosted`: the open page plus hosted MCP. `mcp.connect` mints an OAuth grant and token in the

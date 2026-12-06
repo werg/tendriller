@@ -44,7 +44,7 @@ export function mountSchemaExplorer({ root, session, sqlTopics } = {}) {
     for (const topicName of targetSqlTopics) {
       let schema = null;
       try {
-        schema = (await session.query(topicName, { kind: 'schema' }))?.value ?? null;
+        schema = (await session.query(`${topicName}:schema`, {}))?.value ?? null;
       } catch { schema = null; }
       const section = document.createElement('div');
       section.className = 'tse-card';

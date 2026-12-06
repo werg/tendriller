@@ -83,22 +83,23 @@ async function bundles() {
             onChange(fn) { changeListeners.add(fn); return () => changeListeners.delete(fn); },
             async diagnostics() { return []; },
             async readView() {
-              return { applicationId, revision: revision(), release() {},
+              const viewRevision = revision();
+              const inventory = store.initialized ? {
+                stock: Object.entries(store.stock).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+                  .map(([id, units]) => ({ id, units })),
+                transfers: [...store.transfers].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).slice(0, 100)
+                  .map(row => ({ id: row.id, from: row.source, to: row.destination, units: row.units })),
+                columns: ['id', 'units', 'owner', '_last_op_id'],
+                catalog: ['bin_grants', 'inventory', 'transfers'].map(name => ({ name, type: 'table' })),
+                hasLabel: false,
+              } : { stock: [], transfers: [], columns: [], catalog: [], hasLabel: false };
+              return { applicationId, revision: viewRevision, release() {},
                 async query(topic, input) {
-                  const req = typeof topic === 'string' && input !== undefined ? input : { sql: topic };
-                  if (req?.kind === 'tables') {
-                    return { tables: store.initialized ? [{ name: 'inventory', type: 'table' }, { name: 'transfers', type: 'table' }] : [] };
-                  }
-                  const sql = typeof req === 'string' ? req : String(req?.sql ?? '');
-                  if (!store.initialized) throw Error('no such table: inventory');
-                  if (sql.includes('sqlite_master')) return { rows: [['inventory', 'table'], ['transfers', 'table']] };
-                  if (sql.startsWith('PRAGMA table_info')) return { rows: [[0, 'id'], [1, 'units']] };
-                  if (sql.includes('LIMIT 0')) return { columns: ['id', 'units'], rows: [] };
-                  if (sql.includes('FROM transfers')) return { rows: store.transfers.map(row => [row.id, row.source, row.destination, row.units]) };
-                  if (sql.includes('FROM inventory')) return { rows: Object.entries(store.stock).map(([id, units]) => [id, units]) };
-                  throw Error('unsupported fixture query');
+                  if (topic !== 'inventory' || input?.query !== 'inventory' || input.arguments !== null
+                    || Object.keys(input).sort().join(',') !== 'arguments,query') throw Error('Unsupported fixture query route');
+                  return structuredClone(inventory);
                 },
-                readEvents() { return { revision: revision(), events: [], cursor: '', hasMore: false }; } };
+                readEvents() { return { revision: viewRevision, events: [], cursor: '', hasMore: false }; } };
             },
             async command(name, input, options) {
               calls.push({ name, input, options });

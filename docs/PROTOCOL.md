@@ -52,19 +52,23 @@ partitioned execution-state roots. The sealer must be an
 admitted writer and private bundles must be at the current epoch. Storing a
 snapshot compacts the mailbox only for envelopes the header covers, when the
 sealer is a writing member and the embedded admission evidence verifies for
-exactly that frontier. A device waiting for its key
-prefetches the snapshot and holds back the mailbox download until it has
-adopted it. A session trusts a snapshot only when it is local or bound to
-verified admission evidence; otherwise it is a provisional first paint that
-replay confirms. Administrator-policy trust remains conditional across reloads
-and receipt of the covered facts. Such a base cannot be exported as a new local
-snapshot until `auditSnapshot()` confirms it by replay.
+exactly that frontier. Compaction moves eligible original ciphertext into the
+history archive; it does not certify computed state. A device waiting for its key
+prefetches the snapshot and stages it as a candidate. Independent replay of the
+original signed facts must reproduce its state before verified reads or exports
+can use it. Admission evidence governs input selection; it does not certify the
+snapshot's computation. Non-paranoid owners may explicitly present provisional
+application data during replay, but that data cannot supply control decisions,
+keys, receipts or outgoing effects. Local verified reuse remains bound to its
+original inputs and execution context.
 
 ## History archive
 
-Compaction gives a fast default path; full history moves to a slower archive that
-need not be fast (`server/src/history-archive.ts`). A client booting from a trusted
-snapshot reads, authors, admits and rotates with no history fetch at all.
+Archiving reduces hot-store pressure while preserving original bytes in immutable
+segments (`server/src/history-archive.ts`). Verified computation still requires
+those original signed facts and their content. A cold client obtains them from
+archives or peers and replays them independently. Already retained originals can
+avoid duplicate transfer; a foreign snapshot cannot establish possession of them.
 
 1. **Hot path.** The page object holds the latest snapshot, a coverage statement and
    the tail of recent ops. The host never forgets that a fact existed: an archived
@@ -76,9 +80,10 @@ snapshot reads, authors, admits and rotates with no history fetch at all.
    segments (`t/<tid>/history/<sha256>`, CBOR `{ format: 'tendril-history-segment/v1',
    logId, kind, firstSeq, lastSeq, ops }`), one archive for every kind of fact:
    - `ops` (public logs): every 256 hot public application ops, and evicted ones;
-   - `control`: every 64 control ops as delivery copies; on a private log, the
-     control ops the served control bundle covers then lose their hot bytes (the
-     control tier: a device that trusts the bundle boots from it and the tail);
+   - `control`: every 64 control ops as delivery copies; on a private log, covered
+     control ops can leave hot storage for the archive. Bootstrap may deliver a
+     snapshot candidate and a tail, while independent verification obtains and
+     replays the original control facts from retained storage, the archive or peers;
    - `envelopes` (private logs): ciphertext envelopes evicted for space or covered
      by a stored checkpoint. The host stores the opaque bytes it already held.
    Eviction spills a row (`spill = 1`: outside the quota, bytes kept until the next
@@ -115,38 +120,29 @@ snapshot reads, authors, admits and rotates with no history fetch at all.
    whose every fact the manifest's snapshot covers (control: the control bundle on
    a private log, the state bundle on a public one). Every segment change bumps
    `revision`, which every control sync reply carries as `historyRevision`.
-   Complete-history readers load archived bytes back segment by segment: the blind
-   control replay (a cold rebuild, or a late op stamped before archived ones, which
-   is folded in author-time order: the host never pins a frontier), notarization,
-   the hosted MCP participant (64 MiB replay budget) and a cold boot without a
-   trusted control bundle. With one, `application?bootstrap=1` carries the bundle and
-   only the control ops it does not cover.
-3. **Closed frontier (history closing).** Open-write pages close history behind a
-   checkpoint ([History closing on open-write pages](LOCAL_FIRST.md#history-closing-on-open-write-pages)).
-   Once admission evidence the host holds and its replay verified closes a frontier
-   (`closedThroughMs`) under a `signed-frontier` policy whose signer is a member
-   device or the agent program, every anonymous public op stamped at or before it
-   loses its bytes: hot or spilled rows are emptied (`spill = -1`, the id stays),
-   and each segment holding one is rewritten without it and the old object deleted.
-   Member ops stay archived unless `$admission.historyClosing.evictMembers` is true.
-   The manifest counts closed ops (`coverage.ops.dropped`). A frontier the host
-   signs itself (the optional notary) closes nothing. Sync refuses a pushed op that
-   sorts before the frontier and is not in the checkpoint (`closed`): every peer's
-   history admission excludes it too. Control and envelope segments are never
-   closed (the blind control replay reads them; the host cannot date ciphertext).
-   The hosted MCP participant on a page with closed history boots from the page's
-   served state snapshot (the checkpoint), adopted under the page's snapshot trust
-   like any device's, and replays only the history the host still holds; it refuses
-   (`public_history_closed`) only while no snapshot is served.
-4. **Cold control CAS.** Control CAS nodes the verified control state no longer
-   references move into immutable `cas` segments (listed in the manifest) and leave
-   the hot store. On a private log with a served control bundle, the host replays
-   control from that bundle's state (`BlindHostControlOptions.base`, built with
-   `controlStateBaseFromBundle`), so its referenced set is the base plus later ops:
-   a lockbox set the key chain pruned goes cold. Nothing is deleted. Replays from
-   genesis (a late op stamped before the base, `replayStoredControl`, the hosted
-   MCP runner) load cold nodes back, hash-verified and cached per isolate. The host
-   asks clients (`casWant`) only for control CAS it holds neither hot nor cold.
+   Complete-history readers load original archived bytes segment by segment: blind
+   control replay, notarization, hosted MCP within its replay budget, and cold devices.
+   Bootstrap may carry a snapshot candidate and a bounded tail, but its coverage never
+   establishes possession of the originals. Consumers obtain covered signed facts from
+   the archive or peers and independently replay them before accepting computed state.
+3. **Closed frontier (history admission).** A member-authorized signed frontier closes
+   the selected public history under the page's pinned admission policy
+   ([History closing on open-write pages](LOCAL_FIRST.md#history-closing-on-open-write-pages)).
+   The manifest reports that frontier; a host notary does not acquire authority to close
+   it. A newly presented operation outside the closed selection can be refused as
+   `closed`, while its author's retained original remains inspectable. Closing history
+   changes inclusion, not retention or execution correctness. Original signed bodies
+   remain available from the history archive and peers. Public control evidence does
+   not finalize encrypted application state. Hosted MCP independently replays the
+   original history within its declared budget; a served snapshot cannot repair
+   unavailable originals or bypass that replay.
+4. **Cold control CAS.** Public CAS nodes no longer needed by the hot control view can
+   move into immutable `cas` segments. Their exact bytes remain recoverable by hash.
+   A cold blind-control replay obtains original public operations and their required
+   public content; it does not initialize authority from a foreign snapshot's state.
+   Locally verified reuse remains bound to its originals and execution context. The
+   host asks clients for a required CAS node only when it holds neither the hot nor
+   the archived bytes.
 
 Sync never reads the archive: the control scope lists archived ids (a sorted base
 of the id set, rebuilt only when the archived set changes) but serves them as
@@ -162,16 +158,13 @@ and `peers/snapshot/<hash>` are served at the edge only while the edge's current
 lists the hash (`public, max-age=60`, never `immutable`); anything else goes to the
 page object, which checks the same membership and the reader's access.
 
-A viewer (`readiness.role`) reads only the head (`readViewerFeed` in
-`session/host-sync.mjs`, through `peers.fetchHistoryHead` / `fetchHistorySegment`),
-merges the segments it has not merged (control first) and the tail, and skips every
-op segment a snapshot it adopted covers (`lastSeq <= coversThroughSeq`). A sync
-participant pulls the segments it lacks when a reply's `historyRevision` changes
-(or the trust of its adopted bundle changes): control, then public ops or, for a
-private log's readers once the mailbox is no longer held, envelopes; segments marked
-`covered` are skipped while the session rests on a trusted bundle. The verifying
-backfill of a provisional snapshot pulls the covered ones too. On a private log the
-head and segments are served by the page object to readers only (never at the edge).
+Viewers and sync participants obtain original control facts and authorized application
+or envelope facts from the head, archive segments and peers. Already retained originals
+can avoid duplicate transfer. Snapshot coverage can prioritize a provisional presentation
+and its background backfill, but it never proves that the client holds the original bytes
+or that the claimed state is correct. Pending candidates require independent replay of
+their covered facts. Private history remains reader-authorized and is not served through
+the public edge.
 
 A blocked author's ops are purged from the store, archived ones included; each
 segment that held one is left out of the manifest at once and rewritten under a new
@@ -197,7 +190,7 @@ verified after peers decrypt the inner operation.
 Host account access and Chronolog membership grants are independent:
 - The host attests a signed-in account's ML-DSA-65 signing key, mandatory ML-KEM-768 `wrapKey` via `signHostAttestationV2` (evidence only — never a membership grant).
 - Any online key-holding member verifies attestations (`verifyHostAttestationV2`, rejecting a wrong log, an expired attestation or a mismatched wrap key) or on-log org-group rules in `$admission.admission.groupPolicy.rules` (Team plan), and atomically updates `$admission` and `$keys` via `session.admitMember(...)`.
-- Ordinary work requires no host request. Peers order operations solely by `(signed authorTimestampMs, author public key, stable opId)`. Direct WebRTC connections bypass the host. The relay carries encrypted peer frames. Host sync supports delivery to peers that were offline when the operations were signed.
+- Ordinary work requires no host request. The default local-first interpretation orders operations by `(signed authorTimestampMs, author public key, stable opId)`; an application pins the interpretation that selects its exact inputs and derives its execution plan. Direct WebRTC connections bypass the host. The relay carries encrypted peer frames. Host sync supports delivery to peers that were offline when the operations were signed.
 
 An admitted reader can request the optional host notary when the active history
 policy names its signing key. On a public page, the host derives the full state
@@ -206,10 +199,12 @@ page, it derives only public control history; opaque mailbox envelopes never
 provide evidence of private state or private finality. The checkpoint commits to
 the canonical history, the CAS replay derivation, and its state output through the
 same computation attestation format used by builds. The host retains the required
-public CAS graph and composes the prior complete state with the newly received
-suffix. The prior computation comes from the checkpoint already verified by the
-active admission policy; merely receiving a derivation descriptor does not grant
-that trust. The resulting history commitment retains the prior covered facts,
+public CAS graph and independently replays the original signed facts. It may reuse
+process-local verified computation only while that reuse remains bound to its
+original inputs and execution context. The admission policy qualifies selected
+history and signer authority; it does not verify the state result. A received
+derivation descriptor supplies no shortcut around that computation. The resulting
+history commitment retains the prior covered facts,
 so mailbox eviction cannot silently remove a finalized operation from the next
 frontier.
 

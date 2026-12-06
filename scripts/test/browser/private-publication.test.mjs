@@ -147,7 +147,23 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
   const tab = await context.newPage();
   const pageErrors = [];
-  const consoleLogs = [];
+  const consoleLogs = [], navigations = [];
+  tab.on('framenavigated', frame => { if (frame === tab.mainFrame()) navigations.push(frame.url()); });
+  const confidentialHeading = async phase => {
+    try {
+      await tab.getByRole('heading', { name: 'Confidential Ops Deck', exact: true }).waitFor({ timeout: 60_000 });
+    } catch (error) {
+      const state = await tab.evaluate(() => ({
+        href: location.href, hash: location.hash, title: document.title,
+        headings: [...document.querySelectorAll('h1')].map(node => node.textContent),
+        private: { branch: window.__TENDRIL_PRIVATE__?.branch, treeRoot: window.__TENDRIL_PRIVATE__?.treeRoot,
+          available: window.__TENDRIL_PRIVATE__?.available },
+        body: document.body.innerText,
+      })).catch(error => ({ unavailable: error.message }));
+      throw new Error('Confidential branch did not become ready: ' + JSON.stringify({ phase, expectedTreeRoot: branchPub.treeRoot,
+        state, navigations: navigations.slice(-10), pageErrors, consoleLogs }), { cause: error });
+    }
+  };
   tab.on('pageerror', err => pageErrors.push(err.message));
   tab.on('console', msg => { if (msg.type() === 'error' || msg.type() === 'warning') consoleLogs.push(`[${msg.type()}] ${msg.text()}`); });
 
@@ -196,7 +212,7 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
     const bodyText = await tab.evaluate(() => document.body.innerText).catch(() => '');
     throw new Error(`Timed out waiting for decrypted Shared notes UI. body=${JSON.stringify(bodyText)} pageErrors=${JSON.stringify(pageErrors)} console=${JSON.stringify(consoleLogs)}`, { cause: err });
   }
-  await tab.waitForFunction(() => !document.getElementById('submit')?.disabled, null, { timeout: 120_000 });
+  await tab.waitForFunction(() => Boolean(document.getElementById('submit') && !document.getElementById('submit').disabled), null, { timeout: 120_000 });
 
   // Author a note through client-side `definition` + encrypted `chronolog.reducers.default`!
   await tab.locator('#note').fill('Zero-leak encrypted note #1');
@@ -205,7 +221,7 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
 
   // Switch to the confidential encrypted branch `#~secret-ops` (fragment never hits the server!).
   await tab.goto(`${w.pageUrl}#~secret-ops`);
-  await tab.getByRole('heading', {name:'Confidential Ops Deck',exact:true}).waitFor({ timeout: 60_000 });
+  await confidentialHeading('same-document branch selection');
   await tab.locator('#notes li', { hasText: 'Zero-leak encrypted note #1' }).waitFor({ timeout: 60_000 });
 
   const privMeta = await tab.evaluate(() => ({
@@ -221,9 +237,9 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   await tab.evaluate(() => window.tendril.publication.saveOffline());
   await context.setOffline(true);
   await tab.reload({ waitUntil: 'domcontentloaded' });
-  await tab.getByRole('heading', {name:'Confidential Ops Deck',exact:true}).waitFor({ timeout: 60_000 });
+  await confidentialHeading('offline branch reload');
   await tab.locator('#notes li', { hasText: 'Zero-leak encrypted note #1' }).waitFor({ timeout: 60_000 });
-  await tab.waitForFunction(() => !document.getElementById('submit')?.disabled, null, {timeout:60_000});
+  await tab.waitForFunction(() => Boolean(document.getElementById('submit') && !document.getElementById('submit').disabled), null, {timeout:60_000});
   await tab.locator('#note').fill('Usable offline after authenticated reload');
   await tab.locator('#submit').click();
   await tab.locator('#notes li', {hasText:'Usable offline after authenticated reload'}).waitFor({timeout:60_000});

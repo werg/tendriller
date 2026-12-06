@@ -149,8 +149,8 @@ export function packedArchive(path) {
 export function verifyBrowserSqlSession(archive, expected) {
   const proof = archive.json('provenance.json');
   const identity = cleanIdentity(proof, 'werg/chronolog', 'Browser SQL session dependency', expected);
-  if (archive.package.name !== '@chronolog/peer-session' || proof.format !== 'chronolog-peer-session-package/v2' ||
-      proof.profile !== 'chronolog-crdt-v2' || proof.zeroNativeBuild !== true ||
+  if (archive.package.name !== '@chronolog/peer-session' || proof.format !== 'chronolog-peer-session-package/v3' ||
+      proof.profile !== 'chronolog-interpretation-v1' || proof.zeroNativeBuild !== true ||
       archive.package.os || archive.package.cpu || archive.package.libc ||
       archive.package.dependencies?.['better-sqlite3'] || archive.package.dependencies?.['fs-native-extensions'] ||
       archive.has('engine/index.cjs') || archive.has('engine/build/Release/doltlite.node'))
@@ -333,7 +333,7 @@ export function prepareRelease({ root, version, contract }) {
   const authorityBytes = packages.engine.read('authority-provenance.json');
   const authorityProof = JSON.parse(authorityBytes.toString('utf8'));
   const authority = cleanIdentity(authorityProof, 'werg/chronolog', 'Embedded authority dependency');
-  if (authorityProof.profile !== 'chronolog-crdt-v2' || authorityProof.format !== 'chronolog-authority-package/v2')
+  if (authorityProof.profile !== 'chronolog-interpretation-v1' || authorityProof.format !== 'chronolog-authority-package/v3')
     fail('Embedded authority profile is not supported.');
   const authorityInputBytes = packages.engine.read('authority-inputs.json');
   const authorityInputs = JSON.parse(authorityInputBytes.toString('utf8'));
@@ -348,8 +348,8 @@ export function prepareRelease({ root, version, contract }) {
   const sessionPath = resolve(root, pin.slice(5)), sessionArchive = packedArchive(sessionPath);
   const sessionProof = sessionArchive.json('provenance.json');
   const session = cleanIdentity(sessionProof, 'werg/chronolog', 'Chronolog session dependency');
-  if (sessionArchive.package.name !== '@chronolog/peer-session' || sessionProof.profile !== 'chronolog-crdt-v2' ||
-      sessionProof.format !== 'chronolog-peer-session-package/v2' || sessionProof.zeroNativeBuild !== true)
+  if (sessionArchive.package.name !== '@chronolog/peer-session' || sessionProof.profile !== 'chronolog-interpretation-v1' ||
+      sessionProof.format !== 'chronolog-peer-session-package/v3' || sessionProof.zeroNativeBuild !== true)
     fail('The first-app composition requires the pinned zero-native-build Chronolog v2 session package.');
   if (session.source !== authority.source || session.sourceTree !== authority.sourceTree)
     fail('Session and embedded authority must come from the same clean Chronolog checkpoint.');

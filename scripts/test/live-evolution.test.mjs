@@ -107,7 +107,7 @@ test('hot-publishing a new ES Module reducer and evolving SQL schema + personal 
     // 4. Sync to peer — peer executes hot-added reducer & evolved schema with ZERO redeploy!
     await peer.mergeFacts(await admin.exportFacts());
     assert.deepEqual((await peer.query('counter', null)).value, { count: 5 });
-    const peerSchema = (await peer.query('sql', { kind: 'schema' })).value;
+    const peerSchema = (await peer.query('sql:schema', {})).value;
     assert.ok(peerSchema.tables.find(t => t.name === 'tasks')?.columns.includes('priority'));
 
     // 5. Non-admin writer creates a personal dynamic table via runPersonalDdl, cannot drop admin's `tasks` table!

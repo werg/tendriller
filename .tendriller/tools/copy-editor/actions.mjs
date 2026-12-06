@@ -138,15 +138,14 @@ export const actions = {
 
     const uploaded = await publishAssetTree(files);
     const gitSha = currentGitSha(repoRoot);
-    await submitTopic({
-      action: 'setPreview',
+    await submitTopic({ command: 'setPreview', arguments: {
       manifestRef: uploaded.manifestRef,
       treeId: uploaded.treeId,
       gitSha,
       checkoutId: checkoutId(repoRoot, machine),
       runnerId: machine?.id ?? null,
       pages: pagesMeta,
-    });
+     } });
     if (hub?.tools?.setPreview) {
       await hub.tools.setPreview('copy-editor', uploaded.manifestRef, {
         treeId: uploaded.treeId,
@@ -189,7 +188,7 @@ export const actions = {
       throw copyError('copy_path_outside_checkout', 'The copy file resolves outside the selected checkout.');
     }
     const appliedKeys = applyEditsToSiteCopy(copyJsonPath, target.edits);
-    await submitTopic({ action: 'markApplied', batchId: target.batchId, keys: appliedKeys });
+    await submitTopic({ command: 'markApplied', arguments: { batchId: target.batchId, keys: appliedKeys  } });
     let preview = null;
     let previewError = null;
     if (!payload.skipPreview) {
