@@ -15,7 +15,7 @@
  */
 import { agentKeyHex } from './attestation-issuer';
 import { HttpError } from './http';
-import { admissionPolicy, isParanoid, type ControlState, type VerifiedControlOp } from './control/state';
+import { admissionPolicy, isAdministrator, isParanoid, type ControlState, type VerifiedControlOp } from './control/state';
 import { readControlState } from './control/replay';
 import type { Tendril } from './tendril';
 import { TtlCache } from './isolate-cache';
@@ -42,7 +42,7 @@ export function isOwnerDevice(t: Tendril, state: ControlState, publicKey: string
   if (!owner) return false;
   const member = state.control.roster.members.find(m => m.publicKey === publicKey);
   if (!member || member.subject === 'agent' || member.subject === 'keyring') return false;
-  if (!state.control.roster.administrators.includes(publicKey)) return false;
+  if (!isAdministrator(state, publicKey, t.now())) return false;
   const account = t.db.one<{ account_id: string }>('SELECT account_id FROM member_accounts WHERE public_key = ?', publicKey)?.account_id;
   if (account !== owner) return false;
   for (const row of t.db.all<{ public_key: string }>('SELECT public_key FROM agent_grants')) {

@@ -1079,7 +1079,7 @@ export async function handlePageConnections(t: Tendril, req: Request, sub: strin
       if (!canRekey && grant.grant_custody === 'page') {
         // Also allow any current Chronolog administrator on `page`-custody connections (e.g. org-admin rotating epoch keys).
         const state = await readControlState(t);
-        if (state) canRekey = principalKeys(t, principal).some(key => isAdministrator(state, key));
+        if (state) canRekey = principalKeys(t, principal).some(key => isAdministrator(state, key, t.now()));
       }
       if (!canRekey) throw new HttpError(403, 'forbidden');
       const b = await readJson(req, 4096);

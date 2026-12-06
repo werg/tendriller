@@ -222,7 +222,8 @@ describe('admin checkpoints on the blind host', () => {
     const sealer = 'ab'.repeat(1952);
     const stateWith = (administrators: string[], writers: string[] = []) => ({
       control: {
-        roster: { administrators, writers, blockedAuthors: [], openWrite: false, admission: { mode: 'attested' }, members: [] },
+        // As `$admission` grants them: administrators write too.
+        roster: { administrators, writers: [...writers, ...administrators], readers: [], publishers: administrators, expiresAtMs: {}, blockedAuthors: [], openWrite: false, admission: { mode: 'attested' }, members: [] },
         topics: { $admission: {} },
       },
     }) as unknown as ControlState;

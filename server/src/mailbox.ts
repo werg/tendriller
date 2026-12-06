@@ -311,7 +311,7 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
       if (!verifyKey || !(env.mailboxTag instanceof Uint8Array) || env.mailboxTag.length !== 3309 ||
         !verifyMLDSA65Sync(hexToBytes(verifyKey), envelopeMailboxSigningBytes(env), env.mailboxTag)) { refuse('signature'); continue; }
     }
-    if (!foreignTarget && author !== ANONYMOUS_HEX && !canWrite(state, author)) { refuse('auth'); continue; }
+    if (!foreignTarget && author !== ANONYMOUS_HEX && !canWrite(state, author, t.now())) { refuse('auth'); continue; }
     if (!quota.makeRoom(raw.byteLength)) { refuse('quota'); continue; }
     quota.add(raw.byteLength);
     const seq = nextSeq(t);

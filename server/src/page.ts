@@ -54,7 +54,7 @@ async function canManagePage(t: Tendril, principal: Principal): Promise<boolean>
   if (principal.kind !== "page" || !principal.accountId || principal.openPublic === true || principal.role === "display") return false;
   if (await accountCanManageTeamPage(t.env, principal.accountId, t.tid)) return true;
   const state = await readControlState(t);
-  return state !== null && principalKeys(t, principal).some(key => isAdministrator(state, key));
+  return state !== null && principalKeys(t, principal).some(key => isAdministrator(state, key, t.now()));
 }
 
 /** Internal admission result; the Worker consumes it before returning a page response. */

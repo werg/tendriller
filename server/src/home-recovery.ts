@@ -23,8 +23,8 @@ export async function completeHomeAccess(t: Tendril, account: string, method: un
     const authority = homeRecoveryAuthority(state);
     const recovery = authority?.recovery;
     const saved = t.db.get<RecoveryBackup | null>(HOME_RECOVERY_SLOT, null);
-    if (!state || !authority?.available || !recovery || !isReader(state, recovery.key) ||
-      (method !== 'code' && (!activeBackupEnrollment(state) || saved?.enrollment !== recovery.enrollment || !saved[method]))) {
+    if (!state || !authority?.available || !recovery || !isReader(state, recovery.key, t.now()) ||
+      (method !== 'code' && (!activeBackupEnrollment(state, t.now()) || saved?.enrollment !== recovery.enrollment || !saved[method]))) {
       throw new HttpError(409, 'recovery_pending', 'Your recovery method is still syncing. Try again in a moment.');
     }
     await t.env.ACCOUNTS.prepare("UPDATE accounts SET access_mode = 'unified' WHERE id = ? AND access_mode = 'setting-up'").bind(account).run();
@@ -39,7 +39,7 @@ export async function homeRecoveryBackup(t: Tendril, req: Request, account: stri
     const authority = homeRecoveryAuthority(state);
     const passkeyStorage = state ? !isParanoid(state) : Boolean(setup && !setup.privateRecoveryOnly);
     const accountStorage = passkeyStorage && Boolean(t.env.OAUTH_CONFIG_KEY || t.env.HOST_ATTESTATION_KEY);
-    const active = activeBackupEnrollment(state);
+    const active = activeBackupEnrollment(state, t.now());
     const saved = t.db.get<RecoveryBackup | null>(HOME_RECOVERY_SLOT, null);
     const backup = active && saved?.enrollment === active.enrollment ? saved : null;
     if (req.method === 'GET') return json({ ...(setup && {accessMode:setup.accessMode, initializing:!state}), accountStorage, passkeyStorage, enrollment:authority?.recovery?.enrollment ?? null, hosted: Boolean(backup?.hosted), passkey: Boolean(backup?.passkey) }, 200, headers);

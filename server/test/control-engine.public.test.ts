@@ -700,6 +700,41 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     }
   });
 
+  it('stops granting an expiring member at its expiresAtMs without any new operation', async () => {
+    const owner = await device();
+    const guest = await device();
+    const page = await createTestPage();
+    const created = await createLogGenesis({
+      creator: { publicKey: owner.identity.publicKey, wrapKey: owner.wrapKey, reader: true, writer: true, administrator: true },
+      privateLog: true,
+      topics: { $admission: { module: 'chronolog/admission', export: 'multisigAdmission',
+        initialState: { threshold: 1, signers: [owner.identity.publicKey], members: {}, proposals: {} } } },
+    });
+    await body(await page.ownerApi('POST', 'peers/enrollment', {
+      action: 'initialize',
+      genesis: authorityRecord(created.genesisBytes),
+      casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })),
+    }));
+    const id = (await body(await page.api('GET', ''))).id;
+    const host = (key: string) => inDO(id, async t => {
+      const { isReader, canWrite } = await import('../src/control/state');
+      const { readControlState } = await import('../src/control/replay');
+      const state = (await readControlState(t))!;
+      return { read: isReader(state, key, t.now()), write: canWrite(state, key, t.now()) };
+    });
+    const expiresAtMs = Date.now() + 60_000;
+    const admit = await signControlOp(hexToBytes(created.logId), owner.identity, [{
+      topic: '$admission',
+      input: { action: 'propose', id: 'add-guest', kind: 'setMember',
+        member: { publicKey: guest.identity.publicKey, wrapKey: guest.wrapKey, reader: true, writer: true, administrator: false, publisher: false, expiresAtMs } },
+    }], { authorTimestampMs: BigInt(Date.now()) });
+    await syncOps(page.ownerSync, [admit]);
+    expect(await host(guest.identity.publicKey)).toEqual({ read: true, write: true });
+    await page.advance(120_000);
+    expect(await host(guest.identity.publicKey)).toEqual({ read: false, write: false });
+    expect((await host(owner.identity.publicKey)).read).toBe(true);
+  });
+
   it('initializes and syncs non-host-attested multisigAdmission (2-of-3 quorum) and openAdmission chains via $admission.query()', async () => {
     const s1 = await device();
     const s2 = await device();
@@ -737,7 +772,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const hostReads = (key: string) => inDO(msId, async t => {
       const { isReader } = await import('../src/control/state');
       const { readControlState } = await import('../src/control/replay');
-      return isReader((await readControlState(t))!, key);
+      return isReader((await readControlState(t))!, key, t.now());
     });
     expect(await hostReads(newcomer.identity.publicKey)).toBe(false);
 

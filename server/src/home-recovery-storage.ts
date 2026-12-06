@@ -13,10 +13,10 @@ export function homeRecoveryAuthority(state: ControlState | null) {
   return state?.control.authority as NativeRecoveryState | null | undefined;
 }
 
-export function activeBackupEnrollment(state: ControlState | null) {
+export function activeBackupEnrollment(state: ControlState | null, nowMs: number) {
   const authority = homeRecoveryAuthority(state);
   return state && !isParanoid(state) && authority?.available && authority.recovery &&
-    isReader(state, authority.recovery.key) ? authority.recovery : null;
+    isReader(state, authority.recovery.key, nowMs) ? authority.recovery : null;
 }
 
 /** Delete superseded account and passkey copies in the transaction changing the signed policy. */

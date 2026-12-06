@@ -11,9 +11,9 @@
  */
 import { bytesToHex, type JsonValue } from '@chronolog/authority';
 import {
-  decodeOperationCore, decodeSignedOperation, evaluateBranchRead, genesisLogId,
+  controlCan, decodeOperationCore, decodeSignedOperation, evaluateBranchRead, genesisLogId,
   isControlTopic, operationIdDigest, resolveBranchForPrincipal, verifySignedOperation,
-  type BlindHostControlResult, type BranchAdmissionMemberLike, type BranchReadPrincipal, type KernelOperationInput, type LogGenesis, type SignedOperation,
+  type BlindHostControlResult, type BranchAdmission, type BranchAdmissionMemberLike, type BranchReadPrincipal, type KernelOperationInput, type LogGenesis, type SignedOperation,
 } from '@chronolog/peer-session/kernel';
 import { authorityRecordBytes, type AuthorityRecord } from '../../../contract/authority.mjs';
 import { currentPrincipal, localAgentGrant, type Principal } from '../access';
@@ -219,13 +219,28 @@ export async function verifyPublicControlOp(raw: Uint8Array, expectedLogId?: str
 
 export const roster = (state: ControlState) => state.control.roster;
 export const isBlocked = (state: ControlState, key: string): boolean => state.control.roster.blockedAuthors.includes(key);
-export const isReader = (state: ControlState, key: string): boolean =>
-  !isBlocked(state, key) && (state.control.roster.openRead || state.control.roster.readers.includes(key));
-export const isAdministrator = (state: ControlState, key: string): boolean => state.control.roster.administrators.includes(key);
-export const canWrite = (state: ControlState, key: string): boolean =>
-  !isBlocked(state, key) && (state.control.roster.openWrite || state.control.roster.writers.includes(key) || isAdministrator(state, key));
-export const canPublish = (state: ControlState, key: string): boolean =>
-  state.control.roster.publishers.includes(key) || isAdministrator(state, key);
+// Role checks: what `$admission`'s own `can` grants (the roster lists it), at `nowMs` (expiry).
+export const isReader = (state: ControlState, key: string, nowMs: number): boolean => controlCan(state.control.roster, 'reader', key, nowMs);
+export const isAdministrator = (state: ControlState, key: string, nowMs: number): boolean => controlCan(state.control.roster, 'administrator', key, nowMs);
+export const canWrite = (state: ControlState, key: string, nowMs: number): boolean => controlCan(state.control.roster, 'writer', key, nowMs);
+export const canPublish = (state: ControlState, key: string, nowMs: number): boolean => controlCan(state.control.roster, 'publisher', key, nowMs);
+
+const memberIndexes = new WeakMap<object, ReadonlyMap<string, BranchAdmissionMemberLike>>();
+/** `$admission` as branch policy reads it (`@chronolog/protocol` `BranchAdmission`), at `nowMs`. */
+export function controlBranchAdmission(state: ControlState, nowMs: number): BranchAdmission {
+  const roster = state.control.roster;
+  let byKey = memberIndexes.get(roster);
+  if (byKey === undefined) {
+    byKey = new Map((roster.members as unknown as readonly BranchAdmissionMemberLike[]).map(m => [m.publicKey, m]));
+    memberIndexes.set(roster, byKey);
+  }
+  const members = byKey;
+  return {
+    isAdministrator: key => controlCan(roster, 'administrator', key, nowMs),
+    member: key => members.get(key),
+    visit: visit => { for (const [key, m] of members) if (visit(m, key)) return; },
+  };
+}
 
 /** Normalized roster members (`{ kind: 'roster' }` query). */
 export function rosterMembers(state: ControlState): ControlMember[] {
@@ -247,14 +262,14 @@ export function rosterMembers(state: ControlState): ControlMember[] {
  * access: one of its new devices opens the page by its plain URL and is admitted at the
  * account's role (Chronolog's std admission pre-authorizes it).
  */
-export function memberAccountIds(state: ControlState): string[] {
+export function memberAccountIds(state: ControlState, nowMs: number): string[] {
   const accounts = new Set<string>();
   for (const raw of state.control.roster.members as unknown as Array<{ publicKey?: unknown; reader?: unknown; subject?: unknown; accountId?:unknown; observation?:unknown;
     attested?: { accountId?: unknown; subject?: unknown; attestation?: { payload?: { publicKey?: unknown } } } }>) {
-    if (typeof raw.publicKey==='string' && raw.reader && raw.observation && typeof raw.accountId==='string' && !isBlocked(state,raw.publicKey)) {accounts.add(raw.accountId);continue;}
+    if (typeof raw.publicKey==='string' && raw.observation && typeof raw.accountId==='string' && isReader(state,raw.publicKey,nowMs)) {accounts.add(raw.accountId);continue;}
     const att = raw.attested;
-    if (typeof raw.publicKey !== 'string' || !raw.reader || (raw.subject ?? 'device') !== 'device' || att?.subject !== 'device' ||
-        typeof att.accountId !== 'string' || att.attestation?.payload?.publicKey !== raw.publicKey || isBlocked(state, raw.publicKey)) continue;
+    if (typeof raw.publicKey !== 'string' || (raw.subject ?? 'device') !== 'device' || att?.subject !== 'device' ||
+        typeof att.accountId !== 'string' || att.attestation?.payload?.publicKey !== raw.publicKey || !isReader(state, raw.publicKey, nowMs)) continue;
     accounts.add(att.accountId);
   }
   return [...accounts].sort();
@@ -399,9 +414,9 @@ export function servedReleasesByBranch(state: ControlState): Map<string, { branc
  * key. Whether a key may publish a branch is decided only by the `$publications` reducer
  * (Chronolog's one branch write rule); the host judges the signed op against it.
  */
-export function mayUploadPublicationContent(state: ControlState, key: string): boolean {
-  if (canPublish(state, key)) return true;
-  if (!canWrite(state, key)) return false;
+export function mayUploadPublicationContent(state: ControlState, key: string, nowMs: number): boolean {
+  if (canPublish(state, key, nowMs)) return true;
+  if (!canWrite(state, key, nowMs)) return false;
   return Object.values(publicationsBranches(state).branches).some(entry => entry.policy?.write?.mode === 'restricted');
 }
 
@@ -451,9 +466,8 @@ export function canReadBranch(
   ) {
     return { allowed: true, hidden: false };
   }
-  const members = state.control.roster.members as unknown as readonly BranchAdmissionMemberLike[];
   const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current) : { isAnonymous: true };
-  return evaluateBranchRead(pub, branch, bp, members);
+  return evaluateBranchRead(pub, branch, bp, controlBranchAdmission(state, t.now()));
 }
 
 /**
@@ -467,9 +481,8 @@ export function resolveParticipantBranch(t: Tendril, state: ControlState | null,
   const pub = publicationsBranches(state);
   if (principal && !current) return { branch: null, defaultBranch: pub.defaultBranch, personalized: false };
   const availableBranches = new Set(t.db.all<{ branch: string }>('SELECT branch FROM branch_versions').map(r => r.branch));
-  const members = state.control.roster.members as unknown as readonly BranchAdmissionMemberLike[];
   const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current) : { isAnonymous: true };
-  const resolved = resolveBranchForPrincipal(pub, bp, { members, availableBranches });
+  const resolved = resolveBranchForPrincipal(pub, bp, controlBranchAdmission(state, t.now()), availableBranches);
   return { branch: resolved.branch, defaultBranch: resolved.defaultBranch, personalized: resolved.personalized };
 }
 
@@ -498,7 +511,7 @@ function evaluateBranchDeliveryForPrincipal(
     return { allowed: true, branch, defaultBranch: defBranch, personalized: branch !== defBranch };
   }
   const pub = publicationsBranches(state);
-  const members = state.control.roster.members as unknown as readonly BranchAdmissionMemberLike[];
+  const admission = controlBranchAdmission(state, t.now());
   const readAllowed = (branch: string): { allowed: boolean; hidden: boolean } => {
     if (
       !Object.hasOwn(pub.branches, branch)
@@ -508,7 +521,7 @@ function evaluateBranchDeliveryForPrincipal(
     ) {
       return { allowed: true, hidden: false };
     }
-    return evaluateBranchRead(pub, branch, bp, members);
+    return evaluateBranchRead(pub, branch, bp, admission);
   };
   if (requestedBranch) {
     const access = readAllowed(requestedBranch);
@@ -516,7 +529,7 @@ function evaluateBranchDeliveryForPrincipal(
     return { allowed: true, branch: requestedBranch, defaultBranch: defBranch, personalized: requestedBranch !== defBranch };
   }
   const availableBranches = new Set(t.db.all<{ branch: string }>('SELECT branch FROM branch_versions').map(r => r.branch));
-  const resolved = resolveBranchForPrincipal(pub, bp, { members, availableBranches });
+  const resolved = resolveBranchForPrincipal(pub, bp, admission, availableBranches);
   if (resolved.branch === null) {
     const defAccess = readAllowed(resolved.defaultBranch);
     return deny(null, defAccess.hidden);
@@ -628,7 +641,7 @@ export function principalHasRole(t: Tendril, state: ControlState, principal: Pri
   if (role === 'read' && state.control.roster.openRead) return true;
   if (role === 'write' && state.control.roster.openWrite) return true;
   if (current.kind === 'page' && current.accountId && current.accountId === t.db.get<string | null>('owner_account', null)) return true;
-  return principalKeys(t, principal).some(key => role === 'read' ? isReader(state, key) : canWrite(state, key));
+  return principalKeys(t, principal).some(key => role === 'read' ? isReader(state, key, t.now()) : canWrite(state, key, t.now()));
 }
 
 export function requirePrincipalRole(t: Tendril, state: ControlState, principal: Principal, role: 'read' | 'write'): void {

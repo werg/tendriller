@@ -261,13 +261,13 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
   const named = rosterKeys(state);
   const revokedKeys = new Set<string>(roster.blockedAuthors);
   if (!roster.openRead) {
-    for (const pk of new Set([...previousReaders, ...named])) if (!isReader(state, pk)) revokedKeys.add(pk);
+    for (const pk of new Set([...previousReaders, ...named])) if (!isReader(state, pk, t.now())) revokedKeys.add(pk);
   }
   const mergedKnown = [...new Set([...previousReaders, ...named])].sort();
   if (mergedKnown.length !== previousReaders.size || mergedKnown.some(k => !previousReaders.has(k))) t.db.set('known_readers', mergedKnown);
   // Host access for an account's new devices follows its on-log membership (access.ts): derived
   // from the replayed log here, never a separate host-side list.
-  const memberAccounts = memberAccountIds(state);
+  const memberAccounts = memberAccountIds(state, t.now());
   if (JSON.stringify(t.db.get<string[]>('member_account_ids', [])) !== JSON.stringify(memberAccounts)) t.db.set('member_account_ids', memberAccounts);
 
   // A source operation's author role is judged in canonical replay, including
@@ -465,8 +465,8 @@ export async function prepareApplication(t: Tendril, principal: Principal, input
 }
 
 /** Whether `key` is (or was) part of the log's membership. */
-const memberKey = (state: ControlState, key: string): boolean =>
-  !isBlocked(state, key) && (rosterKeys(state).has(key) || isReader(state, key) || canWrite(state, key));
+const memberKey = (state: ControlState, key: string, nowMs: number): boolean =>
+  !isBlocked(state, key) && (rosterKeys(state).has(key) || isReader(state, key, nowMs) || canWrite(state, key, nowMs));
 
 /**
  * Merge verified public-control ops, public CAS nodes and checkpoints into the
@@ -574,9 +574,9 @@ export async function syncControlState(
   // Quotas are judged on signed authors before any replay.
   const perAuthor = new Map<string, number>();
   for (const op of newOps) perAuthor.set(op.author, (perAuthor.get(op.author) ?? 0) + 1);
-  const nonAdministrator = [...perAuthor.keys()].some(author => !isAdministrator(current, author));
+  const nonAdministrator = [...perAuthor.keys()].some(author => !isAdministrator(current, author, t.now()));
   for (const [author, count] of perAuthor) {
-    if (isAdministrator(current, author)) continue;
+    if (isAdministrator(current, author, t.now())) continue;
     const stored = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops WHERE author = ?', author)?.n ?? 0;
     if (stored + count > CONTROL_OP_LIMITS.perAuthor) throw new HttpError(413, 'control_author_quota');
   }
@@ -585,7 +585,7 @@ export async function syncControlState(
 
   // Rejected ops from outside the membership carry no history worth retaining.
   const retain = (op: VerifiedControlOp, _outcome: unknown, judged: ControlAdmissionSummary) =>
-    memberKey(current, op.author) || memberKey({ ...current, control: { ...current.control, roster: judged } }, op.author);
+    memberKey(current, op.author, t.now()) || memberKey({ ...current, control: { ...current.control, roster: judged } }, op.author, t.now());
   const evaluate = (checkpoints: typeof decodedCheckpoints) => withControlCandidate(t, genesisBytes, {
     publicOps: newOps, publicCas: newCas,
     checkpoints: checkpoints.map(item => ({ ...item, evidence: item.cp })),
@@ -653,7 +653,7 @@ export async function syncControlState(
       // Devices waiting with an attestation that this commit made readers receive its control
       // facts over their discovery socket, instead of a control round trip after the invalidation.
       const admitted = t.db.all<{ public_key: string }>('SELECT public_key FROM admission_attestations').map(row => row.public_key)
-        .filter(key => !isReader(current, key) && isReader(state, key));
+        .filter(key => !isReader(current, key, t.now()) && isReader(state, key, t.now()));
       if (admitted.length && acceptedOps.length) queueAdmissionPush(t, admitted, { publicOps: acceptedOps.map(op => op.raw), casNodes: acceptedNewCas });
       for (const member of state.control.roster.members as readonly {publicKey:string;reader?:boolean;accountId?:string;observation?:unknown}[]) {
         if (member.reader && member.observation && member.accountId) recordMemberAccount(t,member.publicKey,member.accountId);
@@ -847,11 +847,11 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
         const state = await readControlState(t);
         const ownerAcc = t.db.get<string | null>('owner_account', null);
         const isOwnerOrAdmin = (principal.kind === 'page' && principal.accountId && principal.accountId === ownerAcc)
-          || (state !== null && principalKeys(t, principal).some(k => isAdministrator(state, k)));
+          || (state !== null && principalKeys(t, principal).some(k => isAdministrator(state, k, t.now())));
         if (!isOwnerOrAdmin) throw new HttpError(403, 'forbidden', 'Administrator required to list pending join requests');
         const now = t.now();
         const active = t.db.get<StoredJoinRequest[]>(JOIN_REQUESTS_KEY, [])
-          .filter(r => r.expiresAt > now && !(state && (isReader(state, r.publicKey) || isBlocked(state, r.publicKey))));
+          .filter(r => r.expiresAt > now && !(state && (isReader(state, r.publicKey, t.now()) || isBlocked(state, r.publicKey))));
         return json({ requests: active });
       }
 
@@ -940,7 +940,7 @@ async function initializeGenesis(
     if (error && typeof error === 'object' && 'code' in error && error.code === 'UNSUPPORTED_REDUCER_RUNTIME') controlError(error);
     throw new HttpError(400, 'authority_genesis_invalid', 'Genesis failed deterministic blind-host replay');
   }
-  const admins = state.control.roster.administrators.filter(pk => isReader(state, pk) && canWrite(state, pk));
+  const admins = state.control.roster.administrators.filter(pk => isAdministrator(state, pk, t.now()) && isReader(state, pk, t.now()) && canWrite(state, pk, t.now()));
   if (!admins.length) throw new HttpError(400, 'authority_root_member_invalid');
 
   const owner = t.db.get<string | null>('owner_account', null);

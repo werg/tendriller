@@ -72,7 +72,7 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
   const header = await readSnapshotBundleHeader(raw, state.logId).catch(() => null);
   if (!header || header.scope !== 'control') throw new HttpError(400, 'invalid_snapshot', 'Invalid control snapshot bundle');
   const claim = verifiedSealClaim(header);
-  if (!isReader(state, header.sealer) || isBlocked(state, header.sealer)) throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an admitted member');
+  if (!isReader(state, header.sealer, t.now()) || isBlocked(state, header.sealer)) throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an admitted member');
 
   const prev = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
   // Archived ops (bytes in history segments) are held too: the row is the op's identity.
@@ -135,7 +135,7 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
 /** The stored control bundle the host serves now, or null (none, trust `none`, or its sealer is no longer a reader). */
 export function servedControlSnapshotMeta(t: Tendril, state: ControlState): StoredControlSnapshotMeta | null {
   const meta = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
-  if (!meta || isParanoid(state) || !isReader(state, meta.sealer)) return null;
+  if (!meta || isParanoid(state) || !isReader(state, meta.sealer, t.now())) return null;
   return meta;
 }
 
@@ -168,7 +168,7 @@ export async function controlSnapshotReferencedCas(
   t: Tendril, state: ControlState, casNodes: ReadonlyMap<string, Uint8Array>,
 ): Promise<ReadonlySet<string>> {
   const meta = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
-  if (!meta || !isReader(state, meta.sealer)) return new Set();
+  if (!meta || !isReader(state, meta.sealer, t.now())) return new Set();
   return collectControlReferencedCasHashes({ executionState: meta.executionState, casNodes });
 }
 
@@ -190,7 +190,7 @@ export async function bootstrapControlSnapshot(t: Tendril, state: ControlState):
   const meta = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
   if (!meta || !t.env.FILES || isParanoid(state)) return null;
   // A sealer removed since is no longer served (devices would judge its bundle on its own anyway).
-  if (!isReader(state, meta.sealer)) return null;
+  if (!isReader(state, meta.sealer, t.now())) return null;
   const cached = await immutableObject(t.env, objectKey(t, meta.hash), { sha256: meta.hash, expectedBytes: meta.size, context: t.ctx }).catch(() => null);
   if (!cached) {
     t.db.del(META_KEY);

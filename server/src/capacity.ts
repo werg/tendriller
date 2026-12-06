@@ -103,7 +103,7 @@ export async function admittedDevices(t: Tendril, budget: string): Promise<numbe
     if (hex) keys.push(hex);
   }
   // `public:<page>` (anonymous visitors) has no attributable devices.
-  return new Set(keys.filter(key => isReader(state, key))).size;
+  return new Set(keys.filter(key => isReader(state, key, t.now()))).size;
 }
 
 /** Participants online on this page: open discovery subscriptions (sockets and hub streams). */

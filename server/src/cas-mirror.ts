@@ -67,7 +67,7 @@ function principalCanPublish(t: Tendril, state: ControlState | null, principal: 
   }
   if (state === null) return false;
   const keys = principalKeys(t, principal);
-  return keys.some(key => mayUploadPublicationContent(state, key));
+  return keys.some(key => mayUploadPublicationContent(state, key, t.now()));
 }
 
 /** Whether a published file may be read: the owner always; others only from a readable branch version that passed owner review. */

@@ -421,7 +421,7 @@ export async function handlePageGroups(t: Tendril, req: Request, sub: string, pr
     const state = await readControlState(t);
     // Only administrators act on refreshes and departures; others see the rules.
     const admin = (principal.role === 'owner' && principal.accountId === t.db.get<string | null>('owner_account', null))
-      || (state !== null && principalKeys(t, principal).some(k => isAdministrator(state, k)));
+      || (state !== null && principalKeys(t, principal).some(k => isAdministrator(state, k, t.now())));
     const departures = admin ? Object.values(t.db.get<Record<string, Signed<OrgDeparturePayload>>>('org_departures', {})) : [];
     return json({
       rules: readPageGroupRules(t),
@@ -435,7 +435,7 @@ export async function handlePageGroups(t: Tendril, req: Request, sub: string, pr
     const pk = ackMatch[1]!;
     const state = await readControlState(t);
     const isOwner = principal.role === 'owner' && principal.accountId === t.db.get<string | null>('owner_account', null);
-    const isAdmin = state !== null && principalKeys(t, principal).some(k => isAdministrator(state, k));
+    const isAdmin = state !== null && principalKeys(t, principal).some(k => isAdministrator(state, k, t.now()));
     if (!isOwner && !isAdmin) {
       throw new HttpError(403, 'forbidden', 'Only the page owner or an administrator can clear org departures');
     }
