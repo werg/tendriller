@@ -295,7 +295,12 @@ try {
   const saveButton = target => target.locator(sqlBrowser ? '#bin-form button[value=add]' : '#submit');
   // Inventory: exact change lookup, replay author time, schema and grants live in ⋯ → Developer tools (#/system/developer).
   const devTools = async target => { await target.evaluate(() => { location.hash = '#/system/developer'; }); await expect(target.locator('#result')).toBeVisible({ timeout: 30_000 }); };
-  const closeSheet = async target => { await target.keyboard.press('Escape'); await expect(target.locator('dialog[open]')).toHaveCount(0); };
+  const closeSheet = async (target, returnUrl) => {
+    await target.keyboard.press('Escape');
+    await expect(target.locator('dialog[open]')).toHaveCount(0);
+    // A sheet may disappear before the same-document history traversal finishes.
+    if (returnUrl !== undefined) await target.waitForURL(url => url.href === returnUrl);
+  };
   await expect(saveButton(page)).toBeEnabled({ timeout: 60_000 });
   const firstKey = await page.locator('#public-key').inputValue(); assert.match(firstKey, /^[a-f0-9]{3904}$/);
   report.owner_route = process.env.FIRST_APP_NO_SHARED_WORKER === '1' || sqlBrowser ? 'elected' : 'shared-or-elected';
@@ -303,10 +308,12 @@ try {
   await screenshot(page, 'desktop-before');
   // A note's operation is read where a person finds it: open the note, read its receipt, go back.
   async function noteOperation(target, text, step = 'stored') {
+    const listUrl = target.url();
     await target.locator('#notes a.ds-item').filter({ hasText: text }).first().click();
     await expect(target.locator(`#receipt [data-step="${step}"][data-done="true"]`)).toBeVisible({ timeout: 30_000 });
     const id = await target.locator('#receipt').getAttribute('data-operation-id');
-    await target.keyboard.press('Escape'); await expect(target.locator('#receipt')).toHaveCount(0);
+    await closeSheet(target, listUrl);
+    await expect(target.locator('#receipt')).toHaveCount(0);
     return id;
   }
   async function selectDomainWithoutNavigation(selector) {
@@ -350,8 +357,9 @@ try {
     await page.locator('#note').fill('first durable note'); await page.locator('#submit').click();
     await expect(page.locator('#notes')).toContainText('first durable note', { timeout: 30_000 });
     originalOperation = await noteOperation(page, 'first durable note');
+    const notesListUrl = page.url();
     await selectDomainWithoutNavigation('#notes a.ds-item');
-    await closeSheet(page);
+    await closeSheet(page, notesListUrl);
     const beforeLateHash = new URL(page.url()).hash;
     await page.locator('#note').fill('unsent draft survives earlier operation');
     if(values['ux-second-pass']){await page.keyboard.press('Home');await page.keyboard.press('ArrowRight');}
