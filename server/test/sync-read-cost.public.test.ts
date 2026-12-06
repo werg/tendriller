@@ -95,5 +95,12 @@ describe('sync read cost', () => {
       const idle = await measuredSync(h, alice);
       for (const [scope, reads] of Object.entries(idle)) for (const n of reads) expect(n, `${scope} idle round ${round}`).toBeLessThanOrEqual(16);
     }
+    // Storing one more op, and the rounds after it, must not rescan the stored history either.
+    await alice.submit({ updates: [{ topic: 'db', input: { statements: [{ sql: 'INSERT INTO t (id, v) VALUES (?, ?)', params: [10_000, 'y'] }] } }] } as any);
+    const one = await measuredSync(h, alice);
+    console.log('sync read cost after one op', JSON.stringify(one));
+    for (const [scope, reads] of Object.entries(one)) for (const n of reads) expect(n, `${scope} storing one op`).toBeLessThanOrEqual(64);
+    const after = await measuredSync(h, alice);
+    for (const [scope, reads] of Object.entries(after)) for (const n of reads) expect(n, `${scope} idle after a store`).toBeLessThanOrEqual(16);
   }, 600_000);
 });

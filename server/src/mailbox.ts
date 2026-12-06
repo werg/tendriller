@@ -38,6 +38,7 @@ import {
 import { participantIdentity, type Principal } from './access';
 import { asBytes, blob, type CasNodeInput } from './bytes';
 import { MAILBOX_SHARES } from './capacity';
+import { advanceTableMemo, tableMemo } from './table-memo';
 import { canWrite, reachedEpoch, type ControlState } from './control-state';
 import { notifyDiscoveryWatchers } from './discovery';
 import { notifyMcpSyncWatchers } from './publication-watch';
@@ -113,9 +114,20 @@ const TOMBSTONED: Record<Table, boolean> = { mailbox_envelopes: true, mailbox_op
 export const SPILL_MAX_BYTES = 32 * 1024 * 1024;
 const TRIMMED_KEY = 'mailbox_trimmed';
 
-function usage(t: Tendril, table: Table): { n: number; bytes: number } {
-  const row = t.db.one<{ n: number; bytes: number }>(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${BYTES_COLUMN[table]})), 0) AS bytes FROM ${table} WHERE ${LIVE[table]}`);
-  return { n: row?.n ?? 0, bytes: row?.bytes ?? 0 };
+/** The memo name of one share's live usage (`table-memo.ts`). */
+const shareMemo = (where: string, params: readonly unknown[]) => `live\u0000${where}\u0000${params.map(String).join('\u0001')}`;
+
+/**
+ * Live rows and bytes of `table` matching `where` (one quota share). The aggregate scans, and is
+ * billed for, every matching row, so it is memoized by the table's write generation and carried
+ * across each store call's own writes by its ledger (`QuotaLedger.finish`).
+ */
+function liveUsage(t: Tendril, table: Table, where: string, params: readonly unknown[]): { n: number; bytes: number } {
+  return tableMemo(t, table, shareMemo(where, params), () => {
+    const row = t.db.one<{ n: number; bytes: number }>(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${BYTES_COLUMN[table]})), 0) AS bytes FROM ${table} WHERE ${LIVE[table]} AND ${where}`, ...params);
+    return { n: row?.n ?? 0, bytes: row?.bytes ?? 0 };
+  });
 }
 
 /**
@@ -124,6 +136,7 @@ function usage(t: Tendril, table: Table): { n: number; bytes: number } {
  * enclosing pool) is evicted (spilled to the history archive).
  */
 interface Share {
+  readonly memo: string;
   readonly covers: (uploader: string) => boolean;
   readonly where: string;
   readonly params: readonly unknown[];
@@ -134,10 +147,8 @@ interface Share {
 }
 
 function share(t: Tendril, table: Table, covers: Share['covers'], where: string, params: readonly unknown[], maxItems: number, maxBytes: number): Share {
-  const column = BYTES_COLUMN[table];
-  const row = t.db.one<{ n: number; bytes: number }>(
-    `SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${column})), 0) AS bytes FROM ${table} WHERE ${LIVE[table]} AND ${where}`, ...params);
-  const result = { covers, where, params, maxItems: Math.floor(maxItems), maxBytes: Math.floor(maxBytes), usage: { n: row?.n ?? 0, bytes: row?.bytes ?? 0 } } as Share;
+  const live = liveUsage(t, table, where, params);
+  const result = { memo: shareMemo(where, params), covers, where, params, maxItems: Math.floor(maxItems), maxBytes: Math.floor(maxBytes), usage: { ...live } } as Share;
   result.evictFrom = result;
   return result;
 }
@@ -177,11 +188,17 @@ export const anonymousUploader = (uploader: string): boolean => uploader.startsW
  */
 class QuotaLedger {
   private trimmed = 0;
+  /** The table's write generation before this ledger's writes, and how many it issued since. */
+  readonly before: string;
+  writes = 0;
+  /** Rows this ledger evicted: spilled (bytes kept for the archive) or tombstoned (bytes gone). */
+  readonly evicted: { seq: number; spilled: boolean }[] = [];
   /** Bytes spilled and waiting for the archive, read on the first eviction. */
   private spilledBytes: number | null = null;
   private readonly shares: Share[];
   constructor(private readonly t: Tendril, private readonly table: Table, writer: MailboxWriter,
     maxItems: number, maxBytes: number, private readonly order = 'seq ASC') {
+    this.before = t.db.generation(table);
     this.shares = sharesOf(t, table, writer, maxItems, maxBytes);
   }
   /** Evict the oldest live row within `from` as a tombstone, or delete it (CAS). False when none is left. */
@@ -201,14 +218,18 @@ class QuotaLedger {
       if (this.spilledBytes + victim.size <= SPILL_MAX_BYTES) {
         t.db.run(`UPDATE ${table} SET spill = 1 WHERE seq = ?`, victim.seq);
         this.spilledBytes += victim.size;
+        this.evicted.push({ seq: victim.seq, spilled: true });
       } else {
         t.db.run(`UPDATE ${table} SET ${column} = X'', spill = 0 WHERE seq = ?`, victim.seq);
         this.trimmed++;
+        this.evicted.push({ seq: victim.seq, spilled: false });
       }
     } else {
       t.db.run(`DELETE FROM ${table} WHERE seq = ?`, victim.seq);
       this.trimmed++;
+      this.evicted.push({ seq: victim.seq, spilled: false });
     }
+    this.writes++;
     for (const s of this.shares) if (s.covers(victim.uploader)) { s.usage.n--; s.usage.bytes -= victim.size; }
     return true;
   }
@@ -220,11 +241,14 @@ class QuotaLedger {
     }
     return true;
   }
+  /** Account for one row of `size` bytes the caller inserts right after (one write to the table). */
   add(size: number): void {
     for (const s of this.shares) { s.usage.n++; s.usage.bytes += size; }
+    this.writes++;
   }
-  /** Record this call's evictions (same transaction). */
+  /** Record this call's evictions (same transaction) and carry the shares' usage memos across its writes. */
   finish(): void {
+    for (const s of this.shares) advanceTableMemo(this.t, this.table, s.memo, this.before, this.writes, () => ({ n: s.usage.n, bytes: s.usage.bytes }));
     if (!this.trimmed || !TOMBSTONED[this.table]) return;
     const value = this.t.db.get<Record<string, number>>(TRIMMED_KEY, {});
     this.t.db.set(TRIMMED_KEY, { ...value, [this.table]: (value[this.table] ?? 0) + this.trimmed });
@@ -233,9 +257,8 @@ class QuotaLedger {
 
 /** The private mailbox's live usage against its limits, and how many envelopes eviction trimmed (sync meta, page status). */
 export function mailboxUsage(t: Tendril): { items: number; bytes: number; maxItems: number; maxBytes: number; full: boolean; trimmed: number } {
-  // Reported in every mailbox reply: memoized until the table is written (sync-store.ts
-  // `tableShape`), since the aggregate scans, and is billed for, every envelope row.
-  const live = t.db.cached('mailbox-usage:mailbox_envelopes', () => usage(t, 'mailbox_envelopes'), ['mailbox_envelopes']);
+  // Reported in every mailbox reply: the whole-table share's memo (`liveUsage`).
+  const live = liveUsage(t, 'mailbox_envelopes', '1', []);
   return { items: live.n, bytes: live.bytes, maxItems: MAILBOX_LIMITS.items, maxBytes: MAILBOX_LIMITS.totalBytes,
     full: live.n >= MAILBOX_LIMITS.items || live.bytes >= MAILBOX_LIMITS.totalBytes * 0.98,
     trimmed: t.db.get<Record<string, number>>(TRIMMED_KEY, {}).mailbox_envelopes ?? 0 };
@@ -268,6 +291,7 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
   // group (every key group counts its epochs independently; the snapshot covers the default one).
   const groups = (state.control.topics.$keys as { groups?: Record<string, unknown> } | null)?.groups ?? {};
   const snapshotEpoch = Object.keys(groups).every(name => name === 'default') ? t.db.get<{ epoch: number } | null>('latest_snapshot', null)?.epoch ?? -1 : -1;
+  const addedSeqs: number[] = [];
   const quota = new QuotaLedger(t, 'mailbox_envelopes', writer, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes,
     snapshotEpoch >= 0 ? `(epoch < ${Math.trunc(snapshotEpoch)}) DESC, seq ASC` : 'seq ASC');
   for (const raw of raws) {
@@ -290,10 +314,13 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
     if (!foreignTarget && author !== ANONYMOUS_HEX && !canWrite(state, author)) { refuse('auth'); continue; }
     if (!quota.makeRoom(raw.byteLength)) { refuse('quota'); continue; }
     quota.add(raw.byteLength);
+    const seq = nextSeq(t);
     t.db.run('INSERT INTO mailbox_envelopes(seq, digest, op_id, epoch, author, uploader, raw, stored_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
-      nextSeq(t), digest, bytesToHex(env.opId), env.epoch, author, writer.uploader, blob(raw), now);
+      seq, digest, bytesToHex(env.opId), env.epoch, author, writer.uploader, blob(raw), now);
     added.push(digest);
+    addedSeqs.push(seq);
   }
+  advanceEnvelopeMemos(t, quota, added, addedSeqs);
   quota.finish();
   if (added.length) changed(t, true);
   return { added, known, rejected: refused.length, refused };
@@ -360,4 +387,36 @@ export function storeMailboxCas(t: Tendril, state: ControlState, nodes: readonly
 export function listMailboxCasRows(t: Tendril): Array<{ hash: string; bytes: Uint8Array }> {
   return t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM mailbox_cas ORDER BY seq')
     .map(r => ({ hash: r.hash, bytes: asBytes(r.bytes) }));
+}
+
+/** Memo names of values derived from `mailbox_envelopes` (computed in sync-store.ts and history-archive.ts). */
+export const ENVELOPE_MEMOS = Object.freeze({
+  /** Every envelope digest, tombstones included: a `FactIdSet`. */
+  ids: 'ids',
+  /** Servable envelopes (bytes kept) by digest, with their `seq`: a `Map<string, number>`. */
+  servable: 'servable',
+  /** Whether any envelope waits spilled for the history archive: a boolean. */
+  spilled: 'spilled',
+});
+
+/**
+ * Carry the envelope memos across one store call's writes (its inserts and its ledger's
+ * evictions), so the next sync request does not rebuild them by scanning the table.
+ */
+function advanceEnvelopeMemos(t: Tendril, quota: QuotaLedger, added: readonly string[], seqs: readonly number[]): void {
+  const table = 'mailbox_envelopes';
+  // Evictions keep the id (a tombstone or spilled row is still known).
+  advanceTableMemo<{ add(id: string): unknown }>(t, table, ENVELOPE_MEMOS.ids, quota.before, quota.writes, ids => {
+    for (const id of added) ids.add(id);
+    return ids;
+  });
+  advanceTableMemo<Map<string, number>>(t, table, ENVELOPE_MEMOS.servable, quota.before, quota.writes, servable => {
+    // A tombstoned row stops being servable; a spilled one keeps its bytes until the archive pass.
+    const gone = new Set(quota.evicted.filter(row => !row.spilled).map(row => row.seq));
+    if (gone.size) for (const [digest, seq] of servable) if (gone.has(seq)) servable.delete(digest);
+    added.forEach((digest, index) => servable.set(digest, seqs[index]!));
+    return servable;
+  });
+  advanceTableMemo<boolean>(t, table, ENVELOPE_MEMOS.spilled, quota.before, quota.writes,
+    spilled => spilled || quota.evicted.some(row => row.spilled));
 }

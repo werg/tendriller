@@ -170,6 +170,24 @@ export class Db {
   private reads = new Map<string, CachedRead>();
   /** SQLite rows read through this handle since construction (the platform's metered unit). */
   rowsRead = 0;
+  // Write generations: per table, bumped by every statement that wrote rows to it; `epoch` by any
+  // write of unknown target, a rollback or a cache clear. See `generation`.
+  private generations = new Map<string, number>();
+  private epoch = 0;
+
+  /**
+   * An opaque token that changes whenever `table` may have changed: after a statement wrote rows
+   * to it, a write of unknown target, a rollback or a cache clear. A value derived from the table
+   * and tagged with the token stays exact while the token is unchanged; a synchronous writer that
+   * knows its own deltas can advance such a value across its writes (`table-memo.ts`).
+   */
+  generation(table: string): string { return `${this.epoch}:${this.generations.get(table.toLowerCase()) ?? 0}`; }
+
+  private bumpGeneration(query: string): void {
+    const table = writeTarget(query);
+    if (table === null) this.epoch++;
+    else this.generations.set(table, (this.generations.get(table) ?? 0) + 1);
+  }
   private readonly sql: SqlStorage;
 
   constructor(private readonly storage: Pick<DurableObjectStorage, 'sql' | 'transactionSync'>, private readonly metadataChanged?: (key: string) => void) {
@@ -230,7 +248,7 @@ export class Db {
       try { return cursor.toArray() as T[]; }
       finally {
         this.rowsRead += cursor.rowsRead || 0;
-        if (cursor.rowsWritten) this.invalidateWrite(query);
+        if (cursor.rowsWritten) { this.bumpGeneration(query); this.invalidateWrite(query); }
       }
     } catch (error) {
       this.clearCache();
@@ -352,6 +370,7 @@ export class Db {
   }
 
   clearCache(): void {
+    this.epoch++;
     this.refreshMetadataFences();
     this.cache.clear();
     this.reads.clear();
