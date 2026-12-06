@@ -1,4 +1,5 @@
-import type { ApplicationSession, AdmissionScheduleEntry, SealsTopicState, SigningIdentity, LogGenesis, CreateLogGenesisOptions, SessionCasNode, RuntimeManifest, ApplicationOwnerExtensions } from '@chronolog/peer-session';
+import type { ConsensusContract } from '@chronolog/peer-session/settlement';
+import type { ApplicationSession, AdmissionScheduleEntry, SigningIdentity, LogGenesis, CreateLogGenesisOptions, SessionCasNode, RuntimeManifest, ApplicationOwnerExtensions } from '@chronolog/peer-session';
 import type { CreatedPageGenesis, OwnerGrant, PageAuthorityConfig, PageFuelMode, PrivateReducerSeed } from './admission.d.mts';
 
 export declare const BLUEPRINT_FORMAT: 'tendriller-page-blueprint/v2';
@@ -20,6 +21,10 @@ export interface PageBlueprint {
     readonly authorityHint: PageAuthorityConfig;
   };
   readonly interpretation: NonNullable<LogGenesis['interpretation']>;
+  readonly executionEnvironment?: LogGenesis['executionEnvironment'];
+  readonly seals?: {readonly reducers: readonly string[]; readonly paths: readonly {readonly topic: '$reducers'; readonly path: 'runtime'; readonly mode: 'frozen'}[]};
+  /** Source policy only. Import creates a new owner at epoch zero and inherits no settlement evidence. */
+  readonly consensus?: ConsensusContract;
   readonly limits: LogGenesis['limits'];
   readonly fuel: PageFuelMode;
   readonly reducers: {
@@ -60,8 +65,12 @@ export type BlueprintMigration = { readonly topic: string; readonly input: Recor
 export declare function preparePageBlueprint(blueprint: PageBlueprint, options?: {
   readonly privateLog?: boolean;
   readonly authority?: PageAuthorityConfig;
+  readonly consensus?: CreateLogGenesisOptions['consensus'] | null;
 }): {
   readonly options: Required<Pick<CreateLogGenesisOptions, 'privateLog' | 'interpretation' | 'runtime' | 'limits' | 'bundle' | 'topics'>> & {
+    readonly consensus?: CreateLogGenesisOptions['consensus'];
+    readonly executionEnvironment?: CreateLogGenesisOptions['executionEnvironment'];
+    readonly seals?: CreateLogGenesisOptions['seals'];
     readonly fuel: PageFuelMode;
     readonly authority?: PageAuthorityConfig;
     readonly privateReducerSeed?: PrivateReducerSeed;
@@ -77,10 +86,11 @@ export declare function createGenesisFromBlueprint(options: {
   readonly accounts?: readonly string[];
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
   readonly authority?: PageAuthorityConfig;
+  readonly consensus?: CreateLogGenesisOptions['consensus'] | null;
   readonly admission?: null;
   readonly privateLog?: boolean;
   readonly admissionSchedule?: readonly AdmissionScheduleEntry[];
-  readonly seals?: Partial<SealsTopicState>;
+  readonly seals?: CreateLogGenesisOptions['seals'];
   readonly fuel?: PageFuelMode;
 }): Promise<CreatedPageGenesis & {
   readonly initialMigrations: readonly BlueprintMigration[];

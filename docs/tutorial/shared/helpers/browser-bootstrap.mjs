@@ -114,7 +114,7 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     throw Object.assign(Error('A blueprint preserves its pinned topic bindings; configure new key groups after creating the page.'), { code: 'BLUEPRINT_GROUPS_UNSUPPORTED' });
   }
   const prepared = bp ? preparePageBlueprint(bp, {
-    privateLog: configuration.privateLog, authority: authority ?? configuration.authority,
+    privateLog: configuration.privateLog, authority: authority ?? configuration.authority, consensus: configuration.consensus,
   }) : null;
   const effectiveImports = imports ?? configuration.imports;
   const effectiveTopics = prepared?.options.topics ?? topics ?? configuration.topics;
@@ -136,10 +136,11 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     identity: device.identity,
     wrapKey,
     peers,
+    wasmModule:await wasmModule,
     applicationId: configuration.applicationId,
     ...(prepared?.options ?? {
       imports: effectiveImports, topics: effectiveTopics,
-      interpretation: configuration.interpretation, runtime: configuration.runtime,
+      interpretation: configuration.interpretation, executionEnvironment: configuration.executionEnvironment, runtime: configuration.runtime, consensus: configuration.consensus,
       privateLog: configuration.privateLog,
     }),
     ...(configuration.groups && {prepareInitialReducers: async () => {

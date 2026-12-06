@@ -1028,6 +1028,11 @@ function genesisFlags(flags) {
   else if (flags.authority === 'multisig') out.authority = { mode: 'multisig', signers: String(flags.signers ?? '').split(',').filter(Boolean), ...(flags.threshold ? { threshold: Number(flags.threshold) } : {}) };
   else if (flags.authority !== undefined && flags.authority !== 'attested') throw invalid('Choose --authority attested, multisig or open');
   if (flags['admission-schedule'] !== undefined) { const value = json('admission-schedule'); out.admissionSchedule = Array.isArray(value) ? value : [{ effectiveAfterMs: 0, policy: value }]; }
+  if (flags.consensus !== undefined) out.consensus = json('consensus');
+  if (flags['execution-environment'] !== undefined) {
+    if (!['open', 'on-log'].includes(flags['execution-environment'])) throw invalid('--execution-environment takes open or on-log');
+    out.executionEnvironment = flags['execution-environment'];
+  }
   if (flags.seals !== undefined) out.seals = json('seals');
   if (flags['signal-policy'] !== undefined) out.signalPolicy = flags['signal-policy'];
   if (flags['min-client-version'] !== undefined) out.minClientVersion = flags['min-client-version'];

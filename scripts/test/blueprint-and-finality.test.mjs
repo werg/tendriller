@@ -4,7 +4,10 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApplicationSession, openApplicationDevice } from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { MemoryBytesStore, computeCasHash } from '@chronolog/peer-session/kernel';
+import { signSettlementStatement } from '@chronolog/peer-session/settlement';
+import { createSessionEffects, effectPayloadDigest, effectReleaseProgram } from '@chronolog/peer-session/effects';
+import { certifiedEffect } from '../../collaboration/test/effects-fixture.mjs';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
 import {
   BLUEPRINT_FORMAT,
@@ -188,9 +191,11 @@ test('public blueprint preserves interpreter export, config, transitive reexport
     const dependency = blueprint.reducers.imports['@app/order-leaf'].slice('cas:sha256-'.length);
     omitted.reducers.casModules = omitted.reducers.casModules.filter(node => node.hash !== dependency);
     assert.throws(() => validatePageBlueprint(omitted), { code: 'BLUEPRINT_DEPENDENCY_MISSING' });
-    assert.throws(() => preparePageBlueprint(blueprint, { privateLog: true }), { code: 'UNSUPPORTED_INTERPRETATION_SCOPE' });
-    await assert.rejects(createGenesisFromBlueprint({ blueprint, identity: targetDevice.identity,
-      wrapKey: targetDevice.wrapKey.publicKey, admission: null, privateLog: true }), { code: 'UNSUPPORTED_INTERPRETATION_SCOPE' });
+    assert.doesNotThrow(() => preparePageBlueprint(blueprint, { privateLog: true }));
+    const privateCopy = await createGenesisFromBlueprint({ blueprint, identity: targetDevice.identity,
+      wrapKey: targetDevice.wrapKey.publicKey, admission: null, privateLog: true });
+    assert.equal(privateCopy.genesis.privateLog, true);
+    assert.deepEqual(privateCopy.genesis.interpretation, original.genesis.interpretation);
     const copied = await createGenesisFromBlueprint({ blueprint, identity: targetDevice.identity,
       wrapKey: targetDevice.wrapKey.publicKey, admission: null });
     assert.notEqual(copied.logId, original.logId);
@@ -205,18 +210,45 @@ test('public blueprint preserves interpreter export, config, transitive reexport
   }
 });
 
-test('private page factory rejects custom interpretation without changing the requested privacy', async () => {
-  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+test('private custom interpretation keeps its application scope private and round-trips exact executable source', async () => {
+  const author = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const recipient = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const hostDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  let source, target, blind;
   try {
-    for (const options of [{}, { privateLog: true }, { privateLog: true, privateReducers: true }]) {
-      await assert.rejects(createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
-        admission: null, imports: ORDER_IMPORTS, interpretation: ORDER_BINDING,
-        topics: { values: { module: '@app/values' } }, ...options }), { code: 'UNSUPPORTED_INTERPRETATION_SCOPE' });
-    }
-    const canonical = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
-      admission: null, privateLog: true, interpretation: { module: 'chronolog/interpretation', export: 'chronological' } });
-    assert.equal(canonical.genesis.privateLog, true);
-  } finally { await device.close(); }
+    const original = await createPageGenesis({ identity: author.identity, wrapKey: author.wrapKey.publicKey,
+      privateReducers: true, admission: null, imports: ORDER_IMPORTS, interpretation: ORDER_BINDING,
+      topics: { values: { module: '@app/values' } } });
+    assert.equal(original.genesis.privateLog, true);
+    source = await createApplicationSession({ device: author, genesis: original.genesisBytes,
+      casNodes: original.casNodes, epochKeys: new Map([[0, original.epoch0Key]]) });
+    await installPrivateReducers(source, original.privateReducerSeed);
+    const exercise = async session => {
+      for (const [value, authorTimestampMs] of [[1, 10n], [2, 20n]]) {
+        const operation = await session.submit({ operationId: `value-${value}`, authorTimestampMs,
+          updates: [{ topic: 'values', input: { command: 'append', arguments: { value } } }] });
+        assert.equal((await operation.materialized()).outcome, 'accepted');
+      }
+      assert.deepEqual((await session.query('values', {})).value, { values: [2, 1], label: 'custom:pinned' });
+    };
+    await exercise(source);
+    blind = await createApplicationSession({ device: hostDevice, genesis: original.genesisBytes,
+      casNodes: original.casNodes.filter(node => node.partition === 'public'), blindHostMode: true });
+    await blind.mergeFacts(await source.exportFacts({ includePrivateCas: false }));
+    assert.equal(blind.topic('values'), null);
+    await assert.rejects(exportPageBlueprint(source), { code: 'BLUEPRINT_PRIVATE_PROGRAMS' });
+    const blueprint = await exportPageBlueprint(source, { includePrivatePrograms: true });
+    assert.deepEqual(blueprint.interpretation, original.genesis.interpretation);
+    assert.equal(blueprint.meta.privateLog, true);
+    const copied = await createGenesisFromBlueprint({ blueprint, identity: recipient.identity,
+      wrapKey: recipient.wrapKey.publicKey, admission: null });
+    assert.equal(copied.genesis.privateLog, true);
+    assert.deepEqual(copied.genesis.interpretation, original.genesis.interpretation);
+    target = await createApplicationSession({ device: recipient, genesis: copied.genesisBytes,
+      casNodes: copied.casNodes, epochKeys: new Map([[0, copied.epoch0Key]]) });
+    await installPrivateReducers(target, copied.privateReducerSeed);
+    await exercise(target);
+  } finally { await blind?.close(); await target?.close(); await source?.close(); await hostDevice.close(); await recipient.close(); await author.close(); }
 });
 
 
@@ -276,7 +308,7 @@ test('authority-enabled pages require an explicit governance composition instead
   try {
     const created = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
       privateLog: true, admission: null,
-      nativeAuthority: { format: 'chronolog-authority/v1', controllers: [device.identity.publicKey], threshold: 1 },
+      authorityPolicy: { format: 'chronolog-authority/v1', controllers: [device.identity.publicKey], threshold: 1 },
     });
     session = await createApplicationSession({ device, genesis: created.genesisBytes,
       casNodes: created.casNodes, epochKeys: new Map([[0, created.epoch0Key]]) });
@@ -286,4 +318,169 @@ test('authority-enabled pages require an explicit governance composition instead
       });
     }
   } finally { await session?.close(); await device.close(); }
+});
+
+
+test('a blueprint recreates the current source settlement policy on a fresh owner without inheriting evidence', async () => {
+  const devices=await Promise.all([0,1].map(()=>openApplicationDevice({store:new MemoryBytesStore(),create:true})));
+  let source,target;
+  try {
+    const created=await createPageGenesis({identity:devices[0].identity,wrapKey:devices[0].wrapKey.publicKey,privateLog:false,executionEnvironment:'on-log',admission:null,
+      consensus:{scope:'log',members:[devices[0].identity.publicKey],threshold:1},
+      imports:{'app/value':'export default {reduce(state,tx){return {ok:true,state:tx.payload.value}},query(state){return state}}'},
+      topics:{value:{module:'app/value'}}});
+    source=await createApplicationSession({device:devices[0],genesis:created.genesisBytes,casNodes:created.casNodes});
+    await (await source.submit({authorTimestampMs:10n,updates:[{topic:'value',input:{value:7}}]})).materialized();
+    const prepared=await source.admission.prepareSettlement({throughMs:10});assert.equal(prepared.kind,'prepared');
+    const signature=await signSettlementStatement(prepared.statement,devices[0].identity.privateKey);
+    const evidence={kind:'settlement',payload:prepared.statement,data:{commit:{signatures:[signature]},readiness:null}};
+    await source.admission.submitEvidence([evidence]);
+    const bp=await exportPageBlueprint(source,{includeSchema:false,includePublication:false});
+    assert.deepEqual(bp.consensus,source.admission.consensus().contract);
+    assert.equal(bp.executionEnvironment,'on-log');
+    assert.ok(!JSON.stringify(bp).includes(signature.signature),'a policy blueprint never copies old settlement signatures');
+    const fresh=await createGenesisFromBlueprint({blueprint:bp,identity:devices[1].identity,wrapKey:devices[1].wrapKey.publicKey,admission:null});
+    assert.notEqual(fresh.logId,created.logId);
+    target=await createApplicationSession({device:devices[1],genesis:fresh.genesisBytes,casNodes:fresh.casNodes});
+    assert.equal(target.admission.consensus().contract.epoch,0);
+    assert.deepEqual(target.admission.consensus().contract.config,bp.consensus.config);
+    assert.equal(target.admission.consensus().frontier,null);
+    await target.admission.submitEvidence([evidence]);
+    assert.equal(target.admission.consensus().frontier,null,'an old-owner certificate cannot settle the new page');
+    assert.equal((await target.query('value',null)).value,null);
+    const changed=preparePageBlueprint(bp,{consensus:{scope:'log',members:[devices[1].identity.publicKey],threshold:1}});
+    assert.deepEqual(changed.options.consensus.members,[devices[1].identity.publicKey]);
+  } finally {await source?.close();await target?.close();await Promise.all(devices.map(device=>device.close()));}
+});
+
+test('custom public consensus code retains its exact transitive closure beside private programs and requires an explicit new-owner policy', async () => {
+  const device=await openApplicationDevice({store:new MemoryBytesStore(),create:true});let source;
+  try {
+    const verifier="export { default } from '@verify/check';";
+    const check="import {verifyMLDSA65,canonicalJson} from 'chronolog:crypto'; export default {query(config,input){ const s=input.proof?.signatures?.[0];return {valid:!!s&&s.signer===config.key&&verifyMLDSA65(s.signer,canonicalJson(['chronolog/input-settlement-signature/v1',input.phase,input.statement]),s.signature)};}};";
+    const policyBytes=new TextEncoder().encode('DECLARED_PUBLIC_POLICY_RESOURCE'),policyHash=computeCasHash(policyBytes);
+    const contract={format:'chronolog-consensus-contract/v1',epoch:0,scope:'log',verifier:{module:'cas:sha256-'+computeCasHash(new TextEncoder().encode(verifier)),export:'default'},config:{key:device.identity.publicKey,externalPolicy:'retained-origin',resource:'cas:sha256-'+policyHash}};
+    const created=await createPageGenesis({identity:device.identity,wrapKey:device.wrapKey.publicKey,privateLog:true,privateReducers:true,admission:null,
+      consensus:contract,bundle:{imports:{},casNodes:[{hash:policyHash,bytes:policyBytes,partition:'public'}]},imports:{'@verify/root':verifier,'@verify/check':check,'@private/app':'export default {reduce(s){return {ok:true,state:s}},query(s){return s}}'},
+      topics:{privateValue:{module:'@private/app'}}});
+    assert.ok(created.genesis.initialTopics.$reducers.imports['@verify/check']);
+    assert.equal(created.genesis.initialTopics.$reducers.imports['@private/app'],undefined);
+    source=await createApplicationSession({device,genesis:created.genesisBytes,casNodes:created.casNodes,epochKeys:new Map([[0,created.epoch0Key]])});
+    await installPrivateReducers(source,created.privateReducerSeed);
+    const bp=await exportPageBlueprint(source,{includePrivatePrograms:true,includeSchema:false,includePublication:false});
+    assert.deepEqual(bp.consensus,contract);
+    assert.equal(new TextDecoder().decode(validatePageBlueprint(bp).moduleBytesByHash.get(policyHash)),'DECLARED_PUBLIC_POLICY_RESOURCE');
+    assert.ok(bp.reducers.imports['@verify/check']);
+    assert.throws(()=>preparePageBlueprint(bp),error=>error.code==='BLUEPRINT_CONSENSUS_POLICY_REQUIRED');
+    const explicit=preparePageBlueprint(bp,{consensus:{scope:'log',members:[device.identity.publicKey],threshold:1}});
+    assert.equal(explicit.options.consensus.threshold,1);
+    const missing=structuredClone(bp);missing.reducers.casModules=missing.reducers.casModules.filter(node=>node.hash!==contract.verifier.module.slice(11));
+    assert.throws(()=>validatePageBlueprint(missing),error=>error.code==='BLUEPRINT_DEPENDENCY_MISSING');
+    const missingPolicy=structuredClone(bp);missingPolicy.reducers.casModules=missingPolicy.reducers.casModules.filter(node=>node.hash!==policyHash);
+    assert.throws(()=>validatePageBlueprint(missingPolicy),{code:'BLUEPRINT_DEPENDENCY_MISSING'});
+  } finally {await source?.close();await device.close();}
+});
+
+
+test('a blueprint preserves sealed release code and empty initialization while starting a fresh effect history',async t=>{
+  const original=await certifiedEffect(t),device=await openApplicationDevice({store:new MemoryBytesStore(),create:true});let target;
+  t.after(async()=>{await target?.close();await device.close();});
+  const bp=await exportPageBlueprint(original.session,{includeSchema:false,includePublication:false});
+  assert.deepEqual(bp.seals,{reducers:['effects'],paths:[{topic:'$reducers',path:'runtime',mode:'frozen'}]});
+  assert.equal(bp.executionEnvironment,'on-log');
+  const fresh=await createGenesisFromBlueprint({blueprint:bp,identity:device.identity,wrapKey:device.wrapKey.publicKey,admission:null,
+    consensus:{scope:'log',members:[device.identity.publicKey],threshold:1}});
+  assert.equal(fresh.genesis.initialTopics.$seals.reducers.effects,true);
+  assert.equal(fresh.genesis.initialTopics.$seals.paths.$reducers.runtime,'frozen');
+  assert.equal(fresh.genesis.executionEnvironment,'on-log');
+  target=await createApplicationSession({device,genesis:fresh.genesisBytes,casNodes:fresh.casNodes});
+  assert.equal((await target.query('effects:release',{effectId:original.release.record.effectId})).value,null);
+  await (await target.command('payment:pay',{amount:23},{authorTimestampMs:10n})).materialized();
+  const intention=target.readEvents({topics:['payment']}).events.at(-1),effects=createSessionEffects(target);
+  assert.equal((await (await effects.request({effectId:intention.id,payloadDigest:effectPayloadDigest(intention.payload),destination:'provider'},{authorTimestampMs:20n})).materialized()).outcome,'accepted');
+  const prepared=await target.admission.prepareSettlement({throughMs:20});assert.equal(prepared.kind,'prepared');
+  const signature=await signSettlementStatement(prepared.statement,device.identity.privateKey);
+  await target.admission.submitEvidence([{kind:'settlement',payload:prepared.statement,data:{commit:{signatures:[signature]},readiness:null}}]);
+  const released=await effects.release(intention.id);assert.equal(released.kind,'released');assert.deepEqual(released.release.record.payload,{amount:23});
+  const altered=structuredClone(bp);altered.seals.paths.push({topic:'payment',path:'amount',mode:'frozen'});
+  assert.throws(()=>validatePageBlueprint(altered),{code:'BLUEPRINT_INVALID'});
+});
+
+test('a state-dependent public seal cannot silently disappear from an empty blueprint',async()=>{
+  const device=await openApplicationDevice({store:new MemoryBytesStore(),create:true});let session;
+  try{
+    const created=await createPageGenesis({identity:device.identity,wrapKey:device.wrapKey.publicKey,privateLog:false,admission:null,
+      imports:{'app/value':'export default {reduce(state){return {ok:true,state}},query(state){return state}}'},
+      topics:{value:{module:'app/value',initialState:{limit:7}}},seals:{reducers:['value'],paths:[{topic:'value',path:'limit',mode:'frozen'}]}});
+    session=await createApplicationSession({device,genesis:created.genesisBytes,casNodes:created.casNodes});
+    await assert.rejects(exportPageBlueprint(session,{includeSchema:false,includePublication:false}),{code:'BLUEPRINT_POLICIES_UNSUPPORTED'});
+  }finally{await session?.close();await device.close();}
+});
+
+test('createPageGenesis with privateLog and privateReducers keeps sealed effectReleaseProgram public and operational', async () => {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  let session;
+  try {
+    const paymentSource = [
+      "import { defineReducer } from 'chronolog/reducer';",
+      'export default defineReducer({initialState:null,',
+      "commands:{pay:{input:{type:'object',properties:{amount:{type:'integer'}},required:['amount']},",
+      "run(state,args,tx,ctx){return{state:{id:ctx.effectId('payment'),topic:'payment',payload:args},",
+      "events:[{slot:'payment',topic:'payment',payload:args}]};}}},",
+      "queries:{intention:{input:{type:'object',properties:{effectId:{type:'string'}},required:['effectId']},run(state,input){return state?.id===input.effectId?state:null;}}}});",
+    ].join('\n');
+    const fx = effectReleaseProgram({
+      format: 'chronolog-effect-program/v1',
+      source: { topic: 'payment', query: 'intention' },
+      capability: 'administrator',
+      destinations: ['provider'],
+    });
+    const created = await createPageGenesis({
+      identity: device.identity,
+      wrapKey: device.wrapKey.publicKey,
+      privateLog: true,
+      privateReducers: true,
+      executionEnvironment: 'on-log',
+      admission: null,
+      consensus: { scope: 'log', members: [device.identity.publicKey], threshold: 1 },
+      imports: { 'app/payment': paymentSource, ...fx.imports },
+      topics: { payment: { module: 'app/payment' }, ...fx.topics },
+      seals: fx.seals,
+    });
+    assert.ok(created.genesis.initialTopics.$reducers.topics.effects, 'effectReleaseProgram topic stays in public genesis');
+    assert.equal(created.genesis.initialTopics.$reducers.topics.payment, undefined, 'app topic stays private');
+    assert.equal(created.genesis.initialTopics.$seals.reducers.effects, true, 'effectReleaseProgram seal stays public');
+    assert.equal(created.genesis.initialTopics.$seals.paths.$reducers.runtime, 'frozen');
+    session = await createApplicationSession({
+      device,
+      genesis: created.genesisBytes,
+      casNodes: created.casNodes,
+      epochKeys: new Map([[0, created.epoch0Key]]),
+    });
+    await installPrivateReducers(session, created.privateReducerSeed);
+    const base = BigInt(Date.now()) + 1000n;
+    const payOp = await session.command('payment:pay', { amount: 42 }, { authorTimestampMs: base });
+    assert.equal((await payOp.materialized()).outcome, 'accepted');
+    const intention = session.readEvents({ topics: ['payment'] }).events.at(-1);
+    const effects = createSessionEffects(session);
+    const reqOp = await effects.request(
+      { effectId: intention.id, payloadDigest: effectPayloadDigest(intention.payload), destination: 'provider' },
+      { authorTimestampMs: base + 10n },
+    );
+    assert.equal((await reqOp.materialized()).outcome, 'accepted');
+    const prepared = await session.admission.prepareSettlement({ throughMs: Number(base + 10n) });
+    assert.equal(prepared.kind, 'prepared');
+    const signature = await signSettlementStatement(prepared.statement, device.identity.privateKey);
+    await session.admission.submitEvidence([{
+      kind: 'settlement',
+      payload: prepared.statement,
+      data: { commit: { signatures: [signature] }, readiness: null },
+    }]);
+    const released = await effects.release(intention.id);
+    assert.equal(released.kind, 'released');
+    assert.deepEqual(released.release.record.payload, { amount: 42 });
+  } finally {
+    await session?.close();
+    await device.close();
+  }
 });

@@ -136,11 +136,15 @@ acknowledgement have explicit commands and fences.
 Use `inspect(interactionId)` after a lost response, `waitForOutcome` for a
 cancellable observation, and the returned full `operation` for exact journal
 inspection (`stored`, `materialized()`, `retained()` and `finalized()` are
-independent; `finalized()` fails as unsupported under the default `open` history schedule). Cancelling the waiter does not call task cancellation. A completed
-provider receipt is retained by `createSqliteEffectJournal` outside application
-history; `createEffectDispatcher` admits one original effect identity and requires
-reconciliation for uncertain dispatch. The provider integration supplies fresh
-authorization and its real idempotency/reconciliation behavior.
+independent; `finalized()` fails as unsupported under the default `open` history schedule). Cancelling the waiter does not call task cancellation. Irreversible work uses the optional `@tendriller/core/collaboration/effects`
+module. An ordinary pinned release command binds one reviewed intention and
+payload. The same source log's settlement path must cover that accepted decision
+under a qualified stable interpretation before the dispatcher receives a release
+handle. Custom retrospective meaning remains unsupported for irreversible release;
+input membership alone is insufficient. The dispatcher retains delivery attempts
+and receipts outside application rollback, reconciles the original idempotency
+key, and preserves unknown outcomes. The provider's explicit deduplication contract
+determines whether retrying an uncertain request is safe.
 
 ## Bounded reads
 

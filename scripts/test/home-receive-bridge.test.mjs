@@ -24,7 +24,7 @@ test('Home replaces interrupted bridges, supports peerless device admission and 
   const {createPhysicalSession}=await import('../../collaboration/test/physical-fixture.mjs');
   const {prepareHomeBridge}=await import('../../session/home-sharing.mjs');
   const domain=await import('../../docs/tutorial/templates/home/domain.mjs');
-  const home=await createPhysicalSession({nativeAuthority:true,definition:domain.definition,imports:{'app/home':domain.imports['app/home']},topics:{home:domain.topics.home}});
+  const home=await createPhysicalSession({authorityPolicy:true,definition:domain.definition,imports:{'app/home':domain.imports['app/home']},topics:{home:domain.topics.home}});
   const w=await keyringWorld();
   try {
     await home.groups.create({topics:{homeAccess:domain.topics.homeAccess},imports:{'app/home-access':domain.imports['app/home-access']},memberPolicy:{members:['owner'],agents:false},members:[home.identity.publicKey]});

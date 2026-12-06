@@ -264,7 +264,7 @@ Home declares `homeGovernance` alongside its domain bindings. Browser and CLI in
 
 ## Pinned interpretation and portable blueprints
 
-Public pages may choose a pinned interpretation with `createPageGenesis({ privateLog: false, interpretation: { module, export, config }, imports })`; `openPageGenesis`, agent initialization, and browser configuration pass the same contract through. The interpreter derives command selection, execution order, and immutable `ctx.views` from the exact authenticated input cut. Its code, named export, configuration, and genesis import bindings are part of the page's identity. Private pages use the exact canonical chronological interpreter or its qualified standard authority composition; requesting another custom interpreter fails with `UNSUPPORTED_INTERPRETATION_SCOPE` without changing privacy.
+Pages may choose a pinned interpretation with `createPageGenesis({ privateLog: false, interpretation: { module, export, config }, imports })`; `openPageGenesis`, agent initialization, and browser configuration pass the same contract through. The interpreter derives command selection, execution order, and immutable `ctx.views` from the exact authenticated input cut. Its code, named export, configuration, and genesis import bindings are part of the page's identity. On private pages, the interpreter receives only facts for its authorized application scope. Its context remains isolated from other private groups and from public control; blind hosts execute the public control view without learning private application history.
 
 `exportPageBlueprint(session)` captures public application code, the interpreter's complete static dependency graph, runtime manifest, execution limits, and optional empty SQL schema/RLS at one verified revision. The v2 format retains canonical CAS nodes, including reached standard modules and package dependencies. It carries no application rows, signed operations, admission roster, or encryption keys. A page with hidden program bindings refuses export by default. Choose **Include private source and configuration** in the Forks and branches panel, pass `includePrivatePrograms: true` to the SDK, or use CLI `--include-private-programs` to intentionally share those programs. Source and configuration can themselves contain secrets; review the resulting file before sharing it. Import preserves the original public/private placement of code, bindings, and imports. An imported blueprint creates a fresh log with a new creator and keys while preserving the pinned program bindings. An interpreter and current application that bind the same alias to different code must first use separately packaged dependencies; the exporter reports that conflict instead of choosing one version.
 
@@ -275,3 +275,82 @@ Browser-first creation and `createGenesisFromBlueprint` use the same `preparePag
 The default local-first interpretation orders by `(signed authorTimestampMs, author, opId)`; other interpretations pin their own selection and ordering rules. A new exact input cut can revise later SQL outcomes, balances, or schema. Always render from coherent snapshots (`createLiveView` / `session.query`) and keep local drafts separate (`createViewStore`).
 
 For optimistic concurrency, `createGuardedTx(session, options)` records what a command read and submits the operation with those assumptions: `readRow` / `readSql` / `readQuery` capture `row_matches` / `based_on_row` assumptions, `requireTopicUnchanged(topic)`, `requireOwnHistory()` and `requireOp(opId, kind)` add explicit ones, and `addSqlPrecondition` / `addSqlPostcondition` attach SQL checks. When a late earlier operation invalidates an assumption, the guarded operation rejects without committing mutations, or accepts an explicit conflict-recording alternative with `onFailed: 'record_conflict'`. Every replica evaluates the same chosen alternative.
+
+## Optional source settlement and external effects
+
+Pages remain eventually consistent unless their creator explicitly supplies a
+`consensus` contract at genesis (`--consensus <json>`) or activates one monotonically
+after genesis via `session.admission.activateConsensus(seed)` (write-once in `$admission`;
+cannot be downgraded or removed once active). The standard configuration is
+`{scope:'log', members:[publicKey], threshold:1}` for a deliberately selected single
+authority; a larger committee or a custom pinned verifier belongs to the same
+admission and evidence path. It does not create another application owner or another
+history. Local saves and ordinary views do not wait for settlement.
+
+Use **`$admission.schedule`** when you only want periodic author-time checkpoints
+(`signed-frontier`, `member-quorum`, `optimistic-challenge`, etc.). Use **`consensus` +
+`executionEnvironment: 'on-log'`** when you need continuous input settlement (via a
+Raft/BFT driver or quorum certificates), `session.settledReadView()`, or prefix-stable
+irreversible external effects (`effectReleaseProgram` + `createSessionEffects` +
+`createEffectDispatcher` from `@tendriller/core/collaboration/effects`).
+
+```js
+// 1. Sealed external effect release (works with privateLog: true, privateReducers: true):
+import { effectReleaseProgram, createSessionEffects, createEffectDispatcher } from '@tendriller/core/collaboration/effects';
+const fx = effectReleaseProgram({
+  format: 'chronolog-effect-program/v1',
+  source: { topic: 'orders', query: 'approvedPayout' },
+  capability: 'administrator',
+  destinations: ['provider'],
+});
+// Pass { ...fx, executionEnvironment: 'on-log', consensus } to createPageGenesis / domain.mjs.
+// At runtime, read only after prefix-stable settlement:
+const settled = await session.settledReadView();
+if (settled.kind === 'settled') {
+  try {
+    if (settled.capture.stability === 'prefix') {
+      const check = await createSessionEffects(session).release(effectId);
+      if (check.kind === 'released') await dispatcher.execute({ release: check.release });
+    }
+  } finally {
+    await settled.capture.close();
+  }
+}
+
+// 2. Post-genesis consensus activation (monotonic, write-once in $admission):
+await (await session.admission.activateConsensus({
+  scope: 'log',
+  members: [validatorA, validatorB, validatorC],
+  threshold: 2,
+})).materialized();
+
+// 3. Replayable query witness & multi-owner ApplicationSpace:
+// const witness = await session.createWitness({ queries: [{ topic: 'orders', input: { sql: 'SELECT ...' } }] });
+// await verifyExecutionWitness(witness, { genesis: session.genesisBytes, queries });
+// const space = defineApplicationSpace({ directory: ..., owners: { orders, billing } });
+```
+
+A settled input set alone does not make arbitrary retrospective application meaning
+irreversible. External effects use a normal pinned release command and then the
+source's qualified settled view. The optional effects helper requires immutable
+`executionEnvironment: 'on-log'`, its sealed program and runtime (which `createPageGenesis`
+keeps in public genesis automatically even when `privateReducers: true`), a reviewed payload,
+and the accepted release operation. That genesis restriction permanently prevents
+foreign observations or key-exposure context from changing a settled old command.
+Dependency-capable logs remain supported and report membership settlement only.
+A custom interpreter that can reinterpret an old effect remains unsupported for
+this release mode. Provider receipt lookup and a durable duplicate key are still
+necessary after process or network loss.
+
+Blueprints carry the current consensus verifier, configuration and complete public
+code closure, while leaving its certificates and past decisions behind. A standard
+quorum policy can initialize a fresh owner at epoch zero; old signatures bind the
+old log and cannot settle the new one. Pass an explicit `consensus` override when
+choosing a new committee. A custom verifier may encode assumptions about its old
+owner or epoch, so importing it requires an explicit new-owner policy (or use a
+participant fork to preserve the original governance).
+
+Blueprints also preserve the immutable execution environment and portable public
+program/runtime seals. They refuse state-dependent or control-governance seals
+that an empty new owner cannot reproduce; use a participant fork or an explicitly
+governed template for those cases.

@@ -82,7 +82,7 @@ test('Home first-device grant is usable at one signature, retained on reopen, an
       const first=await openApplicationDevice({store:new MemoryBytesStore(),create:true}),second=await openApplicationDevice({store:new MemoryBytesStore(),create:true});
       devices.push(first,second);
       const created=await createPageGenesis({identity:first.identity,wrapKey:first.wrapKey.publicKey,hostKey:host.publicKey,
-        nativeAuthority:{format:'chronolog-authority/v1',controllers:[first.identity.publicKey,second.identity.publicKey].sort(),threshold},
+        authorityPolicy:{format:'chronolog-authority/v1',controllers:[first.identity.publicKey,second.identity.publicKey].sort(),threshold},
         outbox:{format:'chronolog-outbox/v1',authority:'self',channels:['invitations','messages']}});
       const opts={definition:defineApplication({id:'home-bootstrap',version:'1',commands:{},queries:{}}),genesis:created.genesisBytes,casNodes:created.casNodes,epochKeys:new Map([[0,created.epoch0Key]])};
       const session=await createApplicationSession({device:first,...opts});sessions.push(session);

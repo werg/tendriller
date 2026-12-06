@@ -119,7 +119,7 @@ export const OWNER_OPERATION_OPTIONS = Object.freeze({
   prepareInvitation: null, acceptInvitation: null, revokeInvitation: null,
   prepareReceiveBridge: null, openReceiveBridge: null, acceptReceiveBridge: null, revokeReceiveBridge: null,
   'groups.create': 0, 'groups.rotate': 1, 'groups.addMember': 2, 'groups.removeMember': 2, 'groups.setPolicy': 2, 'groups.reconcile': 0,
-  'admission.schedulePolicy': 0, 'admission.pinCheckpoint': 0,
+  'admission.schedulePolicy': 0, 'admission.pinCheckpoint': 0, 'admission.activateConsensus': 1,
   'authority.endorse': 0, 'authority.join': 0, 'authority.trust': null,
   'outbox.send': 0, 'outbox.sendToGroup': 0, 'outbox.retry': null,
   'observations.connect': null, 'observations.disconnect': null, 'observations.defineExport': null, 'observations.withdrawExport': null,
@@ -735,85 +735,4 @@ export async function connectOrStartNativeSession({
       if (refreshed && KEY.test(refreshed.token)) localBinding = refreshed;
     }
   }
-}
-
-/** Provider effect receipts are durable independently of recoverable application history.
- * A transaction never awaits network work, and retained uncertainty never causes replay. */
-export async function createSqliteEffectJournal({ path, applicationId, providerId, maxRecords = 10_000, maxRecordBytes = 131_072 } = {}) {
-  identifier(applicationId); identifier(providerId);
-  maxRecords = bounded(maxRecords, 10_000, 1_000_000); maxRecordBytes = bounded(maxRecordBytes, 131_072, 1_048_576);
-  const filename = resolve(path), root = dirname(filename);
-  await mkdir(root, { recursive: true, mode: 0o700 }); await privatePath(root, 'directory', 0o700);
-  try { const file = await open(filename, 'wx', 0o600); await file.close(); }
-  catch (error) { if (error.code !== 'EEXIST') throw error; }
-  await privatePath(filename, 'file', 0o600);
-  const { DatabaseSync } = await import('node:sqlite');
-  const database = new DatabaseSync(filename), scope = canonicalJson({ applicationId, providerId, version: 1 });
-  let closed = false;
-  const held = () => { if (closed) throw failure('EFFECT_JOURNAL_CLOSED'); };
-  const atomic = update => {
-    held(); let begun = false;
-    try {
-      database.exec('BEGIN IMMEDIATE'); begun = true;
-      const result = update(); database.exec('COMMIT'); return result;
-    } catch (error) {
-      if (begun) database.exec('ROLLBACK');
-      if (/database is (?:locked|busy)/iu.test(error.message)) throw failure('EFFECT_JOURNAL_BUSY', 'Retry journal admission using the same effect identity.');
-      throw error;
-    }
-  };
-  const idempotencyKey = effectId => 'effect_' + digest(scope + ':' + identifier(effectId));
-  try {
-    const tables = database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
-    if (tables.some(row => !['effect_journal', 'effects'].includes(row.name))) throw failure('EFFECT_JOURNAL_SEPARATE_STORE_REQUIRED');
-    database.exec('PRAGMA busy_timeout=0; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF');
-    atomic(() => {
-      database.exec('CREATE TABLE IF NOT EXISTS effect_journal(singleton INTEGER PRIMARY KEY CHECK(singleton=1),scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS effects(id TEXT PRIMARY KEY,record TEXT NOT NULL,revision INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)');
-      const retained = database.prepare('SELECT scope FROM effect_journal WHERE singleton=1').get();
-      if (retained && retained.scope !== scope) throw failure('EFFECT_JOURNAL_SCOPE_CHANGED');
-      if (!retained) database.prepare('INSERT INTO effect_journal(singleton,scope) VALUES(1,?)').run(scope);
-    });
-    const parent = await open(root, 'r');
-    try { await parent.sync(); } finally { await parent.close(); }
-    return Object.freeze({
-      applicationId, providerId, idempotencyKey,
-      async transact(effectId, update) {
-        identifier(effectId); if (typeof update !== 'function') throw failure('EFFECT_JOURNAL_UPDATE_REQUIRED');
-        return atomic(() => {
-          const retained = database.prepare('SELECT record FROM effects WHERE id=?').get(effectId);
-          const previous = retained ? JSON.parse(retained.record) : undefined;
-          const result = update(previous === undefined ? undefined : structuredClone(previous));
-          if (result?.then) throw failure('EFFECT_JOURNAL_ASYNC_UPDATE', 'Finish provider I/O outside the journal transaction.');
-          if (!result || typeof result !== 'object' || !result.record || result.record.effectId !== effectId ||
-              !['dispatching', 'outcomeUnknown', 'completed'].includes(result.record.status)) throw failure('EFFECT_JOURNAL_RECORD_INVALID');
-          const record = { ...result.record, idempotencyKey: idempotencyKey(effectId) };
-          if (result.record.idempotencyKey !== undefined && result.record.idempotencyKey !== record.idempotencyKey)
-            throw failure('EFFECT_ID_CONFLICT');
-          if (previous && (previous.payload !== record.payload || canonicalJson(previous.fence) !== canonicalJson(record.fence)))
-            throw failure('EFFECT_ID_CONFLICT');
-          if (previous?.status === 'completed' && (record.status !== 'completed' || canonicalJson(previous.receipt) !== canonicalJson(record.receipt)))
-            throw failure('EFFECT_RECEIPT_CONFLICT');
-          const encoded = canonicalJson(record, maxRecordBytes), now = Date.now();
-          if (!retained && Number(database.prepare('SELECT COUNT(*) AS count FROM effects').get().count) >= maxRecords)
-            throw failure('EFFECT_JOURNAL_FULL', 'Retained effect identities cannot be silently evicted or dispatched again.');
-          database.prepare('INSERT INTO effects(id,record,revision,created_at,updated_at) VALUES(?,?,1,?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record,revision=effects.revision+1,updated_at=excluded.updated_at')
-            .run(effectId, encoded, now, now);
-          return structuredClone(result.value);
-        });
-      },
-      async inspect(effectId) {
-        held(); const row = database.prepare('SELECT record,revision,created_at,updated_at FROM effects WHERE id=?').get(identifier(effectId));
-        return row ? { ...JSON.parse(row.record), journalRevision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at } : null;
-      },
-      async list({ after = '', limit = 100, status } = {}) {
-        held(); limit = bounded(limit, 100, 1000);
-        if (typeof after !== 'string' || after.length > 200 || status !== undefined && !['dispatching', 'outcomeUnknown', 'completed'].includes(status)) throw failure('EFFECT_JOURNAL_CURSOR_INVALID');
-        const rows = database.prepare('SELECT id,record FROM effects WHERE id>? ORDER BY id LIMIT ?').all(after, limit + 1);
-        const page = rows.slice(0, limit);
-        return { records: page.map(row => JSON.parse(row.record)).filter(record => status === undefined || record.status === status),
-          next: page.at(-1)?.id ?? after, hasMore: rows.length > limit };
-      },
-      async close() { if (!closed) { closed = true; database.close(); } },
-    });
-  } catch (error) { database.close(); throw error; }
 }

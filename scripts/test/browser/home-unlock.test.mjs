@@ -33,7 +33,7 @@ const browserBinary = `
 test('Home verifies desktop and phone browsers; admitted offline reload, peer evidence convergence and revoked receive bridges', { timeout: 180_000 }, async () => {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   const w = await keyringWorld();
-  const home = await createPhysicalSession({nativeAuthority:true,definition:domain.definition,imports:{'app/home':domain.imports['app/home']},topics:{home:domain.topics.home}});
+  const home = await createPhysicalSession({authorityPolicy:true,definition:domain.definition,imports:{'app/home':domain.imports['app/home']},topics:{home:domain.topics.home}});
   const contexts=[]; let stop=()=>{};
   try {
     await home.groups.create({topics:{homeAccess:domain.topics.homeAccess},imports:{'app/home-access':domain.imports['app/home-access']},memberPolicy:{members:['owner'],agents:false},members:[home.identity.publicKey]});

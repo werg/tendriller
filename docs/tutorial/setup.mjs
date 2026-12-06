@@ -79,6 +79,11 @@ function parseGenesisOptions(values) {
     const value = json('admission-schedule');
     out.admissionSchedule = Array.isArray(value) ? value : [{ effectiveAfterMs: 0, policy: value }];
   }
+  if (values.consensus !== undefined) out.consensus = json('consensus');
+  if (values['execution-environment'] !== undefined) {
+    if (!['open', 'on-log'].includes(values['execution-environment'])) throw Error('--execution-environment takes open or on-log');
+    out.executionEnvironment = values['execution-environment'];
+  }
   if (values.seals !== undefined) out.seals = json('seals');
   if (values['signal-policy'] !== undefined) {
     if (!['writers', 'readers', 'open'].includes(values['signal-policy'])) throw Error('--signal-policy takes writers, readers or open');
@@ -89,11 +94,11 @@ function parseGenesisOptions(values) {
     out.fuel = values.fuel;
   }
   if (values.paranoid === true) out.paranoid = true;
-  if (Object.keys(out).length && values['browser-first'] === true) throw Error('--admission-schedule, --seals, --signal-policy, --fuel and --paranoid apply to an agent-created genesis; drop --browser-first');
+  if (Object.keys(out).length && values['browser-first'] === true) throw Error('--admission-schedule, --consensus, --execution-environment, --seals, --signal-policy, --fuel and --paranoid apply to an agent-created genesis; drop --browser-first');
   return out;
 }
 export async function run(action,args) {
- const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},seals:{type:'string'},'signal-policy':{type:'string'},fuel:{type:'string'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},signers:{type:'string'},threshold:{type:'string'}}});
+ const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},consensus:{type:'string'},'execution-environment':{type:'string'},seals:{type:'string'},'signal-policy':{type:'string'},fuel:{type:'string'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},signers:{type:'string'},threshold:{type:'string'}}});
  const[slug]=positionals;if(action==='new')return createPage(slug,values);
  const selected=await workspace(),context=await selected.pageContext(requireSlug(slug));
  if(action==='demo'){await sourceModule(slug,'demo.mjs');return;}

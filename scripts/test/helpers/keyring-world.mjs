@@ -41,7 +41,7 @@ export async function keyringWorld({ privateLog = true, nativeHome = false, reco
     const genesis = await openPageGenesis({
       store: device.store, identity: device.identity, wrapKey: device.wrapKey,
       peers, applicationId: host.state.applicationId, create, imports, topics, privateLog,
-      ...(nativeHome ? { nativeAuthority: { format: 'chronolog-authority/v1', threshold: 1, controllers: [device.identity.publicKey] } } : {}),
+      ...(nativeHome ? { authorityPolicy: { format: 'chronolog-authority/v1', threshold: 1, controllers: [device.identity.publicKey] } } : {}),
     });
     const session = await createApplicationSession({
       device, definition, genesis: genesis.genesisBytes, casNodes: genesis.casNodes,

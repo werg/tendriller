@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCollaborationClient } from '../client.mjs';
-import { createEffectDispatcher } from '../local.mjs';
 
 const signer = 'a'.repeat(3904), app = 'c'.repeat(64), opId = '1'.repeat(64);
 const inspection = (operationId='original',author=signer) => ({applicationId:app,author,operationId,opId:opId,stored:true,pending:'materializer',materialized:null,retained:[],finalized:false,excluded:false});
@@ -136,19 +135,6 @@ test('page conveniences use approved named queries and capture stays an explicit
   await assert.rejects(client.capture(),value=>value===denied);assert.equal(views,1);assert.equal(released,1);
 });
 
-test('a completed provider receipt wins a concurrent dispatch failure and is never replaced', async () => {
-  const records=new Map();let rejectDispatch,started;
-  const entered=new Promise(resolve=>{started=resolve;});
-  const journal={idempotencyKey:id=>`provider-scope:${id}`,async transact(id,update){const {record,value}=update(records.get(id));records.set(id,record);return value;}};
-  const dispatcher=createEffectDispatcher({journal,allowProvisionalEffects:true,authorize:async()=>{},
-    dispatch:async({idempotencyKey})=>{assert.equal(idempotencyKey,'provider-scope:effect');started();return new Promise((_,reject)=>{rejectDispatch=reject;});},
-    reconcile:async()=>({receiptId:'retained-provider-receipt'})});
-  const input={effectId:'effect',fence:{epoch:1},input:{action:'send'}};
-  const first=dispatcher.execute(input);await entered;
-  const reconciled=await dispatcher.execute(input);rejectDispatch(Error('late transport failure'));
-  const original=await first;assert.equal(original.status,'completed');assert.deepEqual(original.receipt,reconciled.receipt);
-  assert.equal(records.get('effect').status,'completed');
-});
 
 test('local detach never closes the shared application owner', async () => {
   let detached=0,closed=0;
@@ -167,15 +153,6 @@ test('ordinary storage never waits for a network or finalizer and the operation 
   await assert.rejects(operation.finalized(),{code:'FINALITY_UNSUPPORTED'});assert.deepEqual(calls,['finalized']);
 });
 
-test('an authorization callback is not a finality proof for irreversible provider work',async()=>{
-  const records=new Map();let calls=0,state=inspection();
-  const session={applicationId:app,operations:{async get(){return{inspect:()=>state};}}};
-  const journal={async transact(id,update){const {record,value}=update(records.get(id));records.set(id,record);return value;}};
-  const effects=createEffectDispatcher({journal,session,authorize:async()=>true,dispatch:async()=>{calls++;return{sent:true};}});
-  const request={effectId:'effect',fence:{claimOpId:opId},input:{send:'irreversible'}};
-  await assert.rejects(effects.execute(request),{code:'EFFECT_FINALITY_PENDING'});assert.equal(calls,0);assert.equal(records.size,0);
-  state={...state,finalized:true,materialized:{outcome:'accepted'}};assert.equal((await effects.execute(request)).status,'completed');assert.equal(calls,1);
-});
 
 test('an authenticated native attachment scopes its handle before persistence and signed-reference validation',async()=>{
   const canonical='native_'+'d'.repeat(64)+'_'+'e'.repeat(64);let draft,submitted;

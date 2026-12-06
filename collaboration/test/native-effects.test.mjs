@@ -1,85 +1,101 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, rm, lstat } from 'node:fs/promises';
+import { mkdtemp, rm, lstat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createSqliteEffectJournal } from '../../session/native.mjs';
-import { createEffectDispatcher } from '../local.mjs';
+import { serialize } from 'node:v8';
+import { NativeBytesStore } from '@chronolog/peer-session/native';
+import { createEffectDispatcher } from '../effects.mjs';
+import { certifiedEffect, receiptFor, uncooperativeContract } from './effects-fixture.mjs';
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'effect-journal-'));
+  const root = await mkdtemp(join(tmpdir(), 'effect-release-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  return { path: join(root, 'effects.sqlite'), applicationId: 'test-application', providerId: 'mail-provider' };
+  return join(root, 'effects.sqlite');
 }
-const command = { effectId: 'notify-review', fence: { claimOpId: 'a'.repeat(64), requestId: 'review', claimVersion: 2 }, input: { subject: 'Review' } };
 
-test('a lost provider receipt is retained independently and reconciles without a second dispatch', async t => {
-  const options = await fixture(t); let journal = await createSqliteEffectJournal(options), calls = 0, providerKey;
-  t.after(() => journal.close());
-  let effects = createEffectDispatcher({ allowProvisionalEffects: true, journal, authorize: async () => {}, dispatch: async value => {
-    calls++; providerKey = value.idempotencyKey; throw Error('provider accepted but connection was lost');
-  } });
-  await assert.rejects(effects.execute(command), error => error.code === 'EFFECT_OUTCOME_UNKNOWN');
-  assert.equal((await journal.inspect(command.effectId)).status, 'outcomeUnknown');
-  assert.equal(providerKey, journal.idempotencyKey(command.effectId));
-  assert.equal((await lstat(options.path)).mode & 0o777, 0o600);
-  await journal.close(); journal = await createSqliteEffectJournal(options);
-  effects = createEffectDispatcher({ allowProvisionalEffects: true, journal, authorize: async () => {}, dispatch: async () => { calls++; return {}; } });
-  assert.equal((await effects.execute(command)).status, 'outcomeUnknown'); assert.equal(calls, 1);
-  effects = createEffectDispatcher({ allowProvisionalEffects: true, journal, authorize: async () => {}, dispatch: async () => { calls++; return {}; },
-    reconcile: async (id, record) => { assert.equal(id, command.effectId); assert.equal(record.idempotencyKey, providerKey); return { providerReceipt: 'already-sent' }; } });
-  assert.equal((await effects.execute(command)).status, 'completed');
-  assert.equal((await journal.inspect(command.effectId)).receipt.providerReceipt, 'already-sent');
-  assert.equal((await effects.execute(command)).status, 'completed'); assert.equal(calls, 1);
-  await assert.rejects(effects.execute({ ...command, fence: { ...command.fence, claimOpId: 'b'.repeat(64) } }), error => error.code === 'EFFECT_ID_CONFLICT');
-  await assert.rejects(effects.execute({ ...command, input: { subject: 'different effect' } }), error => error.code === 'EFFECT_ID_CONFLICT');
-  assert.notEqual(providerKey, (await createSqliteEffectJournal({ ...options, path: join(options.path + '.separate', 'effects.sqlite'), applicationId: 'other-app' })
-    .then(async other => { try { return other.idempotencyKey(command.effectId); } finally { await other.close(); } })));
+test('lost provider receipts survive native reopen and reconcile without another provider action', async t => {
+  const f = await certifiedEffect(t), path = await fixture(t);
+  let store = await NativeBytesStore.open(path), calls = 0, providerKey;
+  t.after(() => store.close());
+  let effects = createEffectDispatcher({ store, owner: f.owner, sink: { contract: uncooperativeContract,
+    dispatch: async request => { calls++; providerKey = request.idempotencyKey; throw Error('accepted, reply lost'); },
+    lookup: async () => ({ kind: 'unknown' }) } });
+  assert.equal((await effects.execute({release:f.release})).status, 'outcomeUnknown');
+  assert.match(providerKey, /^[a-f0-9]{64}$/u);
+  if (process.platform !== 'win32') assert.equal((await lstat(path)).mode & 0o777, 0o600);
+  await store.close(); store = await NativeBytesStore.open(path);
+  const sink = { contract: uncooperativeContract, dispatch: async () => { calls++; return receiptFor(f.release); },
+    lookup: async request => { assert.equal(request.idempotencyKey, providerKey); return { kind: 'unknown' }; } };
+  effects = createEffectDispatcher({ store, owner: f.owner, sink });
+  assert.equal((await effects.execute({release:f.release})).status, 'outcomeUnknown'); assert.equal(calls, 1);
+  effects = createEffectDispatcher({ store, owner: f.owner, sink: { ...sink,
+    lookup: async () => ({ kind: 'found', receipt: receiptFor(f.release, { providerReceipt: 'already-sent' }) }) } });
+  assert.equal((await effects.execute({release:f.release})).status, 'completed'); assert.equal(calls, 1);
+  assert.equal((await effects.inspect(f.release.record.effectId)).receipt.result.providerReceipt, 'already-sent');
+  assert.equal((await effects.list({ status: 'completed' })).records.length, 1);
+  await assert.rejects(effects.execute({release:{...f.release,record:{...f.release.record,payload:{amount:18}}}}), {code:'EFFECT_RELEASE_NOT_VERIFIED'});
 });
 
-test('concurrent processes or dispatchers share admission, preserve terminal receipts and reject unsafe storage', async t => {
-  const options = await fixture(t), first = await createSqliteEffectJournal({ ...options, maxRecords: 1 }), second = await createSqliteEffectJournal(options);
-  t.after(() => Promise.all([first.close(), second.close()]));
-  let calls = 0, complete;
-  const waiting = new Promise(resolve => { complete = resolve; });
-  const a = createEffectDispatcher({ allowProvisionalEffects: true, journal: first, authorize: async () => {}, dispatch: async () => { calls++; await waiting; return { sent: true }; } });
-  const b = createEffectDispatcher({ allowProvisionalEffects: true, journal: second, authorize: async () => {}, dispatch: async () => { calls++; return { sent: true }; } });
-  const pending = a.execute(command); await new Promise(resolve => setImmediate(resolve));
-  assert.equal((await b.execute(command)).status, 'outcomeUnknown'); assert.equal(calls, 1);
+test('separate native workers share the atomic delivery fence and preserve terminal receipts', async t => {
+  const f = await certifiedEffect(t), path = await fixture(t);
+  const store = await NativeBytesStore.open(path);
+  t.after(() => store.close());
+  await assert.rejects(() => NativeBytesStore.open(path), { code: 'BYTES_STORE_IN_USE' });
+  let calls = 0, complete, start;
+  const waiting = new Promise(resolve => { complete = resolve; }), entered = new Promise(resolve => { start = resolve; });
+  const sink = { contract: uncooperativeContract, lookup: async () => ({ kind: 'absent' }),
+    dispatch: async () => { calls++; start(); await waiting; return receiptFor(f.release); } };
+  const a = createEffectDispatcher({ store, owner: f.owner, sink });
+  const b = createEffectDispatcher({ store, owner: f.owner, sink });
+  const pending = a.execute({release:f.release}); await entered;
+  assert.equal((await b.execute({release:f.release})).status, 'dispatching'); assert.equal(calls, 1);
   complete(); assert.equal((await pending).status, 'completed');
-  await assert.rejects(first.transact(command.effectId, record => ({ record: { ...record, status: 'outcomeUnknown' }, value: null })), error => error.code === 'EFFECT_RECEIPT_CONFLICT');
-  assert.equal((await first.inspect(command.effectId)).status, 'completed');
-  await assert.rejects(first.transact('capacity', () => ({ record: { effectId: 'capacity', fence: {}, payload: '{}', status: 'dispatching' }, value: null })), error => error.code === 'EFFECT_JOURNAL_FULL');
-  await assert.rejects(first.transact('async-work', async () => ({ record: {}, value: null })), error => error.code === 'EFFECT_JOURNAL_ASYNC_UPDATE');
-  assert.equal((await first.list()).records.length, 1);
-  await assert.rejects(createSqliteEffectJournal({ ...options, providerId: 'different-provider' }), error => error.code === 'EFFECT_JOURNAL_SCOPE_CHANGED');
-  const { DatabaseSync } = await import('node:sqlite'), foreignPath = join(options.path + '.separate', 'application.sqlite');
-  const foreign = await createSqliteEffectJournal({ ...options, path: foreignPath }); await foreign.close();
-  const db = new DatabaseSync(foreignPath); db.exec('CREATE TABLE application_domain(id TEXT)'); db.close();
-  await assert.rejects(createSqliteEffectJournal({ ...options, path: foreignPath }), error => error.code === 'EFFECT_JOURNAL_SEPARATE_STORE_REQUIRED');
+  assert.equal((await b.execute({release:f.release})).status, 'completed'); assert.equal(calls, 1);
+  assert.throws(() => createEffectDispatcher({ store: { get() {}, put() {} }, owner: f.owner, sink }), { code: 'EFFECT_ATOMIC_STORE_REQUIRED' });
+  const changed = createEffectDispatcher({ store, owner: f.owner, sink: { ...sink,
+    contract: { ...uncooperativeContract, id: 'different-provider-contract' } } });
+  await assert.rejects(changed.execute({release:f.release}), { code: 'EFFECT_SINK_CONTRACT_CHANGED' });
 });
 
-test('abrupt process loss retains dispatching intent and reopens only for receipt reconciliation', { timeout: 15_000 }, async t => {
-  const options = await fixture(t);
-  const source = `import {createSqliteEffectJournal} from ${JSON.stringify(new URL('../../session/native.mjs', import.meta.url).href)};
-import {createEffectDispatcher} from ${JSON.stringify(new URL('../local.mjs', import.meta.url).href)};
-const {options,command}=JSON.parse(process.env.TENDRILLER_EFFECT_TEST);
-const journal=await createSqliteEffectJournal(options);
-setInterval(()=>{},1000);
-await createEffectDispatcher({ allowProvisionalEffects: true,journal,authorize:async()=>{},dispatch:async()=>{process.stdout.write('dispatching\\n');return new Promise(()=>{});}}).execute(command);`;
-  const child = spawn(process.execPath, ['--input-type=module', '-e', source], {
-    env: { ...process.env, TENDRILLER_EFFECT_TEST: JSON.stringify({ options, command }) }, stdio: ['ignore', 'pipe', 'pipe'],
+test('abrupt process loss retains a certified dispatch and recovers only through its original receipt', { timeout: 15_000 }, async t => {
+  const f = await certifiedEffect(t), path = await fixture(t);
+  const source = [
+    "import { deserialize } from 'node:v8';",
+    "import { readFile } from 'node:fs/promises';",
+    "import { NativeBytesStore } from '@chronolog/peer-session/native';",
+    "import { MemoryBytesStore } from '@chronolog/peer-session/kernel';",
+    "import { createApplicationSession,openApplicationDevice } from '@chronolog/peer-session';",
+    'import {createEffectDispatcher,createSessionEffects} from '+JSON.stringify(new URL('../effects.mjs',import.meta.url).href)+';',
+    "const input=deserialize(await readFile(process.env.TENDRILLER_EFFECT_TEST_FILE));",
+    'const device=await openApplicationDevice({store:new MemoryBytesStore(),create:true});',
+    'const session=await createApplicationSession({device,genesis:input.source.genesis,casNodes:input.source.casNodes});',
+    'await session.mergeFacts(input.source.facts);',
+    'const sourceEffects=createSessionEffects(session),checked=await sourceEffects.release(input.effectId);',
+    "if(checked.kind!=='released')throw Error(JSON.stringify(checked));",
+    'const store=await NativeBytesStore.open(input.path);',
+    'setInterval(()=>{},1000);',
+    "await createEffectDispatcher({store,owner:sourceEffects.owner,now:()=>0,dispatchTimeoutMs:1000,sink:{contract:input.contract,lookup:async()=>({kind:'unknown'}),",
+    "dispatch:async()=>{process.stdout.write('dispatching\\n');return new Promise(()=>{});}}}).execute({release:checked.release});",
+  ].join('\n');
+  const inputPath=path+'.source';
+  await writeFile(inputPath,serialize({path,source:f.source,effectId:f.release.record.effectId,contract:uncooperativeContract}),{mode:0o600});
+  const child=spawn(process.execPath,['--input-type=module','-e',source],{
+    cwd:new URL('../..',import.meta.url),env:{...process.env,TENDRILLER_EFFECT_TEST_FILE:inputPath},stdio:['ignore','pipe','pipe'],
   });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
   let error = ''; child.stderr.on('data', data => { error += data; });
   const closed = once(child, 'close');
   await Promise.race([once(child.stdout, 'data'), closed.then(() => { throw Error(error); })]);
   child.kill('SIGKILL'); assert.equal((await closed)[1], 'SIGKILL');
-  const journal = await createSqliteEffectJournal(options); t.after(() => journal.close());
-  assert.equal((await journal.inspect(command.effectId)).status, 'dispatching');
+  const store = await NativeBytesStore.open(path); t.after(() => store.close());
   let sends = 0;
-  const effects = createEffectDispatcher({ allowProvisionalEffects: true, journal, authorize: async () => {}, dispatch: async () => { sends++; return {}; }, reconcile: async () => ({ providerReceipt: 'recovered-receipt' }) });
-  assert.equal((await effects.execute(command)).status, 'completed'); assert.equal(sends, 0);
+  const effects = createEffectDispatcher({ store, owner: f.owner, now: () => 2000, sink: {
+    contract: uncooperativeContract, dispatch: async () => { sends++; return receiptFor(f.release); },
+    lookup: async () => ({ kind: 'found', receipt: receiptFor(f.release, { providerReceipt: 'recovered' }) }),
+  } });
+  assert.equal((await effects.inspect(f.release.record.effectId)).status, 'dispatching');
+  assert.equal((await effects.execute({release:f.release})).status, 'completed'); assert.equal(sends, 0);
 });

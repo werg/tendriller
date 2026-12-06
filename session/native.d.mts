@@ -89,20 +89,3 @@ export function connectOrStartNativeSession<Session extends NativeAttachedSessio
   bounded?: boolean; preferredTransport?: 'auto' | 'loopback-tcp';
   context?: NativeAttachmentPolicy['context']; timeoutMs?: number; signal?: AbortSignal;
 }): Promise<{ session: Session; mode: 'attach' | 'shared-owner' | 'bounded'; startedSupervisor?: boolean; supervisor?: NativeSessionSupervisor; detach(): Promise<void>; close(): Promise<void> }>;
-
-export interface NativeEffectRecord {
-  effectId: string; payload: string; fence: unknown;
-  status: 'dispatching' | 'outcomeUnknown' | 'completed';
-  idempotencyKey?: string; receipt?: unknown; reason?: string;
-}
-export interface NativeEffectJournal {
-  readonly applicationId: string; readonly providerId: string;
-  idempotencyKey(effectId: string): string;
-  transact<Value>(effectId: string, update: (previous: NativeEffectRecord | undefined) => { record: NativeEffectRecord; value: Value }): Promise<Value>;
-  inspect(effectId: string): Promise<(NativeEffectRecord & { journalRevision: number; createdAt: number; updatedAt: number }) | null>;
-  list(options?: { after?: string; limit?: number; status?: NativeEffectRecord['status'] }): Promise<{ records: NativeEffectRecord[]; next: string; hasMore: boolean }>;
-  close(): Promise<void>;
-}
-export function createSqliteEffectJournal(options: {
-  path: string; applicationId: string; providerId: string; maxRecords?: number; maxRecordBytes?: number;
-}): Promise<NativeEffectJournal>;

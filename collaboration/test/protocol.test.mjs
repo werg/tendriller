@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createViewStore, createEffectDispatcher } from '../local.mjs';
+import { createViewStore } from '../local.mjs';
 import { canonicalJson, prepareCollaborationCommand, resolveRecipient, consumerCursor, validateConsumerCursor, operationReference, signerId, hashId, endpointReference } from '../protocol.mjs';
 
 function storage(){const data=new Map();return{get length(){return data.size;},key:i=>[...data.keys()][i]??null,getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)};}
@@ -70,14 +70,7 @@ test('consumer cursors bind consumer, filter and exact projection digest, not ap
     assert.throws(()=>validateConsumerCursor(cursor,changed),{code:'CURSOR_RESET_REQUIRED'});
   assert.throws(()=>validateConsumerCursor(cursor,scope,{retainedFrom:13}),{code:'CURSOR_RESET_REQUIRED'});
 });
-test('provider receipt uncertainty is durable and never causes automatic redispatch',async()=>{
-  const records=new Map();let sends=0;
-  const journal={async transact(id,fn){const {record,value}=fn(records.get(id));records.set(id,record);return value;}};
-  const effects=createEffectDispatcher({journal,allowProvisionalEffects:true,authorize:async()=>{},dispatch:async()=>{sends++;throw Error('receipt lost');}});
-  const request={effectId:'effect-one',fence:{claimProposalId:opId,epoch:1},input:{action:'send'}};
-  await assert.rejects(effects.execute(request),{code:'EFFECT_OUTCOME_UNKNOWN'});assert.equal((await effects.execute(request)).status,'outcomeUnknown');assert.equal(sends,1);
-  await assert.rejects(effects.execute({...request,input:{action:'changed'}}),{code:'EFFECT_ID_CONFLICT'});
-});
+
 test('canonical payload validation rejects accessors, nonfinite numbers and unbounded structure',()=>{
   assert.equal(canonicalJson({b:1,a:2}),'{"a":2,"b":1}');
   assert.throws(()=>canonicalJson({get secret(){throw Error('must not execute');}}),{code:'INVALID_PAYLOAD'});

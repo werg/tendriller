@@ -117,6 +117,23 @@ test('two authenticated native clients share one signer, isolate identical local
   assert.equal((await returning.session.query('notes', null)).value.length, 2);
 });
 
+test('native owner witnesses use the authenticated full replication boundary', async t => {
+  const f = await fixture(t), token = createNativeAttachmentKey();
+  const supervisor = await createNativeSessionSupervisor({ directory:f.ownerDirectory, profileId:'witness-owner', openOwner:f.openOwner,
+    bindings:[{id:'full',token,policy:{capabilities:['commands','queries','operations','replication']}}] });
+  t.after(()=>supervisor.close());
+  const full = await f.attach(token); t.after(()=>full.detach());
+  await (await full.session.command('add','private witness')).materialized();
+  const result = await full.session.createWitness({queries:[{topic:'events',input:{query:'notes',arguments:null}}]});
+  assert.equal(result.kind,'created');
+  assert.deepEqual(result.statement.queries[0].outcome,{kind:'value',value:[{text:'private witness'}]});
+  for(const policy of [{capabilities:['queries']},{capabilities:['queries','replication'],queries:['notes']}]){
+    const binding=await supervisor.createBinding({policy});
+    const restricted=await f.attach(binding.token);t.after(()=>restricted.detach());
+    await assert.rejects(restricted.session.createWitness({queries:[]}),/ENDPOINT_(CAPABILITY|QUERY)_FORBIDDEN/);
+  }
+});
+
 test('native collaboration full references survive a lost response, reconnect and binding rotation', {timeout:20_000}, async t => {
   const f=await fixture(t),token=createNativeAttachmentKey(),otherToken=createNativeAttachmentKey();
   const supervisor=await createNativeSessionSupervisor({directory:f.ownerDirectory,profileId:'retained-main',openOwner:f.openOwner,

@@ -17,7 +17,6 @@ import {
   decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, isValidSemver, operationIdDigest,
   keyedMapEntries, privateReducersTopic, signRecord, verifyHostAttestationV2, verifyRecord, verifySignedOperation,
 } from '@chronolog/peer-session';
-import { assertSupportedInterpretation } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { mark, markOnce, measure, now as timelineNow, span } from './timeline.mjs';
@@ -320,10 +319,10 @@ export async function initializeHomeAuthority(session) {
 
 export async function createPageGenesis({
   identity, wrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
-  agentGrant = DEFAULT_AGENT_GRANT, subject = 'device', authority = undefined, nativeAuthority = undefined, outbox = undefined, groupPolicy = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
+  agentGrant = DEFAULT_AGENT_GRANT, subject = 'device', authority = undefined, authorityPolicy = undefined, outbox = undefined, groupPolicy = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
   signalPolicy = 'writers', minClientVersion = undefined,
   privateReducerSeed: suppliedPrivateSeed, homeGovernance,
-  fuel = undefined, limits = undefined, runtime, interpretation, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
+  fuel = undefined, limits = undefined, runtime, interpretation, executionEnvironment, consensus, wasmModule, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!SIGNING.test(identity?.publicKey ?? '') || !WRAP.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
@@ -367,29 +366,20 @@ export async function createPageGenesis({
   if (usePrivateReducers) {
     const pubTop = {};
     const privTop = {};
+    const isPublicEffectTopic = seed =>
+      Boolean(seed && typeof seed === 'object' && seed.export === 'effects' && seed.closedImports === true &&
+        typeof seed.module === 'string' && seed.module.startsWith('cas:'));
     for (const [name, seed] of Object.entries(resolvedTopics ?? {})) {
-      if (name.startsWith('$')) pubTop[name] = seed;
+      if (name.startsWith('$') || isPublicEffectTopic(seed)) pubTop[name] = seed;
       else privTop[name] = seed;
     }
     // Keep any import or package referenced (directly or transitively) by a public `$*` control
     // topic in the public genesis partition so custom `$admission` / `$publications` overlays resolve.
-    const publicControlSpecs = new Set();
-    const queue = [...Object.values(pubTop).map(seed => seed?.module), interpretation?.module]
-      .filter(mod => typeof mod === 'string' && mod.length > 0);
-    while (queue.length > 0) {
-      const spec = queue.pop();
-      if (publicControlSpecs.has(spec)) continue;
-      publicControlSpecs.add(spec);
-      const src = imports?.[spec];
-      if (typeof src === 'string') {
-        for (const match of src.matchAll(/\b(?:from|import)\s*['"]([^'"]+)['"]/gu)) {
-          const dep = match[1];
-          if (dep && !dep.startsWith('chronolog:') && !publicControlSpecs.has(dep) && (Object.hasOwn(imports ?? {}, dep) || Object.hasOwn(packages ?? {}, dep))) {
-            queue.push(dep);
-          }
-        }
-      }
-    }
+    const {publicProgramClosure}=await import('./public-programs.mjs');
+    const publicClosure=await publicProgramClosure({imports,packages,bundle,runtime,wasmModule,
+      roots:[...Object.values(pubTop).map(seed=>seed?.module),interpretation?.module,consensus?.verifier?.module],
+      resources:[...Object.values(pubTop).map(seed=>seed?.config),interpretation?.config,consensus?.config]});
+    const publicControlSpecs=publicClosure.specs;
     const pubImp = {};
     const privImp = {};
     for (const [spec, src] of Object.entries(imports ?? {})) {
@@ -405,8 +395,8 @@ export async function createPageGenesis({
     }
     let privSeals = undefined;
     if (seals) {
-      const pubRed = (seals.reducers ?? []).filter(t => t.startsWith('$'));
-      const privRed = (seals.reducers ?? []).filter(t => !t.startsWith('$'));
+      const pubRed = (seals.reducers ?? []).filter(t => t.startsWith('$') || Object.hasOwn(pubTop, t));
+      const privRed = (seals.reducers ?? []).filter(t => !t.startsWith('$') && !Object.hasOwn(pubTop, t));
       const pubPath = (seals.paths ?? []).filter(p => p.topic?.startsWith('$'));
       const privPath = (seals.paths ?? []).filter(p => !p.topic?.startsWith('$'));
       publicSeals = pubRed.length || pubPath.length ? { ...(pubRed.length ? { reducers: pubRed } : {}), ...(pubPath.length ? { paths: pubPath } : {}) } : undefined;
@@ -415,7 +405,7 @@ export async function createPageGenesis({
     publicImports = Object.keys(pubImp).length ? pubImp : undefined;
     publicPrivateImports = undefined;
     publicPackages = Object.keys(pubPkg).length ? pubPkg : undefined;
-    publicBundle = undefined;
+    publicBundle = publicClosure.bundle;
     publicTopics = Object.keys(pubTop).length ? pubTop : undefined;
     if (Object.keys(privImp).length || Object.keys(privTop).length || Object.keys(privPkg).length || bundle !== undefined || privSeals !== undefined) {
       privateReducerSeed = {
@@ -428,7 +418,7 @@ export async function createPageGenesis({
     }
   }
   const governance = homeGovernance === undefined ? null : composeHomeGovernance({
-    declaration:homeGovernance, authority:nativeAuthority, outbox, topics:publicTopics, imports:publicImports, interpretation, seals:publicSeals,
+    declaration:homeGovernance, authority:authorityPolicy, outbox, topics:publicTopics, imports:publicImports, interpretation, seals:publicSeals,
   });
   if (governance) {
     publicTopics = governance.topics;
@@ -458,7 +448,9 @@ export async function createPageGenesis({
     privateLog: resolvedPrivateLog,
     ...(runtime === undefined ? {} : { runtime }),
     ...(interpretation === undefined ? {} : { interpretation }),
-    ...(governance || nativeAuthority === undefined ? {} : {authority:nativeAuthority}),
+    ...(executionEnvironment === undefined ? {} : { executionEnvironment }),
+    ...(consensus === undefined ? {} : { consensus }),
+    ...(governance || authorityPolicy === undefined ? {} : {authority:authorityPolicy}),
     ...(governance || outbox === undefined ? {} : {outbox}),
     enableBranches,
     fuel: fuelTier,
@@ -481,7 +473,6 @@ export async function createPageGenesis({
     ...(frozenReducers === undefined ? {} : { frozenReducers }),
     ...(salt === undefined ? {} : { salt }),
   });
-  assertSupportedInterpretation(created.genesis);
   if (governance) {
     authorityPolicyOf(created.genesis);
     outboxPolicyOf(created.genesis);
@@ -505,8 +496,8 @@ export async function createPageGenesis({
  */
 export async function openPageGenesis({
   store, identity, wrapKey, peers, applicationId, create = true, prepareInitialReducers, subject = 'device', ownerGrant, agentGrant, authority,
-  imports, privateImports, packages, bundle, runtime, interpretation, enableMounts, builders, topics, privateLog, privateReducers = false, privateReducerSeed,
-  admissionSchedule, seals, keysPolicy, signalPolicy, minClientVersion, fuel, limits, paranoid, frozenReducers, salt, signal, nativeAuthority, homeAuthority, homeGovernance, outbox, groupPolicy,
+  imports, privateImports, packages, bundle, runtime, interpretation, executionEnvironment, consensus, wasmModule, enableMounts, builders, topics, privateLog, privateReducers = false, privateReducerSeed,
+  admissionSchedule, seals, keysPolicy, signalPolicy, minClientVersion, fuel, limits, paranoid, frozenReducers, salt, signal, authorityPolicy, homeAuthority, homeGovernance, outbox, groupPolicy,
 }) {
   if (typeof applicationId !== 'string' || applicationId.length === 0) {
     throw failure('GENESIS_INPUT_INVALID', 'openPageGenesis requires the page applicationId.');
@@ -621,7 +612,7 @@ export async function openPageGenesis({
       subject,
       authority,
       homeGovernance,
-      nativeAuthority: metadata.homeSetup ? homeAuthorityPolicy(metadata.homeSetup,identity.publicKey,homeAuthority) : nativeAuthority,
+      authorityPolicy: metadata.homeSetup ? homeAuthorityPolicy(metadata.homeSetup,identity.publicKey,homeAuthority) : authorityPolicy,
       outbox: metadata.homeSetup ? {format:'chronolog-outbox/v1',authority:'self',channels:['invitations','messages']} : outbox,
       groupPolicy: metadata.homeSetup?.organizationGroup ? {rules:[{group:metadata.homeSetup.organizationGroup,role:'writer'}]} : groupPolicy,
       imports,
@@ -630,6 +621,9 @@ export async function openPageGenesis({
       bundle,
       runtime,
       interpretation,
+      executionEnvironment,
+      consensus,
+      wasmModule,
       enableMounts,
       builders,
       topics,

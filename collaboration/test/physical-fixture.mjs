@@ -37,7 +37,7 @@ export default {
 };
 `;
 
-export async function genesisForDevices(devices, { imports = {}, topics = {}, privateLog = true, nativeAuthority = false } = {}) {
+export async function genesisForDevices(devices, { imports = {}, topics = {}, privateLog = true, authorityPolicy = false } = {}) {
   const creator = {
     publicKey: devices[0].identity.publicKey,
     wrapKey: devices[0].wrapKey?.publicKey,
@@ -58,7 +58,7 @@ export async function genesisForDevices(devices, { imports = {}, topics = {}, pr
     creator,
     members,
     privateLog,
-    ...(nativeAuthority ? {authority:{format:'chronolog-authority/v1',controllers:[creator.publicKey],threshold:1}} : {}),
+    ...(authorityPolicy ? {authority:{format:'chronolog-authority/v1',controllers:[creator.publicKey],threshold:1}} : {}),
     imports: { ...RETAINED_FEED_IMPORTS, 'app/events': EVENT_EMITTER_REDUCER, ...imports },
     topics: { events: { module: 'app/events' }, ...topics },
   });
@@ -71,10 +71,10 @@ export async function genesisForDevices(devices, { imports = {}, topics = {}, pr
   };
 }
 
-export async function createPhysicalSession({ definition, close, imports = {}, topics = {}, nativeAuthority = false } = {}) {
+export async function createPhysicalSession({ definition, close, imports = {}, topics = {}, authorityPolicy = false } = {}) {
   const device = await p.openApplicationDevice({ store: memoryStore(), create: true, ...(close ? { close } : {}) });
   try {
-    const { genesisBytes, casNodes, key } = await genesisForDevices([device], { imports, topics, nativeAuthority });
+    const { genesisBytes, casNodes, key } = await genesisForDevices([device], { imports, topics, authorityPolicy });
     return await p.createApplicationSession({
       device,
       definition: definition ?? p.defineApplication({ id: 'physical-owner', version: '1', commands: {}, queries: {} }),

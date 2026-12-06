@@ -655,29 +655,43 @@ report incomplete batches with `nextIndex`.
 
 ## Retain irreversible provider effects separately
 
-`createEffectDispatcher` requires a durable journal outside the application's
-recoverable history. The native export supplies
-`createSqliteEffectJournal({path, applicationId, providerId})`:
+Use the explicit effects module and a durable store outside recoverable
+application history. The source log must deliberately install the pinned release
+program, a common settlement contract and immutable `executionEnvironment: 'on-log'`.
+Run the facade in the actual native or Worker owner, where its captured source view
+is authenticated. A release request is a normal command;
+its accepted inclusion must also have stable meaning under the qualified pinned
+interpretation. Custom retrospective interpretations return `unsupported`.
+`sink` declares its real durable idempotency or expiry contract and implements
+`dispatch` plus receipt `lookup`.
 
 ```js
-import { createEffectDispatcher } from '@tendriller/core/collaboration';
-import { createSqliteEffectJournal } from '@tendriller/core/native-owner';
+import { createSessionEffects, createEffectDispatcher } from '@tendriller/core/collaboration/effects';
+import { NativeBytesStore } from '@chronolog/peer-session/native';
 
-const journal = await createSqliteEffectJournal({
-  path: '/private/my-pages/.tendriller/pages/PAGE_ID/effects.sqlite',
-  applicationId, providerId: 'mail-provider',
-});
-const effects = createEffectDispatcher({ journal,
-  authorize: verifyCurrentClaimFence,
-  dispatch: ({ idempotencyKey, input }) => provider.send({ idempotencyKey, ...input }),
-  reconcile: (_effectId, record) => provider.findReceipt(record.idempotencyKey),
-});
-await effects.execute({ effectId, fence: reviewedClaimFence, input });
+const source = createSessionEffects(session);
+const decision = await source.release(effectId);
+if (decision.kind !== 'released') {
+  console.log(decision.kind, decision.reason); // Keep waiting or explain unsupported semantics.
+} else {
+  const store = await NativeBytesStore.open('/private/my-pages/effects.sqlite');
+  try {
+    const effects = createEffectDispatcher({ store, owner: source.owner, sink });
+    const record = await effects.execute({ release: decision.release });
+    if (record.status === 'outcomeUnknown') {
+      console.log(await effects.inspect(record.effectId));
+    }
+  } finally {
+    await store.close();
+  }
+}
 ```
 
-The journal commits `dispatching` before calling the provider. A timeout, process
-loss or missing receipt remains uncertain; reopening first reconciles the original
-provider identity and never dispatches it again automatically.
+The delivery journal commits its exact source decision and delivery intention before provider
+I/O. Process loss and missing replies never create another identity. With a permanent
+cooperating receiver, retries converge on one business transition and its receipt.
+Without that contract, an uncertain send waits for reconciliation. The optional
+supervisor does no work during ordinary local authoring or projection updates.
 
 ## Share source without device state
 
