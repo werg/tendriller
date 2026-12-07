@@ -21,11 +21,13 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   const host = { service, call: (method, args) => service[method](...args) };
   const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
   let logId = null;
+  const agents = new Set();
   const fetchAs = account => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
-      return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null });
+      return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
+        ...(account === owner ? { agents: [...agents] } : {}) });
     }
     if (url.pathname === '/_tendril/log/attest') {
       if (!account) return Response.json({ error: 'unauthorized' }, { status: 401 });
@@ -40,7 +42,12 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     }
     return res;
   };
-  return { fetchAs, get logId() { return logId; } };
+  // A granted agent asks through its page API: the same answers for account `agent:<id>`
+  const agentRoutes = agentId => ({
+    pageInfo: async () => ({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: `agent:${agentId}`, role: 'agent' }),
+    attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: `agent:${agentId}`, issuedAtMs: Date.now() }),
+  });
+  return { fetchAs, agents, agentRoutes, get logId() { return logId; } };
 }
 
 const imports = {
@@ -102,6 +109,9 @@ test('the owner creates the page log, a second device of the account joins, a vi
   const joinedState = await visitorAdmission.methods['admission.redeem'](invite.fragment);
   assert.equal(joinedState.phase, 'admitted');
   assert.ok(visitor.app.isReader() && !visitor.app.isWriter());
+  // The devices view's role words map to the log's: an administrator invite admits an admin
+  const adminInvite = await ownerAdmission.methods['admission.invite']({ role: 'administrator', binding: { kind: 'open' } });
+  assert.equal(adminInvite.role, 'administrator');
   await first.app.sync();
   await visitor.app.sync();
   assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['hello', 'from guest']);
@@ -118,4 +128,38 @@ test('the owner creates the page log, a second device of the account joins, a vi
   assert.equal(again.joined, false);
   assert.deepEqual(again.app.topic('notes').map(n => n.text), ['hello', 'from guest']);
   for (const s of [again, second, guest]) await s.app.close();
+});
+
+test('a granted agent is an admin on the log and delivers the page key while the owner is away', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  host.agents.add('agent:a1');
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the agent' } })).finalized();
+  // The agent joins with its own identity, attested as its agent account
+  const agentIdentity = createLogIdentity();
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), sqliteDriver, syncIntervalMs: 0,
+    identity: agentIdentity, ...host.agentRoutes('a1') });
+  assert.equal(agent.joined, true);
+  assert.equal(agent.app.publicKeyHex, agentIdentity.publicKeyHex);
+  // The owner's device gives it the admin role and delivers it the key
+  await owner.app.sync();
+  const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  await roles.app.sync();
+  await owner.app.sync();
+  await agent.app.sync();
+  assert.ok(agent.app.can('admit') && !agent.app.isAdministrator()); // admits and binds; owning the page stays the owner's
+  assert.deepEqual(agent.app.topic('notes').map(n => n.text), ['before the agent']);
+  // The owner's devices go away; a guest's new device joins and gets the key from the agent
+  await owner.app.close();
+  await roles.app.close();
+  const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:guest'), sqliteDriver, syncIntervalMs: 0 });
+  await agent.app.sync();
+  await guest.app.sync();
+  assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['before the agent']);
+  // The grant is withdrawn: the owner's next open removes the agent's device
+  host.agents.delete('agent:a1');
+  const later = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  assert.equal((await later.app.members()).some(m => m.principalHex === agentIdentity.publicKeyHex), false);
+  for (const s of [agent, guest, later]) await s.app.close();
 });

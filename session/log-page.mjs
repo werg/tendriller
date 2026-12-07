@@ -97,6 +97,33 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
   return bound;
 }
 
+const AGENT_ACCOUNT = /^agent:/u;
+
+/**
+ * Keep the page's agents' log roles in step with the host's grants (an admin's device does
+ * this): a granted agent's account is an admin, so its always-on device delivers page keys to
+ * new members when no person's device is online; devices of an agent whose grant is gone are
+ * removed (the host no longer attests them, so they cannot come back).
+ */
+export async function syncAgentRoles(app, agents) {
+  if (!Array.isArray(agents) || !app.can('admin')) return { granted: 0, removed: 0 };
+  const granted = new Set(agents.filter(a => typeof a === 'string' && AGENT_ACCOUNT.test(a)));
+  const roles = app.session.authority?.latest().registers.accountRoles ?? new Map();
+  const assertions = [...granted].sort().filter(a => roles.get(a) !== 'admin').map(accountId => ({ relation: 'account_role', accountId, role: 'admin' }));
+  if (assertions.length > 0) {
+    const res = await app.session.submitAuthority(assertions);
+    if (!res.ok) throw Object.assign(Error(`Giving the page's agents their role was refused: ${res.code}`), { code: res.code });
+  }
+  let removed = 0;
+  for (const member of await app.members()) {
+    if (member.accountId && AGENT_ACCOUNT.test(member.accountId) && !granted.has(member.accountId)) {
+      await app.removeMember(member.principalHex);
+      removed += 1;
+    }
+  }
+  return { granted: assertions.length, removed };
+}
+
 /**
  * Open the page's application session.
  *
@@ -104,17 +131,27 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
  * - `store`: the device's durable `BytesStore` (IndexedDB in a browser, files natively).
  * - `imports`, `topics`: the app's pinned modules and topic bindings (`domain.mjs`).
  * - `privateLog`: encrypt the app's domain under a key group (default true).
+ * - `identity`: the device's log identity (default: one kept in `store`); an agent passes the one
+ *   it derives from its shared signing and wrap keys.
+ * - `pageInfo`, `attest`: how to ask the host for the page's log and for this device's sign-in
+ *   attestation (default: the page origin's `_tendril/log/page` and `_tendril/log/attest`; an agent
+ *   uses its page API).
  *
  * Returns `{ app, created, joined, page, bindTopics }`. A signed-in device that is not a member yet
  * joins with the host's sign-in attestation; a visitor without an account opens outside the log
  * (`app.isMember()` false) and joins by redeeming an invite. A device that already holds the page
  * opens from its store without the host and catches up in the background.
  */
-export async function openLogPage({ base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs } = {}) {
+export async function openLogPage({
+  base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
+  identity: givenIdentity, pageInfo, attest, webSocket,
+} = {}) {
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
-  const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch });
-  const page = await fetchPageLog(base, { fetch: doFetch, signal });
-  const identity = await deviceLogIdentity(store, { accountId: page.accountId ?? undefined });
+  const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(webSocket !== undefined ? { webSocket } : {}) });
+  const page = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
+  const identity = givenIdentity
+    ? (page.accountId && givenIdentity.accountId !== page.accountId ? { ...givenIdentity, accountId: page.accountId } : givenIdentity)
+    : await deviceLogIdentity(store, { accountId: page.accountId ?? undefined });
   let genesis, created = false, joined = false;
   if (page.logId) {
     genesis = await host.genesisOf(page.logId);
@@ -147,7 +184,7 @@ export async function openLogPage({ base, store, imports, topics, privateLog = t
     await app.sync();
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
     if (!app.isMember() && page.accountId) {
-      const attestation = await readJson(await pageFetch(new URL('_tendril/log/attest', base), {
+      const attestation = attest ? await attest(identity.publicKeyHex) : await readJson(await pageFetch(new URL('_tendril/log/attest', base), {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
       }));
       await app.join({ accountId: page.accountId, attestation });
@@ -155,6 +192,7 @@ export async function openLogPage({ base, store, imports, topics, privateLog = t
     }
     const bindTopics = async () => { if (app.can('bind')) await bindPageTopics(app, { cas: app.cas, imports, topics }); };
     await bindTopics();
+    if (page.agents) await syncAgentRoles(app, page.agents);
     return { app, created, joined, identity, page, bindTopics };
   } catch (error) {
     await app.close().catch(() => {});

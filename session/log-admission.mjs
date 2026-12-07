@@ -4,13 +4,16 @@
 // port's extensions (`session.extensions.call('admission.state')`) and receive
 // `{ topic: 'admission', state }` whenever membership changes.
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
-const ROLES = new Set(['administrator', 'writer', 'reader']);
+// The devices view's words for roles, and the log's
+const ROLES = new Map([['administrator', 'admin'], ['admin', 'admin'], ['writer', 'writer'], ['reader', 'reader']]);
+const VIEW_ROLE = { owner: 'administrator', admin: 'administrator', writer: 'writer', reader: 'reader' };
 
 const refused = (code, message) => Object.assign(Error(message), { code });
 
 function roleOf(value) {
-  if (!ROLES.has(value)) throw refused('ADMISSION_ROLE_INVALID', `Unknown role ${value}`);
-  return value;
+  const role = ROLES.get(value);
+  if (!role) throw refused('ADMISSION_ROLE_INVALID', `Unknown role ${value}`);
+  return role;
 }
 
 /** The admission state the devices view renders, from the log's members and invites. */
@@ -21,7 +24,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     member ? app.members() : [],
     member && app.can('admit') ? app.invites() : [],
   ]);
-  const administrator = app.isAdministrator();
+  const administrator = app.can('admit');
   return {
     phase: member ? 'admitted' : 'waiting-admission',
     logId: app.logId,
@@ -29,7 +32,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     subject: 'device',
     administrator,
     canAdmit: app.can('admit'),
-    accountRole: members.find(m => m.principalHex === self)?.role ?? null,
+    accountRole: VIEW_ROLE[members.find(m => m.principalHex === self)?.role] ?? null,
     ownerGrant: 'administrator',
     paranoid: false,
     members: members.map(m => ({
@@ -38,8 +41,9 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       subject: 'device',
       label: m.accountId ?? null,
       accountId: m.accountId ?? null,
-      role: m.role,
-      administrator: m.capabilities.includes('admin'),
+      role: VIEW_ROLE[m.role] ?? null,
+      // The devices view's administrators let devices in (the log's `admin` role); the owner also holds `admin`
+      administrator: m.capabilities.includes('admit'),
       writer: m.capabilities.includes('write'),
       attested: m.accountId !== undefined,
       via: m.accountId !== undefined ? 'account' : 'grant',
@@ -48,7 +52,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     })),
     invites: invites.map(i => ({
       inviteId: i.inviteId,
-      role: i.role,
+      role: VIEW_ROLE[i.role] ?? i.role,
       maxUses: i.maxUses,
       redemptions: i.uses,
       expiresAtMs: i.expiresAtMs,
@@ -78,7 +82,7 @@ export function admissionExtensions(app, { onJoined = async () => {} } = {}) {
       if (binding.kind === 'email') throw refused('ADMISSION_EMAIL_INVITE_HOST', 'Email invites are sent by the page host: use `tendril page invite --email`');
       const maxUses = binding.kind === 'public' ? (Number.isSafeInteger(binding.max) && binding.max > 0 ? binding.max : 1000) : 1;
       const invite = await app.createInvite({ role: roleOf(role ?? 'writer'), maxUses, expiresAtMs: Date.now() + expiresInMs });
-      return { inviteId: invite.inviteId, role: invite.role, maxUses: invite.maxUses, expiresAtMs: invite.expiresAtMs, fragment: `invite=${invite.token}` };
+      return { inviteId: invite.inviteId, role: VIEW_ROLE[invite.role] ?? invite.role, maxUses: invite.maxUses, expiresAtMs: invite.expiresAtMs, fragment: `invite=${invite.token}` };
     },
     'admission.revokeInvite': async inviteId => { await app.revokeInvite(inviteId); return state(); },
     'admission.redeem': async fragment => {
