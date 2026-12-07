@@ -143,8 +143,14 @@ their difference. Ordered state (SQLite pages, fold outputs) keeps its own struc
 A fact is a signed, immutable statement by a principal. It is itself content. Every fact has:
 
 - an **author** and an **author time**, both visible by default (section 10 covers hiding them);
-- a **target**: one log, or a **fork family** (a root log plus a lineage path) whose members may
-  each admit it under their own rules, which is what makes union merges possible (section 8.5);
+- a **target**, signed with the fact, chosen by the author:
+  - `log`: exactly one log (the default, as today);
+  - `lineage`: one log and its descendants;
+  - `family`: every log descended from one root.
+  A log admits a fact whose target is wider than itself only if an import rule allows facts of
+  that scope from that lineage, and the author holds the capability in the destination. A fact is
+  never admitted where its author did not include it, and its identity is the same in every log,
+  so duplicates collapse. Wider targets are what make union merges possible (section 8.5);
 - a **label**: `public`, or a key group;
 - one or more **parts**, each either:
   - a **command** for a fold: a topic and an input; or
@@ -222,8 +228,11 @@ Nothing that defines meaning is hardwired:
   - Two group-key suites ship at the cut: today's **Key-Tagged TreeKEM** (flat and tree
     distribution, ML-KEM-768), and **MLS** (RFC 9420) through **OpenMLS** compiled to pure WASM.
     MLS needs a delivery service that orders handshake commits; the sequencer clock is exactly
-    that. MLS becomes the default suite for groups once a post-quantum MLS ciphersuite is
-    standardized and qualified; until then TreeKEM is the default and MLS is opt-in.
+    that, and MLS groups keep their handshake messages in an `arrival`-ordered key domain.
+    A member offline for longer than the group keeps epochs for rejoins with an **external commit**,
+    authorized by its keyring or recovery box, the same path as self-admission. MLS becomes the
+    default suite for groups once a post-quantum MLS ciphersuite is standardized and qualified;
+    until then TreeKEM is the default and MLS is opt-in, with a hybrid post-quantum ciphersuite.
 - **The kernel ruleset** (fact codec, flow rule, fuel schedule, Datalog semantics) is pinned by
   hash at genesis. A governed **transition** assertion moves the log to a new ruleset at a
   settled position. Verifiers keep old rulesets as content, so history is checked under the rules it was
@@ -301,9 +310,9 @@ first interval containing a fact's author time decides it:
 
 - a fact received by that interval's statement is eligible; authorization and the fold can still
   reject it;
-- a fact authored in a closed interval but omitted from it stays excluded when it arrives later,
-  or, if the contract says so, is **clamped**: placed at the current watermark with its original
-  author time kept for display;
+- a fact authored in a closed interval but omitted from it is **clamped** by default: placed at
+  the current watermark with its original author time kept for display, so offline work is never
+  lost, only reordered. A contract may choose **reject** instead (ledgers, strict domains);
 - a future-dated fact received early stays a candidate for its own later interval;
 - a rewrapped envelope establishes timely inclusion only if a representation of the same original
   was selected.
@@ -326,7 +335,8 @@ A clock fixes *which* facts are in; a domain's **order** fixes the sequence its 
 
 - **`authored`** (the default): `(authorTime, author, factId)`, exactly as today. Everything
   authored before the watermark is final: no rewind can reach below it. Above the watermark, a
-  late earlier fact rewinds the suffix, as today.
+  late earlier fact rewinds the suffix, as today. The default watermark lag is short (minutes,
+  set per contract), because clamping means a long offline period costs order, not data.
 - **`arrival`**: the order fixed inside each ordered delta. A sequencer fixes it trivially; a
   committee fixes it as part of agreement. Nothing rewinds after settlement. Two offline devices'
   edits are ordered by when they reconnect. Suits queues and workflows.
@@ -355,10 +365,19 @@ a domain reads authority at one of two positions, chosen in its contract:
 - **Linked** (default for sequenced domains): authority at the linked authority position. The
   domain's finality for authority answers is the authority clock's finality.
 - **Co-settled** (default for committee domains, matching today, where every scope's committee
-  settles the public control ops): the committee includes authority assertions in its own deltas,
-  and `can` inside the domain is evaluated at the committee's position. A BFT ledger thus never
-  depends on a weaker party for its authority. If the committee and the authority clock disagree
-  about the same assertions, that is equivocation evidence.
+  settles the public control ops): the committee validates and settles **authority statements**
+  in its own deltas, and `can` inside the domain is evaluated at the latest authority statement
+  the committee settled. Order is therefore the same as on the authority clock; only the lag
+  differs. The committee refuses an equivocating authority clock, so a BFT ledger never accepts a
+  forked authority from a weaker party.
+- **Co-settled, censorship-resistant** (opt-in): the committee may also settle authority facts the
+  authority clock has not yet sequenced, applying them in committee order. When the authority
+  clock later sequences them, the domain keeps its own order. Answers in this mode name both
+  positions.
+
+A link must be fresh: a statement whose `time` exceeds its linked authority statement's `time` by
+more than the contract's `maxLinkLag` is invalid. Both times are signed clock readings, so the
+check is deterministic.
 
 **No atomic writes across domains.** A fact's command parts belong to one domain; the kernel
 rejects a fact that writes two (`cross_domain_write`). A fact's assertion parts go to the
@@ -411,12 +430,26 @@ Committees tolerate faults inside their protocol. A single sequencer cannot, and
 single authority can never sign the terminal commit its successor needs. Every contract therefore
 carries a **takeover clause**:
 
-- After a period T with no statements, M-of-N named principals (for example the page's
-  administrators, or a standby service) may sign a successor epoch at the last verified height,
-  naming a new committee.
-- The takeover statement is verified by the clause's own rule, not by the dead committee.
-- Statements from the old committee above the takeover height are equivocation evidence; a
-  returning primary must join the new epoch rather than continue.
+- **Governed takeover** (immediate): M-of-N named principals, for example the page's
+  administrators, sign a successor epoch at the last height they have verified, naming a new
+  committee. This is a deliberate decision, available at any time.
+- **Timed takeover** (automatic): after a period T with no statements, a named standby (another
+  service, or an agent) may sign the successor epoch alone. T is long by default (hours), so a
+  slow or briefly partitioned sequencer does not trigger it.
+- The takeover statement is verified by the clause's own rule, not by the old committee, and it
+  bumps the epoch: every verifier that has seen it rejects old-epoch statements above the takeover
+  height.
+
+**What a split brain can and cannot do.** A returning or partitioned old sequencer can keep
+signing for clients that only talk to it. It cannot forge or lose facts, which are signed by their
+authors; facts it sequenced above the takeover height are simply re-sequenced in the new epoch when
+those clients reconnect. What it can falsify is **finality** above the takeover height for the
+clients it isolated. Its later statements are equivocation evidence that the rules act on.
+Therefore:
+
+- outcomes final under a single sequencer are labelled as resting on that sequencer's honesty;
+- a domain whose irreversible effects must not depend on one party uses a committee contract,
+  which has no single point that can equivocate.
 
 A log with two services names an ordered standby list in the clause. A log with no standby can
 still take over through its members, and at worst falls back to no contract (author time).
@@ -476,8 +509,20 @@ branch read rules and builder trust.
 `createAdmission` hooks become rules.
 
 For the rare policy that Datalog cannot express, a rule may call a **predicate program**: pinned,
-pure and fueled. The authority marks every answer that depended on one, so a service can refuse
-to evaluate them, or charge for them.
+pure and fueled, memoized by its inputs as a derivation. The authority marks every answer that
+depended on one, so a service can refuse to evaluate them, or charge for them.
+
+**Imports are base relations at a position.** A relation imported from another log or domain is a
+snapshot at a named settled position, never a live recursive dependency. Recursion over imported
+relations is ordinary recursion over that snapshot, and two logs importing from each other cannot
+form a cross-log fixpoint: each import names a position of the other that cannot depend on the
+importer's later state.
+
+**Ingress profile.** The compiler classifies every rule as **incremental** (its maintenance is
+O(change) through indexes and maintained aggregates, for example a count per author and window) or
+**scanning**. Rules used at ingress, in `can` checks a service performs, and in thin-client proofs
+must be incremental; the compiler rejects a rule set that uses a scanning rule there. Scanning
+rules remain available in folds and claims.
 
 ### 5.2 The evaluator: Datalog compiled to SQL on SQLite-CAS
 
@@ -492,11 +537,15 @@ fuel-metered, Merkle-paged **SQLite-CAS** that already executes application SQL:
   linear recursion, and a semi-naive fixpoint driver for non-linear recursion.
 - **Incremental maintenance follows DBSP**: relations are Z-sets (rows with integer weights), each
   rule has a derived delta query, and a new or retracted fact propagates as weighted deltas.
-  Retraction under the author clock is therefore the same operation as insertion, with negative
-  weight.
-- **Provenance** is recorded by the compiled rules: each derived row stores the hashes of the rows
-  that derived it (one derivation per row, chosen deterministically), which is exactly what a proof
-  needs.
+  Retraction is the same operation as insertion, with negative weight. Recursive strata use
+  delete-and-rederive within the stratum.
+- **Retraction is bounded.** Under a contract, everything below the watermark is final, so
+  relations below it only grow. Retraction happens only inside the revisable window. The evaluator
+  keeps a snapshot of its relations at the latest watermark and, when a window's retractions would
+  cost more than recomputing the window, recomputes from that snapshot instead.
+- **Provenance** is recorded only for **proof-relevant** relations: those used by `can`, by exports
+  and by thin-client proofs. Each derived row stores one pointer to a deduplicated provenance row
+  (one derivation per row, chosen deterministically). Other derived relations store none.
 - **Fuel** covers the whole evaluation, because it is SQLite work.
 - **Native jet:** the standard rule sets (the admission presets, history admission kinds, publishing
   and builder rules) also compile ahead of time to Rust with **Ascent**, built to pure WASM and
@@ -544,6 +593,18 @@ An authority answer at position N can be checked without history:
 Relations are SQLite tables with indexes on the keys proofs need, for example `revoke` by grant
 hash. A lookup's visited B-tree pages are Merkle nodes, so they **are** the inclusion or absence
 proof, and the authority root is the database root. A membership proof is a few 4 KiB pages.
+
+The proof format is fixed in the specification:
+
+- every proof-relevant relation declares its **proof key** (an ordered column tuple), which
+  becomes its index;
+- an **absence proof** is a neighbour proof: the path to the leaf holding the two adjacent keys
+  that bracket the missing key;
+- page size, the SQLite version (a pinned module) and the index encoding are part of the
+  ruleset, so changing any of them is a ruleset transition;
+- a small, separate **page verifier** checks proofs by walking B-tree pages, without running
+  SQLite, so thin clients carry kilobytes of code rather than an engine.
+
 Page layout depends on insertion order, which the clock fixes, so every indexer evaluating the
 same positions computes the same root.
 
@@ -661,7 +722,18 @@ The rule that keeps authority evaluable and free of cycles:
   are settled and whose computation is verified (section 7). Each answer names that cut.
 
 View-backed authority outside the fold is therefore as fresh as the latest verified cut. That cost
-is explicit, not hidden.
+is explicit, not hidden, and it is kept small by **claim cadence**:
+
+- for public domains, the service's `index` role claims the state root at every statement, so the
+  lag is the statement interval (seconds);
+- for private domains, any online key holder claims opportunistically when it has computed a
+  settled cut. Its fold is already done, so a claim is one signature;
+- rules may require a maximum lag (`maxCutLag`), and answers report the lag they had.
+
+**Reading another domain of the same log** is a local import: `ctx.import(domain, view, args)`
+returns the view at that domain's latest verified cut linked from the reader's position. It needs
+no cross-log evidence, because the same participant holds both domains. This keeps domain
+isolation without forcing applications through effects for plain reads.
 
 ### 6.4 Stability
 
@@ -773,8 +845,12 @@ Two sovereign rule sets meet:
 
 - **Lookup proof** over a claimed state root: the few SQLite pages a lookup touched. This is
   **selective disclosure**: sharing "Alice is a member" or "invoice 42 is paid" costs kilobytes and
-  reveals nothing else. The target trusts whoever claimed the root, chosen by its rules, and
-  answers say so.
+  reveals nothing else. The target trusts whoever claimed the root, and answers name that
+  principal. By default the target trusts the **source's own `index` principals**: a target that
+  imports a log already trusts its governance, so trusting the indexers that governance appoints
+  adds no new party. Stricter rules can require M-of-N independent indexers, or **spot-check
+  replay**: the target replays randomly chosen intervals it is allowed to see, and a mismatch
+  becomes a challenge and sanction against the claimer (section 7).
 - **Replay** of the source cut: high assurance, and it discloses the source history the replay
   needs, as `full-replay` does today. The source's export policy must permit it.
 - **Sequence proofs** (risc0) for the narrow statements they support.
@@ -840,8 +916,14 @@ separate logs.
 
 **Creation in O(1).** Content is shared Merkle data, so a fork references the parent's state root
 and checkpoint claim instead of copying state. If the fork's rules accept the claim, creation is
-instant; replay verification can run in the background if the rules ask for it. Retention rules
-keep parent content alive while children reference it.
+instant; replay verification can run in the background if the rules ask for it.
+
+**Retention follows references, not logs.** A persistent fork's genesis carries its own retention
+facts for the parent root it starts from, so its `store` principals keep that content alive
+independently of the parent. Stores count retention per content root across all logs; deleting or
+expiring the parent removes only the parent's references. A persistent fork becomes **durable**
+once one of its `store` principals confirms it holds the parent root's closure; until then the UI
+shows it as pending. Ephemeral and in-memory forks skip this step.
 
 **Domain forks.** Non-default domains read only authority and their own topics, so one domain can
 be forked cleanly: fork the ledger to try a migration, or fork the code domain to stage an
@@ -881,9 +963,18 @@ Three merge modes, chosen by the destination's rules:
 ### 8.6 Atomicity across logs
 
 - **Shared clock:** if domains in two logs share one settlement contract (the same sequencer or
-  committee), a **joint fact** is settled at one position in both. Each log's rules must accept it,
-  or it is rejected in both. This generalizes `ApplicationSpace`'s joint settlement into a
-  primitive any two logs can use.
+  committee), a **joint fact** is settled at one position in both. This generalizes
+  `ApplicationSpace`'s joint settlement into a primitive any two logs can use. Two forms:
+  - **Admission-atomic:** acceptance depends only on each log's authority at that position, which
+    every participant can evaluate (public authority, or labels it holds). Both logs accept or
+    both reject, decided at settlement.
+  - **Deterministic two-phase commit:** when acceptance depends on fold outcomes (a balance check
+    in each log), each log's fold emits a `ready` or `refuse` effect for the joint fact, and a
+    conditional joint assertion commits it once both `ready` effects are settled. If both are not
+    settled within K positions of the shared clock, it aborts. The shared clock makes the timeout
+    deterministic, so the protocol never blocks.
+  - A shared contract is governed jointly: its activation, and any takeover, must be accepted by
+    each participating log's own rules.
 - **Different clocks:** a standard **saga** library on-log: prepare, commit and compensate
   effects, with each step an import under the participants' rules. No atomicity is claimed, only
   eventual completion or compensation.
@@ -918,6 +1009,10 @@ sources and three delivery layers.
      principal.
    - The deliverer matches tags without learning what they mean. It can see that a tag recurs.
    - Sending notices is the capability `notify`, with Datalog rate limits.
+   - A wrong notice is **provable**: the notification view is pinned and the fact is on the log, so
+     any holder of the label can recompute it. A recipient asserts `bad_notice(fact)` evidence,
+     another holder can confirm it, and rules revoke the sender's `notify` capability after K
+     confirmed bad notices.
 3. **Sealed previews** (opt-in content): a short payload encrypted to each recipient's wrap key,
    forwarded blindly to Web Push, an agent route or a socket.
 
@@ -1040,7 +1135,13 @@ automatically. Things that only move bytes do not define meaning and stay ordina
 - deterministic hashing (Rust's default `HashMap` seeds randomly; use a fixed hasher);
 - a declared memory maximum and deterministic allocator growth;
 - floating point only where NaN canonicalization makes it deterministic;
-- an equivalence test suite against the specification or the module it replaces.
+- an equivalence test suite against the specification or the module it replaces;
+- dependencies vendored and locked (`Cargo.lock`, `package-lock.json`), updated only by an explicit
+  reviewed change;
+- a **determinism gate** in the build: the WASM validator rejects SIMD, threads and unlisted
+  imports; a Rust lint forbids randomly seeded hashers; differential runs compare the WASM module
+  with its native jet on generated inputs. A dependency that changes behaviour fails the build,
+  and logs keep running the module hash they pinned.
 
 ### 12.2 The kernel
 
@@ -1177,6 +1278,13 @@ happens in workstreams on new packages, which switch over together.
    - **k. Imports and forks:** export and import rules; lookup, replay and proof evidence; cross-log
      links; push delivery; the fork primitive with O(1) creation, domain forks and inherited
      epochs; the three merge modes; joint facts and the saga library; template following.
+   Internal milestones run on the new packages only: the kernel and authority first, against the
+   reference interpreter; then derivations, consensus and sync; then the session; then the
+   service; then Tendriller and contrib. Each milestone keeps its own suite green.
+   **Recorded corpora:** histories captured from real pages are translated into the new fact
+   format by a test-only tool (never a migration path) and replayed through the new kernel. The
+   application state they produce must match today's, which checks reducers, SQL and ordering
+   semantics on real data before the cut.
 4. **The cut.** Agree a freeze window with concurrent work in the affected modules. Switch every
    repository in one change. Storage cuts over in place: fresh D1, new Durable Object class names.
    The acceptance suite and performance gates must pass.
@@ -1184,60 +1292,28 @@ happens in workstreams on new packages, which switch over together.
    qualified; optionally, a second implementation (Rust/WASM) of the fold engine, differentially
    tested on generated histories, alongside the Ascent jet that already covers the authority.
 
-## 14. Risks and open questions
+## 14. Risks and how they are resolved
 
-- **Datalog scope.** The goal is as wide as feasible. Open points:
-  - recursion over imported relations from other logs;
-  - aggregation over large relations at ingress rates;
-  - which custom admission hooks still need predicate programs.
-  Write every current preset as rules early, so the gaps appear first.
-- **SQL as the Datalog substrate.** Recursive CTEs handle only linear recursion; non-linear rules
-  go through the fixpoint driver, which costs more statements per iteration. Provenance columns add
-  storage. Measure both on the standard rule sets early, and keep the Ascent jet as the fast path.
-- **Incremental maintenance under revision.** DBSP-style weighted deltas make retraction uniform,
-  but recursive rules under retraction need care (counting is not enough for recursion; delete
-  and rederive, or DBSP's nested circuits). The reference interpreter checks every case.
-- **Relation index layout.** Absence proofs depend on the indexed keys and on SQLite's page layout.
-  Fix both in the specification, because changing them later is a ruleset transition.
-- **Third-party WASM.** Ascent output, OpenMLS and Automerge must pass the determinism requirements
-  of section 12.1. A dependency that later adds SIMD or a randomized hasher must fail the build, not
-  the log.
-- **MLS fit.** MLS assumes members process commits in order and handles offline members with
-  external commits; our offline-first model leans on watermarks to bound how long a member can
-  lag. Post-quantum MLS ciphersuites are not yet standardized, so MLS stays opt-in at the cut.
-- **Sequencer failure and equivocation.** The takeover clause must not create split-brain when the
-  primary returns: statements above the takeover height must be recognized as equivocation by
-  every client, including those that only talk to the old sequencer. Choosing T trades
-  availability against spurious takeovers.
-- **Co-settled authority.** A committee domain and the authority clock may settle the same
-  assertions at different positions, so `can` can differ between domains for a while. That is
-  correct, but it must be visible in answers and UIs, and divergence beyond position must be
-  treated as equivocation.
-- **Fork-family targets.** Union merge changes what a fact signs. It must be fixed in the
-  specification before the cut, together with the rules that stop a fact authored for one fork
-  being admitted where its author did not intend; changing it later is a ruleset transition.
-- **Selective disclosure trust.** Lookup proofs trust whoever claimed the source's state root.
-  Import answers must name that principal, and closed-environment domains must refuse roots their
-  rules do not accept.
-- **O(1) forks and retention.** Children reference parent content, so retention must follow
-  references across logs; deleting or expiring a parent must not strand its forks.
-- **Joint facts.** Two logs sharing a clock share its failure modes: a takeover in the shared
-  contract affects both, and each log's rules must agree on how to treat a joint fact one of them
-  rejects.
-- **Domain isolation.** Non-default domains read only authority and their own topics. Applications
-  that want a settled ledger to read open data must pass it in through effects or settled imports.
-- **View freshness and conditional assertions.** View-backed authority outside the fold, and
-  conditional assertions, lag by up to a checkpoint interval of the domain they depend on.
-  Applications must see that lag, and rules must be able to bound it.
-- **Watermark tuning.** The watermark lag trades fast finality against rejected or clamped
-  offline work. The default needs measuring on real usage, and the UI must explain a clamped or
-  rejected offline edit clearly.
-- **Clock links.** A clock that links a stale authority statement delays revocations for its
-  domain. Rules should bound link staleness, and authority statements must reach every other
-  clock promptly.
-- **Notification honesty.** Intent notices are checked by recipients, not the deliverer. A
-  malicious sender can still produce wrong tags that recipients only detect after waking.
-  Rate-limit rules bound the damage.
-- **Size of the cut.** This is a rewrite of the busiest modules in three repositories. It needs
-  the acceptance suite to be complete before the switch, and a freeze window with the concurrent
-  agent working in Chronolog.
+Each risk is resolved by a decision in the body of the brief. What remains after the decision is
+stated as the residual risk.
+
+| Risk | Resolution | Residual |
+| --- | --- | --- |
+| **Datalog scope** | Imports are base relations at a position, so cross-log recursion is ordinary recursion over snapshots (5.1). The ingress profile keeps service checks O(change) (5.1). Predicate programs remain, memoized. Phase 0 writes every current preset as rules, and anything that needs a predicate program is listed explicitly. | Custom admission hooks may need predicate programs, which services can refuse. |
+| **SQL as the Datalog substrate** | Recursive CTEs for linear recursion and the semi-naive driver for the rest (5.2). The Ascent jet covers the standard rule sets, so the SQL path serves custom rules only. Provenance is stored only for proof-relevant relations, as one pointer per row. | Custom non-linear rule sets cost more per iteration; the performance gates measure it. |
+| **Incremental maintenance under revision** | DBSP deltas, delete-and-rederive inside recursive strata, and retraction bounded to the revisable window above the watermark, with recomputation from a watermark snapshot when cheaper (5.2). The reference interpreter checks every case differentially. | Logs without a contract have no watermark, so retraction is unbounded there; they are peer-to-peer and Paranoid logs, which accept slower evaluation. |
+| **Relation index layout** | Proof keys, neighbour proofs for absence, page size, SQLite version and index encoding are fixed in the specification; a separate page verifier checks proofs without SQLite (5.4). | Changing any of them later is a ruleset transition, by design. |
+| **Third-party WASM** | Vendored, locked dependencies; reproducible builds as derivations; a determinism gate in the build; differential runs against native jets (12.1). Logs keep the module hash they pinned. | A determinism bug that every test misses would surface as a divergence, which claims and replay detect. |
+| **MLS fit** | MLS handshakes live in an `arrival`-ordered key domain; long-offline members rejoin with an external commit authorized by their keyring or recovery box (3.5). TreeKEM stays default; MLS is opt-in with a hybrid post-quantum suite until a post-quantum MLS suite is standardized. | Depends on external standardization for the default switch. |
+| **Sequencer failure and split brain** | Governed takeover at any time, timed takeover after a long T, epoch bump that fences old statements (4.7). Split brain cannot forge or lose facts; it can only falsify finality for isolated clients, and its statements are evidence. Single-sequencer finality is labelled as such; domains whose effects must not depend on one party use a committee. | Clients isolated with a dishonest sequencer see false finality until they reconnect. |
+| **Co-settled authority** | Committees settle authority **statements**, so authority order is identical and only lag differs (4.4). Censorship-resistant co-settlement is opt-in, and its answers name both positions. | In the opt-in mode, `can` can differ between domains for facts the authority clock delayed. |
+| **Fork-family targets** | Targets are `log`, `lineage` or `family`, signed and chosen by the author; a wider fact enters a log only through an explicit import rule and the author's capability there; identity is the same everywhere, so duplicates collapse (3.2). Fixed in the specification before the cut. | Authors must understand the choice; the default stays `log`. |
+| **Selective disclosure trust** | Default trust is the source's own `index` principals, which a target importing that log already trusts through its governance; answers name them. Stricter rules use M-of-N indexers or spot-check replay with challenge and sanction (8.2). | A target trusting only the source's indexers trusts the source; that is explicit. |
+| **O(1) forks and retention** | Forks carry their own retention facts for the parent root; stores count retention per root across logs; persistent forks are durable only once a store confirms the closure (8.4). | Peer-only forks without a store depend on their own devices for retention. |
+| **Joint facts** | Admission-atomic joint facts, or deterministic two-phase commit with a timeout on the shared clock; joint governance of the shared contract and its takeover (8.6). | Two logs sharing a clock share its availability. |
+| **Domain isolation** | Local imports (`ctx.import`) read another domain's verified cut without effects (6.3). | Reads lag by the claim cadence of the other domain. |
+| **View freshness and conditional assertions** | Claim cadence: the service claims public domains at every statement; key holders claim private domains opportunistically; rules can require `maxCutLag` (6.3). | Private domains with no key holder online have no fresh claims. |
+| **Watermark tuning** | Clamping is the default, so late offline work is reordered, never lost; the default lag is short; strict domains choose reject (4.2, 4.3). The UI marks clamped edits. | Users may notice reordering after long offline periods. |
+| **Clock links** | `maxLinkLag` makes stale links invalid, deterministically from signed times (4.4). The default single sequencer has trivial links. | A slow authority clock slows linked domains. |
+| **Notification honesty** | Wrong notices are provable by any holder of the label; `bad_notice` evidence and confirmation revoke `notify` after K confirmations (9.2). | Recipients are woken by a few bad notices before the revocation applies. |
+| **Size of the cut** | Acceptance suite first; new packages developed alongside without touching production code; internal milestones with their own green suites; recorded corpora replayed through the new kernel to check application semantics on real data; a freeze window with concurrent work (13). | It is still one large switch; the acceptance suite is the gate. |
