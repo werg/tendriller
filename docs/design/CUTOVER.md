@@ -139,23 +139,43 @@ Each lands green and committed; the exit test names what proves it.
   When paranoid mode is ported, hosted MCP must refuse paranoid pages again
   (`paranoid_hosted_mcp`, as the connect-chatgpt cookbook says).
 
+- 2026-12-08, CLI session commands on the log (`tools/cli/lib/session.mjs`, Chronolog `b76e49d`
+  adds `history` to the owner protocol). The page owner serves `log.bindings` and `log.bind`
+  (`session/log-bindings.mjs`) beside `admission.*` and `app.definition`.
+  Translated: `describe`/`definition` (the stated definition), `events` and `watch --events`
+  (settled commands from a cursor), `seals inspect` (sealed actions, program hashes),
+  `reducers inspect|publish` (bind topics to modules by content address; `--pack` and `--verify`
+  kept), `sql query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict`
+  (topic commands and queries), `admission members|set-member|remove-member|invite|revoke-invite`
+  (log roles admin/writer/reader), `blueprint export` (definition, domains, bindings;
+  `tendriller-log-blueprint/v1`), `publication` (releases and routes), `content put|get`.
+  Author time is a safe integer of milliseconds (`authorTimeMs`), not an int64 BigInt.
+  Replaced (refused with `session_command_replaced`, naming the replacement): `publish` (→
+  `tendril page publish`), `publication-operation`, `reducers set`, `admission
+  op|notarize|close|submit|schedule` (the sequencer settles every write),
+  `admission set-open|set-admin|block-author|unblock-author|vouch-author|set-antispam` (log
+  roles), `content status|release`; `reducers publish --closed-imports` is inherent (bindings
+  name modules by content address).
+  Not yet on the log (refused with `session_command_unported`): `simulate`, `forks`, `groups`,
+  `mount`, `builders`, `derive` (without an owner evaluator), `seals seal|spec|audit`,
+  `sql history`, `admission recovery-*|multisig-*`, `publication-history|recover|rollback`.
+  Verified by `tools/cli/test/session-log.test.mjs` against a real log service and owner port.
+
 ### Old session members on the log session
 
 Kept or translated: `applicationId`, `identity.publicKey`, `submit`, `command` (definition
 routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus`,
 `operations.get|retry|subscribe`, `inspect`/`materialized`/`finalized`, `content.*`, `signal`,
 `extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
-`app.definition`), `signals.send|subscribe`.
+`app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
 Not yet on the log (each is a next step, none is dropped): `admission.paranoid|ownerGrant|quarantine|keyring.*`,
 home unlock/sharing and recovery, email invites through the host's invite route, declared groups,
-forks (`forkInfo`, `enableForks`, merges), private publications, hosted MCP,
+forks (`forkInfo`, `enableForks`, merges), private publications,
 `connectedPeers` (always 0: the service is the only peer), private-label modules.
 The agent program on the log does not yet run release retention (`attachReleaseRetainer`,
 `attachPrivateReleaseKeeper`) or close signed frontiers (`attachFrontierCloser`): they come back
 with publications on the log. `tendril page init` refuses the genesis settings the log does not take
-yet (`page_setting_unported`: groups, ownerGrant, authority, seals, consensus, paranoid, …), and the
-CLI session commands built on old session members (`admission`, `sql`, `reducers`, `mount`,
-`builders`, forks) still need their log equivalents.
+yet (`page_setting_unported`: groups, ownerGrant, authority, seals, consensus, paranoid, …).
 
 ## Next, in order
 

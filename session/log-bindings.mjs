@@ -1,0 +1,59 @@
+// The page owner's `log.*` methods over a log application session: what the log binds each topic
+// to (its pinned program), which actions are sealed, and binding topics to new modules. An
+// attached terminal (`tendril reducers`, `tendril seals`) calls them through the owner port's
+// extensions; the log checks `can(bind)` on every binding, whoever asks.
+import { bindPageTopics, contentImports } from './log-page.mjs';
+
+const refused = (code, message) => Object.assign(Error(message), { code });
+const SPECIFIER = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._/-]{0,127}$/u;
+const CAS_REF = /^cas:sha256-[0-9a-f]{64}$/u;
+
+/** The log's bindings and sealed actions, as the devices of the page see them. */
+export function logBindings(app) {
+  const registers = app.session.authority?.latest().registers;
+  const topics = {};
+  for (const [topic, b] of [...(registers?.bindings ?? new Map())].sort(([a], [c]) => (a < c ? -1 : a > c ? 1 : 0))) {
+    topics[topic] = { domain: b.domain, module: b.module, export: b.exportName, imports: b.imports, programHash: b.programHash };
+  }
+  const domains = app.genesis.domains.map(d => ({ domain: d.domain, label: d.label === 'public' ? 'public' : 'group', topics: [...d.topics] }));
+  return { logId: app.logId, domains, topics, sealed: [...(registers?.seals ?? [])].sort() };
+}
+
+/**
+ * Bind topics to modules: `sources` (specifier → ES module source) and packed `packages`
+ * (`{ specifier, ref, nodes: [{ bytes, links }] }`) go into the log's content first; `topics`
+ * names each topic's module by specifier (`{ module, export? }`). A topic must be one of the log's.
+ */
+export async function bindLogTopics(app, { sources = {}, packages = [], topics = {} } = {}) {
+  if (!app.can('bind')) throw refused('LOG_BIND_DENIED', 'Binding topics needs the bind capability (an admin of the page)');
+  for (const specifier of [...Object.keys(sources), ...packages.map(p => p?.specifier)]) {
+    if (typeof specifier !== 'string' || !SPECIFIER.test(specifier)) throw refused('LOG_BIND_INVALID', `Invalid module specifier ${specifier}`);
+  }
+  const imports = await contentImports(app.cas, sources);
+  // Keep what the log already imports under other specifiers
+  for (const b of app.session.authority?.latest().registers.bindings?.values() ?? []) {
+    for (const [spec, ref] of Object.entries(b.imports ?? {})) if (!(spec in imports)) imports[spec] = ref;
+  }
+  for (const pkg of packages) {
+    if (!CAS_REF.test(pkg?.ref ?? '') || !Array.isArray(pkg.nodes)) throw refused('LOG_BIND_INVALID', `Package ${pkg?.specifier} needs a cas:sha256 ref and its nodes`);
+    for (const node of pkg.nodes) await app.cas.put(node.bytes instanceof Uint8Array ? node.bytes : new Uint8Array(node.bytes), node.links ?? [], 'public');
+    imports[pkg.specifier] = pkg.ref;
+  }
+  const known = new Set(app.genesis.domains.flatMap(d => d.topics));
+  for (const topic of Object.keys(topics)) if (!known.has(topic)) throw refused('PAGE_LOG_TOPIC_UNKNOWN', `Topic ${topic} is in none of the log's domains`);
+  // Everything is content already: the import map names it by content address
+  const bound = await bindPageTopics(app, { cas: app.cas, imports, topics });
+  await app.sync().catch(() => {});
+  return { bound, topics: logBindings(app).topics };
+}
+
+/** The `log.*` owner extensions. */
+export function bindingExtensions(app) {
+  return {
+    methods: {
+      'log.bindings': () => logBindings(app),
+      'log.bind': params => bindLogTopics(app, params),
+    },
+    access: { 'log.bindings': 'read', 'log.bind': 'write' },
+  };
+}

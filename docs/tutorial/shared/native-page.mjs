@@ -141,7 +141,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
     onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
   });
   const extensions = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics });
-  const paged = pageSession(app, { applicationId: context.page.applicationId });
+  const paged = pageSession(app, { applicationId: context.page.applicationId, definition: definition ?? null });
   const session = definition ? bindApplicationSession(paged, definition) : paged;
   let closing;
   return {

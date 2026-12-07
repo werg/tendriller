@@ -73,13 +73,25 @@ export function unavailableSignals(session) {
   });
 }
 
+/** An application definition's interface: its id, version, and commands and queries by name. */
+export function describeDefinition(definition) {
+  const list = entries => Object.keys(entries ?? {}).sort().map(name => ({
+    name, description: entries[name]?.description ?? '', input: entries[name]?.input ?? {},
+  }));
+  return { id: definition?.id ?? null, version: definition?.version ?? null, commands: list(definition?.commands), queries: list(definition?.queries) };
+}
+
 /**
  * Wrap a log application session (or its port client) as the page's session. `applicationId`
  * is the page's configured application identity (the runtime selects the backend by it); it
- * defaults to the log's id.
+ * defaults to the log's id. `definition` (the app's commands and queries) answers `describe()`.
  */
-export function pageSession(session, { applicationId = session.applicationId } = {}) {
+export function pageSession(session, { applicationId = session.applicationId, definition = null } = {}) {
   const identity = Object.freeze({ publicKey: session.publicKeyHex });
+  const describe = async () => {
+    if (definition === null) throw Object.assign(Error('This page has no application definition: its commands and queries are not declared'), { code: 'APPLICATION_DEFINITION_MISSING' });
+    return describeDefinition(definition);
+  };
   const signals = unavailableSignals(session);
   const methods = new Map();
   return new Proxy(session, {
@@ -90,6 +102,7 @@ export function pageSession(session, { applicationId = session.applicationId } =
       if (property === 'changes') return (options = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return listener => target.onStatus(status => listener(pageStatus(target, status)));
+      if (property === 'describe') return describe;
       if (methods.has(property)) return methods.get(property);
       const value = Reflect.get(target, property, target);
       if (typeof value !== 'function') return value;

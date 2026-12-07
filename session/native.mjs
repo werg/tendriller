@@ -745,7 +745,7 @@ export async function connectPageOwner(port, { applicationId, timeoutMs } = {}) 
   const [{ connectLogApplication }, { bindApplicationSession }, { pageSession }] = await Promise.all([
     import('@chronolog/peer-session/log-service'), import('@chronolog/peer-session/browser'), import('./page-session.mjs')]);
   const remote = await connectLogApplication(port, timeoutMs === undefined ? {} : { timeoutMs });
-  const session = pageSession(remote, applicationId ? { applicationId } : {});
   const definition = await remote.extensions?.call?.('app.definition').catch(() => null);
+  const session = pageSession(remote, { ...(applicationId ? { applicationId } : {}), definition });
   return definition ? bindApplicationSession(session, definition) : session;
 }
