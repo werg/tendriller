@@ -1,7 +1,7 @@
 // Seal and restore the bytes consumed by Wrangler; never rebuild during promotion.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -61,6 +61,16 @@ export function restoreDeployment(root, expectedHash) {
   if (listing.some(line => !['-', 'd'].includes(line[0]))) throw Error('Deployment archive contains a link or special file.');
   for (const path of paths) rmSync(join(root, path), { recursive: true, force: true });
   execFileSync('tar', ['-xzf', archive, '-C', root]);
+  // Mirror scripts/build.mjs: link @tendriller/kit into repo node_modules so direct browser tests
+  // of docs/tutorial/ templates resolve `@tendriller/kit/*` after restoring the sealed bundle.
+  const kitDir = join(root, 'dist/kit');
+  if (existsSync(join(root, 'node_modules')) && existsSync(kitDir)) {
+    const scopeDir = join(root, 'node_modules/@tendriller');
+    const kitLink = join(scopeDir, 'kit');
+    mkdirSync(scopeDir, { recursive: true });
+    try { if (lstatSync(kitLink)) rmSync(kitLink, { recursive: true, force: true }); } catch {}
+    symlinkSync(kitDir, kitLink, 'dir');
+  }
 }
 
 export function verifyRestoredDeployment(root, expectedHash) {
