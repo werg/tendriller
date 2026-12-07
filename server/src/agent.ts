@@ -56,10 +56,12 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
   }
   if (rest === 'setup/watch') return upgradeSetupWatch(t, req, principal);
   // The page log as a granted agent sees it, and its device's sign-in attestation
-  if (rest === 'log/page' || rest === 'log/attest' || rest === 'log/openLog') {
+  if (rest === 'log/page' || rest === 'log/attest' || rest === 'log/openLog' || rest === 'log/assets' || rest === 'log/bootstrap-release') {
     requireAgentScope(principal, 'participants:connect');
     requireValidPageAgentHandle(t, principal.agentId);
-    return handleAgentLog(t, req, rest, { agentId: principal.agentId, manage: hasAgentScope(principal, 'host:manage') });
+    return handleAgentLog(t, req, rest, {
+      agentId: principal.agentId, manage: hasAgentScope(principal, 'host:manage'), publish: hasAgentScope(principal, 'publication:write'),
+    });
   }
   if (rest === 'sync/control' || rest === 'sync/mailbox') {
     requireAgentScope(principal, 'participants:connect');

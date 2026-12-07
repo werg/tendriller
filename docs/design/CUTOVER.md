@@ -113,6 +113,16 @@ Each lands green and committed; the exit test names what proves it.
   is keyed, and a note it writes through the CLI reaches the owner's tab; reloads adopt the
   pre-started Worker (`page-reload.test.mjs`).
 
+- 2026-12-07, releases on the log (Chronolog `8a54184`): `release`/`unrelease` (need `bind`) and
+  `route` (needs `admin`) are authority registers, committed in the authority root and sealable.
+  The page DO stores a release's files ahead of it (`_tendril/log/assets`, agent `log/assets`) and
+  serves each branch's release once it settles (`authorityListener`, `server/src/log-publications.ts`);
+  before a page has a log, a granted agent's deploy is its bootstrap release. `tendril page publish`
+  publishes through the running agent program (or the page's log opened directly). Verified on the
+  server suite and in Chromium (bootstrap deploy, then a log release through the agent).
+  Still to port: release provenance claims (`derivation`), private releases
+  (`publishEncryptedPage`), read rules per branch, retention, route resolution at the page root.
+
 ### Old session members on the log session
 
 Kept or translated: `applicationId`, `identity.publicKey`, `submit`, `command` (definition

@@ -32,6 +32,7 @@ import type { Tendril } from './tendril';
 import { admitPageTraffic } from './traffic-budget';
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
 import { mirroredAgents } from './agent-grants';
+import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -235,7 +236,7 @@ export const AGENT_ACCOUNT_PREFIX = 'agent:';
  * as the log's default self-admit role); an agent that opened the log gives the page's owner
  * account the owner role once someone claims the page.
  */
-export async function handleAgentLog(tendril: Tendril, req: Request, rest: string, agent: { agentId: string; manage: boolean }): Promise<Response> {
+export async function handleAgentLog(tendril: Tendril, req: Request, rest: string, agent: { agentId: string; manage: boolean; publish: boolean }): Promise<Response> {
   const logId = tendril.db.get<string | null>(LOG_KEY, null);
   const accountId = `${AGENT_ACCOUNT_PREFIX}${agent.agentId}`;
   if (rest === 'log/page') {
@@ -246,6 +247,16 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
       mayCreate: logId === null && agent.manage,
       ...(owner ? { owner } : {}),
     });
+  }
+  if (rest === 'log/assets') {
+    if (!agent.publish) throw new HttpError(403, 'forbidden', 'Uploading release files needs the publication:write scope');
+    await requireWritesOpen(tendril.env);
+    return handleLogAssets(tendril, req);
+  }
+  if (rest === 'log/bootstrap-release') {
+    if (!agent.publish) throw new HttpError(403, 'forbidden', 'Publishing needs the publication:write scope');
+    await requireWritesOpen(tendril.env);
+    return handleBootstrapRelease(tendril, req, `agent:${agent.agentId}`, logId !== null);
   }
   if (rest === 'log/openLog') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
@@ -278,6 +289,10 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
     // Relayed signals go straight to the page's hibernating signal sockets
     const pushTo = host;
     host.service.signalListener = (logId, signal) => { void pushSignal(tendril, pushTo, logId, signal); };
+    // A settled authority fact that changes a branch's release: served before the call returns
+    host.service.authorityListener = (logId, change) => {
+      if (logId === tendril.db.get<string | null>(LOG_KEY, null)) noteLogAuthorityChange(tendril, change.before.releases, change.after.releases);
+    };
     hosts.set(tendril, host);
   }
   return host;
@@ -367,6 +382,13 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
 
   // The host's sign-in attestation: the signed-in account vouches that `deviceHex` acts for it on
   // the page's log, which the log trusts when it names this service among its trusted issuers.
+  if (subPath === '/assets') {
+    // The page owner stores a release's files ahead of publishing it on the log
+    const principal = await pagePrincipal(tendril, req);
+    if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner uploads release files here');
+    await requireWritesOpen(tendril.env);
+    return handleLogAssets(tendril, req);
+  }
   if (subPath === '/attest') {
     if (req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
     const principal = await pagePrincipal(tendril, req);
@@ -421,5 +443,15 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   const res = await handler(req);
   if (res === null) throw new HttpError(404, 'not_found');
   if (method === 'deleteLog' && res.ok) tendril.db.set(LOG_KEY, null);
+  // A settled release is served before its publisher hears back
+  await serveSettledReleases(tendril);
   return res;
+}
+
+/** Serve the page log's releases if an authority fact changed them (see `log-publications.ts`). */
+export async function serveSettledReleases(tendril: Tendril): Promise<void> {
+  const logId = tendril.db.get<string | null>(LOG_KEY, null);
+  if (logId === null || !tendril.db.get<boolean>('log_releases_dirty', false)) return;
+  const registers = await logServiceHost(tendril).service.authorityRegisters(logId);
+  await servePageLogReleases(tendril, registers.releases);
 }
