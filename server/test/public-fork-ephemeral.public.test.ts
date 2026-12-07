@@ -138,7 +138,7 @@ describe('Public forks and ephemeral tryouts', () => {
     expect(await inDO(fork.id, t => t.db.get('lifetime', ''))).toBe('ephemeral');
   });
 
-  it('advertises all 5 git-less source_* tools on Hosted MCP tools/list', async () => {
+  it('does not advertise the source_* tools on Hosted MCP until the source topic is on the page log', async () => {
     const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
     const privateJwk = await crypto.subtle.exportKey('jwk', pair.privateKey) as JsonWebKey;
     const mcpEnv = {
@@ -157,8 +157,7 @@ describe('Public forks and ephemeral tryouts', () => {
     expect(res.status).toBe(200);
     const body = await res.json() as { result?: { tools?: { name: string }[] } };
     const names = (body.result?.tools ?? []).map(t => t.name);
-    for (const expected of ['source_tree', 'source_read', 'source_log', 'source_diff', 'source_commit']) {
-      expect(names).toContain(expected);
-    }
+    expect(names).toContain('call_application_command');
+    for (const name of ['source_tree', 'source_read', 'source_log', 'source_diff', 'source_commit']) expect(names).not.toContain(name);
   });
 });

@@ -1,0 +1,166 @@
+// Hosted MCP's session on the page log: for one authenticated call, the connection's signing key
+// and the OAuth token's ML-KEM wrap key are unsealed in RAM, and a `LogApplicationSession` opens
+// against the page's own log service in this Durable Object (no network hop). The hosted identity
+// joins attested as account `mcp:<grant>` (the log's default self-admit role) and reads private
+// data once a member's device has sealed it the page key. Its device state (folded topics, SQLite
+// pages, pending writes) is kept between calls sealed under its signing seed in `mcp_store`, so
+// each call catches up instead of replaying the page. Host-trusted, as every hosted MCP call is.
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
+import type { BytesStore } from '@chronolog/peer-session';
+import {
+  LogApplicationSession,
+  MemoryBytesStore,
+  QuickJsSandbox,
+  createLogIdentity,
+  createSqliteCasDriver,
+} from '@chronolog/peer-session/log-service';
+import { HttpError } from './http';
+import { asBytes } from './bytes';
+import { sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mcp-crypto';
+import { hexToBytes as parseHex, normalizeSigningSeedHex } from './mcp-crypto';
+import { pageLogId, logServiceHost } from './log-service';
+import type { Tendril } from './tendril';
+
+/** The account a hosted MCP connection's device joins the page log as. */
+export const MCP_ACCOUNT_PREFIX = 'mcp:';
+const DEVICE_PREFIX = (grant: string) => `device/${grant}/`;
+
+export interface HostedConnection {
+  readonly grant_id: string;
+  readonly public_key: string;
+  readonly wrapped_keys: ArrayBuffer | Uint8Array;
+}
+
+/** Storage key of the in-flight hosted run marker (`enterHostedRun`). */
+const HOSTED_RUN_KEY = 'hosted_run';
+/** A run marker older than this, still present, means its isolate was ended (CPU limit) mid-run. */
+const HOSTED_RUN_STALE_MS = 60_000;
+/** An exhausted page is tried again after this (a run may also have ended for an eviction or a deploy). */
+const HOSTED_EXHAUSTED_RETRY_MS = 60 * 60_000;
+
+/**
+ * Mark a hosted run on `inputs` (the log and the device state it starts from) durably before it
+ * starts. A marker left by an earlier run on the same inputs means that run's isolate was ended by
+ * the Worker CPU limit (a long reducer): the call then fails with `hosted_cpu_budget` until the
+ * inputs change or an hour passes, instead of ending the isolate on every call.
+ */
+async function enterHostedRun(t: Tendril, inputs: string): Promise<void> {
+  const marker = t.db.get<{ inputs: string; startedAt: number; exhaustedAt?: number } | null>(HOSTED_RUN_KEY, null);
+  const now = t.now();
+  if (marker && marker.inputs === inputs && (marker.exhaustedAt !== undefined ? now - marker.exhaustedAt < HOSTED_EXHAUSTED_RETRY_MS : now - marker.startedAt > HOSTED_RUN_STALE_MS)) {
+    if (marker.exhaustedAt === undefined) t.db.set(HOSTED_RUN_KEY, { ...marker, exhaustedAt: now });
+    throw new HttpError(503, 'hosted_cpu_budget',
+      'Materializing this page exceeded the hosted CPU budget. Hosted MCP stops for this page until it changes (or an hour passes); run it on a local peer (tendril mcp-stdio).');
+  }
+  t.db.set(HOSTED_RUN_KEY, { inputs, startedAt: now });
+  // Durable before the run: an isolate ended mid-run must leave the marker behind
+  await t.ctx.storage.sync();
+}
+
+let sqliteDriver: ReturnType<typeof createSqliteCasDriver> | undefined;
+
+function prefixUpperBound(prefix: string): string {
+  return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+}
+
+/**
+ * Run `work` with the hosted connection's session on the page log. `ensureCurrent` runs before the
+ * device state is saved (the connection may have been revoked meanwhile).
+ */
+export async function withHostedLogSession<T>(
+  t: Tendril,
+  row: HostedConnection,
+  wrapPublicKey: string,
+  wrapPrivateKey: Uint8Array,
+  applicationId: string,
+  work: (app: LogApplicationSession, store: BytesStore) => Promise<T>,
+  { ensureCurrent = () => {}, storeRoom = async (_bytes: number) => {} }: { ensureCurrent?: () => void; storeRoom?: (bytes: number) => Promise<void> } = {},
+): Promise<T> {
+  const logId = pageLogId(t);
+  if (logId === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
+  const aad = `${t.tid}:${applicationId}:${row.grant_id}`;
+  const material = await unsealHostedKeys(wrapPrivateKey, wrapPublicKey, asBytes(row.wrapped_keys), aad);
+  if (material.signingPublicKey !== row.public_key) {
+    throw new HttpError(403, 'mcp_signer_mismatch', 'Unwrapped signing key does not match this hosted MCP connection.');
+  }
+  const accountId = `${MCP_ACCOUNT_PREFIX}${row.grant_id}`;
+  const signingSeed = parseHex(normalizeSigningSeedHex(material.signingSeedHex));
+  const identity = createLogIdentity({ signingSeed, wrapSeed: wrapPrivateKey.slice(), accountId });
+  signingSeed.fill(0);
+  const context = (key: string) => `${t.tid}:${logId}:${row.grant_id}:${row.public_key}:device:${key}`;
+
+  // The device's state, unsealed into RAM
+  const store = new MemoryBytesStore();
+  const prefix = DEVICE_PREFIX(row.grant_id);
+  const saved = new Map<string, string>();
+  for (const r of t.db.all<{ k: string; v: ArrayBuffer | Uint8Array }>('SELECT k, v FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix))) {
+    const key = r.k.slice(prefix.length);
+    const plain = await unsealHostedRequests(material.signingSeedHex, context(key), asBytes(r.v));
+    if (plain === null) continue;
+    await store.put(key, plain);
+    saved.set(key, await digestHex(plain));
+  }
+
+  const service = logServiceHost(t).service;
+  await enterHostedRun(t, `${logId}:${row.grant_id}:${[...saved.values()].sort().join('').length}:${await digestHex(new TextEncoder().encode([...saved].sort().join()))}`);
+  sqliteDriver ??= createSqliteCasDriver({ wasmModule: sqliteCasWasm });
+  const driver = await sqliteDriver.catch(error => { sqliteDriver = undefined; t.db.del(HOSTED_RUN_KEY); throw error; });
+  const app = await LogApplicationSession.open({
+    genesis: await service.genesisOf(logId),
+    identity,
+    host: service,
+    store,
+    sqliteDriver: driver,
+    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, sqliteDriver: driver }),
+    syncIntervalMs: 0,
+  }).catch(error => { t.db.del(HOSTED_RUN_KEY); throw error; });
+  try {
+    await app.sync();
+    if (!app.isMember()) {
+      // Joined with the host's own attestation of this connection's account
+      const attestation = service.issueJoinAttestation(logId, { deviceHex: identity.publicKeyHex, accountId, issuedAtMs: t.now() });
+      await app.join({ accountId, attestation });
+      await app.sync();
+    }
+    const value = await work(app, store);
+    await app.sync().catch(() => {});
+    ensureCurrent();
+    // Keep the device's state for the next call, sealed
+    const writes: { key: string; sealed: Uint8Array }[] = [];
+    const seen = new Set<string>();
+    let added = 0;
+    for await (const entry of store.iteratePrefix('')) {
+      seen.add(entry.key);
+      const digest = await digestHex(entry.value);
+      if (saved.get(entry.key) === digest) continue;
+      const sealed = await sealHostedRequests(material.signingSeedHex, context(entry.key), entry.value);
+      writes.push({ key: entry.key, sealed });
+      added += sealed.byteLength;
+    }
+    await storeRoom(added);
+    t.transaction(() => {
+      for (const w of writes) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', prefix + w.key, w.sealed.slice().buffer);
+      for (const key of saved.keys()) if (!seen.has(key)) t.db.run('DELETE FROM mcp_store WHERE k = ?', prefix + key);
+    });
+    return value;
+  } finally {
+    t.db.del(HOSTED_RUN_KEY);
+    await app.close().catch(() => {});
+    identity.signingSeed.fill(0);
+    identity.wrapSecretKey.fill(0);
+  }
+}
+
+/** Forget a disconnected connection's device state. */
+export function deleteHostedDevice(t: Tendril, grantId: string): void {
+  const prefix = DEVICE_PREFIX(grantId);
+  t.db.run('DELETE FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix));
+}
+
+async function digestHex(bytes: Uint8Array): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  let out = '';
+  for (const b of d) out += b.toString(16).padStart(2, '0');
+  return out;
+}

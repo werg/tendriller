@@ -513,9 +513,7 @@ export async function mountConnectedAgentChat({
     } catch { /* closed */ }
   })();
 
-  const hostedMcp = peers
-    ? enableHostedMcp({ runtime, session, peers, label: title, signal: lifetime })
-    : null;
+  const hostedMcp = enableHostedMcp({ runtime, session, label: title, signal: lifetime });
 
   await runtime.agents?.refresh?.().catch(() => {});
   syncRosterToUi();
@@ -535,7 +533,6 @@ export async function mountConnectedAgentChat({
     },
     sendMessage,
     refresh: refreshFeed,
-    syncHostedMcp: () => hostedMcp?.syncNow?.() ?? Promise.resolve({ supported: false, uploaded: 0, merged: 0 }),
     done: changeLoop,
     close() {
       stop.abort();
@@ -544,7 +541,7 @@ export async function mountConnectedAgentChat({
         window.removeEventListener('online', onOnlineChange);
         window.removeEventListener('offline', onOnlineChange);
       }
-      hostedMcp?.close();
+      hostedMcp.close();
       offAgents();
       presence.close();
       streams.close();

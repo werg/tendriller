@@ -1,226 +1,81 @@
 import './helpers/public-sdk.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  bytesToHex,
-  createApplicationSession,
-  createWrapKeyPair,
-  defineApplication,
-  defineCommand,
-  defineQuery,
-  encryptedEnvelopeDigest,
-  hexToBytes,
-  keyedMapGet,
-  openApplicationDevice,
-} from '@chronolog/peer-session';
-import { createApplicationOwner } from '@chronolog/peer-session/worker';
-import { connectApplicationOwner } from '@chronolog/peer-session/browser';
-import { composeOwnerExtensions, createAdmission, openPageGenesis } from '../../session/admission.mjs';
-import { createAdmissionHost } from './helpers/admission-host.mjs';
-import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
+import { createWrapKeyPair } from '@chronolog/peer-session';
 import { openKeyEnvelope } from '../../contract/key-envelope.mjs';
 import {
   connectHostedMcpGrant,
+  disconnectHostedMcpGrant,
   enableHostedMcp,
-  hostedMcpExtensions,
-  sealHostedKeys,
-  syncHostedMcpEnvelopes,
 } from '../../docs/tutorial/shared/helpers/hosted-mcp.mjs';
 
-import { MemoryBytesStore as MemoryStore } from '@chronolog/peer-session/kernel';
-
 function unbase64url(encoded) {
-  const padded = encoded.replace(/-/g, '+').replace(/_/g, '/');
-  const raw = atob(padded);
+  const raw = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
   const out = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
   return out;
 }
 
-const NOTES_REDUCER = `
-export default {
-  reduce(state, tx) {
-    const list = Array.isArray(state?.notes) ? state.notes.concat([tx.payload.arguments]) : [tx.payload.arguments];
-    return { ok: true, state: { notes: list }, events: [{ topic: 'note', payload: tx.payload.arguments }] };
-  },
-  query(state) { return (state?.notes ?? []).map(note => note.text); },
-};
-`;
-
-const definition = defineApplication({
-  id: 'hosted-mcp-helper-test',
-  version: '1',
-  commands: {
-    putNote: defineCommand({
-      description: 'Store a note',
-      input: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
-      topic: 'notes', command: 'putNote',
-    }),
-  },
-  queries: {
-    notes: defineQuery({
-      description: 'Read notes',
-      input: { type: 'null' },
-      topic: 'notes', query: 'notes',
-    }),
-  },
+const runtimeFor = (refreshed = { n: 0 }) => ({
+  identity: { page: 'pg1234567890', base: 'https://page.example/p/' },
+  application: { id: 'notes-app' },
+  agents: { async refresh() { refreshed.n++; } },
 });
 
-async function openFixture(t) {
-  const host = await createAdmissionHost();
-  const peers = host.client({ account: { accountId: 'acct_owner', email: 'owner@example.test' } });
-  const device = await openApplicationDevice({ store: new MemoryStore(), create: true });
-  const wrapKey = device.wrapKey;
-  const opened = await openPageGenesis({
-    store: device.store,
-    identity: device.identity,
-    wrapKey,
-    peers,
-    applicationId: host.state.applicationId,
-    imports: { 'app/notes': NOTES_REDUCER },
-    topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
-  });
-  const session = await createApplicationSession({
-    device,
-    definition,
-    genesis: opened.genesisBytes,
-    casNodes: opened.casNodes,
-    epochKeys: new Map([[0, opened.epoch0Key]]),
-  });
-  const admission = createAdmission(session, { peers, wrapKey, store: device.store, memberIntervalMs: 60_000 });
-  const owner = createApplicationOwner(session, {
-    extensions: composeOwnerExtensions(admission.extensions, hostedMcpExtensions({ session, admission })),
-  });
-  const channel = new MessageChannel();
-  owner.attach(channel.port1);
-  const page = await connectApplicationOwner(channel.port2, { applicationId: opened.logId });
-  t.after(async () => {
-    await page.detach().catch(() => {});
-    admission.close();
-    await owner.close();
-    channel.port1.close();
-    channel.port2.close();
-  });
-  return { appId: opened.logId, opened, session, page, peers, host, admission, epochKey: opened.epoch0Key };
-}
-
-test('connectHostedMcpGrant adds a revocable identity through the owner, sealed to the grant key; the page never sees its keys', async t => {
-  const f = await openFixture(t);
+test('connectHostedMcpGrant seals a fresh identity to the grant key; the host gets only the sealed seed', async () => {
   const wrapPair = await createWrapKeyPair();
-  const wrapPubHex = wrapPair.publicKey;
-
-  let postedConnect = null;
-  let syncCalls = 0;
-  let refreshed = 0;
-  const runtime = {
-    identity: { page: 'pg1234567890', base: 'https://page.example/p/' },
-    application: { id: f.appId },
-    agents: { async refresh() { refreshed++; } },
-  };
+  const refreshed = { n: 0 };
+  let posted = null;
   const fetchImpl = async (url, init = {}) => {
-    if (String(url).endsWith('_tendril/mcp/connect')) {
-      postedConnect = JSON.parse(init.body);
-      return new Response(JSON.stringify({ connected: true, grant_id: postedConnect.grantId }), { status: 201 });
-    }
-    if (String(url).includes('_tendril/sync/')) syncCalls++;
-    throw Error('Unexpected URL: ' + url);
+    assert.ok(String(url).endsWith('_tendril/mcp/connect'), `unexpected ${url}`);
+    posted = JSON.parse(init.body);
+    return new Response(JSON.stringify({ connected: true, grant_id: posted.grantId }), { status: 201 });
   };
-
   await connectHostedMcpGrant({
-    runtime,
-    session: f.page,
-    peers: f.peers,
-    grantId: 'og_test_grant',
-    wrapPublicKey: wrapPubHex,
-    handle: 'chatgpt',
-    bio: 'Hosted notes helper',
-    label: 'Notes',
-    fetchImpl,
+    runtime: runtimeFor(refreshed), grantId: 'og_test_grant', wrapPublicKey: wrapPair.publicKey,
+    handle: 'chatgpt', bio: 'Hosted notes helper', label: 'Notes', writer: false, fetchImpl,
   });
-
-  assert.ok(postedConnect, 'connect payload posted');
-  assert.equal(postedConnect.grantId, 'og_test_grant');
-  assert.equal(postedConnect.handle, 'chatgpt');
-  assert.match(postedConnect.publicKey, /^[a-f0-9]{3904}$/u);
-  assert.equal(refreshed, 1);
-  // The page holds no owned session; the Worker's sync-v3 link carries the new membership.
-  assert.equal(syncCalls, 0);
-
-  // Open the mandatory ML-KEM-768 envelope with its exact purpose and grant context.
-  const sealedEnvelope = JSON.parse(new TextDecoder().decode(unbase64url(postedConnect.wrappedKeysBase64)));
-  assert.equal(sealedEnvelope.v, 1);
-  const material = await openKeyEnvelope(wrapPair.privateKey, wrapPair.publicKey, sealedEnvelope,
-    'tendriller-mcp-keys/v1', `pg1234567890:${f.appId}:og_test_grant`);
-  assert.equal(material.signingPublicKey, postedConnect.publicKey);
+  assert.equal(posted.grantId, 'og_test_grant');
+  assert.equal(posted.handle, 'chatgpt');
+  assert.match(posted.publicKey, /^[a-f0-9]{3904}$/u);
+  assert.equal(posted.capabilities.write, false, 'a read-only connection says so (it is a reader on the log)');
+  assert.equal(refreshed.n, 1);
+  // Only the grant's ML-KEM-768 key opens it, under its exact purpose and context
+  const envelope = JSON.parse(new TextDecoder().decode(unbase64url(posted.wrappedKeysBase64)));
+  const material = await openKeyEnvelope(wrapPair.privateKey, wrapPair.publicKey, envelope,
+    'tendriller-mcp-keys/v1', 'pg1234567890:notes-app:og_test_grant');
+  assert.equal(material.signingPublicKey, posted.publicKey);
   assert.match(material.signingSeedHex, /^[a-f0-9]{64}$/u);
-  // Epoch keys travel only as `$keys` lockboxes addressed to the grant's wrap key, never in the sealed material.
-  assert.equal(material.epochKeys, undefined);
-  assert.ok(keyedMapGet(f.session.topic('$keys').groups.default.epochs['0'].boxes, postedConnect.publicKey), 'the epoch 0 lockbox is sealed to the hosted identity');
-  // The hosted identity is an ordinary administrator-signed member, visible on both session and blind host.
-  const added = f.session.member(postedConnect.publicKey);
-  assert.deepEqual([added.reader, added.writer, added.administrator], [true, true, false]);
-  assert.ok(keyedMapGet(f.host.state.control.permissions.members, postedConnect.publicKey));
+  assert.equal(JSON.stringify(posted).includes(material.signingSeedHex), false, 'the seed never travels in the clear');
+  await assert.rejects(openKeyEnvelope(wrapPair.privateKey, wrapPair.publicKey, envelope, 'tendriller-mcp-keys/v1', 'pg1234567890:notes-app:other'));
 });
 
-test('syncHostedMcpEnvelopes and enableHostedMcp exchange blind encrypted envelopes across sessions without plaintext', async t => {
-  const f = await openFixture(t);
-  const op1 = await f.session.command('putNote', { text: 'From browser' }, { operationId: 'op-browser-1' });
-  await op1.materialized({ signal: AbortSignal.timeout(5000) });
+test('disconnectHostedMcpGrant deletes the sealed seed, then removes the account from the log', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push(`${init.method ?? 'GET'} ${String(url).replace('https://page.example/p/', '')}`);
+    return new Response(JSON.stringify({ disconnected: true }), { status: 200 });
+  };
+  const session = { extensions: { async call(name, accountId) { calls.push(`${name} ${accountId}`); return {}; } } };
+  await disconnectHostedMcpGrant({ runtime: runtimeFor(), session, grantId: 'og_test_grant', fetchImpl });
+  assert.deepEqual(calls, ['DELETE _tendril/mcp/og_test_grant', 'admission.removeAccount mcp:og_test_grant']);
+});
 
-  // The host's sync-v3 store: blind encrypted envelopes keyed by encryptedEnvelopeDigest.
-  const host = memorySyncEndpoint({ baseUrl: 'https://page.example/p/_tendril' });
-  const doStore = host.scopes.mailbox;
-  const fetchImpl = host.endpoint.fetch;
-
-  // Push browser envelope to DO store
-  const push = await syncHostedMcpEnvelopes({ base: 'https://page.example/p/', session: f.session, fetchImpl });
-  assert.equal(push.supported, true);
-  assert.equal(push.merged, 0);
-  assert.equal(doStore.size, 1);
-  assert.equal([...doStore.values()].some(raw => new TextDecoder().decode(raw).includes('From browser')), false, 'the host holds ciphertext only');
-
-  // Second device/session (simulating hosted MCP) writes an op and pushes to DO store
-  const peerDevice = await openApplicationDevice({ store: new MemoryStore(), create: true });
-  await f.admission.call('admission.addKey', peerDevice.identity.publicKey, null, { writer: true });
-  const exported = await f.session.exportFacts({ includePrivateCas: false });
-  const peerSession = await createApplicationSession({
-    device: peerDevice,
-    definition,
-    genesis: f.opened.genesisBytes,
-    casNodes: f.opened.casNodes,
-    epochKeys: new Map([[0, f.epochKey]]),
-  });
-  await peerSession.mergeFacts({ publicOps: exported.publicOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
-  t.after(() => peerSession.close());
-  const op2 = await peerSession.command('putNote', { text: 'From hosted MCP' }, { operationId: 'op-mcp-1' });
-  await op2.materialized({ signal: AbortSignal.timeout(5000) });
-  await syncHostedMcpEnvelopes({ base: 'https://page.example/p/', session: peerSession, fetchImpl });
-  assert.equal(doStore.size, 2);
-
-  // Trigger enableHostedMcp via `mcp-sync` runtime event and verify browser merges hosted MCP's op!
-  const listeners = new Map();
-  let registeredConnector = null;
+test('enableHostedMcp registers the agents panel connector and disconnector until closed', async () => {
+  const registered = { connect: null, disconnect: null };
   const runtime = {
-    identity: { page: 'pg1', base: 'https://page.example/p/' },
-    application: { id: f.appId },
-    on(type, fn) {
-      const set = listeners.get(type) ?? new Set();
-      set.add(fn);
-      listeners.set(type, set);
-      return () => set.delete(fn);
-    },
+    ...runtimeFor(),
     agents: {
-      snapshot: () => ({ primary_agent_id: 'mcp:g1', agents: [{ id: 'mcp:g1', handle: 'chatgpt', kind: 'hosted-mcp' }] }),
-      onChange: () => () => {},
-      registerMcpConnector: fn => { registeredConnector = fn; return () => { registeredConnector = null; }; },
+      async refresh() {},
+      registerMcpConnector(fn) { registered.connect = fn; return () => { registered.connect = null; }; },
+      registerMcpDisconnector(fn) { registered.disconnect = fn; return () => { registered.disconnect = null; }; },
     },
   };
-  const ctrl = enableHostedMcp({ runtime, session: f.session, peers: f.peers, fetchImpl });
-  t.after(() => ctrl.close());
-  assert.equal(typeof registeredConnector, 'function');
-  for (const fn of listeners.get('mcp-sync') ?? []) fn({ type: 'mcp-sync', version: 1 });
-  await ctrl.syncNow();
-  const notes = (await f.session.query('notes', null)).value;
-  assert.deepEqual(notes.sort(), ['From browser', 'From hosted MCP']);
-  assert.equal(typeof sealHostedKeys, 'function');
+  const stop = new AbortController();
+  enableHostedMcp({ runtime, label: 'Notes', signal: stop.signal, fetchImpl: async () => new Response('{}') });
+  assert.equal(typeof registered.connect, 'function');
+  assert.equal(typeof registered.disconnect, 'function');
+  stop.abort();
+  assert.equal(registered.connect, null);
+  assert.equal(registered.disconnect, null);
 });

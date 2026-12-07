@@ -123,6 +123,22 @@ Each lands green and committed; the exit test names what proves it.
   Still to port: release provenance claims (`derivation`), private releases
   (`publishEncryptedPage`), read rules per branch, retention, route resolution at the page root.
 
+- 2026-12-07, hosted MCP on the log: a connection is a device of account `mcp:<grant>` on the
+  page log, opened in RAM per call against the page's own `LogService` (`mcp-log-session.ts`):
+  it joins with the host's attestation, the owner's devices give the account its role (writer, or
+  reader) and its key (`syncAgentRoles` with `hosted`), and its device state is kept sealed under
+  its signing seed. Commands and queries follow the definition the owner's device or a managing
+  agent states (`_tendril/log/definition`). The old in-Worker replay
+  (`runEphemeralHostedSession`, sync-v3 export, `hosted.seal`/`hosted.sync`) is gone from hosted
+  MCP. Verified on the server suite (join, keying, write, retry, query, no plaintext at rest,
+  disconnect) and in Chromium (the owner's Worker states its definition).
+  Still to port: `read_application_events` (needs settled-history reads with decrypted payloads
+  in Chronolog; pull-only MCP hosts rely on it), `query_as_of`, `propose_sql_branch`,
+  `audit_verifications`, and the `source_*` tools (with the source topic). They are not advertised
+  and answer `mcp_tool_unported` / `source_unported`.
+  When paranoid mode is ported, hosted MCP must refuse paranoid pages again
+  (`paranoid_hosted_mcp`, as the connect-chatgpt cookbook says).
+
 ### Old session members on the log session
 
 Kept or translated: `applicationId`, `identity.publicKey`, `submit`, `command` (definition

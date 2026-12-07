@@ -1,17 +1,15 @@
-// Browser-side helper for opt-in Hosted MCP (OAuth-token-wrapped ML-KEM-768 keys,
-// `_tendril/mcp/*`) and a one-shot sync-v3 pass (`_tendril/sync/*`) after it writes.
+// Browser-side helper for opt-in hosted MCP (`_tendril/mcp/*`) on the page log.
 //
-// The owner Worker (an administrator device) generates a revocable ML-DSA-65 identity and
-// admits it as an agent member whose wrap key is the OAuth grant's `wrap_public_key`, so
-// ordinary `$keys` lockboxes (every epoch, including after key rotations) cover it. The
-// signing seed is ML-KEM-768-sealed to that key for the host. Hosted MCP is host-trusted: the
-// host opens the seed and lockboxes in RAM while it serves an authenticated MCP call.
-// Disconnecting removes the identity from `$admission` and rotates the page key.
-// The page imports `enableHostedMcp` at boot, but the Chronolog primitives are only
-// needed when sealing or syncing (normally inside the Worker). Loading them lazily
-// keeps the full peer-session/QuickJS graph out of the page's critical bundle.
-const chronolog = () => import('@chronolog/peer-session');
-
+// Connecting makes a fresh revocable ML-DSA-65 identity in the tab and seals its signing seed
+// to the OAuth grant's ML-KEM-768 key (`wrap_public_key`); the host keeps only that sealed seed.
+// On an authenticated MCP call the Bearer token carries the unwrapping key, and the host opens a
+// device of account `mcp:<grant>` on the page log in RAM: it joins with the host's attestation of
+// that account, and the owner's devices give the account its role (writer, or reader for a
+// read-only connection) and seal it the page key, as they do for agents. Hosted MCP is
+// host-trusted: the host acts with these keys while it serves a call.
+//
+// Disconnecting deletes the sealed seed on the host and removes the account's devices from the
+// log (which rotates the page key).
 const encode = value => new TextEncoder().encode(value);
 
 function base64url(bytes) {
@@ -27,55 +25,23 @@ export async function sealHostedKeys(wrapPublicKeyHex, material, aadContext) {
   return encode(JSON.stringify(await sealKeyEnvelope(wrapPublicKeyHex, material, 'tendriller-mcp-keys/v1', aadContext)));
 }
 
-/**
- * Owner-side half of hosted MCP opt-in, composed beside device admission in the
- * page Worker: an administrator device adds a fresh revocable hosted identity to
- * signed membership (its lockboxes sealed to the OAuth grant's wrap key) and seals the
- * identity's signing seed to that key. The host opens both in RAM only while serving the assistant.
- */
-export function hostedMcpExtensions({ session, admission, base = null, fetchImpl = globalThis.fetch }) {
-  return Object.freeze({
-    async call(name, args) {
-      if (name === 'hosted.sync') {
-        const [{ base: callBase } = {}] = args ?? [];
-        const targetBase = callBase ?? base;
-        if (!targetBase) return { supported: false, uploaded: 0, merged: 0 };
-        return syncHostedMcpEnvelopes({ base: targetBase, session, fetchImpl });
-      }
-      if (name === 'hosted.remove') {
-        // Remove the hosted identity from signed membership; removal always rotates the key.
-        const [{ publicKey }] = args;
-        if (!/^[0-9a-f]{3904}$/u.test(publicKey ?? '')) throw Error('HOSTED_MCP_INPUT_INVALID');
-        if (!session.isMember?.(publicKey)) return { removed: null };
-        return admission.call('admission.remove', publicKey);
-      }
-      if (name !== 'hosted.seal') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
-      const [{ wrapPublicKey, aad, writer = true, handle }] = args;
-      if (!/^[0-9a-f]{2368}$/u.test(wrapPublicKey ?? '') || typeof aad !== 'string' || !aad) throw Error('HOSTED_MCP_INPUT_INVALID');
-      const { createSigningIdentity, exportSigningIdentity, destroySigningPrivateKey } = await chronolog();
-      const hostedIdentity = await createSigningIdentity();
-      try {
-      const exported = await exportSigningIdentity(hostedIdentity);
-      // The grant's ML-KEM-768 key is the member wrap key: lockboxes for this and every later epoch open with it.
-      await admission.call('admission.addKey', hostedIdentity.publicKey, wrapPublicKey, {
-        writer, subject: 'agent', label: handle ? `@${handle}` : 'Hosted MCP assistant',
-      });
-      // Its epoch keys are the `$keys` lockboxes `addKey` sealed to the grant key; only the signer is sealed here.
-      const sealed = await sealHostedKeys(wrapPublicKey, { signingSeedHex: exported.privateKey, signingPublicKey: exported.publicKey }, aad);
-      return { publicKey: exported.publicKey, wrappedKeysBase64: base64url(sealed) };
-      } finally { destroySigningPrivateKey(hostedIdentity.privateKey); }
-    },
-  });
+/** A fresh hosted identity: its signing seed sealed to the grant key, and its public key. */
+export async function createHostedIdentity({ pageId, applicationId, grantId, wrapPublicKey }) {
+  if (!pageId || !applicationId || !grantId) throw Error('HOSTED_MCP_INPUT_INVALID');
+  // Loaded only when connecting: keeps the Chronolog graph out of the page's critical bundle
+  const { createSigningIdentity, exportSigningIdentity, destroySigningPrivateKey } = await import('@chronolog/peer-session');
+  const identity = await createSigningIdentity();
+  try {
+    const exported = await exportSigningIdentity(identity);
+    const sealed = await sealHostedKeys(wrapPublicKey, { signingSeedHex: exported.privateKey, signingPublicKey: exported.publicKey }, `${pageId}:${applicationId}:${grantId}`);
+    return { publicKey: exported.publicKey, wrappedKeysBase64: base64url(sealed) };
+  } finally { destroySigningPrivateKey(identity.privateKey); }
 }
 
-/**
- * Opt this page into hosted MCP for an active OAuth grant.
- * Admits a fresh revocable ML-DSA-65 identity sealed to `grant.wrap_public_key`.
- */
+/** Opt this page into hosted MCP for an active OAuth grant (the page owner's tab). */
 export async function connectHostedMcpGrant({
   runtime = globalThis.window?.tendril,
-  session,
-  peers,
+  session = null,
   grantId,
   wrapPublicKey,
   handle,
@@ -86,15 +52,10 @@ export async function connectHostedMcpGrant({
   fetchImpl = globalThis.fetch,
 }) {
   if (!runtime?.identity?.base || !runtime?.identity?.page) throw Error('Tendriller runtime identity is required');
-  if (!session?.extensions) throw Error('An attached Chronolog owner session with extensions is required');
   if (!grantId || !wrapPublicKey) throw Error('OAuth grantId and wrapPublicKey are required');
-  const applicationId = session.applicationId ?? runtime.application?.id;
+  const applicationId = session?.applicationId ?? runtime.application?.id;
   if (!applicationId) throw Error('Application ID unavailable');
-
-  // The page Worker (an administrator device) signs the membership grant and seals the keys.
-  const aad = `${runtime.identity.page}:${applicationId}:${grantId}`;
-  const exported = await session.extensions.call('hosted.seal', [{ grantId, wrapPublicKey, aad, writer, handle }]);
-
+  const exported = await createHostedIdentity({ pageId: runtime.identity.page, applicationId, grantId, wrapPublicKey });
   const res = await fetchImpl(`${runtime.identity.base}_tendril/mcp/connect`, {
     method: 'POST',
     credentials: 'same-origin',
@@ -106,168 +67,71 @@ export async function connectHostedMcpGrant({
       publicKey: exported.publicKey,
       wrappedKeysBase64: exported.wrappedKeysBase64,
       ...(label ? { label } : {}),
-      ...(capabilities ? { capabilities } : {}),
+      // A read-only connection is a reader on the log
+      capabilities: { ...(capabilities ?? {}), ...(writer === false ? { write: false } : {}) },
     }),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) throw Error(data?.error?.message || `Could not connect hosted MCP (${res.status})`);
   await runtime.agents?.refresh?.().catch(() => {});
-  await syncHostedMcpEnvelopes({ base: runtime.identity.base, session, fetchImpl }).catch(() => {});
   return data;
 }
 
 /**
- * Disconnect a hosted MCP grant from this page: an administrator session first removes the
- * hosted identity from signed membership (rotating the page key, so it cannot read later
- * data), then the host deletes the sealed signing seed.
+ * Disconnect a hosted MCP grant from this page: the host deletes the sealed signing seed (no
+ * call can act as it after this), then the owner's session removes the account's devices from
+ * the log, which rotates the page key so it cannot read later data.
  */
 export async function disconnectHostedMcpGrant({
   runtime = globalThis.window?.tendril,
-  session,
+  session = null,
   grantId,
-  publicKey,
   fetchImpl = globalThis.fetch,
 }) {
   if (!runtime?.identity?.base) throw Error('Tendriller runtime identity is required');
-  if (!session?.extensions) throw Error('An attached administrator session is required to remove the hosted identity');
-  let key = publicKey;
-  if (!key) {
-    const listed = await fetchImpl(`${runtime.identity.base}_tendril/mcp/grants`, { credentials: 'same-origin' });
-    const data = await listed.json().catch(() => null);
-    key = data?.connections?.find(item => item.grant_id === grantId)?.public_key;
-  }
-  if (key) await session.extensions.call('hosted.remove', [{ publicKey: key }]);
   const res = await fetchImpl(`${runtime.identity.base}_tendril/mcp/${encodeURIComponent(grantId)}`, {
     method: 'DELETE',
     credentials: 'same-origin',
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) throw Error(data?.error?.message || `Could not disconnect hosted MCP (${res.status})`);
+  if (typeof session?.extensions?.call === 'function') {
+    await session.extensions.call('admission.removeAccount', `mcp:${grantId}`).catch(() => {});
+  }
   await runtime.agents?.refresh?.().catch(() => {});
   return data;
 }
 
-/**
- * Reconcile this session with the host once over Chronolog sync-v3
- * (`_tendril/sync/{control,mailbox}`): the hosted MCP participant stores what it
- * authors there, as every replica does. Needs an owned session (`connectHttpSync`).
- */
-export async function syncHostedMcpEnvelopes({ base, session, signal, fetchImpl = globalThis.fetch }) {
-  if (typeof session?.factIds !== 'function' || typeof session?.mergeFacts !== 'function') {
-    return { supported: false, uploaded: 0, merged: 0 };
-  }
-  const { connectHttpSync } = await chronolog();
-  const link = connectHttpSync(session, {
-    baseUrl: `${base}_tendril`,
-    fetch: (url, init) => fetchImpl(url, init),
-    mode: 'always',
-    intervalMs: 0,
-    ...(signal ? { signal } : {}),
-  });
-  try {
-    const result = await link.synchronize();
-    const scopes = [result.control, result.mailbox].filter(Boolean);
-    return {
-      supported: true,
-      uploaded: scopes.reduce((sum, r) => sum + r.pushed, 0),
-      merged: scopes.reduce((sum, r) => sum + r.pulled, 0),
-    };
-  } catch (error) {
-    // 409: the page has no initialized log yet.
-    if (/HTTP_SYNC_FAILED:409/u.test(String(error?.message))) return { supported: true, uploaded: 0, merged: 0 };
-    throw error;
-  } finally {
-    link.close();
-  }
-}
-
-/**
- * Enable one-click Hosted MCP opt-in inside Page options → An agent AND
- * start reactive, zero-polling blind encrypted envelope sync.
- */
+/** Offer hosted MCP opt-in in Page options → An agent (the runtime's agents panel). */
 export function enableHostedMcp({
   runtime = globalThis.window?.tendril,
-  session,
-  peers,
+  session = null,
   label,
   signal,
   fetchImpl = globalThis.fetch,
 }) {
-  if (!runtime?.identity?.base || !session) return { syncNow: async () => ({ supported: false, uploaded: 0, merged: 0 }), close() {} };
-  const stop = new AbortController();
-  const lifetime = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
-  let timer = null;
-  let inFlight = null;
-  let queued = false;
-
-  const hasHostedAgent = () => (runtime.agents?.snapshot?.()?.agents ?? []).some(a => a.kind === 'hosted-mcp');
-
-  const syncNow = () => {
-    if (lifetime.aborted) return Promise.resolve({ supported: false, uploaded: 0, merged: 0 });
-    if (inFlight) { queued = true; return inFlight; }
-    // Run envelope export/fetch/merge inside the Worker when available so large batches
-    // never copy over main-thread Worker IPC; fall back to direct session calls in tests.
-    const run = typeof session?.extensions?.call === 'function'
-      ? session.extensions.call('hosted.sync', [{ base: runtime.identity.base }])
-        .catch(err => err?.code === 'EXTENSION_UNKNOWN'
-          ? syncHostedMcpEnvelopes({ base: runtime.identity.base, session, signal: lifetime, fetchImpl })
-          : Promise.reject(err))
-      : syncHostedMcpEnvelopes({ base: runtime.identity.base, session, signal: lifetime, fetchImpl });
-    inFlight = run
-      .catch(() => ({ supported: true, uploaded: 0, merged: 0 }))
-      .finally(() => {
-        inFlight = null;
-        if (queued && !lifetime.aborted) {
-          queued = false;
-          void syncNow();
-        }
-      });
-    return inFlight;
-  };
-
-  const scheduleSync = () => {
-    if (lifetime.aborted || !hasHostedAgent()) return;
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => { timer = null; void syncNow(); }, 250);
-  };
-
-  const unregisterConnector = runtime.agents?.registerMcpConnector?.(async input => {
-    const out = await connectHostedMcpGrant({
-      runtime,
-      session,
-      peers,
-      grantId: input.grantId,
-      wrapPublicKey: input.wrapPublicKey,
-      handle: input.handle,
-      bio: input.bio,
-      label: input.label ?? label,
-      capabilities: input.capabilities,
-      writer: input.writer,
-      fetchImpl,
-    });
-    void syncNow();
-    return out;
-  }) ?? (() => {});
+  if (!runtime?.identity?.base) return { close() {} };
+  const unregisterConnector = runtime.agents?.registerMcpConnector?.(input => connectHostedMcpGrant({
+    runtime,
+    session,
+    grantId: input.grantId,
+    wrapPublicKey: input.wrapPublicKey,
+    handle: input.handle,
+    bio: input.bio,
+    label: input.label ?? label,
+    capabilities: input.capabilities,
+    writer: input.writer,
+    fetchImpl,
+  })) ?? (() => {});
   const unregisterDisconnector = runtime.agents?.registerMcpDisconnector?.(input =>
     disconnectHostedMcpGrant({ runtime, session, grantId: input.grantId, fetchImpl })) ?? (() => {});
-
-  const offChange = typeof session.onChange === 'function' ? session.onChange(() => scheduleSync()) : () => {};
-  const offMcpPush = typeof runtime.on === 'function' ? runtime.on('mcp-sync', () => { void syncNow(); }) : () => {};
-  const offAgents = runtime.agents?.onChange?.(() => { if (hasHostedAgent()) scheduleSync(); }) ?? (() => {});
-  const onOnline = () => { if (hasHostedAgent()) void syncNow(); };
-  globalThis.window?.addEventListener?.('online', onOnline);
-  if (hasHostedAgent()) void syncNow();
-
+  let closed = false;
   const close = () => {
-    if (timer !== null) { clearTimeout(timer); timer = null; }
-    stop.abort();
+    if (closed) return;
+    closed = true;
     unregisterConnector();
     unregisterDisconnector();
-    offChange();
-    offMcpPush();
-    offAgents();
-    globalThis.window?.removeEventListener?.('online', onOnline);
   };
-  lifetime.addEventListener('abort', close, { once: true });
-  return { syncNow, close };
+  signal?.addEventListener('abort', close, { once: true });
+  return { close };
 }

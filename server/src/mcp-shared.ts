@@ -81,3 +81,11 @@ export async function resolveConnection(env: Env, account: string, grantId: stri
   if (!row) throw new HttpError(404, 'application_not_connected', 'This application is not opted into hosted MCP for this OAuth grant. Open /connections to connect it.');
   return fromRow(row);
 }
+
+/** Built-in tools that need a primitive the page log does not offer yet (see docs/design/CUTOVER.md). */
+export const UNPORTED_TOOLS: Readonly<Record<string, string>> = {
+  read_application_events: 'Reading a page\'s event history',
+  query_as_of: 'Time-travel queries',
+  propose_sql_branch: 'SQL branch proposals',
+  audit_verifications: 'Verification audits',
+};

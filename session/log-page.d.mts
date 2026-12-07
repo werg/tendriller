@@ -1,0 +1,70 @@
+// A page's application session over its log service (see log-page.mjs).
+import type { BytesStore } from '@chronolog/peer-session';
+import type {
+  ContentAddressedStore,
+  LogApplicationSession,
+  LogPrincipalIdentity,
+} from '@chronolog/peer-session/log-service';
+
+/** What the page host tells a device about the page's log. */
+export interface PageLogInfo {
+  readonly logId: string | null;
+  readonly sequencerPublicKeyHex: string;
+  readonly accountId: string | null;
+  readonly role: string | null;
+  readonly mayCreate?: boolean;
+  readonly owner?: string;
+  /** For an admin device: the page's granted agent accounts (`agent:<id>`). */
+  readonly agents?: readonly string[];
+  /** For an admin device: the page's hosted MCP accounts and their roles. */
+  readonly hosted?: readonly { readonly accountId: string; readonly role: 'writer' | 'reader' }[];
+}
+
+export interface PageTopicBinding {
+  readonly module: string;
+  readonly export?: string;
+  readonly initialState?: unknown;
+}
+
+export interface OpenLogPageOptions {
+  readonly base: string;
+  readonly store: BytesStore;
+  readonly imports?: Readonly<Record<string, string>>;
+  readonly topics?: Readonly<Record<string, PageTopicBinding>>;
+  readonly privateLog?: boolean;
+  readonly sqliteDriver?: unknown;
+  readonly sandbox?: unknown;
+  readonly fetch?: typeof fetch;
+  readonly signal?: AbortSignal;
+  readonly syncIntervalMs?: number;
+  readonly identity?: LogPrincipalIdentity;
+  readonly pageInfo?: () => Promise<PageLogInfo>;
+  readonly attest?: (deviceHex: string) => Promise<unknown>;
+  readonly openLog?: (param: unknown) => Promise<unknown>;
+  readonly webSocket?: unknown;
+  /** The app's definition, stated to the host for hosted MCP by the owner's device or a managing agent. */
+  readonly definition?: unknown;
+  readonly stateDefinition?: (body: { readonly definition: unknown }) => Promise<unknown>;
+}
+
+export interface OpenedLogPage {
+  readonly app: LogApplicationSession;
+  readonly created: boolean;
+  readonly joined: boolean;
+  readonly identity: LogPrincipalIdentity;
+  readonly page: PageLogInfo;
+  bindTopics(): Promise<void>;
+  refreshRoles(): Promise<void>;
+}
+
+export function deviceLogIdentity(store: BytesStore, options?: { readonly accountId?: string }): Promise<LogPrincipalIdentity>;
+export function fetchPageLog(base: string, options?: { readonly fetch?: typeof fetch; readonly signal?: AbortSignal }): Promise<PageLogInfo>;
+export function pageLogDomains(options: { readonly topics: Readonly<Record<string, unknown>>; readonly privateLog: boolean; readonly group: string }): unknown[];
+export function contentImports(cas: ContentAddressedStore, imports?: Readonly<Record<string, string>>): Promise<Record<string, string>>;
+export function bindPageTopics(app: LogApplicationSession, options: { readonly cas: ContentAddressedStore; readonly imports?: Readonly<Record<string, string>>; readonly topics?: Readonly<Record<string, PageTopicBinding>> }): Promise<number>;
+export function syncOwnerRole(app: LogApplicationSession, owner: string): Promise<boolean>;
+export function syncAgentRoles(app: LogApplicationSession, agents: readonly string[], hosted?: PageLogInfo['hosted']): Promise<{ readonly granted: number; readonly removed: number }>;
+export function watchAccountRoles(app: LogApplicationSession, refreshRoles: () => Promise<void>, options?: { readonly delayMs?: number; readonly onError?: (error: unknown) => void }): () => void;
+export function openLogPage(options: OpenLogPageOptions): Promise<OpenedLogPage>;
+/** The serializable interface of an application definition: its id, version, commands and queries. */
+export function interfaceOf(definition: unknown): { readonly id: string; readonly version: string; readonly commands: unknown; readonly queries: unknown };

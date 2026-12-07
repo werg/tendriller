@@ -31,7 +31,8 @@ import { requireWritesOpen } from './service-state';
 import type { Tendril } from './tendril';
 import { admitPageTraffic } from './traffic-budget';
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
-import { mirroredAgents } from './agent-grants';
+import { hostedLogAccounts, mirroredAgents } from './agent-grants';
+import { handleDefinition } from './log-definition';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
@@ -225,6 +226,11 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
   }
 }
 
+/** The page's log, once it has one. */
+export function pageLogId(tendril: Tendril): string | null {
+  return tendril.db.get<string | null>(LOG_KEY, null);
+}
+
 /** A granted agent's account on the page log: its devices join attested as it. */
 export const AGENT_ACCOUNT_PREFIX = 'agent:';
 
@@ -246,7 +252,13 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
       logId, sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex, accountId, role: 'agent',
       mayCreate: logId === null && agent.manage,
       ...(owner ? { owner } : {}),
+      agents: mirroredAgents(tendril).map(id => `${AGENT_ACCOUNT_PREFIX}${id}`),
+      hosted: hostedLogAccounts(tendril),
     });
+  }
+  if (rest === 'log/definition') {
+    if (!agent.manage) throw new HttpError(403, 'forbidden', 'Stating the application definition needs the host:manage scope');
+    return handleDefinition(tendril, req);
   }
   if (rest === 'log/assets') {
     if (!agent.publish) throw new HttpError(403, 'forbidden', 'Uploading release files needs the publication:write scope');
@@ -376,8 +388,16 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       accountId: principal?.accountId ?? null,
       role: principal?.role ?? null,
       // The page's granted agents, for the owner's device to keep their log roles in step
-      ...(principal?.role === 'owner' ? { agents: mirroredAgents(tendril).map(id => `${AGENT_ACCOUNT_PREFIX}${id}`) } : {}),
+      ...(principal?.role === 'owner' ? { agents: mirroredAgents(tendril).map(id => `${AGENT_ACCOUNT_PREFIX}${id}`), hosted: hostedLogAccounts(tendril) } : {}),
     });
+  }
+
+  // The page's application definition (its commands and queries, routed to topics), which the
+  // owner's device states for hosted MCP to bind its session to
+  if (subPath === '/definition') {
+    const principal = await pagePrincipal(tendril, req);
+    if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner states its application definition');
+    return handleDefinition(tendril, req);
   }
 
   // The host's sign-in attestation: the signed-in account vouches that `deviceHex` acts for it on

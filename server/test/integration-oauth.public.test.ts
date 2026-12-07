@@ -10,10 +10,10 @@ import { sha256Hex } from '../src/ids';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, createApplicationSession, createLogGenesis, createSigningIdentity, encodeLogGenesis,
-  exportSigningIdentity, genesisLogId, openApplicationDevice, hexToBytes, type JsonValue,
+  createSigningIdentity, defineApplication, defineCommand, defineQuery, exportSigningIdentity, hexToBytes,
 } from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { MemoryBytesStore as LogMemoryStore, QuickJsSandbox, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
+import { openLogPage } from '../../session/log-page.mjs';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { sealHostedKeys } from '../src/mcp-crypto';
 import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
@@ -78,6 +78,56 @@ function serviceForm(path: string, input: Record<string, string>, settings: Env,
     body: new URLSearchParams(input),
   });
 }
+/**
+ * The page owner opens the page log (as their browser's Worker does, stating the app's
+ * definition), then connects a hosted MCP grant: a fresh identity whose signing seed is sealed to
+ * the grant's ML-KEM-768 key, as `connectHostedMcpGrant` makes it.
+ */
+async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: { grantId: string }, options: {
+  imports: Record<string, string>; topics: Record<string, { module: string; initialState?: unknown }>; definition: unknown; privateLog?: boolean;
+  handle?: string; capabilities?: Record<string, unknown>;
+}) {
+  const pageOwner = ownerHeaders(f.page.page_url);
+  const ownerFetch = (input: RequestInfo | URL, init: RequestInit = {}) =>
+    request(String(input instanceof Request ? input.url : input), f.settings, { ...init, headers: { ...pageOwner, ...Object.fromEntries(new Headers(init.headers)) } });
+  const sqliteDriver = await createSqliteCasDriver({ wasmModule: sqliteCasWasm });
+  const owner = await openLogPage({
+    base: f.page.page_url,
+    store: new LogMemoryStore(),
+    imports: options.imports,
+    topics: options.topics,
+    definition: options.definition,
+    privateLog: options.privateLog ?? true,
+    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, sqliteDriver }),
+    sqliteDriver,
+    fetch: ownerFetch,
+    syncIntervalMs: 0,
+  });
+  const grants = await (await request(f.page.page_url + '_tendril/mcp/grants', f.settings, { headers: pageOwner })).json() as {
+    grants: Array<{ id: string; wrap_public_key: string }>;
+  };
+  const wrapKey = grants.grants.find(g => g.id === issued.grantId)!.wrap_public_key;
+  const identity = await exportSigningIdentity(await createSigningIdentity());
+  const sealed = await sealHostedKeys(wrapKey, { signingSeedHex: identity.privateKey, signingPublicKey: identity.publicKey },
+    `${f.page.id}:${f.page.application.id}:${issued.grantId}`);
+  const connected = await request(f.page.page_url + '_tendril/mcp/connect', f.settings, {
+    method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      grantId: issued.grantId, handle: options.handle ?? 'chatgpt', publicKey: identity.publicKey, wrappedKeysBase64: base64url(sealed),
+      ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+    }),
+  });
+  expect(connected.status, await connected.clone().text()).toBe(201);
+  await connected.json();
+  return {
+    owner,
+    publicKey: identity.publicKey,
+    pageOwner,
+    /** The owner's device catches up: gives the hosted account its role and seals it the page key. */
+    async keyHosted() { await owner.app.sync(); await owner.refreshRoles(); await owner.app.sync(); },
+    close: () => owner.app.close(),
+  };
+}
 function decodePart(value: string) { return JSON.parse(atob(value.replace(/-/g, '+').replace(/_/g, '/'))); }
 async function authorization(f: Awaited<ReturnType<typeof hostFixture>>, overrides: Record<string, string> = {}, decision = 'allow') {
   const verifier = 'verifier-' + 'v'.repeat(43), state = 'state-' + crypto.randomUUID();
@@ -116,76 +166,6 @@ async function mcpCall(settings: Env, token: string, name: string, args: Record<
   return { response, body, result: body?.result, value: body?.result?.structuredContent };
 }
 
-/**
- * Seed a page whose owner device created it, then admit the hosted MCP identity the
- * way a real connect does: as an agent member whose wrap key is the OAuth grant's, so it reads
- * through an ordinary `$keys` lockbox on a private log. The host never receives page keys.
- */
-async function seedPageGenesisV2(
-  page: { id: string; page_url: string; application: { id: string } },
-  settings: Env,
-  hosted: { publicKey: string; wrapKey: string },
-  imports: Record<string, string>,
-  topics: Record<string, { module: string; initialState?: any }>,
-  publicUpdate?: { topic: string; input: JsonValue },
-) {
-  const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
-  const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createLogGenesis({
-    creator: {
-      publicKey: owner.identity.publicKey,
-      wrapKey: owner.wrapKey.publicKey,
-      reader: true,
-      writer: true,
-      administrator: true,
-      publisher: true,
-    },
-    privateLog: publicUpdate === undefined,
-    hostPublicKey: hostKey,
-    ...(publicUpdate === undefined ? {} : {
-      admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'signed-frontier' as const, signer: hostKey } }],
-    }),
-    imports,
-    topics,
-  });
-  const genesisBytes = encodeLogGenesis(created.genesis);
-  const logId = bytesToHex(genesisLogId(genesisBytes));
-  await inDO(page.id, t => {
-    t.db.set('application', { id: logId });
-    t.db.set('application_pinned', true);
-    t.db.set('genesis', authorityRecord(genesisBytes));
-    for (const node of created.casNodes) {
-      const copy = new Uint8Array(node.bytes.byteLength);
-      copy.set(node.bytes);
-      t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, copy.buffer);
-    }
-  });
-  page.application.id = logId;
-  const session = await createApplicationSession({
-    device: owner, genesis: genesisBytes, casNodes: created.casNodes,
-    ...(created.epoch0Key ? { epochKeys: new Map([[0, created.epoch0Key]]) } : {}), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm,
-  });
-  try {
-    await (await session.admitMember({
-      publicKey: hosted.publicKey, wrapKey: hosted.wrapKey, subject: 'agent',
-      reader: true, writer: true, administrator: false, publisher: false,
-    })).materialized();
-    if (publicUpdate) {
-      const write = await session.submit({ updates: [publicUpdate] });
-      expect((await write.materialized()).outcome).toBe('accepted');
-    }
-    const facts = await session.exportFacts();
-    const pushed = await syncRequest((scope, body) => request(`${page.page_url}_tendril/sync/${scope}`, settings, {
-      method: 'POST', headers: { ...ownerHeaders(page.page_url), 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body,
-    }), 'control', facts.publicOps);
-    expect(pushed.status).toBe(200);
-    expect(pushed.rejected).toEqual([]);
-  } finally {
-    await session.close();
-  }
-  // Returned only so tests can assert this key never reaches host storage.
-  return { logId, genesisBytes, epoch0Key: created.epoch0Key! };
-}
 
 it('an operator configuration that still lists a retired scope keeps OAuth working without that scope', async () => {
   const settings = configured({
@@ -549,7 +529,7 @@ it('register_agent over /mcp registers a handle + bio and rotates on repeat hand
   expect(invalid.result.isError).toBe(true);
 });
 
-it('meters hosted MCP calls in the execution month while preserving admission-time complimentary coverage', async () => {
+it('meters hosted MCP calls in the execution month while preserving admission-time complimentary coverage', async t => {
   const f = await hostFixture(), issued = await tokens(f);
   const restore = await inDO(f.page.id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
   await inDO(f.page.id, t => {
@@ -557,29 +537,17 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
     t.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK;
   });
   try {
-    const pageOwner = ownerHeaders(f.page.page_url);
-    const grants = await (await request(f.page.page_url + '_tendril/mcp/grants', f.settings, { headers: pageOwner })).json() as {
-      grants: Array<{ id: string; wrap_public_key: string }>;
-    };
-    const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
-    await seedPageGenesisV2(f.page, f.settings, { publicKey: hostedIdentity.publicKey, wrapKey: grants.grants.find(g => g.id === issued.grantId)!.wrap_public_key }, {
-      'app/metering': `export default {
-        reduce(state) { return { ok: true, state }; },
-        query(state) { return state; },
-        describe() { return { queries: [{ name: 'sample', input: { type: 'null' } }], commands: [] }; },
-      };`,
-    }, { sample: { module: 'app/metering', initialState: { ready: true } } });
-    const wrapped = await sealHostedKeys(grants.grants.find(g => g.id === issued.grantId)!.wrap_public_key, {
-      signingSeedHex: hostedIdentity.privateKey,
-      signingPublicKey: hostedIdentity.publicKey,
-    }, `${f.page.id}:${f.page.application.id}:${issued.grantId}`);
-    const connected = await request(f.page.page_url + '_tendril/mcp/connect', f.settings, {
-      method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ grantId: issued.grantId, handle: 'metering', publicKey: hostedIdentity.publicKey, wrappedKeysBase64: base64url(wrapped) }),
+    const hosted = await hostedOnLog(f, issued, {
+      privateLog: false,
+      handle: 'metering',
+      imports: { 'app/metering': `export default { reduce(state) { return { ok: true, state }; }, query(state) { return state; } };` },
+      topics: { sample: { module: 'app/metering', initialState: { ready: true } } },
+      definition: defineApplication({
+        id: f.page.application.id, version: '1', commands: {},
+        queries: { sample: defineQuery({ description: 'A sample', input: { type: 'null' }, topic: 'sample', query: 'sample' }) },
+      }),
     });
-    expect(connected.status).toBe(201);
-    await connected.json();
-
+    t.onTestFinished(() => hosted.close());
     const boundary = Date.parse(currentUsagePeriod().resetsAt);
     const grantedAt = boundary - 1_000, admittedAt = boundary - 1, expiresAt = boundary;
     const meteredAt = boundary + 1, executionPeriod = currentUsagePeriod(meteredAt).period;
@@ -615,610 +583,94 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
   }
 });
 
-it('independently replays archived signed originals for hosted MCP despite a served checkpoint', async () => {
+it('hosted MCP acts on the page log as its own account: keyed by the owner, writes and reads through the stated definition, loses access on disconnect', async t => {
   const f = await hostFixture(), issued = await tokens(f);
-  const restore = await inDO(f.page.id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
-  await inDO(f.page.id, t => Object.assign(t.env, {
-    OAUTH_CONFIG_JSON: f.settings.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: f.settings.OAUTH_SIGNING_JWK,
-  }));
-  try {
-    const pageOwner = ownerHeaders(f.page.page_url);
-    const grants = await (await request(f.page.page_url + '_tendril/mcp/grants', f.settings, { headers: pageOwner })).json() as {
-      grants: Array<{ id: string; wrap_public_key: string }>;
-    };
-    const wrap = grants.grants.find(g => g.id === issued.grantId)!.wrap_public_key;
-    const identity = await exportSigningIdentity(await createSigningIdentity());
-    await seedPageGenesisV2(f.page, f.settings, { publicKey: identity.publicKey, wrapKey: wrap }, {
-      'app/public-count': `export default {
-        reduce(state, tx) {
-          const amount = tx.payload.arguments;
-          return { ok: true, state: state + amount, events: [{ topic: 'count', payload: { amount } }] };
-        },
-        query(state) { return state; },
-        describe() { return { queries: [{ name: 'count', input: { type: 'null' } }], commands: [{ name: 'add', input: { type: 'number' } }] }; },
-      };`,
-    }, { count: { module: 'app/public-count', initialState: 0 } }, { topic: 'count', input: { command: 'add', arguments: 4 } });
-    const applicationId = f.page.application.id;
-    const wrapped = await sealHostedKeys(wrap, {
-      signingSeedHex: identity.privateKey, signingPublicKey: identity.publicKey,
-    }, `${f.page.id}:${applicationId}:${issued.grantId}`);
-    const connected = await request(f.page.page_url + '_tendril/mcp/connect', f.settings, {
-      method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ grantId: issued.grantId, handle: 'notarized', publicKey: identity.publicKey, wrappedKeysBase64: base64url(wrapped) }),
-    });
-    expect(connected.status).toBe(201);
-    await connected.json();
-
-    await advance(f.page.id, 1);
-    const notarized = await request(f.page.page_url + '_tendril/peers/enrollment', f.settings, {
-      method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'notary' }),
-    });
-    const checkpoint = await notarized.json() as { includedCount: number };
-    expect(notarized.status, JSON.stringify(checkpoint)).toBe(200);
-    expect(checkpoint.includedCount).toBe(2);
-    // The hot mailbox moves signed originals into the archive. Every call, including ordinary
-    // queries, reconstructs state from those originals rather than trusting checkpoint output.
-    const { archiveHistory } = await import('../src/history-archive');
-    const { readControlState } = await import('../src/control/replay');
-    expect(await inDO(f.page.id, async t => archiveHistory(t, (await readControlState(t))!, { segmentOps: 1, controlSegmentOps: 10_000 }))).toBeGreaterThan(0);
-    expect(await inDO(f.page.id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) > 0')!.n)).toBe(0);
-
-    const read = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null });
-    expect(read.value, JSON.stringify(read.result)).toMatchObject({ value: 4 });
-    const write = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId, command: 'add', input: 3, operationId: 'public-count-after-checkpoint',
-    });
-    expect(write.value, JSON.stringify(write.result)).toMatchObject({ materialized: { outcome: 'accepted' } });
-    const updated = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null });
-    expect(updated.value, JSON.stringify(updated.result)).toMatchObject({ value: 7 });
-    const history = await mcpCall(f.settings, issued.access_token, 'read_application_events', { applicationId, topics: ['count'] });
-    expect(history.value, JSON.stringify(history.result)).toMatchObject({
-      value: { events: [{ payload: { amount: 4 } }, { payload: { amount: 3 } }] },
-    });
-
-    // A run whose isolate the Worker CPU limit ended leaves its marker: the next call on the same
-    // history fails clearly (`hosted_cpu_budget`) instead of rerunning, never with a diverged result.
-    await inDO(f.page.id, async t => {
-      const { hostRevision } = await import('../src/discovery');
-      t.db.set('hosted_run', { inputs: `${hostRevision(t, 'c')}:${hostRevision(t, 'm')}`, startedAt: t.now() - 120_000 });
-    });
-    const exhausted = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null });
-    expect(JSON.stringify(exhausted.result)).toContain('hosted_cpu_budget');
-    expect(JSON.stringify(await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null })))
-      .toContain('hosted_cpu_budget');
-    // Tried again after an hour (a run can also end for an eviction or a deploy).
-    await advance(f.page.id, 60 * 60_000 + 1);
-    const retried = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null });
-    expect(retried.value, JSON.stringify(retried.result)).toMatchObject({ value: 7 });
-  } finally {
-    await inDO(f.page.id, t => Object.assign(t.env, restore));
-  }
-});
-
-it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped keys, zero domain.js, zero plaintext at rest, multi-agent messaging, HTTP gateway, and revocation', async () => {
-  const f = await hostFixture();
-  const issued = await tokens(f);
-  const restore = await inDO(f.page.id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
-  await inDO(f.page.id, t => {
-    t.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON;
-    t.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK;
-  });
-  try {
-    const pageBase = f.page.page_url;
-    const pageOwner = ownerHeaders(pageBase);
-    const grantsResp = await request(pageBase + '_tendril/mcp/grants', f.settings, { headers: pageOwner });
-    expect(grantsResp.status).toBe(200);
-    const grantsData = await grantsResp.json() as { configured: boolean; grants: Array<{ id: string; wrap_public_key: string }> };
-    expect(grantsData.configured).toBe(true);
-    const grantInfo = grantsData.grants.find(g => g.id === issued.grantId)!;
-    expect(grantInfo.wrap_public_key).toMatch(/^[a-f0-9]{2368}$/u);
-
-    const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
-    const notesReducer = `
-      export default {
-        reduce(state, tx) {
-          const input = tx.payload.arguments;
-          const notes = Array.isArray(state?.notes) ? [...state.notes] : [];
-          if (tx.payload.command === 'putNote') {
-            if (typeof input.id !== 'string' || typeof input.text !== 'string') return { ok: false, code: 'invalid_note' };
-            const next = notes.filter(n => n.id !== input.id).concat([{ id: input.id, text: input.text }]);
-            return { ok: true, state: { notes: next }, events: [{ topic: 'note', payload: { id: input.id, text: input.text } }] };
-          }
-          return { ok: false, code: 'unknown_action' };
-        },
-        query(state, input) {
-          if (!input || input.query === 'notes') return Array.isArray(state?.notes) ? state.notes : [];
-          throw new Error('UNKNOWN_QUERY');
-        },
-        describe() {
-          return {
-            commands: [{
-              name: 'putNote',
-              description: 'Save a note',
-              input: { type: 'object', properties: { id: { type: 'string' }, text: { type: 'string' } }, required: ['id', 'text'] },
-            }],
-            queries: [{
-              name: 'notes',
-              description: 'List saved notes',
-              input: { type: 'null' },
-            }],
-          };
-        },
-      };
-    `;
-    const pipe = agentPipe();
-    const { epoch0Key } = await seedPageGenesisV2(
-      f.page,
-      f.settings,
-      { publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key },
-      { 'app/notes': notesReducer, ...pipe.imports },
-      {
-        notes: { module: 'app/notes', initialState: { notes: [] } },
-        ...pipe.topics,
+  const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));
+  await inDO(f.page.id, d => { d.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; d.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
+  t.onTestFinished(() => inDO(f.page.id, d => { Object.assign(d.env, restore); }));
+  const applicationId = f.page.application.id;
+  const notesModule = `export default {
+    reduce(state, tx, ctx) {
+      if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+      const notes = Array.isArray(state?.notes) ? state.notes : [];
+      if (tx.payload?.command !== 'putNote') return { ok: false, code: 'unknown_command' };
+      const note = tx.payload.arguments;
+      return { ok: true, state: { notes: [...notes.filter(n => n.id !== note.id), { id: note.id, text: String(note.text) }] } };
+    },
+    query(state) { return Array.isArray(state?.notes) ? state.notes : []; },
+  };`;
+  const hosted = await hostedOnLog(f, issued, {
+    imports: { 'app/notes': notesModule },
+    topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
+    definition: defineApplication({
+      id: applicationId, version: '1',
+      commands: {
+        putNote: defineCommand({
+          description: 'Save a note', topic: 'notes', command: 'putNote',
+          input: { type: 'object', properties: { id: { type: 'string' }, text: { type: 'string' } }, required: ['id', 'text'], additionalProperties: false },
+        }),
       },
-    );
-
-    const aad = `${f.page.id}:${f.page.application.id}:${issued.grantId}`;
-    const wrapped = await sealHostedKeys(grantInfo.wrap_public_key, {
-      signingSeedHex: hostedIdentity.privateKey,
-      signingPublicKey: hostedIdentity.publicKey,
-    }, aad);
-
-    const connectResp = await request(pageBase + '_tendril/mcp/connect', f.settings, {
-      method: 'POST',
-      headers: { ...pageOwner, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        grantId: issued.grantId,
-        handle: 'chatgpt',
-        bio: 'Hosted notes assistant',
-        publicKey: hostedIdentity.publicKey,
-        wrappedKeysBase64: base64url(wrapped),
-        label: 'Hosted Notes',
-      }),
-    });
-    expect(connectResp.status).toBe(201);
-    await connectResp.json();
-
-    // Appears in page roster as hosted-mcp agent; owner can promote it to primary.
-    const rosterResp = await request(pageBase + '_tendril/agents', f.settings, { headers: pageOwner });
-    expect(rosterResp.status).toBe(200);
-    const roster = await rosterResp.json() as { primary_agent_id: string; agents: Array<{ id: string; handle: string; kind: string }> };
-    expect(roster.primary_agent_id).toBe(f.page.agent.id);
-    expect(roster.agents).toContainEqual(expect.objectContaining({ id: `mcp:${issued.grantId}`, handle: 'chatgpt', kind: 'hosted-mcp' }));
-    const promoteResp = await request(pageBase + '_tendril/agents/primary', f.settings, {
-      method: 'PUT',
-      headers: { ...pageOwner, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agent_id: `mcp:${issued.grantId}` }),
-    });
-    expect(promoteResp.status).toBe(200);
-    expect((await promoteResp.json() as { primary_agent_id: string }).primary_agent_id).toBe(`mcp:${issued.grantId}`);
-
-    // list_tendrils + describe_application (directly from in-chain $reducers — no domain.js!) + agents_list
-    const listed = await mcpCall(f.settings, issued.access_token, 'list_tendrils');
-    expect(listed.value.applications).toContainEqual(expect.objectContaining({ applicationId: f.page.application.id, handle: 'chatgpt', label: 'Hosted Notes' }));
-
-    const described = await mcpCall(f.settings, issued.access_token, 'describe_application', { applicationId: f.page.application.id });
-    expect(described.value.hostedParticipant).toMatchObject({ handle: 'chatgpt', isPrimary: true, keyCustody: 'oauth-token-wrapped' });
-    expect(described.value.commands.map((c: any) => c.name)).toContain('notes.putNote');
-    expect(described.value.queries.map((q: any) => q.name)).toContain('notes.notes');
-
-    const agents = await mcpCall(f.settings, issued.access_token, 'agents_list', { applicationId: f.page.application.id });
-    expect(agents.value.selfHandle).toBe('chatgpt');
-
-    // Execute command + query through QuickJS-NG WASM sandbox
-    const write = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id,
-      command: 'putNote',
-      input: { id: 'n1', text: 'Zero plaintext keys at rest!' },
-      operationId: '__proto__',
-    });
-    expect(write.value, JSON.stringify(write.result)).toMatchObject({ materialized: { outcome: 'accepted' } });
-    expect(write.result.isError).not.toBe(true);
-
-    // Caller-chosen IDs are data, including prototype property names. Exact retries retain signed intent.
-    const retry = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id, command: 'putNote', input: { text: 'Zero plaintext keys at rest!', id: 'n1' }, operationId: '__proto__',
-    });
-    expect(retry.result.isError).not.toBe(true);
-    expect(write.value.opId).toMatch(/^[0-9a-f-]+$/);
-    expect(retry.value.opId).toBe(write.value.opId);
-    const reused = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id, command: 'putNote', input: { id: 'n1', text: 'changed' }, operationId: '__proto__',
-    });
-    expect(reused.result.isError).toBe(true);
-
-    // Input is validated against describe() schema before signing.
-    const malformed = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id, command: 'putNote', input: { id: 'n2' }, operationId: 'op-note-malformed',
-    });
-    expect(malformed.result.isError).toBe(true);
-    expect(malformed.result.structuredContent.code).toBe('invalid_input');
-    const unknown = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id, command: 'deleteAll', input: null, operationId: 'op-note-unknown',
-    });
-    expect(unknown.result.isError).toBe(true);
-    await inDO(f.page.id, t => {
-      expect(t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_envelopes')!.n).toBe(1);
-      const sealed = t.db.one<{ v: ArrayBuffer }>("SELECT v FROM mcp_store WHERE k LIKE 'hosted-requests/%'");
-      expect(sealed).toBeTruthy();
-      expect(new TextDecoder().decode(new Uint8Array(sealed!.v))).not.toContain('__proto__');
-      const snap = t.db.one<{ v: ArrayBuffer }>("SELECT v FROM mcp_store WHERE k LIKE 'snapshot/%'");
-      expect(snap).toBeTruthy();
-      expect(new TextDecoder().decode(new Uint8Array(snap!.v))).not.toContain('Zero plaintext keys at rest!');
-    });
-
-    const read = await mcpCall(f.settings, issued.access_token, 'query_application', {
-      applicationId: f.page.application.id,
-      query: 'notes',
-      input: null,
-    });
-    expect(read.result.isError).not.toBe(true);
-    expect(read.value.value).toEqual([{ id: 'n1', text: 'Zero plaintext keys at rest!' }]);
-
-    // Multi-agent Chronolog pipe: agent_message + agent_feed
-    const sent = await mcpCall(f.settings, issued.access_token, 'agent_message', {
-      applicationId: f.page.application.id,
-      channel: 'chat',
-      text: 'Saved note n1 for you.',
-      expectReply: false,
-      operationId: 'op-chat-1',
-    });
-    expect(sent.result.isError, JSON.stringify(sent.result)).not.toBe(true);
-    const changedMessage = await mcpCall(f.settings, issued.access_token, 'agent_message', {
-      applicationId: f.page.application.id, channel: 'chat', text: 'Saved note n1 for you.',
-      expectReply: false, data: 'different intent', operationId: 'op-chat-1',
-    });
-    expect(changedMessage.result.isError).toBe(true);
-    expect(changedMessage.value.code).toBe('operation_id_conflict');
-    const feed = await mcpCall(f.settings, issued.access_token, 'agent_feed', { applicationId: f.page.application.id });
-    expect(feed.value.value.messages).toEqual([expect.objectContaining({ text: 'Saved note n1 for you.', expectReply: false })]);
-
-    // Outbound HTTPS gateway `/v1/apps/:appId/*` works identically
-    const httpQuery = await request(`/v1/apps/${f.page.application.id}/query?query=notes&input=null`, f.settings, {
-      headers: { Authorization: 'Bearer ' + issued.access_token },
-    });
-    expect(httpQuery.status).toBe(200);
-    expect(await httpQuery.json()).toMatchObject({ value: [{ id: 'n1', text: 'Zero plaintext keys at rest!' }] });
-
-    // The hosted session's writes reach replicas over sync-v3, as encrypted envelopes only
-    const synced = await syncPullAll((scope, body) => request(`${pageBase}_tendril/sync/${scope}`, f.settings, {
-      method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body,
-    }), 'mailbox');
-    expect(synced.length).toBeGreaterThanOrEqual(2);
-
-    // Zero plaintext signing seed or epoch key stored anywhere in DO SQLite
-    const leaked = await inDO(f.page.id, t => {
-      const storeRows = t.db.all<{ k: string; v: ArrayBuffer }>('SELECT k, v FROM mcp_store');
-      const connRows = t.db.all<{ wrapped_keys: ArrayBuffer }>('SELECT wrapped_keys FROM mcp_connections');
-      const text = [
-        ...storeRows.map(r => r.k + ':' + new TextDecoder().decode(new Uint8Array(r.v))),
-        ...connRows.map(r => new TextDecoder().decode(new Uint8Array(r.wrapped_keys))),
-      ].join('\n');
-      return {
-        hasSeed: text.includes(hostedIdentity.privateKey),
-        hasEpoch: text.includes(bytesToHex(epoch0Key)),
-        hasPlaintext: text.includes('Zero plaintext keys at rest!'),
-        keys: storeRows.map(r => r.k),
-      };
-    });
-    expect(leaked.hasSeed).toBe(false);
-    expect(leaked.hasEpoch).toBe(false);
-    expect(leaked.hasPlaintext).toBe(false);
-    expect(leaked.keys.some(k => /signer|epoch|private/i.test(k))).toBe(false);
-
-    // Evict DO and verify encrypted persistence + re-hydration on next request
-    await evictDurableObject(env.TENDRIL.get(env.TENDRIL.idFromName(f.page.id)));
-    await inDO(f.page.id, t => {
-      t.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON;
-      t.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK;
-    });
-    const afterEvict = await mcpCall(f.settings, issued.access_token, 'query_application', {
-      applicationId: f.page.application.id,
-      query: 'notes',
-      input: null,
-    });
-    expect(afterEvict.value.value).toEqual([{ id: 'n1', text: 'Zero plaintext keys at rest!' }]);
-
-    // Disconnecting immediately revokes hosted MCP access and updates roster
-    const disconnect = await request(pageBase + `_tendril/mcp/${issued.grantId}`, f.settings, {
-      method: 'DELETE',
-      headers: pageOwner,
-    });
-    expect(disconnect.status).toBe(200);
-    await disconnect.json();
-    const denied = await mcpCall(f.settings, issued.access_token, 'query_application', {
-      applicationId: f.page.application.id,
-      query: 'notes',
-      input: null,
-    });
-    expect(denied.result.isError).toBe(true);
-    expect(denied.value.code).toBe('application_not_connected');
-  } finally {
-    await inDO(f.page.id, t => { Object.assign(t.env, restore); });
-  }
-});
-
-it('executes hosted MCP chronolog:sqlite reducer with static sqlite-cas.wasm, sealed private CAS, live mcp-sync push, and DO eviction recovery', async () => {
-  const f = await hostFixture();
-  const issued = await tokens(f);
-  const restore = await inDO(f.page.id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
-  await inDO(f.page.id, t => {
-    t.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON;
-    t.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK;
+      queries: { notes: defineQuery({ description: 'List notes', input: { type: 'null' }, topic: 'notes', query: 'notes' }) },
+    }),
   });
-  try {
-    const pageBase = f.page.page_url;
-    const pageOwner = ownerHeaders(pageBase);
-    const grantsData = await (await request(pageBase + '_tendril/mcp/grants', f.settings, { headers: pageOwner })).json() as {
-      grants: Array<{ id: string; wrap_public_key: string }>;
-    };
-    const grantInfo = grantsData.grants.find(g => g.id === issued.grantId)!;
+  t.onTestFinished(() => hosted.close());
+  const call = (name: string, args: Record<string, unknown> = {}) => mcpCall(f.settings, issued.access_token, name, { applicationId, ...args });
+  const failure = (r: Awaited<ReturnType<typeof mcpCall>>) => JSON.stringify(r.body);
 
-    const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
-    const sqlReducer = `
-      import { openDb } from 'chronolog:sqlite';
-      export default {
-        reduce(state, tx) {
-          const input = tx.payload.arguments;
-          const db = openDb(state?.dbRoot ?? null);
-          if (tx.payload.command === 'init') {
-            db.exec('CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, qty INTEGER NOT NULL)');
-          } else if (tx.payload.command === 'addItem') {
-            db.exec('INSERT OR REPLACE INTO items (id, qty) VALUES (?, ?)', [input.id, input.qty]);
-          } else {
-            return { ok: false, code: 'unknown_action' };
-          }
-          return { ok: true, state: { dbRoot: db.commit() } };
-        },
-        query(state) {
-          if (!state?.dbRoot) return [];
-          const db = openDb(state.dbRoot);
-          const res = db.query('SELECT id, qty FROM items ORDER BY id');
-          return res.rows.map(([id, qty]) => ({ id, qty }));
-        },
-        describe() {
-          return {
-            commands: [
-              { name: 'init', description: 'Create items table', input: { type: 'null' } },
-              { name: 'addItem', description: 'Insert an item', input: { type: 'object', properties: { id: { type: 'string' }, qty: { type: 'integer' } }, required: ['id', 'qty'] } },
-            ],
-            queries: [
-              { name: 'items', description: 'List all items', input: { type: 'null' } },
-            ],
-          };
-        },
-      };
-    `;
-    await seedPageGenesisV2(
-      f.page,
-      f.settings,
-      { publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key },
-      { 'app/inventory': sqlReducer },
-      { inventory: { module: 'app/inventory', initialState: { dbRoot: null } } },
-    );
+  // The first call opens the hosted device on the log: it joins attested as its account
+  const described = await call('describe_application');
+  expect(described.result.isError, failure(described)).not.toBe(true);
+  expect(described.value.commands.map((c: { name: string }) => c.name)).toEqual(['putNote']);
+  expect(described.value.queries.map((q: { name: string }) => q.name)).toEqual(['notes']);
+  expect(described.value.hostedParticipant).toMatchObject({ accountId: `mcp:${issued.grantId}`, publicKey: hosted.publicKey });
+  expect(Object.keys(described.value.topics)).toEqual(['notes']);
+  // Unported tools are not advertised
+  const listed = await jsonPost('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, f.settings, issued.access_token);
+  const names = ((await listed.json() as { result: { tools: { name: string }[] } }).result.tools).map(tool => tool.name);
+  expect(names).toContain('call_application_command');
+  expect(names).not.toContain('query_as_of');
+  expect(names.some(name => name.startsWith('source_'))).toBe(false);
 
-    const aad = `${f.page.id}:${f.page.application.id}:${issued.grantId}`;
-    const wrapped = await sealHostedKeys(grantInfo.wrap_public_key, {
-      signingSeedHex: hostedIdentity.privateKey,
-      signingPublicKey: hostedIdentity.publicKey,
-    }, aad);
+  // The owner's device gives the account its role and seals it the page key
+  await hosted.keyHosted();
+  const member = hosted.owner.app.members().find(m => m.principalHex === hosted.publicKey);
+  expect(member).toMatchObject({ accountId: `mcp:${issued.grantId}`, role: 'writer' });
 
-    const connectResp = await request(pageBase + '_tendril/mcp/connect', f.settings, {
-      method: 'POST',
-      headers: { ...pageOwner, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        grantId: issued.grantId,
-        handle: 'stockbot',
-        bio: 'Hosted SQL inventory assistant',
-        publicKey: hostedIdentity.publicKey,
-        wrappedKeysBase64: base64url(wrapped),
-        label: 'Hosted SQL Inventory',
-      }),
-    });
-    expect(connectResp.status).toBe(201);
-    await connectResp.json();
+  const wrote = await call('call_application_command', { command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, operationId: 'hosted-note-1' });
+  expect(wrote.result.isError, failure(wrote)).not.toBe(true);
+  expect(wrote.value).toMatchObject({ operationId: 'hosted-note-1', author: hosted.publicKey, materialized: { outcome: 'accepted' } });
+  // A retry is the same write; reusing the operationId for another input is refused
+  const again = await call('call_application_command', { command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, operationId: 'hosted-note-1' });
+  expect(again.value.opId).toBe(wrote.value.opId);
+  const reused = await call('call_application_command', { command: 'putNote', input: { id: 'n2', text: 'other' }, operationId: 'hosted-note-1' });
+  expect(reused.result.isError).toBe(true);
+  expect(failure(reused)).toContain('operation_id_conflict');
 
-    const initRes = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id,
-      command: 'init',
-      input: null,
-      operationId: 'op-sql-init',
-    });
-    expect(initRes.value, JSON.stringify(initRes.result)).toMatchObject({ materialized: { outcome: 'accepted' } });
-    expect(initRes.result.isError).not.toBe(true);
+  // The owner reads it; so does the hosted device, through the definition's query
+  await hosted.owner.app.sync();
+  expect(await hosted.owner.app.query('notes', { query: 'notes', arguments: null })).toEqual([{ id: 'n1', text: 'from hosted MCP' }]);
+  const read = await call('query_application', { query: 'notes', input: null });
+  expect(read.result.isError, failure(read)).not.toBe(true);
+  expect(read.value.value).toEqual([{ id: 'n1', text: 'from hosted MCP' }]);
+  const unknown = await call('call_application_command', { command: 'dropNotes', input: {}, operationId: 'hosted-drop' });
+  expect(failure(unknown)).toContain('command_not_found');
+  const unported = await call('query_as_of', { topic: 'notes', atTimestampMs: 0 });
+  expect(failure(unported)).toContain('mcp_tool_unported');
 
-    const add1 = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id,
-      command: 'addItem',
-      input: { id: 'bolts', qty: 42 },
-      operationId: 'op-sql-bolts',
-    });
-    expect(add1.result.isError, JSON.stringify(add1.result)).not.toBe(true);
-    expect(add1.value.materialized.outcome).toBe('accepted');
+  // No plaintext at rest in the hosted device's state
+  const leaked = await inDO(f.page.id, d => d.db.all<{ k: string; v: ArrayBuffer }>('SELECT k, v FROM mcp_store')
+    .filter(row => new TextDecoder().decode(new Uint8Array(row.v)).includes('from hosted MCP')).map(row => row.k));
+  expect(leaked).toEqual([]);
 
-    const queried = await mcpCall(f.settings, issued.access_token, 'query_application', {
-      applicationId: f.page.application.id,
-      query: 'items',
-      input: null,
-    });
-    expect(queried.result.isError).not.toBe(true);
-    expect(queried.value.value).toEqual([{ id: 'bolts', qty: 42 }]);
-
-    // Verify live `mcp-sync` push notice + sealed private CAS chunks (zero plaintext SQLite header or row values!)
-    const watchResp = await request(pageBase + '_tendril/publication-ready', f.settings, {
-      headers: { ...pageOwner, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PUBLICATION_WATCH_PROTOCOL },
-    });
-    expect(watchResp.status).toBe(101);
-    const watchSock = watchResp.webSocket!;
-    const watchMsgs: any[] = [];
-    watchSock.addEventListener('message', ev => { watchMsgs.push(JSON.parse(ev.data as string)); });
-    watchSock.accept();
-    await expect.poll(() => watchMsgs.length).toBeGreaterThanOrEqual(1);
-
-    const add2 = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id,
-      command: 'addItem',
-      input: { id: 'nuts', qty: 10 },
-      operationId: 'op-sql-nuts',
-    });
-    expect(add2.result.isError).not.toBe(true);
-    expect(add2.value.materialized.outcome).toBe('accepted');
-    await expect.poll(() => watchMsgs.some(m => m.type === 'mcp-sync' && m.version === 1)).toBe(true);
-    watchSock.close();
-
-    const privCasCheck = await inDO(f.page.id, t => {
-      const rows = t.db.all<{ k: string; v: ArrayBuffer }>("SELECT k, v FROM mcp_store WHERE k LIKE 'priv-cas/%'");
-      const text = rows.map(r => new TextDecoder().decode(new Uint8Array(r.v))).join('\n');
-      return {
-        count: rows.length,
-        hasPlaintext: text.includes('bolts') || text.includes('nuts'),
-        hasSqliteHeader: text.includes('SQLite format 3'),
-      };
-    });
-    expect(privCasCheck.count).toBeGreaterThan(0);
-    expect(privCasCheck.hasPlaintext).toBe(false);
-    expect(privCasCheck.hasSqliteHeader).toBe(false);
-
-    // Evict DO and verify sealed CAS + encrypted envelopes re-hydrate accurately
-    await evictDurableObject(env.TENDRIL.get(env.TENDRIL.idFromName(f.page.id)));
-    await inDO(f.page.id, t => {
-      t.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON;
-      t.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK;
-    });
-    const afterEvict = await mcpCall(f.settings, issued.access_token, 'query_application', {
-      applicationId: f.page.application.id,
-      query: 'items',
-      input: null,
-    });
-    expect(afterEvict.result.isError).not.toBe(true);
-    expect(afterEvict.value.value).toEqual([{ id: 'bolts', qty: 42 }, { id: 'nuts', qty: 10 }]);
-
-    // Verify describe_application returns live topics & admissionSummary, and query_multiple_applications fans out safely
-    const desc = await mcpCall(f.settings, issued.access_token, 'describe_application', {
-      applicationId: f.page.application.id,
-    });
-    expect(desc.result.isError).not.toBe(true);
-    expect(desc.value.topics).toHaveProperty('inventory');
-    expect(desc.value.admissionSummary).toMatchObject({ openReaders: false, openWriters: false });
-    // The keyed `$admission.members` map is read through the roster list, never counted as 0.
-    expect(desc.value.admissionSummary.memberCount).toBeGreaterThan(0);
-    expect(desc.value.builtinTools).toContain('query_sql');
-    expect(desc.value.builtinTools).toContain('query_multiple_applications');
-
-    const federated = await mcpCall(f.settings, issued.access_token, 'query_multiple_applications', {
-      targets: [
-        { applicationId: f.page.application.id, query: 'items', input: null },
-        { applicationId: 'f'.repeat(64), query: 'items', input: null },
-      ],
-    });
-    expect(federated.result.isError).not.toBe(true);
-    expect(federated.value.succeeded).toBe(1);
-    expect(federated.value.failed).toBe(1);
-    expect(federated.value.results[0].ok).toBe(true);
-    expect(federated.value.results[0].value.value).toEqual([{ id: 'bolts', qty: 42 }, { id: 'nuts', qty: 10 }]);
-    expect(federated.value.results[1].ok).toBe(false);
-    expect(federated.value.results[1].error.code).toBe('application_not_connected');
-  } finally {
-    await inDO(f.page.id, t => { Object.assign(t.env, restore); });
-  }
-});
-
-it('hosted MCP exposes live chronolog/sql schema introspection in describe_application and read-only query_sql', async () => {
-  const f = await hostFixture();
-  const issued = await tokens(f);
-  const restore = await inDO(f.page.id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
-  await inDO(f.page.id, t => {
-    t.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON;
-    t.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK;
-  });
-  try {
-    const pageBase = f.page.page_url;
-    const pageOwner = ownerHeaders(pageBase);
-    const grantsRes = await request(pageBase + '_tendril/mcp/grants', f.settings, { headers: pageOwner });
-    const grantsBody = await grantsRes.json() as { grants: Array<{ id: string; wrap_public_key: string }> };
-    const grantInfo = grantsBody.grants.find(g => g.id === issued.grantId)!;
-
-    const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
-    await seedPageGenesisV2(
-      f.page,
-      f.settings,
-      { publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key },
-      {},
-      { db: { module: 'chronolog/sql' } },
-    );
-    const aad = `${f.page.id}:${f.page.application.id}:${issued.grantId}`;
-    const wrapped = await sealHostedKeys(grantInfo.wrap_public_key, {
-      signingSeedHex: hostedIdentity.privateKey,
-      signingPublicKey: hostedIdentity.publicKey,
-    }, aad);
-
-    const connectResp = await request(pageBase + '_tendril/mcp/connect', f.settings, {
-      method: 'POST',
-      headers: { ...pageOwner, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        grantId: issued.grantId,
-        handle: 'sqlbot',
-        bio: 'Hosted chronolog/sql assistant',
-        publicKey: hostedIdentity.publicKey,
-        wrappedKeysBase64: base64url(wrapped),
-        label: 'Hosted Chronolog SQL',
-      }),
-    });
-    expect(connectResp.status).toBe(201);
-    await connectResp.json();
-
-    // Seed table + rows using chronolog/sql `exec` (admin/writer migrate via call_application_command -> db:exec/migrate)
-    const createTable = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
-      applicationId: f.page.application.id,
-      command: 'db:exec',
-      input: {
-        statements: [
-          'CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL)',
-          { sql: 'INSERT INTO notes(id, body) VALUES (?, ?)', params: ['n1', 'Hello from chronolog-db'] },
-        ],
-      },
-      operationId: 'op-sql-create-1',
-    });
-    expect(createTable.result.isError, JSON.stringify(createTable.result)).not.toBe(true);
-    expect(createTable.value.materialized.outcome).toBe('accepted');
-
-    // describe_application automatically introspects chronolog/sql schema!
-    const desc = await mcpCall(f.settings, issued.access_token, 'describe_application', {
-      applicationId: f.page.application.id,
-    });
-    expect(desc.result.isError).not.toBe(true);
-    expect(desc.value.sqlSchemas?.db?.tables?.map((t: any) => t.name)).toContain('notes');
-
-    // query_sql executes read-only SELECT returning objects
-    const sel = await mcpCall(f.settings, issued.access_token, 'query_sql', {
-      applicationId: f.page.application.id,
-      sql: 'SELECT id, body FROM notes WHERE id = ?',
-      params: ['n1'],
-    });
-    expect(sel.result.isError, JSON.stringify(sel.result)).not.toBe(true);
-    expect(sel.value.topic).toBe('db');
-    expect(sel.value.value.rows).toEqual([{ id: 'n1', body: 'Hello from chronolog-db' }]);
-
-    // query_sql rejects mutating SQL deterministically under read-only authorizer
-    const dropAttempt = await mcpCall(f.settings, issued.access_token, 'query_sql', {
-      applicationId: f.page.application.id,
-      sql: 'DROP TABLE notes',
-    });
-    expect(dropAttempt.result.isError).toBe(true);
-    expect(dropAttempt.value.code).toBe('sql_read_only');
-
-    // HTTPS gateway POST /v1/apps/:appId/sql also works
-    const httpSql = await request(`/v1/apps/${f.page.application.id}/sql`, f.settings, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${issued.access_token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sql: 'SELECT COUNT(*) AS n FROM notes' }),
-    });
-    expect(httpSql.status).toBe(200);
-    const httpBody = await httpSql.json() as { value: { rows: Array<{ n: number }> } };
-    expect(httpBody.value.rows).toEqual([{ n: 1 }]);
-  } finally {
-    await inDO(f.page.id, t => { Object.assign(t.env, restore); });
-  }
+  // Disconnected: no call acts as it, and the owner's device removes it from the log
+  const gone = await request(f.page.page_url + `_tendril/mcp/${issued.grantId}`, f.settings, { method: 'DELETE', headers: hosted.pageOwner });
+  expect(gone.status).toBe(200);
+  const after = await call('query_application', { query: 'notes', input: null });
+  expect(after.result.isError).toBe(true);
+  expect(await inDO(f.page.id, d => d.db.all('SELECT k FROM mcp_store'))).toEqual([]);
+  await hosted.owner.refreshRoles();
+  await hosted.owner.app.sync();
+  expect(hosted.owner.app.members().some(m => m.principalHex === hosted.publicKey)).toBe(false);
 });
 
 it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP App with plain-text fallback', async () => {
@@ -1319,87 +771,4 @@ it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP 
   expect(content.text).toContain(ISSUER);
   expect(content.text).toContain('com.google.antigravity/message');
   expect(content._meta).toEqual({ ui: { csp: { connectDomains: [], resourceDomains: [] } } });
-});
-
-it('rejects missing signed originals despite a served snapshot, and reads and authors after recovery', async () => {
-  const f = await hostFixture();
-  const issued = await tokens(f);
-  const restore = await inDO(f.page.id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
-  await inDO(f.page.id, t => { t.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; t.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
-  try {
-    const pageBase = f.page.page_url, pageOwner = ownerHeaders(pageBase);
-    const grants = await (await request(pageBase + '_tendril/mcp/grants', f.settings, { headers: pageOwner })).json() as { grants: Array<{ id: string; wrap_public_key: string }> };
-    const grantInfo = grants.grants.find(g => g.id === issued.grantId)!;
-    const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
-    const notes = `export default {
-      reduce(state, tx) { const notes = Array.isArray(state?.notes) ? state.notes : [];
-        return { ok: true, state: { notes: [...notes, tx.payload.arguments.text] }, events: [] }; },
-      query(state) { return Array.isArray(state?.notes) ? state.notes : []; },
-      describe() { return { commands: [{ name: 'add', input: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }], queries: [{ name: 'notes', input: { type: 'null' } }] }; },
-    };`;
-    const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
-    const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-    const created = await createLogGenesis({
-      creator: { publicKey: owner.identity.publicKey, wrapKey: owner.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-      privateLog: false, hostPublicKey: hostKey, imports: { 'app/notes': notes }, topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
-    });
-    const genesisBytes = encodeLogGenesis(created.genesis);
-    const logId = bytesToHex(genesisLogId(genesisBytes));
-    await inDO(f.page.id, t => {
-      t.db.set('application', { id: logId });
-      t.db.set('application_pinned', true);
-      t.db.set('genesis', authorityRecord(genesisBytes));
-      for (const node of created.casNodes) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, node.bytes.slice().buffer);
-    });
-    f.page.application.id = logId;
-    const session = await createApplicationSession({ device: owner, genesis: genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
-    let removedRows: Array<{ op_id: string; raw: ArrayBuffer | Uint8Array }> = [];
-    try {
-      await (await session.admitMember({ publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key, subject: 'agent', reader: true, writer: true, administrator: false, publisher: false })).materialized();
-      for (const text of ['old-1', 'old-2']) await (await session.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { command: 'add', arguments: { text } } }] })).materialized();
-      const facts = await session.exportFacts();
-      const pushed = await syncRequest((scope, body) => request(`${pageBase}_tendril/sync/${scope}`, f.settings, {
-        method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body,
-      }), 'control', facts.publicOps);
-      expect(pushed.rejected).toEqual([]);
-      // The checkpoint: the owner's sealed state snapshot, served by the host.
-      const uploaded = await request(`${pageBase}_tendril/peers/snapshot`, f.settings, {
-        method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/octet-stream' }, body: (await session.exportMaterializedSnapshot())!,
-      });
-      expect(uploaded.status, await uploaded.clone().text()).toBeLessThan(300);
-    } finally { await session.close(); }
-    // A legacy dropped-history marker cannot make a signed snapshot computation authority.
-    removedRows = await inDO(f.page.id, t => {
-      const rows = t.db.all<{ op_id: string; raw: ArrayBuffer | Uint8Array }>("SELECT op_id, raw FROM mailbox_ops WHERE LENGTH(raw) > 0");
-      t.db.run("UPDATE mailbox_ops SET raw = X'', segment = NULL, spill = -1");
-      return rows;
-    });
-    expect(removedRows.length).toBeGreaterThan(0);
-
-    const wrapped = await sealHostedKeys(grantInfo.wrap_public_key, { signingSeedHex: hostedIdentity.privateKey, signingPublicKey: hostedIdentity.publicKey },
-      `${f.page.id}:${logId}:${issued.grantId}`);
-    const connect = await request(pageBase + '_tendril/mcp/connect', f.settings, {
-      method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ grantId: issued.grantId, handle: 'closer', bio: '', publicKey: hostedIdentity.publicKey, wrappedKeysBase64: base64url(wrapped), label: 'Closed' }),
-    });
-    expect(connect.status, await connect.clone().text()).toBe(201);
-    const incomplete = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId: logId, query: 'notes', input: null });
-    expect(incomplete.result?.isError, JSON.stringify(incomplete.body)).toBe(true);
-    expect(incomplete.value).toMatchObject({ code: 'public_history_incomplete' });
-    const blockedWrite = await mcpCall(f.settings, issued.access_token, 'call_application_command', { applicationId: logId, command: 'add', input: { text: 'must-not-write' }, operationId: 'missing-originals' });
-    expect(blockedWrite.result?.isError, JSON.stringify(blockedWrite.body)).toBe(true);
-    expect(blockedWrite.value).toMatchObject({ code: 'public_history_incomplete' });
-    await inDO(f.page.id, t => {
-      for (const original of removedRows) t.db.run('UPDATE mailbox_ops SET raw = ?, spill = 0 WHERE op_id = ?', original.raw, original.op_id);
-    });
-    const read = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId: logId, query: 'notes', input: null });
-    expect(read.result?.isError, JSON.stringify(read.body)).not.toBe(true);
-    expect(read.value.value).toEqual(['old-1', 'old-2']);
-    const write = await mcpCall(f.settings, issued.access_token, 'call_application_command', { applicationId: logId, command: 'add', input: { text: 'new' }, operationId: 'after-close' });
-    expect(write.value, JSON.stringify(write.result)).toMatchObject({ materialized: { outcome: 'accepted' } });
-    const again = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId: logId, query: 'notes', input: null });
-    expect(again.value.value).toEqual(['old-1', 'old-2', 'new']);
-  } finally {
-    await inDO(f.page.id, t => { t.env.OAUTH_CONFIG_JSON = restore.OAUTH_CONFIG_JSON; t.env.OAUTH_SIGNING_JWK = restore.OAUTH_SIGNING_JWK; });
-  }
 });

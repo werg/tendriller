@@ -38,6 +38,7 @@ function agentPageRoutes(context) {
   return {
     pageInfo: () => host.request('/log/page'),
     attest: deviceHex => host.request('/log/attest', { method: 'POST', body: { deviceHex } }),
+    stateDefinition: body => host.request('/log/definition', { method: 'PUT', body }),
     async openLog(param) {
       const response = await host.fetch(`${host.base}/log/openLog`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]),
@@ -126,6 +127,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
       ...(privateLog === undefined ? {} : { privateLog }),
       sqliteDriver: await createSqliteCasDriver(),
       signal: context.signal,
+      ...(definition ? { definition } : {}),
       ...agentPageRoutes(context),
     });
   } catch (error) {

@@ -1,48 +1,31 @@
 /**
- * Opt-in hosted Chronolog v2 MCP participant inside the Tendril Durable Object.
+ * Opt-in hosted MCP participant inside the page's Durable Object, on the page log.
  *
- * - Zero plaintext keys and zero plaintext application data at rest:
- *   * `mcp_connections.wrapped_keys` holds the ML-KEM-768-sealed `{ signingSeedHex, signingPublicKey }`; never
- *     page keys.
- *   * The hosted identity is an on-log member whose wrap key is the OAuth grant's ML-KEM-768 key, so
- *     its epoch keys are ordinary `$keys` lockboxes: rotations keep it readable while connected,
- *     and disconnecting removes it from `$admission` (an administrator device signs that).
- *   * `mcp_store` holds encrypted Chronolog v2 operation envelopes (`envelope/<digest>`) and
- *     seed-sealed private CAS chunks (`priv-cas/<hash>`) only.
- * - On an authenticated `/mcp` call, the OAuth Bearer token delivers `wrapPrivateKey` in RAM ->
- *   unseals keys in RAM -> opens an ephemeral in-memory Chronolog v2 `ApplicationSession`
- *   with static `quickjs-ng` + `sqlite-cas.wasm` -> executes reducers directly from `$reducers`
- *   (no separate `domain.js` bundle!) -> exports only encrypted envelopes & sealed CAS chunks
- *   back to `mcp_store` -> discards all plaintext material in `finally`.
+ * Each connection is a device of account `mcp:<grant>` on the page log (`mcp-log-session.ts`):
+ * - its ML-DSA-65 signing seed is kept only sealed to the OAuth grant's ML-KEM-768 key
+ *   (`mcp_connections.wrapped_keys`); the Bearer token carries the unwrapping key, so the keys are
+ *   in RAM only for one call;
+ * - it joins with the host's attestation of its account, and the owner's devices give that account
+ *   its role (writer, or reader for a read-only connection) and seal it the page key;
+ * - its device state is kept between calls sealed under its signing seed (`mcp_store`).
+ * Commands and queries follow the application definition the owner's device or agent stated
+ * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
-import {
-  bytesToHex, normalizeJsonValue, decodeRecord, importSigningIdentity, destroySigningPrivateKey,
-  type AdmissionEvidence, type ApplicationSession,
-} from '@chronolog/peer-session';
-import { dryRunReducerUpgrade, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
+import { bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
+import type { BytesStore } from '@chronolog/peer-session';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
 import { notifyRosterChanged, pageAgents, reconcilePrimaryAgent, validAgentBio, validAgentHandle } from './agent-grants';
 import { selectedApplication } from './application';
-import { withControlMutation } from './control/engine';
-import { storeSyncFacts, type SyncWriter } from './sync-store';
-import { asBytes } from './bytes';
-import { isParanoid, listCheckpointRows, readStoredGenesisBytes, rosterMembers } from './control/state';
-import { readControlState } from './control/replay';
-import { hostRevision } from './discovery';
-import { listMailboxCasRows } from './mailbox';
-import { envelopeHistory, loadArchivedControlCas, loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
-import { createSourceRepo } from '../../contract/source.mjs';
-import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { HttpError, isPlainObject, json, readJson } from './http';
-import {
-  hexToBytes as parseHex, normalizeSigningSeedHex, sealHostedRequests, unbase64url,
-  unsealHostedKeys, unsealHostedRequests,
-} from './mcp-crypto';
-import { mcpOAuth, REQUEST_LIMIT, requireScope, string, type McpPrincipal } from './mcp-shared';
+import { unbase64url } from './mcp-crypto';
+import { deleteHostedDevice, withHostedLogSession } from './mcp-log-session';
+import { sourceTool } from '../../contract/source-tools.mjs';
+import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
+import { pageLogId } from './log-service';
+import { pageDefinition } from './log-definition';
 import { requireWritesOpen } from './service-state';
 import { notifySetupChanged } from './setup-watch';
 import type { Tendril } from './tendril';
@@ -68,55 +51,31 @@ interface McpCapabilities {
 }
 
 const DEFAULT_CAPABILITIES: McpCapabilities = { read: true, write: true, queries: null, commands: null };
-const PRIV_CAS_PREFIX = 'priv-cas/';
-const HOSTED_REQUESTS_PREFIX = 'hosted-requests/';
-const SNAPSHOT_PREFIX = 'snapshot/';
+/** The device store key of a connection's operationId → request map (sealed with the device state). */
+const REQUESTS_KEY = 'mcp/requests';
+const MATERIALIZE_WAIT_MS = 10_000;
 
-function collectReducerTopics(session: ApplicationSession): Record<string, any> {
-  const merged: Record<string, any> = {};
-  const add = (raw: unknown) => {
-    const topics = (raw as { topics?: Record<string, any> } | null)?.topics;
-    if (!topics || typeof topics !== 'object' || Array.isArray(topics)) return;
-    for (const [name, binding] of Object.entries(topics)) merged[name] = binding;
-  };
-  add(session.topic('$reducers'));
-  if (session.genesis?.privateLog !== false) {
-    add(session.topic('chronolog.reducers.default'));
-    const groups = (session.topic('$keys') as { groups?: Record<string, unknown> } | null)?.groups;
-    if (groups && typeof groups === 'object' && !Array.isArray(groups)) {
-      for (const group of Object.keys(groups)) {
-        if (group === 'default') continue;
-        add(session.topic(`chronolog.reducers.${group}`));
-      }
-    }
-  }
-  return merged;
-}
+
+type Bound = LogApplicationSession & { command(name: string, input?: unknown, options?: { operationId?: string }): Promise<LogOperation>; query(name: string, input?: unknown): Promise<{ revision: unknown; value: unknown }> };
 
 function mapApplicationError(error: unknown, kind: 'command' | 'query', name: string): HttpError {
+  if (error instanceof HttpError) return error;
   const message = error instanceof Error ? error.message : String(error);
   const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
     ? (error as { code: string }).code : '';
-  if (kind === 'command' && message.startsWith('APPLICATION_COMMAND_UNKNOWN')) {
+  if (kind === 'command' && (code === 'UNKNOWN_COMMAND' || message.startsWith('UNKNOWN_COMMAND'))) {
     return new HttpError(404, 'command_not_found', `Unknown command "${name}".`);
   }
-  if (kind === 'query' && message.startsWith('APPLICATION_QUERY_UNKNOWN')) {
+  if (kind === 'query' && (message.startsWith('UNKNOWN_TOPIC') || message.startsWith('UNKNOWN_QUERY'))) {
     return new HttpError(404, 'query_not_found', `Unknown query "${name}".`);
   }
-  if (/unauthorized|forbidden|not authorized|authorization denied|not_admitted|capability/i.test(`${code} ${message}`)) {
+  if (/unauthorized|forbidden|not authorized|authorization denied|not_admitted|capability|NOT_MEMBER|DENIED/i.test(`${code} ${message}`)) {
     return new HttpError(403, 'forbidden', message);
   }
   if (/fuel|stack_exhausted|reducer:crash|runtime/i.test(`${code} ${message}`)) {
     return new HttpError(422, 'execution_failed', message);
   }
   return new HttpError(400, 'invalid_input', message);
-}
-
-async function invokeApplicationCommand(session: ApplicationSession, name: string, input: unknown, operationId: string) {
-  try { return await session.command(name, input, { operationId }); }
-  catch (error) {
-    throw mapApplicationError(error, 'command', name);
-  }
 }
 
 async function computeRequestFingerprint(kind: string, name: string, input: unknown): Promise<string> {
@@ -152,15 +111,6 @@ function prefixUpperBound(prefix: string): string {
   return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
 }
 
-function listSealedPrivCasRows(t: Tendril, grantId: string): Array<{ hash: string; sealed: Uint8Array }> {
-  const prefix = `${PRIV_CAS_PREFIX}${grantId}/`;
-  return t.db.all<{ k: string; v: ArrayBuffer | Uint8Array }>(
-    'SELECT k, v FROM mcp_store WHERE k >= ? AND k < ? ORDER BY k',
-    prefix,
-    prefixUpperBound(prefix),
-  ).map(row => ({ hash: row.k.slice(prefix.length), sealed: asBytes(row.v) }));
-}
-
 function mcpStoreBytes(t: Tendril): number {
   const storeBytes = t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(v)), 0) AS n FROM mcp_store')?.n ?? 0;
   const mailboxBytes = t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(raw)), 0) AS n FROM mailbox_envelopes')?.n ?? 0;
@@ -172,11 +122,44 @@ const HOSTED_HISTORY_BYTES = 64 * 1024 * 1024;
 
 /** Browser-facing opt-in enrollment and encrypted envelope sync routes under `_tendril/mcp/*`. */
 /** Hosted MCP is host-trusted: a paranoid page (docs/design/PARANOID_MODE.md) neither connects nor serves it. */
-async function refuseParanoid(t: Tendril): Promise<void> {
-  const state = await readControlState(t);
-  if (state && isParanoid(state)) {
-    throw new HttpError(403, 'paranoid_hosted_mcp', 'This page is in paranoid mode, which refuses hosted MCP (the host would act for you). Run tendril agent run locally, or turn paranoid mode off.');
-  }
+
+/** The page's bound topics (`app` topics in its log's domains), with their program identity. */
+function boundTopics(app: LogApplicationSession): Record<string, { programHash: string; domain: string }> {
+  const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
+  const out: Record<string, { programHash: string; domain: string }> = {};
+  for (const [topic, b] of [...bindings].sort(([a], [c]) => (a < c ? -1 : a > c ? 1 : 0))) out[topic] = { programHash: b.programHash, domain: b.domain };
+  return out;
+}
+
+/** A topic's SQL schema, when its program is SQL (`chronolog/sql`); null otherwise. */
+async function sqlSchema(app: LogApplicationSession, topic: string): Promise<Record<string, unknown> | null> {
+  try {
+    const value = await app.query<Record<string, unknown> | null>(topic, { query: 'schema', arguments: {} });
+    return value && typeof value === 'object' && Array.isArray((value as { tables?: unknown }).tables) ? value : null;
+  } catch { return null; }
+}
+
+/** The SQL topic a call targets: the one named, or the page's only SQL topic. */
+async function sqlTopic(app: LogApplicationSession, requested: string | null): Promise<string> {
+  if (requested) return requested;
+  const sql: string[] = [];
+  for (const topic of Object.keys(boundTopics(app))) if (await sqlSchema(app, topic)) sql.push(topic);
+  if (sql.length === 1) return sql[0]!;
+  if (sql.includes('sql')) return 'sql';
+  throw new HttpError(400, 'sql_topic_required', 'Specify "topic" because this page has zero or multiple SQL topics.');
+}
+
+async function readRequests(store: BytesStore): Promise<Record<string, { fingerprint: string; operationId: string }>> {
+  const raw = await store.get(REQUESTS_KEY).catch(() => null);
+  if (!raw) return Object.create(null);
+  try { return Object.assign(Object.create(null), JSON.parse(new TextDecoder().decode(raw))); } catch { return Object.create(null); }
+}
+
+async function settleWithin(op: LogOperation, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([op.materialized(), new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ms); })]);
+  } finally { if (timer) clearTimeout(timer); }
 }
 
 export async function handlePageMcp(t: Tendril, req: Request, sub: string, principal: PagePrincipal): Promise<Response> {
@@ -213,7 +196,6 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
 
   if (sub === 'mcp/connect' && m === 'POST') {
     await requireWritesOpen(t.env);
-    await refuseParanoid(t);
     const oauth = await mcpOAuth(t.env);
     if (!oauth) throw new HttpError(503, 'mcp_oauth_unavailable', 'Hosted MCP OAuth is not configured on this service.');
     const body = await readJson(req, 64 * 1024);
@@ -282,10 +264,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
     if (!row) throw new HttpError(404, 'not_found', 'No hosted MCP connection for that grant.');
     t.transaction(() => {
       t.db.run('DELETE FROM mcp_connections WHERE grant_id=?', grantId);
-      const privPrefix = `${PRIV_CAS_PREFIX}${grantId}/`;
-      t.db.run('DELETE FROM mcp_store WHERE k >= ? AND k < ?', privPrefix, prefixUpperBound(privPrefix));
-      t.db.run('DELETE FROM mcp_store WHERE k = ?', `${HOSTED_REQUESTS_PREFIX}${grantId}`);
-      t.db.run('DELETE FROM mcp_store WHERE k = ?', `${SNAPSHOT_PREFIX}${grantId}`);
+      deleteHostedDevice(t, grantId);
       reconcilePrimaryAgent(t);
       addActivity(t, { kind: 'mcp_disconnect', summary: `Disconnected hosted MCP agent @${row.handle}`, by: `owner:${accountId}` });
       t.afterCommit(() => { notifyRosterChanged(t); notifySetupChanged(t); });
@@ -319,239 +298,6 @@ async function requireMcpStoreRoom(t: Tendril, addedBytes: number): Promise<void
   });
 }
 
-/**
- * Persist what one hosted session authored: control ops merge through the
- * blind control verifier, public-log application ops and envelopes through the
- * shared mailbox store, all serialized with every other host writer. Failures
- * propagate so a call never reports success for writes the host dropped.
- */
-/** Storage key of the in-flight hosted run marker (`enterHostedRun`). */
-const HOSTED_RUN_KEY = 'hosted_run';
-/** A run marker older than this, still present, means its isolate was ended (CPU limit) mid-run. */
-const HOSTED_RUN_STALE_MS = 60_000;
-/** An exhausted page is tried again after this (a run may also have ended for an eviction or a deploy). */
-const HOSTED_EXHAUSTED_RETRY_MS = 60 * 60_000;
-
-/**
- * Mark a hosted run on `inputs` (the page's control and mailbox revisions) durably before it
- * starts. A marker left by an earlier run on the same inputs means that run's isolate was ended by
- * the Worker CPU limit: the page is then not materialized again until its history changes (or an
- * hour passes, since an eviction or a deploy can also end a run), and
- * the call fails with `hosted_cpu_budget` (replay it on a local peer, or lower `limits.maxFuel`).
- */
-async function enterHostedRun(t: Tendril, inputs: string): Promise<void> {
-  const marker = t.db.get<{ inputs: string; startedAt: number; exhaustedAt?: number } | null>(HOSTED_RUN_KEY, null);
-  const now = t.now();
-  if (marker && marker.inputs === inputs && (marker.exhaustedAt !== undefined ? now - marker.exhaustedAt < HOSTED_EXHAUSTED_RETRY_MS : now - marker.startedAt > HOSTED_RUN_STALE_MS)) {
-    if (marker.exhaustedAt === undefined) t.db.set(HOSTED_RUN_KEY, { ...marker, exhaustedAt: now });
-    throw new HttpError(503, 'hosted_cpu_budget',
-      'Materializing this page exceeded the hosted CPU budget. Hosted MCP stops for this page until its history changes (or an hour passes); run it on a local peer (tendril mcp-stdio).');
-  }
-  t.db.set(HOSTED_RUN_KEY, { inputs, startedAt: t.now() });
-  // Durable before the run: an isolate ended mid-run must leave the marker behind.
-  await t.ctx.storage.sync();
-}
-
-function leaveHostedRun(t: Tendril): void {
-  t.db.del(HOSTED_RUN_KEY);
-}
-
-async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<ReturnType<typeof runEphemeralHostedSession>>['delta'],
-  sealed: { requests?: Uint8Array; requestsKey: string; snapshotKey: string }, ensureCurrent: () => void): Promise<void> {
-  const publicCas = ((delta as { newPublicCasNodes?: readonly { hash: string; bytes: Uint8Array }[] }).newPublicCasNodes ?? [])
-    .map(node => ({ hash: node.hash, bytes: node.bytes }));
-  const writer: SyncWriter = { principal: null, writer: { uploader: `mcp:${grantId}`, owner: true } };
-  await withControlMutation(t, async () => {
-    ensureCurrent();
-    await requireMcpStoreRoom(t, delta.newEnvelopes.reduce((sum, env) => sum + env.raw.byteLength, 0) +
-      delta.newSealedPrivateCas.reduce((sum, item) => sum + item.sealed.byteLength, 0));
-    // The same sync-v3 store every replica writes through.
-    if (delta.newPublicOps.length || publicCas.length) {
-      const pub = await storeSyncFacts(t, 'control', delta.newPublicOps, publicCas, writer);
-      if (pub.rejected || pub.refused) throw new HttpError(409, 'mcp_export_rejected', 'The host refused operations this hosted session authored');
-    }
-    if (delta.newEnvelopes.length) {
-      const env = await storeSyncFacts(t, 'mailbox', delta.newEnvelopes.map(item => item.raw), [], writer);
-      if (env.rejected) throw new HttpError(409, 'mcp_export_rejected', 'The host refused envelopes this hosted session authored');
-    }
-    t.transaction(() => {
-      if (sealed.requests) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', sealed.requestsKey, sealed.requests.slice().buffer);
-      for (const item of delta.newSealedPrivateCas) {
-        t.db.run('INSERT OR IGNORE INTO mcp_store(k, v) VALUES(?, ?)', `${PRIV_CAS_PREFIX}${grantId}/${item.hash}`, item.sealed.slice().buffer);
-      }
-      if (delta.prunedPrivateCasHashes.length > 32) {
-        for (const oldHash of delta.prunedPrivateCasHashes) t.db.run('DELETE FROM mcp_store WHERE k = ?', `${PRIV_CAS_PREFIX}${grantId}/${oldHash}`);
-      }
-      if (delta.snapshot) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', sealed.snapshotKey, delta.snapshot.slice().buffer);
-    });
-  });
-}
-
-/**
- * A hosted identity that is not (or no longer) an on-log reader of a private page has no usable
- * key: refuse before hydrating. The runner opens the identity's `$keys` lockboxes itself with the
- * token's mandatory ML-KEM-768 wrap key, including every group for which it has a lockbox.
- */
-async function requireHostedMember(t: Tendril, publicKey: string): Promise<void> {
-  const state = await readControlState(t);
-  if (!state || !state.genesis.privateLog) return;
-  const member = rosterMembers(state).find(m => m.publicKey === publicKey);
-  if (!member?.reader) throw new HttpError(403, 'mcp_not_member', 'This hosted MCP assistant is no longer a member of the page; reconnect it from the page.');
-}
-
-/**
- * Open an ephemeral in-memory Chronolog v2 `ApplicationSession` for one authenticated `/mcp`
- * call using keys unwrapped strictly in RAM from the OAuth Bearer token.
- * Runs static `quickjs-ng` + `sqlite-cas.wasm` with ZERO plaintext at rest.
- */
-async function withHostedSession<T>(
-  t: Tendril,
-  row: McpConnectionRow,
-  wrapPublicKey: string,
-  wrapPrivateKey: Uint8Array,
-  work: (ctx: {
-    session: ApplicationSession;
-    roster: ReturnType<typeof pageAgents>;
-    requests: Record<string, { fingerprint: string; opId: string }>;
-    markRequestsDirty: () => void;
-  }) => Promise<T>,
-  options: { needsEventHistory?: boolean } = {},
-): Promise<T> {
-  const applicationId = selectedApplication(t).id;
-  const genesisBytes = readStoredGenesisBytes(t);
-  if (!genesisBytes) {
-    throw new HttpError(409, 'application_uninitialized', 'Initialize Chronolog v2 genesis first.');
-  }
-
-  const aad = `${t.tid}:${applicationId}:${row.grant_id}`;
-  const material = await unsealHostedKeys(wrapPrivateKey, wrapPublicKey, asBytes(row.wrapped_keys), aad);
-  if (material.signingPublicKey !== row.public_key) {
-    throw new HttpError(403, 'mcp_signer_mismatch', 'Unwrapped signing key does not match this hosted MCP connection.');
-  }
-  const controlRevision = hostRevision(t, 'c');
-  const mailboxRevision = hostRevision(t, 'm');
-  const ensureCurrent = () => {
-    const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
-      'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', row.grant_id);
-    if (!current || current.public_key !== row.public_key || current.capabilities !== row.capabilities || current.updated_at !== row.updated_at) {
-      throw new HttpError(403, 'authorization_revoked');
-    }
-    if (hostRevision(t, 'c') !== controlRevision || hostRevision(t, 'm') !== mailboxRevision) {
-      throw new HttpError(409, 'mcp_replay_changed', 'The page changed during hosted replay. Retry the request.');
-    }
-  };
-  await requireHostedMember(t, row.public_key);
-
-  const casContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:cas`;
-  const sealedPrivateCas = listSealedPrivCasRows(t, row.grant_id);
-
-  const control = await readControlState(t);
-  const publicLog = control !== null && !control.genesis.privateLog;
-  const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
-  if (!publicLog) {
-    for (const r of await loadControlCasRows(t)) publicCasMap.set(r.hash, r);
-    for (const r of listMailboxCasRows(t)) if (!publicCasMap.has(r.hash)) publicCasMap.set(r.hash, r);
-  }
-  const loadPublicCas = (hash: string) => {
-    const stored = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash)
-      ?? t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash);
-    return stored === null ? loadArchivedControlCas(t, hash) : Promise.resolve(asBytes(stored.bytes));
-  };
-  const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
-  // Checkpoints distribute candidates; every hosted run verifies the original signed history.
-  const publicOps: Uint8Array[] = [];
-  let publicBytes = 0;
-  const addPublic = (raw: Uint8Array) => {
-    publicBytes += raw.byteLength;
-    if (publicLog && publicBytes > HOSTED_HISTORY_BYTES) {
-      throw new HttpError(413, 'public_history_too_large', 'The requested public replay exceeds the hosted budget. Use a local peer.');
-    }
-    publicOps.push(raw);
-  };
-  for (const row of await loadControlOpRows(t)) addPublic(row.raw);
-  if (publicLog) {
-    for await (const row of publicHistory(t, control.logId)) addPublic(row.raw);
-  }
-  const envelopeRows: Uint8Array[] = [];
-  if (control?.genesis.privateLog) {
-    let bytes = 0;
-    for await (const envelope of envelopeHistory(t, control.logId)) {
-      bytes += envelope.raw.byteLength;
-      if (bytes > HOSTED_HISTORY_BYTES) throw new HttpError(413, 'private_history_too_large', 'This page’s history exceeds the hosted participant’s replay budget.');
-      envelopeRows.push(envelope.raw);
-    }
-  }
-  ensureCurrent();
-
-  const snapshotKey = `${SNAPSHOT_PREFIX}${row.grant_id}`;
-  const savedSnapRow = options.needsEventHistory
-    ? null
-    : t.db.one<{ v: ArrayBuffer | Uint8Array }>('SELECT v FROM mcp_store WHERE k=?', snapshotKey);
-  // A saved bundle is only a candidate, independently checked against retained originals.
-  const materializedSnapshot = savedSnapRow ? asBytes(savedSnapRow.v) : undefined;
-
-  const requestsKey = `${HOSTED_REQUESTS_PREFIX}${row.grant_id}`;
-  const requestsContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:requests`;
-  let requests: Record<string, { fingerprint: string; opId: string }> = Object.create(null);
-  let requestsDirty = false;
-  const savedReqRow = t.db.one<{ v: ArrayBuffer | Uint8Array }>('SELECT v FROM mcp_store WHERE k=?', requestsKey);
-  if (savedReqRow) {
-    const opened = await unsealHostedRequests(material.signingSeedHex, requestsContext, asBytes(savedReqRow.v));
-    if (opened) {
-      try { requests = Object.assign(Object.create(null), JSON.parse(new TextDecoder().decode(opened))); } catch { requests = Object.create(null); }
-    }
-  }
-
-  // The runner copies the wrap key, opens the lockboxes addressed to it, and zeroes both before returning.
-  const wrapKey = { publicKey: wrapPublicKey, privateKey: wrapPrivateKey.slice() };
-  let signer: Awaited<ReturnType<typeof importSigningIdentity>> | undefined;
-  // CPU budget: page reducers may run long (generous fuel, or unmetered trusted code), and the
-  // Worker's CPU limit ends the isolate mid-run. Such a run never produces a result, so it never
-  // diverges; the guard makes it fail clearly instead of retrying on every call.
-  const hostedInputs = `${controlRevision}:${mailboxRevision}`;
-  await enterHostedRun(t, hostedInputs);
-  try {
-    signer = await importSigningIdentity({ publicKey: material.signingPublicKey, privateKey: normalizeSigningSeedHex(material.signingSeedHex) });
-    const { value, delta } = await runEphemeralHostedSession(
-      {
-        genesisBytes,
-        signer,
-        wrapKey,
-        publicOps,
-        encryptedEnvelopes: envelopeRows,
-        publicCasNodes: [...publicCasMap.values()],
-        ...(publicLog ? { loadPublicCas } : {}),
-        sealedPrivateCas,
-        evidence,
-        ...(materializedSnapshot ? { materializedSnapshot } : {}),
-        wasmModule: quickJsWasm,
-        sqliteWasmModule: sqliteCasWasm,
-        unsealPrivateCas: (hash, sealed) => unsealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, sealed),
-        sealPrivateCas: (hash, plain) => sealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, plain),
-      },
-      session => work({ session, roster: pageAgents(t), requests, markRequestsDirty: () => { requestsDirty = true; } }),
-    );
-    const sealedRequests = requestsDirty
-      ? await sealHostedRequests(material.signingSeedHex, requestsContext, new TextEncoder().encode(JSON.stringify(requests)))
-      : undefined;
-    await exportHostedDelta(t, row.grant_id, delta, { requests: sealedRequests, requestsKey, snapshotKey }, ensureCurrent);
-    leaveHostedRun(t);
-    return value;
-  } catch (error) {
-    leaveHostedRun(t);
-    if (error instanceof Error && (error.message.startsWith('CHECKPOINT_') || error.message.startsWith('HOSTED_CHECKPOINT_') ||
-        error.message === 'HOSTED_PUBLIC_REPLAY_INCOMPLETE' ||
-        error.message.startsWith('MISSING_DEPENDENCY:') || error.message.startsWith('CAS_BLOB_MISSING_NODE:'))) {
-      throw new HttpError(409, 'mcp_replay_incomplete', 'Hosted MCP could not reconstruct the required public state. Verify the checkpoint and its dependencies or use a local peer.');
-    }
-    throw error;
-  } finally {
-    if (signer) destroySigningPrivateKey(signer.privateKey);
-    wrapKey.privateKey.fill(0);
-  }
-}
-
-/** DO-side handler for authenticated `/mcp` and `/v1/apps/:appId/*` calls. */
 export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   const payload = await readJson<{
     principal: Omit<McpPrincipal, 'wrapPrivateKey'> & { wrapPrivateKeyBase64: string | null };
@@ -572,7 +318,6 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   }
   const conn = t.db.one<McpConnectionRow>('SELECT * FROM mcp_connections WHERE grant_id=?', principal.grant);
   if (!conn) throw new HttpError(404, 'application_not_connected', 'This page is not connected to this OAuth grant.');
-  await refuseParanoid(t);
   const caps = readStoredCapabilities(conn);
 
   const oauth = await mcpOAuth(t.env);
@@ -615,6 +360,27 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     t.ctx.waitUntil(recordAccountUsage(t.env, principal.account, { mcpCalls: 1 }, t.now(), { mcpComplimentary }));
   };
 
+  const definition = pageDefinition(t) as ApplicationDefinition | null;
+  /** Run `work` with this connection's session on the page log, bound to the page's definition. */
+  const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>): Promise<T> => {
+    if (pageLogId(t) === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
+    const ensureCurrent = () => {
+      const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
+        'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', conn.grant_id);
+      if (!current || current.public_key !== conn.public_key || current.capabilities !== conn.capabilities || current.updated_at !== conn.updated_at) {
+        throw new HttpError(403, 'authorization_revoked');
+      }
+    };
+    return withHostedLogSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, applicationId, async (app, store) => {
+      let bound: Bound | null = null;
+      if (definition) {
+        try { bound = bindApplicationSession(app as never, definition) as unknown as Bound; }
+        catch (error) { throw new HttpError(409, 'definition_invalid', error instanceof Error ? error.message : String(error)); }
+      }
+      return work({ app, bound, store });
+    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes) });
+  };
+
   if (method === 'agents_list') {
     await checkGrant('applications:read');
     meterCall();
@@ -625,56 +391,33 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   if (method === 'describe_application') {
     await checkGrant('applications:read');
     meterCall();
-    let described: { queries: readonly any[]; commands: readonly any[] } | null = null;
     let topics: Record<string, unknown> = {};
-    let sqlSchemas: Record<string, unknown> = {};
-    let admissionSummary: { openReaders: boolean; openWriters: boolean; memberCount: number } | null = null;
-    if (principal.wrapPrivateKey && readStoredGenesisBytes(t)) {
-      const inspected = await t.serializeMcp(() =>
-        withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-          const desc = await session.describe().catch(() => null);
-          const redTopics = collectReducerTopics(session);
-          const appTopics: Record<string, unknown> = {};
-          const schemas: Record<string, unknown> = {};
-          for (const [name, binding] of Object.entries(redTopics)) {
-            if (name.startsWith('$')) continue;
-            appTopics[name] = binding;
-            if (caps.read && binding?.module === 'chronolog/sql') {
-              const s = await session.query(`${name}:schema`, {}).catch(() => null);
-              if (s?.value) {
-                const sv = s.value as Record<string, unknown>;
-                schemas[name] = {
-                  schemaVersion: sv.schemaVersion ?? 0,
-                  allowUserDdl: sv.allowUserDdl !== false,
-                  tables: sv.tables ?? [],
-                  policies: sv.policies ?? {},
-                };
-              }
-            }
-          }
-          const perms = session.admission.roster();
-          return {
-            desc,
-            appTopics,
-            schemas,
-            admissionSummary: {
-              openReaders: Boolean(perms?.openReaders),
-              openWriters: Boolean(perms?.openWriters),
-              memberCount: Array.isArray(perms?.members) ? perms.members.length : 0,
-            },
-          };
-        }),
-      ).catch(() => null);
-      if (inspected) {
-        described = inspected.desc;
-        topics = inspected.appTopics;
-        sqlSchemas = inspected.schemas;
-        admissionSummary = inspected.admissionSummary;
-      }
+    const sqlSchemas: Record<string, unknown> = {};
+    let membership: { memberCount: number; role: string | null; selfAdmitRole: string | null; canRead: boolean } | null = null;
+    if (principal.wrapPrivateKey && pageLogId(t) !== null) {
+      const inspected = await t.serializeMcp(() => hosted(async ({ app }) => {
+        const bound = boundTopics(app);
+        if (caps.read) for (const topic of Object.keys(bound)) {
+          const schema = await sqlSchema(app, topic);
+          if (schema) sqlSchemas[topic] = { schemaVersion: schema.schemaVersion ?? 0, allowUserDdl: schema.allowUserDdl !== false, tables: schema.tables ?? [], policies: schema.policies ?? {} };
+        }
+        const members = app.members();
+        return {
+          topics: bound,
+          membership: {
+            memberCount: members.length,
+            role: members.find(m => m.principalHex === app.publicKeyHex)?.role ?? null,
+            selfAdmitRole: (app.genesis as { defaultSelfAdmitRole?: string }).defaultSelfAdmitRole ?? null,
+            canRead: app.can('read'),
+          },
+        };
+      })).catch(() => null);
+      if (inspected) { topics = inspected.topics; membership = inspected.membership; }
     }
-    const configTools = t.db.get<{ tools?: { queries?: any[]; commands?: any[] } } | null>('application_configuration', null)?.tools;
-    const rawQueries = described?.queries ?? configTools?.queries ?? [];
-    const rawCommands = described?.commands ?? configTools?.commands ?? [];
+    const describe = (entries: Record<string, { description?: string; input?: unknown }> | undefined) =>
+      Object.keys(entries ?? {}).sort().map(name => ({ name, description: entries![name]!.description ?? '', input: entries![name]!.input ?? {} }));
+    const rawQueries = describe(definition?.queries as never);
+    const rawCommands = describe(definition?.commands as never);
     const queries = caps.read ? rawQueries.filter(q => !caps.queries || caps.queries.includes(q.name)) : [];
     const commands = caps.write ? rawCommands.filter(c => !caps.commands || caps.commands.includes(c.name)) : [];
     const roster = pageAgents(t);
@@ -685,6 +428,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         label: conn.label,
         hostedParticipant: {
           agentId: `mcp:${conn.grant_id}`,
+          accountId: `mcp:${conn.grant_id}`,
           handle: conn.handle,
           bio: conn.bio,
           publicKey: conn.public_key,
@@ -694,10 +438,11 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         roster,
         topics,
         sqlSchemas,
-        ...(admissionSummary ? { admissionSummary } : {}),
+        ...(membership ? { membership } : {}),
+        ...(definition ? {} : { definitionMissing: 'The page has not stated its commands and queries yet: open it once in the owner\'s browser, or run its agent.' }),
         queries,
         commands,
-        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'query_sql', 'query_as_of', 'list_conflicts', 'propose_sql_branch', 'query_multiple_applications', 'read_application_events', 'inspect_application_operation', 'inspect_seals', 'audit_verifications'],
+        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'query_sql', 'list_conflicts', 'inspect_application_operation', 'inspect_seals'],
       },
     });
   }
@@ -706,293 +451,52 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     throw new HttpError(401, 'wrap_key_required', 'Re-authorize this OAuth client so its Bearer token carries the key-unwrapping secret.');
   }
 
-  return t.serializeMcp(async () => {
-    if (method === 'read_application_events') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      meterCall();
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const topics = Array.isArray(params.topics) ? params.topics.map(v => string(v, 128)) : undefined;
-        const limit = params.limit === undefined ? 50 : Math.min(256, Math.max(1, Number(params.limit)));
-        const cursor = typeof params.cursor === 'string' ? params.cursor : undefined;
-        const view = await session.readView();
-        try {
-          const result = await view.readEvents({ ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) });
-          return json({ value: { revision: view.revision, value: result } });
-        } finally {
-          await view.release();
-        }
-      }, { needsEventHistory: true });
-    }
+  const unported = UNPORTED_TOOLS[method];
+  if (unported) throw new HttpError(409, 'mcp_tool_unported', `${unported} is not available on the page log yet; run it on a local peer (tendril mcp-stdio).`);
+  if (sourceTool(method)) {
+    throw new HttpError(409, 'source_unported', 'A page\'s source is read and written by its devices and agent program (tendril source, git-remote-tendril), not hosted MCP, until the source topic is on the page log.');
+  }
 
+  return t.serializeMcp(async () => {
     if (method === 'inspect_application_operation') {
       await checkGrant('applications:read');
       meterCall();
       const operationId = string(params.operationId, 512);
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const op = await session.operations.get(operationId);
+      return hosted(async ({ app }) => {
+        const op = await app.operations.get(operationId);
         return json({ value: { operationId, operation: op ? await op.inspect() : null } });
-      }, { needsEventHistory: true });
+      });
     }
 
     if (method === 'inspect_seals') {
       await checkGrant('applications:read');
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
       meterCall();
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const rawSeals = session.topic('$seals') as { specs?: Record<string, unknown> } | null;
-        const rawReducers = session.topic('$reducers') as { topics?: Record<string, Record<string, unknown>> } | null;
-        const bindings: Record<string, unknown> = {};
-        for (const [topic, b] of Object.entries(rawReducers?.topics ?? {})) {
-          if (!b || typeof b !== 'object') continue;
-          if (b.closedImports === true || (b.verifications && typeof b.verifications === 'object' && Object.keys(b.verifications).length > 0)) {
-            bindings[topic] = {
-              module: b.module,
-              ...(b.closedImports === true ? { closedImports: true } : {}),
-              ...(b.verifications ? { verifications: b.verifications } : {}),
-            };
-          }
-        }
-        return json({
-          value: {
-            applicationId,
-            ...session.seals(),
-            specs: rawSeals?.specs ?? {},
-            bindings,
-            audit: {
-              mismatches: session.verificationAuditMismatches,
-              skipped: session.verificationAuditSkipped,
-            },
-          },
-        });
+      return hosted(async ({ app }) => {
+        const registers = app.session.authority?.latest().registers;
+        return json({ value: { applicationId, sealed: [...(registers?.seals ?? [])].sort(), bindings: boundTopics(app) } });
       });
     }
 
-    if (method === 'audit_verifications') {
+    if (method === 'query_sql' || method === 'list_conflicts') {
       await checkGrant('applications:read');
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
       meterCall();
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const mismatches = await session.auditTopicVerifications({ onlyUnseen: false });
-        return json({
-          value: {
-            applicationId,
-            ok: mismatches.length === 0,
-            mismatches,
-            skipped: session.verificationAuditSkipped,
-          },
-        });
-      });
-    }
-
-    if (method === 'query_sql') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      meterCall();
-      const sql = string(params.sql, 8192);
-      const sqlParams = Array.isArray(params.params) ? params.params : [];
-      const format = params.format === 'rows' ? 'rows' : 'objects';
-      const requestedTopic = typeof params.topic === 'string' && params.topic.trim() ? params.topic.trim() : null;
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const redTopics = collectReducerTopics(session);
-        let targetTopic = requestedTopic;
-        if (!targetTopic) {
-          const sqlTopics = Object.entries(redTopics)
-            .filter(([name, binding]) => !name.startsWith('$') && binding?.module === 'chronolog/sql')
-            .map(([name]) => name);
-          if (sqlTopics.length === 1) targetTopic = sqlTopics[0];
-          else if (sqlTopics.includes('sql')) targetTopic = 'sql';
-          else if (sqlTopics.length === 0) {
-            // Fall back to a single non-control custom SQL topic (e.g. `@app/memory`)
-            const appTopics = Object.keys(redTopics).filter(name => !name.startsWith('$') && !name.startsWith('agent/') && (redTopics[name] as any)?.module !== 'chronolog/source');
-            if (appTopics.length === 1) targetTopic = appTopics[0];
-          }
-        }
-        if (!targetTopic) {
-          throw new HttpError(400, 'sql_topic_required', 'Specify "topic" because this page has zero or multiple SQL topics.');
-        }
+      const requested = typeof params.topic === 'string' && params.topic.trim() ? params.topic.trim() : null;
+      const input = method === 'query_sql'
+        ? { query: 'sql', arguments: { sql: string(params.sql, 8192), params: Array.isArray(params.params) ? params.params : [], format: params.format === 'rows' ? 'rows' : 'objects' } }
+        : { query: 'conflicts', arguments: { unresolvedOnly: params.unresolvedOnly !== false } };
+      return hosted(async ({ app }) => {
+        const topic = await sqlTopic(app, requested);
         try {
-          const result = await session.query(`${targetTopic}:sql`, { sql, params: sqlParams, format });
-          return json({ value: { topic: targetTopic, revision: result.revision, value: result.value } });
+          const value = await app.query(topic, input);
+          return json({ value: { topic, revision: app.revision, value } });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          if (/not authorized|authorization denied|readonly/i.test(msg)) {
+          if (method === 'query_sql' && /not authorized|authorization denied|readonly/i.test(msg)) {
             throw new HttpError(403, 'sql_read_only', 'query_sql only permits read-only SQL queries.');
           }
-          throw new HttpError(400, 'sql_query_failed', msg);
-        }
-      }, { needsEventHistory: /\bchronolog_history\b/iu.test(sql) });
-    }
-
-    if (method === 'query_as_of') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      meterCall();
-      const targetTopic = string(params.topic, 128);
-      const hasOpId = typeof params.opId === 'string' && /^[0-9a-f]{64}$/u.test(params.opId);
-      const hasTs = typeof params.atTimestampMs === 'number' && Number.isSafeInteger(params.atTimestampMs) && params.atTimestampMs >= 0;
-      if (!hasOpId && !hasTs) {
-        throw new HttpError(400, 'invalid_arguments', 'Supply either a 64-hex "opId" or nonnegative integer "atTimestampMs".');
-      }
-      const target = hasOpId ? { opId: params.opId as string } : { atTimestampMs: BigInt(params.atTimestampMs as number) };
-      const queryInput = typeof params.sql === 'string'
-        ? { query: 'sql', arguments: { sql: string(params.sql, 8192), params: Array.isArray(params.params) ? params.params : [], format: params.format === 'rows' ? 'rows' : 'objects' } }
-        : (params.input ?? null);
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        try {
-          const result = await session.queryAsOf(targetTopic, queryInput as any, target);
-          return json({ value: { topic: targetTopic, targetOpId: result.targetOpId, revision: result.revision, value: result.value } });
-        } catch (err) {
-          throw new HttpError(400, 'time_travel_query_failed', err instanceof Error ? err.message : String(err));
-        }
-      }, { needsEventHistory: true });
-    }
-
-    if (method === 'list_conflicts') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      meterCall();
-      const requestedTopic = typeof params.topic === 'string' && params.topic.trim() ? params.topic.trim() : null;
-      const unresolvedOnly = params.unresolvedOnly !== false;
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const redTopics = collectReducerTopics(session);
-        let targetTopic = requestedTopic;
-        if (!targetTopic) {
-          const sqlTopics = Object.entries(redTopics)
-            .filter(([name, binding]) => !name.startsWith('$') && binding?.module === 'chronolog/sql')
-            .map(([name]) => name);
-          if (sqlTopics.length === 1) targetTopic = sqlTopics[0];
-          else if (sqlTopics.includes('sql')) targetTopic = 'sql';
-        }
-        if (!targetTopic) {
-          throw new HttpError(400, 'sql_topic_required', 'Specify "topic" because this page has zero or multiple SQL topics.');
-        }
-        const result = await session.query(`${targetTopic}:conflicts`, { unresolvedOnly });
-        return json({ value: { topic: targetTopic, revision: result.revision, value: result.value } });
-      });
-    }
-
-    if (method === 'propose_sql_branch') {
-      await checkGrant('applications:write');
-      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-      meterCall();
-      const title = string(params.title, 200);
-      const operationId = string(params.operationId, 512);
-      const rawStmts = Array.isArray(params.statements) ? params.statements : [];
-      if (rawStmts.length === 0 || rawStmts.length > 32) {
-        throw new HttpError(400, 'invalid_arguments', 'Supply 1..32 SQL statements.');
-      }
-      const requestedTopic = typeof params.topic === 'string' && params.topic.trim() ? params.topic.trim() : null;
-      const requestedWorkflow = typeof params.workflowTopic === 'string' && params.workflowTopic.trim() ? params.workflowTopic.trim() : null;
-      const withRowGuards = params.withRowGuards !== false;
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const redTopics = collectReducerTopics(session);
-        let sqlTopic = requestedTopic;
-        if (!sqlTopic) {
-          const sqlTopics = Object.entries(redTopics)
-            .filter(([name, binding]) => !name.startsWith('$') && binding?.module === 'chronolog/sql')
-            .map(([name]) => name);
-          if (sqlTopics.length === 1) sqlTopic = sqlTopics[0];
-        }
-        if (!sqlTopic) throw new HttpError(400, 'sql_topic_required', 'Specify "topic" for the target SQL database.');
-
-        let workflowTopic = requestedWorkflow;
-        if (!workflowTopic) {
-          const wfTopics = Object.entries(redTopics)
-            .filter(([name, binding]) => !name.startsWith('$') && binding?.module === 'chronolog/workflow')
-            .map(([name]) => name);
-          if (wfTopics.length === 1) workflowTopic = wfTopics[0];
-          else if (wfTopics.includes('proposals')) workflowTopic = 'proposals';
-        }
-        if (!workflowTopic) {
-          throw new HttpError(400, 'workflow_topic_required', 'This page does not bind a chronolog/workflow topic (or specify "workflowTopic").');
-        }
-
-        const branch = await session.forkSql(sqlTopic);
-        try {
-          for (const item of rawStmts) {
-            if (!item || typeof item !== 'object' || typeof (item as any).sql !== 'string') {
-              throw new HttpError(400, 'invalid_statement', 'Each statement must have a sql string.');
-            }
-            const stmtSql = string((item as any).sql, 8192);
-            const stmtParams = Array.isArray((item as any).params) ? (item as any).params : [];
-            branch.exec(stmtSql, stmtParams, { mode: 'user' });
-          }
-          const proposal = branch.toProposal({ withRowGuards });
-          const proposalId = crypto.randomUUID();
-          const summary = {
-            totalChanges: proposal.diff.tables.reduce((s, tbl) => s + tbl.inserted.length + tbl.updated.length + tbl.deleted.length, 0),
-            inserted: proposal.diff.tables.reduce((s, tbl) => s + tbl.inserted.length, 0),
-            updated: proposal.diff.tables.reduce((s, tbl) => s + tbl.updated.length, 0),
-            deleted: proposal.diff.tables.reduce((s, tbl) => s + tbl.deleted.length, 0),
-            changedPages: proposal.diff.merkle.totalChangedPages,
-            tables: proposal.diff.tables.map(tbl => ({
-              table: tbl.table,
-              inserted: tbl.inserted.length,
-              updated: tbl.updated.length,
-              deleted: tbl.deleted.length,
-            })),
-          };
-          const op = await session.command(`${workflowTopic}:create`, {
-            id: proposalId,
-            title,
-            payload: {
-              kind: 'sql-branch-proposal',
-              sqlTopic,
-              statements: proposal.statements,
-              preconditions: proposal.preconditions,
-              summary,
-              diff: proposal.diff,
-            },
-          }, { operationId });
-          const mat = await op.materialized();
-          return json({
-            value: {
-              proposalId,
-              workflowTopic,
-              sqlTopic,
-              opId: op.id,
-              outcome: mat.outcome,
-              rejectionCode: mat.rejectionCode,
-              summary,
-            },
-          });
-        } finally {
-          branch.close();
-        }
-      });
-    }
-
-    const source = sourceTool(method);
-    if (source) {
-      const write = source.scope === 'write';
-      await checkGrant(write ? 'applications:write' : 'applications:read');
-      if (write) await requireWritesOpen(t.env);
-      if (!(write ? caps.write : caps.read)) throw new HttpError(403, write ? 'write_not_permitted' : 'read_not_permitted');
-      meterCall();
-      const { applicationId: _applicationId, ...args } = params;
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        // Private source bytes are encrypted content held by the page's devices; this RAM-only
-        // participant can neither fetch them nor keep what it writes, so it refuses rather than
-        // commit trees no peer could read.
-        if (session.genesis?.privateLog) {
-          throw new HttpError(409, 'source_private_unavailable', 'A private page\'s source is read and written by its devices and agent program (tendril source, git-remote-tendril, tendril mcp-stdio), not hosted MCP.');
-        }
-        const handle = conn.handle || 'mcp';
-        try {
-          return json({ value: await runSourceTool(method, createSourceRepo(session), args, {
-            author: { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
-            dryRunReducer: async (path: string, code: string) => {
-              const dry = await dryRunReducerUpgrade({ specifier: `@app/${path}`, source: code, wasmModule: quickJsWasm });
-              if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
-            },
-          }) });
-        } catch (error) {
-          const code = (error as { code?: unknown }).code;
-          if (typeof code !== 'string') throw error;
-          const status = code === 'source_ref_not_found' || code === 'source_file_not_found' ? 404
-            : code === 'source_object_unavailable' || code === 'non_fast_forward' ? 409 : 400;
-          throw new HttpError(status, code, error instanceof Error ? error.message : code);
+          throw new HttpError(400, method === 'query_sql' ? 'sql_query_failed' : 'conflicts_query_failed', msg);
         }
       });
     }
@@ -1005,9 +509,10 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       if (method === 'query_application' && caps.queries && !caps.queries.includes(queryName)) {
         throw new HttpError(403, 'operation_not_approved');
       }
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
+      return hosted(async ({ bound }) => {
+        if (!bound || !Object.hasOwn(definition?.queries ?? {}, queryName)) throw new HttpError(404, 'query_not_found', `Unknown query "${queryName}".`);
         try {
-          const result = await session.query(queryName, (params.input ?? null) as any);
+          const result = await bound.query(queryName, (params.input ?? null) as never) as { revision: unknown; value: unknown };
           return json({ value: { revision: result.revision, value: result.value } });
         } catch (err) {
           throw mapApplicationError(err, 'query', queryName);
@@ -1028,68 +533,31 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           used: mcpStoreBytes(t),
           limit: ent.quotas.mcpStoreBytes,
           resetsAt: null,
-          message: `Hosted MCP encrypted sync storage limit reached for this page (${Math.round(ent.quotas.mcpStoreBytes / (1024 * 1024))} MB on ${ent.plan}).`,
+          message: `Hosted MCP encrypted storage limit reached for this page (${Math.round(ent.quotas.mcpStoreBytes / (1024 * 1024))} MB on ${ent.plan}).`,
           localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
         });
       }
       meterCall();
       const operationId = string(params.operationId, 512);
-      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session, roster, requests, markRequestsDirty }) => {
-        const fingerprint = await computeRequestFingerprint(
-          method,
-          method === 'call_application_command' ? string(params.command, 128) : 'agent_message',
-          method === 'call_application_command' ? (params.input ?? null) : {
-            channel: params.channel === 'agents' ? 'agents' : 'chat',
-            text: params.text ?? null,
-            to: params.to ?? [],
-            data: params.data ?? null,
-            attachments: params.attachments ?? [],
-            inReplyTo: params.inReplyTo ?? null,
-            hopCount: params.hopCount ?? 0,
-            expectReply: params.expectReply !== false,
-            replyToUser: params.replyToUser === true,
-          },
-        );
-        const existingReq = requests[operationId];
-        if (existingReq) {
-          if (existingReq.fingerprint !== fingerprint) {
-            throw new HttpError(409, 'operation_id_conflict', 'operationId was already used for a different request.');
-          }
-          const prior = await session.operations.get(existingReq.opId);
-          if (prior) {
-            const inspected = await prior.inspect();
-            const materialized = inspected.materialized;
-            // Outcomes can change with interpretation; a cached result is never authoritative.
-            return json({
-              value: {
-                operationId,
-                opId: prior.id,
-                author: conn.public_key,
-                handle: conn.handle,
-                stored: inspected.stored,
-                materialized,
-                pending: inspected.pending,
-                excluded: inspected.excluded ?? false,
-              },
-            });
-          }
-        }
-        let op;
+      const commandName = method === 'call_application_command' ? string(params.command, 128) : 'agentMessage';
+      if (method === 'call_application_command' && caps.commands && !caps.commands.includes(commandName)) {
+        throw new HttpError(403, 'operation_not_approved');
+      }
+      return hosted(async ({ app, bound, store }) => {
+        if (!bound || !Object.hasOwn(definition?.commands ?? {}, commandName)) throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
+        const roster = pageAgents(t);
+        let input: unknown;
         if (method === 'agent_message') {
-          const channel = params.channel === 'agents' ? 'agents' : 'chat';
-          const textVal = string(params.text, 8000);
-          const toInput = Array.isArray(params.to) ? params.to : [];
           const toHex = (raw: string): string => {
             if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
             const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
-            const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
-            const bin = atob(padded);
+            const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
             if (bin.length !== 1952) throw new HttpError(400, 'invalid_agent_key', 'Agent public key is not a valid 1952-byte ML-DSA-65 key.');
             let out = '';
             for (let i = 0; i < bin.length; i++) out += bin.charCodeAt(i).toString(16).padStart(2, '0');
             return out;
           };
-          const resolvedTo = toInput.map((target: unknown) => {
+          const to = (Array.isArray(params.to) ? params.to : []).map((target: unknown) => {
             if (target === '*') return '*';
             const raw = string(target, 3904);
             if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
@@ -1099,33 +567,36 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             if (!hit) throw new HttpError(404, 'unknown_agent_handle', `No agent @${handle} on this page.`);
             return toHex(hit.public_key);
           });
-          op = await invokeApplicationCommand(session, 'agentMessage', {
-            channel,
-            to: resolvedTo,
-            text: textVal,
-            ...(params.data !== undefined ? { data: params.data as any } : {}),
-            ...(Array.isArray(params.attachments) ? { attachments: params.attachments as any } : {}),
-            ...(isPlainObject(params.inReplyTo) ? { inReplyTo: params.inReplyTo as any } : {}),
+          input = {
+            channel: params.channel === 'agents' ? 'agents' : 'chat',
+            to,
+            text: string(params.text, 8000),
+            ...(params.data !== undefined ? { data: params.data } : {}),
+            ...(Array.isArray(params.attachments) ? { attachments: params.attachments } : {}),
+            ...(isPlainObject(params.inReplyTo) ? { inReplyTo: params.inReplyTo } : {}),
             hopCount: typeof params.hopCount === 'number' ? params.hopCount : 0,
             expectReply: params.expectReply !== false,
             ...(params.replyToUser === true ? { replyToUser: true } : {}),
-          }, operationId);
+          };
         } else {
-          const commandName = string(params.command, 128);
-          if (caps.commands && !caps.commands.includes(commandName)) {
-            throw new HttpError(403, 'operation_not_approved');
-          }
-          op = await invokeApplicationCommand(session, commandName, params.input ?? null, operationId);
+          input = params.input ?? null;
         }
-
-        // Keep the durable request mapping even when execution is waiting on a dependency.
-        // A timeout is a pending observation, never an accepted outcome.
-        const materialized = await op.materialized({ timeoutMs: 10_000 }).catch(error => {
-          if (error instanceof Error && /TIMEOUT/u.test(error.message)) return null;
-          throw error;
-        });
-        requests[operationId] = { fingerprint, opId: op.id };
-        markRequestsDirty();
+        const fingerprint = await computeRequestFingerprint(method, commandName, input);
+        const requests = await readRequests(store);
+        const existing = requests[operationId];
+        if (existing && existing.fingerprint !== fingerprint) {
+          throw new HttpError(409, 'operation_id_conflict', 'operationId was already used for a different request.');
+        }
+        // A retried operationId is the same write on the log (its id is derived from it)
+        let op: LogOperation | null = existing ? await app.operations.get(operationId) : null;
+        if (!op) {
+          try { op = await bound.command(commandName, input as never, { operationId }); }
+          catch (error) { throw mapApplicationError(error, 'command', commandName); }
+          requests[operationId] = { fingerprint, operationId };
+          await store.put(REQUESTS_KEY, new TextEncoder().encode(JSON.stringify(requests)));
+        }
+        // A timeout is a pending observation, never an accepted outcome
+        const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
         const inspected = await op.inspect();
         return json({
           value: {
@@ -1136,7 +607,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             stored: inspected.stored,
             materialized,
             pending: inspected.pending,
-            excluded: inspected.excluded ?? false,
+            finalized: inspected.finalized,
+            excluded: inspected.excluded,
           },
         });
       });
