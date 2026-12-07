@@ -21,7 +21,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { signHostRequest } from '@chronolog/peer-session';
 import { doLogSqlRunner } from '../src/log-service';
-import { create, inDO, req, type Handle } from './helpers';
+import { api, create, inDO, req, type Handle } from './helpers';
 
 const notes = {
   hash: 'n'.repeat(64),
@@ -177,6 +177,25 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const refused = await watch(outsider);
     expect(await refused.next(1)).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
     listening.socket.close();
+  });
+
+  it('lets a granted agent join the page log as its agent account, and tells the owner its agents', async () => {
+    const h = await create();
+    const pageRes = await api(h, 'GET', 'log/page');
+    expect(pageRes.status).toBe(200);
+    const page = await pageRes.json() as { logId: string | null; accountId: string; role: string };
+    expect(page).toMatchObject({ logId: null, accountId: `agent:${h.agent.id}`, role: 'agent' });
+    const device = createLogIdentity();
+    expect((await api(h, 'POST', 'log/attest', { deviceHex: device.publicKeyHex })).status).toBe(404);
+    await createLog(client(h), { creator: createLogIdentity({ accountId: h.account! }) });
+    const attested = await api(h, 'POST', 'log/attest', { deviceHex: device.publicKeyHex });
+    expect(attested.status).toBe(200);
+    expect(await attested.json()).toMatchObject({ issuerHex: expect.stringMatching(/^[0-9a-f]+$/u) });
+    expect((await api(h, 'POST', 'log/attest', { deviceHex: 'zz' })).status).toBe(400);
+    expect((await api(h, 'GET', 'log/page', undefined, {}, 'ta_invalid')).status).toBe(401);
+    // The owner's device learns which agent accounts the page grants
+    const asOwner = await (await req(`${logBase(h)}/page`)).json() as { agents?: string[] };
+    expect(asOwner.agents).toEqual([`agent:${h.agent.id}`]);
   });
 
   it('sequences concurrent writers one at a time and keeps every accepted write', async () => {

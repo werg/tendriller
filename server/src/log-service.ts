@@ -31,6 +31,7 @@ import { requireWritesOpen } from './service-state';
 import type { Tendril } from './tendril';
 import { admitPageTraffic } from './traffic-budget';
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
+import { mirroredAgents } from './agent-grants';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -185,6 +186,35 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
   return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
 }
 
+/** A granted agent's account on the page log: its devices join attested as it. */
+export const AGENT_ACCOUNT_PREFIX = 'agent:';
+
+/**
+ * A granted agent's `log/page` and `log/attest` (through `/api/agent/pages/<id>/`): what its
+ * page opener needs, and the host's sign-in attestation for its device as account `agent:<id>`.
+ * The owner's device gives that account its role on-log; until then it joins as the log's
+ * default self-admit role.
+ */
+export async function handleAgentLog(tendril: Tendril, req: Request, rest: string, agentId: string): Promise<Response> {
+  const logId = tendril.db.get<string | null>(LOG_KEY, null);
+  const accountId = `${AGENT_ACCOUNT_PREFIX}${agentId}`;
+  if (rest === 'log/page') {
+    if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
+    return json({ logId, sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex, accountId, role: 'agent' });
+  }
+  if (rest === 'log/attest') {
+    if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
+    await requireWritesOpen(tendril.env);
+    const body = await readJson<{ deviceHex?: unknown }>(req, 8192);
+    if (typeof body.deviceHex !== 'string' || !/^[0-9a-f]{3904}$/.test(body.deviceHex)) {
+      throw new HttpError(400, 'bad_request', 'deviceHex must be an ML-DSA-65 public key in hex');
+    }
+    if (logId === null) throw new HttpError(404, 'not_found', 'This page has no log yet');
+    return json(logServiceHost(tendril).service.issueJoinAttestation(logId, { deviceHex: body.deviceHex, accountId, issuedAtMs: tendril.now() }));
+  }
+  throw new HttpError(404, 'not_found');
+}
+
 /** The page's hosted service over its store; the log's head records load on first use after a wake. */
 export function logServiceHost(tendril: Tendril): LogServiceHost {
   let host = hosts.get(tendril);
@@ -279,6 +309,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex,
       accountId: principal?.accountId ?? null,
       role: principal?.role ?? null,
+      // The page's granted agents, for the owner's device to keep their log roles in step
+      ...(principal?.role === 'owner' ? { agents: mirroredAgents(tendril).map(id => `${AGENT_ACCOUNT_PREFIX}${id}`) } : {}),
     });
   }
 

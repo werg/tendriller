@@ -22,6 +22,7 @@ import { publicBase } from './urls';
 import { isEmojiIcon, validateShortcuts, type PageShortcut } from './pwa';
 import { sendPushNotification } from './push';
 import { setPageSubdomain } from './subdomains';
+import { handleAgentLog } from './log-service';
 
 const ROLES = new Set(["owner", "guest", "display"]);
 
@@ -54,6 +55,12 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
     return handlePeers(t, req, url, rest, principal);
   }
   if (rest === 'setup/watch') return upgradeSetupWatch(t, req, principal);
+  // The page log as a granted agent sees it, and its device's sign-in attestation
+  if (rest === 'log/page' || rest === 'log/attest') {
+    requireAgentScope(principal, 'participants:connect');
+    requireValidPageAgentHandle(t, principal.agentId);
+    return handleAgentLog(t, req, rest, principal.agentId);
+  }
   if (rest === 'sync/control' || rest === 'sync/mailbox') {
     requireAgentScope(principal, 'participants:connect');
     requireValidPageAgentHandle(t, principal.agentId);
