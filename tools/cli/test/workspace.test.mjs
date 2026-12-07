@@ -446,8 +446,9 @@ test('a second live agent program is refused, and a kill -9 leaves nothing that 
   const second = startAgent(t, directory);
   const [secondCode] = await second.exited;
   assert.equal(secondCode, 1, second.stderr());
-  // The refusal is structured: the first line of stderr is the JSON error naming the busy profile fence, before any socket is touched.
-  assert.equal(JSON.parse(second.stderr().split('\n')[0]).error.code, 'OWNER_BUSY', second.stderr());
+  // The refusal is structured: stderr carries the JSON error naming the busy profile fence (ignoring any Node ExperimentalWarning lines on Node 22).
+  const errJsonLine = second.stderr().split('\n').find(line => line.trim().startsWith('{')) ?? '';
+  assert.equal(JSON.parse(errJsonLine).error.code, 'OWNER_BUSY', second.stderr());
   assert.equal(first.agent.exitCode, null);
   assert.equal(JSON.parse((await tendril(directory, ['--page', 'notes', 'self'])).stdout).identity.publicKey, opened.publicKey);
   // kill -9 leaves its socket file, device store and pid-less state behind; the next program takes over at once.
