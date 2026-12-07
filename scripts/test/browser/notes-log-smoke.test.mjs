@@ -111,6 +111,9 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
     await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 60_000 });
     await tab.reload();
     await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 60_000 });
+    // The owner's device stated the app's commands and queries for hosted MCP
+    const stated = await tab.evaluate(() => fetch(new URL('_tendril/log/definition', location.href), { credentials: 'same-origin' }).then(r => r.json()));
+    assert.ok(Object.keys(stated.definition?.commands ?? {}).length > 0, JSON.stringify(stated));
     await tab.setViewportSize({ width: 390, height: 844 });
     await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 30_000 });
     await tab.screenshot({ path: join(root, 'test-results', 'notes-log-phone.png') }).catch(() => {});

@@ -98,13 +98,8 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
 }
 
 const AGENT_ACCOUNT = /^agent:/u;
+const HOSTED_ACCOUNT = /^mcp:/u;
 
-/**
- * Keep the page's agents' log roles in step with the host's grants (an admin's device does
- * this): a granted agent's account is an admin, so its always-on device delivers page keys to
- * new members when no person's device is online; devices of an agent whose grant is gone are
- * removed (the host no longer attests them, so they cannot come back).
- */
 /**
  * Give the page's owner account the owner role on a log an agent opened before anyone claimed
  * the page (the host names the owner to the agent once someone claims it).
@@ -118,18 +113,30 @@ export async function syncOwnerRole(app, owner) {
   return true;
 }
 
-export async function syncAgentRoles(app, agents) {
+/**
+ * Keep the page's agents' log roles in step with the host's grants (an admin's device does
+ * this): a granted agent's account is an admin, so its always-on device delivers page keys to
+ * new members when no person's device is online; a hosted MCP connection's account is a writer
+ * or a reader. Devices of an agent or connection that is gone are removed (the host no longer
+ * attests them, so they cannot come back).
+ */
+export async function syncAgentRoles(app, agents, hosted = []) {
   if (!Array.isArray(agents) || !app.can('admin')) return { granted: 0, removed: 0 };
-  const granted = new Set(agents.filter(a => typeof a === 'string' && AGENT_ACCOUNT.test(a)));
+  // Agents are admins; a hosted MCP connection (`mcp:<grant>`) is a writer or a reader
+  const want = new Map(agents.filter(a => typeof a === 'string' && AGENT_ACCOUNT.test(a)).map(a => [a, 'admin']));
+  for (const h of Array.isArray(hosted) ? hosted : []) {
+    if (typeof h?.accountId === 'string' && HOSTED_ACCOUNT.test(h.accountId) && (h.role === 'writer' || h.role === 'reader')) want.set(h.accountId, h.role);
+  }
   const roles = app.session.authority?.latest().registers.accountRoles ?? new Map();
-  const assertions = [...granted].sort().filter(a => roles.get(a) !== 'admin').map(accountId => ({ relation: 'account_role', accountId, role: 'admin' }));
+  const assertions = [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .filter(([a, role]) => roles.get(a) !== role).map(([accountId, role]) => ({ relation: 'account_role', accountId, role }));
   if (assertions.length > 0) {
     const res = await app.session.submitAuthority(assertions);
     if (!res.ok) throw Object.assign(Error(`Giving the page's agents their role was refused: ${res.code}`), { code: res.code });
   }
   let removed = 0;
   for (const member of await app.members()) {
-    if (member.accountId && AGENT_ACCOUNT.test(member.accountId) && !granted.has(member.accountId)) {
+    if (member.accountId && (AGENT_ACCOUNT.test(member.accountId) || HOSTED_ACCOUNT.test(member.accountId)) && !want.has(member.accountId)) {
       await app.removeMember(member.principalHex);
       removed += 1;
     }
@@ -179,6 +186,10 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   `_tendril/log/page`, `_tendril/log/attest` and the log service's `openLog`; an agent uses its
  *   page API, and opens the log of a page it prepares before anyone claims it).
  *
+ * - `definition`, `stateDefinition`: the app's commands and queries, which the owner's device (or
+ *   an agent that manages the page) states to the host for hosted MCP (default route: the page
+ *   origin's `_tendril/log/definition`).
+ *
  * Returns `{ app, created, joined, page, bindTopics }`. A signed-in device that is not a member yet
  * joins with the host's sign-in attestation; a visitor without an account opens outside the log
  * (`app.isMember()` false) and joins by redeeming an invite. A device that already holds the page
@@ -186,7 +197,7 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  */
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
-  identity: givenIdentity, pageInfo, attest, openLog, webSocket,
+  identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition,
 } = {}) {
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
   const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(webSocket !== undefined ? { webSocket } : {}) });
@@ -235,13 +246,22 @@ export async function openLogPage({
     }
     const bindTopics = async () => { if (app.can('bind')) await bindPageTopics(app, { cas: app.cas, imports, topics }); };
     await bindTopics();
-    if (page.agents) await syncAgentRoles(app, page.agents);
+    if (page.agents) await syncAgentRoles(app, page.agents, page.hosted);
     if (page.owner) await syncOwnerRole(app, page.owner);
+    if (definition && (page.role === 'owner' || page.role === 'agent')) {
+      // Best effort: an agent without the manage scope is refused, and hosted MCP then has none
+      const plain = interfaceOf(definition);
+      const state = stateDefinition ?? (async body => {
+        const res = await pageFetch(new URL('_tendril/log/definition', base), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        if (!res.ok) throw Object.assign(Error(`Stating the application definition failed (${res.status})`), { code: 'PAGE_DEFINITION_REFUSED' });
+      });
+      await state({ definition: plain }).catch(() => {});
+    }
     // Ask the host again whom the page's roles belong to (after a claim, or a change of grants)
     const refreshRoles = async () => {
       if (!app.can('admin')) return;
       const now = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
-      if (now.agents) await syncAgentRoles(app, now.agents);
+      if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);
     };
     return { app, created, joined, identity, page, bindTopics, refreshRoles };
@@ -249,6 +269,12 @@ export async function openLogPage({
     await app.close().catch(() => {});
     throw error;
   }
+}
+
+/** The serializable interface of an application definition: its id, version, commands and queries. */
+export function interfaceOf(definition) {
+  const { id, version, commands, queries } = definition;
+  return JSON.parse(JSON.stringify({ id, version, commands, queries }));
 }
 
 function bytesHex(bytes) {

@@ -118,6 +118,7 @@ export function servePageWorker({
               topics: definition?.topics ?? topics,
               privateLog: configuration.privateLog !== false,
               sandbox,
+              ...(definition ? { definition } : {}),
               signal: openSignal,
             }));
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });

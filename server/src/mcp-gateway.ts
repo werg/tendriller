@@ -30,7 +30,7 @@ import {
 import { HttpError, isPlainObject, json, readBody } from './http';
 import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.mjs';
 import { sha256Hex } from './ids';
-import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc } from './mcp-shared';
+import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
 
 const PROTOCOL = '2025-11-25';
 const supported = [PROTOCOL, '2025-06-18', '2025-03-26', '2026-07-28'];
@@ -285,6 +285,11 @@ const tools = [
   tool('audit_verifications', 'Recompute and audit active topic verification derivations on this page, reporting any output mismatches or skipped derivations.',
     'applications:read', app, ['applicationId']),
 ];
+
+/** A tool hosted MCP refuses until the page log offers what it needs (the source topic, history, branches). */
+function hostedToolUnported(name: string): boolean {
+  return Object.hasOwn(UNPORTED_TOOLS, name) || sourceTool(name) !== null;
+}
 
 /** The hosted tool table (tests compare its source tools with the stdio server's). */
 export { tools as hostedMcpTools };
@@ -578,7 +583,9 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     });
     if (method === 'ping') return result(id, {});
     if (method === 'tools/list') {
-      return complete({ tools: tools.filter(item => !item.scope || !principal || principal.scopes.includes(item.scope)).map(({ scope, ...item }) => item) });
+      // Tools that need a primitive the page log does not offer yet are not advertised
+      return complete({ tools: tools.filter(item => (!item.scope || !principal || principal.scopes.includes(item.scope)) && !hostedToolUnported(item.name))
+        .map(({ scope, ...item }) => item) });
     }
     if (method === 'resources/list') {
       return complete({
