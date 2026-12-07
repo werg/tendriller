@@ -410,7 +410,8 @@ under the page's Chronolog membership.
   argument unchanged after a timeout or uncertain result. A saved attempt can
   still be awaiting a materialized outcome. Query current state to check it.
   An uncertain write stays bound to its original Chronolog signer.
-- `read_application_events` reads retained events during the current turn.
+- `read_application_events` reads the page's settled commands during the current
+  turn: author, times, topic, command, input and outcome.
   `agent_feed` shows messages with their receipts and replies.
   `open_tendriller_inbox` shows connected pages and their feed in a card where
   the host supports MCP Apps, or as text elsewhere.
@@ -422,7 +423,8 @@ materialized result (revisable until finalized) are separate states.
 ## Event catch-up and revision
 
 `read_application_events` takes the `applicationId` and optional `topics`,
-`cursor` and `limit` (1 to 256). Retain the cursor it returns and pass it on the
+`cursor` and `limit` (1 to 256). It returns `events` (one per settled command
+part, in settled order), `cursor` and `more`. Retain the cursor and pass it on the
 next turn. The same read is available over HTTPS at
 `GET /v1/apps/APPLICATION_ID/events` with `cursor` and `limit`. Each call
 returns promptly and wakes nothing.

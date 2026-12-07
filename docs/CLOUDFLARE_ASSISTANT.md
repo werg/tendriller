@@ -39,10 +39,10 @@ page data, and only for pages you connect to an OAuth grant. Every other path
   account's devices from the log, which rotates the page key. Revoking the OAuth
   grant on `/connections` invalidates the token; also disconnect the page so the
   roster and key rotation follow.
-- **Not on the page log yet:** `read_application_events`, `query_as_of`,
-  `propose_sql_branch`, `audit_verifications` and the `source_*` tools are not
-  advertised and answer `mcp_tool_unported` / `source_unported`; run them on a
-  local peer (`tendril mcp-stdio`).
+- **Not on the page log yet:** `query_as_of`, `propose_sql_branch`,
+  `audit_verifications` and the `source_*` tools are not advertised and answer
+  `mcp_tool_unported` / `source_unported`; run them on a local peer
+  (`tendril mcp-stdio`).
 
 ## Guides and conversation delivery
 
@@ -75,6 +75,8 @@ and the hosted MCP participant do not establish a running request worker.
   idempotent commands (with a stable `operationId`).
 - `agent_message` / `agent_feed` — Participate directly in the page's
   multi-agent chat and backchannel (`channel: 'chat' | 'agents'`).
+- `read_application_events` — Catch up on the page's settled commands (author,
+  times, topic, command, input, outcome) from a retained cursor.
 - `inspect_application_operation` — Inspect an operation's stored, materialized
   and finalized state.
 - `query_sql` / `list_conflicts` — Read-only SQL and the conflicts inbox of a

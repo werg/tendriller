@@ -271,7 +271,7 @@ const tools = [
     ['applicationId', 'commands'], false),
   tool('inspect_application_operation', 'Inspect an operation’s stored and materialized status by its original operationId.',
     'applications:read', { ...app, operationId: schemaString }, ['applicationId', 'operationId']),
-  tool('read_application_events', 'Catch up on retained decrypted events during the current turn.',
+  tool('read_application_events', 'Catch up during the current turn on what happened on the page: its settled commands in order (author, time, topic, command, input, outcome). Keep the returned cursor for the next turn.',
     'applications:read',
     {
       ...app,
