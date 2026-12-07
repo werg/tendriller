@@ -101,6 +101,18 @@ Each lands green and committed; the exit test names what proves it.
   hibernating WebSockets (`_tendril/log/signals`), long polls are a fallback. Verified between two
   Chromium devices with no polls.
 
+- 2026-12-07, milestone 5 agent program: `tendril agent run` opens each page's log under the
+  agent's shared signing and wrap keys (`docs/tutorial/shared/native-page.mjs`), kept in
+  `.tendriller/pages/<id>/log.sqlite`. Its page API (`/api/agent/pages/<id>/log/page|attest|openLog`)
+  attests it as account `agent:<id>`; the owner's device gives granted agents the log's `admin`
+  role (admit, bind) and removes the devices of agents whose grant is gone, so an always-on agent
+  delivers page keys while no person's device is online. An agent that manages a page opens its
+  log before anyone claims it (`tendril page init`), and gives the claiming account the owner role
+  (`watchAccountRoles`). Attached terminals (`tendril command`, `query`, …) speak the log owner
+  protocol over the local IPC supervisor (`connectPageOwner`). Verified in Chromium: the agent joins,
+  is keyed, and a note it writes through the CLI reaches the owner's tab; reloads adopt the
+  pre-started Worker (`page-reload.test.mjs`).
+
 ### Old session members on the log session
 
 Kept or translated: `applicationId`, `identity.publicKey`, `submit`, `command` (definition
@@ -110,8 +122,14 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `app.definition`), `signals.send|subscribe`.
 Not yet on the log (each is a next step, none is dropped): `admission.paranoid|ownerGrant|quarantine|keyring.*`,
 home unlock/sharing and recovery, email invites through the host's invite route, declared groups,
-forks (`forkInfo`, `enableForks`, merges), private publications, hosted MCP, the agent program and
-CLI on the log, `connectedPeers` (always 0: the service is the only peer), private-label modules.
+forks (`forkInfo`, `enableForks`, merges), private publications, hosted MCP,
+`connectedPeers` (always 0: the service is the only peer), private-label modules.
+The agent program on the log does not yet run release retention (`attachReleaseRetainer`,
+`attachPrivateReleaseKeeper`) or close signed frontiers (`attachFrontierCloser`): they come back
+with publications on the log. `tendril page init` refuses the genesis settings the log does not take
+yet (`page_setting_unported`: groups, ownerGrant, authority, seals, consensus, paranoid, …), and the
+CLI session commands built on old session members (`admission`, `sql`, `reducers`, `mount`,
+`builders`, forks) still need their log equivalents.
 
 ## Next, in order
 

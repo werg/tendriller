@@ -105,6 +105,19 @@ const AGENT_ACCOUNT = /^agent:/u;
  * new members when no person's device is online; devices of an agent whose grant is gone are
  * removed (the host no longer attests them, so they cannot come back).
  */
+/**
+ * Give the page's owner account the owner role on a log an agent opened before anyone claimed
+ * the page (the host names the owner to the agent once someone claims it).
+ */
+export async function syncOwnerRole(app, owner) {
+  if (typeof owner !== 'string' || !owner || !app.can('admin')) return false;
+  const roles = app.session.authority?.latest().registers.accountRoles ?? new Map();
+  if (roles.get(owner) === 'owner') return false;
+  const res = await app.session.submitAuthority([{ relation: 'account_role', accountId: owner, role: 'owner' }]);
+  if (!res.ok) throw Object.assign(Error(`Giving the page's owner the owner role was refused: ${res.code}`), { code: res.code });
+  return true;
+}
+
 export async function syncAgentRoles(app, agents) {
   if (!Array.isArray(agents) || !app.can('admin')) return { granted: 0, removed: 0 };
   const granted = new Set(agents.filter(a => typeof a === 'string' && AGENT_ACCOUNT.test(a)));
@@ -125,6 +138,34 @@ export async function syncAgentRoles(app, agents) {
 }
 
 /**
+ * Keep account roles in step while the page runs (an admin's device does this): when a member's
+ * account has no on-log role yet (a newly granted agent, or the owner of a page that was just
+ * claimed), ask the host again (`refreshRoles`). Returns a stop function.
+ */
+export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError = () => {} } = {}) {
+  let timer = null, stopped = false;
+  // Each account without a role is asked about once (a guest's account keeps the default role)
+  const asked = new Set();
+  const unroled = async () => {
+    const roles = app.session.authority?.latest().registers.accountRoles ?? new Map();
+    const fresh = (await app.members()).filter(m => m.accountId && !roles.has(m.accountId) && !asked.has(m.accountId));
+    for (const m of fresh) asked.add(m.accountId);
+    return fresh.length > 0;
+  };
+  const schedule = () => {
+    if (stopped || timer || !app.can('admin')) return;
+    timer = setTimeout(() => {
+      void unroled().then(some => (some && !stopped ? refreshRoles() : undefined)).catch(onError).finally(() => { timer = null; });
+    }, delayMs);
+    timer.unref?.();
+  };
+  const stopChange = app.onChange(schedule);
+  const stopStatus = app.onStatus(schedule);
+  schedule();
+  return () => { stopped = true; clearTimeout(timer); stopChange(); stopStatus(); };
+}
+
+/**
  * Open the page's application session.
  *
  * - `base`: the page's own URL (its `_tendril/` routes are relative to it).
@@ -133,9 +174,10 @@ export async function syncAgentRoles(app, agents) {
  * - `privateLog`: encrypt the app's domain under a key group (default true).
  * - `identity`: the device's log identity (default: one kept in `store`); an agent passes the one
  *   it derives from its shared signing and wrap keys.
- * - `pageInfo`, `attest`: how to ask the host for the page's log and for this device's sign-in
- *   attestation (default: the page origin's `_tendril/log/page` and `_tendril/log/attest`; an agent
- *   uses its page API).
+ * - `pageInfo`, `attest`, `openLog`: how to ask the host for the page's log, for this device's
+ *   sign-in attestation, and to open the page's log (default: the page origin's
+ *   `_tendril/log/page`, `_tendril/log/attest` and the log service's `openLog`; an agent uses its
+ *   page API, and opens the log of a page it prepares before anyone claims it).
  *
  * Returns `{ app, created, joined, page, bindTopics }`. A signed-in device that is not a member yet
  * joins with the host's sign-in attestation; a visitor without an account opens outside the log
@@ -144,7 +186,7 @@ export async function syncAgentRoles(app, agents) {
  */
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
-  identity: givenIdentity, pageInfo, attest, webSocket,
+  identity: givenIdentity, pageInfo, attest, openLog, webSocket,
 } = {}) {
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
   const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(webSocket !== undefined ? { webSocket } : {}) });
@@ -156,10 +198,11 @@ export async function openLogPage({
   if (page.logId) {
     genesis = await host.genesisOf(page.logId);
   } else {
-    if (page.role !== 'owner') throw Object.assign(Error('This page has no log yet; its owner opens it first'), { code: 'PAGE_LOG_MISSING' });
+    if (page.role !== 'owner' && page.mayCreate !== true) throw Object.assign(Error('This page has no log yet; its owner opens it first'), { code: 'PAGE_LOG_MISSING' });
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
     const key = privateLog ? generateEpochKey() : null;
-    genesis = await createLog(host, {
+    const opener = openLog ? { info: () => host.info(), openLog } : host;
+    genesis = await createLog(opener, {
       creator: identity,
       domains: pageLogDomains({ topics, privateLog, group }),
       admissionPreset: 'attestedAdmission',
@@ -193,7 +236,15 @@ export async function openLogPage({
     const bindTopics = async () => { if (app.can('bind')) await bindPageTopics(app, { cas: app.cas, imports, topics }); };
     await bindTopics();
     if (page.agents) await syncAgentRoles(app, page.agents);
-    return { app, created, joined, identity, page, bindTopics };
+    if (page.owner) await syncOwnerRole(app, page.owner);
+    // Ask the host again whom the page's roles belong to (after a claim, or a change of grants)
+    const refreshRoles = async () => {
+      if (!app.can('admin')) return;
+      const now = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
+      if (now.agents) await syncAgentRoles(app, now.agents);
+      if (now.owner) await syncOwnerRole(app, now.owner);
+    };
+    return { app, created, joined, identity, page, bindTopics, refreshRoles };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;

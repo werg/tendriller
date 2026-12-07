@@ -1,87 +1,40 @@
-// Agent-first page data. `npm run init -- <slug>` creates the page's LogGenesis
-// (pinning `$admission`, `$keys`, `$seals`, `$publications`, `$reducers`, and the host attestation
-// key) and epoch 0 key before any browser exists. On private pages (`privateLog: true`), application
-// reducers, schemas, and topic names are installed in the encrypted `chronolog.reducers.default`
-// partition by default so the blind host never sees them.
-import { createApplicationSession } from '@chronolog/peer-session';
-import { installPrivateReducers, openPageGenesis, synchronizeHost } from '@tendriller/core/admission';
-import { declareLabeledGroup, partitionGroupReducers } from '@tendriller/core/groups';
+// Agent-first page data. `npm run init -- <slug>` opens the page's log as this agent before any
+// browser exists: the agent creates the log (its app topics bound to their pinned modules, the
+// app's domain encrypted under a key group unless the page is public), holds the page's keys, and
+// gives the owner's account the owner role once someone claims the page. A browser-first page
+// (`browserFirst: true`) leaves the log to the owner's first browser.
+import { openNativePage } from '../native-page.mjs';
 
-export async function initializePageData(context, { imports, topics, groups = null, browserFirst = false, ownerGrant, agentGrant, authority, homeGovernance, runtime, interpretation, executionEnvironment, consensus, privateLog, privateReducers = true, admissionSchedule, seals, signalPolicy, minClientVersion, fuel, paranoid } = {}) {
+// Genesis settings of the old page session that the page log does not take yet. A page that
+// names one is refused rather than created without it (see docs/design/CUTOVER.md).
+const UNPORTED = ['groups', 'ownerGrant', 'agentGrant', 'authority', 'homeGovernance', 'runtime', 'interpretation',
+  'executionEnvironment', 'consensus', 'admissionSchedule', 'seals', 'signalPolicy', 'minClientVersion', 'fuel', 'paranoid'];
+
+export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, privateReducers, ...settings } = {}) {
+  const named = UNPORTED.filter(name => settings[name] !== undefined && settings[name] !== null
+    && !(name === 'paranoid' && settings[name] === false));
+  if (named.length) {
+    throw Object.assign(Error(`The page log does not take ${named.join(', ')} yet; initialize without ${named.length === 1 ? 'it' : 'them'}.`), { code: 'page_setting_unported', settings: named });
+  }
+  void privateReducers; // A private log's bindings are under its key group already
   const marker = { applicationId: context.page.applicationId, publicKey: context.signer.publicKey, creator: browserFirst ? 'browser' : 'agent' };
   const existing = await context.readPrivate('initialized.json', true);
   if (existing && JSON.stringify({ ...existing, creator: marker.creator }) !== JSON.stringify(marker)) {
     throw Object.assign(Error('Retained initialized.json belongs to another page or signer; inspect it, nothing was replaced.'), { code: 'page_marker_mismatch' });
   }
+  const page = await context.host.request('/log/page', { signal: context.signal });
   let created = false;
-  let metadata = await context.host.peers.application({ signal: context.signal });
-  if (groups && browserFirst && metadata.genesis === null) {
-    throw Object.assign(Error('Initialize declared key groups with the agent so each group receives its own reducer sources.'), { code: 'browser_first_groups_unsupported' });
-  }
-  if (!browserFirst || metadata.genesis !== null) {
-    const partition = groups && await partitionGroupReducers({
-      imports: { ...groups.imports, ...imports }, topics: { ...groups.bindings, ...topics }, groups: groups.declarations,
-    });
-    const device = await context.openDevice({ create: true });
+  let dataInitialized = page.logId !== null;
+  if (!browserFirst || dataInitialized) {
+    const owner = await openNativePage(context, { imports, topics, ...(privateLog === undefined ? {} : { privateLog }) });
     try {
-      const opened = await openPageGenesis({
-        store: device.store,
-        identity: device.identity,
-        wrapKey: context.wrapKey,
-        peers: context.host.peers,
-        applicationId: context.page.applicationId,
-        imports: partition?.defaultImports ?? imports,
-        topics: partition?.defaultTopics ?? topics,
-        ...(privateLog === undefined ? {} : { privateLog }),
-        privateReducers,
-        runtime,
-        interpretation,
-        executionEnvironment,
-        consensus,
-        homeGovernance,
-        ...(authority === undefined ? {} : { authority }),
-        admissionSchedule,
-        seals,
-        ...(signalPolicy === undefined ? {} : { signalPolicy }),
-        ...(minClientVersion === undefined ? {} : { minClientVersion }),
-        ...(fuel === undefined ? {} : { fuel }),
-        // Unset: the account default the host reports (`paranoidRequired`) applies.
-        ...(paranoid === undefined ? {} : { paranoid }),
-        create: !browserFirst,
-        subject: 'agent',
-        ...(ownerGrant === undefined ? {} : { ownerGrant }),
-        ...(agentGrant === undefined ? {} : { agentGrant }),
-        signal: context.signal,
-      });
-      created = opened.created;
-      if (opened.genesis?.privateLog && (opened.privateReducerSeed || groups)) {
-        const session = await createApplicationSession({
-          device,
-          applicationId: context.page.applicationId,
-          genesis: opened.genesisBytes,
-          casNodes: opened.casNodes,
-          ...(opened.epoch0Key ? { epochKeys: new Map([[0, opened.epoch0Key]]) } : {}),
-        });
-        try {
-          await installPrivateReducers(session, opened.privateReducerSeed, { peers: context.host.peers, signal: context.signal });
-          // Declared key groups (`tendril.json` "groups", `groups.declarations`): created now when
-          // this agent is one of their members, otherwise left as a sealed request the owner's
-          // browser materializes on its first visit.
-          if (groups && Object.keys(groups.declarations ?? {}).length) {
-            for (const decl of Object.values(groups.declarations)) {
-              await declareLabeledGroup(session, device.store, decl, partition.groupReducers[decl.label]);
-            }
-            await synchronizeHost(session, context.host.peers).catch(() => {});
-          }
-        } finally {
-          await session.close();
-        }
-      }
-      metadata = await context.host.peers.application({ signal: context.signal });
+      created = owner.created;
+      dataInitialized = true;
     } finally {
-      await device.close();
+      await owner.close();
     }
   }
-  if (!existing) await context.savePrivate('initialized.json', { ...marker, creator: created ? 'agent' : marker.creator });
-  return { created, dataInitialized: metadata.genesis !== null, creator: existing?.creator ?? (created ? 'agent' : marker.creator) };
+  const creator = existing?.creator ?? (created ? 'agent' : marker.creator);
+  if (!existing) await context.savePrivate('initialized.json', { ...marker, creator });
+  return { created, dataInitialized, creator };
 }

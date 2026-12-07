@@ -1,6 +1,8 @@
 // The first-app notes starter on the page log service, in Chromium: the owner opens the page,
 // saves a note, reloads and still sees it; a phone-width viewport shows the same notebook; a
-// second device joins, converges, and exchanges live signals over the page's signal socket.
+// second device joins, converges, and exchanges live signals over the page's signal socket; the
+// agent program (`tendril agent run`) joins as its agent account, gets the page key, and a note it
+// writes through the attached CLI reaches the owner's tab.
 // Run (after npm run build:artifacts): node --test scripts/test/browser/notes-log-smoke.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -14,7 +16,7 @@ import { promisify } from 'node:util';
 import { chromium } from '@playwright/test';
 import { setGlobalDispatcher } from 'undici';
 import {
-  chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
+  chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -61,17 +63,18 @@ async function world(directory) {
     await node([join(app, 'setup.mjs'), 'init', 'notes', '--browser-first']);
     await node([join(app, 'setup.mjs'), 'deploy', 'notes']);
     const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
-    return { host, pageUrl: record.page_url };
+    return { host, app, preload, cli, node, pageUrl: record.page_url, pageId: page.id };
   } catch (error) { await host.dispose().catch(() => {}); throw error; }
 }
 
-let directory, w, browser;
+let directory, w, browser, agent;
 test.before(async () => {
   directory = await mkdtemp(join(tmpdir(), 'tnotes-'));
   w = await world(directory);
   browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
 }, { timeout: 600_000 });
 test.after(async () => {
+  await agent?.stop().catch(() => {});
   await browser?.close().catch(() => {});
   await w?.host.dispose().catch(() => {});
   if (directory?.startsWith(join(tmpdir(), 'tnotes-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
@@ -148,5 +151,31 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
     console.error(JSON.stringify(await state(tab).catch(e => String(e)), null, 1));
     console.error(logs.slice(-60).join('\n'));
     throw error;
+  }
+});
+
+test('the agent program joins the page log as its agent account and its note reaches the owner', { timeout: 600_000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
+  const tab = await context.newPage();
+  const events = [];
+  try {
+    await tab.goto(w.pageUrl);
+    await chooseSeparateAccess(tab);
+    await tab.waitForFunction(() => document.getElementById('submit')?.disabled === false, null, { timeout: 120_000 });
+    agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
+    // Joined attested as its agent account; the owner's device delivers it the page key
+    await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent keyed', 180_000);
+    const written = await w.node([w.cli, 'command', 'putNote', JSON.stringify({ noteId: 'agent-1', text: 'From the agent program' }),
+      '--page', 'notes', '--operation', 'agent-note-1', '--wait', 'materialized']);
+    assert.equal(written.materialized?.outcome, 'accepted', JSON.stringify(written));
+    await tab.locator('#notes li', { hasText: 'From the agent program' }).waitFor({ timeout: 90_000 });
+  } catch (error) {
+    console.error(JSON.stringify(await state(tab).catch(e => String(e)), null, 1));
+    console.error(events.slice(-40).map(e => JSON.stringify(e)).join('\n'));
+    console.error(agent?.stderr?.());
+    throw error;
+  } finally {
+    await context.close();
   }
 });
