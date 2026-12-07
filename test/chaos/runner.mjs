@@ -15,6 +15,7 @@ import { bigStateHeal } from './history.mjs';
 import { openHeal, openSweep } from './open.mjs';
 import { hostedHeal } from './hosted.mjs';
 import { forksHeal } from './forks.mjs';
+import './unified.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const clip = (value, limit = 4_000) => { const text = JSON.stringify(value); return text && text.length > limit ? `${text.slice(0, limit)}…` : value; };

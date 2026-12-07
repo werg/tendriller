@@ -8,6 +8,7 @@ import { HISTORY_ACTIONS } from './history-actions.mjs';
 import { OPEN_ACTIONS } from './open-actions.mjs';
 import { HOSTED_ACTIONS } from './hosted-actions.mjs';
 import { FORK_ACTIONS } from './forks-actions.mjs';
+import { UNIFIED_ACTIONS } from './unified-actions.mjs';
 
 // Loading a document needs the network (page code is not saved for offline use by
 // default), so navigation-type actions only pick online profiles. Saving does not.
@@ -625,7 +626,7 @@ export const MEDIA_ACTIONS = Object.freeze({
 });
 
 // Registered after every existing action (order of zero-weight entries never changes a draw).
-Object.freeze(Object.assign(ACTIONS, MEDIA_ACTIONS, HISTORY_ACTIONS, OPEN_ACTIONS, HOSTED_ACTIONS, FORK_ACTIONS));
+Object.freeze(Object.assign(ACTIONS, MEDIA_ACTIONS, HISTORY_ACTIONS, OPEN_ACTIONS, HOSTED_ACTIONS, FORK_ACTIONS, UNIFIED_ACTIONS));
 
 export const actionNames = () => Object.keys(ACTIONS);
 
@@ -712,6 +713,12 @@ export const PRESETS = Object.freeze({
     'media.open': 2, 'media.join': 3, 'media.leave': 1, 'media.camera': 1.5, 'media.mic': 1.5, 'media.screen': 0.5, 'media.reload': 0.7,
     'media.close': 0.5,
     'browser.offline': 2, 'browser.online': 3, 'net.dropSockets': 2, 'net.shape': 1, 'agent.kill': 0.7, 'host.restart': 0.4 }),
+  // Unified Chronolog/Tendriller preset: exercises `/_tendril/log/*` 1-RTT boot + authority-jet Prolly proofs,
+  // Negentropy reconciliation, `409 EPOCH_ROTATION_REQUIRED` honest rewrap & Layer-1 wakeups, reference-counted
+  // `/retain` CAS GC, and confidential `#~<branch>` switches alongside regular authoring, offline spells, and restarts.
+  unified: Object.freeze({ 'log.reconcile': 5, 'log.epochRewrap': 4, 'branch.encryptedSwitch': 3,
+    'browser.enroll': 3, 'browser.addNote': 5, 'browser.burst': 2, 'browser.reload': 1, 'browser.offline': 1, 'browser.online': 2,
+    'agent.command': 2, 'agent.kill': 0.4, 'host.restart': 0.3, 'net.dropSockets': 1, 'net.shape': 0.5, 'net.clear': 1 }),
 });
 
 /** The registry with a preset's weights (for planning only: preconditions and effects are unchanged). */
@@ -800,7 +807,7 @@ export function paramsStillValid(model, { name, params }) {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
     return Boolean(profile?.open && profile.online && tab?.slug && tab.slug !== params.slug && (model.agent === 'running' || profile.enrolled.includes(params.slug)));
   }
-  if (['browser.addNote', 'race.saveKill', 'browser.draftReload', 'browser.detailNavigation', 'browser.reload', 'browser.reopenTab', 'reducer.slow'].includes(name)) {
+  if (['browser.addNote', 'race.saveKill', 'browser.draftReload', 'browser.detailNavigation', 'browser.reload', 'browser.reopenTab', 'reducer.slow', 'branch.encryptedSwitch'].includes(name)) {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
     return Boolean(profile?.open && (name === 'browser.addNote' || name === 'race.saveKill' || profile.online) && tab?.slug
       && profile.enrolled.includes(tab.slug) && tab.slug === (params.slug ?? tab.slug));

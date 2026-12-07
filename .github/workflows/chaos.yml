@@ -78,7 +78,7 @@ jobs:
           path: release-assets/
 
   chaos:
-    name: Chaos seed ${{ matrix.seed }}
+    name: Chaos ${{ matrix.profile }}/${{ matrix.preset }} seed ${{ matrix.seed }}
     needs: [artifacts]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -87,6 +87,13 @@ jobs:
       fail-fast: false
       matrix:
         seed: ${{ fromJSON(needs.artifacts.outputs.seeds) }}
+        profile: [events, sql]
+        preset: [chaos, unified]
+        exclude:
+          - profile: events
+            preset: unified
+          - profile: sql
+            preset: chaos
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,16 +119,18 @@ jobs:
       - name: Run seeded chaos
         env:
           SEED: ${{ matrix.seed }}
+          PROFILE: ${{ matrix.profile }}
+          PRESET: ${{ matrix.preset }}
           STEPS: ${{ inputs.steps || '80' }}
           TRANSPORT: ${{ inputs.transport || 'direct' }}
         run: |
-          npm run test:chaos -- --seed "$SEED" --steps "$STEPS" --transport "$TRANSPORT" \
+          npm run test:chaos -- --profile "$PROFILE" --preset "$PRESET" --seed "$SEED" --steps "$STEPS" --transport "$TRANSPORT" \
             --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" \
-            --report ".results/chaos/chaos-$SEED.json"
+            --report ".results/chaos/chaos-$PROFILE-$PRESET-$SEED.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: chaos-report-${{ matrix.seed }}
+          name: chaos-report-${{ matrix.profile }}-${{ matrix.preset }}-${{ matrix.seed }}
           path: .results/chaos/
           include-hidden-files: true
           if-no-files-found: ignore

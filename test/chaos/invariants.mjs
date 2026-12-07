@@ -6,6 +6,7 @@ import { HISTORY_INVARIANTS } from './history-actions.mjs';
 import { OPEN_INVARIANTS } from './open-actions.mjs';
 import { HOSTED_INVARIANTS } from './hosted-actions.mjs';
 import { FORK_INVARIANTS } from './forks-actions.mjs';
+import { UNIFIED_INVARIANTS } from './unified-actions.mjs';
 
 export const INVARIANTS = Object.freeze({
   'unique-operation-ids': 'No operation ID appears twice in one view.',
@@ -54,6 +55,7 @@ export const INVARIANTS = Object.freeze({
   ...OPEN_INVARIANTS,
   ...HOSTED_INVARIANTS,
   ...FORK_INVARIANTS,
+  ...UNIFIED_INVARIANTS,
 });
 
 /** Mean luminance (0..255) above which a rendered video tile shows a picture, and below which it is black. */
@@ -302,6 +304,9 @@ export const EXERCISED = Object.freeze({
   'mcp.read': result => !result?.error,
   'source.publish': result => typeof result?.treeRoot === 'string',
   'fork.create': result => typeof result?.logId === 'string',
+  'log.reconcile': result => result?.status === 200 && result?.tier === 'worker',
+  'log.epochRewrap': result => result?.rewrapped >= 1 && result?.converged === true,
+  'branch.encryptedSwitch': result => result?.restoredHash === true,
 });
 
 /** action-exercised over a run's entries: each listed action that ran (not skipped) did its work at least once. */

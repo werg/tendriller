@@ -24,11 +24,27 @@ test('a new hot path fails at once, whatever the machine: the 70,835 view-bridge
   assert.deepEqual(failed.map(row => `${row.scenario} ${row.metric}`), ['cold vm.bridge.view', 'warm vm.bridge.view', 'fresh-large vm.bridge.view', 'cold-agent vm.bridge.view']);
 });
 
-test('a known counter fails past 3x its baseline worst run plus slack', () => {
+test('a known counter fails past 1.35x its baseline worst run plus 15 slack', () => {
   const budgets = budgetsFrom(result());
-  assert.equal(budgets.scenarios.cold.counters['cbor.encode'], 464 * 3 + 50);
-  assert.ok(check(result({ 'vm.native.call': 18, 'cbor.encode': 1442 }), budgets).every(row => row.ok));
-  assert.ok(check(result({ 'vm.native.call': 18, 'cbor.encode': 1443 }), budgets).some(row => !row.ok && row.metric === 'cbor.encode'));
+  const expected = Math.ceil(464 * 1.35 + 15);
+  assert.equal(budgets.scenarios.cold.counters['cbor.encode'], expected);
+  assert.ok(check(result({ 'vm.native.call': 18, 'cbor.encode': expected }), budgets).every(row => row.ok));
+  assert.ok(check(result({ 'vm.native.call': 18, 'cbor.encode': expected + 1 }), budgets).some(row => !row.ok && row.metric === 'cbor.encode'));
+});
+
+test('memory ceilings (jsHeapUsedMiB, hostRssMiB) are always enforced when present in budgets', () => {
+  const base = result();
+  base.scenarios.cold.summary.jsHeapUsedMiB = stat(60, 64, 64);
+  base.scenarios.cold.summary.hostRssMiB = stat(220, 240, 240);
+  const budgets = budgetsFrom(base);
+  assert.equal(budgets.scenarios.cold.memory.jsHeapUsedMiB, Math.ceil(Math.max(64 * 1.5, 64 + 32)));
+  assert.equal(budgets.scenarios.cold.memory.hostRssMiB, Math.ceil(Math.max(240 * 1.5, 240 + 32)));
+  assert.ok(check(base, budgets).every(row => row.ok));
+  const leaked = result();
+  leaked.scenarios.cold.summary.jsHeapUsedMiB = stat(120, 140, 140);
+  leaked.scenarios.cold.summary.hostRssMiB = stat(220, 240, 240);
+  const failed = check(leaked, budgets).filter(row => !row.ok && row.enforced);
+  assert.deepEqual(failed.map(row => `${row.scenario} ${row.kind} ${row.metric}`), ['cold memory jsHeapUsedMiB']);
 });
 
 test('a slower page only warns until time budgets are enforced; missing counters or scenarios always fail', () => {
@@ -58,7 +74,7 @@ test('large-page budgets are optional, pinned to their fixture, and +20% with a 
   assert.equal(budgets.scenarios.large.times.historyCurrent, 26_400);
   assert.equal(budgets.scenarios.large.times.backgroundReplayMs, 1_300);
   assert.equal(budgets.scenarios['large-warm'].times.dataRendered, 1_800);
-  assert.equal(budgets.scenarios.large.counters['vm.native.call'], 400 * 3 + 50);
+  assert.equal(budgets.scenarios.large.counters['vm.native.call'], Math.ceil(400 * 1.35 + 15));
   assert.deepEqual(check(largeResult(), budgets).filter(row => !row.ok), []);
   // A result without the large scenarios skips them; a slower large page only warns.
   assert.ok(check(result(), budgets).every(row => row.ok));
@@ -85,11 +101,11 @@ test('reducer counters are budgeted by export, not module hash: a standard-modul
   assert.equal(counterKey('cbor.encode'), 'cbor.encode');
   const before = result({ 'cbor.encode': 464, 'reducer.metered.9ffe46c1:attestedAdmission.fuel': 312, 'reducer.metered.1111aaaa:default.calls': 4, 'reducer.metered.2222bbbb:default.calls': 6 });
   const budgets = budgetsFrom(before);
-  assert.equal(budgets.scenarios.cold.counters['reducer.metered.attestedAdmission.fuel'], 312 * 3 + 50);
-  assert.equal(budgets.scenarios.cold.counters['reducer.metered.default.calls'], 10 * 3 + 50);
+  assert.equal(budgets.scenarios.cold.counters['reducer.metered.attestedAdmission.fuel'], Math.ceil(312 * 1.35 + 15));
+  assert.equal(budgets.scenarios.cold.counters['reducer.metered.default.calls'], Math.ceil(10 * 1.35 + 15));
   // The admission module re-hashed (53b32974): same budget, no new-counter allowance.
   const after = result({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': 312, 'reducer.metered.3333cccc:default.calls': 10 });
   assert.deepEqual(check(after, budgets).filter(row => !row.ok), []);
-  const hot = result({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': 312 * 3 + 51, 'reducer.metered.3333cccc:default.calls': 10 });
+  const hot = result({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': Math.ceil(312 * 1.35 + 15) + 1, 'reducer.metered.3333cccc:default.calls': 10 });
   assert.deepEqual(check(hot, budgets).filter(row => !row.ok).map(row => row.metric), Array(4).fill('reducer.metered.attestedAdmission.fuel'));
 });

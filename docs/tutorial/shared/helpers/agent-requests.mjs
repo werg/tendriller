@@ -584,7 +584,7 @@ export function watchAgentsPresence(session, {
       out[author] = {
         enrolled: enrolledKeys.size > 0 ? enrolledKeys.has(author) : true,
         state,
-        chatReceiverActive: live.some(item => ['request-worker', 'conversation'].includes(item.value.role)
+        chatReceiverActive: live.some(item => ['request-worker', 'conversation', 'session'].includes(item.value.role)
           && item.value.topics.includes('chat')),
         handle: card.handle || undefined,
         bio: card.bio || undefined,

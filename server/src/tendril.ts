@@ -45,6 +45,7 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
+import { evictLogServiceHost, handleLogService } from './log-service';
 import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -142,7 +143,7 @@ export class Tendril extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- dispatch
 
-  /** Agent/control admission precedes handling; page admission charges after authentication. */
+  /** Agent/control admission precedes handling; page and log admission charge after authentication. */
   private async admitTraffic(kind: string, req?: Request): Promise<void> {
     if (kind !== "agent" && kind !== "mcp") return;
     // The agent's control sync carries its admissions and removals: like a browser's, it may
@@ -170,11 +171,14 @@ export class Tendril extends DurableObject<Env> {
       timing.add("do-construct", cold.constructMs, cold.freshIsolate ? "fresh isolate" : "warm isolate");
       timing.add("do-first-request", started - cold.constructedAt);
     }
-    // Charge the storage rows this request read to its principal and the page (traffic-budget.ts).
+    // Charge the storage rows this request read to its principal and the page (traffic-budget.ts),
+    // only for client-metered request kinds (never billing internal/lifecycle/steward routes).
+    const kind = new URL(req.url).pathname.split("/")[1] ?? "";
+    const metered = READ_METERED_KINDS.has(kind);
     const principal = readPrincipal(req), rowsBefore = this.db.rowsRead;
     let res: Response;
     try { res = await this.handle(req, principal); }
-    finally { readBudgetOf(this).charge(principal, this.db.rowsRead - rowsBefore); }
+    finally { if (metered) readBudgetOf(this).charge(principal, this.db.rowsRead - rowsBefore); }
     const total = Date.now() - started;
     const builds = takeReplicaBuilds(this);
     for (const build of builds) {
@@ -230,9 +234,10 @@ export class Tendril extends DurableObject<Env> {
         return await serveIconBlob(this, tag, file, req.method === "HEAD");
       }
       // Client traffic in read debt waits (429 + Retry-After) before it reads anything more.
-      if (READ_METERED_KINDS.has(kind)) admitReads(readBudgetOf(this), principal);
+      // Never block hub stream cleanup (`/hub/stream/close`) or we leak subscriber rows.
+      if (READ_METERED_KINDS.has(kind) && url.pathname !== "/hub/stream/close") admitReads(readBudgetOf(this), principal);
       await this.admitTraffic(kind, req);
-      if (kind === "agent" || kind === "page" || kind === "claim") {
+      if (kind === "agent" || kind === "page" || kind === "claim" || kind === "log") {
         await recoverLifetimeChange(this);
         const owner = this.db.get<string | null>("owner_account", null);
         if (owner && kind !== "page" && url.pathname !== "/claim/check") {
@@ -244,6 +249,13 @@ export class Tendril extends DurableObject<Env> {
       if (this.db.get<boolean>("disabled", false) && (kind === "agent" || kind === "page")) {
         if (kind === "page") return pageAccessDenied(403);
         throw new HttpError(403, "disabled", "This tendril is unavailable");
+      }
+      if (kind === "log") {
+        if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled", "This tendril is unavailable");
+        if (isArchived(this)) throw archivedError(this);
+        const res = await handleLogService(this, req, url);
+        if (res.ok && url.pathname !== "/log/capabilities") noteActivity(this);
+        return res;
       }
       // Request handlers record activity only after their admission succeeds.
       if (kind === "claim") return await this.handleClaim(req, url);
@@ -1574,6 +1586,7 @@ export class Tendril extends DurableObject<Env> {
       await releasedAdmission.body?.cancel();
     }
     await notified;
+    evictLogServiceHost(this);
     await this.ctx.storage.deleteAll();
     this.db.clearCache();
     this.db.init();
@@ -1623,7 +1636,7 @@ function ownerMatches(owner: string, identities: unknown[]): boolean {
 }
 
 /** Request kinds sent on behalf of clients: refused while their principal or the page is in read debt. */
-const READ_METERED_KINDS = new Set(["agent", "page", "mcp", "hub", "claim"]);
+const READ_METERED_KINDS = new Set(["agent", "page", "mcp", "hub", "claim", "log"]);
 
 /**
  * Who a request's storage reads are charged to. The Worker strips client-sent `x-tendril-*`

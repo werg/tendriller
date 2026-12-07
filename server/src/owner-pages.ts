@@ -276,7 +276,7 @@ export async function createPageFromBlueprint(
   const authorityHint = options.visibility === undefined ? null : visibilityAuthorityHint(options.visibility);
   try { assertPageBlueprintScope(bp, privateLog); }
   catch (error) { throw new HttpError(400, 'invalid_blueprint',
-    error instanceof Error && 'code' in error && error.code === 'BLUEPRINT_PRIVATE_PLACEMENT'
+    error instanceof Error && error.message
       ? error.message
       : 'This blueprint uses a custom interpreter, which requires a public log. Keep its original privacy or choose a public page; encrypted pages require the canonical chronological interpreter.'); }
   const cleanBlueprint = {
@@ -290,6 +290,9 @@ export async function createPageFromBlueprint(
     reducers: structuredClone(bp.reducers),
     schemas: structuredClone(bp.schemas),
     publication: bp.publication === null ? null : structuredClone(bp.publication),
+    ...(bp.seals !== undefined ? { seals: structuredClone(bp.seals) } : {}),
+    ...(bp.consensus !== undefined ? { consensus: structuredClone(bp.consensus) } : {}),
+    ...(bp.executionEnvironment !== undefined ? { executionEnvironment: bp.executionEnvironment } : {}),
   };
 
   const source = options.sourcePageId ? await copySource(env, accountId, options.sourcePageId) : null;

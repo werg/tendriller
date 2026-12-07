@@ -1,0 +1,32 @@
+[Unit]
+Description=Tendriller Node 22+ Self-Hosted Chronolog Log Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tendriller
+Group=tendriller
+WorkingDirectory=/srv/tendriller
+StateDirectory=tendriller-node-service
+StateDirectoryMode=0700
+Environment=NODE_ENV=production
+Environment=TENDRILLER_NODE_SERVICE_HOST=127.0.0.1
+Environment=TENDRILLER_NODE_SERVICE_PORT=8788
+Environment=TENDRILLER_NODE_SERVICE_DATA_DIR=/var/lib/tendriller-node-service
+# Optional operator overrides (TENDRILLER_NODE_SERVICE_HOST, TENDRILLER_NODE_SERVICE_PORT, TENDRILLER_NODE_SERVICE_DATA_DIR):
+EnvironmentFile=-/etc/tendriller/node-service.env
+ExecStart=/usr/bin/node /srv/tendriller/server/node-service.mjs
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tendriller-node-service
+
+[Install]
+WantedBy=multi-user.target

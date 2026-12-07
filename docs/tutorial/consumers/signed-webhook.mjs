@@ -71,6 +71,16 @@ export async function runSignedWebhook(session, {
     const eventDeliveryId = event => digest([session.applicationId, session.identity.publicKey,
       consumerId, event.author, event.operationId]);
     let cursor = state.cursor, savedDone = done.size, savedPosted = posted.size;
+    const MAX_DONE_IDS = 10_000;
+    const recordDone = id => {
+      done.add(id);
+      if (done.size > MAX_DONE_IDS) {
+        for (const oldest of done) {
+          done.delete(oldest);
+          if (done.size <= MAX_DONE_IDS) break;
+        }
+      }
+    };
     const save = async next => {
       await store.save({ version: 2, cursor: next, done: [...done], posted: [...posted] });
       cursor = next; savedDone = done.size; savedPosted = posted.size;
@@ -115,7 +125,7 @@ export async function runSignedWebhook(session, {
             const input = { ...event.payload, author: event.author };
             if (!candidates.has(deliveryId) || !ownerEvents.has(digest([session.applicationId, event.author, event.operationId]))
               || !shouldAgentRespond(input, { selfPublicKey: session.identity.publicKey, selfHandle, roster: info })) {
-              done.add(deliveryId);
+              recordDone(deliveryId);
               continue;
             }
             presence?.setState('busy');

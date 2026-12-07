@@ -184,9 +184,11 @@ export async function clearHomeTendril(env: Env, { accountId, agentId, org }: Ho
   return getAccountHomes(env, accountId);
 }
 
-/** An account's existing Personal Home, independent of newer access preferences. */
+/** An account's existing Personal Home (joining tendrils so dangling rows never trigger redirect loops). */
 export function personalHomeId(env: Env, accountId: string): Promise<string | null> {
-  return currentHome(env, { kind:'account', id:accountId });
+  return env.ACCOUNTS.prepare(
+    `SELECT h.tendril_id FROM home_tendrils h JOIN tendrils t ON t.id = h.tendril_id WHERE h.scope_kind = 'account' AND h.scope_id = ?`,
+  ).bind(accountId).first<string>('tendril_id');
 }
 
 /** True when `pageId` is registered as `accountId`'s canonical Personal Home Tendril. */

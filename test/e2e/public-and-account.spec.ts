@@ -2,6 +2,9 @@
 // blueprints, Pro billing & named subdomains, Team custom domains, admin signed broadcasts,
 // suspended account & page-hold appeals, and GDPR data export + account deletion.
 import { test, expect } from '@playwright/test';
+import { createApplicationSession, createLogGenesis, openApplicationDevice } from '@chronolog/peer-session';
+import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { exportPageBlueprint } from '../../session/blueprint.mjs';
 import {
   ADMIN_TOKEN,
   claim,
@@ -94,20 +97,44 @@ test('Pro Home Tendril: pages-first IA, Account settings, PAYG billing, named su
     await expect(page.getByRole('link', { name: /Open page/ })).toBeVisible();
     await expect(page.getByRole('link', { name: /Page settings/ })).toBeVisible();
 
-    // Import portable PageBlueprint via API -> lands on Page Activity with Open link.
+    // Import real portable PageBlueprint (v2) exported from a Chronolog SQL session -> lands on Page Activity with Open link.
+    const bpDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+    const bpGenesis = await createLogGenesis({
+      creator: {
+        publicKey: bpDev.identity.publicKey,
+        wrapKey: bpDev.wrapKey.publicKey,
+        reader: true,
+        writer: true,
+        administrator: true,
+      },
+      privateLog: true,
+      topics: { items: { module: 'chronolog/sql' } },
+    });
+    const bpSession = await createApplicationSession({
+      device: bpDev,
+      genesis: bpGenesis.genesisBytes,
+      casNodes: bpGenesis.casNodes,
+      epochKeys: new Map([[0, bpGenesis.epoch0Key!]]),
+    });
+    let exportedBlueprint: unknown;
+    try {
+      const mig = await bpSession.submit({
+        operationId: 'bp-init-items',
+        updates: [{ topic: 'items', input: { command: 'migrate', arguments: { statements: ['CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, title TEXT)'] } } }],
+      });
+      expect((await mig.materialized()).outcome).toBe('accepted');
+      exportedBlueprint = await exportPageBlueprint(bpSession, { title: 'Blueprint Tracker', description: 'Portable E2E tracker' });
+    } finally {
+      await bpSession.close();
+    }
     const bpRes = await ctx.request.post(`${SERVICE}/dashboard/pages/from-blueprint`, {
       headers: { Origin: SERVICE, 'Content-Type': 'application/json', Accept: 'application/json' },
       data: {
         name: 'Blueprint Tracker',
-        blueprint: {
-          format: 'tendriller-page-blueprint/v1',
-          title: 'Blueprint Tracker',
-          reducers: { topics: { items: { reducer: 'chronolog/sql:sql' } } },
-          sql: ['CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, title TEXT)'],
-        },
+        blueprint: exportedBlueprint,
       },
     });
-    expect(bpRes.status()).toBe(201);
+    expect(bpRes.status(), await bpRes.text()).toBe(201);
     const bpCreated = await bpRes.json() as { id: string };
     blueprintPageId = bpCreated.id;
     await page.goto(`${SERVICE}/dashboard/t/${blueprintPageId}`);

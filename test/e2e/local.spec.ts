@@ -317,7 +317,7 @@ test('sibling page origins of one agent isolate storage and cannot mutate each o
   } finally { await deletePage(b, { revokeAgent: false }); await deletePage(a); }
 });
 
-test('host sync requires a token and carries only sync-v3 bytes', async () => {
+test('host sync requires a token and rejects retired sync endpoints', async () => {
   const handle = await createPage();
   try {
     const denied = await (await requester()).post(`${handle.api}/sync/control`, { data: Buffer.from([0xa0]) });
@@ -435,6 +435,7 @@ test('a publication whose app cannot initialize this browser\'s page data gets a
       }};
     ` }, alias: { '@tendriller/core/peers': join(process.cwd(), 'dist/sdk/peers.mjs'),
       '@tendriller/core/authority': join(process.cwd(), 'dist/sdk/authority.mjs'),
+      '@tendriller/core/blueprint': join(process.cwd(), 'dist/sdk/session/blueprint.mjs'),
       '@tendriller/core/forks': join(process.cwd(), 'dist/sdk/session/forks.mjs'),
       '@tendriller/core/browser-forks': join(process.cwd(), 'dist/sdk/session/browser-forks.mjs'),
       '@tendriller/core/groups': join(process.cwd(), 'dist/sdk/session/groups.mjs'),

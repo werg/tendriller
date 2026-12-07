@@ -18,6 +18,7 @@ const authorityImports = new Set([
   'server/src/peer-publications.ts', 'server/src/sync-store.ts', 'server/src/cas-mirror.ts',
   'server/src/control/state.ts', 'server/src/control/replay.ts', 'server/src/control/snapshot.ts', 'server/src/mailbox.ts', 'server/src/bytes.ts',
   'server/src/app-snapshot.ts', 'server/src/history-archive.ts', 'server/src/retained-cas.ts', 'server/src/release-tree.ts',
+  'server/src/log-service.ts',
 ]);
 // Pure wire, Git and key codecs live in `contract/` so the host and the participant owners
 // share one implementation. They may use only these portable Chronolog entry points; the
@@ -52,11 +53,12 @@ const portableAuthority = new Set([
 const portablePeerSession = new Set([
   '@chronolog/peer-session',
   '@chronolog/peer-session/kernel',
+  '@chronolog/peer-session/log-service',
   '@chronolog/peer-session/mirror',
   '@chronolog/peer-session/sqlite-cas.wasm',
 ]);
 const isPortableAuthorityArtifact = input => /^node_modules\/@chronolog\/authority\/(?:(?:index|codec|definition|admission|interpretation|settlement|effects)\.mjs|chunks\/[^/]+\.mjs)$/.test(input);
-const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|mirror|settlement)\.mjs|chunks\/[^/]+\.mjs|wasm\/sqlite-cas\.wasm)$/.test(input);
+const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|settlement)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|authority-jet)\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) for (const path of walk(join(root, directory))) {
   if (!/\.(ts|mjs|mts)$/.test(path)) continue;
   const rel = relative(root, path);
@@ -69,6 +71,7 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
       (['contract/key-envelope.mjs', 'server/src/mcp-crypto.ts'].includes(rel) && match[1] === '@chronolog/peer-session') ||
       contractCodecImports.get(rel)?.has(match[1]) ||
       (rel === 'server/src/control/replay.ts' && match[1] === '@chronolog/peer-session/sqlite-cas.wasm') ||
+      (['server/src/log-service.ts', 'server/src/wasm.d.ts'].includes(rel) && match[1] === '@chronolog/peer-session/log-service') ||
       (hostedMcpImports.has(rel) && portablePeerSession.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);
   }
@@ -99,7 +102,14 @@ while (sharingHelpers.length) {
 }
 const engine = JSON.parse(readFileSync(join(root, 'dist/engine/inputs.json')));
 for (const input of engine) assert.ok(!/^session\//.test(input), `Worker includes participant-owner code ${input}`);
+for (const input of engine) assert.ok(!/rich-doc\.wasm/.test(input), `Worker must never include client-only rich-doc.wasm: ${input}`);
 for (const input of engine) assert.ok((isPortableAuthorityArtifact(input) || isPortablePeerSessionArtifact(input) || !application.test(input)) && !tooling.test(input), `Worker includes application/tool dependency ${input}`);
+const engineWasmAssetsPath = join(root, 'dist/engine/wasm-assets.json');
+if (existsSync(engineWasmAssetsPath)) {
+  for (const asset of JSON.parse(readFileSync(engineWasmAssetsPath, 'utf8'))) {
+    assert.ok(!/rich-doc\.wasm/.test(asset), `Worker WASM assets must never include client-only rich-doc.wasm: ${asset}`);
+  }
+}
 const workerSource = readFileSync(join(root, 'dist/engine/worker.mjs'), 'utf8');
 for (const match of workerSource.matchAll(/(?:from\s*|import\s*\()\s*["'](node:[^"']+)/g))
   assert.fail(`Unexpected native Worker dependency ${match[1]}`);

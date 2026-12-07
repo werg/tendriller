@@ -84,7 +84,7 @@ async function separateDashboard(env: Env, account: string, cursor: string | nul
 }
 
 export async function accountLanding(env: Env, account: string): Promise<string> {
-  const mode = await accessMode(env, account);
+  const mode = await effectiveAccessMode(env, account, await accessMode(env, account));
   if (mode === 'separate') return '/dashboard/pages';
   const home = await resolvePersonalHome(env, account);
   return home ?? (mode === 'unified' ? '/dashboard/recovery' : chooser);

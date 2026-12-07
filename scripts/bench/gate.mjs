@@ -30,11 +30,14 @@ import { parseArgs } from 'node:util';
 export const SCENARIOS = ['cold', 'warm', 'fresh-large', 'cold-agent'];
 export const LARGE_SCENARIOS = ['large', 'large-warm', 'large-phone', 'large-phone-warm'];
 export const TIME_METRICS = ['tendrilReady', 'dataRendered', 'usable'];
+export const MEMORY_METRICS = ['jsHeapUsedMiB', 'hostRssMiB'];
 /** Time metrics of a scenario: a large page's cold visit also budgets history and its background replay. */
 export const timeMetricsOf = name => ['large', 'large-phone'].includes(name) ? [...TIME_METRICS, 'historyCurrent', 'backgroundReplayMs'] : TIME_METRICS;
-const TIME_FACTOR = 2.5, COUNTER_FACTOR = 3, COUNTER_SLACK = 50, NEW_COUNTER_ALLOWANCE = 200;
+const TIME_FACTOR = 2.0, COUNTER_FACTOR = 1.35, COUNTER_SLACK = 15, NEW_COUNTER_ALLOWANCE = 50;
+const MEMORY_FACTOR = 1.5, MEMORY_FLOOR_MIB = 32;
 export const LARGE_TIME = Object.freeze({ factor: 1.2, floorMs: 1000 });
 const largeTimeBudget = median => Math.round(Math.max(median * LARGE_TIME.factor, median + LARGE_TIME.floorMs));
+const memoryBudget = maxMiB => Math.ceil(Math.max(maxMiB * MEMORY_FACTOR, maxMiB + MEMORY_FLOOR_MIB));
 // Totals and byte counts are timings or sizes, not call counts.
 const isCount = name => !name.endsWith('.ms') && !name.endsWith('.bytes');
 
@@ -58,9 +61,9 @@ export function byCounterKey(counters = {}) {
 }
 
 /**
- * Budgets from a baseline result: counters at 3x the worst run (+ slack), times at 2.5x p90
- * (large-page scenarios: max(median x 1.2, median + 1,000 ms)). `scenarios` limits which are
- * written (default: the three standard ones, plus every large-page one the baseline has).
+ * Budgets from a baseline result: counters at 1.35x the worst run (+ 15 slack), memory at
+ * max(1.5x max, max + 32 MiB), times at 2.0x p90 (large-page scenarios: max(median x 1.2,
+ * median + 1,000 ms)). `scenarios` limits which are written.
  */
 export function budgetsFrom(result, { scenarios: names } = {}) {
   const scenarios = {};
@@ -69,10 +72,13 @@ export function budgetsFrom(result, { scenarios: names } = {}) {
     if (!scenario?.summary) throw Error(`baseline has no ${name} scenario`);
     const large = LARGE_SCENARIOS.includes(name);
     if (large && !result.options?.large) throw Error(`baseline ${name} has no options.large fixture`);
+    const memory = Object.fromEntries(MEMORY_METRICS.filter(key => Number.isFinite(scenario.summary[key]?.max))
+      .map(key => [key, memoryBudget(scenario.summary[key].max)]));
     scenarios[name] = {
       ...(large ? { optional: true, fixture: result.options.large, timeRule: { ...LARGE_TIME } } : {}),
       times: Object.fromEntries(timeMetricsOf(name).filter(key => Number.isFinite(scenario.summary[key]?.median))
         .map(key => [key, large ? largeTimeBudget(scenario.summary[key].median) : Math.round(scenario.summary[key].p90 * TIME_FACTOR)])),
+      ...(Object.keys(memory).length ? { memory } : {}),
       counters: Object.fromEntries(Object.entries(byCounterKey(scenario.counters)).filter(([key]) => isCount(key))
         .map(([key, value]) => [key, Math.ceil(value.max * COUNTER_FACTOR + COUNTER_SLACK)])),
     };
@@ -98,6 +104,10 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
     for (const [metric, limit] of Object.entries(budget.times)) {
       const value = scenario.summary[metric]?.median ?? null;
       rows.push({ scenario: name, kind: 'time', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: enforceTimes });
+    }
+    for (const [metric, limit] of Object.entries(budget.memory ?? {})) {
+      const value = scenario.summary[metric]?.max ?? null;
+      rows.push({ scenario: name, kind: 'memory', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: true });
     }
     const seen = byCounterKey(scenario.counters);
     if (!Object.keys(seen).length) rows.push({ scenario: name, kind: 'counter', metric: 'worker:perf-counters', value: null, budget: null, ok: false, enforced: true });
@@ -142,7 +152,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     const rows = check(result, JSON.parse(readFileSync(values.budgets, 'utf8')), { enforceTimes: values['enforce-times'] });
     const failed = rows.filter(row => !row.ok && row.enforced), over = rows.filter(row => !row.ok && !row.enforced);
-    for (const row of rows.filter(row => row.kind !== 'counter' || !row.ok))
+    for (const row of rows.filter(row => row.kind !== 'counter'))
       console.log(`${row.ok ? 'ok  ' : row.enforced ? 'FAIL' : 'warn'} ${row.scenario.padEnd(12)} ${row.kind.padEnd(8)} ${row.metric.padEnd(48)} ${String(row.value).padStart(10)} / ${row.budget}`);
     for (const row of rows.filter(row => row.kind === 'counter' && !row.ok))
       console.log(`FAIL ${row.scenario.padEnd(12)} counter  ${row.metric.padEnd(48)} ${String(row.value).padStart(10)} / ${row.budget}`);

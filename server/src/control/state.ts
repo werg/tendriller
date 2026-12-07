@@ -268,8 +268,10 @@ export function rosterMembers(state: ControlState): ControlMember[] {
  */
 export function memberAccountIds(state: ControlState, nowMs: number): string[] {
   const accounts = new Set<string>();
-  for (const raw of state.control.roster.members as unknown as Array<{ publicKey?: unknown; reader?: unknown; subject?: unknown; accountId?:unknown; observation?:unknown;
+  for (const raw of state.control.roster.members as unknown as Array<{ publicKey?: unknown; reader?: unknown; expiresAtMs?: unknown; subject?: unknown; accountId?:unknown; observation?:unknown;
     attested?: { accountId?: unknown; subject?: unknown; attestation?: { payload?: { publicKey?: unknown } } } }>) {
+    const expired = typeof raw.expiresAtMs === 'number' && Number.isFinite(raw.expiresAtMs) && raw.expiresAtMs <= nowMs;
+    if (expired || raw.reader !== true) continue;
     if (typeof raw.publicKey==='string' && raw.observation && typeof raw.accountId==='string' && isReader(state,raw.publicKey,nowMs)) {accounts.add(raw.accountId);continue;}
     const att = raw.attested;
     if (typeof raw.publicKey !== 'string' || (raw.subject ?? 'device') !== 'device' || att?.subject !== 'device' ||

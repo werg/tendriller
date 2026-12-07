@@ -203,6 +203,8 @@ export function createPeerRendezvous(socket, { signal, timeoutMs = PEER_RENDEZVO
 /** Shared browser/agent host client. Construction performs no network work. */
 export function createPeersClient({ base, request: dispatch, fetch: syncFetch, applicationId, initialBootstrap, protocols = [PEER_RENDEZVOUS_PROTOCOL], socket = (url, protocols) => new WebSocket(url, protocols) }) {
   const prefix = base.replace(/\/+$/, '');
+  let snapshotRouteAbsent = false;
+  let controlSnapshotRouteAbsent = false;
   const request = async (path, options) => { options?.signal?.throwIfAborted(); const value = await (options === undefined ? dispatch(path) : dispatch(path, options)); options?.signal?.throwIfAborted(); return value; };
   const authority = createAuthorityClient(request, { applicationId });
   // Raw byte requests (sync-v3, snapshots): the authenticated page transport for agents, else same-origin fetch.
@@ -228,7 +230,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
     async bootstrap() { return validatePeerBootstrap(await request('peers/bootstrap')); },
     async setBootstrap(value) { return validatePeerBootstrap(await request('peers/bootstrap', { method: 'PUT', body: validatePeerBootstrap(value) })); },
     async fetchSnapshot(options = {}) {
-      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
+      if (snapshotRouteAbsent || typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
       const headers = options.ifNoneMatch ? { 'If-None-Match': options.ifNoneMatch } : {};
       const res = await transport(`${prefix}/peers/snapshot`, {
         method: 'GET',
@@ -237,7 +239,8 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
         headers,
         ...(options.signal ? { signal: options.signal } : {}),
       });
-      if (res.status === 204 || res.status === 304 || res.status === 404) return null;
+      if (res.status === 404) { snapshotRouteAbsent = true; return null; }
+      if (res.status === 204 || res.status === 304) return null;
       if (!res.ok) return null;
       return {
         bytes: new Uint8Array(await res.arrayBuffer()),
@@ -246,13 +249,14 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       };
     },
     async fetchSnapshotByHash(hash, options = {}) {
-      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || typeof hash !== 'string' || !CONTENT_HASH_RE.test(hash)) return null;
+      if (snapshotRouteAbsent || typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || typeof hash !== 'string' || !CONTENT_HASH_RE.test(hash)) return null;
       const res = await transport(`${prefix}/peers/snapshot/${hash}`, {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'force-cache',
         ...(options.signal ? { signal: options.signal } : {}),
       });
+      if (res.status === 404) { snapshotRouteAbsent = true; return null; }
       if (!res.ok) return null;
       return {
         bytes: new Uint8Array(await res.arrayBuffer()),
@@ -293,7 +297,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       return request('peers/enrollment', { method: 'POST', body: { action: 'pass', publicKey }, signal: options.signal });
     },
     async uploadSnapshot(bytes, options = {}) {
-      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
+      if (snapshotRouteAbsent || typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
       const res = await transport(`${prefix}/peers/snapshot`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -302,6 +306,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
         body: bytes,
         ...(options.signal ? { signal: options.signal } : {}),
       });
+      if (res.status === 404) { snapshotRouteAbsent = true; return null; }
       if (!res.ok) return null;
       return res.json().catch(() => null);
     },
@@ -310,7 +315,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
      * serves it to never-opened devices in the bootstrap. Answers `{ stored, reason?, opCount }`.
      */
     async uploadControlSnapshot(bytes, options = {}) {
-      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
+      if (controlSnapshotRouteAbsent || typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
       const res = await transport(`${prefix}/peers/control-snapshot`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -318,6 +323,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
         body: bytes,
         ...(options.signal ? { signal: options.signal } : {}),
       });
+      if (res.status === 404) { controlSnapshotRouteAbsent = true; return null; }
       if (!res.ok) return null;
       return res.json().catch(() => null);
     },

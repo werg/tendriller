@@ -284,6 +284,24 @@ export const EXACT = Object.freeze({
   // Errors raised by the Tendriller tools.
   OWNER_UNREACHABLE: 'The owner is not reachable. Start tendril agent run in this workspace (or reopen the page), then retry; retained operations keep their IDs.',
   OWNER_BUSY: 'This profile already has a live owner. Attach to it; do not open a second signer.',
+  // Unified Log Service, Datalog compiler/evaluator, and clean-fork diagnostics.
+  CARTESIAN_JOIN: 'The Datalog rule joins variables with no shared binding (Cartesian product). Bind the variables through a common relation before compiling the ruleset.',
+  CBOR_NON_FINITE_NUMBER: 'A payload contained NaN or Infinity, which canonical CBOR rejects. Replace non-finite numbers with finite values before signing or encoding.',
+  DECRYPTED_FACT_INVALID_SIGNATURE: 'A decrypted fact failed its ML-DSA-65 signature check and was rejected. Keep it discarded and verify the sender or re-fetch from an honest peer.',
+  DUPLICATE_FACT: 'This signed fact was already sequenced on the log. Keep the existing settled entry; no re-submission is required.',
+  INGRESS_RATE_LIMITED: 'This principal exceeded the log\'s tumbling ingress rate window. Wait for the next window bucket before submitting additional facts.',
+  LOG_SESSION_TEST_REQUIRES_AT_LEAST_ONE_PEER: 'The log-session test harness requires at least one peer identity. Pass at least one peer before starting the harness.',
+  MEMBER_REMOVED_NO_KEY: 'This device was removed from the key group and has no lockbox for the current epoch. Ask an administrator to re-admit this device before writing.',
+  MISSING_GROUP_KEY: 'This session does not hold the group epoch key required to encrypt or decrypt this entry. Boot or sync lockboxes from the log service first.',
+  PREDICATE_PROGRAM_IN_INGRESS: 'A predicate WASM program cannot run inside an ingress-stratum Datalog rule. Move the predicate check out of the ingress stratum or evaluate it on participants.',
+  SCANNING_AGGREGATE: 'The Datalog aggregate scans without a bounding relation key. Anchor the aggregate to a keyed relation before compiling the ruleset.',
+  SUBSCRIPTION_NOT_YOURS: 'Only the principal that created a notice subscription may update its tags. Sign the update with the original subscriber key.',
+  TEST_LOG_REQUIRES_AT_LEAST_ONE_PEER: 'The test log harness requires at least one peer identity. Supply at least one peer before opening the test log.',
+  UNAUTHORIZED: 'The signer lacks the required on-log capability for this action. Verify the principal\'s admitted role and grants before retrying.',
+  UNBOUNDED_WINDOW_SCAN: 'The Datalog rule scans a windowed relation without bounding its time bucket. Join against the active window bucket before compiling.',
+  UNKEYED_NEGATION: 'The Datalog negation omits a grounding key from a positive literal. Bind every negated variable in a positive body literal before compiling.',
+  UNKNOWN_DOMAIN: 'The named domain is not declared in this log\'s genesis. Check the log genesis domain list and use a declared domain name.',
+  UNKNOWN_LOG: 'This log service does not hold the requested log ID. Verify the log ID and open or adopt the log before issuing requests.',
 });
 
 // A narrow family names a subsystem whose recovery is the same whatever the state word; a broad one is only the
@@ -327,6 +345,12 @@ export const FAMILIES = Object.freeze([
   family(/^(BYTES_STORE|FACT|INDEXEDDB|LIVE_VIEW_STORAGE|LOCAL_REFERENCE)_/u, code => `Local storage reported a problem (${words(code)}). Do not clear the profile: inspect it, keep a copy, and re-sync from peers.`, true),
   family(/^SESSION_/u, code => `The session refused this (${words(code)}). Reopen the retained session and repeat the step.`, true),
   family(/^(HISTORY|RETENTION|TIME_TRAVEL)_/u, code => `History is not available for this request (${words(code)}). Wait for sync or fetch it from a peer.`, true),
+  family(/^PQ_MLS_/u, code => `The post-quantum MLS group operation was refused (${words(code)}). Sync the latest group epoch state and verify membership and commit authorization before retrying.`),
+  family(/^PROLLY_/u, code => `The Prolly tree proof or traversal failed (${words(code)}). Re-fetch the referenced CAS nodes and verify the root against the signed settlement statement.`),
+  family(/^FOREIGN_IMPORT_/u, code => `The cross-log foreign import failed verification (${words(code)}). Verify the source log's trusted claimers and committed statement cut before activating the import.`),
+  family(/^CLEAN_FORK_/u, code => `Clean-fork SQLite-CAS reconstruction failed (${words(code)}). Verify the source database root and permitted table list, then retry reconstruction.`),
+  family(/^CBOR_/u, code => `Canonical CBOR encoding or decoding refused this value (${words(code)}). Ensure all values are finite canonical types and repeat the operation.`, true),
+  family(/^LOG_WIRE_/u, code => `The Log Service wire codec refused this payload (${words(code)}). Keep payloads within the supported nesting and encoding bounds, then retry.`, true),
 ]);
 
 /** What each state-bearing suffix of a code says happened, and the action it asks for. */
@@ -378,6 +402,7 @@ export const SUFFIXES = Object.freeze({
   DEPTH: subject => `The ${subject} nests too deeply. Flatten it.`,
   TRUNCATED: subject => `The ${subject} was cut short. Fetch it again.`,
   UPDATE: subject => `The ${subject} update is not allowed here. Use the supported path.`,
+  UNAUTHORIZED: subject => `The ${subject} request is not authorized for this signer. Sign the request with an admitted principal that holds the required capability.`,
 });
 
 /**

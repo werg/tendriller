@@ -138,10 +138,14 @@ function refilledDebt(bucket: Bucket | undefined, limits: BucketLimits, now: num
   return { tokens: Math.min(limits.burst, bucket.tokens + Math.max(0, now - bucket.at) / limits.refillMs), at: now };
 }
 
+/** Cap debt so a single cold-start scan or archive pass never causes a multi-hour lockout. */
+const MAX_READ_DEBT_MS = 30_000;
+
 export function createReadBudget(limits: { perPrincipal: BucketLimits; page: BucketLimits } = READ_BUDGET): ReadBudget {
   const principals = new Map<string, Bucket>();
   let page: Bucket | undefined, charged = 0;
   const debtWait = (bucket: Bucket, l: BucketLimits) => bucket.tokens > 0 ? 0 : Math.ceil((1 - bucket.tokens) * l.refillMs);
+  const floorTokens = (l: BucketLimits) => -(MAX_READ_DEBT_MS / l.refillMs);
   return {
     wait(principal, now = Date.now()) {
       const own = refilledDebt(principals.get(principal), limits.perPrincipal, now);
@@ -152,10 +156,10 @@ export function createReadBudget(limits: { perPrincipal: BucketLimits; page: Buc
       if (!(rows > 0)) return;
       charged += rows;
       const own = refilledDebt(principals.get(principal), limits.perPrincipal, now);
-      own.tokens -= rows;
+      own.tokens = Math.max(floorTokens(limits.perPrincipal), own.tokens - rows);
       principals.set(principal, own);
       page = refilledDebt(page, limits.page, now);
-      page.tokens -= rows;
+      page.tokens = Math.max(floorTokens(limits.page), page.tokens - rows);
       // Full buckets carry no state: drop them so idle principals cost no memory.
       if (principals.size > 1024) for (const [key, bucket] of principals) if (refilledDebt(bucket, limits.perPrincipal, now).tokens >= limits.perPrincipal.burst) principals.delete(key);
     },

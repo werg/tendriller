@@ -400,16 +400,37 @@ async function routeInner(
     }
   }
   if (page) {
+    const isLogRoute = page.rest === "_tendril/log" || (page.rest !== null && page.rest.startsWith("_tendril/log/"));
+    const logSub = isLogRoute && page.rest !== null ? (page.rest === "_tendril/log" ? "" : page.rest.slice("_tendril/log".length)) : "";
+    const logCookieGated = isLogRoute && (
+      logSub === "/attest" || logSub === "/openLog" || logSub === "/beginAdoption"
+      || logSub === "/adoptRecords" || logSub === "/adoptCasNodes"
+      || logSub === "/completeAdoption" || logSub === "/abortAdoption"
+    );
     const shareTargetFallback = page.rest === "_tendril/share-target" && req.method === "POST";
+    const logCorsPreflight = isLogRoute && req.method === "OPTIONS";
     const publicCorsPreflight = req.method === "OPTIONS" && page.rest !== null && (
       page.rest.startsWith("_publications/")
       || page.rest === "_tendril/upstream/release"
       || page.rest === "_tendril/application"
       || page.rest.startsWith("_tendril/cas/")
     );
-    if (!shareTargetFallback && !publicCorsPreflight && ((req.method !== "GET" && req.method !== "HEAD") || req.headers.get("Upgrade")?.toLowerCase() === "websocket") &&
-      req.headers.get("Origin") !== url.origin) {
+    const originHeader = req.headers.get("Origin");
+    const allowOriginlessLog = isLogRoute && !logCookieGated && (originHeader === null || (!req.headers.get("Cookie")));
+    if (!shareTargetFallback && !publicCorsPreflight && !logCorsPreflight && !allowOriginlessLog
+      && ((req.method !== "GET" && req.method !== "HEAD") || req.headers.get("Upgrade")?.toLowerCase() === "websocket")
+      && originHeader !== url.origin) {
       return errorResponse(403, "bad_origin", "Request must originate from this tendril");
+    }
+    if (logCorsPreflight) {
+      const corsHeaders: Record<string, string> = {
+        "Access-Control-Allow-Origin": originHeader ?? "*",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Max-Age": "600",
+        "Vary": "Origin",
+      };
+      return new Response(null, { status: 204, headers: corsHeaders });
     }
     if (page.rest === null) {
       const to = new URL(url);
@@ -437,6 +458,23 @@ async function routeInner(
       return sessionRedirect(new URL(page.base, url).toString(), pageSignInCheckedCookieHeader(env));
     }
     const rest = page.rest;
+    if (rest === "_tendril/log" || rest.startsWith("_tendril/log/")) {
+      const subPath = rest === "_tendril/log" ? "" : rest.slice("_tendril/log".length);
+      const res = await timing.time("do", () => forward(env, page.id, `log${subPath}`, req, url, {
+        "x-tendril-key": page.key,
+        ...(page.bare ? { "x-tendril-bare": "1" } : {}),
+        "x-tendril-origin": url.origin,
+        "x-tendril-base": page.base,
+        "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
+      }));
+      if (originHeader && originHeader !== url.origin && !logCookieGated) {
+        const headers = new Headers(res.headers);
+        headers.set("Access-Control-Allow-Origin", originHeader);
+        headers.append("Vary", "Origin");
+        return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+      }
+      return res;
+    }
     // These platform bytes are already public on the service origin. Fetching
     // them on a valid page origin must not wake that page or query its account.
     const runtime = /^_tendril\/runtime\/([a-f0-9]{64})\/([A-Za-z0-9_./-]+)$/.exec(rest);

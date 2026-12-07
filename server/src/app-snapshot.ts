@@ -111,12 +111,26 @@ function writeStoredCoverage(t: Tendril, prev: StoredSnapshotMeta | null, covera
   return { opChunks, envChunks };
 }
 
+/** True when `sealer` is an active, non-expired admitted writer (or administrator) eligible to seal snapshots. */
+function isEligibleSnapshotSealer(state: ControlState, sealer: string, nowMs: number): boolean {
+  if (isBlocked(state, sealer) || !canWrite(state, sealer, nowMs)) return false;
+  if (isAdministrator(state, sealer, nowMs)) return true;
+  const members = state.control.roster.members as ReadonlyArray<{ publicKey?: unknown; writer?: unknown; expiresAtMs?: unknown }>;
+  const member = members.find(m => m.publicKey === sealer);
+  if (member !== undefined) {
+    if (typeof member.expiresAtMs === 'number' && Number.isFinite(member.expiresAtMs) && member.expiresAtMs <= nowMs) return false;
+    if (state.control.roster.openWrite) return member.writer === true;
+    return true;
+  }
+  if (state.control.roster.openWrite) return state.control.roster.writers.includes(sealer);
+  return true;
+}
+
 /** The stored candidate, if optional distribution and writer authorization permit it. */
 export function servedSnapshotMeta(t: Tendril, state: ControlState): StoredSnapshotMeta | null {
   if (isParanoid(state)) return null;
   const meta = t.db.get<StoredSnapshotMeta | null>(META_KEY, null);
-  if (!meta || isBlocked(state, meta.sealer)) return null;
-  if (!canWrite(state, meta.sealer, t.now())) return null;
+  if (!meta || !isEligibleSnapshotSealer(state, meta.sealer, t.now())) return null;
   return meta;
 }
 
@@ -313,7 +327,7 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   if (!state.genesis.privateLog && Object.entries(header.partitions).some(([name, roots]) => name !== 'public' && (roots.stateRoot !== null || roots.historyDigest !== null))) {
     throw new HttpError(400, 'invalid_snapshot', 'A public log snapshot cannot carry a private partition');
   }
-  if (!canWrite(state, header.sealer, t.now()) || state.control.roster.openWrite && !state.control.roster.writers.includes(header.sealer) && !isAdministrator(state, header.sealer, t.now())) {
+  if (!isEligibleSnapshotSealer(state, header.sealer, t.now())) {
     throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an admitted writer');
   }
   const epochNow = reachedEpoch(state);

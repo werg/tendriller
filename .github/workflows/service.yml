@@ -288,15 +288,24 @@ jobs:
       - run: npm --prefix tools ci
       # The bench measures the built dist/ + server/public (scripts/bench/README.md).
       - run: npm run build
+      - name: Bench unified Log Service, SQLite-CAS clean fork & memory ceiling
+        run: npm run bench:log-service -- --assert --out .results/performance/log-service.json
+      - name: Bench Project Hub scale & FTS5 gate
+        run: npm run bench:hub
       - name: Bench cold, warm and fresh-device loads
         run: npm run bench -- --runs 5 --scenarios cold,warm,fresh-large,cold-agent --out .results/performance/bench.json
-      - name: Gate on the committed budgets
+      - name: Gate on the committed budgets (counters + memory ceilings; warn on wall-clock times)
         run: node scripts/bench/gate.mjs --result .results/performance/bench.json
       - name: Membership chaos (seed 31)
         run: |
           npm run test:chaos -- --preset membership --seed 31 --steps 80 \
             --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" \
             --report .results/performance/chaos-membership-31.json
+      - name: SQL + unified chaos (seed 19)
+        run: |
+          npm run test:chaos -- --profile sql --preset unified --seed 19 --steps 40 \
+            --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" \
+            --report .results/performance/chaos-sql-unified-19.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

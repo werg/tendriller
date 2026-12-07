@@ -188,6 +188,21 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   if (hostLog) { metrics.hostRequests = hostItems.length; metrics.hostWebSockets = hostItems.filter(item => item.ws).length; }
   const waterfall = buildWaterfall({ navigation, contextRequests, resources: pageResources, timeOrigin, doneAt });
   metrics.idleGapMs = waterfall.idleGapMs;
+  // Sample browser JS/WASM heap via CDP Performance.getMetrics + benchmark host RSS (MiB)
+  try {
+    const cdpMem = await page.context().newCDPSession(page);
+    try {
+      await cdpMem.send('Performance.enable');
+      const { metrics: cdpMetrics } = await cdpMem.send('Performance.getMetrics');
+      const jsHeap = cdpMetrics.find(m => m.name === 'JSHeapUsedSize')?.value;
+      if (typeof jsHeap === 'number' && Number.isFinite(jsHeap)) {
+        metrics.jsHeapUsedMiB = round(jsHeap / (1024 * 1024));
+      }
+    } finally {
+      await cdpMem.detach().catch(() => {});
+    }
+  } catch { /* CDP unavailable on non-Chromium engines */ }
+  metrics.hostRssMiB = round(process.memoryUsage().rss / (1024 * 1024));
   return { metrics, marks, timedOut, notes: snapshot.notes, perf: snapshot.perf, waterfall, hostItems, timeOrigin,
     ...(replay?.error ? { replayError: replay.error } : {}), ...(profiles ? { cpuProfiles: profiles } : {}) };
 }

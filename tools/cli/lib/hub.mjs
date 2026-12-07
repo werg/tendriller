@@ -19,6 +19,7 @@ import { discoverRepoTools, runToolAction, startRepoToolWatchers, syncRepoTools 
 import { listTunnelsForPage, startLocalTunnelForPage } from './tunnel.mjs';
 import { acquireLease, ensureAgentRunning, releaseLease, touchLease } from './session-leases.mjs';
 import { createPageFromTemplate, detectRepoRoot } from './templates.mjs';
+import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentBio, agentHandle } from './workspace.mjs';
 
 const fail = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
@@ -585,6 +586,7 @@ async function joinHub(workspace, flags, signal) {
   await writeSessionRecord(workspace, recordId, nextRec).catch(() => {});
   await releaseLease(workspace, hubSetupLease(slug)).catch(() => {});
 
+  const upgradeAdvisories = await collectUpgradeAdvisories(workspace).catch(() => null);
   return {
     slug,
     page_url: page.page_url,
@@ -594,6 +596,7 @@ async function joinHub(workspace, flags, signal) {
     machine: machine.id,
     channel,
     deepLink: `#/chat/${channel}`,
+    ...(upgradeAdvisories?.hasUpdates ? { upgradeAdvisories } : {}),
     next: `Share ${page.page_url}#/chat/${channel} — update progress with \`tendril hub status --handle ${cleanHandle} "…"\`, post rich Markdown with \`tendril hub say --handle ${cleanHandle} --room ${channel} "…"\`, and close cleanly with \`tendril hub end --handle ${cleanHandle}\`.`,
   };
 }

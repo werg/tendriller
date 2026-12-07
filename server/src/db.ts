@@ -1,7 +1,7 @@
 // SQLite storage for the Tendril Durable Object (PROTOCOL section 3).
 
 /** Persistent host storage identity, independent of runtime and application releases. */
-export const STORAGE_SCHEMA_REVISION = 19;
+export const STORAGE_SCHEMA_REVISION = 20;
 
 export class StorageSchemaError extends Error {
   readonly code = 'storage_schema_mismatch';
@@ -73,6 +73,9 @@ CREATE INDEX IF NOT EXISTS visitor_signals_time ON visitor_signals (kind, first_
 CREATE TABLE IF NOT EXISTS release_events (at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS activity (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL,
   summary TEXT NOT NULL, by TEXT, source TEXT NOT NULL);
+-- The page's Chronolog log service (server/src/log-service.ts): every record of its log, loaded
+-- by key (LOG_STORAGE_SCHEMA_SQL in @chronolog/peer-session/log-service).
+CREATE TABLE IF NOT EXISTS log_store (k TEXT PRIMARY KEY, v BLOB NOT NULL);
 `;
 
 export const REQUIRED_TABLES: readonly string[] = Object.freeze(
@@ -374,5 +377,15 @@ export class Db {
     this.refreshMetadataFences();
     this.cache.clear();
     this.reads.clear();
+  }
+
+  /** Run a synchronous SQLite batch atomically; rolls back and clears caches on throw. */
+  transaction<T>(write: () => T): T {
+    try {
+      return this.storage.transactionSync(write);
+    } catch (error) {
+      this.clearCache();
+      throw error;
+    }
   }
 }

@@ -10,6 +10,6 @@ export { deriveSessionView };
 export const definition = defineApplication({
   id: 'session-companion',
   version: '1',
-  commands: { ...sessionCommands, ...pipe.commands },
-  queries: { ...sessionQueries, ...pipe.queries },
+  commands: { ...pipe.commands, ...sessionCommands },
+  queries: { ...pipe.queries, ...sessionQueries },
 });
