@@ -81,6 +81,13 @@ test('describe, commands, queries, events and topics go through the page log', a
 
   const batch = await run('command-batch', [JSON.stringify([{ operationId: 'b-1', command: 'add', input: { text: 'third' } }])], { wait: 'finalized' });
   assert.equal(batch.complete, true);
+  // A simulation runs the program on a fork: outcome and state, and nothing written
+  const simulated = await run('simulate', ['add', '{"text":"maybe"}']);
+  assert.deepEqual(simulated.outcomes.map(o => o.outcome), ['accepted']);
+  assert.equal(simulated.states.notes.at(-1), 'maybe');
+  const refused = await run('simulate', ['[{"topic":"notes","command":"add","input":{"command":"nope"}}]']);
+  assert.deepEqual(refused.outcomes.map(o => [o.outcome, o.reason]), [['rejected', 'BAD_NOTE']]);
+  assert.deepEqual(await run('topic', ['notes']), ['first', 'second', 'third']);
   const doctor = await run('doctor');
   assert.equal(doctor.definition.id, 'notes');
 });
@@ -138,7 +145,6 @@ test('commands of replaced mechanisms say what replaces them; unported ones say 
     ['publish', ['dir'], 'session_command_replaced'],
     ['reducers', ['set', '{}'], 'session_command_replaced'],
     ['publication-operation', ['x'], 'session_command_replaced'],
-    ['simulate', [], 'session_command_unported'],
     ['forks', [], 'session_command_unported'],
     ['groups', [], 'session_command_unported'],
     ['mount', [], 'session_command_unported'],

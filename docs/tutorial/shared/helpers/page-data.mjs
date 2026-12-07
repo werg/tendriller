@@ -24,7 +24,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
   }
   const page = await context.host.request('/log/page', { signal: context.signal });
   let created = false;
-  let dataInitialized = page.logId !== null;
+  let dataInitialized = typeof page?.logId === 'string';
   if (!browserFirst || dataInitialized) {
     const owner = await openNativePage(context, { imports, topics, ...(privateLog === undefined ? {} : { privateLog }) });
     try {
