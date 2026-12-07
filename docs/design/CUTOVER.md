@@ -72,14 +72,17 @@ Each lands green and committed; the exit test names what proves it.
   `topic`, `query`, `submit`/`command` (one atomic fact per submission), `materialized` (local) and
   `finalized` (settled), `onChange`, `status`/`onStatus`, roles from the folded authority, and a
   background sync loop. Exit test `log-application.test.ts`.
+- 2026-12-07 (Chronolog `b59c310`): members and keys: on-log `wrap_key`, `members()`,
+  `admitMember`, `removeMember` with rotation of every key group, key delivery by online
+  admitters, members fetching their own lockboxes. Tested end to end on an encrypted domain.
+- 2026-12-07 (Chronolog `2b37fe4`): content over the log service (`ApplicationContent` on the
+  session's store; put publishes nodes, ciphertext for private content; get fetches closures).
 
 ## Next, in order
 
-1. Milestone 3 surface still to port onto `LogApplicationSession`: content (`ApplicationContent`
-   over the module CAS + `putContent`/`getContent`, sealed for private labels), signals, groups and
-   keys (`$keys` → group epochs/lockboxes already on the authority domain), admission and members
-   (`admitMember`/`removeMember`/invitations → `admit`/`revoke_device`/attested `join`),
-   `definition` binding (`bindApplicationSession`), forks/simulate/forkSql (`LogSession.fork`),
+1. Milestone 3 surface still to port onto `LogApplicationSession`: signals, declared groups
+   (subset-private labels), invitations and attested/open self-admission from the application
+   session, persisting unpublished content roots, `definition` binding (`bindApplicationSession`), forks/simulate/forkSql (`LogSession.fork`),
    publications. List each old member as kept, translated or removed here.
 2. Milestone 2: releases/routes/read rules, guardians and recovery, scopes and caveats, retention,
    path seals, fork notices, builder claims as Datalog relations with preset rules.
