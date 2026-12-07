@@ -1,5 +1,6 @@
 // The first-app notes starter on the page log service, in Chromium: the owner opens the page,
-// saves a note, reloads and still sees it; a phone-width viewport shows the same notebook.
+// saves a note, reloads and still sees it; a phone-width viewport shows the same notebook; a
+// second device joins, converges, and exchanges live signals over the page's signal socket.
 // Run (after npm run build:artifacts): node --test scripts/test/browser/notes-log-smoke.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -92,6 +93,11 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
   context.on('console', message => { if (['error', 'warning'].includes(message.type())) logs.push(`${message.type()}: ${message.text()}`); });
   context.on('requestfailed', request => logs.push(`requestfailed: ${request.url()} ${request.failure()?.errorText}`));
   context.on('response', response => { if (response.status() >= 400) logs.push(`http ${response.status()}: ${response.url()}`); });
+  const signalTraffic = { polls: 0, logCalls: 0 };
+  context.on('request', request => {
+    if (request.url().includes('/_tendril/log/')) signalTraffic.logCalls += 1;
+    if (request.url().endsWith('/_tendril/log/pollSignals')) signalTraffic.polls += 1;
+  });
   const tab = await context.newPage();
   try {
     await tab.goto(w.pageUrl);
@@ -120,6 +126,20 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
       await second.locator('#note').fill('From the second device');
       await second.locator('#submit').click();
       await tab.locator('#notes li', { hasText: 'From the second device' }).waitFor({ timeout: 90_000 });
+
+      // Live signals between the two devices, relayed (sealed) by the page's log service
+      await tab.evaluate(() => {
+        window.__smokeSignals = [];
+        void (async () => {
+          for await (const s of window.tendril.signals.subscribe({ topics: ['smoke'] })) window.__smokeSignals.push(s.payload);
+        })();
+      });
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      await second.evaluate(() => window.tendril.signals.send('smoke', { hello: 'from the second device' }));
+      await tab.waitForFunction(() => window.__smokeSignals?.some(p => p?.hello === 'from the second device'), null, { timeout: 30_000 });
+      // Pushed over the page's hibernating signal socket: the first device never long-polled
+      assert.ok(signalTraffic.logCalls > 0, 'the Worker\'s log calls are visible here');
+      assert.equal(signalTraffic.polls, 0);
     } catch (error) {
       console.error('second device:', JSON.stringify(await state(second).catch(e => String(e)), null, 1));
       throw error;

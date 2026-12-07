@@ -45,7 +45,7 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
-import { evictLogServiceHost, handleLogService } from './log-service';
+import { closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, isLogSignalSocket } from './log-service';
 import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -553,6 +553,7 @@ export class Tendril extends DurableObject<Env> {
     if (isSetupWatch(ws)) { ws.close(1008, 'Setup watch is receive-only'); return; }
     if (isPublicationWatch(ws)) { ws.close(1008, "Publication watch is receive-only"); return; }
     if (isRelaySocket(ws)) { await handleRelayMessage(this, ws, message); return; }
+    if (isLogSignalSocket(ws)) { await handleLogSignalMessage(this, ws, message); return; }
     // Relay packets have separate packet/byte/credit bounds. Their unchanged
     // local credentials are cached; cold or invalidated credentials need SQL.
     const principal = socketPrincipal(ws), budget = readBudgetOf(this);
@@ -568,12 +569,14 @@ export class Tendril extends DurableObject<Env> {
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
     if (isDiscoverySocket(ws)) closeDiscoverySocket(this, ws);
     if (isInvitationSocket(ws)) closeInvitationSocket(this, ws);
+    if (isLogSignalSocket(ws)) { closeLogSignalSocket(this, ws, code === 1005 || code === 1006 ? 1000 : code, reason); return; }
     try { ws.close(code === 1005 || code === 1006 ? 1000 : code, reason); } catch {}
     if (isPeerSocket(ws)) closePeer(this, ws);
     if (isRelaySocket(ws)) closeRelay(this, ws);
   }
   async webSocketError(ws: WebSocket): Promise<void> {
     if (isDiscoverySocket(ws)) { closeDiscoverySocket(this, ws); try { ws.close(1011); } catch {} return; }
+    if (isLogSignalSocket(ws)) { closeLogSignalSocket(this, ws, 1011, 'Signal socket failed'); return; }
     if (isInvitationSocket(ws)) { closeInvitationSocket(this, ws); try { ws.close(1011); } catch {} return; }
     if (isRelaySocket(ws)) { closeRelay(this, ws); return; }
     if (isPeerSocket(ws)) closePeer(this, ws);

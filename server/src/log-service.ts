@@ -13,8 +13,10 @@ import {
   encodeLogWire,
   LOG_SERVICE_MAX_BODY_BYTES,
   LOG_SERVICE_METHODS,
+  LOG_SIGNAL_PROTOCOL,
   openLogServiceHost,
   type LogPrincipalIdentity,
+  type RelayedSignal,
   type LogServiceHost,
   type LogServiceMethod,
   type LogSqlRunner,
@@ -28,6 +30,7 @@ import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
 import type { Tendril } from './tendril';
 import { admitPageTraffic } from './traffic-budget';
+import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -124,6 +127,64 @@ async function readBoundedText(req: Request, maxBytes: number): Promise<string |
   return new TextDecoder().decode(merged);
 }
 
+// ── Live signals: hibernating WebSockets the page pushes relayed signals to ──
+
+const SIGNAL_TAG = 'log-signals';
+/** Signal listeners one page holds at most. */
+const MAX_SIGNAL_SOCKETS = 256;
+interface SignalSocketState { kind: typeof SIGNAL_TAG; logId: string; signerHex: string; ring: string }
+
+export const isLogSignalSocket = (ws: WebSocket): boolean => ws.deserializeAttachment()?.kind === SIGNAL_TAG;
+
+function signalSocketState(tendril: Tendril, ws: WebSocket): SignalSocketState | null {
+  const value = readSocketAttachment<SignalSocketState>(tendril, ws);
+  return value?.kind === SIGNAL_TAG && typeof value.signerHex === 'string' ? value : null;
+}
+
+async function pushSignal(tendril: Tendril, host: LogServiceHost, logId: string, signal: RelayedSignal): Promise<void> {
+  for (const ws of tendril.ctx.getWebSockets(SIGNAL_TAG)) {
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+    const state = signalSocketState(tendril, ws);
+    if (state === null || state.logId !== logId || signal.from === state.signerHex || (signal.to !== null && signal.to !== state.signerHex)) continue;
+    // A listener removed since it connected hears nothing more
+    if (!(await host.service.canReadLog(logId, state.signerHex).catch(() => false))) { closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked'); continue; }
+    try { ws.send(encodeLogWire({ ring: state.ring, cursor: signal.seq, signals: [signal] })); } catch { /* closing */ }
+  }
+}
+
+export function closeLogSignalSocket(tendril: Tendril, ws: WebSocket, code = 1000, reason = 'closed'): void {
+  deleteSocketAttachment(tendril, ws);
+  try { ws.close(code, reason); } catch { /* gone */ }
+}
+
+/** A signal socket's one inbound frame: the listener's signed `signal_poll` request. */
+export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+  if (signalSocketState(tendril, ws) !== null) { closeLogSignalSocket(tendril, ws, 1008, 'Signal sockets are receive-only'); return; }
+  try {
+    const request = decodeLogWire(typeof message === 'string' ? message : new TextDecoder().decode(message)) as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
+    const answer = await logServiceHost(tendril).service.authorizeSignalWatch(request);
+    writeSocketAttachment(tendril, ws, { kind: SIGNAL_TAG, logId: request.logId, signerHex: answer.signerHex, ring: answer.ring } satisfies SignalSocketState);
+    ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals }));
+  } catch (err) {
+    try { ws.send(encodeLogWire({ error: err instanceof Error ? err.message : String(err) })); } catch { /* gone */ }
+    closeLogSignalSocket(tendril, ws, 1008, 'Signal watch refused');
+  }
+}
+
+async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Response> {
+  if (req.method !== 'GET' || req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required');
+  if (!(req.headers.get('Sec-WebSocket-Protocol') ?? '').split(',').map(p => p.trim()).includes(LOG_SIGNAL_PROTOCOL)) {
+    throw new HttpError(400, 'bad_request', 'Signal sockets require their versioned WebSocket protocol');
+  }
+  await admitPageTraffic(tendril.env, tendril.tid, null);
+  if (tendril.ctx.getWebSockets(SIGNAL_TAG).length >= MAX_SIGNAL_SOCKETS) throw new HttpError(429, 'rate_limited', 'Too many signal listeners on this page');
+  const [client, server] = Object.values(new WebSocketPair());
+  tendril.ctx.acceptWebSocket(server, [SIGNAL_TAG]);
+  // Until its signed request arrives the socket is nobody's
+  server.serializeAttachment({ kind: SIGNAL_TAG });
+  return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
+}
+
 /** The page's hosted service over its store; the log's head records load on first use after a wake. */
 export function logServiceHost(tendril: Tendril): LogServiceHost {
   let host = hosts.get(tendril);
@@ -133,6 +194,9 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       now: () => tendril.now(),
       store: createSqlLogStorage(doLogSqlRunner(tendril.db)),
     });
+    // Relayed signals go straight to the page's hibernating signal sockets
+    const pushTo = host;
+    host.service.signalListener = (logId, signal) => { void pushSignal(tendril, pushTo, logId, signal); };
     hosts.set(tendril, host);
   }
   return host;
@@ -195,6 +259,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   // Validate the page link before touching storage or servicing any log method (expired/revoked links get 404).
   await requirePageLink(tendril, req);
   const subPath = url.pathname.replace(/^\/log/, '') || '/';
+  if (subPath === '/signals') return acceptLogSignalSocket(tendril, req);
   if (subPath === '/capabilities') {
     if (req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use GET' });
     await admitPageTraffic(tendril.env, tendril.tid, null);
