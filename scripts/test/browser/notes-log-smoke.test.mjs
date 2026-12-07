@@ -1,0 +1,132 @@
+// The first-app notes starter on the page log service, in Chromium: the owner opens the page,
+// saves a note, reloads and still sees it; a phone-width viewport shows the same notebook.
+// Run (after npm run build:artifacts): node --test scripts/test/browser/notes-log-smoke.test.mjs
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { chromium } from '@playwright/test';
+import { setGlobalDispatcher } from 'undici';
+import {
+  chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
+} from '../../first-app-fixture.mjs';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const require = createRequire(import.meta.url);
+const execute = promisify(execFile);
+const PORT = Number(process.env.NOTES_SMOKE_PORT ?? 8799);
+const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
+setGlobalDispatcher(createLocalDispatcher());
+
+async function chronologArchives() {
+  const out = {};
+  for (const [role, name] of [['session', 'peer-session'], ['authority', 'authority'], ['pack', 'pack']]) {
+    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
+    out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`);
+  }
+  return out;
+}
+
+async function world(directory) {
+  const version = (await jsonFile(join(root, 'package.json'))).version;
+  const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
+  const app = join(directory, 'application'), engine = join(directory, 'engine');
+  await mkdir(app, { recursive: true }); await mkdir(engine, { recursive: true });
+  const run = async (command, args) => (await execute(command, args, { cwd: app, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 })).stdout;
+  await run('tar', ['-xzf', archive('engine'), '-C', engine]);
+  const host = await startPackedHost({ root, engine, directory, port: PORT });
+  try {
+    const source = await fetch(`${host.service}/downloads/tendriller-first-app.tgz`);
+    assert.equal(source.status, 200);
+    await writeFile(join(directory, 'first-app.tgz'), new Uint8Array(await source.arrayBuffer()));
+    await run('tar', ['-xzf', join(directory, 'first-app.tgz'), '-C', app]);
+    const pack = async name => {
+      const result = JSON.parse(await run('npm', ['pack', '--ignore-scripts', '--offline', '--json', '--pack-destination', directory, dirname(require.resolve(`${name}/package.json`))]));
+      return join(directory, result[0].filename);
+    };
+    const chronolog = await chronologArchives();
+    await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', archive('sdk'), archive('kit'), archive('tools'), chronolog.authority, chronolog.pack, chronolog.session,
+      await pack('esbuild'), await pack(`@esbuild/${process.platform}-${process.arch}`)]);
+    const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
+    const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
+    const node = async args => JSON.parse(await run(process.execPath, ['--import', preload, ...args]));
+    await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'notes-smoke']);
+    const page = await node([join(app, 'setup.mjs'), 'new', 'notes', '--template', 'notes', '--name', 'Smoke notes', '--icon', '📝']);
+    await node([join(app, 'setup.mjs'), 'init', 'notes', '--browser-first']);
+    await node([join(app, 'setup.mjs'), 'deploy', 'notes']);
+    const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
+    return { host, pageUrl: record.page_url };
+  } catch (error) { await host.dispose().catch(() => {}); throw error; }
+}
+
+let directory, w, browser;
+test.before(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'tnotes-'));
+  w = await world(directory);
+  browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
+}, { timeout: 600_000 });
+test.after(async () => {
+  await browser?.close().catch(() => {});
+  await w?.host.dispose().catch(() => {});
+  if (directory?.startsWith(join(tmpdir(), 'tnotes-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
+});
+
+const state = tab => tab.evaluate(() => ({
+  status: document.getElementById('connection-status')?.textContent ?? '',
+  ready: document.getElementById('connection-status')?.dataset.ready ?? '',
+  count: document.getElementById('count')?.textContent ?? '',
+  notes: [...document.querySelectorAll('#notes li')].map(li => li.textContent.trim().slice(0, 60)),
+  timeline: performance.getEntries().filter(e => e.name.startsWith('tendril:')).map(e => `${e.name.slice(8)}${e.detail?.error ? ' ! ' + e.detail.error : ''}`).slice(-25),
+}));
+
+test('the notes starter runs on the page log: save, reload, phone width', { timeout: 600_000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
+  const logs = [];
+  context.on('weberror', error => logs.push(`weberror: ${error.error()?.stack ?? error.error()}`));
+  context.on('console', message => { if (['error', 'warning'].includes(message.type())) logs.push(`${message.type()}: ${message.text()}`); });
+  context.on('requestfailed', request => logs.push(`requestfailed: ${request.url()} ${request.failure()?.errorText}`));
+  context.on('response', response => { if (response.status() >= 400) logs.push(`http ${response.status()}: ${response.url()}`); });
+  const tab = await context.newPage();
+  try {
+    await tab.goto(w.pageUrl);
+    await chooseSeparateAccess(tab);
+    await tab.waitForFunction(() => document.getElementById('submit')?.disabled === false, null, { timeout: 120_000 });
+    await tab.locator('#note').fill('Saved on the log');
+    await tab.locator('#submit').click();
+    await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 60_000 });
+    await tab.reload();
+    await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 60_000 });
+    await tab.setViewportSize({ width: 390, height: 844 });
+    await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 30_000 });
+    await tab.screenshot({ path: join(root, 'test-results', 'notes-log-phone.png') }).catch(() => {});
+
+    // A second device of the same account joins with the host's sign-in attestation, gets the
+    // page key from the first device, reads its note, and its own write reaches the first device
+    const other = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await other.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
+    other.on('weberror', error => logs.push(`other weberror: ${error.error()?.stack ?? error.error()}`));
+    const second = await other.newPage();
+    try {
+      await second.goto(w.pageUrl);
+      await chooseSeparateAccess(second);
+      await second.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 90_000 });
+      await second.waitForFunction(() => document.getElementById('submit')?.disabled === false, null, { timeout: 60_000 });
+      await second.locator('#note').fill('From the second device');
+      await second.locator('#submit').click();
+      await tab.locator('#notes li', { hasText: 'From the second device' }).waitFor({ timeout: 90_000 });
+    } catch (error) {
+      console.error('second device:', JSON.stringify(await state(second).catch(e => String(e)), null, 1));
+      throw error;
+    }
+  } catch (error) {
+    console.error(JSON.stringify(await state(tab).catch(e => String(e)), null, 1));
+    console.error(logs.slice(-60).join('\n'));
+    throw error;
+  }
+});

@@ -179,6 +179,8 @@ const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'takeoversOf',
   'exportCasNodes',
   'hasCasNode',
+  'getContent',
+  'getStatement',
 ]);
 
 function checkLogStorageBudget(tendril: Tendril): void {
@@ -197,6 +199,22 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use GET' });
     await admitPageTraffic(tendril.env, tendril.tid, null);
     return json(logServiceCapabilities());
+  }
+
+  // What a page's Worker needs to open its log: the log's id (null before the owner creates it),
+  // the page's sequencer key (the log's attestation issuer), and who is asking.
+  if (subPath === '/page') {
+    if (req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use GET' });
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    let principal: Awaited<ReturnType<typeof pagePrincipal>> | null = null;
+    try { principal = await pagePrincipal(tendril, req); } catch (err) { if (!(err instanceof HttpError) || (err.status !== 401 && err.status !== 403)) throw err; }
+    const logId = tendril.db.get<string | null>(LOG_KEY, null);
+    return json({
+      logId,
+      sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex,
+      accountId: principal?.accountId ?? null,
+      role: principal?.role ?? null,
+    });
   }
 
   // The host's sign-in attestation: the signed-in account vouches that `deviceHex` acts for it on

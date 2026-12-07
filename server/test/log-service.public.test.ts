@@ -98,8 +98,8 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       hideMetadata: true,
     });
     expect((await session.bootFromHost()).unwrappedLockboxCount).toBe(1);
-    session.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'hidden' }, authorTimeMs: Date.now() });
-    session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'public' }, authorTimeMs: Date.now() });
+    await session.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'hidden' }, authorTimeMs: Date.now() });
+    await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'public' }, authorTimeMs: Date.now() });
     expect((await session.syncWithHost()).pushedCount).toBe(2);
     const live = await api.boot({ logId: genesis.logId });
 
@@ -134,6 +134,21 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(body.signatureHex.length).toBeGreaterThan(0);
   });
 
+  it('tells a page Worker its log, the sequencer key and who is asking', async () => {
+    const h = await create();
+    const page = async (anonymous: boolean) => {
+      const res = await req(`${logBase(h)}/page`, { ...(anonymous ? { anonymous: true, headers: { Origin: new URL(h.page_url).origin } } : {}) });
+      expect(res.status).toBe(200);
+      return res.json() as Promise<{ logId: string | null; sequencerPublicKeyHex: string; accountId: string | null; role: string | null }>;
+    };
+    const before = await page(false);
+    expect(before).toMatchObject({ logId: null, accountId: h.account, role: 'owner' });
+    expect(before.sequencerPublicKeyHex).toMatch(/^[0-9a-f]+$/);
+    const genesis = await createLog(client(h), { creator: createLogIdentity({ accountId: h.account! }) });
+    expect((await page(false)).logId).toBe(genesis.logId);
+    expect(await page(true)).toMatchObject({ logId: genesis.logId, accountId: null, role: null, sequencerPublicKeyHex: before.sequencerPublicKeyHex });
+  });
+
   it('sequences concurrent writers one at a time and keeps every accepted write', async () => {
     const h = await create();
     const api = client(h);
@@ -149,7 +164,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
     }));
     for (const [i, s] of sessions.entries()) {
-      for (let n = 0; n < 3; n++) s.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i, n }, authorTimeMs: Date.now() });
+      for (let n = 0; n < 3; n++) await s.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i, n }, authorTimeMs: Date.now() });
     }
     const pushed = await Promise.all(sessions.map(s => s.syncWithHost()));
     expect(pushed.reduce((sum, r) => sum + r.pushedCount, 0)).toBe(12);
@@ -174,7 +189,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
     });
     const blob = 'x'.repeat(150_000);
-    for (let i = 0; i < 16; i++) writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i, blob }, authorTimeMs: Date.now() });
+    for (let i = 0; i < 16; i++) await writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i, blob }, authorTimeMs: Date.now() });
     expect((await writer.syncWithHost()).pushedCount).toBe(16);
 
     // A visitor may not export the log; a governed signer may
@@ -206,13 +221,13 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       logId: genesis.logId, identity: owner, host: client(from, true), domains: genesis.domains, programs: [notes],
       initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
     });
-    session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'late' }, authorTimeMs: Date.now() });
+    await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'late' }, authorTimeMs: Date.now() });
     await expect(session.syncWithHost()).rejects.toThrow(/LOG_HANDED_OVER/);
     const moved = new LogSession({
       logId: genesis.logId, identity: owner, host: client(to, true), domains: genesis.domains, programs: [notes],
       initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
     });
-    moved.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'moved' }, authorTimeMs: Date.now() });
+    await moved.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'moved' }, authorTimeMs: Date.now() });
     expect((await moved.syncWithHost()).pushedCount).toBe(1);
   });
 });

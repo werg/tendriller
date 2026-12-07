@@ -12,6 +12,7 @@ import { attachChildHomeUnlock, takeHomeUnlockFragment } from './home-unlock.mjs
 import { startTabRtcHost } from './browser-rtc.mjs';
 import { mark, measure, now, replayTimeline, timeline } from './timeline.mjs';
 import { openForkHandoffReceiver } from './browser-forks.mjs';
+import { pageSession } from './page-session.mjs';
 
 export const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile };
@@ -21,7 +22,7 @@ const WIPE_ATTEMPTS = 8, WIPE_RETRY_MS = 25;
 /**
  * Lock-free multi-tab browser session owner over Chronolog's `connectTabWorkerOwner`:
  * a 1:1 dedicated Worker per tab (multi-tab IndexedDB + BroadcastChannel sync), a direct
- * transferred MessagePort to `createApplicationOwner`, and `pagehide: 'retire'`. Every tab's
+ * transferred MessagePort to the Worker's log application session (`serveLogApplication`), and `pagehide: 'retire'`. Every tab's
  * Worker networks for itself as its own connection (docs/MULTI_TAB.md). Tendriller adds the in-tab WebRTC
  * host the Worker relays to (`attachment.rtc`) and replays the Worker's timeline.
  *
@@ -70,8 +71,9 @@ export async function openBrowserOwner(options) {
         const opened = await openOwnerOnce(configured);
         attachChildHomeUnlock(opened.session, globalThis, fragment);
         if (!fragment) offerHomeConnection(opened.session, options.configuration);
-        if (handoff) handoff.complete(await opened.session.forkInfo());
-        const def = options.definition ?? priv?.definition ?? null;
+        if (handoff && typeof opened.session.forkInfo === 'function') handoff.complete(await opened.session.forkInfo());
+        // The page's own definition, else the one its Worker serves (`app.definition`)
+        const def = options.definition ?? priv?.definition ?? await opened.session.extensions?.call?.('app.definition').catch(() => null) ?? null;
         return def ? Object.freeze({ ...opened, session: bindApplicationSession(opened.session, def) }) : opened;
       } catch (error) {
         if (options.retry === false || options.signal?.aborted || !transientOpenError(error)) throw error;
@@ -128,8 +130,6 @@ async function openOwnerOnce(options) {
   const attachment = await connectTabWorkerOwner({
     profileId: options.profileId,
     workerUrl: options.workerUrl,
-    applicationId: options.applicationId,
-    context: options.context ?? {},
     ...(options.configuration !== undefined ? { configuration: options.configuration } : {}),
     protocol: TAB_OWNER_PROTOCOL,
     workerName: `tendriller-tab-${tabId}`,
@@ -158,7 +158,8 @@ async function openOwnerOnce(options) {
     },
   });
   measure('owner:attach', readyAt);
-  const { session } = attachment;
+  // The Worker's log application session, as page code reads it (identity, page history)
+  const session = pageSession(attachment.session, options.applicationId ? { applicationId: options.applicationId } : {});
   let detached = false, closing, wiping;
   // Idempotent: a page's own teardown and the removal wipe may both detach.
   const detach = () => {
@@ -195,14 +196,12 @@ async function openOwnerOnce(options) {
     /** Boot/admission timeline of this page and its session Worker (epoch-ms entries). */
     timeline,
     wake: () => attachment.wake(),
-    async suspend() { if (!detached) await session.suspend(); },
-    /**
-     * Resume after `suspend()` (back/forward cache). `resumeAttachment()` re-notifies status
-     * listeners and emits one `materialized` change, so live views re-derive by themselves.
-     */
+    /** Back/forward cache: the Worker and its port stay; nothing to release. */
+    async suspend() {},
+    /** Resume after `suspend()`: the Worker resyncs at once (it may have been frozen). */
     async resume() {
       if (detached) throw new SessionError('ENDPOINT_STALE');
-      await session.resumeAttachment();
+      try { attachment.wake(); } catch {}
       return session;
     },
     async detach() {

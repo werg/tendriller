@@ -1,0 +1,121 @@
+// The page log opener (`session/log-page.mjs`) against an in-process page host: Chronolog's log
+// service handler under `_tendril/log/*`, plus the host's `page` and `attest` routes, with a
+// signed-in account per request.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  LogService,
+  MemoryBytesStore,
+  createLogIdentity,
+  createLogServiceHandler,
+  createSqliteCasDriver,
+} from '@chronolog/peer-session/log-service';
+import { openLogPage } from '../../session/log-page.mjs';
+import { admissionExtensions } from '../../session/log-admission.mjs';
+
+const BASE = 'https://page.test/';
+
+function pageHost({ owner = 'acct:owner' } = {}) {
+  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const service = new LogService({ identity, store: new MemoryBytesStore() });
+  const host = { service, call: (method, args) => service[method](...args) };
+  const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
+  let logId = null;
+  const fetchAs = account => async (input, init = {}) => {
+    const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
+    const request = new Request(url, init);
+    if (url.pathname === '/_tendril/log/page') {
+      return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null });
+    }
+    if (url.pathname === '/_tendril/log/attest') {
+      if (!account) return Response.json({ error: 'unauthorized' }, { status: 401 });
+      const { deviceHex } = await request.json();
+      return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }));
+    }
+    if (url.pathname === '/_tendril/log/openLog' && account !== owner) return Response.json({ error: 'FORBIDDEN' }, { status: 403 });
+    const res = await handler(request);
+    if (url.pathname === '/_tendril/log/openLog' && res.ok) {
+      const body = await res.clone().text();
+      logId = JSON.parse(body).result?.logId ?? logId;
+    }
+    return res;
+  };
+  return { fetchAs, get logId() { return logId; } };
+}
+
+const imports = {
+  'app/notes': `export default {
+    reduce(state, tx, ctx) {
+      if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+      const notes = Array.isArray(state) ? state : [];
+      if (tx.payload?.command !== 'add') return { ok: false, code: 'unknown_command' };
+      return { ok: true, state: [...notes, { text: String(tx.payload.arguments.text), by: tx.author.slice(0, 8) }] };
+    },
+    query(state, input) { return input?.query === 'count' ? (Array.isArray(state) ? state.length : 0) : state; },
+  };`,
+};
+const topics = { notes: { module: 'app/notes', initialState: [] } };
+
+test('the owner creates the page log, a second device of the account joins, a visitor cannot', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const ownerStore = new MemoryBytesStore();
+  const first = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  assert.equal(first.created, true);
+  assert.ok(host.logId);
+  assert.ok(first.app.isAdministrator());
+  assert.deepEqual(first.app.topic('notes'), []);
+  const op = await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'hello' } });
+  assert.equal((await op.materialized()).outcome, 'accepted');
+  assert.equal((await op.finalized()).outcome, 'accepted');
+
+  // The same account on another device: joins with the host's sign-in attestation as owner
+  const second = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  assert.equal(second.created, false);
+  assert.equal(second.joined, true);
+  await first.app.sync(); // delivers the page's group key to the new device
+  await second.app.sync();
+  assert.deepEqual(second.app.topic('notes').map(n => n.text), ['hello']);
+  assert.equal(await second.app.query('notes', { query: 'count' }), 1);
+
+  // Another signed-in account joins with the log's default role (writer)
+  const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:guest'), sqliteDriver, syncIntervalMs: 0 });
+  assert.equal(guest.joined, true);
+  assert.ok(guest.app.isWriter());
+  assert.ok(!guest.app.isAdministrator());
+  await first.app.sync();
+  await guest.app.sync();
+  await (await guest.app.write('notes', 'add', { command: 'add', arguments: { text: 'from guest' } })).finalized();
+  await first.app.sync();
+  assert.deepEqual(first.app.topic('notes').map(n => n.text), ['hello', 'from guest']);
+
+  // A visitor without an account opens outside the log and joins with an invite link
+  const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), sqliteDriver, syncIntervalMs: 0 });
+  assert.equal(visitor.app.isMember(), false);
+  const ownerAdmission = admissionExtensions(first.app);
+  const visitorAdmission = admissionExtensions(visitor.app, { onJoined: visitor.bindTopics });
+  assert.equal((await visitorAdmission.methods['admission.state']()).phase, 'waiting-admission');
+  const invite = await ownerAdmission.methods['admission.invite']({ role: 'reader', binding: { kind: 'open' } });
+  assert.match(invite.fragment, /^invite=[0-9a-f]{64}$/u);
+  const listed = await ownerAdmission.methods['admission.state']();
+  assert.equal(listed.invites.find(i => i.inviteId === invite.inviteId)?.role, 'reader');
+  const joinedState = await visitorAdmission.methods['admission.redeem'](invite.fragment);
+  assert.equal(joinedState.phase, 'admitted');
+  assert.ok(visitor.app.isReader() && !visitor.app.isWriter());
+  await first.app.sync();
+  await visitor.app.sync();
+  assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['hello', 'from guest']);
+  // The invite was for one use: it shows as used; the owner removes the reader again
+  assert.equal((await ownerAdmission.methods['admission.state']()).invites.find(i => i.inviteId === invite.inviteId)?.redemptions, 1);
+  await ownerAdmission.methods['admission.remove'](visitor.app.publicKeyHex);
+  assert.equal((await ownerAdmission.methods['admission.state']()).members.some(m => m.publicKey === visitor.app.publicKeyHex), false);
+  await visitor.app.close();
+
+  // The owner's device reopens from its store
+  await first.app.close();
+  const again = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  assert.equal(again.created, false);
+  assert.equal(again.joined, false);
+  assert.deepEqual(again.app.topic('notes').map(n => n.text), ['hello', 'from guest']);
+  for (const s of [again, second, guest]) await s.app.close();
+});

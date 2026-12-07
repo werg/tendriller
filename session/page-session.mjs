@@ -1,0 +1,101 @@
+// The session a page's code sees: the Worker's log application session (a `RemoteLogApplication`
+// over the tab's port, or the session itself natively) with what page helpers read beside it —
+// `identity.publicKey`, and a status whose `extensions.history` says whether the device has caught
+// up with the page (`awaiting-admission`, `catching-up`, `current`, `unknown`).
+
+/** How far this device has caught up with the page, for zero-record copy and sync badges. */
+export function pageHistory(session, status = session.status) {
+  if (!session.isMember()) return 'awaiting-admission';
+  if (status.lastSyncAtMs !== null && status.lastSyncAtMs !== undefined) return 'current';
+  return status.online ? 'catching-up' : 'unknown';
+}
+
+/** `status` with the page fields: history, key state, peers (the log service is the only one). */
+export function pageStatus(session, status = session.status) {
+  const member = session.isMember();
+  return Object.freeze({
+    ...status,
+    keyState: member ? 'ready' : 'missing-keys',
+    canAuthorData: status.canAuthor,
+    connectedPeers: 0,
+    extensions: Object.freeze({ history: pageHistory(session, status) }),
+  });
+}
+
+/** Change notices as an async iterable, until `signal` aborts or the session closes. */
+export function changeStream(session, { signal } = {}) {
+  return {
+    async *[Symbol.asyncIterator]() {
+      const queue = [];
+      let wake = null;
+      const stop = session.onChange(change => { queue.push(change); wake?.(); });
+      const end = () => wake?.();
+      signal?.addEventListener('abort', end, { once: true });
+      session.signal?.addEventListener('abort', end, { once: true });
+      try {
+        for (;;) {
+          while (queue.length) yield queue.shift();
+          if (signal?.aborted || session.signal?.aborted) return;
+          await new Promise(resolve => { wake = resolve; });
+          wake = null;
+        }
+      } finally {
+        stop();
+        signal?.removeEventListener('abort', end);
+        session.signal?.removeEventListener('abort', end);
+      }
+    },
+  };
+}
+
+/**
+ * Live signals (ephemeral messages between a page's participants) need a relay the log service
+ * does not offer yet: sends refuse with `signal_unavailable`, subscriptions stay quiet until they
+ * end.
+ */
+export function unavailableSignals(session) {
+  const refused = () => Object.assign(Error('Live signals are not available on this page yet'), { name: 'SignalError', code: 'signal_unavailable' });
+  return Object.freeze({
+    available: false,
+    delivery: 'none',
+    async send() { throw refused(); },
+    subscribe({ signal } = {}) {
+      return {
+        async *[Symbol.asyncIterator]() {
+          if (signal?.aborted || session.signal?.aborted) return;
+          await new Promise(resolve => {
+            signal?.addEventListener('abort', resolve, { once: true });
+            session.signal?.addEventListener('abort', resolve, { once: true });
+          });
+        },
+      };
+    },
+  });
+}
+
+/**
+ * Wrap a log application session (or its port client) as the page's session. `applicationId`
+ * is the page's configured application identity (the runtime selects the backend by it); it
+ * defaults to the log's id.
+ */
+export function pageSession(session, { applicationId = session.applicationId } = {}) {
+  const identity = Object.freeze({ publicKey: session.publicKeyHex });
+  const signals = unavailableSignals(session);
+  const methods = new Map();
+  return new Proxy(session, {
+    get(target, property) {
+      if (property === 'identity') return identity;
+      if (property === 'applicationId') return applicationId;
+      if (property === 'signals') return signals;
+      if (property === 'changes') return (options = {}) => changeStream(target, options);
+      if (property === 'status') return pageStatus(target);
+      if (property === 'onStatus') return listener => target.onStatus(status => listener(pageStatus(target, status)));
+      if (methods.has(property)) return methods.get(property);
+      const value = Reflect.get(target, property, target);
+      if (typeof value !== 'function') return value;
+      const bound = value.bind(target);
+      methods.set(property, bound);
+      return bound;
+    },
+  });
+}
