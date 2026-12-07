@@ -95,22 +95,27 @@ Each lands green and committed; the exit test names what proves it.
   (`scripts/test/browser/notes-log-smoke.test.mjs`): the first-app notes starter saves, reloads,
   renders at phone width, and a second device joins and converges.
 
+- 2026-12-07 (Chronolog `5594f00`, `df1f7ac`; Tendriller `e307346b`): live signals. The log
+  service relays signed signals between a log's readers from a bounded in-memory ring (never
+  stored); private logs' signals are sealed under the page key; the page DO pushes them over
+  hibernating WebSockets (`_tendril/log/signals`), long polls are a fallback. Verified between two
+  Chromium devices with no polls.
+
 ### Old session members on the log session
 
 Kept or translated: `applicationId`, `identity.publicKey`, `submit`, `command` (definition
 routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus`,
 `operations.get|retry|subscribe`, `inspect`/`materialized`/`finalized`, `content.*`, `signal`,
 `extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
-`app.definition`).
-Not yet on the log (each is a next step, none is dropped): live `signals` (refuse with
-`signal_unavailable` until the service relays them), `admission.paranoid|ownerGrant|quarantine|keyring.*`,
+`app.definition`), `signals.send|subscribe`.
+Not yet on the log (each is a next step, none is dropped): `admission.paranoid|ownerGrant|quarantine|keyring.*`,
 home unlock/sharing and recovery, email invites through the host's invite route, declared groups,
 forks (`forkInfo`, `enableForks`, merges), private publications, hosted MCP, the agent program and
 CLI on the log, `connectedPeers` (always 0: the service is the only peer), private-label modules.
 
 ## Next, in order
 
-1. Milestone 3 surface still to port: signals (a relay on the log service), declared groups
+1. Milestone 3 surface still to port: declared groups
    (subset-private labels), forks/simulate/forkSql (`LogSession.fork`), publications, private-label
    modules, the admission settings listed above.
 2. Milestone 2: releases/routes/read rules, guardians and recovery, scopes and caveats, retention,
