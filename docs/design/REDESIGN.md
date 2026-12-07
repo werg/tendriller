@@ -68,7 +68,7 @@ into end-to-end tests before the cut.
   - history admission (`open`, `signed-frontier`, `threshold-quorum`, `member-quorum`,
     `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`, `pinnedFrontier`);
   - checkpoints;
-  - partition settlement with Raft and Tendermint engines;
+  - partition settlement with Raft and Tendermint engines, several settled scopes in one log;
   - settled read views, finality, equivocation evidence.
 - **Derivations:** builds, publications, snapshots, builder claims, challenges and sanctions,
   replay step proofs, witnesses, sequence proofs.
@@ -97,20 +97,22 @@ of three classes:
 
 Only sets are CALM in the strict sense. Registers, revocations, and Datalog negation and
 aggregates are not monotone. They become cheap because a **clock** fixes them: with a clock,
-a register's value at position N is **final** once every fact up to N is known. Coordination is
+a register's value at position N is **final** once every fact up to N is known. A clock is a
+settlement contract (section 4): the hosted sequencer and a BFT committee are the same object. Coordination is
 paid once, by whoever runs the clock, instead of on every evaluation. A thin-client proof of
 absence ("not revoked") likewise needs a root at some position: one coordination point, chosen
-by the verifier's rules. Under the author clock (peer-to-peer, Paranoid), registers stay
-revisable, which is correct but not free.
+by the verifier's rules. Without a contract (peer-to-peer, Paranoid), positions are author
+times and registers stay revisable, which is correct but not free.
 
 So the fast path is **CALM for sets, plus one clock for everything non-monotone**. Sets and
 registers together need an index, never a VM, and, given a clock, never a rollback. Only folds
-need state. Folds keep a total temporal order per partition, so stateful application code keeps
+need state. Folds keep a total temporal order per domain, so stateful application code keeps
 today's ergonomics (section 6).
 
 The architecture follows from this:
 
-- **Make the clock an on-log object** (section 4), so registers are cheap for anyone.
+- **Make the clock an on-log settlement contract** (section 4), so registers are cheap for anyone,
+  and one log can run several consensus regimes side by side.
 - **Express every set and register in one Datalog authority** (section 5), evaluated by anyone,
   including a service that holds no keys.
 - **Keep folds for application state** (section 6), with views as their read interface.
@@ -128,7 +130,7 @@ Content is bytes named by hash, with typed links: one Merkle object model. Progr
 state pages, trees, blobs, derivation records and outputs are content. Content carries no
 authority.
 
-**Sets of facts** (a cut's coverage, a partition's admitted commands, the assertion set) are
+**Sets of facts** (a cut's coverage, a domain's admitted commands, the assertion set) are
 stored as **prolly trees**: content-defined, history-independent Merkle search trees. The same
 set has the same root whatever order its members arrived in, so roots computed by different
 peers, indexers and sequencers are directly comparable, and two sets diff in time proportional to
@@ -148,17 +150,17 @@ A fact may carry both kinds of part. A Git push that publishes, for example, car
 command and a release assertion.
 
 **Plain assertion parts never depend on command outcomes.** Commands depend on assertions, and
-never the other way round, except through views at certified cuts (section 6.3). This keeps the
+never the other way round, except through views at settled and verified cuts (section 6.3). This keeps the
 authority evaluable without any fold.
 
 When a statement must hold only if a command succeeds ("this release counts only if this commit
 was accepted"), it is a **conditional assertion**: it names the command part (by fact and part
 index) whose accepted outcome it requires. Conditional assertions form a slower class:
 
-- They enter the authority only once a certified cut of that command's partition shows the
-  outcome. Until then they are pending, and `can` answers that depend on them say so.
+- They enter the authority only once a settled and verified cut of that command's domain shows
+  the outcome. Until then they are pending, and `can` answers that depend on them say so.
 - A service can evaluate them as soon as it accepts a claim for that cut, without holding keys.
-- They live on the fold's timescale: their lag is the checkpoint interval of that partition.
+- They live on the fold's timescale: their lag is the checkpoint interval of that domain.
 
 The alternative for the same need is a fold-computed register exported through a view (for
 example, a `published` table in the source repository's SQL), read by rules at the last certified
@@ -169,8 +171,8 @@ assertions.
 
 Encryption is on-log. A labelled fact is stored, sequenced and synced as ciphertext. Key groups,
 their policies, epochs and lockboxes are assertions. Private groups are assertions under another
-group's label. Data under a label is a **partition**. Partition roots combine into the log's
-`stateRoot`.
+group's label. Data under a label is a **partition**; section 3.4 divides partitions into
+domains.
 
 The kernel has one rule about encryption, the **flow rule**:
 
@@ -182,7 +184,27 @@ participant that holds none.** It evaluates the public partition and public asse
 same code. There is no blind-host mode, no control-only replay, and no rule that public
 operations may read only `$*` topics.
 
-### 3.4 Upgradeable cryptography and rules
+### 3.4 Domains
+
+A **domain** is a set of topics inside one label, with its own clock (section 4). Each label has a
+default domain holding its topics. A log may carve further domains out of a label, for example a
+`ledger` domain settled by a committee while `notes` stays in the default domain. A whole-log
+domain (a blind committee ordering every fact of every label, today's `log` scope) is also
+allowed, and then it is the only domain.
+
+Domains are disjoint, and the kernel enforces their isolation, as it does for settlement scopes
+today:
+
+- A fact's command parts write one domain only (`cross_domain_write`).
+- The fold of a non-default domain reads the authority and its own topics, nothing else. This is
+  what lets a settled domain's result depend only on what its own clock settles.
+- A default domain follows the flow rule: the default domain of a group also reads the public
+  default domain.
+
+Domains are the unit of consensus, order, stability and checkpoints. A label is the unit of
+encryption. Partition roots combine per domain into the log's `stateRoot`.
+
+### 3.5 Upgradeable cryptography and rules
 
 Nothing that defines meaning is hardwired:
 
@@ -199,112 +221,209 @@ Nothing that defines meaning is hardwired:
     that. MLS becomes the default suite for groups once a post-quantum MLS ciphersuite is
     standardized and qualified; until then TreeKEM is the default and MLS is opt-in.
 - **The kernel ruleset** (fact codec, flow rule, fuel schedule, Datalog semantics) is pinned by
-  hash at genesis. A governed **transition** assertion moves the log to a new ruleset at a clock
-  position. Verifiers keep old rulesets as content, so history is checked under the rules it was
+  hash at genesis. A governed **transition** assertion moves the log to a new ruleset at a
+  settled position. Verifiers keep old rulesets as content, so history is checked under the rules it was
   written under.
 
-## 4. Clocks are on-log
+## 4. Clocks are settlement contracts
 
-A **clock** assigns positions to facts. A log declares its clocks in its own assertions,
-per partition if it wants. Changing a clock is a governed transition at a position. Three kinds
-cover every case:
+A **clock** assigns positions to facts in a domain (section 3.4) and makes non-monotone answers
+final. Every clock is a **settlement contract**: the generalization of today's
+`$admission.consensus` contract, its settlement statements and its pluggable consensus drivers.
+The hosted sequencer, a Raft or Tendermint committee and an external notary are the same object
+with different verifiers and committees.
 
-| Clock | Positions come from | Answers are | Used for |
-| --- | --- | --- | --- |
-| **Sequencer** | a principal (or ordered set of principals) the log grants the `sequence` capability | assertions final at each position; folds final below the watermark (section 4.2) | the Tendriller default; any self-hosted service or device |
-| **Author** | author time, ordered by `(authorTime, author, factId)` | revisable when a late earlier fact arrives | peer-to-peer and Paranoid logs |
-| **Committee** | threshold certificates from a committee (Raft, Tendermint) | final per certified height | settled partitions |
+### 4.1 Contracts
 
-### 4.1 Sequencing receipts and watermarks
-
-A sequencer issues **sequence segments**: signed assertions of the form
+A contract is an on-log record bound to one domain:
 
 ```text
-segment(log, from, to, previousRoot, root, time, watermark, links)
+contract {
+  domain, epoch,
+  verifier:  a rule set (section 5), plus an optional pinned predicate program,
+  config:    committee, threshold, fault assumptions, profile, engine identity,
+  order:     authored | arrival | an order program (section 4.3),
+  authority: linked | co-settled (section 4.4),
+  takeover:  the recovery clause (section 4.7)
+}
 ```
 
-- `root` is a Merkle root over the fact hashes at positions `from` to `to`, chained to the
-  previous segment.
-- `time` is the sequencer's clock reading. It is a trusted time for rules that want one:
-  attestation freshness, expiry and rate windows.
-- `watermark` is an author time W with the promise: **no fact authored before W will be accepted
-  after this segment.**
-- `links` names the latest segment of each other clock this sequencer has seen (section 4.3).
+| Kind | Committee | Final per | Typical use |
+| --- | --- | --- | --- |
+| **Sequencer** | one principal, threshold 1 (the hosted service, a home server, an agent) | statement | the Tendriller default |
+| **Committee** | Raft (crash-tolerant majority) or Tendermint (`n = 3f + 1`, `2f + 1` threshold) | certified height | settled ledgers, governance |
+| **Notary or external** | a custom verifier: an external finalized chain, a timestamping notary | its own rule | anchoring |
+| **None** | no contract: positions are author times, `(authorTime, author, factId)` | never (revisable) | peer-to-peer, Paranoid |
 
-Segments are ordinary assertions, so they sync, index and verify like everything else. Clients
-compare roots. Two segments for the same position with different roots are **equivocation
-evidence**, which is itself an assertion. The log's rules can revoke the sequencer for it
-automatically.
+The verifier is ordinary authority rules, so services and thin clients check settlement evidence
+with the same evaluator and proofs as membership. The standard quorum verifier is one aggregate
+rule:
 
-### 4.2 Fold order under a sequencer: authored order with watermarks
+```datalog
+settled(S) :- statement(S, Contract, Epoch),
+              count(Signer : signs(Signer, S), committee(Contract, Epoch, Signer)) >= threshold(Contract, Epoch).
+```
 
-A sequencer gives positions; it does not by default change the order folds see. Each partition
-declares its **fold order**:
+Engine-specific detail (Raft terms, Tendermint rounds) stays inside the drivers; the on-log
+evidence is threshold signatures over a statement. Today's history admission kinds
+(`signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`,
+`pinned-checkpoint`, `pinnedFrontier`) become contract verifiers too, and the time-scoped
+`$admission.schedule` becomes a sequence of contract epochs.
 
-- **`authored`** (the default): commands are ordered by `(authorTime, author, factId)`, exactly as
-  today. The sequencer's watermark W makes everything authored before W **final**: no rewind can
-  reach below it. A fact that arrives with an author time below the current watermark is
-  rejected, or, if the log's rules say so, **clamped**: ordered at W with its original author time
-  kept for display. Above the watermark, a late earlier fact rewinds the suffix, as today.
-- **`arrival`**: commands are ordered by sequencer position. Nothing ever rewinds after
-  sequencing. Two offline devices' edits are ordered by when they reconnect. Suits queues, logs
-  and workflows that want arrival semantics.
+**Lifecycle.** A domain's first contract is fixed at genesis or activated later by a governed
+assertion (today's `activateConsensus`). A successor epoch carries the complete next contract:
+the old contract verifies the commit, and the new contract verifies a readiness proof over the
+same statement; both are required before activation. Editing other state, or a backdated
+command, cannot replace the verifier of an already settled epoch.
 
-The default keeps the developer ergonomics of a total chronological order while giving the speed
-and finality of a sequencer. The watermark lag (how far W trails the sequencer's time) is a log
-setting: a short lag gives fast finality but rejects or clamps more offline work; a long lag
-accepts more offline work but keeps a longer revisable window.
+### 4.2 Settlement statements
 
-### 4.3 Several clocks in one log
+A clock produces **settlement statements**, signed as its verifier requires:
 
-A log may use different clocks for different partitions: a team's private partition on its own
-sequencer, the public partition on the hosted service, a settled partition on a committee. Their
-order across partitions is defined by **links**, not assumed:
+```text
+statement {
+  log, domain, contract, epoch, height, predecessor,
+  from, to,        -- positions covered by this statement
+  throughMs,       -- the watermark: the authored-time interval this statement closes
+  delta,           -- prolly-tree root of the newly received fact ids (ordered under arrival order)
+  time,            -- the clock's reading, a trusted time for rules that want one
+  links,           -- the latest authority statement this clock has seen (section 4.4)
+  successor?, context
+}
+```
 
-- Every segment (and every committee certificate) names the latest segment of the **authority
-  clock** it has seen: the clock that sequences public assertions.
-- A command reads the authority at the authority position linked from the segment that sequenced
-  it. Its `can` answers are therefore deterministic, even though the two clocks run independently.
-- Within a partition, order is total. Across partitions, order is the partial order the links
-  define. The flow rule already prevents a fold from reading another group, so the only
-  cross-partition order a fold depends on is `public` (authority and public state) before each
-  group, which links provide.
+**Eligibility** keeps today's settlement semantics. For successive watermarks T0 and T1, the
+first interval containing a fact's author time decides it:
 
-A log on a single sequencer, the Tendriller default, has one clock and one total order over
-everything; links are trivial.
+- a fact received by that interval's statement is eligible; authorization and the fold can still
+  reject it;
+- a fact authored in a closed interval but omitted from it stays excluded when it arrives later,
+  or, if the contract says so, is **clamped**: placed at the current watermark with its original
+  author time kept for display;
+- a future-dated fact received early stays a candidate for its own later interval;
+- a rewrapped envelope establishes timely inclusion only if a representation of the same original
+  was selected.
 
-### 4.4 Several services, failover and self-hosting
+**Equivocation.** Valid conflicting statements for the same height stop advancement and become
+**equivocation evidence**, itself an assertion; the log's rules can revoke the signer
+automatically. A pinned session never rewinds across a conflict.
+
+**Availability.** A statement is evidence of membership, not of bytes. A settled read stays
+pending until the selected originals are available and computed (and, for private domains,
+opened with keys).
+
+**Size.** The delta is a prolly-tree root, so statements stay small whatever the batch size, and
+committees agree on the root. Today's 65,536-input and 8 MiB delta limits go away; fetch and fuel
+limits still apply.
+
+### 4.3 Fold order
+
+A clock fixes *which* facts are in; a domain's **order** fixes the sequence its fold sees:
+
+- **`authored`** (the default): `(authorTime, author, factId)`, exactly as today. Everything
+  authored before the watermark is final: no rewind can reach below it. Above the watermark, a
+  late earlier fact rewinds the suffix, as today.
+- **`arrival`**: the order fixed inside each ordered delta. A sequencer fixes it trivially; a
+  committee fixes it as part of agreement. Nothing rewinds after settlement. Two offline devices'
+  edits are ordered by when they reconnect. Suits queues and workflows.
+- **Order programs:** today's pinned interpreters (`order-key`, `append-only`, custom `derive`,
+  `proposalOrder`) remain as pinned order-stage programs per domain. Private group subsequences
+  still merge around public anchors; the anchors are the links.
+
+The watermark lag (how far `throughMs` trails the clock's time) is a contract setting: a short
+lag gives fast finality but rejects or clamps more offline work; a long lag keeps a longer
+revisable window.
+
+### 4.4 Domains, links and authority
+
+Domains are disjoint (section 3.4), and each domain has exactly one clock at a time. A log can
+therefore run several regimes at once: an open, sequenced default domain for notes and chat, a
+Tendermint-settled `ledger` domain, a team-sequenced private group.
+
+**The authority domain.** Public assertions form the authority domain, with its own clock (by
+default the sequencer). Service ingress, routing and thin-client proofs use positions on this
+clock.
+
+**Links.** Every statement names the latest authority statement its clock has seen. Within a
+domain, order is total. Across domains, order is the partial order the links define. The fold of
+a domain reads authority at one of two positions, chosen in its contract:
+
+- **Linked** (default for sequenced domains): authority at the linked authority position. The
+  domain's finality for authority answers is the authority clock's finality.
+- **Co-settled** (default for committee domains, matching today, where every scope's committee
+  settles the public control ops): the committee includes authority assertions in its own deltas,
+  and `can` inside the domain is evaluated at the committee's position. A BFT ledger thus never
+  depends on a weaker party for its authority. If the committee and the authority clock disagree
+  about the same assertions, that is equivocation evidence.
+
+**No atomic writes across domains.** A fact's command parts belong to one domain; the kernel
+rejects a fact that writes two (`cross_domain_write`). A fact's assertion parts go to the
+authority domain and command parts to their domain, which is consistent because plain assertion
+parts never depend on command outcomes. Domains communicate through **effects**: domain A emits
+an effect, and domain B imports it at A's settled position under an import rule, the same
+mechanism as the cross-log outbox (section 8).
+
+A log on one sequencer, the Tendriller default, has one clock and one domain per label: one total
+order over everything, and trivial links.
+
+### 4.5 Producing clocks: services and drivers
+
+Clocks are produced outside the kernel. The kernel only verifies statements.
+
+- **Sequencer:** the holder of the sequencer contract's key signs statements as facts arrive. The
+  hosted service is the default holder; a home server, an agent or an always-on device can hold it
+  instead.
+- **Committees:** today's drivers, unchanged in substance: `attachConsensusDriver`, the Rust WASI
+  reactor and native adapters around `raft-rs` and Malachite, the protocol safety journal, fenced
+  signing, durable epoch readiness and old-signing closure. Their output is threshold signatures
+  over the statement above. Blind committee members order ciphertext without keys.
 
 Service roles are capabilities granted on-log, not properties of a server:
 
-- **`sequence`**: issue segments;
+- **`sequence`**: be the committee of a sequencer contract;
 - **`index`**: claim authority and checkpoint roots (section 7);
 - **`store`**: retain facts and content (retention rules decide what);
 - **`relay`**: forward live traffic;
 - **`deliver`**: match notices to subscriptions (section 9).
 
-A log on two services grants `sequence` to an ordered list with a handover rule. The active
-sequencer signs a final segment. A **handover** assertion names the successor at that position.
-If the primary disappears, a governed rule (for example, "after T without segments, members may
-assert handover to the next in the list") moves the clock on.
+**Performance paths are general.** Any participant holding these capabilities provides them, and
+clients choose whose statements and claims to accept through ordinary rules. The hosted service
+is the default holder, not a special case in the code.
 
-Per-partition sequencers are allowed. A team can sequence its private partition on its own
-machine while the public partition uses the hosted service. A log with no service uses the
-author clock and loses nothing but finality and speed.
+### 4.6 Fresh reads
 
-**Performance paths are general.** Any participant holding these capabilities provides them:
-the hosted service, a home server, an agent, or a member's always-on device. Clients choose
-whose claims to accept through ordinary rules. The hosted service is the default holder, not a
-special case in the code.
+Local reads are always available and explicit. A **fresh read** is one clock primitive: obtain a
+barrier position from the clock, then serve the read once the domain is applied up to it.
 
-### 4.5 Offline and provisional answers
+- sequencer: one request for the current position;
+- Raft: ReadIndex plus the applied settlement watermark;
+- Tendermint: an ordered, invocation-bound read challenge.
 
-Offline authoring is unchanged. A device signs, evaluates locally in authored order and shows the
-result as provisional. An outcome becomes final when the watermark passes its author time (under
-`authored` order) or when the sequencer assigns it a position (under `arrival` order). If the
-final order differs from the local one, the fold rewinds as it does today. The UI shows the same
-"provisional" and "accepted" states it shows today, with sharper meanings: provisional means
-"above the watermark".
+Without quorum or connectivity, a fresh read stays pending; local read semantics never change.
+
+### 4.7 Failover and takeover
+
+Committees tolerate faults inside their protocol. A single sequencer cannot, and today a dead
+single authority can never sign the terminal commit its successor needs. Every contract therefore
+carries a **takeover clause**:
+
+- After a period T with no statements, M-of-N named principals (for example the page's
+  administrators, or a standby service) may sign a successor epoch at the last verified height,
+  naming a new committee.
+- The takeover statement is verified by the clause's own rule, not by the dead committee.
+- Statements from the old committee above the takeover height are equivocation evidence; a
+  returning primary must join the new epoch rather than continue.
+
+A log with two services names an ordered standby list in the clause. A log with no standby can
+still take over through its members, and at worst falls back to no contract (author time).
+
+### 4.8 Offline and provisional answers
+
+Offline authoring is unchanged. A device signs, evaluates locally in its domain's order and shows
+the result as provisional. An outcome becomes final when a statement's watermark passes its author
+time (`authored` order) or when a statement includes it (`arrival` order). If the final order
+differs from the local one, the fold rewinds as it does today. "Provisional" means "above the
+watermark"; "accepted" means settled.
 
 ## 5. One authority, in Datalog
 
@@ -333,7 +452,9 @@ model. Its useful properties:
 grant(Issuer, Subject, Capability, Resource, Caveats, From, Until).
 revoke(Issuer, GrantHash, From).
 member_attestation(Issuer, Device, Account, IssuedAt, Expires).
-segment(Log, From, To, Root, Time).
+statement(Statement, Contract, Epoch).
+signs(Signer, Statement).
+settles(Statement, Domain, Height, From, To, ThroughMs, Delta).
 claim(Signer, Derivation, Output).
 seal(Capability, Resource, From).
 binding(Topic, Program, From).
@@ -346,7 +467,8 @@ Imported relations come from views (section 6) and from other logs (section 8).
 `bind:rules` capability. Seals can freeze them.
 
 Today's presets become rule sets: `attestedAdmission`, `openAdmission`, `multisigAdmission`, the
-history admission kinds, `defineReducer` capability checks, branch read rules and builder trust.
+history admission kinds and consensus verifiers (section 4.1), `defineReducer` capability checks,
+branch read rules and builder trust.
 `createAdmission` hooks become rules.
 
 For the rare policy that Datalog cannot express, a rule may call a **predicate program**: pinned,
@@ -430,10 +552,10 @@ chosen by the client's own rules.
 Self-admission is the normal path:
 
 1. The log's rules say: "a device attested by issuer H for account A, joining within the
-   attestation window by the sequencer's clock, holds the account's member roles".
+   attestation window by the authority clock's time, holds the account's member roles".
 2. The device signs a **join** assertion carrying the attestation.
-3. The sequencer assigns it position N and checks freshness against its own time. Membership is
-   final at N. No agent or member is involved.
+3. The sequencer settles it at position N and checks freshness against its own time. Membership
+   is final at N. No agent or member is involved.
 4. **Keys** come from boxes sealed in advance:
    - an owner's passkey **keyring**: boxed at each rotation using public keys only;
    - a **recovery credential**: Personal Home;
@@ -443,9 +565,9 @@ Self-admission is the normal path:
    today, minus the admission round trip.
 
 **Removal** at position M is final at M. The sequencer rejects the device's later facts **at
-ingress** and closes its connections. Authority is evaluated at the sequencer position, so a
+ingress** and closes its connections. Authority is evaluated at the settled position, so a
 removed device's offline work that arrives after M is rejected even if it was authored earlier.
-That is the default under a sequencer clock; a log that wants to honour such work can instead
+That is the default under a sequencer; a log that wants to honour such work can instead
 authorize commands at their author time, provided it is above the watermark.
 
 **Rotation:** a removal rule requires a rotation assertion from a key holder. Until it exists,
@@ -496,16 +618,15 @@ Application state is folds, unchanged in substance:
 - effects with stable identities;
 - `simulate` and guarded preconditions.
 
-A partition's fold consumes its commands in a **total order**: by default authored order with
-the sequencer's watermark for finality, or arrival order where the partition chooses it
-(section 4.2). Application code therefore keeps a single, chronological sequence to reason
-about, with rewind, `simulate` and preconditions working as today. The fold reads program
-bindings and `can` answers from the authority at the position linked to each command
-(section 4.3).
+A domain's fold consumes its commands in a **total order**: by default authored order with the
+clock's watermark for finality, or arrival order or an order program where the domain chooses it
+(section 4.3). Application code therefore keeps a single, chronological sequence to reason about,
+with rewind, `simulate` and preconditions working as today. The fold reads program bindings and
+`can` answers from the authority at the linked or co-settled position (section 4.4).
 
 ### 6.2 Views
 
-A **view** is a named, pinned, pure read of one partition at a cut: the counterpart of an
+A **view** is a named, pinned, pure read of one domain at a cut: the counterpart of an
 Ethereum view function. Views are the only read interface to fold state:
 
 - **for applications:** what `defineQuery` does today;
@@ -529,14 +650,35 @@ application keeps its roles in SQL, a view exports them, rules reason over them,
 
 The rule that keeps authority evaluable and free of cycles:
 
-- **Inside** the fold of partition L, `can` may use view relations over L's **current working
+- **Inside** the fold of domain D, `can` may use view relations over D's **current working
   state**. Order exists there, so nothing is circular.
-- **Everywhere else** (services, other partitions, other logs, thin clients), view relations come
-  from the latest **certified cut strictly before** the position being decided. Each answer names
-  that cut.
+- **Everywhere else** (services, other domains, other logs, thin clients), view relations come
+  from the latest **verified cut strictly before** the position being decided: a cut whose inputs
+  are settled and whose computation is verified (section 7). Each answer names that cut.
 
-View-backed authority outside the fold is therefore as fresh as the latest certified cut. That
-cost is explicit, not hidden.
+View-backed authority outside the fold is therefore as fresh as the latest verified cut. That cost
+is explicit, not hidden.
+
+### 6.4 Stability
+
+Two kinds of evidence are kept apart. **Settlement** certifies inputs: which facts are in a cut.
+**Claims** certify computation: what those facts produce (section 7). A stable result needs both.
+Today's stability levels carry over, stated per domain and per answer:
+
+| Stability | Requires |
+| --- | --- |
+| `provisional` | local evaluation; above the watermark, or no contract |
+| `membership` | the inputs are settled; future interpretation dependencies may still change meaning |
+| `prefix` | settled inputs, a prefix-stable order (`authored` with a time primary, `arrival`, `append-only`), complete computation, and a **closed environment** |
+
+A domain declares `environment: 'on-log'` to close its environment. Then every external input is
+refused unless it is itself settled and verified: observations and mounts (as today), and also
+cross-log authority imports (section 5.6) and view-backed rules over other domains (section 6.3).
+Answers that used an unsettled import drop to `membership`.
+
+`settledReadView` captures a domain's settled frontier, included facts, bindings and computed view
+together, as today. **Irreversible effects** are released only from a `prefix` capture by a sealed
+release program in the same domain, as `createSessionEffects` requires today.
 
 ## 7. Derivations: the bridge down the cost ladder
 
@@ -553,12 +695,15 @@ expensive results into cheap facts:
 | a fork's initial state | fork bootstrap | a derivation over the parent's cut |
 | re-encrypted ciphertext | rewrap | new ciphertext for current readers |
 
+A checkpoint is a claim about the computation of a **settled** cut: settlement says which facts,
+the claim says what they produce. The two are signed by different principals for different
+reasons and are never substituted for each other.
+
 **Verification is the consumer's choice,** stated in its rules:
 
 - replay;
 - M-of-N claims from trusted signers;
-- a step-proof challenge;
-- a committee certificate.
+- a step-proof challenge.
 
 A disagreement produces a **challenge** assertion. A confirmed verdict produces a **sanction**:
 a revocation of the signer's `claim` capability.
@@ -591,6 +736,11 @@ Every cross-log interaction is a view read at a cut with evidence, or an asserti
   - Reviewed imports and merges carry provenance.
   - Fork notices and inclusion grants are set assertions.
 - **Federated SQL:** a client-side join over several logs' views.
+- **Between domains of one log:** the same effect-and-import mechanism as the outbox, at the
+  source domain's settled position (section 4.4).
+- **Several logs on one device:** `ApplicationSpace` keeps hosting independent sessions over one
+  store. Its joint settlement of one intent across several owners stays as today; independent
+  committees still need a distributed commit protocol for atomicity across logs.
 
 ## 9. Notifications
 
@@ -605,7 +755,7 @@ sources and three delivery layers.
   Recipients recompute the view after decrypting. A notice that doesn't match is ignored, and the
   sender is flagged.
 - **Outcome notices** depend on fold results, for example "your request was approved". A
-  participant holding the partition emits them as **effects** after materialization, with stable
+  participant holding the domain emits them as **effects** after materialization, with stable
   effect identities, so a revised outcome retracts or supersedes them rather than duplicating
   them. Any device or agent with the keys can do this. A rule says which participants should.
 
@@ -657,7 +807,8 @@ HTTP).
 
 **Sequenced catch-up:**
 
-- "Facts after position N", with segment roots as integrity checks.
+- "Facts after position N" in a domain, with settlement statements and their delta roots as
+  integrity checks.
 - O(new facts) with no fingerprinting.
 - Assertions first, then commands for the labels the client may receive (`can`), then content by
   reference, pulled lazily as today.
@@ -679,9 +830,10 @@ HTTP).
 One round trip returns:
 
 1. genesis;
-2. the authority proof for this principal at the current position;
+2. the latest settlement statement of the authority domain and of each domain the client reads,
+   and the authority proof for this principal at that position;
 3. the **best acceptable checkpoint** for the client's rules, chosen with an index lookup:
-   "newest checkpoint claim for this partition by a principal my rules trust";
+   "newest checkpoint claim for this domain by a principal my rules trust";
 4. facts after the checkpoint's position.
 
 State pages load lazily.
@@ -691,12 +843,12 @@ State pages load lazily.
 A checkpoint covers a range of **positions**, not a time prefix. A fact that arrives late with
 an early author time lands after the checkpoint:
 
-- **Under `authored` order with a sequencer,** the fact is either above the watermark, and the
+- **Under `authored` order with a contract,** the fact is either above the watermark, and the
   rewind stays inside the revisable window above the newest final checkpoint, or below it, and is
   rejected or clamped. Checkpoints taken at the watermark are never rewound past. This is the
   average case, and it costs nothing extra.
 - **Under `arrival` order,** the position is the order, so nothing is rewound.
-- **Under the author clock** (no watermark), the fact may order before the checkpoint's tail, and
+- **Without a contract** (no watermark), the fact may order before the checkpoint's tail, and
   the client rewinds to an earlier checkpoint. `index` principals keep a **ladder** of
   checkpoints, roughly logarithmically spaced, so a rewind costs one more fetch.
 
@@ -749,14 +901,15 @@ The kernel is:
 - the fact and content codecs;
 - signature checks through pinned suites;
 - the flow rule;
-- the clock interface;
+- settlement statement verification (through the authority) and domain isolation;
 - the Datalog compiler and fixpoint driver over SQLite-CAS (incremental, with provenance and an
   Ascent jet);
 - the fold engine (VM hosting, fuel, rewind and replay);
 - the view interface;
 - derivation evaluation.
 
-Everything with a `$` today becomes relations, rule sets or standard programs. The target is under
+Everything with a `$` today becomes relations, rule sets or standard programs. Consensus drivers
+and engines stay outside the kernel: they produce statements, and the kernel verifies them. The target is under
 8,000 lines, excluding the VMs and SQLite.
 
 ### 12.3 The service
@@ -767,7 +920,7 @@ capabilities, not special powers:
 | Service | On-log capabilities | Also |
 | --- | --- | --- |
 | **Identity** | `attest` (issues attestations as assertions) | OAuth, passkey broker, recovery storage, accounts and teams directory, billing |
-| **Log service** | `sequence`, `index`, `store`, `deliver` | ingress checks through `can`; the checkpoint ladder; notifications |
+| **Log service** | `sequence` (the default sequencer contract's committee), `index`, `store`, `deliver` | ingress checks through `can`; statements; the checkpoint ladder; fresh-read barriers; notifications |
 | **Content mirror** | `store` | public content, retained ciphertext, release trees allowed by `servable` |
 | **Web front** | none | origin isolation, subdomains, custom domains, directory URLs, routing through `can` |
 | **Relay** | `relay` | introductions, TURN credentials, SFU promotion |
@@ -797,9 +950,18 @@ Team authority is entirely the Team Home log's relations.
 | `$seals` path seals, private seals | invariant assertions checked by the fold; labelled when private |
 | `$admission` roles, scopes, invites, guardians, expiry, `logTargets` | grants, rules and caveats |
 | `$admission` signal rules | `can(P, signal, topic)` |
-| `$admission.schedule` (history admission) | selection rules over evidence relations, which decide the admitted cut |
-| `$admission.activateConsensus` | a clock transition to a committee clock for a partition |
-| `chronological` interpretation, `proposalOrder` | `authored` fold order with sequencer watermarks; `arrival` order; committee order |
+| `$admission.schedule` (history admission) | contract epochs whose verifiers are selection rules |
+| `$admission.consensus` contracts, settlement statements, epoch readiness | settlement contracts and statements (section 4), verified by rules |
+| `$admission.activateConsensus` | contract activation for a domain |
+| settlement scopes `public`, `log`, `group`, `topics` | domains: label defaults, the whole-log domain, topic domains |
+| `settlement:cross_partition_write` | `cross_domain_write` |
+| `attachConsensusDriver`, Raft and Malachite engines, protocol journals | unchanged drivers producing statements |
+| ReadIndex, BFT read challenges | the fresh-read primitive (section 4.6) |
+| `settledReadView`, `membership` and `prefix` stability | unchanged, per domain (section 6.4) |
+| `executionEnvironment: 'on-log'` | a domain's closed environment, now covering authority imports |
+| `createSessionEffects` release | release from a `prefix` capture in the same domain |
+| `chronological`, `order-key`, `append-only`, `derive`, `proposalOrder` interpreters | domain order: `authored`, `arrival`, or a pinned order program |
+| `ApplicationSpace` and joint settlement | unchanged |
 | atomic control and application changes in one op | one fact with command and assertion parts; conditional assertions where an outcome must hold |
 | `$authority` grants, carry, controller rotation | grants and rules; controller rotation is root rotation under a threshold rule |
 | host attestation and auto-admission by online members | `attest` facts plus self-admission |
@@ -831,11 +993,14 @@ happens in workstreams on new packages, which switch over together.
 1. **Acceptance suite first.** Turn section 1.2 into end-to-end tests at the CLI and browser-flow
    level, so they survive the API change. Record the performance baselines from section 11.4.
 2. **Specification.** A short formal model of facts, labels, the three classes, clocks, the
-   Datalog semantics with stratification, and the flow rule. Extend the TLA+ model to clocks and
-   the fold. Write the Datalog semantics in the style of Cedar's specification, precisely enough
+   Datalog semantics with stratification, and the flow rule. Start from the existing
+   consensus models (`PartitionConsensusAndFastInterpreters.tla`, `ChronologCore.lean`), which
+   already state scope disjointness and prefix stability, and extend them to domains, links,
+   co-settlement, takeover and the fold. Write the Datalog semantics in the style of Cedar's specification, precisely enough
    that the reference interpreter, the SQL compiler and the Ascent jet can be tested against it.
 3. **Workstreams, developed side by side in new packages:**
-   - **a. Kernel:** codecs, the flow rule, clocks, the fold engine, views.
+   - **a. Kernel:** codecs, the flow rule, domains and their isolation, statement verification,
+     the fold engine with order programs, views and stability captures.
    - **b. Authority:** the Biscuit-style language; the reference interpreter; the Datalog-to-SQL
      compiler with DBSP-style deltas and provenance; relation indexes and proofs; the Ascent jet;
      rule sets for every current preset and admission kind.
@@ -851,6 +1016,9 @@ happens in workstreams on new packages, which switch over together.
      OpenMLS suite.
    - **i. Building blocks:** reproducible pure-WASM builds of Ascent jets, OpenMLS and Automerge
      with builder claims; the determinism checks of section 12.1.
+   - **j. Consensus:** settlement contracts and statements with prolly deltas, links and
+     co-settlement; the sequencer contract and its takeover clause; drivers and engines adapted to
+     the new statement; fresh reads; effect release.
 4. **The cut.** Agree a freeze window with concurrent work in the affected modules. Switch every
    repository in one change. Storage cuts over in place: fresh D1, new Durable Object class names.
    The acceptance suite and performance gates must pass.
@@ -879,17 +1047,25 @@ happens in workstreams on new packages, which switch over together.
 - **MLS fit.** MLS assumes members process commits in order and handles offline members with
   external commits; our offline-first model leans on watermarks to bound how long a member can
   lag. Post-quantum MLS ciphersuites are not yet standardized, so MLS stays opt-in at the cut.
-- **Sequencer failure and equivocation.** Handover rules must avoid split-brain when the primary
-  returns. Equivocation evidence must reach clients that only talk to the equivocating sequencer.
+- **Sequencer failure and equivocation.** The takeover clause must not create split-brain when the
+  primary returns: statements above the takeover height must be recognized as equivocation by
+  every client, including those that only talk to the old sequencer. Choosing T trades
+  availability against spurious takeovers.
+- **Co-settled authority.** A committee domain and the authority clock may settle the same
+  assertions at different positions, so `can` can differ between domains for a while. That is
+  correct, but it must be visible in answers and UIs, and divergence beyond position must be
+  treated as equivocation.
+- **Domain isolation.** Non-default domains read only authority and their own topics. Applications
+  that want a settled ledger to read open data must pass it in through effects or settled imports.
 - **View freshness and conditional assertions.** View-backed authority outside the fold, and
-  conditional assertions, lag by up to a checkpoint interval of the partition they depend on.
+  conditional assertions, lag by up to a checkpoint interval of the domain they depend on.
   Applications must see that lag, and rules must be able to bound it.
 - **Watermark tuning.** The watermark lag trades fast finality against rejected or clamped
   offline work. The default needs measuring on real usage, and the UI must explain a clamped or
   rejected offline edit clearly.
-- **Clock links.** A sequencer that links a stale authority segment delays revocations for its
-  partition. Rules should bound link staleness, and the authority sequencer's segments must reach
-  every other sequencer promptly.
+- **Clock links.** A clock that links a stale authority statement delays revocations for its
+  domain. Rules should bound link staleness, and authority statements must reach every other
+  clock promptly.
 - **Notification honesty.** Intent notices are checked by recipients, not the deliverer. A
   malicious sender can still produce wrong tags that recipients only detect after waking.
   Rate-limit rules bound the damage.
