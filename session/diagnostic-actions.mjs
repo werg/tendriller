@@ -282,6 +282,12 @@ export const EXACT = Object.freeze({
   PAYLOAD_TOO_COMPLEX: 'The payload is too deeply nested or has too many nodes to be encoded. Flatten or shrink it, or store the bulk in content and send only its reference.',
   SIGNAL_PAYLOAD_TOO_COMPLEX: 'The signal payload is too deeply nested or has too many nodes. Send a smaller, flatter payload; large data belongs in content.',
   // Errors raised by the Tendriller tools.
+  LOG_OWNER_METHOD_REFUSED: 'The page owner does not offer this method to this attachment, or its access level does not allow it. Attach with a binding that has the needed capability, or run the action on the owner itself.',
+  LOG_OWNER_UNREACHABLE: 'The page owner did not answer over its port. Start tendril agent run in this workspace (or reopen the page tab), then retry; retained operations keep their IDs.',
+  PAGE_DEFINITION_REFUSED: 'The page host refused the stated application definition. Check that this device is the owner or a managing agent of the page and that the definition is valid, then open the page again.',
+  PAGE_LOG_NO_TOPICS: 'A page log needs at least one topic. Declare the application topics (and their modules) in the page definition before creating its log.',
+  SIGNAL_REQUEST_REPLAYED: 'This signal request was already used. Send the signal again as a new request; a replayed request is refused so it cannot be delivered twice.',
+  UNKNOWN_COMMAND: 'The application definition names no command by this name. Use one of the commands describe lists, or update the page definition to declare it.',
   OWNER_UNREACHABLE: 'The owner is not reachable. Start tendril agent run in this workspace (or reopen the page), then retry; retained operations keep their IDs.',
   OWNER_BUSY: 'This profile already has a live owner. Attach to it; do not open a second signer.',
   // Unified Log Service, Datalog compiler/evaluator, and clean-fork diagnostics.

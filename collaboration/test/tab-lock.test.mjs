@@ -73,6 +73,13 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
 
   const opened = [];
   const syncCalls = [];
+  const pageLog = (async () => {
+    const log = await import('@chronolog/peer-session/log-service');
+    const host = new log.LogService({ identity: log.createLogIdentity(), store: new log.MemoryBytesStore() });
+    const identity = log.createLogIdentity();
+    const genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
+    return { log, host, genesis, identity };
+  })();
 
   class MockWorker extends EventTarget {
     constructor() {
@@ -94,27 +101,13 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
         async openSession() {
           const lifetime = new AbortController();
           opened[idx] = lifetime;
-          const fakeSession = {
-            applicationId: 'a'.repeat(64),
-            definition: testDefinition,
-            describe: async () => describeApplication(testDefinition),
-            identity: { publicKey: 'b'.repeat(64) },
-            signal: lifetime.signal,
-            status: { phase: 'ready', canAuthor: true, database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null },
-            onStatus: () => () => {},
-            onChange: () => () => {},
-            onFacts: () => () => {},
-            syncFromStore: async () => { syncCalls[idx]++; return { applied: 0 }; },
-            operations: { get: async () => null, list: async () => [], retry: async () => { throw Error('none'); }, subscribe: async function* () {} },
-            signals: { delivery: 'neighbors', send: async () => {}, subscribe: async function* () {} },
-            content: { stage: async () => { throw Error('unused'); }, read: async () => { throw Error('unused'); } },
-            provisioning: { createProvisioningRequest: async () => ({}), exportProvisioning: async () => ({}), importProvisioning: async () => {} },
-            authority: { bundle: () => ({}) },
-            async close() { lifetime.abort(); },
-          };
+          // Each tab's Worker opens its own session on the page log, from its own device store
+          const { log, host, genesis, identity } = await pageLog;
+          const session = await log.LogApplicationSession.open({ genesis, identity, host, store: new log.MemoryBytesStore(), syncIntervalMs: 0 });
+          syncCalls[idx]++;
           return {
-            session: fakeSession,
-            async close() { await fakeSession.close(); },
+            session,
+            async close() { lifetime.abort(); await session.close(); },
           };
         },
       });
