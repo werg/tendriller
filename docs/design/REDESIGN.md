@@ -73,7 +73,8 @@ into end-to-end tests before the cut.
 - **Derivations:** builds, publications, snapshots, builder claims, challenges and sanctions,
   replay step proofs, witnesses, sequence proofs.
 - **Cross-log:** mounts, observations with coverage joins, verified sharing, outbox messages,
-  forks (open and closed, reviewed imports, merge), federated SQL.
+  forks (open and closed, reviewed imports, merge), federated SQL, template upgrades from
+  upstream, tryouts, SQL branches, joint settlement across owners.
 - **Publishing:**
   - releases and branch views with per-participant routing and read rules;
   - reserved path roots;
@@ -118,6 +119,7 @@ The architecture follows from this:
 - **Keep folds for application state** (section 6), with views as their read interface.
 - **Use derivations to move results down the ladder** (section 7): a claim turns an expensive
   fold or view result into a cheap set fact.
+- **Reduce cross-log work to imports and forks** (section 8), defined by rules on both sides.
 - **Pin semantics, take implementations off the shelf** (section 12.1): whatever defines meaning is
   pinned on-log; where a proven engine, algorithm or protocol fits, we adopt it rather than write
   our own, and native jets keep the hot paths fast.
@@ -141,6 +143,8 @@ their difference. Ordered state (SQLite pages, fold outputs) keeps its own struc
 A fact is a signed, immutable statement by a principal. It is itself content. Every fact has:
 
 - an **author** and an **author time**, both visible by default (section 10 covers hiding them);
+- a **target**: one log, or a **fork family** (a root log plus a lineage path) whose members may
+  each admit it under their own rules, which is what makes union merges possible (section 8.5);
 - a **label**: `public`, or a key group;
 - one or more **parts**, each either:
   - a **command** for a fold: a topic and an input; or
@@ -361,7 +365,7 @@ rejects a fact that writes two (`cross_domain_write`). A fact's assertion parts 
 authority domain and command parts to their domain, which is consistent because plain assertion
 parts never depend on command outcomes. Domains communicate through **effects**: domain A emits
 an effect, and domain B imports it at A's settled position under an import rule, the same
-mechanism as the cross-log outbox (section 8).
+mechanism as cross-log messages (section 8.2).
 
 A log on one sequencer, the Tendriller default, has one clock and one domain per label: one total
 order over everything, and trivial links.
@@ -692,7 +696,7 @@ expensive results into cheap facts:
 | the authority's relations at a position | index | a claimed authority root, used for thin proofs |
 | a computed view at a cut | view result | a claimed relation, which rules can import |
 | a build (content in, content out) | build | a claimed output tree, memoized forever |
-| a fork's initial state | fork bootstrap | a derivation over the parent's cut |
+| a fork's initial state | fork bootstrap | a claim over the parent's settled cut; forks are O(1) when the claim is accepted |
 | re-encrypted ciphertext | rewrap | new ciphertext for current readers |
 
 A checkpoint is a claim about the computation of a **settled** cut: settlement says which facts,
@@ -721,26 +725,168 @@ This replaces the state snapshot bundle, the control snapshot, admission and not
 checkpoints, replay outputs, replay states, replay steps and fork bootstrap formats with one
 record and one verification path.
 
-## 8. Cross-log communication
+## 8. Imports and forks
 
-Every cross-log interaction is a view read at a cut with evidence, or an assertion import:
+Cross-log communication, cross-log control and forking are one subject: one log using what
+another log settled. Today they are separate mechanisms (observations, mounts, the outbox,
+`$authority` delegation, witnesses, page forks, SQL branches, tryouts, template upgrades), each
+with its own evidence and limits, and delivery between logs is manual. The redesign reduces them
+to **imports** and **forks**, both defined on-log.
 
-- **Mounts:** a pinned reference `(log, view, cut, evidence rule)`.
-- **Observations and verified sharing:** the same, with coverage joins per source as today.
-- **Outbox:** a source fold emits an effect. The target imports it as a fact under a rule such
-  as "accept `message` effects from `log:<source>`", with view evidence.
-- **Delegation:** imported authority relations (section 5.6).
-- **Forks:**
-  - A fork is a new log whose genesis names a bootstrap derivation over the parent's cut.
-  - Following the parent is an import rule.
-  - Reviewed imports and merges carry provenance.
-  - Fork notices and inclusion grants are set assertions.
-- **Federated SQL:** a client-side join over several logs' views.
-- **Between domains of one log:** the same effect-and-import mechanism as the outbox, at the
-  source domain's settled position (section 4.4).
-- **Several logs on one device:** `ApplicationSpace` keeps hosting independent sessions over one
-  store. Its joint settlement of one intent across several owners stays as today; independent
-  committees still need a distributed commit protocol for atomicity across logs.
+### 8.1 What runs on-log
+
+Nearly all of this is rules, contracts and pinned programs, evaluated by every participant:
+
+| On-log (rules, contracts, programs) | Participant processes (outside the kernel) |
+| --- | --- |
+| export policies: who may import what (source authority) | delivering notices and evidence (`deliver`, `relay`) |
+| import rules: what an import confers (target authority) | fetching content and proofs |
+| verifying a foreign log's statements, by running that log's pinned contract verifier | producing claims (evaluating derivations) |
+| following, merge acceptance, fork policies | consensus drivers producing statements |
+| joint facts across logs (section 8.5) | |
+| cross-log links and their staleness bounds | |
+| the saga library for logs on different clocks | |
+
+Verifying another log needs nothing but content: its genesis, its contract (a pinned rule set),
+its statements and the evidence. Every participant can check every import itself.
+
+### 8.2 Imports
+
+A log imports one of three things from another log, always **at a settled position** of the
+source:
+
+| Import | Replaces | Evidence |
+| --- | --- | --- |
+| **Relations** (authority) | `$authority` delegation; Team Home, Personal Home | provenance proof plus the source's authority root at the position |
+| **View results** | observations, mounts, witnesses | the source's settlement statement, verified computation, and a lookup proof |
+| **Effects** (messages) | the outbox | the effect's stable identity in a source view, at a settled cut |
+
+Two sovereign rule sets meet:
+
+- **The source decides disclosure.** An export is a named view or relation with an audience:
+  `can(Target, read, export(Name))`. Withdrawing an export is a revocation; retained evidence
+  can still prove it existed.
+- **The target decides meaning.** An import rule maps imported tuples to local conclusions, for
+  example `can(P, write, Doc) :- imported(TeamHome, member(P)), project_doc(Doc).`
+
+**Evidence is the target's choice,** stated in its rules:
+
+- **Lookup proof** over a claimed state root: the few SQLite pages a lookup touched. This is
+  **selective disclosure**: sharing "Alice is a member" or "invoice 42 is paid" costs kilobytes and
+  reveals nothing else. The target trusts whoever claimed the root, chosen by its rules, and
+  answers say so.
+- **Replay** of the source cut: high assurance, and it discloses the source history the replay
+  needs, as `full-replay` does today. The source's export policy must permit it.
+- **Sequence proofs** (risc0) for the narrow statements they support.
+
+**Positions and freshness.** Every import names "source at settled position N". Rules can bound
+staleness ("at most 10 minutes behind"). A fresh cross-log read uses the source clock's barrier
+(section 4.6). A newer source position that changes an imported tuple revises the target's
+dependent conclusions and writes, as source changes do today. In a domain with a closed
+environment, only settled and verified imports are allowed (section 6.4).
+
+**Cross-log links.** A fact may carry a link "after A@N": it is admitted only once the target has
+A's settled position N. This gives causal order and read-your-writes across logs, with the same
+staleness and equivocation handling as links between domains.
+
+**Rules across logs.** Datalog rules can join relations imported from several logs ("member of
+Team Home and assignee in the Project log"). Federated SQL stays for UI reads over several logs'
+views.
+
+**Delivery is push.** A target subscribes to an export's tag (section 9). The `deliver` role wakes
+it on a new source position, and any holder of the evidence may forward it: the source, the
+service, or a peer. No hand-run bridge (`followObservation`, `followParent`) is needed.
+
+**Messages** are effects with stable identities. The target imports them into an inbox domain
+under an import rule such as "accept `message` effects from `log:<source>` addressed to us".
+Payloads reference content, so the outbox's batch and leaf limits go away. Delivery
+de-duplicates by effect identity, as today.
+
+### 8.3 Cross-log control
+
+A log may choose to be governed in part by another log, through imports in its own rules:
+
+- **Authority:** Team Home members are this page's writers; a Personal Home grants this device.
+- **Code:** "my binding for topic X is upstream log U's latest release", with automatic following,
+  an approval rule, or a delay.
+- **Constraints:** "the organization's minimum policy applies here", for example a required
+  trust axis or suite floor.
+- **Coordination:** a Hub log's assignments drive session pages.
+
+The controlled log stays sovereign: it chose the import, it can drop it under its own rules, and a
+seal can make the choice permanent (an organization can require that at admission to the org).
+
+### 8.4 Forks
+
+A fork is a new log whose genesis names a parent's **settled cut** and a bootstrap derivation over
+it. Every fork-like feature sits on three axes:
+
+| Axis | Choices |
+| --- | --- |
+| **Scope** | the whole log, one domain, one topic |
+| **Lifetime** | in memory, local, ephemeral (a tryout that expires unless kept), persistent |
+| **Following** | none, all, or an import rule (for example only the code domain) |
+
+| Today | As a fork |
+| --- | --- |
+| `session.simulate` | in memory, whole log, no following, discarded |
+| `session.forkSql` | in memory or local, one topic |
+| tryouts | ephemeral, whole log |
+| page forks, closed and open | persistent, whole log, following none or all |
+| template instances and upgrades | persistent, following the upstream's code domain only |
+
+Publication branches (`P~<branch>`) stay registers: they are views over one log's state, not
+separate logs.
+
+**Creation in O(1).** Content is shared Merkle data, so a fork references the parent's state root
+and checkpoint claim instead of copying state. If the fork's rules accept the claim, creation is
+instant; replay verification can run in the background if the rules ask for it. Retention rules
+keep parent content alive while children reference it.
+
+**Domain forks.** Non-default domains read only authority and their own topics, so one domain can
+be forked cleanly: fork the ledger to try a migration, or fork the code domain to stage an
+upgrade.
+
+**Identity.** The signed origin chain stays: an origin commits the parent, the settled cut, the
+bootstrap derivation and the child's effective genesis, and the fork may rewrite rules, keys,
+bindings and seals for itself. Existing seals bind the parent only.
+
+**Following** is an import rule plus a subscription, so it is automatic and covers control as
+well as application data when the rule says so. Today's "the author must be a writer in the
+parent's current membership" becomes an imported authority relation.
+
+**Private forks.** A child group can **inherit** parent epochs: the child's group keys wrap the
+parent epoch keys it starts from, giving its readers access to the shared ciphertext without
+re-encryption. Later parent rotations do not reach the child. That is the intended semantics: the
+child had access at the fork.
+
+**Template upgrades** become fork-following of the code domain. An unmodified downstream page
+follows automatically. A diverged page gets an ephemeral domain fork with a three-way source
+merge, shown as a preview, before the page adopts it.
+
+### 8.5 Merging
+
+Three merge modes, chosen by the destination's rules:
+
+- **Provenance import** (today's): the destination re-signs selected operations, keeping the
+  originals as provenance. Authors are never impersonated.
+- **Union merge:** facts may target a **fork family** instead of one log (section 3.2). Merging is
+  then admitting a set of the original facts: authors and author times are preserved, and the fold
+  order is deterministic. The destination's rules alone decide admission, so a fact cannot enter
+  a log whose rules do not accept it.
+- **State merge:** a three-way merge of SQL rows between fork and parent, with conflicts surfaced
+  to the application, following Dolt's design. Row differences come from queries over both states;
+  logs that merge often can use prolly-indexed tables, whose diffs are cheap.
+
+### 8.6 Atomicity across logs
+
+- **Shared clock:** if domains in two logs share one settlement contract (the same sequencer or
+  committee), a **joint fact** is settled at one position in both. Each log's rules must accept it,
+  or it is rejected in both. This generalizes `ApplicationSpace`'s joint settlement into a
+  primitive any two logs can use.
+- **Different clocks:** a standard **saga** library on-log: prepare, commit and compensate
+  effects, with each step an import under the participants' rules. No atomicity is claimed, only
+  eventual completion or compensation.
 
 ## 9. Notifications
 
@@ -783,6 +929,8 @@ sources and three delivery layers.
 - "Notify on app-defined meaningful updates" is a notification view.
 - The feature-specific service endpoints (hub streams, publication and setup watches, the MCP
   inbox) become subscriptions.
+- Imports, fork following and template upgrades subscribe to the source export's tag, so new
+  source positions arrive by push (section 8.2).
 
 ## 10. Trust axes and the Paranoid preset
 
@@ -933,7 +1081,8 @@ Packages built on the session API, with no server code of their own:
 
 - the Project Hub and session pages;
 - tunnels;
-- the starter bar and forks UI;
+- the starter bar, forks UI and template-upgrade flow (domain forks with a three-way merge preview);
+- the saga library for multi-log workflows;
 - branch switchers;
 - the Git remote and `chronolog/source`;
 - outbound connections (Tier A);
@@ -961,7 +1110,7 @@ Team authority is entirely the Team Home log's relations.
 | `executionEnvironment: 'on-log'` | a domain's closed environment, now covering authority imports |
 | `createSessionEffects` release | release from a `prefix` capture in the same domain |
 | `chronological`, `order-key`, `append-only`, `derive`, `proposalOrder` interpreters | domain order: `authored`, `arrival`, or a pinned order program |
-| `ApplicationSpace` and joint settlement | unchanged |
+| `ApplicationSpace` and joint settlement | `ApplicationSpace` unchanged; joint facts over a shared clock (section 8.6) |
 | atomic control and application changes in one op | one fact with command and assertion parts; conditional assertions where an outcome must hold |
 | `$authority` grants, carry, controller rotation | grants and rules; controller rotation is root rotation under a threshold rule |
 | host attestation and auto-admission by online members | `attest` facts plus self-admission |
@@ -971,10 +1120,16 @@ Team authority is entirely the Team Home log's relations.
 | rotation on removal, rotation debt, minimum write epoch | a removal rule requiring rotation; ingress check by epoch |
 | `$publications` releases, routes, read rules, retain | `release` and `route` registers; `servable` and read rules (`service`-enforced); retention facts |
 | private releases, confidential branches | labelled registers; ciphertext content |
-| `$forks` | notices and inclusion grants; bootstrap derivations |
+| `$forks` | notices and inclusion grants; bootstrap claims; following as import rules |
+| page forks, tryouts, `simulate`, `forkSql`, template instances | one fork primitive: scope, lifetime, following (section 8.4) |
+| `followParent`, `followObservation` bridges | import rules plus subscriptions |
+| cherry-pick, `mergeFork`, `includeHistory` | provenance import, union merge, state merge (section 8.5) |
+| upstream template upgrades | following the upstream's code domain |
 | `$builders`, claims, challenges, sanctions | `claim` capabilities, challenge facts, sanction revocations |
 | `$retention` | retention facts |
-| `$mounts`, observations, verified sharing, witnesses, outbox | views at cuts with evidence; import rules |
+| `$mounts`, observations, `$exports`, verified sharing, witnesses | view and relation imports at settled positions, with lookup, replay or proof evidence |
+| outbox sender program, batches, `outbox-opening/v2` | effect imports into an inbox domain |
+| `$authority` delegation | relation imports (section 8.2) |
 | snapshots, checkpoints, replay formats | derivations and claims |
 | coverage records, included-set digests | prolly-tree set roots |
 | sync-v3, mailbox, host-sync coverage | one protocol (section 11): sequenced catch-up plus Negentropy |
@@ -1019,6 +1174,9 @@ happens in workstreams on new packages, which switch over together.
    - **j. Consensus:** settlement contracts and statements with prolly deltas, links and
      co-settlement; the sequencer contract and its takeover clause; drivers and engines adapted to
      the new statement; fresh reads; effect release.
+   - **k. Imports and forks:** export and import rules; lookup, replay and proof evidence; cross-log
+     links; push delivery; the fork primitive with O(1) creation, domain forks and inherited
+     epochs; the three merge modes; joint facts and the saga library; template following.
 4. **The cut.** Agree a freeze window with concurrent work in the affected modules. Switch every
    repository in one change. Storage cuts over in place: fresh D1, new Durable Object class names.
    The acceptance suite and performance gates must pass.
@@ -1055,6 +1213,17 @@ happens in workstreams on new packages, which switch over together.
   assertions at different positions, so `can` can differ between domains for a while. That is
   correct, but it must be visible in answers and UIs, and divergence beyond position must be
   treated as equivocation.
+- **Fork-family targets.** Union merge changes what a fact signs. It must be fixed in the
+  specification before the cut, together with the rules that stop a fact authored for one fork
+  being admitted where its author did not intend; changing it later is a ruleset transition.
+- **Selective disclosure trust.** Lookup proofs trust whoever claimed the source's state root.
+  Import answers must name that principal, and closed-environment domains must refuse roots their
+  rules do not accept.
+- **O(1) forks and retention.** Children reference parent content, so retention must follow
+  references across logs; deleting or expiring a parent must not strand its forks.
+- **Joint facts.** Two logs sharing a clock share its failure modes: a takeover in the shared
+  contract affects both, and each log's rules must agree on how to treat a joint fact one of them
+  rejects.
 - **Domain isolation.** Non-default domains read only authority and their own topics. Applications
   that want a settled ledger to read open data must pass it in through effects or settled imports.
 - **View freshness and conditional assertions.** View-backed authority outside the fold, and
