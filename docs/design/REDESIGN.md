@@ -38,7 +38,7 @@ choice that a log can harden or remove.
 
 ### 1.2 Capabilities that must translate
 
-Section 12 maps each of these to its new home. The acceptance suite (section 13) turns the list
+Section 12.5 maps each of these to its new home. The acceptance suite (section 13) turns the list
 into end-to-end tests before the cut.
 
 - **Execution:**
@@ -116,6 +116,9 @@ The architecture follows from this:
 - **Keep folds for application state** (section 6), with views as their read interface.
 - **Use derivations to move results down the ladder** (section 7): a claim turns an expensive
   fold or view result into a cheap set fact.
+- **Pin semantics, take implementations off the shelf** (section 12.1): whatever defines meaning is
+  pinned on-log; where a proven engine, algorithm or protocol fits, we adopt it rather than write
+  our own, and native jets keep the hot paths fast.
 
 ## 3. Facts, labels and content
 
@@ -124,6 +127,12 @@ The architecture follows from this:
 Content is bytes named by hash, with typed links: one Merkle object model. Programs, rule sets,
 state pages, trees, blobs, derivation records and outputs are content. Content carries no
 authority.
+
+**Sets of facts** (a cut's coverage, a partition's admitted commands, the assertion set) are
+stored as **prolly trees**: content-defined, history-independent Merkle search trees. The same
+set has the same root whatever order its members arrived in, so roots computed by different
+peers, indexers and sequencers are directly comparable, and two sets diff in time proportional to
+their difference. Ordered state (SQLite pages, fold outputs) keeps its own structures.
 
 ### 3.2 Facts
 
@@ -184,6 +193,11 @@ Nothing that defines meaning is hardwired:
     **rewrap derivation** for retained ciphertext.
   - Suite floors are seals, so a principal who can rebind a suite cannot downgrade it.
   - Old suites stay addressable, so history written under them stays verifiable.
+  - Two group-key suites ship at the cut: today's **Key-Tagged TreeKEM** (flat and tree
+    distribution, ML-KEM-768), and **MLS** (RFC 9420) through **OpenMLS** compiled to pure WASM.
+    MLS needs a delivery service that orders handshake commits; the sequencer clock is exactly
+    that. MLS becomes the default suite for groups once a post-quantum MLS ciphersuite is
+    standardized and qualified; until then TreeKEM is the default and MLS is opt-in.
 - **The kernel ruleset** (fact codec, flow rule, fuel schedule, Datalog semantics) is pinned by
   hash at genesis. A governed **transition** assertion moves the log to a new ruleset at a clock
   position. Verifiers keep old rulesets as content, so history is checked under the rules it was
@@ -304,7 +318,8 @@ all written in one language: **Datalog** with:
 - clock comparisons;
 - a small set of pure builtins (`attests(issuer, payload)`, `derives(drv, output)`, caveat checks).
 
-It is close to Biscuit's authorization language, with Zanzibar-style relation tuples as the data
+Its **surface syntax follows Biscuit's** authorization language (facts, rules, checks, with
+explicit scoping of whose facts a rule trusts), with Zanzibar-style relation tuples as the data
 model. Its useful properties:
 
 - it always terminates;
@@ -338,7 +353,34 @@ For the rare policy that Datalog cannot express, a rule may call a **predicate p
 pure and fueled. The authority marks every answer that depended on one, so a service can refuse
 to evaluate them, or charge for them.
 
-### 5.2 One query
+### 5.2 The evaluator: Datalog compiled to SQL on SQLite-CAS
+
+The authority does not bring a new engine to the trust root. It runs on the deterministic,
+fuel-metered, Merkle-paged **SQLite-CAS** that already executes application SQL:
+
+- **Relations are SQLite tables**, base relations filled from assertions, derived relations
+  maintained by rules. View-exported application relations (section 6.2) are tables of the same
+  kind, so "SQL extends the authority" is literal: the same storage, indexes and proofs.
+- **A pinned compiler** turns a rule set into SQL: one statement per rule and stratum,
+  `NOT EXISTS` for stratified negation, `GROUP BY` for stratified aggregation, recursive CTEs for
+  linear recursion, and a semi-naive fixpoint driver for non-linear recursion.
+- **Incremental maintenance follows DBSP**: relations are Z-sets (rows with integer weights), each
+  rule has a derived delta query, and a new or retracted fact propagates as weighted deltas.
+  Retraction under the author clock is therefore the same operation as insertion, with negative
+  weight.
+- **Provenance** is recorded by the compiled rules: each derived row stores the hashes of the rows
+  that derived it (one derivation per row, chosen deterministically), which is exactly what a proof
+  needs.
+- **Fuel** covers the whole evaluation, because it is SQLite work.
+- **Native jet:** the standard rule sets (the admission presets, history admission kinds, publishing
+  and builder rules) also compile ahead of time to Rust with **Ascent**, built to pure WASM and
+  native code, equivalence-tested against the SQL path. The service and thin clients use the jet
+  for the common case; any rule set the jet does not cover runs on the SQL path.
+
+A small reference interpreter, written directly from the specification, checks both paths in
+differential tests on generated rule sets and fact histories.
+
+### 5.3 One query
 
 Every check uses one query:
 
@@ -364,7 +406,7 @@ Each answer carries:
 Making enforcement explicit is a privacy feature. The Paranoid preset refuses every
 `service`-enforced path.
 
-### 5.3 Proofs for thin clients and other logs
+### 5.4 Proofs for thin clients and other logs
 
 An authority answer at position N can be checked without history:
 
@@ -373,14 +415,17 @@ An authority answer at position N can be checked without history:
    N"), against Merkle-indexed relations.
 3. An **authority root** at N, claimed by an `index` principal the verifier trusts.
 
-Relations are indexed by key, for example `revoke` by grant hash, so absence proofs are
-logarithmic. A membership proof is a few kilobytes.
+Relations are SQLite tables with indexes on the keys proofs need, for example `revoke` by grant
+hash. A lookup's visited B-tree pages are Merkle nodes, so they **are** the inclusion or absence
+proof, and the authority root is the database root. A membership proof is a few 4 KiB pages.
+Page layout depends on insertion order, which the clock fixes, so every indexer evaluating the
+same positions computes the same root.
 
 **Trust is in the core model.** A thin client that checks a proof against an index root trusts
 the principal that claimed the root. That is the same trust a checkpoint asks for, and it is
 chosen by the client's own rules.
 
-### 5.4 Membership without anyone online
+### 5.5 Membership without anyone online
 
 Self-admission is the normal path:
 
@@ -410,7 +455,7 @@ in fact metadata, so the check is a lookup.
 Hardened admission is a rule-set choice: require a keyring box, require a member co-signature,
 or require M-of-N.
 
-### 5.5 Delegation across logs
+### 5.6 Delegation across logs
 
 A principal can be another log:
 
@@ -430,7 +475,7 @@ That covers:
 Freshness is explicit: "as of the source's position N". A newer root that shows a revocation
 revises dependent capabilities. Sensitive rules can require a maximum staleness.
 
-### 5.6 Privacy of the authority graph
+### 5.7 Privacy of the authority graph
 
 Public assertions show the service who holds what, as public `$admission` does today. Any
 assertion can instead be labelled, and is then evaluated only by holders. The service enforces
@@ -445,7 +490,8 @@ Application state is folds, unchanged in substance:
 
 - reducers in QuickJS-NG or pure WASM;
 - SQLite-CAS with FTS5 and `sqlite-vec`;
-- the standard library;
+- the standard library, extended with **Automerge** (pure WASM) as a reducer package for rich
+  documents beyond `chronolog/text`;
 - fuel and stack limits;
 - effects with stable identities;
 - `simulate` and guarded preconditions.
@@ -538,7 +584,7 @@ Every cross-log interaction is a view read at a cut with evidence, or an asserti
 - **Observations and verified sharing:** the same, with coverage joins per source as today.
 - **Outbox:** a source fold emits an effect. The target imports it as a fact under a rule such
   as "accept `message` effects from `log:<source>`", with view evidence.
-- **Delegation:** imported authority relations (section 5.5).
+- **Delegation:** imported authority relations (section 5.6).
 - **Forks:**
   - A fork is a new log whose genesis names a bootstrap derivation over the parent's cut.
   - Following the parent is an import rule.
@@ -618,9 +664,13 @@ HTTP).
 
 **Set reconciliation:**
 
-- Range fingerprints, for peer-to-peer links, for a client's own unsequenced facts, and for logs
-  on the author clock.
+- For peer-to-peer links, a client's own unsequenced facts, and logs on the author clock.
+- The algorithm is **Negentropy** (range-based set reconciliation, specified, with existing JS,
+  C++ and Rust implementations), used as a library in the transport layer. It replaces sync-v3's
+  hand-written range fingerprints.
 - Ranges are keyed by position where one exists, and by hash otherwise.
+- Where both sides hold the prolly tree of a set (section 3.1), they can instead diff the trees
+  directly, which is cheaper for large, mostly equal sets.
 
 **Live push** with per-link de-duplication, as today. Retention receipts become set assertions.
 
@@ -664,7 +714,35 @@ against today's numbers in Chronolog's `PERFORMANCE.md`:
 
 ## 12. The kernel, the service and packages
 
-### 12.1 The kernel
+### 12.1 Building blocks we adopt
+
+The rule: **pin whatever defines meaning; take implementations off the shelf where a proven one
+fits.** Anything compiled to deterministic pure WASM can be pinned on-log and runs under
+`chronolog:wasm`, with fuel metering, NaN canonicalization and the stack cap added
+automatically. Things that only move bytes do not define meaning and stay ordinary libraries.
+
+| Need | Building block | Role | On-log? |
+| --- | --- | --- | --- |
+| authority syntax | **Biscuit** language design | surface syntax for rules, facts and checks | the compiler is pinned |
+| authority evaluation | **SQLite-CAS** (ours) | storage, evaluation, fuel, proofs | yes |
+| incremental maintenance | **DBSP** theory (Z-sets) | delta propagation with retraction | yes, in the compiler |
+| authority jet | **Ascent** (Rust Datalog) | native and WASM jets for standard rule sets | yes, as a pinned jet |
+| policy semantics | **Cedar**-style formal specification | precise, checkable semantics for the language | specification |
+| fact sets and coverage | **prolly trees** | history-independent set roots and diffs | yes |
+| set reconciliation | **Negentropy** | sync over unsequenced sets | no (transport) |
+| group keys | **OpenMLS** (MLS, RFC 9420) | second group-key suite, sequenced by the clock | yes, as a pinned suite |
+| rich documents | **Automerge** | reducer package | yes, as a package |
+
+**Requirements for pinning any third-party WASM:**
+
+- built reproducibly, as a build derivation with builder claims, so the pinned hash can be checked;
+- no threads, no SIMD, no imports for time, randomness or I/O;
+- deterministic hashing (Rust's default `HashMap` seeds randomly; use a fixed hasher);
+- a declared memory maximum and deterministic allocator growth;
+- floating point only where NaN canonicalization makes it deterministic;
+- an equivalence test suite against the specification or the module it replaces.
+
+### 12.2 The kernel
 
 The kernel is:
 
@@ -672,7 +750,8 @@ The kernel is:
 - signature checks through pinned suites;
 - the flow rule;
 - the clock interface;
-- the Datalog evaluator (incremental, with provenance and a native jet);
+- the Datalog compiler and fixpoint driver over SQLite-CAS (incremental, with provenance and an
+  Ascent jet);
 - the fold engine (VM hosting, fuel, rewind and replay);
 - the view interface;
 - derivation evaluation.
@@ -680,7 +759,7 @@ The kernel is:
 Everything with a `$` today becomes relations, rule sets or standard programs. The target is under
 8,000 lines, excluding the VMs and SQLite.
 
-### 12.2 The service
+### 12.3 The service
 
 The Tendriller server splits by role. Every part is application-neutral and holds on-log
 capabilities, not special powers:
@@ -695,7 +774,7 @@ capabilities, not special powers:
 
 Hosted MCP remains a host-trusted participant: opt-in, and never described as blind.
 
-### 12.3 Packages
+### 12.4 Packages
 
 Packages built on the session API, with no server code of their own:
 
@@ -709,7 +788,7 @@ Packages built on the session API, with no server code of their own:
 
 Team authority is entirely the Team Home log's relations.
 
-### 12.4 Translation table
+### 12.5 Translation table
 
 | Today | New home |
 | --- | --- |
@@ -725,7 +804,7 @@ Team authority is entirely the Team Home log's relations.
 | `$authority` grants, carry, controller rotation | grants and rules; controller rotation is root rotation under a threshold rule |
 | host attestation and auto-admission by online members | `attest` facts plus self-admission |
 | keyrings, Personal Home recovery, invitation capsules | pre-sealed boxes plus grants |
-| `$keys` groups, epochs, lockboxes, TreeKEM DAGs | group and box facts; DAG nodes are content |
+| `$keys` groups, epochs, lockboxes, TreeKEM DAGs | group and box facts; DAG nodes are content; MLS as a second suite |
 | member policies, declared groups, private groups | rules and facts under the group's label |
 | rotation on removal, rotation debt, minimum write epoch | a removal rule requiring rotation; ingress check by epoch |
 | `$publications` releases, routes, read rules, retain | `release` and `route` registers; `servable` and read rules (`service`-enforced); retention facts |
@@ -735,7 +814,8 @@ Team authority is entirely the Team Home log's relations.
 | `$retention` | retention facts |
 | `$mounts`, observations, verified sharing, witnesses, outbox | views at cuts with evidence; import rules |
 | snapshots, checkpoints, replay formats | derivations and claims |
-| sync-v3, mailbox, host-sync coverage | one protocol (section 11) |
+| coverage records, included-set digests | prolly-tree set roots |
+| sync-v3, mailbox, host-sync coverage | one protocol (section 11): sequenced catch-up plus Negentropy |
 | `blindHostMode`, control replay, control snapshots | removed: a zero-key participant under the flow rule |
 | `ctx.can`, `chronolog_can`, host role checks | one `can` |
 | quotas (`chronolog/quotas`) | Datalog rate windows over positions, enforceable at ingress |
@@ -752,23 +832,31 @@ happens in workstreams on new packages, which switch over together.
    level, so they survive the API change. Record the performance baselines from section 11.4.
 2. **Specification.** A short formal model of facts, labels, the three classes, clocks, the
    Datalog semantics with stratification, and the flow rule. Extend the TLA+ model to clocks and
-   the fold. Write the Datalog semantics precisely enough for a second implementation.
+   the fold. Write the Datalog semantics in the style of Cedar's specification, precisely enough
+   that the reference interpreter, the SQL compiler and the Ascent jet can be tested against it.
 3. **Workstreams, developed side by side in new packages:**
    - **a. Kernel:** codecs, the flow rule, clocks, the fold engine, views.
-   - **b. Authority:** the Datalog evaluator with provenance and incremental maintenance; Merkle
-     relation indexes; proofs; rule sets for every current preset and admission kind.
-   - **c. Derivations:** records, claims, verification rules, the checkpoint ladder.
-   - **d. Sync:** sequenced catch-up, reconciliation, one-round-trip boot.
+   - **b. Authority:** the Biscuit-style language; the reference interpreter; the Datalog-to-SQL
+     compiler with DBSP-style deltas and provenance; relation indexes and proofs; the Ascent jet;
+     rule sets for every current preset and admission kind.
+   - **c. Derivations:** records, claims, verification rules, the checkpoint ladder; prolly-tree
+     set roots for coverage.
+   - **d. Sync:** sequenced catch-up, Negentropy reconciliation, prolly-tree diffs, one-round-trip
+     boot.
    - **e. Session:** the application session API over a–d; browser and native owners.
    - **f. Service:** the role split; sequencer, index and store as capability holders;
      notifications.
    - **g. Tendriller:** packages, templates, CLI, kit; contrib cookbooks and templates.
-   - **h. Cryptography:** suites as pinned modules with jets; rewrap; ruleset transitions.
+   - **h. Cryptography:** suites as pinned modules with jets; rewrap; ruleset transitions; the
+     OpenMLS suite.
+   - **i. Building blocks:** reproducible pure-WASM builds of Ascent jets, OpenMLS and Automerge
+     with builder claims; the determinism checks of section 12.1.
 4. **The cut.** Agree a freeze window with concurrent work in the affected modules. Switch every
    repository in one change. Storage cuts over in place: fresh D1, new Durable Object class names.
    The acceptance suite and performance gates must pass.
-5. **After the cut, optionally:** a second kernel implementation (Rust/WASM) of the Datalog
-   evaluator and fold engine, differentially tested on generated histories.
+5. **After the cut:** make MLS the default group suite once a post-quantum MLS ciphersuite is
+   qualified; optionally, a second implementation (Rust/WASM) of the fold engine, differentially
+   tested on generated histories, alongside the Ascent jet that already covers the authority.
 
 ## 14. Risks and open questions
 
@@ -777,11 +865,20 @@ happens in workstreams on new packages, which switch over together.
   - aggregation over large relations at ingress rates;
   - which custom admission hooks still need predicate programs.
   Write every current preset as rules early, so the gaps appear first.
-- **Incremental maintenance under revision.** Under the author clock, late facts retract
-  conclusions. The evaluator needs efficient retraction (counting or provenance-based) as well as
-  semi-naive addition.
-- **Relation index layout.** Absence proofs depend on key layout. Fix it in the specification,
-  because changing it later is a ruleset transition.
+- **SQL as the Datalog substrate.** Recursive CTEs handle only linear recursion; non-linear rules
+  go through the fixpoint driver, which costs more statements per iteration. Provenance columns add
+  storage. Measure both on the standard rule sets early, and keep the Ascent jet as the fast path.
+- **Incremental maintenance under revision.** DBSP-style weighted deltas make retraction uniform,
+  but recursive rules under retraction need care (counting is not enough for recursion; delete
+  and rederive, or DBSP's nested circuits). The reference interpreter checks every case.
+- **Relation index layout.** Absence proofs depend on the indexed keys and on SQLite's page layout.
+  Fix both in the specification, because changing them later is a ruleset transition.
+- **Third-party WASM.** Ascent output, OpenMLS and Automerge must pass the determinism requirements
+  of section 12.1. A dependency that later adds SIMD or a randomized hasher must fail the build, not
+  the log.
+- **MLS fit.** MLS assumes members process commits in order and handles offline members with
+  external commits; our offline-first model leans on watermarks to bound how long a member can
+  lag. Post-quantum MLS ciphersuites are not yet standardized, so MLS stays opt-in at the cut.
 - **Sequencer failure and equivocation.** Handover rules must avoid split-brain when the primary
   returns. Equivocation evidence must reach clients that only talk to the equivocating sequencer.
 - **View freshness and conditional assertions.** View-backed authority outside the fold, and
