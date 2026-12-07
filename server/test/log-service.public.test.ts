@@ -20,7 +20,9 @@ import {
   type LogServiceApi,
   LogApplicationSession,
   MemoryBytesStore,
+  QuickJsSandbox,
 } from '@chronolog/peer-session/log-service';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { signHostRequest } from '@chronolog/peer-session';
 import { doLogSqlRunner } from '../src/log-service';
 import { api, create, inDO, req, type Handle } from './helpers';
@@ -216,7 +218,9 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(await (await req(`${logBase(h)}/assets`, asJson({ have: [hash] }))).json()).toEqual({ missing: [] });
     // A visitor does not upload release files
     expect((await req(`${logBase(h)}/assets`, { ...asJson({ have: [hash] }), anonymous: true })).status).toBe(401);
-    const app = await LogApplicationSession.open({ genesis, identity: owner, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0 });
+    const app = await LogApplicationSession.open({ genesis, identity: owner, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0,
+      // Inside workerd the sandbox takes the bundled module (it cannot fetch one by URL)
+      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
     try {
       await app.publishRelease({ treeRoot: `cas:sha256-${'a'.repeat(64)}`, entry: 'index.html', files: { 'index.html': { hash, size: html.byteLength, type: 'text/html' } } });
       const page = await req(h.page_url);
