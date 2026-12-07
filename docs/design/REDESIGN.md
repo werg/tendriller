@@ -95,9 +95,18 @@ of three classes:
 | **Registers** | keyed and non-monotone: latest wins, or revocable | revocations, releases, routes, program bindings, policy settings, rate windows | the facts and **a clock** |
 | **Folds** | the next value depends on a computed prior value | balances, SQL with constraints, CRDT documents, every application reducer | the facts, a clock, code, prior state, keys |
 
-With a clock, a register's value at position N is **final** once every fact up to N is known.
-Sets and registers together are cheap: they need an index, never a VM and never a rollback. Only
-folds need state.
+Only sets are CALM in the strict sense. Registers, revocations, and Datalog negation and
+aggregates are not monotone. They become cheap because a **clock** fixes them: with a clock,
+a register's value at position N is **final** once every fact up to N is known. Coordination is
+paid once, by whoever runs the clock, instead of on every evaluation. A thin-client proof of
+absence ("not revoked") likewise needs a root at some position: one coordination point, chosen
+by the verifier's rules. Under the author clock (peer-to-peer, Paranoid), registers stay
+revisable, which is correct but not free.
+
+So the fast path is **CALM for sets, plus one clock for everything non-monotone**. Sets and
+registers together need an index, never a VM, and, given a clock, never a rollback. Only folds
+need state. Folds keep a total temporal order per partition, so stateful application code keeps
+today's ergonomics (section 6).
 
 The architecture follows from this:
 
@@ -127,9 +136,25 @@ A fact is a signed, immutable statement by a principal. It is itself content. Ev
   - an **assertion** for the authority: a relation and a tuple.
 
 A fact may carry both kinds of part. A Git push that publishes, for example, carries a commit
-command and a release assertion. **Assertion parts never depend on command outcomes.** Commands
-depend on assertions, and never the other way round, except through views at certified cuts
-(section 6.3). This keeps the authority evaluable without any fold.
+command and a release assertion.
+
+**Plain assertion parts never depend on command outcomes.** Commands depend on assertions, and
+never the other way round, except through views at certified cuts (section 6.3). This keeps the
+authority evaluable without any fold.
+
+When a statement must hold only if a command succeeds ("this release counts only if this commit
+was accepted"), it is a **conditional assertion**: it names the command part (by fact and part
+index) whose accepted outcome it requires. Conditional assertions form a slower class:
+
+- They enter the authority only once a certified cut of that command's partition shows the
+  outcome. Until then they are pending, and `can` answers that depend on them say so.
+- A service can evaluate them as soon as it accepts a claim for that cut, without holding keys.
+- They live on the fold's timescale: their lag is the checkpoint interval of that partition.
+
+The alternative for the same need is a fold-computed register exported through a view (for
+example, a `published` table in the source repository's SQL), read by rules at the last certified
+cut. Both are offered. Anything conditioned on a command outcome is explicitly slower than plain
+assertions.
 
 ### 3.3 Labels and encryption
 
@@ -172,29 +197,69 @@ cover every case:
 
 | Clock | Positions come from | Answers are | Used for |
 | --- | --- | --- | --- |
-| **Sequencer** | a principal (or ordered set of principals) the log grants the `sequence` capability | final at each position | the Tendriller default; any self-hosted service or device |
+| **Sequencer** | a principal (or ordered set of principals) the log grants the `sequence` capability | assertions final at each position; folds final below the watermark (section 4.2) | the Tendriller default; any self-hosted service or device |
 | **Author** | author time, ordered by `(authorTime, author, factId)` | revisable when a late earlier fact arrives | peer-to-peer and Paranoid logs |
 | **Committee** | threshold certificates from a committee (Raft, Tendermint) | final per certified height | settled partitions |
 
-### 4.1 Sequencing receipts
+### 4.1 Sequencing receipts and watermarks
 
 A sequencer issues **sequence segments**: signed assertions of the form
 
 ```text
-segment(log, from, to, previousRoot, root, time)
+segment(log, from, to, previousRoot, root, time, watermark, links)
 ```
 
-`root` is a Merkle root over the fact hashes at positions `from` to `to`, chained to the previous
-segment.
+- `root` is a Merkle root over the fact hashes at positions `from` to `to`, chained to the
+  previous segment.
+- `time` is the sequencer's clock reading. It is a trusted time for rules that want one:
+  attestation freshness, expiry and rate windows.
+- `watermark` is an author time W with the promise: **no fact authored before W will be accepted
+  after this segment.**
+- `links` names the latest segment of each other clock this sequencer has seen (section 4.3).
 
-- Segments are ordinary assertions, so they sync, index and verify like everything else.
-- Clients compare roots. Two segments for the same position with different roots are
-  **equivocation evidence**, which is itself an assertion. The log's rules can revoke the
-  sequencer for it automatically.
-- The sequencer's `time` is a trusted clock reading for rules that want one: attestation
-  freshness, expiry and rate windows.
+Segments are ordinary assertions, so they sync, index and verify like everything else. Clients
+compare roots. Two segments for the same position with different roots are **equivocation
+evidence**, which is itself an assertion. The log's rules can revoke the sequencer for it
+automatically.
 
-### 4.2 Several services, failover and self-hosting
+### 4.2 Fold order under a sequencer: authored order with watermarks
+
+A sequencer gives positions; it does not by default change the order folds see. Each partition
+declares its **fold order**:
+
+- **`authored`** (the default): commands are ordered by `(authorTime, author, factId)`, exactly as
+  today. The sequencer's watermark W makes everything authored before W **final**: no rewind can
+  reach below it. A fact that arrives with an author time below the current watermark is
+  rejected, or, if the log's rules say so, **clamped**: ordered at W with its original author time
+  kept for display. Above the watermark, a late earlier fact rewinds the suffix, as today.
+- **`arrival`**: commands are ordered by sequencer position. Nothing ever rewinds after
+  sequencing. Two offline devices' edits are ordered by when they reconnect. Suits queues, logs
+  and workflows that want arrival semantics.
+
+The default keeps the developer ergonomics of a total chronological order while giving the speed
+and finality of a sequencer. The watermark lag (how far W trails the sequencer's time) is a log
+setting: a short lag gives fast finality but rejects or clamps more offline work; a long lag
+accepts more offline work but keeps a longer revisable window.
+
+### 4.3 Several clocks in one log
+
+A log may use different clocks for different partitions: a team's private partition on its own
+sequencer, the public partition on the hosted service, a settled partition on a committee. Their
+order across partitions is defined by **links**, not assumed:
+
+- Every segment (and every committee certificate) names the latest segment of the **authority
+  clock** it has seen: the clock that sequences public assertions.
+- A command reads the authority at the authority position linked from the segment that sequenced
+  it. Its `can` answers are therefore deterministic, even though the two clocks run independently.
+- Within a partition, order is total. Across partitions, order is the partial order the links
+  define. The flow rule already prevents a fold from reading another group, so the only
+  cross-partition order a fold depends on is `public` (authority and public state) before each
+  group, which links provide.
+
+A log on a single sequencer, the Tendriller default, has one clock and one total order over
+everything; links are trivial.
+
+### 4.4 Several services, failover and self-hosting
 
 Service roles are capabilities granted on-log, not properties of a server:
 
@@ -218,12 +283,14 @@ the hosted service, a home server, an agent, or a member's always-on device. Cli
 whose claims to accept through ordinary rules. The hosted service is the default holder, not a
 special case in the code.
 
-### 4.3 Offline and provisional answers
+### 4.5 Offline and provisional answers
 
-Offline authoring is unchanged. A device signs, evaluates locally under the author clock and
-shows the result as provisional. When the sequencer assigns a position, the answer becomes final.
-If it differs, the fold rewinds as it does today. The UI shows the same "provisional" and
-"accepted" states it shows today, with sharper meanings.
+Offline authoring is unchanged. A device signs, evaluates locally in authored order and shows the
+result as provisional. An outcome becomes final when the watermark passes its author time (under
+`authored` order) or when the sequencer assigns it a position (under `arrival` order). If the
+final order differs from the local one, the fold rewinds as it does today. The UI shows the same
+"provisional" and "accepted" states it shows today, with sharper meanings: provisional means
+"above the watermark".
 
 ## 5. One authority, in Datalog
 
@@ -331,8 +398,10 @@ Self-admission is the normal path:
    today, minus the admission round trip.
 
 **Removal** at position M is final at M. The sequencer rejects the device's later facts **at
-ingress** and closes its connections. A removed device's offline work that arrives after M is
-rejected; that is the default under a sequencer clock.
+ingress** and closes its connections. Authority is evaluated at the sequencer position, so a
+removed device's offline work that arrives after M is rejected even if it was authored earlier.
+That is the default under a sequencer clock; a log that wants to honour such work can instead
+authorize commands at their author time, provided it is above the watermark.
 
 **Rotation:** a removal rule requires a rotation assertion from a key holder. Until it exists,
 the sequencer rejects writes to the affected groups under the exposed epoch. The epoch is visible
@@ -381,8 +450,12 @@ Application state is folds, unchanged in substance:
 - effects with stable identities;
 - `simulate` and guarded preconditions.
 
-A partition's fold consumes its commands in clock order. It reads program bindings from the
-authority at each command's position.
+A partition's fold consumes its commands in a **total order**: by default authored order with
+the sequencer's watermark for finality, or arrival order where the partition chooses it
+(section 4.2). Application code therefore keeps a single, chronological sequence to reason
+about, with rewind, `simulate` and preconditions working as today. The fold reads program
+bindings and `can` answers from the authority at the position linked to each command
+(section 4.3).
 
 ### 6.2 Views
 
@@ -565,14 +638,17 @@ State pages load lazily.
 
 ### 11.3 Late earlier facts
 
-A checkpoint covers a range of **positions**, not a time prefix. Under the author clock, a fact
-that arrives late with an early author time lands after the checkpoint and is replayed:
+A checkpoint covers a range of **positions**, not a time prefix. A fact that arrives late with
+an early author time lands after the checkpoint:
 
-- If it orders before the checkpoint's tail, the client rewinds to an earlier checkpoint.
-- `index` principals keep a **ladder** of checkpoints, roughly logarithmically spaced, so a rewind
-  costs one more fetch.
-
-Under a sequencer clock, this case does not arise: the clock position is the order.
+- **Under `authored` order with a sequencer,** the fact is either above the watermark, and the
+  rewind stays inside the revisable window above the newest final checkpoint, or below it, and is
+  rejected or clamped. Checkpoints taken at the watermark are never rewound past. This is the
+  average case, and it costs nothing extra.
+- **Under `arrival` order,** the position is the order, so nothing is rewound.
+- **Under the author clock** (no watermark), the fact may order before the checkpoint's tail, and
+  the client rewinds to an earlier checkpoint. `index` principals keep a **ladder** of
+  checkpoints, roughly logarithmically spaced, so a rewind costs one more fetch.
 
 ### 11.4 Performance gates
 
@@ -644,6 +720,8 @@ Team authority is entirely the Team Home log's relations.
 | `$admission` signal rules | `can(P, signal, topic)` |
 | `$admission.schedule` (history admission) | selection rules over evidence relations, which decide the admitted cut |
 | `$admission.activateConsensus` | a clock transition to a committee clock for a partition |
+| `chronological` interpretation, `proposalOrder` | `authored` fold order with sequencer watermarks; `arrival` order; committee order |
+| atomic control and application changes in one op | one fact with command and assertion parts; conditional assertions where an outcome must hold |
 | `$authority` grants, carry, controller rotation | grants and rules; controller rotation is root rotation under a threshold rule |
 | host attestation and auto-admission by online members | `attest` facts plus self-admission |
 | keyrings, Personal Home recovery, invitation capsules | pre-sealed boxes plus grants |
@@ -706,8 +784,15 @@ happens in workstreams on new packages, which switch over together.
   because changing it later is a ruleset transition.
 - **Sequencer failure and equivocation.** Handover rules must avoid split-brain when the primary
   returns. Equivocation evidence must reach clients that only talk to the equivocating sequencer.
-- **View freshness.** View-backed authority outside the fold lags by up to a checkpoint
-  interval. Applications must see that lag, and rules must be able to bound it.
+- **View freshness and conditional assertions.** View-backed authority outside the fold, and
+  conditional assertions, lag by up to a checkpoint interval of the partition they depend on.
+  Applications must see that lag, and rules must be able to bound it.
+- **Watermark tuning.** The watermark lag trades fast finality against rejected or clamped
+  offline work. The default needs measuring on real usage, and the UI must explain a clamped or
+  rejected offline edit clearly.
+- **Clock links.** A sequencer that links a stale authority segment delays revocations for its
+  partition. Rules should bound link staleness, and the authority sequencer's segments must reach
+  every other sequencer promptly.
 - **Notification honesty.** Intent notices are checked by recipients, not the deliverer. A
   malicious sender can still produce wrong tags that recipients only detect after waking.
   Rate-limit rules bound the damage.
