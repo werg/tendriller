@@ -1,358 +1,627 @@
-# Redesign brief: a small kernel, two kinds of facts, one authority system
+# Redesign brief: facts, clocks, a Datalog authority, and a small kernel
 
-> Status: proposal (2026-12-07). Scope: `chronolog`, `tendriller`, `tendriller-contrib`.
-> Pre-publication: breaking changes, no compatibility aliases, storage cut over in place.
+> Status: committed direction (2026-12-07). Scope: `chronolog`, `tendriller`, `tendriller-contrib`.
+> Pre-publication: breaking changes, no compatibility aliases, storage cut over in place,
+> delivered as **one cut**.
 
-## 1. What this is for
+## 1. Purpose and promises
 
-Chronolog and Tendriller already do something unusual: sovereign, end-to-end encrypted,
-local-first applications whose rules (code, membership, privacy, consensus) live on the log
-itself, hosted by a server that cannot read them. The capabilities are right. The construction
-has accreted: about 55k lines in `materializer` and `peer-session`, about 42k in the Tendriller
-server, a dozen control topics with special cases, three snapshot formats, two exporters, and a
-`blindHostMode` flag that changes kernel behaviour.
+Chronolog and Tendriller already provide sovereign, end-to-end encrypted, local-first
+applications whose rules (code, membership, privacy, consensus) live on the log, served by a host
+that cannot read them. The capabilities are right. The construction has accreted:
 
-This brief keeps every user-facing promise and every on-log capability, and rebuilds the
-construction around a few primitives. It is deliberately not cautious about the current
-structure: nothing stays because it exists. It is careful about what users and applications
-rely on.
+- every control fact goes through an ordered VM fold;
+- the blind host replays that fold;
+- authority is spread over a dozen mechanisms;
+- three snapshot formats and two exporters exist;
+- a `blindHostMode` flag changes kernel behaviour.
 
-### 1.1 What must not get worse
+This brief rebuilds the construction from first principles. It keeps every user-facing promise
+and every on-log capability. It keeps nothing just because it exists today.
 
-| Expectation | Today | Required after |
-| --- | --- | --- |
-| Boot | genesis + control state in 1 RTT | 1 RTT, including the best acceptable checkpoint |
-| Device enrollment | 1 RTT with a fresh proof | 1 RTT, **with no member online** |
-| Login | OAuth sign-in, passkeys, recovery, Personal Home | same flows |
-| Offline authoring | sign and materialize before any I/O | unchanged |
-| Catch-up | snapshot bootstrap, then replay | checkpoint in the boot reply; reconcile only the suffix |
-| Control op cost | O(change) | O(change), and the host evaluates it without a VM fold |
-| Privacy | per-group encryption; blind host; paranoid mode | unchanged or stronger |
-| Sovereignty | each log chooses admission, keys, consensus, seals, code | unchanged; more of it becomes explicit and composable |
+**Speedy by default, super-secure by opt-in.** The default path trusts a blind service for
+availability, sequencing and time, never for content. Every step of that trust is an on-log
+choice that a log can harden or remove.
+
+### 1.1 Expectations that must hold
+
+| Expectation | Required |
+| --- | --- |
+| Boot | one round trip: genesis, an authority proof, and a checkpoint |
+| Device enrollment | one round trip, with no member online (self-admission) |
+| Login | OAuth sign-in, passkeys, recovery and Personal Home keep working as today |
+| Offline authoring | facts are signed and materialized locally before any network I/O |
+| Catch-up | O(new facts) from the newest checkpoint; lazy state pages |
+| Control cost | authority decisions are index lookups, never a VM fold |
+| Privacy | per-group encryption; the service holds no keys; Paranoid preset |
+| Sovereignty | each log chooses its admission, keys, clocks, consensus, seals, code and service providers |
 
 ### 1.2 Capabilities that must translate
 
-Every row of this table needs a home in the new design (section 9 gives each one). The phase-0
-acceptance suite (section 10) turns it into end-to-end tests before anything is deleted.
+Section 12 maps each of these to its new home. The acceptance suite (section 13) turns the list
+into end-to-end tests before the cut.
 
-- **Execution:** pinned reducers (QuickJS-NG, pure WASM), scoped packages, `@chronolog/pack`,
-  deterministic fuel and stack limits, `chronolog/sql` with RLS and user DDL, the standard
-  library (crdt, text, ledger, queue, votes, workflow, fs, audit, quotas, schema, guards), commands
-  and queries, `simulate`, guarded preconditions, effects with stable identities, outbox.
-- **Rules about rules:** `$reducers` upgrades and freezing, `$seals` (reducer pins, frozen and
-  append-only paths, private seals), templates and `planReducerSync`.
-- **Membership:** attested (OAuth), open, multisig and custom admission; roles and scopes;
-  invites; guardians and social recovery; passkey keyrings; Personal Home recovery; agent grants;
-  `$authority` grants with 1-hop and 2-hop cross-log delegation (Team Home, Personal Home);
-  paranoid mode; member expiry; revocation with rollback of invalidated work.
-- **Privacy:** key groups (flat, TreeKEM), declared groups by person and role, private groups,
-  row-level group boxes, padding and anonymous authors, rotation on removal and rotation debt,
-  peerless invitation capsules, encrypted attachments with retention, private releases and
-  confidential branches.
-- **History and consensus:** history admission schedules (seven kinds), checkpoints, partition
-  settlement with Raft and Tendermint engines, settled read views, finality, equivocation evidence.
-- **Derivations:** builds, publications, state and control snapshots, `$builders` claims,
-  challenges and sanctions, replay step proofs, witnesses, sequence proofs.
+- **Execution:**
+  - pinned reducers (QuickJS-NG, pure WASM), scoped packages and `@chronolog/pack`;
+  - deterministic fuel and stack limits;
+  - `chronolog/sql` with RLS and user DDL;
+  - the standard library: crdt, text, ledger, queue, votes, workflow, fs, audit, quotas, schema, guards;
+  - commands and queries, `simulate`, guarded preconditions;
+  - effects with stable identities, outbox.
+- **Rules about rules:** reducer upgrades and freezing, seals (bindings, frozen and append-only
+  paths, private seals), templates and reducer sync.
+- **Membership:**
+  - attested, open, multisig and custom admission;
+  - roles, scopes, invites, guardians and social recovery;
+  - passkey keyrings, Personal Home recovery, agent grants;
+  - cross-log delegation: Team Home and Personal Home, 1-hop and 2-hop;
+  - member expiry, revocation, Paranoid mode.
+- **Privacy:**
+  - key groups (flat and TreeKEM), declared groups by person and role, private groups,
+    row-level group boxes;
+  - padding and anonymous authors;
+  - rotation on removal and rotation debt;
+  - peerless invitation capsules;
+  - encrypted attachments with retention;
+  - private releases and confidential branches.
+- **History and consensus:**
+  - history admission (`open`, `signed-frontier`, `threshold-quorum`, `member-quorum`,
+    `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`, `pinnedFrontier`);
+  - checkpoints;
+  - partition settlement with Raft and Tendermint engines;
+  - settled read views, finality, equivocation evidence.
+- **Derivations:** builds, publications, snapshots, builder claims, challenges and sanctions,
+  replay step proofs, witnesses, sequence proofs.
 - **Cross-log:** mounts, observations with coverage joins, verified sharing, outbox messages,
   forks (open and closed, reviewed imports, merge), federated SQL.
-- **Publishing:** `$publications` releases, branch views with per-participant routing and read
-  rules, private releases, reserved path roots, the CAS mirror, Git source (`chronolog/source`).
-- **Live:** signals, presence, WebRTC media, tunnels.
+- **Publishing:**
+  - releases and branch views with per-participant routing and read rules;
+  - reserved path roots;
+  - private releases;
+  - the content mirror;
+  - Git source (`chronolog/source`) and the Git remote.
+- **Live:** signals, presence, WebRTC media, tunnels, notifications and agent wakeups.
 
-## 2. The model in one page
+## 2. The principle: classify meaning by what it needs
 
-There are three primitives and one evaluation rule.
+The **CALM theorem** (Consistency As Logical Monotonicity) says a computation can be evaluated
+consistently without coordination exactly when it is **monotone**: more facts only add
+conclusions. Anything non-monotone needs an order. Every piece of on-log meaning falls into one
+of three classes:
 
-1. **Content.** Bytes named by hash, with typed links (one Merkle object model). Programs,
-   inputs, state pages, trees, blobs and outputs are all content. Content carries no authority.
-2. **Facts.** Signed statements by a principal, each carrying a **label** (who may read it) and an
-   **author time**. There are exactly two kinds:
-   - **Commands** ask a program to change state. Their meaning depends on what ran before them,
-     so they are **sequenced**: selected, ordered and folded.
-   - **Assertions** state something: a grant, a revocation, a key box, a binding of a topic to a
-     program, a seal, a release, a claim about a derivation, a retention reference, a fork notice.
-     Their meaning depends only on **which** assertions exist and **when** they take effect, never
-     on delivery or fold order. They **accumulate**: they are a set, queried by time.
-3. **Programs.** Hash-pinned deterministic code (QuickJS-NG or pure WASM, metered by fuel), with
-   native **jets** recognized by hash and checked for equivalence against the program they replace.
+| Class | Meaning | Examples | Needs |
+| --- | --- | --- | --- |
+| **Sets** | monotone: facts only add conclusions | grants, key boxes, claims, retention references, notices, seals | the facts |
+| **Registers** | keyed and non-monotone: latest wins, or revocable | revocations, releases, routes, program bindings, policy settings, rate windows | the facts and **a clock** |
+| **Folds** | the next value depends on a computed prior value | balances, SQL with constraints, CRDT documents, every application reducer | the facts, a clock, code, prior state, keys |
 
-**Evaluation.** A log's meaning at a cut is:
+With a clock, a register's value at position N is **final** once every fact up to N is known.
+Sets and registers together are cheap: they need an index, never a VM and never a rollback. Only
+folds need state.
+
+The architecture follows from this:
+
+- **Make the clock an on-log object** (section 4), so registers are cheap for anyone.
+- **Express every set and register in one Datalog authority** (section 5), evaluated by anyone,
+  including a service that holds no keys.
+- **Keep folds for application state** (section 6), with views as their read interface.
+- **Use derivations to move results down the ladder** (section 7): a claim turns an expensive
+  fold or view result into a cheap set fact.
+
+## 3. Facts, labels and content
+
+### 3.1 Content
+
+Content is bytes named by hash, with typed links: one Merkle object model. Programs, rule sets,
+state pages, trees, blobs, derivation records and outputs are content. Content carries no
+authority.
+
+### 3.2 Facts
+
+A fact is a signed, immutable statement by a principal. It is itself content. Every fact has:
+
+- an **author** and an **author time**, both visible by default (section 10 covers hiding them);
+- a **label**: `public`, or a key group;
+- one or more **parts**, each either:
+  - a **command** for a fold: a topic and an input; or
+  - an **assertion** for the authority: a relation and a tuple.
+
+A fact may carry both kinds of part. A Git push that publishes, for example, carries a commit
+command and a release assertion. **Assertion parts never depend on command outcomes.** Commands
+depend on assertions, and never the other way round, except through views at certified cuts
+(section 6.3). This keeps the authority evaluable without any fold.
+
+### 3.3 Labels and encryption
+
+Encryption is on-log. A labelled fact is stored, sequenced and synced as ciphertext. Key groups,
+their policies, epochs and lockboxes are assertions. Private groups are assertions under another
+group's label. Data under a label is a **partition**. Partition roots combine into the log's
+`stateRoot`.
+
+The kernel has one rule about encryption, the **flow rule**:
+
+> A fold in partition L reads only partitions whose label is at most L: `public`, and L itself.
+> An assertion under label L is evaluated only by holders of L.
+
+A participant evaluates everything it holds keys for. **A service with no keys is simply a
+participant that holds none.** It evaluates the public partition and public assertions with the
+same code. There is no blind-host mode, no control-only replay, and no rule that public
+operations may read only `$*` topics.
+
+### 3.4 Upgradeable cryptography and rules
+
+Nothing that defines meaning is hardwired:
+
+- **Encryption suites, lockbox schemes and signature verifiers** are pinned modules: WASM with
+  native **jets**, recognized by hash and equivalence-tested against the module they replace.
+  - A group's policy names its suite by hash.
+  - Fixing a broken scheme means publishing a new suite, rotating groups onto it and running a
+    **rewrap derivation** for retained ciphertext.
+  - Suite floors are seals, so a principal who can rebind a suite cannot downgrade it.
+  - Old suites stay addressable, so history written under them stays verifiable.
+- **The kernel ruleset** (fact codec, flow rule, fuel schedule, Datalog semantics) is pinned by
+  hash at genesis. A governed **transition** assertion moves the log to a new ruleset at a clock
+  position. Verifiers keep old rulesets as content, so history is checked under the rules it was
+  written under.
+
+## 4. Clocks are on-log
+
+A **clock** assigns positions to facts. A log declares its clocks in its own assertions,
+per partition if it wants. Changing a clock is a governed transition at a position. Three kinds
+cover every case:
+
+| Clock | Positions come from | Answers are | Used for |
+| --- | --- | --- | --- |
+| **Sequencer** | a principal (or ordered set of principals) the log grants the `sequence` capability | final at each position | the Tendriller default; any self-hosted service or device |
+| **Author** | author time, ordered by `(authorTime, author, factId)` | revisable when a late earlier fact arrives | peer-to-peer and Paranoid logs |
+| **Committee** | threshold certificates from a committee (Raft, Tendermint) | final per certified height | settled partitions |
+
+### 4.1 Sequencing receipts
+
+A sequencer issues **sequence segments**: signed assertions of the form
 
 ```text
-assertions(cut)                       -- a set; validity is a time-indexed query
-commands(cut) -> select -> order -> fold(programs bound by assertions) -> state
+segment(log, from, to, previousRoot, root, time)
 ```
 
-A **derivation** is not a primitive: it is content describing `(program, input cut)`, and its
-output is content. A **claim** that a derivation yields an output is an assertion. A **checkpoint**
-is a claim about the fold. A **snapshot** is a claim plus the output content.
+`root` is a Merkle root over the fact hashes at positions `from` to `to`, chained to the previous
+segment.
 
-### 2.1 Why the split matters
+- Segments are ordinary assertions, so they sync, index and verify like everything else.
+- Clients compare roots. Two segments for the same position with different roots are
+  **equivocation evidence**, which is itself an assertion. The log's rules can revoke the
+  sequencer for it automatically.
+- The sequencer's `time` is a trusted clock reading for rules that want one: attestation
+  freshness, expiry and rate windows.
 
-Today every fact, including control facts, goes through one ordered fold. That forces the host to
-replay a QuickJS fold of the control topics (`replayBlindHostControl`), forces control snapshots
-to exist, and makes catching up on membership cost as much as replaying it.
+### 4.2 Several services, failover and self-hosting
 
-Assertions need no fold. An assertion set is **self-certifying**: each element carries its
-signature and its authority chain, and validity is a query over the set. So:
+Service roles are capabilities granted on-log, not properties of a server:
 
-- the blind host evaluates authority with an index, not a VM;
-- a thin client verifies membership from the assertions that bear on it, without history;
-- assertion sets merge by union, so syncing them is set reconciliation with no replay step;
-- checkpoints only ever need to cover commands.
+- **`sequence`**: issue segments;
+- **`index`**: claim authority and checkpoint roots (section 7);
+- **`store`**: retain facts and content (retention rules decide what);
+- **`relay`**: forward live traffic;
+- **`deliver`**: match notices to subscriptions (section 9).
 
-### 2.2 Time, not order
+A log on two services grants `sequence` to an ordered list with a handover rule. The active
+sequencer signs a final segment. A **handover** assertion names the successor at that position.
+If the primary disappears, a governed rule (for example, "after T without segments, members may
+assert handover to the next in the list") moves the clock on.
 
-Assertions are unordered but not timeless. Each has an author time and, where it matters, an
-explicit effective interval (`from`, `until`). A query asks "can principal P do action A on
-resource R **at time t**?" A command is checked at its own author time.
+Per-partition sequencers are allowed. A team can sequence its private partition on its own
+machine while the public partition uses the hosted service. A log with no service uses the
+author clock and loses nothing but finality and speed.
 
-This preserves today's semantics exactly where they matter:
+**Performance paths are general.** Any participant holding these capabilities provides them:
+the hosted service, a home server, an agent, or a member's always-on device. Clients choose
+whose claims to accept through ordinary rules. The hosted service is the default holder, not a
+special case in the code.
 
-- **Late revocation.** A revocation arriving late with an earlier effective time changes the
-  answer for commands after that time. Those commands are re-evaluated, just as a late earlier
-  command rewinds the suffix today.
-- **Ties and cycles.** "A revokes B" and "B revokes A" at the same instant are decided
-  deterministically by `(effective time, hash)`. An assertion's validity is evaluated against
-  assertions effective strictly before it, so the recursion is well-founded.
-- **Backdating** is bounded the same way it is today, by history admission: selection policies
-  (section 5) apply to assertions too. A checkpoint that settles time T rejects any later-arriving
-  assertion effective before T that it did not cover.
+### 4.3 Offline and provisional answers
 
-Non-monotone policies ("at most five administrators", "first claimant wins") stay possible: they
-are deterministic queries over a time-ordered set. They cost re-evaluation when a late assertion
-lands, which is no worse than today.
+Offline authoring is unchanged. A device signs, evaluates locally under the author clock and
+shows the result as provisional. When the sequencer assigns a position, the answer becomes final.
+If it differs, the fold rewinds as it does today. The UI shows the same "provisional" and
+"accepted" states it shows today, with sharper meanings.
 
-## 3. Encryption is on-log
+## 5. One authority, in Datalog
 
-To be precise about "encryption as a layer": encryption stays **on the log**, and a log keeps
-differently encrypted parts that some consumers cannot see. What changes is that the kernel stops
-switching modes on it.
+### 5.1 The language
 
-### 3.1 Labels
+Authority, admission, key distribution, publishing rules, history selection and rate limits are
+all written in one language: **Datalog** with:
 
-Every fact carries a **label**: `public`, or a key group. A labelled fact is stored and synced as
-ciphertext. Key groups, their policies, epochs and lockboxes are **assertions** (in `public`, or
-inside another group's label for private groups). A group is on-log in every sense: its creation,
-membership intent, rotations and boxes are signed, replicated, authority-checked facts.
+- stratified negation;
+- stratified aggregation (`count`, `min`, `max`, `sum`);
+- clock comparisons;
+- a small set of pure builtins (`attests(issuer, payload)`, `derives(drv, output)`, caveat checks).
 
-State is partitioned by label, as it is now (`public` plus one partition per group, combined into
-`stateRoot`). The information-flow rule is the only kernel rule about encryption:
+It is close to Biscuit's authorization language, with Zanzibar-style relation tuples as the data
+model. Its useful properties:
 
-> A fold in partition L may read partitions whose label is at most L: `public`, and L itself.
+- it always terminates;
+- it can be indexed;
+- it can be maintained incrementally as facts arrive (semi-naive evaluation);
+- every conclusion has a **provenance**: the facts that derived it.
 
-A peer evaluates every partition it holds keys for. **The blind host is simply the peer that holds
-none.** It evaluates the public partition and the public assertions with the same code, and the
-`blindHostMode` flag, the control-only replay path and the "public operations read only `$*`
-topics" special case all disappear into the flow rule.
+**Base relations** come from assertions. Examples:
 
-### 3.2 Why not leave encryption entirely to applications?
+```datalog
+grant(Issuer, Subject, Capability, Resource, Caveats, From, Until).
+revoke(Issuer, GrantHash, From).
+member_attestation(Issuer, Device, Account, IssuedAt, Expires).
+segment(Log, From, To, Root, Time).
+claim(Signer, Derivation, Output).
+seal(Capability, Resource, From).
+binding(Topic, Program, From).
+release(Branch, Tree, From).
+```
 
-Because the label is what lets one log serve many audiences: the host routes and retains
-ciphertext it cannot read; a reader of group A replicates group B's facts without opening them;
-consensus can settle one partition and not another. All of that requires the log to know each
-fact's label. So the label is kernel-visible; the cryptography behind it is not hardwired.
+Imported relations come from views (section 6) and from other logs (section 8).
 
-### 3.3 Cryptography is upgradeable code
+**Rule sets** are content. A log binds rule sets with register assertions under the
+`bind:rules` capability. Seals can freeze them.
 
-Encryption suites, lockbox constructions and signature verifiers become **pinned modules selected
-by assertions**: WASM programs with native jets. A group's policy names its suite by module hash.
+Today's presets become rule sets: `attestedAdmission`, `openAdmission`, `multisigAdmission`, the
+history admission kinds, `defineReducer` capability checks, branch read rules and builder trust.
+`createAdmission` hooks become rules.
 
-- **Fixing a broken construction** means: publish a new suite module, rotate affected groups into
-  an epoch under it, and optionally run a **rewrap derivation** that re-encrypts retained ciphertext
-  for readers who still hold access (today's reconnect rewrapping, generalized).
-- **Old history stays verifiable,** because old suites remain addressable by hash. A log can also
-  assert a suite **deprecated after time T**, so no new facts under it are accepted.
-- **The kernel's own rules** (fact codec, flow rule, fuel schedule) get the same treatment. A log's
-  genesis pins a **kernel ruleset** by hash. A governed **transition** assertion moves the log to a
-  new ruleset at a cut. Verifiers keep old rulesets as content, so history before the cut is checked
-  under the rules it was written under. This is the strong upgrade primitive: nothing that defines
-  meaning is unpinned, and nothing pinned is unchangeable unless a seal says so.
+For the rare policy that Datalog cannot express, a rule may call a **predicate program**: pinned,
+pure and fueled. The authority marks every answer that depended on one, so a service can refuse
+to evaluate them, or charge for them.
 
-## 4. One authority system
+### 5.2 One query
 
-Today authority is spread across `$admission` (roles, scopes, invites, guardians, host attestations,
-log targets, signal rules), `$authority` (grants and delegation), `$publications` (publisher and
-branch read rules), `$keys` (group admins), `$seals`, `$builders` (who may claim), `ctx.can`, SQL
-`chronolog_can`, and host roles. They become one capability system.
+Every check uses one query:
 
-### 4.1 Shape
+```text
+can(principal, action, resource) @ position
+```
 
-- **Principals:**
-  - keys (`pk:`);
-  - accounts, vouched for by an issuer (`account:<id>` via a host attestation);
-  - named sets defined by assertions (roles, groups, teams);
-  - **other logs** (`log:<id>`: whatever that log's authority grants);
-  - keyrings and recovery credentials, which are keys derived from a passkey or code.
-- **Capabilities** are `(action, resource)` pairs with caveats: time window, audience (target log),
-  partition, rate, and arbitrary pinned-predicate caveats for the custom cases.
-- **Grants** are assertions: `issuer grants subject capability C with caveats, effective [from, until)`.
-  A grant is valid if its issuer holds C (or a capability that attenuates to C) at the grant's
-  effective time. Chains end at the log's **roots**, which genesis names (a key set, a threshold, or
-  a policy program).
-- **Revocations** are assertions with an effective time.
-- **Seals** are irrevocable revocations: "no principal, including roots, holds capability C on
-  resource R from time T". Freezing `$reducers`, pinning a topic's program and sealing a policy are
-  all seals. (Path seals, `frozen` and `append-only` JSON paths, are value invariants, not
-  capabilities: they are declared by assertion and checked by the fold.)
-- **Policies** are pinned programs that decide capabilities from assertions where a plain grant
-  chain is not enough: M-of-N approval, guardian recovery, vouching on open logs, "an attested
-  device of an owner account is a member". The presets `attestedAdmission`, `openAdmission` and
-  `multisigAdmission` become policy bundles, and `createAdmission` hooks become policy programs.
+| Caller | Form |
+| --- | --- |
+| reducers | `ctx.can(action, resource)` |
+| SQL | `chronolog_can(action, resource)`, usable in RLS |
+| services | ingress, routing, serving, retention, delivery |
+| sync | which labels a peer receives |
+| signals | who may send on a topic |
 
-One query serves everyone: `can(principal, action, resource, at)`. Reducers call it as
-`ctx.can(...)`, SQL calls `chronolog_can(...)`, the host calls it to decide pushes, publication
-routes and branch reads, and the sync layer calls it to decide who receives which labels.
+Each answer carries:
 
-The query result also says **how** the capability is enforced: `cryptographic` (key possession,
-signatures) or `host` (an honest host is assumed, as for branch read rules on public trees). Today
-that distinction is implicit, and implicit enforcement is where privacy bugs hide. Paranoid mode
-becomes a policy that refuses every `host`-enforced path.
+- its position, and the cut of any view it used;
+- its **enforcement kind**: `cryptographic` (signatures, key possession) or `service` (an honest
+  service is assumed, for example branch read rules on a public tree);
+- its **provenance proof**.
 
-### 4.2 Membership without anyone online
+Making enforcement explicit is a privacy feature. The Paranoid preset refuses every
+`service`-enforced path.
 
-Self-admission is the default shape, not a special flow:
+### 5.3 Proofs for thin clients and other logs
 
-1. The log's policy asserts, at genesis: "a device attested by issuer H for account A holds
-   `member` (with the owner's roles), for attestations issued within 10 minutes of the join".
-2. A new device signs a **join assertion** carrying H's attestation. It is valid as soon as it
-   exists: validity is a query. No agent or member needs to run `admitMember`.
-3. **Keys** come from a box someone sealed in advance:
-   - an owner's **keyring**: passkey-derived, boxed at every rotation using public keys only;
+An authority answer at position N can be checked without history:
+
+1. The supporting facts from the provenance, each signed.
+2. **Non-membership proofs** for negated atoms (for example, "no revocation of this grant up to
+   N"), against Merkle-indexed relations.
+3. An **authority root** at N, claimed by an `index` principal the verifier trusts.
+
+Relations are indexed by key, for example `revoke` by grant hash, so absence proofs are
+logarithmic. A membership proof is a few kilobytes.
+
+**Trust is in the core model.** A thin client that checks a proof against an index root trusts
+the principal that claimed the root. That is the same trust a checkpoint asks for, and it is
+chosen by the client's own rules.
+
+### 5.4 Membership without anyone online
+
+Self-admission is the normal path:
+
+1. The log's rules say: "a device attested by issuer H for account A, joining within the
+   attestation window by the sequencer's clock, holds the account's member roles".
+2. The device signs a **join** assertion carrying the attestation.
+3. The sequencer assigns it position N and checks freshness against its own time. Membership is
+   final at N. No agent or member is involved.
+4. **Keys** come from boxes sealed in advance:
+   - an owner's passkey **keyring**: boxed at each rotation using public keys only;
    - a **recovery credential**: Personal Home;
    - an **invitation capsule**: a grant plus boxes to the invitee's key.
-   The device opens the box and asserts boxes to its own wrap key ("grantGroupBoxes" today).
-4. If no box exists for it (no passkey, no recovery), the device is a member without keys until any
-   key holder comes online. That is today's behaviour, minus the admission round trip.
+   The device opens the box and asserts boxes to its own wrap key.
+5. Without any box, the device is a member without keys until a key holder comes online, as
+   today, minus the admission round trip.
 
-The honest-admitter clock bound that the self-admission design note worried about is replaced by
-two explicit checks: the join's author time must fall inside the attestation window, and the
-host's ingest receipt (an assertion by H) bounds when the join was first seen. Logs that want human
-approval (paranoid, multisig) say so in policy; the same machinery requires a co-signature.
+**Removal** at position M is final at M. The sequencer rejects the device's later facts **at
+ingress** and closes its connections. A removed device's offline work that arrives after M is
+rejected; that is the default under a sequencer clock.
 
-### 4.3 Delegation across logs
+**Rotation:** a removal rule requires a rotation assertion from a key holder. Until it exists,
+the sequencer rejects writes to the affected groups under the exposed epoch. The epoch is visible
+in fact metadata, so the check is a lookup.
 
-A principal can be another log: "log L's `member` grants confer my `writer`", with a capability
-mapping. This covers Team Home to subsidiary page, Personal Home to device, and 2-hop Team Home to
-Personal Home to device.
+Hardened admission is a rule-set choice: require a keyring box, require a member co-signature,
+or require M-of-N.
 
-Evidence for a cross-log grant is the **chain of assertions** from L, plus L's assertion-set root at
-a cut showing no revocation up to that cut. Because assertions are self-certifying, this is far
-smaller than today's `operation-sequence/v1` replay of L's public history: the verifier checks the
-chain's signatures and a non-revocation path, not a fold.
+### 5.5 Delegation across logs
 
-Freshness is explicit. A cross-log capability is valid "as of L's cut C". A later revocation in L
-revises the target's capabilities and dependent writes when it arrives, exactly as source changes
-revise them today. A target can require a maximum staleness for sensitive capabilities.
+A principal can be another log:
 
-### 4.4 Privacy of the authority graph
+```datalog
+can(P, write, Doc) :- imported(TeamHome, member(P)), project_doc(Doc).
+```
 
-Public assertions reveal who holds what to the host, as public `$admission` does today. Any
-assertion can instead carry a group label: private groups, sealed seals and confidential branch
-routes are then labelled assertions that only holders evaluate. The host enforces only what it can
-see. A query against an assertion it cannot read reports the capability as not host-enforceable.
+Here the rule maps another log's `member` relation to this log's capability.
 
-## 5. A small kernel in four stages
+The evidence is the source log's provenance proof, plus an authority root at a source position.
+That covers:
 
-The kernel is the evaluation rule from section 2 and nothing else. Each stage is a pinned program
-with a narrow interface, so it can be replaced, tested alone and, later, implemented twice.
+- Team Home to subsidiary page;
+- Personal Home to device;
+- 2-hop Team Home to Personal Home to device.
 
-| Stage | Input | Output | Pluggable programs |
-| --- | --- | --- | --- |
-| **Select** | fact set, evidence assertions | the admitted cut, per partition | history admission kinds: `open`, `signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`; committee certificates from Raft/Tendermint |
-| **Order** | admitted commands of a partition | a sequence | `chronological` `(authorTime, author, opId)`; `proposalOrder`; committee-certified order |
-| **Fold** | sequence, bound programs, prior state | state, outcomes, effects | reducers, `chronolog/sql`, the standard library |
-| **Authorize** | assertions, query | answer and enforcement kind | the authority evaluator and policy programs |
+Freshness is explicit: "as of the source's position N". A newer root that shows a revocation
+revises dependent capabilities. Sensitive rules can require a maximum staleness.
 
-The kernel itself is:
+### 5.6 Privacy of the authority graph
 
-- the fact codec and signature check;
-- the flow rule;
-- fuel accounting;
-- the CAS interface;
-- the four stage interfaces;
-- rewind and replay of a suffix.
+Public assertions show the service who holds what, as public `$admission` does today. Any
+assertion can instead be labelled, and is then evaluated only by holders. The service enforces
+only what it can see. An answer that depends on labelled facts reports itself as not
+service-enforceable.
 
-Target size: under 5,000 lines excluding the VMs and SQLite. Everything named after a `$` today
-becomes either an assertion kind with a standard policy, or a standard program.
+## 6. Folds and views
 
-**Consensus partitions** fit without special cases: a partition whose order stage is
-"committee-certified" and whose select stage requires the committee's certificates. Native Raft and
-Malachite engines stay as certificate producers outside the kernel, as now.
+### 6.1 Folds
 
-## 6. Derivations, claims and checkpoints
+Application state is folds, unchanged in substance:
 
-One record type and one verification path replace the snapshot, checkpoint, replay-output,
-replay-state, control-snapshot and fork-bootstrap formats.
+- reducers in QuickJS-NG or pure WASM;
+- SQLite-CAS with FTS5 and `sqlite-vec`;
+- the standard library;
+- fuel and stack limits;
+- effects with stable identities;
+- `simulate` and guarded preconditions.
 
-- **Derivation** (content): `{ program, inputs: cut, params, limits }`. A cut is
-  `{ partition, selection policy, coverage root }`: a Merkle set root of the admitted command ids.
-- **Output** (content): a state root and its pages.
-- **Claim** (assertion): `signer claims derivation D yields output O`. Who may claim what is a
-  capability like any other (today's `$builders`).
-- **Verification**, chosen by the **consumer's** policy, not the producer's: replay; M-of-N claims;
-  a step-proof challenge; a committee certificate. A disagreement produces a **challenge**
-  assertion, and a quorum-confirmed verdict produces a **sanction**: a revocation of the signer's
-  claim capability.
+A partition's fold consumes its commands in clock order. It reads program bindings from the
+authority at each command's position.
 
-Translated:
+### 6.2 Views
 
-| Today | New |
-| --- | --- |
-| state snapshot bundle v6 | claim + output content, served together |
-| control snapshot | gone: assertions need no snapshot |
-| admission checkpoint, notary checkpoint | claim over a cut under a select policy |
-| replay output, replay state, replay steps | output, plus step commitments as derivation params |
-| fork bootstrap | a derivation whose input is the parent's cut |
-| build, page publication | unchanged in kind; the same record |
-| local materialized cache | a self-claim, trusted only by its own device for display |
+A **view** is a named, pinned, pure read of one partition at a cut: the counterpart of an
+Ethereum view function. Views are the only read interface to fold state:
 
-Tendriller's current safety rule is kept as the default policy: a snapshot may drive explicit
-provisional display at once, but verified state requires replay. Logs and consumers can choose
-claims instead, per derivation kind. That is a sovereignty decision, stated on the log.
+- **for applications:** what `defineQuery` does today;
+- **for the authority:** views export relations, for example `project_role(Project, Actor, Role)`;
+- **for other logs:** mounts and observations are views read at a cut, with evidence;
+- **for notifications:** notification views compute notices (section 9).
 
-## 7. One sync protocol
+Views come in two kinds:
 
-Facts and content are both hashes, so there is one protocol: reconcile sets, pull referenced
-content. It replaces sync-v3 recon, the mailbox path, host-sync coverage and separate CAS pulls.
-
-- **Keys are time-prefixed:** a fact's sync key is `(author time, hash)`. Range fingerprints then
-  align with time, and a checkpoint covering everything up to T makes every range below T a
-  one-message equality check. Today's ranges are hex prefixes of ids, which cannot exploit this.
-- **Three set kinds per log:** assertions (small, synced first), commands per label (synced once the
-  authority query allows that label), and content (pulled by reference, never pushed, as now).
-- **Boot is one round trip:** genesis, the authority-relevant assertions (or their root plus the
-  slice the client needs), and the **best acceptable checkpoint claim** for the client's policy,
-  chosen by the host from its assertion index. The client starts lazy-fetching output pages and
-  reconciles only commands above the checkpoint.
-- **Checkpoint discovery** is an index query: "newest claim for this log and partition signed by a
-  principal my policy trusts". Hosts and peers answer it the same way. In the average case the
-  suffix above the newest checkpoint is small, so catch-up is fetching state pages lazily plus a
-  short reconcile.
-- **Live push** and per-link de-duplication stay. Retention receipts become assertions.
-- **Transports** (WebRTC, WebSocket, HTTP fallback) carry the same messages. The host is a peer
-  with a durable store, not a separate protocol.
-
-Performance gates before cutover: cold open, warm open, boot RTT count, catch-up on a 100k-op log
-with a checkpoint 1k ops behind, and convergence after partition. Each is measured against the
-current `bench` numbers in Chronolog's `PERFORMANCE.md`.
-
-## 8. A thin host and features as packages
-
-The Tendriller server is split by responsibility. Each part is application-neutral.
-
-| Service | Does | Does not |
+| Kind | Example | Verified by |
 | --- | --- | --- |
-| **Identity** | OAuth sign-in, host attestations (issued as assertions), passkey broker, recovery storage, account and team directory, billing | hold page keys or evaluate page state |
-| **Log host** | store and reconcile ciphertext facts; evaluate public assertions (`can`) for pushes, routing and retention; index checkpoint claims | run reducers or replay a control fold |
-| **Content mirror** | serve public content and retained ciphertext; serve release trees named by release assertions | decide what is retained beyond assertions |
-| **Web front** | origin isolation, subdomains and custom domains, directory URLs, publication routing by `can` | interpret applications |
-| **Relay** | introductions, TURN credentials, SFU promotion | see content |
+| **Lookup** | a keyed row in SQL, a key in a Merkle map | an inclusion proof against a claimed state root. SQLite-CAS pages are Merkle nodes, so a primary-key lookup's visited pages *are* the proof: a few 4 KiB pages. |
+| **Computed** | a join, an aggregate | replay, or a claim (section 7) |
 
-Hosted MCP stays what it is: a host-trusted peer, opt-in, never described as blind.
+Applications should export authority-relevant data as keyed tables, so they stay lookup views.
+This is how SQL extends the global authority system instead of competing with it: the
+application keeps its roles in SQL, a view exports them, rules reason over them, and RLS asks
+`chronolog_can`.
 
-Everything else becomes a package over the session API, with no server code of its own beyond
-generic storage:
+### 6.3 Stratification
+
+The rule that keeps authority evaluable and free of cycles:
+
+- **Inside** the fold of partition L, `can` may use view relations over L's **current working
+  state**. Order exists there, so nothing is circular.
+- **Everywhere else** (services, other partitions, other logs, thin clients), view relations come
+  from the latest **certified cut strictly before** the position being decided. Each answer names
+  that cut.
+
+View-backed authority outside the fold is therefore as fresh as the latest certified cut. That
+cost is explicit, not hidden.
+
+## 7. Derivations: the bridge down the cost ladder
+
+A **derivation** is a memoized pure function: `hash(function, inputs, params, limits) → output`.
+A **claim** is the set assertion `claim(signer, derivation, output)`. Derivations exist to turn
+expensive results into cheap facts:
+
+| Result | Derivation | Becomes |
+| --- | --- | --- |
+| a fold's state at a cut | checkpoint | a claimed state root, used for catch-up |
+| the authority's relations at a position | index | a claimed authority root, used for thin proofs |
+| a computed view at a cut | view result | a claimed relation, which rules can import |
+| a build (content in, content out) | build | a claimed output tree, memoized forever |
+| a fork's initial state | fork bootstrap | a derivation over the parent's cut |
+| re-encrypted ciphertext | rewrap | new ciphertext for current readers |
+
+**Verification is the consumer's choice,** stated in its rules:
+
+- replay;
+- M-of-N claims from trusted signers;
+- a step-proof challenge;
+- a committee certificate.
+
+A disagreement produces a **challenge** assertion. A confirmed verdict produces a **sanction**:
+a revocation of the signer's `claim` capability.
+
+**Builds have no special role.** A release is a register assertion pointing at a tree. Whether a
+branch requires a verified build is a rule:
+
+```datalog
+servable(Branch, Tree) :- release(Branch, Tree, _), claim(B, Drv, Tree), trusted_builder(B).
+```
+
+Checking it is a lookup, so a service can enforce "serve only reproducibly built trees" cheaply.
+
+This replaces the state snapshot bundle, the control snapshot, admission and notary
+checkpoints, replay outputs, replay states, replay steps and fork bootstrap formats with one
+record and one verification path.
+
+## 8. Cross-log communication
+
+Every cross-log interaction is a view read at a cut with evidence, or an assertion import:
+
+- **Mounts:** a pinned reference `(log, view, cut, evidence rule)`.
+- **Observations and verified sharing:** the same, with coverage joins per source as today.
+- **Outbox:** a source fold emits an effect. The target imports it as a fact under a rule such
+  as "accept `message` effects from `log:<source>`", with view evidence.
+- **Delegation:** imported authority relations (section 5.5).
+- **Forks:**
+  - A fork is a new log whose genesis names a bootstrap derivation over the parent's cut.
+  - Following the parent is an import rule.
+  - Reviewed imports and merges carry provenance.
+  - Fork notices and inclusion grants are set assertions.
+- **Federated SQL:** a client-side join over several logs' views.
+
+## 9. Notifications
+
+Notifications are on-log, verifiable by recipients and blind to the service. There are two
+sources and three delivery layers.
+
+### 9.1 Sources
+
+- **Intent notices** are computed by the **sender** at authoring time. The application's pinned
+  **notification view** runs over the command input and produces notices, for example
+  "mentions @review-pilot" or "assigned to Alice". Notices ride on the fact as set assertions.
+  Recipients recompute the view after decrypting. A notice that doesn't match is ignored, and the
+  sender is flagged.
+- **Outcome notices** depend on fold results, for example "your request was approved". A
+  participant holding the partition emits them as **effects** after materialization, with stable
+  effect identities, so a revised outcome retracts or supersedes them rather than duplicating
+  them. Any device or agent with the keys can do this. A rule says which participants should.
+
+### 9.2 Delivery layers
+
+1. **Position wakeups** (always available, content-free): "new facts on log L, label G, after
+   position N". These drive live UI refresh, background sync and agent wakeups.
+2. **Opaque tags** (the default for targeting):
+   - A notice names recipients by tag: `HMAC(notify key, selector)`, for example a handle, an
+     account or a role.
+   - The notify key is derived from the group's current epoch, so removed members cannot compute
+     tags after rotation.
+   - Subscribers register the same tags in **subscription** assertions, sealed to the `deliver`
+     principal.
+   - The deliverer matches tags without learning what they mean. It can see that a tag recurs.
+   - Sending notices is the capability `notify`, with Datalog rate limits.
+3. **Sealed previews** (opt-in content): a short payload encrypted to each recipient's wrap key,
+   forwarded blindly to Web Push, an agent route or a socket.
+
+**Effects for the Hub and agents:**
+
+- `@handle` wakeups wake exactly the handle's subscribers and never its siblings, because tags are
+  per handle, not per key.
+- An agent's receive route is a subscription.
+- "Notify on app-defined meaningful updates" is a notification view.
+- The feature-specific service endpoints (hub streams, publication and setup watches, the MCP
+  inbox) become subscriptions.
+
+## 10. Trust axes and the Paranoid preset
+
+Hardening is three independent axes. **Paranoid** is the preset that sets all three to hardened.
+Agents and advanced users can set each axis on its own. There is no separate "strict" mode: it was
+only the admission axis.
+
+| Axis | Default (speedy) | Hardened (opt-in) |
+| --- | --- | --- |
+| **Admission:** who can become a member | service attestation, self-admitted | keyring box required, member co-signature, or M-of-N |
+| **Data path:** what clients take on service trust | sequencer clock, service index and checkpoint roots, `service`-enforced read rules, hosted MCP, service-brokered connections | author or committee clock; replay or member claims only; `service`-enforced paths refused |
+| **Metadata:** what the service sees | author, author time, labels, sizes | hidden author time (positions only), anonymous authors with mailbox tags, padding, no public branding |
+
+All three axes are rules and settings on the log, governed and sealable like everything else.
+
+## 11. Sync, boot and catch-up
+
+### 11.1 One protocol
+
+Facts and content are hashes, so there is one protocol over every transport (WebRTC, WebSocket,
+HTTP).
+
+**Sequenced catch-up:**
+
+- "Facts after position N", with segment roots as integrity checks.
+- O(new facts) with no fingerprinting.
+- Assertions first, then commands for the labels the client may receive (`can`), then content by
+  reference, pulled lazily as today.
+
+**Set reconciliation:**
+
+- Range fingerprints, for peer-to-peer links, for a client's own unsequenced facts, and for logs
+  on the author clock.
+- Ranges are keyed by position where one exists, and by hash otherwise.
+
+**Live push** with per-link de-duplication, as today. Retention receipts become set assertions.
+
+### 11.2 Boot
+
+One round trip returns:
+
+1. genesis;
+2. the authority proof for this principal at the current position;
+3. the **best acceptable checkpoint** for the client's rules, chosen with an index lookup:
+   "newest checkpoint claim for this partition by a principal my rules trust";
+4. facts after the checkpoint's position.
+
+State pages load lazily.
+
+### 11.3 Late earlier facts
+
+A checkpoint covers a range of **positions**, not a time prefix. Under the author clock, a fact
+that arrives late with an early author time lands after the checkpoint and is replayed:
+
+- If it orders before the checkpoint's tail, the client rewinds to an earlier checkpoint.
+- `index` principals keep a **ladder** of checkpoints, roughly logarithmically spaced, so a rewind
+  costs one more fetch.
+
+Under a sequencer clock, this case does not arise: the clock position is the order.
+
+### 11.4 Performance gates
+
+These gates are optimization targets during development and release blockers at the cut, measured
+against today's numbers in Chronolog's `PERFORMANCE.md`:
+
+- cold open and warm open;
+- round trips for boot and enrollment;
+- catch-up on a 100k-fact log with a checkpoint 1k facts behind;
+- authority checks per second on a service with a 10k-member roster;
+- a cold service wake (Durable Object) with no replay;
+- convergence after a network partition.
+
+## 12. The kernel, the service and packages
+
+### 12.1 The kernel
+
+The kernel is:
+
+- the fact and content codecs;
+- signature checks through pinned suites;
+- the flow rule;
+- the clock interface;
+- the Datalog evaluator (incremental, with provenance and a native jet);
+- the fold engine (VM hosting, fuel, rewind and replay);
+- the view interface;
+- derivation evaluation.
+
+Everything with a `$` today becomes relations, rule sets or standard programs. The target is under
+8,000 lines, excluding the VMs and SQLite.
+
+### 12.2 The service
+
+The Tendriller server splits by role. Every part is application-neutral and holds on-log
+capabilities, not special powers:
+
+| Service | On-log capabilities | Also |
+| --- | --- | --- |
+| **Identity** | `attest` (issues attestations as assertions) | OAuth, passkey broker, recovery storage, accounts and teams directory, billing |
+| **Log service** | `sequence`, `index`, `store`, `deliver` | ingress checks through `can`; the checkpoint ladder; notifications |
+| **Content mirror** | `store` | public content, retained ciphertext, release trees allowed by `servable` |
+| **Web front** | none | origin isolation, subdomains, custom domains, directory URLs, routing through `can` |
+| **Relay** | `relay` | introductions, TURN credentials, SFU promotion |
+
+Hosted MCP remains a host-trusted participant: opt-in, and never described as blind.
+
+### 12.3 Packages
+
+Packages built on the session API, with no server code of their own:
 
 - the Project Hub and session pages;
 - tunnels;
@@ -360,99 +629,88 @@ generic storage:
 - branch switchers;
 - the Git remote and `chronolog/source`;
 - outbound connections (Tier A);
-- push-notification subscriptions;
 - agent requests.
 
-Where a feature needs host help today (hub streams, publication watch, setup watch), it gets a
-generic primitive instead: "notify on new assertions matching a query".
+Team authority is entirely the Team Home log's relations.
 
-Teams keep their host directory, but a team's authority is entirely its Team Home log's
-assertions (section 4.3).
-
-## 9. Translation table
-
-Each current mechanism and where it goes.
+### 12.4 Translation table
 
 | Today | New home |
 | --- | --- |
-| `$reducers` | binding assertions `(topic -> program, from T)` under capability `bind:<topic>`; private bindings are labelled assertions |
-| `$seals` reducer pins | seals (irrevocable revocation of `bind:<topic>`) |
-| `$seals` path seals, private seals | invariant assertions checked by the fold, labelled when private |
-| `$admission` roles, scopes, invites, guardians, expiry | grants, policies and caveats |
-| `$admission.logTargets`, fork grants | capabilities on `log:<id>` principals |
-| `$admission` signal rules | capability `signal:<topic>`, checked for ephemeral messages |
-| `$admission.schedule` | select-stage policies, per partition and time range |
-| `$admission.activateConsensus` | an assertion switching a partition's select and order programs |
-| `$authority` grants, carry, controller rotation | grants and policies; controller rotation is root rotation under a threshold policy |
-| host attestation, auto-admission by online members | issuer assertions plus self-admission (section 4.2) |
-| passkey keyring, Personal Home recovery, invitation capsules | pre-sealed boxes plus grants |
-| `$keys` groups, epochs, lockboxes, TreeKEM DAGs | group and box assertions; DAG nodes are content |
-| member policies, declared groups | policy assertions inside the group's label |
-| private groups, group-box rows | labelled assertions; row boxes stay in the application |
-| rotation on removal, rotation debt, minimum write epoch | a removal policy requiring a rotation assertion; the debt is a query result |
-| `$publications`, branch routes, branch read rules, retain | release, route and retain assertions; reads via `can` with enforcement kind `host` |
-| private releases, confidential branches | labelled release assertions; ciphertext content |
-| `$mounts` | cross-log references: `(log, query, cut, evidence policy)` |
-| observations, verified sharing, witnesses | cross-log references with replay or proof evidence |
-| outbox | effect assertions in the source, admitted by the target's policy for `log:<source>` |
-| `$forks`, fork origin, reviewed imports, merge | a fork is a log whose genesis derivation reads the parent's cut; notices and inclusion grants are assertions; imports keep provenance |
-| `$builders`, claims, challenges, sanctions | claim capabilities, challenge assertions, sanction revocations |
-| `$retention` | retention assertions |
-| snapshots, checkpoints, replay formats | derivations and claims (section 6) |
-| sync-v3, mailbox, host-sync coverage, CAS pulls | one sync protocol (section 7) |
-| `blindHostMode`, `replayBlindHostControl`, control snapshots | gone: a zero-key peer under the flow rule |
-| `ctx.can`, `chronolog_can`, host role checks | one `can` query |
-| signals | unchanged; authorized by `can` |
-| reducers, SQL, standard library, packages, fuel, WASM | unchanged |
+| `$reducers` bindings | `binding` registers under `bind:<topic>`; labelled when private |
+| `$seals` binding pins, rule freezes | `seal` facts (irrevocable negative capabilities) |
+| `$seals` path seals, private seals | invariant assertions checked by the fold; labelled when private |
+| `$admission` roles, scopes, invites, guardians, expiry, `logTargets` | grants, rules and caveats |
+| `$admission` signal rules | `can(P, signal, topic)` |
+| `$admission.schedule` (history admission) | selection rules over evidence relations, which decide the admitted cut |
+| `$admission.activateConsensus` | a clock transition to a committee clock for a partition |
+| `$authority` grants, carry, controller rotation | grants and rules; controller rotation is root rotation under a threshold rule |
+| host attestation and auto-admission by online members | `attest` facts plus self-admission |
+| keyrings, Personal Home recovery, invitation capsules | pre-sealed boxes plus grants |
+| `$keys` groups, epochs, lockboxes, TreeKEM DAGs | group and box facts; DAG nodes are content |
+| member policies, declared groups, private groups | rules and facts under the group's label |
+| rotation on removal, rotation debt, minimum write epoch | a removal rule requiring rotation; ingress check by epoch |
+| `$publications` releases, routes, read rules, retain | `release` and `route` registers; `servable` and read rules (`service`-enforced); retention facts |
+| private releases, confidential branches | labelled registers; ciphertext content |
+| `$forks` | notices and inclusion grants; bootstrap derivations |
+| `$builders`, claims, challenges, sanctions | `claim` capabilities, challenge facts, sanction revocations |
+| `$retention` | retention facts |
+| `$mounts`, observations, verified sharing, witnesses, outbox | views at cuts with evidence; import rules |
+| snapshots, checkpoints, replay formats | derivations and claims |
+| sync-v3, mailbox, host-sync coverage | one protocol (section 11) |
+| `blindHostMode`, control replay, control snapshots | removed: a zero-key participant under the flow rule |
+| `ctx.can`, `chronolog_can`, host role checks | one `can` |
+| quotas (`chronolog/quotas`) | Datalog rate windows over positions, enforceable at ingress |
+| hub streams, publication and setup watches, MCP inbox | subscriptions and notices |
+| strict mode, paranoid mode | three trust axes plus the Paranoid preset |
+| reducers, SQL, standard library, packages, fuel, WASM, signals | unchanged in substance |
 
-## 10. Plan
+## 13. Delivery: one cut
 
-Each phase lands green in both repos, deletes what it replaces in the same change, and keeps the
-acceptance suite passing. Storage cuts over in place (fresh D1, new Durable Object class names).
+There is no incremental migration and no period where two mechanisms run side by side. The work
+happens in workstreams on new packages, which switch over together.
 
-0. **Acceptance suite.** Turn section 1.2 into end-to-end tests written against the session API, CLI
-   and browser flows, not internals, so they survive the rewrite. Record performance baselines.
-   Write a short formal spec of section 2 (facts, time-indexed assertions, flow rule) and extend the
-   TLA+ model to the select, order and fold stages.
-1. **Facts and labels.** One fact codec with two kinds and a label. Facts become content. The kernel
-   splits into the four stage interfaces with today's behaviour behind them. Delete
-   `blindHostMode` by applying the flow rule.
-2. **Authority.** Build the assertion index and the `can` evaluator (a pinned program with a native
-   jet). Move every `$` topic onto assertions (section 9), starting with `$admission` and
-   `$authority`, then `$keys`, `$seals`, `$publications`, `$forks`, `$builders`, `$retention`,
-   `$mounts` and `$reducers`. Ship self-admission. Delete the control fold, control snapshots and
-   `replayBlindHostControl`.
-3. **Derivations.** One derivation, claim and verification path. Delete the other formats. Add
-   checkpoint discovery to the assertion index.
-4. **Sync.** Time-prefixed reconciliation; boot with a checkpoint; one protocol over every transport.
-   Delete the mailbox protocol and host-sync coverage machinery. Gate on the performance baselines.
-5. **Thin host.** Split the server (section 8). Move features to packages. Replace feature-specific
-   host endpoints with assertion-query notifications.
-6. **Upgradeable crypto and rulesets.** Suites as pinned modules with jets; ruleset transitions;
-   rewrap derivations; suite deprecation.
-7. **Second kernel.** Optionally, a Rust/WASM implementation of the kernel stages, differentially
-   tested against the TypeScript one on generated histories.
+1. **Acceptance suite first.** Turn section 1.2 into end-to-end tests at the CLI and browser-flow
+   level, so they survive the API change. Record the performance baselines from section 11.4.
+2. **Specification.** A short formal model of facts, labels, the three classes, clocks, the
+   Datalog semantics with stratification, and the flow rule. Extend the TLA+ model to clocks and
+   the fold. Write the Datalog semantics precisely enough for a second implementation.
+3. **Workstreams, developed side by side in new packages:**
+   - **a. Kernel:** codecs, the flow rule, clocks, the fold engine, views.
+   - **b. Authority:** the Datalog evaluator with provenance and incremental maintenance; Merkle
+     relation indexes; proofs; rule sets for every current preset and admission kind.
+   - **c. Derivations:** records, claims, verification rules, the checkpoint ladder.
+   - **d. Sync:** sequenced catch-up, reconciliation, one-round-trip boot.
+   - **e. Session:** the application session API over a–d; browser and native owners.
+   - **f. Service:** the role split; sequencer, index and store as capability holders;
+     notifications.
+   - **g. Tendriller:** packages, templates, CLI, kit; contrib cookbooks and templates.
+   - **h. Cryptography:** suites as pinned modules with jets; rewrap; ruleset transitions.
+4. **The cut.** Agree a freeze window with concurrent work in the affected modules. Switch every
+   repository in one change. Storage cuts over in place: fresh D1, new Durable Object class names.
+   The acceptance suite and performance gates must pass.
+5. **After the cut, optionally:** a second kernel implementation (Rust/WASM) of the Datalog
+   evaluator and fold engine, differentially tested on generated histories.
 
-Each phase should remove more code than it adds. Rough target at the end: kernel under 5k lines;
-`peer-session` reduced to session composition and transports; the Tendriller server under half its
-current size.
+## 14. Risks and open questions
 
-## 11. Risks and open questions
-
-- **Time-indexed authority under backdating.** Section 2.2 relies on selection policies to bound
-  backdated assertions, as today. Open logs without checkpoints accept backdated revocations within
-  the author's own authority. Decide whether to add a maximum backdating skew per capability.
-- **Assertion growth.** Expired and revoked assertions accumulate. Compaction by claim (a checkpoint
-  of the assertion set) gives up self-certification for clients who accept it. Make that a consumer
-  policy, as for commands.
-- **Policy expressiveness and cost.** Plain grant chains are cheap to index; arbitrary policy
-  programs are not. Keep policies pure and fueled, cache their results by the assertions they read,
-  and measure host evaluation cost on large rosters before cutover.
-- **Information flow beyond two levels.** The rule allows reading `public` and the fold's own group.
-  Facts readable by two groups' intersection need nested encryption. Defer until an application
-  needs it.
-- **Non-revocation proofs across logs.** Section 4.3 needs an efficient absence proof in L's assertion
-  set. A Merkle set keyed by `(subject, capability)` gives logarithmic proofs; the key layout must be
-  fixed early.
-- **The concurrent agent.** Phases 1 to 3 touch the kernel, session and snapshot modules another agent
-  edits daily. Coordinate phase boundaries, or pause that work during them.
+- **Datalog scope.** The goal is as wide as feasible. Open points:
+  - recursion over imported relations from other logs;
+  - aggregation over large relations at ingress rates;
+  - which custom admission hooks still need predicate programs.
+  Write every current preset as rules early, so the gaps appear first.
+- **Incremental maintenance under revision.** Under the author clock, late facts retract
+  conclusions. The evaluator needs efficient retraction (counting or provenance-based) as well as
+  semi-naive addition.
+- **Relation index layout.** Absence proofs depend on key layout. Fix it in the specification,
+  because changing it later is a ruleset transition.
+- **Sequencer failure and equivocation.** Handover rules must avoid split-brain when the primary
+  returns. Equivocation evidence must reach clients that only talk to the equivocating sequencer.
+- **View freshness.** View-backed authority outside the fold lags by up to a checkpoint
+  interval. Applications must see that lag, and rules must be able to bound it.
+- **Notification honesty.** Intent notices are checked by recipients, not the deliverer. A
+  malicious sender can still produce wrong tags that recipients only detect after waking.
+  Rate-limit rules bound the damage.
+- **Size of the cut.** This is a rewrite of the busiest modules in three repositories. It needs
+  the acceptance suite to be complete before the switch, and a freeze window with the concurrent
+  agent working in Chronolog.
