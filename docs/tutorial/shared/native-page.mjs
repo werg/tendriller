@@ -1,47 +1,52 @@
-// One optional page inside the workspace's single agent program.
-// Portable QuickJS-NG + sqlite-cas.wasm, and atomic `$admission` + `$keys` admission.
-import { bytesToHex, createApplicationSession, describeApplication, encodeSignedOperation, genesisLogId, hexToBytes, verifySignedOperation } from '@chronolog/peer-session';
-import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
-import { createApplicationOwner } from '@chronolog/peer-session/worker';
-import { createNodeReducerHost } from '@chronolog/peer-session/native';
+// One page inside the workspace's single agent program: the page's log application session
+// (`@tendriller/core/log-page`) under the agent's own identity, kept in the page's directory.
+// The agent joins attested as its agent account (`agent:<id>`), is an admin on the log (it lets
+// new devices in and delivers them the page's keys while no person's device is online), and opens
+// the log of a page it prepares before anyone claims it.
+import { join } from 'node:path';
+import { bytesToHex, describeApplication, encodeSignedOperation, exportSigningPrivateKey, genesisLogId, hexToBytes, verifySignedOperation } from '@chronolog/peer-session';
+import { bindApplicationSession } from '@chronolog/peer-session/browser';
+import { NativeBytesStore } from '@chronolog/peer-session/native';
+import { createLogIdentity, createSqliteCasDriver, decodeLogWire, encodeLogWire, serveLogApplication } from '@chronolog/peer-session/log-service';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
-import { composeOwnerExtensions, createAdmission, openPageGenesis } from '@tendriller/core/admission';
-import { createSourceOwnerExtensions } from '@tendriller/core/source';
-import { createBlueprintOwnerExtensions } from '@tendriller/core/blueprint';
-import { participateNativeApplication } from '@tendriller/core/native-rtc';
-import { watchApplicationSetup } from '@tendriller/core/setup';
+import { openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
+import { pageOwnerExtensions } from '@tendriller/core/log-admission';
+import { pageSession } from '@tendriller/core/page-session';
 import { createHash } from 'node:crypto';
-import { superviseParticipant } from './participant-lifecycle.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 
-// Every page of the agent program runs its reducer calls on the same two worker threads, so a long
-// call never stalls the program's sync, admissions or signing (idle workers never keep it alive).
-// The threads start once a page has opened: compiling both while the program opens its pages (often
-// while a browser tab boots against it, the cold-agent bench) tripled that tab's boot; calls before
-// then run in process.
-const REDUCER_WORKERS_AFTER_OPEN_MS = 1_500;
-let reducerHost, reducerStart, openPages = 0;
-function acquireReducerHost() {
-  openPages += 1;
-  return reducerHost ??= createNodeReducerHost({ deferStart: true });
+/** What an attached terminal may call: its binding's capabilities, as owner-port access. */
+function attachAccess(policy) {
+  const caps = policy?.capabilities;
+  if (!Array.isArray(caps)) return 'admin';
+  if (caps.includes('admission') || policy.rawSubmit === true) return 'admin';
+  return caps.includes('commands') || caps.includes('content') ? 'write' : 'read';
 }
-function startReducerWorkersSoon() {
-  if (reducerStart || !reducerHost || openPages <= 0) return;
-  reducerStart = setTimeout(() => {
-    reducerStart = undefined;
-    if (openPages > 0) reducerHost?.start?.();
-  }, REDUCER_WORKERS_AFTER_OPEN_MS);
-  reducerStart.unref?.();
+
+/** The agent's log identity: its one shared signing key and wrap key, on every page. */
+async function agentLogIdentity(context) {
+  const signingSeed = await exportSigningPrivateKey(context.signer.privateKey);
+  try {
+    return createLogIdentity({ signingSeed, wrapSeed: Uint8Array.from(context.wrapKey.privateKey) });
+  } finally { signingSeed.fill(0); }
 }
-async function releaseReducerHost() {
-  openPages = Math.max(0, openPages - 1);
-  if (openPages > 0) return;
-  clearTimeout(reducerStart);
-  reducerStart = undefined;
-  const host = reducerHost;
-  reducerHost = undefined;
-  await host?.close?.();
+
+/** The agent's page API, as `openLogPage`'s host routes. */
+function agentPageRoutes(context) {
+  const host = context.host;
+  return {
+    pageInfo: () => host.request('/log/page'),
+    attest: deviceHex => host.request('/log/attest', { method: 'POST', body: { deviceHex } }),
+    async openLog(param) {
+      const response = await host.fetch(`${host.base}/log/openLog`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]),
+      });
+      const body = decodeLogWire(await response.text());
+      if (!response.ok) throw Object.assign(Error(body?.error ?? body?.message ?? `The page host answered ${response.status}`), { code: body?.code ?? `http_${response.status}` });
+      return body.result;
+    },
+  };
 }
 
 export function publicationControl(context, definition) {
@@ -106,96 +111,47 @@ export function publicationControl(context, definition) {
   });
 }
 
-export async function openNativePage(context, { definition, imports, topics, assistant, onEpochRotated } = {}) {
+export async function openNativePage(context, { definition, imports, topics, privateLog } = {}) {
   context.signal?.throwIfAborted();
-  const initialized = await context.readPrivate('initialized.json', true);
-  if (initialized?.applicationId !== context.page.applicationId || initialized.publicKey !== context.signer.publicKey) {
-    throw Object.assign(Error(`Run npm run init -- ${context.page.slug} first; browser reads and Save never require the agent`), { code: 'native_page_init_required' });
-  }
-  const device = await context.openDevice({ create: true });
-  let session, participation, lifecycle, admission, acquiredHost = false;
+  const store = await NativeBytesStore.open(join(context.page.directory, 'log.sqlite'));
+  let opened;
   try {
-    const opened = await openPageGenesis({
-      store: device.store,
-      identity: device.identity,
-      wrapKey: context.wrapKey,
-      peers: context.host.peers,
-      applicationId: context.page.applicationId,
-      imports,
-      topics,
-      create: false,
+    const identity = await agentLogIdentity(context);
+    opened = await openLogPage({
+      base: new URL(context.page.pageUrl.endsWith('/') ? context.page.pageUrl : `${context.page.pageUrl}/`).href,
+      store,
+      imports: definition?.imports ?? imports,
+      topics: definition?.topics ?? topics,
+      identity,
+      ...(privateLog === undefined ? {} : { privateLog }),
+      sqliteDriver: await createSqliteCasDriver(),
       signal: context.signal,
-    });
-    const epochKeys = opened.epoch0Key ? new Map([[0, opened.epoch0Key]]) : undefined;
-    const endpoint = context.host.peers.syncEndpoint;
-    const hostForSession = acquireReducerHost();
-    acquiredHost = true;
-    session = await createApplicationSession({
-      device,
-      applicationId: context.page.applicationId,
-      genesis: opened.genesisBytes,
-      casNodes: opened.casNodes,
-      ...(endpoint ? { casMirrors: [createCasMirrorClient(endpoint.baseUrl, {fetch: endpoint.fetch})] } : {}),
-      ...(epochKeys ? { epochKeys } : {}),
-      definition,
-      reducerHost: hostForSession,
-    });
-    // A never-opened agent store starts from the host's member-sealed control bundle (judged under
-    // independent replay); the merge below supplies original control history.
-    if (opened.controlSnapshot && session.wantsControlSnapshot?.()) await session.importControlSnapshot(opened.controlSnapshot).catch(() => false);
-    if (opened.publicOps.length > 0 || (opened.checkpoints?.length ?? 0) > 0) {
-      await session.mergeFacts({
-        publicOps: opened.publicOps,
-        encryptedEnvelopes: [],
-        casNodes: opened.casNodes,
-        retentions: [],
-        evidence: opened.checkpoints ?? [],
-      });
-    }
-    admission = createAdmission(session, {
-      peers: context.host.peers,
-      wrapKey: context.wrapKey,
-      ...(opened.controlRevision ? { initialControlRevision: opened.controlRevision } : {}),
-      store: device.store,
-      subject: 'agent',
-      ...(onEpochRotated ? { onEpochRotated } : {}),
-      onEvent: notice => context.report({ admission: notice.kind, publicKey: notice.publicKey, label: notice.label ?? null, ...(notice.reason ? { reason: notice.reason } : {}), ...(notice.error ? { error: notice.error } : {}) }),
-    });
-    let phase;
-    admission.subscribe(state => { if (state.phase !== phase) { phase = state.phase; context.report({ admission: 'phase', phase }); } });
-    participation = participateNativeApplication(session, {
-      transportMode: context.transportMode,
-      peers: context.host.peers,
-      onNotification: notification => admission.notify(notification),
-      ...(opened.fromCache ? {} : { controlSnapshotOps: opened.controlSnapshotOps ?? 0 }),
-    });
-    let optional = {};
-    try { if (assistant) optional = await assistant({ context, session }); }
-    catch (error) { context.report({ state: 'optional_assistant_unavailable', code: /^[A-Za-z0-9_]{1,96}$/.test(error?.code ?? '') ? error.code : 'assistant_configuration_unavailable', participantRunning: true }); }
-    const owned = { session, participation };
-    lifecycle = superviseParticipant({ owned, signal: context.signal, report: context.report, watch: callbacks => watchApplicationSetup({ page: context.host, ...callbacks }), ...optional });
-    const owner = createApplicationOwner(session, { extensions: composeOwnerExtensions(admission.extensions, createSourceOwnerExtensions(session), createBlueprintOwnerExtensions(session)) });
-    startReducerWorkersSoon();
-    const close = owner.close.bind(owner);
-    let closing;
-    return Object.assign(owner, {
-      control: publicationControl(context, definition),
-      participation,
-      admission,
-      close: () => closing ??= (async () => {
-        const errors = [];
-        for (const finish of [() => admission.close(), () => lifecycle.close(), () => participation.close(), close, () => acquiredHost ? releaseReducerHost() : undefined]) {
-          try { await finish(); } catch (error) { errors.push(error); }
-        }
-        if (errors.length) throw new AggregateError(errors, 'Native page cleanup failed', { cause: errors[0] });
-      })(),
+      ...agentPageRoutes(context),
     });
   } catch (error) {
-    const errors = [error];
-    for (const finish of [() => admission?.close(), () => lifecycle?.close(), () => participation?.close(), () => session ? session.close() : device.close(), () => acquiredHost ? releaseReducerHost() : undefined]) {
-      try { await finish(); } catch (cleanup) { errors.push(cleanup); }
-    }
-    if (errors.length > 1) throw new AggregateError(errors, 'Native page opening and cleanup failed', { cause: error });
+    await store.close?.();
     throw error;
   }
+  const { app } = opened;
+  context.report({ admission: 'phase', phase: app.isMember() ? 'admitted' : 'waiting-admission', created: opened.created, joined: opened.joined });
+  // A member whose account has no role yet may be the page's new owner (a claim): ask the host
+  const stopRoles = watchAccountRoles(app, opened.refreshRoles, {
+    onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
+  });
+  const extensions = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics });
+  const paged = pageSession(app, { applicationId: context.page.applicationId });
+  const session = definition ? bindApplicationSession(paged, definition) : paged;
+  let closing;
+  return {
+    session,
+    app,
+    created: opened.created,
+    control: publicationControl(context, definition),
+    /** Serve the session to an attached terminal under its binding's policy. */
+    attach: (port, policy) => serveLogApplication(app, port, { access: attachAccess(policy), extensions }),
+    close: () => closing ??= (async () => {
+      stopRoles();
+      try { await app.close(); } finally { await store.close?.(); }
+    })(),
+  };
 }

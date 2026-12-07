@@ -7,7 +7,7 @@ import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { isReducerWorkerScope } from '@chronolog/peer-session/worker';
 import { IndexedDbBytesStore, QuickJsSandbox, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
-import { deviceLogIdentity, openLogPage } from '@tendriller/core/log-page';
+import { deviceLogIdentity, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
@@ -121,11 +121,14 @@ export function servePageWorker({
               signal: openSignal,
             }));
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });
+            // The owner's device gives newly granted agents their role (and an agent that
+            // prepared the page, the owner's account its own)
+            const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
             return {
               session: opened.app,
               extensions: pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics }),
               onWake() { void opened.app.sync().catch(() => {}); },
-              async close() { store.close?.(); },
+              async close() { stopRoles(); store.close?.(); },
             };
           } catch (error) {
             store.close?.();

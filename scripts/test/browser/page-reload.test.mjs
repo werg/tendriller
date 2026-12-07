@@ -16,11 +16,9 @@ import {
 // Reloads with the runtime's Worker prestart (runtime/src/prestart.ts): the packed host under
 // Miniflare serves the downloaded first-app notes starter, published browser-first, with the
 // injected runtime starting the page Worker from the document. Every reload must adopt that
-// Worker and reach a converged host round (`history: current`), with a tab of the profile
-// connected to the agent program as a peer, instead of leaving participation paused and the tab
-// "Offline" (chaos membership seed 31 on 51eba63b: beside a sibling tab, the reloaded tab is a
-// network follower and its aborted first round read as an unreachable host). A second tab of the
-// same profile reloads too, so a reload also hands the network role between sibling tabs.
+// Worker and show the page's current state (`history: current`, caught up with the page log),
+// with the agent program running beside it, instead of leaving the tab "Offline". A second tab of
+// the same profile reloads too, so tabs sharing the profile's Worker keep working across reloads.
 // Run (after npm run build:artifacts): node --test scripts/test/browser/page-reload.test.mjs
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -78,18 +76,15 @@ const tabState = page => page.evaluate(() => {
     .map(entry => ({ name: entry.name.slice('tendril:'.length), at: Math.round(entry.startTime), ms: Math.round(entry.duration), error: entry.detail?.error ?? null }));
   const statusEl = document.getElementById('connection-status');
   const status = statusEl?.textContent ?? '';
-  const peers = Number(statusEl?.dataset?.peers ?? 0);
   const countEl = document.getElementById('count');
   const count = countEl?.textContent ?? '';
-  return { entries, status, peers, count };
+  return { entries, status, count };
 });
 
-// The page shows a current snapshot (history `current`, never "Offline") and the timeline shows a
-// host round that completed in this document (the network leader's, or a follower's own).
+// The page shows a current snapshot (history `current`: caught up with the page log, never "Offline").
 const currentWithRound = () => {
-  const rounds = performance.getEntries().filter(entry => /^tendril:(participation|history):host-sync$/.test(entry.name) && !entry.detail?.error);
   const countEl = document.getElementById('count');
-  return rounds.length > 0 && countEl?.dataset?.current === 'true' && /^[0-9a-f]{12}$/.test(countEl?.dataset?.snapshot ?? '');
+  return countEl?.dataset?.current === 'true' && /^[0-9a-f]{12}$/.test(countEl?.dataset?.snapshot ?? '');
 };
 
 let directory, w, browser, agent;
@@ -105,7 +100,7 @@ test.after(async () => {
   if (directory?.startsWith(join(tmpdir(), 'treload-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
 });
 
-test('every reload adopts the pre-started Worker and resumes sync: history current, peers connected', { timeout: 900_000 }, async () => {
+test('every reload adopts the pre-started Worker and resumes sync: history current', { timeout: 900_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
   const errors = [];
@@ -118,7 +113,7 @@ test('every reload adopts the pre-started Worker and resumes sync: history curre
   await tab.locator('#submit').click();
   await tab.locator('#notes li', { hasText: 'Before the reloads' }).waitFor({ timeout: 60_000 });
 
-  // The browser created the page data; the agent program joins as a peer.
+  // The browser created the page log; the agent program joins it as its agent account.
   const events = [];
   agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
   await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent admitted', 180_000);
@@ -139,11 +134,8 @@ test('every reload adopts the pre-started Worker and resumes sync: history curre
     const state = await tabState(page);
     assert.ok(settled, `reload ${n + 1}: history current after a host round\n${state.count}\n${state.status}\n${state.entries.map(entry => `${entry.at} ${entry.name}${entry.ms ? ` ${entry.ms}ms` : ''}${entry.error ? ` ${entry.error}` : ''}`).join('\n')}`);
     assert.equal(state.entries.filter(entry => entry.name === 'runtime:worker-adopted').length, 1, `reload ${n + 1}: the page adopted the pre-started Worker`);
-    const peered = async () => (await Promise.all(tabs.map(tabState))).some(item => item.peers > 0);
-    const deadline = Date.now() + 30_000;
-    while (!await peered() && Date.now() < deadline) await page.waitForTimeout(500);
-    assert.ok(await peered(), `reload ${n + 1}: a tab of the profile is connected to the agent program`);
   }
+  await tab.locator('#notes li', { hasText: 'Before the reloads' }).waitFor({ timeout: 30_000 });
   assert.deepEqual(errors, []);
   await context.close();
 });

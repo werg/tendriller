@@ -6,10 +6,7 @@ import { reseedPublication } from './page-lifecycle.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch as watchFiles, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
-import { attachAgentContentPinner, attachReleaseRetainer } from '@tendriller/core/publication-blobs';
-import { attachPrivateReleaseKeeper } from '@tendriller/core/private-publication';
-import { fileReleaseSpool, releaseSpoolDirectory } from './release-spool.mjs';
-import { attachFrontierCloser } from './frontier-closer.mjs';
+import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker, participationReporter } from './health.mjs';
 import { clearDaemonState, leasesDirectory, sweepLeases, writeDaemonState } from './session-leases.mjs';
@@ -579,17 +576,6 @@ export async function runAgent(workspace, {
         declared: declaresConversation(owner.session.definition), signal: pageSignal,
         report: value => report({ page: id, slug: entry.slug, ...value }) });
       entry.contentPinner = attachAgentContentPinner(owner.session, { signal: pageSignal });
-      // Every release $publications retains stays recoverable from this peer after the host prunes it.
-      const { createCasMirrorClient } = await import('@chronolog/peer-session/mirror');
-      const hostMirror = context.host?.base && context.host?.fetch ? createCasMirrorClient(context.host.base, { fetch: context.host.fetch }) : null;
-      entry.releaseRetainer = attachReleaseRetainer(owner.session, {
-        ...(typeof context.page?.directory === 'string' ? { spool: fileReleaseSpool(releaseSpoolDirectory(context.page.directory)) } : {}),
-        ...(hostMirror ? { mirror: hostMirror } : {}), signal: pageSignal });
-      // Keep locally held confidential releases available over the peer link.
-      entry.privateReleaseKeeper = attachPrivateReleaseKeeper(owner.session, {
-        signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) });
-      // As the page's signed-frontier signer, close history over each published release so the host serves it.
-      entry.frontierCloser = attachFrontierCloser(owner.session, { signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) });
       // Automatically collect redacted browser runtime errors sent over `tendril/page/error`.
       entry.pageErrorCollector = attachPageErrorCollector(owner.session, {
         directory: typeof context.page?.directory === 'string' ? context.page.directory : null,
@@ -614,7 +600,7 @@ export async function runAgent(workspace, {
     }
     if (entry.owner) changes.remove(entry.owner.session);
     if (stopping || pages.get(id) !== entry || pageSignal.aborted) return;
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.releaseRetainer?.close(); entry.privateReleaseKeeper?.close(); entry.frontierCloser?.close(); entry.pageErrorCollector?.close();
+    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch {} entry.owner = undefined; }
     const ms = Math.min(PAGE_MAX_RETRY_MS, PAGE_RETRY_MS * 2 ** Math.min(entry.failures++, 6));
     entry.state = 'retrying';
@@ -626,7 +612,7 @@ export async function runAgent(workspace, {
     if (!entry) return;
     pages.delete(id);
     clearTimeout(entry.retryTimer); entry.lifetime?.abort();
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.releaseRetainer?.close(); entry.privateReleaseKeeper?.close(); entry.frontierCloser?.close(); entry.pageErrorCollector?.close();
+    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) changes.remove(entry.owner.session);
     try { if (entry.owner && !await supervisor.removePage(id)) await entry.owner.close(); } catch {}
     report({ page: id, slug: entry.slug, state: 'closed', reason });
@@ -762,13 +748,12 @@ export async function runAgent(workspace, {
 export async function attachPage(workspace, ref, { signal, context } = {}) {
   const page = await workspace.page(ref), binding = await workspace.attachBinding();
   if (!binding) throw Object.assign(Error('Start tendril agent run in this workspace, then attach again.'), { code: 'OWNER_UNREACHABLE' });
-  const [{ attachNativeSession, readPrivateJson }, { connectApplicationOwner }] = await Promise.all([
-    import('@tendriller/core/native-owner').then(async owner => ({ ...owner, readPrivateJson: (await import('@tendriller/core/ipc')).readPrivateJson })),
-    import('@chronolog/peer-session/browser')]);
+  const [{ attachNativeSession }, { readPrivateJson }] = await Promise.all([
+    import('@tendriller/core/native-owner'), import('@tendriller/core/ipc')]);
   const profile = existsSync(join(workspace.paths.owner, `profile-${page.id}.json`))
     ? await readPrivateJson(workspace.paths.owner, `profile-${page.id}.json`) : null;
   if (!profile) throw Object.assign(Error(`Page ${page.slug} has not been opened by tendril agent run yet. Initialize it, then start or keep the agent program running.`), { code: 'OWNER_UNREACHABLE' });
-  const owned = await attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id, connect: connectApplicationOwner,
+  const owned = await attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id,
     applicationId: profile.applicationId,
     ...(context ? { context } : {}), signal });
   explainCapabilityDenials(owned.session, workspace.paths);

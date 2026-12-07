@@ -186,21 +186,72 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
   return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
 }
 
+/**
+ * Open or adopt the page's log as `accountId` (the signed-in owner, or the granted agent that
+ * prepares a page before anyone claims it): one log per page, opened once.
+ */
+async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMethod, accountId: string): Promise<Response> {
+  await requireWritesOpen(tendril.env);
+  checkLogStorageBudget(tendril);
+  if (tendril.db.get<string | null>(LOG_KEY, null) !== null || opening.has(tendril)) {
+    throw new HttpError(409, 'conflict', opening.has(tendril) ? 'The page log is busy; retry' : 'This page already has a log');
+  }
+  // Claim the per-page lock synchronously before any await, so two owner calls never interleave.
+  opening.add(tendril);
+  try {
+    const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
+    if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
+    let args: unknown;
+    try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
+    if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
+    if (method === 'openLog') {
+      const param = args[0] as { readonly genesis?: { readonly creatorAccountId?: unknown } } | null;
+      const claimedAccount = param?.genesis?.creatorAccountId;
+      if (claimedAccount !== undefined && claimedAccount !== accountId) {
+        return wire(403, { error: 'FORBIDDEN: genesis.creatorAccountId must match the account opening the log' });
+      }
+    }
+    const host = logServiceHost(tendril);
+    const result = await host.call(method, args);
+    // The page's log is the one it opened, or the one an adoption completed
+    if (method === 'openLog' || method === 'completeAdoption') tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
+    return wire(200, { result });
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    return wire(400, { error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    opening.delete(tendril);
+  }
+}
+
 /** A granted agent's account on the page log: its devices join attested as it. */
 export const AGENT_ACCOUNT_PREFIX = 'agent:';
 
 /**
- * A granted agent's `log/page` and `log/attest` (through `/api/agent/pages/<id>/`): what its
- * page opener needs, and the host's sign-in attestation for its device as account `agent:<id>`.
- * The owner's device gives that account its role on-log; until then it joins as the log's
- * default self-admit role.
+ * A granted agent's `log/page`, `log/attest` and `log/openLog` (through `/api/agent/pages/<id>/`):
+ * what its page opener needs, the host's sign-in attestation for its device as account
+ * `agent:<id>`, and, for an agent that manages the page, opening the page's log before anyone
+ * claims it. The owner's device gives the agent's account its role on-log (until then it joins
+ * as the log's default self-admit role); an agent that opened the log gives the page's owner
+ * account the owner role once someone claims the page.
  */
-export async function handleAgentLog(tendril: Tendril, req: Request, rest: string, agentId: string): Promise<Response> {
+export async function handleAgentLog(tendril: Tendril, req: Request, rest: string, agent: { agentId: string; manage: boolean }): Promise<Response> {
   const logId = tendril.db.get<string | null>(LOG_KEY, null);
-  const accountId = `${AGENT_ACCOUNT_PREFIX}${agentId}`;
+  const accountId = `${AGENT_ACCOUNT_PREFIX}${agent.agentId}`;
   if (rest === 'log/page') {
     if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
-    return json({ logId, sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex, accountId, role: 'agent' });
+    const owner = tendril.db.get<string | null>('owner_account', null);
+    return json({
+      logId, sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex, accountId, role: 'agent',
+      mayCreate: logId === null && agent.manage,
+      ...(owner ? { owner } : {}),
+    });
+  }
+  if (rest === 'log/openLog') {
+    if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
+    if (!agent.manage) throw new HttpError(403, 'forbidden', 'Opening the page log needs the host:manage scope');
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    return ownerLogCall(tendril, req, 'openLog', accountId);
   }
   if (rest === 'log/attest') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
@@ -349,37 +400,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner opens or adopts its log');
     const budget = `account:${principal.accountId}`;
     await admitPageTraffic(tendril.env, tendril.tid, chargesOwner(budget) ? tendril.db.get<string | null>('owner_account', null) : null);
-    await requireWritesOpen(tendril.env);
-    checkLogStorageBudget(tendril);
-    if (tendril.db.get<string | null>(LOG_KEY, null) !== null || opening.has(tendril)) {
-      throw new HttpError(409, 'conflict', opening.has(tendril) ? 'The page log is busy; retry' : 'This page already has a log');
-    }
-    // Claim the per-page lock synchronously before any await, so two owner calls never interleave.
-    opening.add(tendril);
-    try {
-      const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
-      if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
-      let args: unknown;
-      try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
-      if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
-      if (method === 'openLog') {
-        const param = args[0] as { readonly genesis?: { readonly creatorAccountId?: unknown } } | null;
-        const claimedAccount = param?.genesis?.creatorAccountId;
-        if (claimedAccount !== undefined && claimedAccount !== principal.accountId) {
-          return wire(403, { error: 'FORBIDDEN: genesis.creatorAccountId must match the signed-in page owner' });
-        }
-      }
-      const host = logServiceHost(tendril);
-      const result = await host.call(method, args);
-      // The page's log is the one it opened, or the one an adoption completed
-      if (method === 'openLog' || method === 'completeAdoption') tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
-      return wire(200, { result });
-    } catch (err) {
-      if (err instanceof HttpError) throw err;
-      return wire(400, { error: err instanceof Error ? err.message : String(err) });
-    } finally {
-      opening.delete(tendril);
-    }
+    return ownerLogCall(tendril, req, method, principal.accountId);
   }
   // On private bare-URL pages, block unauthenticated CAS existence probing (`hasCasNode`) while
   // keeping signature-carrying Chronolog device flows (`boot`, `submitEntry`, `pullAfter`, etc.) working.

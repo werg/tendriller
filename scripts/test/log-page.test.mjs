@@ -10,7 +10,7 @@ import {
   createLogServiceHandler,
   createSqliteCasDriver,
 } from '@chronolog/peer-session/log-service';
-import { openLogPage } from '../../session/log-page.mjs';
+import { openLogPage, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 
 const BASE = 'https://page.test/';
@@ -22,11 +22,11 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
   let logId = null;
   const agents = new Set();
-  const fetchAs = account => async (input, init = {}) => {
+  const fetchAs = (account, { role } = {}) => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
-      return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
+      return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
         ...(account === owner ? { agents: [...agents] } : {}) });
     }
     if (url.pathname === '/_tendril/log/attest') {
@@ -43,11 +43,19 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     return res;
   };
   // A granted agent asks through its page API: the same answers for account `agent:<id>`
+  let claimedBy = null;
   const agentRoutes = agentId => ({
-    pageInfo: async () => ({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: `agent:${agentId}`, role: 'agent' }),
+    pageInfo: async () => ({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: `agent:${agentId}`, role: 'agent',
+      mayCreate: logId === null, ...(claimedBy ? { owner: claimedBy } : {}) }),
     attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: `agent:${agentId}`, issuedAtMs: Date.now() }),
+    openLog: async param => {
+      if (param.genesis?.creatorAccountId !== `agent:${agentId}`) throw Error('FORBIDDEN');
+      const result = await service.openLog(param);
+      logId = result.logId;
+      return result;
+    },
   });
-  return { fetchAs, agents, agentRoutes, get logId() { return logId; } };
+  return { fetchAs, agents, agentRoutes, claim: account => { claimedBy = account; }, get logId() { return logId; } };
 }
 
 const imports = {
@@ -162,4 +170,30 @@ test('a granted agent is an admin on the log and delivers the page key while the
   const later = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
   assert.equal((await later.app.members()).some(m => m.principalHex === agentIdentity.publicKeyHex), false);
   for (const s of [agent, guest, later]) await s.app.close();
+});
+
+test('an agent prepares the page log before anyone claims it, and gives the claiming owner the owner role', { timeout: 120_000 }, async () => {
+  const host = pageHost({ owner: 'nobody-yet' });
+  const sqliteDriver = await createSqliteCasDriver();
+  const agentIdentity = createLogIdentity();
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), sqliteDriver, syncIntervalMs: 0,
+    identity: agentIdentity, ...host.agentRoutes('a1') });
+  assert.equal(agent.created, true);
+  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'prepared by the agent' } })).finalized();
+  const stopRoles = watchAccountRoles(agent.app, agent.refreshRoles, { delayMs: 10 });
+  // A person claims the page and opens it: joined as the log's default role, then the agent gives
+  // the owner's account the owner role and the page key
+  host.claim('acct:claimer');
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:claimer', { role: 'owner' }), sqliteDriver, syncIntervalMs: 0 });
+  assert.equal(owner.joined, true);
+  await agent.app.sync();
+  for (let i = 0; i < 50 && !(agent.session ?? agent.app).session.authority?.latest().registers.accountRoles.get('acct:claimer'); i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await agent.app.sync();
+  await owner.app.sync();
+  assert.ok(owner.app.isAdministrator(), 'the claiming account is the owner');
+  assert.deepEqual(owner.app.topic('notes').map(n => n.text), ['prepared by the agent']);
+  stopRoles();
+  for (const s of [agent, owner]) await s.app.close();
 });
