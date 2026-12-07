@@ -442,7 +442,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         ...(definition ? {} : { definitionMissing: 'The page has not stated its commands and queries yet: open it once in the owner\'s browser, or run its agent.' }),
         queries,
         commands,
-        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'query_sql', 'list_conflicts', 'inspect_application_operation', 'inspect_seals'],
+        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'read_application_events', 'query_sql', 'list_conflicts', 'inspect_application_operation', 'inspect_seals'],
       },
     });
   }
@@ -458,6 +458,44 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   }
 
   return t.serializeMcp(async () => {
+    if (method === 'read_application_events') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      meterCall();
+      const topics = Array.isArray(params.topics) ? params.topics.slice(0, 24).map(v => string(v, 128)) : undefined;
+      const limit = params.limit === undefined ? 50 : Math.min(256, Math.max(1, Math.floor(Number(params.limit)) || 1));
+      const cursor = typeof params.cursor === 'string' && params.cursor ? string(params.cursor, 4096) : undefined;
+      return hosted(async ({ app }) => {
+        let page;
+        try { page = app.history({ ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) }); }
+        catch (error) {
+          if ((error as { code?: unknown }).code === 'HISTORY_CURSOR_INVALID') throw new HttpError(400, 'cursor_invalid', 'Pass the cursor a previous read_application_events returned.');
+          throw error;
+        }
+        // Each settled command the page's log holds, in settled order: who wrote it, when, what it
+        // asked of which topic, and whether the app's program accepted it
+        const events = page.commands.flatMap(c => c.parts.map((part, partIndex) => {
+          // An application command is invoked as `{ command, arguments }`: show what its caller sent
+          const invoked = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
+            && typeof (part.input as { command?: unknown }).command === 'string' && Object.hasOwn(part.input, 'arguments')
+            ? part.input as { command: string; arguments: unknown } : null;
+          return {
+            opId: c.factId,
+            partIndex,
+            author: c.authorHex,
+            authorTimeMs: c.authorTimeMs,
+            settledAtMs: c.statementTimeMs,
+            topic: part.topic,
+            command: invoked?.command ?? part.command ?? null,
+            input: invoked ? invoked.arguments ?? null : part.input ?? null,
+            outcome: part.outcome ?? 'pending',
+            ...(part.reason ? { reason: part.reason } : {}),
+          };
+        }));
+        return json({ value: { revision: app.revision, value: { events, cursor: page.next, more: page.more } } });
+      });
+    }
+
     if (method === 'inspect_application_operation') {
       await checkGrant('applications:read');
       meterCall();

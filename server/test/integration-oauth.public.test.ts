@@ -628,6 +628,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const listed = await jsonPost('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, f.settings, issued.access_token);
   const names = ((await listed.json() as { result: { tools: { name: string }[] } }).result.tools).map(tool => tool.name);
   expect(names).toContain('call_application_command');
+  expect(names).toContain('read_application_events');
   expect(names).not.toContain('query_as_of');
   expect(names.some(name => name.startsWith('source_'))).toBe(false);
 
@@ -652,6 +653,15 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const read = await call('query_application', { query: 'notes', input: null });
   expect(read.result.isError, failure(read)).not.toBe(true);
   expect(read.value.value).toEqual([{ id: 'n1', text: 'from hosted MCP' }]);
+  // Catching up: the page's settled commands, then nothing new past the cursor
+  const events = await call('read_application_events', { topics: ['notes'] });
+  expect(events.result.isError, failure(events)).not.toBe(true);
+  expect(events.value.value.events).toEqual([expect.objectContaining({
+    opId: wrote.value.opId, author: hosted.publicKey, topic: 'notes', command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, outcome: 'accepted',
+  })]);
+  const caughtUp = await call('read_application_events', { topics: ['notes'], cursor: events.value.value.cursor });
+  expect(caughtUp.value.value.events).toEqual([]);
+  expect(failure(await call('read_application_events', { cursor: 'nope' }))).toContain('cursor_invalid');
   const unknown = await call('call_application_command', { command: 'dropNotes', input: {}, operationId: 'hosted-drop' });
   expect(failure(unknown)).toContain('command_not_found');
   const unported = await call('query_as_of', { topic: 'notes', atTimestampMs: 0 });

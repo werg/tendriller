@@ -132,8 +132,8 @@ Each lands green and committed; the exit test names what proves it.
   (`runEphemeralHostedSession`, sync-v3 export, `hosted.seal`/`hosted.sync`) is gone from hosted
   MCP. Verified on the server suite (join, keying, write, retry, query, no plaintext at rest,
   disconnect) and in Chromium (the owner's Worker states its definition).
-  Still to port: `read_application_events` (needs settled-history reads with decrypted payloads
-  in Chronolog; pull-only MCP hosts rely on it), `query_as_of`, `propose_sql_branch`,
+  `read_application_events` reads the log's settled commands (Chronolog `7416bb6`,
+  `LogApplicationSession.history`). Still to port: `query_as_of`, `propose_sql_branch`,
   `audit_verifications`, and the `source_*` tools (with the source topic). They are not advertised
   and answer `mcp_tool_unported` / `source_unported`.
   When paranoid mode is ported, hosted MCP must refuse paranoid pages again
