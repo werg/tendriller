@@ -3,6 +3,8 @@
 // (`@tendriller/kit/helpers/devices-view`) and `observeAdmission` call these through the owner
 // port's extensions (`session.extensions.call('admission.state')`) and receive
 // `{ topic: 'admission', state }` whenever membership changes.
+import { bindingExtensions } from './log-bindings.mjs';
+
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
 const ROLES = new Map([['administrator', 'admin'], ['admin', 'admin'], ['writer', 'writer'], ['reader', 'reader']]);
@@ -129,16 +131,17 @@ export function admissionExtensions(app, { onJoined = async () => {} } = {}) {
 }
 
 /**
- * Everything a page Worker serves beside its session: the `admission.*` methods and, when the
+ * Everything a page Worker serves beside its session: the `admission.*` and `log.*` methods and, when the
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
  */
 export function pageOwnerExtensions(app, { definition = null, onJoined } = {}) {
   const admission = admissionExtensions(app, { onJoined });
+  const bindings = bindingExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   return {
-    methods: { ...admission.methods, 'app.definition': () => plain },
-    access: { ...admission.access, 'app.definition': 'read' },
+    methods: { ...admission.methods, ...bindings.methods, 'app.definition': () => plain },
+    access: { ...admission.access, ...bindings.access, 'app.definition': 'read' },
     subscribe: admission.subscribe,
   };
 }

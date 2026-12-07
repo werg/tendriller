@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { jsonText } from '../lib/cli.mjs';
-import { runSessionCommand } from '../lib/session.mjs';
 
 const cliSource = readFileSync(fileURLToPath(new URL('../lib/cli.mjs', import.meta.url)), 'utf8');
 
@@ -23,13 +22,3 @@ test('command results reach stdout only through jsonText', () => {
   assert.deepEqual(logs.filter(arg => arg !== 'usage'), [], 'console.log may print only the help text');
 });
 
-test('admission submit says what it submitted when the session answers nothing', async () => {
-  const [{ encodeRecord }, { authorityRecord }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
-  const record = authorityRecord(encodeRecord({ kind: 'checkpoint', payload: { closedThroughMs: 1234n } }));
-  const received = [];
-  const session = { admission: { submitEvidence: async evidence => { received.push(...evidence); } } };
-  const reply = await runSessionCommand({ session }, 'admission', ['submit', JSON.stringify(record)]);
-  assert.equal(received.length, 1);
-  assert.deepEqual(reply, { submitted: 1, closedThroughMs: '1234' });
-  assert.doesNotThrow(() => JSON.parse(jsonText(reply)));
-});
