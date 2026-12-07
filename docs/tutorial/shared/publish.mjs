@@ -1,22 +1,44 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { bytesToHex, computeCasHash, decodeSignedOperation, encodeSignedOperation, genesisLogId, hexToBytes, operationIdDigest } from '@chronolog/peer-session';
-import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
 import { publishPrivateRelease } from '@tendriller/core/private-publication';
 import { preparePublication } from '@tendriller/core/publication';
 
+/** Raw bytes per asset upload request (base64 in JSON stays under the host's 8 MiB). */
+const UPLOAD_BYTES = 5 * 1024 * 1024;
+
+/** Store the release's files the host does not hold yet (`log/assets`). */
+export async function uploadReleaseAssets(host, files, assets) {
+  const types = new Map(files.map(f => [f.hash, f.type]));
+  const { missing } = await host.request('/log/assets', { method: 'POST', body: { have: assets.map(a => a.hash) } });
+  const wanted = new Set(missing);
+  let batch = [], bytes = 0, uploaded = 0;
+  const flush = async () => {
+    if (batch.length === 0) return;
+    await host.request('/log/assets', { method: 'POST', body: { assets: batch } });
+    uploaded += batch.length;
+    batch = []; bytes = 0;
+  };
+  for (const asset of assets) {
+    if (!wanted.has(asset.hash)) continue;
+    const size = Math.floor(asset.bytes.length * 3 / 4);
+    if (bytes + size > UPLOAD_BYTES) await flush();
+    batch.push({ hash: asset.hash, bytes: asset.bytes, type: types.get(asset.hash) ?? 'application/octet-stream' });
+    bytes += size;
+  }
+  await flush();
+  return uploaded;
+}
+
 /**
- * Signed Chronolog code publication.
- * Signs a public-control `$publications` operation (`chronolog/publications`) naming the
- * release's files (`hash`: SHA-256 of the bytes, what the host stores and readers verify) and
- * their `chronolog-tree/v1` `treeRoot` (`@tendriller/core/publication`), and uploads only
- * referenced asset bytes not yet stored on the host. A release built from source passes its
- * `derivation` (`createSourceRepo(session).derivation()`): the op then carries this agent's
- * signed `publication` claim binding derivation -> treeRoot, which anyone may re-derive and
- * challenge. With a live `session` the op, files and tree travel through it, so its peers and
- * the host mirror receive every CAS node the release names.
+ * Publish the built files under `root` as the page's release on `branch` (default `main`): the
+ * host stores the files it does not hold yet, then the release is a `release` fact on the page's
+ * log (through `session`, the page's log session: needs `bind`), which the host serves once it
+ * settles. Before the page has a log, the host serves it as the page's bootstrap release (a
+ * browser-first page's first deploy) until the log names one.
  */
-export async function publishPage(context, { root, session, derivation, branch, runtime = 'external' } = {}) {
-  const { publicationProvenance } = await import('@chronolog/peer-session/kernel');
+export async function publishPage(context, { root, session, derivation, branch } = {}) {
+  if (derivation) {
+    throw Object.assign(Error('Release provenance (a derivation claim) is not on the page log yet; publish without it.'), { code: 'publish_provenance_unported' });
+  }
   const entries = [];
   async function visit(base, prefix = '') {
     for (const item of await readdir(base, { withFileTypes: true })) {
@@ -27,73 +49,34 @@ export async function publishPage(context, { root, session, derivation, branch, 
     }
   }
   await visit(root);
-  const { files, assets, tree, blobs, treeRoot } = await preparePublication(entries);
-  const provenance = derivation ? await publicationProvenance({ derivation, treeRoot, runtime }, context.signer) : null;
-  const graph = computeCasHash(new TextEncoder().encode(JSON.stringify({ treeRoot, derivation: derivation ?? null, branch: branch ?? null })), []);
-  const previous = session
-    ? ((await session.query('$publications', branch ? { branch } : {}))?.value ?? null)
-    : await context.host.peers.publication(undefined, branch ? { branch } : {}).catch(() => null);
-  const prevRev = previous?.revision ?? 0;
-  const branchTag = branch ? `-b-${branch}` : '';
-  const name = `publication-v3-${graph}${branchTag}-r${prevRev}.json`;
-  const input = {
-    action: 'publish',
-    ...(branch ? { branch } : {}),
-    entry: 'index.html',
-    files,
-    ...(provenance ?? { treeRoot }),
-    ...(previous && prevRev > 0 ? { expectedRevision: prevRev } : {}),
-  };
-  let opHex = await context.readPrivate(name, true);
-  if (!opHex) {
-    if (session) {
-      for (const bytes of blobs) await session.content.put(bytes, { visibility: 'public' });
-      if (session.cas?.put) await session.cas.put(tree.bytes, tree.links, 'public');
-      else if (typeof session.extensions?.call === 'function') await session.extensions.call('cas.put', [tree.bytes, tree.links, 'public']);
-      const op = await session.submit({ operationId: `publish-${graph}${branchTag}-r${prevRev}`, visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$publications', input }] });
-      const rawOp = typeof session.extensions?.call === 'function'
-        ? await session.extensions.call('publication.publicOp', [op.id])
-        : (await (typeof session.exportFactsById === 'function' ? session.exportFactsById('public', [op.id]) : session.exportFacts())).publicOps.find(raw => bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes)) === op.id);
-      if (!rawOp) throw Error(`Signed publication op ${op.id} was not found in exported publicOps`);
-      opHex = authorityRecord(rawOp);
-    } else {
-      const { signOperationCore } = await import('@chronolog/peer-session/kernel');
-      const metadata = await context.host.peers.application();
-      const targetLogId = metadata.genesis
-        ? bytesToHex(genesisLogId(authorityRecordBytes(metadata.genesis, 1024 * 1024)))
-        : metadata.selection.id;
-      const signed = await signOperationCore({
-        version: 1,
-        logId: hexToBytes(targetLogId),
-        author: hexToBytes(context.signer.publicKey),
-        operationId: `publish-${graph}${branchTag}-r${prevRev}`,
-        authorTimestampMs: BigInt(Date.now()),
-        nonce: crypto.getRandomValues(new Uint8Array(16)),
-        visibility: 'public',
-        updates: [{ topic: '$publications', input }],
-      }, context.signer.privateKey);
-      opHex = authorityRecord(encodeSignedOperation(signed));
+  const { files, assets, treeRoot } = await preparePublication(entries);
+  const entry = 'index.html';
+  const uploaded = await uploadReleaseAssets(context.host, files, assets);
+  const page = await context.host.request('/log/page');
+  let version = null;
+  if (page.logId === null) {
+    ({ version } = await context.host.request('/log/bootstrap-release', {
+      method: 'POST', body: { ...(branch ? { branch } : {}), entry, files, treeRoot },
+    }));
+  } else {
+    if (!session?.publishRelease) {
+      throw Object.assign(Error('This page has a log: publish through its session (start tendril agent run, or publish from the attached CLI).'), { code: 'OWNER_UNREACHABLE' });
     }
-    await context.savePrivate(name, opHex);
+    await session.publishRelease({
+      branch: branch ?? 'main', treeRoot, entry,
+      files: Object.fromEntries(files.map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }])),
+    });
   }
-  const receipt = await context.host.peers.publish(opHex, assets);
   const pageUrl = context.page.pageUrl;
   const branchUrl = branch && pageUrl ? `${pageUrl.replace(/\/+$/u, '')}/~${branch}/` : pageUrl;
   return {
     page_url: pageUrl,
     ...(branch ? { branch, url: branchUrl } : {}),
-    publicationId: receipt.opId,
-    revision: receipt.revision,
-    version: receipt.version,
     treeRoot,
-    ...(derivation ? { derivation } : {}),
-    // Under a finalizing history schedule (signed-frontier, quorums) the host serves a release once
-    // history closes over it; until then the page keeps serving the previous one (or waits).
-    served: receipt.served !== false,
-    ...(receipt.served === false ? {
-      waiting: 'history_admission',
-      next: `Not served yet: this page serves a release once its history frontier closes over it. When this agent signs the frontier, keep tendril agent run running (it closes history over each release); otherwise the frontier signer runs tendril --page <slug> admission close --through ${Date.now()} and admission submit <checkpoint>.`,
-    } : { next: 'Open this ready signed page. The owner signs in and syncs directly with peers over Chronolog.' }),
+    ...(version !== null ? { version, bootstrap: true } : {}),
+    uploaded,
+    served: true,
+    next: 'Open this ready page. The owner signs in and the page syncs through its log.',
   };
 }
 
@@ -151,6 +134,6 @@ export async function publishEncryptedPage(context, {
     revision: published.revision,
     treeRoot: published.treeRoot,
     retainOpId: published.retainOpId,
-    ...(publicResult ? { publicVersion: publicResult.version, publicPublicationId: publicResult.publicationId } : {}),
+    ...(publicResult ? { publicTreeRoot: publicResult.treeRoot } : {}),
   };
 }

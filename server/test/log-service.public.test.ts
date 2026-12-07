@@ -18,6 +18,8 @@ import {
   openLogServiceHost,
   LOG_SIGNAL_PROTOCOL,
   type LogServiceApi,
+  LogApplicationSession,
+  MemoryBytesStore,
 } from '@chronolog/peer-session/log-service';
 import { signHostRequest } from '@chronolog/peer-session';
 import { doLogSqlRunner } from '../src/log-service';
@@ -196,6 +198,36 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     // The owner's device learns which agent accounts the page grants
     const asOwner = await (await req(`${logBase(h)}/page`)).json() as { agents?: string[] };
     expect(asOwner.agents).toEqual([`agent:${h.agent.id}`]);
+  });
+
+  it('serves the release the page log settles, from files stored ahead of it', async () => {
+    const h = await create();
+    const owner = createLogIdentity({ accountId: h.account! });
+    const genesis = await createLog(client(h), {
+      creator: owner,
+      domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
+    });
+    const html = new TextEncoder().encode('<!doctype html><html><head><title>log release</title></head><body><p>served from the page log</p></body></html>');
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', html))].map(b => b.toString(16).padStart(2, '0')).join('');
+    const asJson = (body: unknown) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect(await (await req(`${logBase(h)}/assets`, asJson({ have: [hash] }))).json()).toEqual({ missing: [hash] });
+    const up = await req(`${logBase(h)}/assets`, asJson({ assets: [{ hash, bytes: btoa(String.fromCharCode(...html)), type: 'text/html' }] }));
+    expect(up.status).toBe(200);
+    expect(await (await req(`${logBase(h)}/assets`, asJson({ have: [hash] }))).json()).toEqual({ missing: [] });
+    // A visitor does not upload release files
+    expect((await req(`${logBase(h)}/assets`, { ...asJson({ have: [hash] }), anonymous: true })).status).toBe(401);
+    const app = await LogApplicationSession.open({ genesis, identity: owner, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0 });
+    try {
+      await app.publishRelease({ treeRoot: `cas:sha256-${'a'.repeat(64)}`, entry: 'index.html', files: { 'index.html': { hash, size: html.byteLength, type: 'text/html' } } });
+      const page = await req(h.page_url);
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain('served from the page log');
+      // Withdrawn: the page no longer serves it
+      await app.unpublishRelease('main');
+      expect(await (await req(h.page_url)).text()).not.toContain('served from the page log');
+    } finally {
+      await app.close();
+    }
   });
 
   it('sequences concurrent writers one at a time and keeps every accepted write', async () => {

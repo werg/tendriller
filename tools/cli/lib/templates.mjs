@@ -735,14 +735,22 @@ export async function publishWorkspacePage(workspace, slug, { context, plan, sou
   const { publishPage } = existsSync(publishScript)
     ? await import(pathToFileURL(publishScript).href)
     : await importSharedKitModule(workspace.root, 'publish.mjs');
-  const published = await publishPage(page, options);
-  // Without a live session nothing holds the release as CAS blobs yet: keep a copy the agent
-  // program's release retainer moves into its CAS, so the release stays recoverable after the
-  // host prunes it.
-  if (!session && typeof page.page?.directory === 'string') {
-    const { releaseSpoolDirectory, spoolReleaseFiles } = await import('./release-spool.mjs');
-    await spoolReleaseFiles(releaseSpoolDirectory(page.page.directory), resolved.output);
-  }
+  // A page with a log takes its release as a fact on the log: through the running agent program
+  // when there is one, else through the page's log opened here.
+  const hasLog = !session && (await page.host.request('/log/page', { signal }))?.logId;
+  const published = !hasLog ? await publishPage(page, options) : await (async () => {
+    const { attachPage } = await import('./agent.mjs');
+    let owned;
+    try { owned = await attachPage(workspace, slug, { signal }); }
+    catch (error) {
+      if (error?.code !== 'OWNER_UNREACHABLE') throw error;
+      const { openNativePage } = await importSharedKitModule(workspace.root, 'native-page.mjs');
+      const opened = await openNativePage(page, {});
+      owned = { session: opened.session, detach: () => opened.close() };
+    }
+    try { return await publishPage(page, { ...options, session: owned.session }); }
+    finally { await owned.detach(); }
+  })();
   if (derivation && published?.derivation !== derivation) {
     throw failure('publish_provenance_unsupported', `pages/${slug}'s publish.mjs predates source provenance; run tendril workspace upgrade and publish again.`);
   }

@@ -170,6 +170,13 @@ test('the agent program joins the page log as its agent account and its note rea
       '--page', 'notes', '--operation', 'agent-note-1', '--wait', 'materialized']);
     assert.equal(written.materialized?.outcome, 'accepted', JSON.stringify(written));
     await tab.locator('#notes li', { hasText: 'From the agent program' }).waitFor({ timeout: 90_000 });
+    // Deploying again, now that the page has a log: the release is a fact on the log, published
+    // through the running agent program, and the host serves it
+    const deployed = await w.node([join(w.app, 'setup.mjs'), 'deploy', 'notes']);
+    assert.match(deployed.treeRoot ?? '', /^cas:sha256-[0-9a-f]{64}$/u, JSON.stringify(deployed));
+    assert.equal(deployed.bootstrap, undefined, 'published on the log, not as a bootstrap release');
+    await tab.reload();
+    await tab.locator('#notes li', { hasText: 'From the agent program' }).waitFor({ timeout: 90_000 });
   } catch (error) {
     console.error(JSON.stringify(await state(tab).catch(e => String(e)), null, 1));
     console.error(events.slice(-40).map(e => JSON.stringify(e)).join('\n'));
