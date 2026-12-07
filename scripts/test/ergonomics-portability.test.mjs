@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { p, worker, browser, createPhysicalSession } from '../../collaboration/test/physical-fixture.mjs';
+import { p, createPhysicalSession } from '../../collaboration/test/physical-fixture.mjs';
 const VALUE_REDUCER = `
 export default {
   reduce(state, tx) {
@@ -180,23 +180,34 @@ test('cross-platform IPC naming and exclusive SQLite owner fence', async t => {
 test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent shared startup convergence over loopback TCP', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'tendriller-cos-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const sharedDevice = await p.openApplicationDevice({ store: (await import('../../collaboration/test/physical-fixture.mjs')).memoryStore(), create: true });
-  const seed = await (await import('../../collaboration/test/physical-fixture.mjs')).genesisForDevices([sharedDevice], reducerOpts);
-  const signingSeed = await p.exportSigningPrivateKey(sharedDevice.identity.privateKey);
-  t.after(() => signingSeed.fill(0));
-  await sharedDevice.close();
-  const appId = seed.logId;
+  // The page's log, and one identity every owner of this profile reopens (a fresh device store each)
+  const log = await import('@chronolog/peer-session/log-service');
+  const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
+  const { connectPageOwner } = await import('../../session/native.mjs');
+  const host = new log.LogService({ identity: log.createLogIdentity(), store: new log.MemoryBytesStore() });
+  const identity = log.createLogIdentity();
+  const genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'values', label: 'public', isDefaultDomain: true, topics: ['values'], order: 'arrival' }] });
+  const setupStore = new log.MemoryBytesStore();
+  const cas = new log.ContentAddressedStore({ store: setupStore });
+  const setup = new log.LogSession({ logId: genesis.logId, identity, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
+  await setup.bootFromHost();
+  const module = `cas:sha256-${await cas.put(new TextEncoder().encode(VALUE_REDUCER), [], 'public')}`;
+  assert.equal((await setup.bindTopic({ domain: 'values', topic: 'values', module, initialState: [] })).ok, true);
+  const appId = genesis.logId;
   let opened = 0;
   const openOwner = async () => {
     opened++;
-    // Each owner gets a fresh handle; the original seed device is already closed.
-    const managedSigner = { publicKey: sharedDevice.identity.publicKey, privateKey: await p.importSigningPrivateKey(signingSeed) };
-    t.after(() => p.destroySigningPrivateKey(managedSigner.privateKey));
-    const device = await p.openApplicationDevice({ store: (await import('../../collaboration/test/physical-fixture.mjs')).memoryStore(), create: true, managedSigner });
-    const session = await p.createApplicationSession({ device, definition, genesis: seed.genesisBytes, casNodes: seed.casNodes, epochKeys: new Map([[0, seed.key]]) });
-    return worker.createApplicationOwner(session);
+    const app = await log.LogApplicationSession.open({ genesis, identity, host, store: new log.MemoryBytesStore(), syncIntervalMs: 0 });
+    await app.sync();
+    const extensions = pageOwnerExtensions(app, { definition });
+    const { pageSession } = await import('../../session/page-session.mjs');
+    return {
+      session: pageSession(app, { definition }),
+      attach: (port) => log.serveLogApplication(app, port, { access: 'admin', extensions }),
+      close: () => app.close(),
+    };
   };
-  const connect = browser.connectApplicationOwner;
+  const connect = connectPageOwner;
   // 1. Bounded zero-IPC mode
   const boundedDir = join(dir, 'bounded');
   const bounded = await connectOrStartNativeSession({
@@ -222,7 +233,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   assert.equal([first.startedSupervisor, second.startedSupervisor].filter(Boolean).length, 1);
   assert.equal(first.session.identity.publicKey,second.session.identity.publicKey);
   const operation=await first.session.command('add',{a:42},{operationId:'my-verbatim-op-42'});
-  assert.equal(operation.stored,true);await operation.materialized();
+  assert.equal(operation.stored,true);await operation.finalized();
   assert.equal((await operation.inspect()).operationId,'my-verbatim-op-42');
   assert.equal((await second.session.query('list',null)).value.count,1);
   assert.equal(opened,2,'one explicit bounded owner plus exactly one shared retained owner');

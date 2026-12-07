@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApplicationSession, openApplicationDevice } from '@chronolog/peer-session';
@@ -12,7 +12,6 @@ import {
   publishReducerModule,
   runPersonalDdl,
 } from '../../docs/tutorial/shared/helpers/live-evolution.mjs';
-import { runSessionCommand } from '../../tools/cli/lib/session.mjs';
 
 test('dryRunReducerModule rejects broken ES Modules before touching live logs', async () => {
   await assert.rejects(
@@ -57,16 +56,11 @@ test('hot-publishing a new ES Module reducer and evolving SQL schema + personal 
       err => err?.code === 'SCHEMA_VERSION_MISMATCH',
     );
 
-    // 2. CLI sql migrate-file adds column live
+    // 2. A migration file adds a column live
     const sqlFile = join(scratch, '002_priority.sql');
     writeFileSync(sqlFile, 'ALTER TABLE tasks ADD COLUMN priority INTEGER DEFAULT 0;\n');
-    const cliMig = await runSessionCommand(
-      { session: admin },
-      'sql',
-      ['migrate-file', sqlFile],
-      { topic: 'sql', operation: 'mig-2', wait: 'materialized' },
-    );
-    assert.equal(cliMig.materialized?.outcome, 'accepted');
+    const cliMig = await admin.submit({ operationId: 'mig-2', updates: [{ topic: 'sql', input: { command: 'migrate', arguments: { statements: [readFileSync(sqlFile, 'utf8').trim().replace(/;$/u, '')] } } }] });
+    assert.equal((await cliMig.materialized()).outcome, 'accepted');
 
     // 3. Hot-publish a brand-new ES Module topic reducer live via publishReducerModule
     const counterSource = `
@@ -93,16 +87,6 @@ test('hot-publishing a new ES Module reducer and evolving SQL schema + personal 
     assert.equal((await inc.materialized()).outcome, 'accepted');
     assert.deepEqual((await admin.query('counter', null)).value, { count: 5 });
 
-    // Also test CLI `reducers publish` for a second hot module
-    const taggerPath = join(scratch, 'tagger.mjs');
-    writeFileSync(taggerPath, `export default { reduce(s, tx) { return { ok: true, state: { tag: tx.payload?.tag || 'v1' } }; }, query(s) { return s; } };\n`);
-    const cliPub = await runSessionCommand(
-      { session: admin },
-      'reducers',
-      ['publish', '@app/tagger', taggerPath],
-      { bind: 'tagger=@app/tagger', operation: 'red-2', wait: 'materialized' },
-    );
-    assert.equal(cliPub.operation.materialized?.outcome, 'accepted');
 
     // 4. Sync to peer — peer executes hot-added reducer & evolved schema with ZERO redeploy!
     await peer.mergeFacts(await admin.exportFacts());

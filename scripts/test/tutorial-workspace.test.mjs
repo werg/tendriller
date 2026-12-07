@@ -84,7 +84,12 @@ async function pageContext(directory, slug, { signal, requests = [] } = {}) {
   const peers = await hostPeers('74'.repeat(32), signer.publicKey), reports = [];
   const host = { base: `https://service.test/api/agent/pages/${PAGE}`, peers,
     info: async () => ({ owner_account_id: 'acct_owner' }),
-    async request(path, options) { requests.push({ path, ...options }); return { proposed: 'd'.repeat(64), reviewUrl: 'https://service.test/review', approved: false, applicationId: '74'.repeat(32) }; },
+    async request(path, options) {
+      requests.push({ path, ...options });
+      // The page has no log yet: its owner's first browser creates it
+      if (path === '/log/page') return { logId: null, sequencerPublicKeyHex: 'ab'.repeat(1952), accountId: null, role: null, mayCreate: true };
+      return { proposed: 'd'.repeat(64), reviewUrl: 'https://service.test/review', approved: false, applicationId: '74'.repeat(32) };
+    },
     socket() { const socket = new EventTarget(); socket.readyState = 1; socket.close = () => { socket.readyState = 3; socket.dispatchEvent(Object.assign(new Event('close'), { code: 1000 })); }; queueMicrotask(() => socket.dispatchEvent(new Event('open'))); return socket; },
   };
   const read = async (name, optional = false) => {
@@ -100,7 +105,7 @@ async function pageContext(directory, slug, { signal, requests = [] } = {}) {
     readPrivate: read, savePrivate: (name, value) => savePrivateJson(join(privateDir, name), value), privatePath: name => join(privateDir, name) } };
 }
 
-test('a renamed events page prepares publication with the shared agent key, creates its data as the agent, builds its dist and runs as an agent page owner', { timeout: 60_000 }, async t => {
+test('a renamed events page prepares publication with the shared agent key and builds its dist', { timeout: 60_000 }, async t => {
   const directory = await kit(t), slug = 'field';
   await cp(join(directory, 'templates/notes'), join(directory, 'pages', slug), { recursive: true });
   await writeFile(join(directory, 'pages', slug, 'domain.mjs'), `
@@ -128,26 +133,14 @@ export const definition = defineApplication({
     topic: 'observations', query: 'entries' }) },
 });
 `);
-  const { context, reports, peers } = await pageContext(directory, slug);
+  const { context } = await pageContext(directory, slug);
   const page = join(directory, 'pages', slug), module = name => import(pathToFileURL(join(page, name)).href);
   const setup = await module('setup.mjs');
-  // Agent-first init: the shared agent key creates the v2 genesis block and first epoch key.
-  const prepared = await setup.initializePage(context);
-  assert.equal(prepared.prepared, true); assert.equal(prepared.creator, 'agent'); assert.equal(prepared.created, true); assert.equal(prepared.dataInitialized, true);
-  assert.equal((await context.readPrivate('initialized.json')).creator, 'agent', 'the running agent program opens the page from this marker');
-  await access(context.devicePath);
+  // The owner's first browser creates the page log; the agent prepares the page and its build
+  const prepared = await setup.initializePage(context, { browserFirst: true });
+  assert.equal(prepared.prepared, true); assert.equal(prepared.creator, 'browser');
   const configuration = await context.readPrivate('host-configuration.json');
   assert.deepEqual(configuration.publisherKeys, [context.signer.publicKey], 'the shared agent key is the independent publisher');
-  const { decodeLogGenesis } = await import('@chronolog/peer-session'), { authorityRecordBytes } = await import(pathToFileURL(join(root, 'contract/authority.mjs')).href);
-  const stored = (await peers.application()).genesis, genesis = decodeLogGenesis(authorityRecordBytes(stored));
-  const perms = genesis.initialTopics.$admission;
-  assert.equal(perms.admission.hostKey, peers.host().host.publicKey, 'genesis pins the host attestation key');
-  assert(perms.admission.accounts.includes('acct_owner'), 'genesis authorizes the owner account for attested admission');
-  assert.deepEqual(Object.values(perms.members).map(member => [member.publicKey, member.wrapKey, member.administrator]), [[context.signer.publicKey, context.wrapKey.publicKey, true]]);
-  assert.deepEqual({ ...await setup.initializePage(context), created: true }, prepared, 'initializing again resumes the same retained page data');
-  assert.deepEqual((await peers.application()).genesis, stored, 'a retry never creates a second genesis');
-  await assert.rejects(setup.initializePage(context, { admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'member-quorum', threshold: 1 } }] }), /Retained preparation differs/);
-  assert.deepEqual(await context.readPrivate('host-configuration.json'), configuration);
 
   // The one pinned page build, as `npm run build` / `tendril page build` run it.
   const { buildWorkspacePage } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/templates.mjs')).href);
@@ -167,61 +160,30 @@ export const definition = defineApplication({
   await assert.rejects(buildWorkspacePage(workspace, slug, { context }), /no publishable dist/);
   await assert.rejects(access(join(page, 'dist')), { code: 'ENOENT' });
   await writeFile(preparedPath, original, { mode: 0o600 });
-
-  const { openPage } = await module('agent.mjs');
-  const owner = await openPage(context);
-  try {
-    assert.equal(owner.session.identity.publicKey, context.signer.publicKey);
-    assert(owner.control, 'the owner exposes its explicit publication control for attached publication');
-    assert(owner.participation, 'peer participation is a separate controller from the application session');
-    assert.equal(owner.session.status.canAuthor, true, 'local authoring needs only stored authority, keys and storage');
-    const operation = await owner.session.command('record', { text: 'Retained observation' }, { operationId: 'record-one' });
-    assert.equal((await operation.materialized()).outcome, 'accepted');
-    assert.equal((await operation.inspect()).finalized, false);
-    assert.deepEqual((await owner.session.query('entries', null)).value, ['Retained observation']);
-    await flush();
-    assert(reports.some(value => value.setup?.state === 'connected' || value.state === 'setup_connected' || value.setup), 'setup notices arrive through the page client socket');
-  } finally { await owner.close(); }
-  const reopened = await openPage(context);
-  try { assert.deepEqual((await reopened.session.query('entries', null)).value, ['Retained observation']); }
-  finally { await reopened.close(); }
 });
 
 test('browser-first init prepares publication only: no agent device, data root or epoch key until the first browser creates it', { timeout: 60_000 }, async t => {
   const directory = await kit(t), slug = 'notes';
   await cp(join(directory, 'templates/notes'), join(directory, 'pages', slug), { recursive: true });
-  const { context, peers } = await pageContext(directory, slug);
+  const { context } = await pageContext(directory, slug);
   const setup = await import(pathToFileURL(join(directory, 'pages', slug, 'setup.mjs')).href);
   const prepared = await setup.initializePage(context, { browserFirst: true });
   assert.equal(prepared.prepared, true); assert.equal(prepared.creator, 'browser'); assert.equal(prepared.dataInitialized, false);
-  assert.equal((await peers.application()).genesis, null, 'the host holds no page data before the first browser');
-  await assert.rejects(access(context.devicePath), { code: 'ENOENT' }, 'browser-first init creates no agent device or keys');
+  await assert.rejects(access(join(context.page.directory, 'log.sqlite')), { code: 'ENOENT' }, 'browser-first init opens no agent device on the log');
   assert.equal((await context.readPrivate('initialized.json')).creator, 'browser', 'the agent program opens the page and waits for admission');
 });
 
-test('initializing a page with only grouped topics stores its modules and label in the right partitions', { timeout: 60_000 }, async t => {
+test('a page with declared groups is refused until the page log takes them, agent-first or browser-first', { timeout: 60_000 }, async t => {
   const directory = await kit(t), slug = 'journal';
   const { context } = await pageContext(directory, slug);
-  const kitModule = path => import(pathToFileURL(join(directory, 'node_modules/@tendriller/kit', path)).href);
-  const [{ definition }, { prepareHost }, { initializePageData }, { openNativePage }] = await Promise.all([
-    import(pathToFileURL(join(directory, 'templates/notes/domain.mjs')).href),
-    kitModule('helpers/prepare-host.mjs'), kitModule('helpers/page-data.mjs'), kitModule('native-page.mjs'),
-  ]);
-  await prepareHost(context, { definition, executionProfile: 'chronolog-v2-sqlite' });
+  const { initializePageData } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/kit/helpers/page-data.mjs')).href);
   const imports = { 'app/journal': 'export default { query() { return "grouped"; } };' };
   const topics = { journal: { module: 'app/journal' } };
   const groups = { declarations: { journal: { label: 'journal', members: ['owner'], topics: ['journal'] } }, imports, bindings: topics };
-  await assert.rejects(initializePageData(context, { imports, topics, groups, browserFirst: true }), { code: 'browser_first_groups_unsupported' });
-  await initializePageData(context, { imports, topics, groups });
-  const page = await openNativePage(context, { definition });
-  try {
-    const status = await page.admission.call('groups.status');
-    const journal = status.find(group => group.label === 'journal');
-    assert.equal(journal?.held, true);
-    assert.ok(page.session.topic(`chronolog.reducers.${journal.id}`).imports['app/journal']);
-    assert.equal(page.session.topic('chronolog.reducers.default')?.imports?.['app/journal'], undefined);
-    assert.equal((await page.session.query('journal')).value, 'grouped');
-  } finally { await page.close(); }
+  for (const browserFirst of [true, false]) {
+    await assert.rejects(initializePageData(context, { imports, topics, groups, browserFirst }), { code: 'page_setting_unported' });
+  }
+  await assert.rejects(access(join(context.page.directory, 'log.sqlite')), { code: 'ENOENT' });
 });
 
 /** A loopback host with the agent routes used by workspace init and page creation. */

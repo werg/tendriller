@@ -10,7 +10,6 @@ import {
   approveMultisig, approveMultisigAndSeal, blockAuthor, describeGovernance,
   proposeMultisig, setOpenAccess, unblockAuthor, verificationCode,
 } from '../../docs/tutorial/shared/helpers/governance.mjs';
-import { runSessionCommand } from '../../tools/cli/lib/session.mjs';
 import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
 
 function noopPeers() {
@@ -80,16 +79,6 @@ test('openAdmission read-only and open-write pages admit anonymous browsers imme
     assert.equal(gov2.tone, 'warn');
     assert.equal(gov2.badge, 'Public · Open contributions');
 
-    // CLI permissions set-open toggles back to read-only.
-    const cliRes = await runSessionCommand(
-      { session: adminSession },
-      'admission',
-      ['set-open', JSON.stringify({ openRead: true, openWrite: false })],
-      { operation: 'cli-open-ro', wait: 'materialized' },
-    );
-    assert.equal(cliRes.materialized?.outcome, 'accepted');
-    await visitorSession.mergeFacts(await adminSession.exportFacts());
-    assert.equal((await admission.refresh()).openWrite, false);
   } finally {
     admission.close();
     await adminSession.close();
@@ -141,13 +130,11 @@ test('multisigAdmission 2-of-2 governance requires second signer approval via he
     assert.equal((await describeGovernance(sessionA)).pendingProposals, 1);
 
     await sessionB.mergeFacts(await sessionA.exportFacts());
-    const approved = await runSessionCommand(
-      { session: sessionB },
-      'admission',
-      ['multisig-approve', 'add-newcomer'],
-      { operation: 'ms-approve-1', wait: 'materialized' },
-    );
-    assert.equal(approved.materialized?.outcome, 'accepted');
+    const approved = await sessionB.submit({
+      visibility: 'public', operationId: 'ms-approve-1',
+      updates: [{ topic: '$admission', input: { action: 'approve', id: 'add-newcomer' } }],
+    });
+    assert.equal((await approved.materialized()).outcome, 'accepted');
     await sessionA.mergeFacts(await sessionB.exportFacts());
 
     assert.equal(sessionA.isWriter(newcomer.identity.publicKey), true);

@@ -490,7 +490,7 @@ export async function attachNativeSession({ directory: path, token, connect = co
     controlWaiters.clear();
     attachedResolve?.(null);
     socket.destroy();
-    if (session && !session.signal.aborted) void session.close().catch(() => {});
+    if (session && !session.signal.aborted) void Promise.resolve().then(() => session.close()).catch(() => {});
   };
   const transport = frames(socket, frame => {
     if (frame?.type === 'error') { end(failure(frame.code)); return; }

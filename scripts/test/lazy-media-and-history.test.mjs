@@ -122,10 +122,6 @@ test('lazy-media putMedia/getMediaBytes transfers encrypted private and public b
     assert.equal(hist[0].rollbackOf, 1);
     assert.equal(hist[0].files[0].hash, hash1);
 
-    const cliHist = await runSessionCommand({ session: peerA }, 'publication-history', [], {});
-    assert.equal(cliHist.currentRevision, 3);
-    assert.equal(cliHist.releases.length, 3);
-    assert.equal(cliHist.releases[2].rollbackOf, 1);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
     await peerA.close();

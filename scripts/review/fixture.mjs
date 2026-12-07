@@ -16,6 +16,10 @@ export const REVIEW_FIXTURE_FILES = [
   // admission, preparation, publication or workspace stack. The workspace itself comes from the installed @tendriller/tools archive.
   ['support/participant-lifecycle.mjs', 'docs/tutorial/shared/participant-lifecycle.mjs'],
   ['support/native-page.mjs', 'docs/tutorial/shared/native-page.mjs'],
+  // page-data.mjs (in support/) reaches the native page one level up, as in the starter
+  ['native-page.mjs', 'docs/tutorial/shared/native-page.mjs'],
+  ['support/page-worker.mjs', 'docs/tutorial/shared/helpers/page-worker.mjs'],
+  ['support/boot-fetch.mjs', 'docs/tutorial/shared/helpers/boot-fetch.mjs'],
   ['support/prepare-host.mjs', 'docs/tutorial/shared/helpers/prepare-host.mjs'],
   ['support/publish.mjs', 'docs/tutorial/shared/publish.mjs'],
   ['support/page-data.mjs', 'docs/tutorial/shared/helpers/page-data.mjs'],

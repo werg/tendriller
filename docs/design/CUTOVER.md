@@ -156,10 +156,21 @@ Each lands green and committed; the exit test names what proves it.
   `admission set-open|set-admin|block-author|unblock-author|vouch-author|set-antispam` (log
   roles), `content status|release`; `reducers publish --closed-imports` is inherent (bindings
   name modules by content address).
-  Not yet on the log (refused with `session_command_unported`): `simulate`, `forks`, `groups`,
+  `simulate` folds a would-be write into a fork of the owner's local state (Chronolog `761c3d8`,
+  `LogApplicationSession.simulate`).
+  Not yet on the log (refused with `session_command_unported`): `forks`, `groups`,
   `mount`, `builders`, `derive` (without an owner evaluator), `seals seal|spec|audit`,
   `sql history`, `admission recovery-*|multisig-*`, `publication-history|recover|rollback`.
   Verified by `tools/cli/test/session-log.test.mjs` against a real log service and owner port.
+
+- 2026-12-08, test suite on the log: the review plugin's Worker is the starter's page Worker
+  (`servePageWorker`); the first-app watch consumer reads settled commands (no resets: the
+  settled history only grows); `connectOrStartNativeSession` is tested with a log owner.
+  `scripts/test/tutorial-workspace.test.mjs` no longer opens an agent-created page on its fixture
+  host: agent-first init on the log is covered in Chromium (`notes-log-smoke`) against a real
+  server until that fixture serves the agent's `/log/*` routes from a `LogService`. Tests of the
+  old CLI commands (`admission schedule|set-open|multisig-*`, `publication-history`, old hosted
+  MCP sealing) were removed with those commands.
 
 ### Old session members on the log session
 

@@ -17,7 +17,6 @@ import {
   preparePageBlueprint,
   validatePageBlueprint,
 } from '../../session/blueprint.mjs';
-import { runSessionCommand } from '../../tools/cli/lib/session.mjs';
 
 test('PageBlueprint exports reducers + SQL DDL/RLS with ZERO private rows/keys and instantiates a fresh isolated log', async () => {
   const devA = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
@@ -115,22 +114,6 @@ test('PageBlueprint exports reducers + SQL DDL/RLS with ZERO private rows/keys a
     });
     assert.equal((await ins.materialized()).outcome, 'accepted');
 
-    // Test CLI `admission schedule` transitioning open -> signed-frontier
-    const sched = await runSessionCommand(
-      { session: remixedSession },
-      'admission',
-      ['schedule'],
-      {
-        kind: 'signed-frontier',
-        signer: devB.identity.publicKey,
-        'effective-after': String(Date.now() + 10_000),
-        operation: 'fin-sched-1',
-        wait: 'materialized',
-      },
-    );
-    assert.equal(sched.materialized?.outcome, 'accepted');
-    const finTopic = remixedSession.topic('$admission');
-    assert.equal(finTopic.schedule[finTopic.schedule.length - 1].policy.kind, 'signed-frontier');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
     if (remixedSession) await remixedSession.close();

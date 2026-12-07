@@ -12,28 +12,23 @@ import { createInterface } from 'node:readline';
  * event that the revised projection no longer contains is never counted as observed. No legacy line shape is accepted. */
 export function createWatchConsumerView({ limit = 64 } = {}) {
   const batches = [];
-  let current = [], resets = 0;
+  const settled = [];
   return {
     accept(line) {
       const value = typeof line === 'string' ? JSON.parse(line) : line;
       assert.ok(value && typeof value === 'object' && !Array.isArray(value), 'The watch consumer emitted a non-object line');
       if (value.kind === 'status') return null;
-      assert.ok(value.revision && typeof value.revision.digest === 'string', 'Every event line names its materialized revision');
-      if (value.kind === 'reset') {
-        assert.equal(value.reason, 'materialization-revised');
-        assert.ok(Array.isArray(value.events) && value.events.length === 0 && value.cursor === null, 'A reset carries no events and restarts at a null cursor');
-        current = []; resets++;
-      } else if (value.kind === 'snapshot') {
-        assert.ok(Array.isArray(value.events) && typeof value.cursor === 'string', 'A snapshot carries current events and an opaque cursor');
-        current.push(...value.events);
-      } else throw Error('PUBLICATION_CONSUMER_UNKNOWN_LINE_KIND');
+      // The log's settled history only grows: each snapshot is the next page of settled commands
+      if (value.kind !== 'snapshot') throw Error('PUBLICATION_CONSUMER_UNKNOWN_LINE_KIND');
+      assert.ok(Array.isArray(value.events) && typeof value.cursor === 'string' && value.cursor.length > 0, 'A snapshot carries settled commands and an opaque cursor');
       if (batches.length >= limit) throw Error('PUBLICATION_CONSUMER_BATCH_LIMIT');
+      settled.push(...value.events);
       batches.push(value);
       return value;
     },
-    observed: text => current.some(event => event.payload?.text === text),
+    /** Whether a settled command carries `text` (a definition route's `arguments.text`, or the input's own). */
+    observed: text => settled.some(command => (command.parts ?? []).some(part => (part.input?.arguments?.text ?? part.input?.text) === text)),
     get batches() { return batches; },
-    get resets() { return resets; },
   };
 }
 

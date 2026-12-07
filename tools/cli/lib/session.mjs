@@ -200,7 +200,16 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (sub === 'audit') throw unported('seals audit');
     throw Error('Use seals inspect');
   }
-  if (command === 'simulate') throw unported('simulate', 'Forks of the log (LogSession.fork) come back with page forks.');
+  if (command === 'simulate') {
+    // What a write would do, folded into a fork of the owner's local state; nothing is stored or sent
+    const target = required(args[0], 'a command name, a topic, or a JSON updates array');
+    if (target.trim().startsWith('[')) return session.simulate({ updates: jsonInput(target, 'updates JSON array') });
+    const route = session.definition?.commands?.[target];
+    const input = jsonInput(args[1] ?? '{}');
+    return session.simulate({ updates: [route
+      ? { topic: route.topic, command: route.command, input: { command: route.command, arguments: input } }
+      : { topic: target, input }] });
+  }
   if (command === 'forks') throw unported(`forks ${args[0] ?? 'status'}`, 'Page forks come back on the log.');
   if (command === 'blueprint') {
     const sub = required(args[0], 'blueprint subcommand: export');
