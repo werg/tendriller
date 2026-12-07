@@ -1,6 +1,6 @@
 // The session a page's code sees: the Worker's log application session (a `RemoteLogApplication`
 // over the tab's port, or the session itself natively) with what page helpers read beside it —
-// `identity.publicKey`, and a status whose `extensions.history` says whether the device has caught
+// `identity.publicKey`, live signals, and a status whose `extensions.history` says whether the device has caught
 // up with the page (`awaiting-admission`, `catching-up`, `current`, `unknown`).
 
 /** How far this device has caught up with the page, for zero-record copy and sync badges. */
@@ -49,9 +49,9 @@ export function changeStream(session, { signal } = {}) {
 }
 
 /**
- * Live signals (ephemeral messages between a page's participants) need a relay the log service
- * does not offer yet: sends refuse with `signal_unavailable`, subscriptions stay quiet until they
- * end.
+ * Signals for a session that has none (an older owner): sends refuse with `signal_unavailable`,
+ * subscriptions stay quiet until they end. A log session relays live signals through its log
+ * service (`session.signals`).
  */
 export function unavailableSignals(session) {
   const refused = () => Object.assign(Error('Live signals are not available on this page yet'), { name: 'SignalError', code: 'signal_unavailable' });
@@ -86,7 +86,7 @@ export function pageSession(session, { applicationId = session.applicationId } =
     get(target, property) {
       if (property === 'identity') return identity;
       if (property === 'applicationId') return applicationId;
-      if (property === 'signals') return signals;
+      if (property === 'signals') return target.signals ?? signals;
       if (property === 'changes') return (options = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return listener => target.onStatus(status => listener(pageStatus(target, status)));

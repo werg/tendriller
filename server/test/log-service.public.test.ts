@@ -16,6 +16,7 @@ import {
   transferLog,
   encodeLogWire,
   openLogServiceHost,
+  LOG_SIGNAL_PROTOCOL,
   type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
 import { signHostRequest } from '@chronolog/peer-session';
@@ -147,6 +148,35 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const genesis = await createLog(client(h), { creator: createLogIdentity({ accountId: h.account! }) });
     expect((await page(false)).logId).toBe(genesis.logId);
     expect(await page(true)).toMatchObject({ logId: genesis.logId, accountId: null, role: null, sequencerPublicKeyHex: before.sequencerPublicKeyHex });
+  });
+
+  it('pushes relayed signals to a reader\'s hibernating signal socket, and refuses an outsider', async () => {
+    const h = await create();
+    const api = client(h);
+    const owner = createLogIdentity({ accountId: h.account! });
+    const reader = createLogIdentity();
+    const outsider = createLogIdentity();
+    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' }] });
+    await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: reader.publicKeyHex, role: 'reader' });
+    const watch = async (who: LogPrincipalIdentity) => {
+      const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
+      expect(res.status).toBe(101);
+      const socket = res.webSocket!;
+      const frames: unknown[] = [];
+      const waiters: (() => void)[] = [];
+      socket.addEventListener('message', event => { frames.push(decodeLogWire(String(event.data))); for (const w of waiters.splice(0)) w(); });
+      socket.accept();
+      socket.send(encodeLogWire(signHostRequest({ action: 'signal_poll', logId: genesis.logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
+      const next = async (n: number) => { while (frames.length < n) await new Promise<void>(resolve => waiters.push(resolve)); return frames[n - 1]; };
+      return { socket, next };
+    };
+    const listening = await watch(reader);
+    expect(await listening.next(1)).toMatchObject({ signals: [] });
+    await api.sendSignal(signHostRequest({ action: 'signal', logId: genesis.logId, body: { topic: 'ping', payload: { hi: 1 }, to: null }, issuedAtMs: Date.now(), signer: owner }));
+    expect(await listening.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { hi: 1 }, from: owner.publicKeyHex }] });
+    const refused = await watch(outsider);
+    expect(await refused.next(1)).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
+    listening.socket.close();
   });
 
   it('sequences concurrent writers one at a time and keeps every accepted write', async () => {

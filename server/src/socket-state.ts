@@ -2,7 +2,7 @@ import type { Principal } from './access';
 import type { Tendril } from './tendril';
 
 const PREFIX = 'socket_state:';
-const STORED_KINDS = new Set(['peer-relay', 'peer-discovery', 'peer-invitations', 'rendezvous']);
+const STORED_KINDS = new Set(['peer-relay', 'peer-discovery', 'peer-invitations', 'rendezvous', 'log-signals']);
 interface Reference { kind: string; stateRef: string }
 export interface SocketAuthority { kind?: string; principal?: Principal; agentId?: string; peerId?: string; remotePeerId?: string }
 
