@@ -17,6 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createWorkspacePage } from './page-creation.mjs';
 import { hasPageModule, pageSource } from './templates.mjs';
+import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
 import { compareSemver } from '@tendriller/core/broadcasts';
 import { extractVerifiedTarGz } from '@tendriller/core/release-verify';
@@ -1489,6 +1490,7 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
   ]);
   const conversationFaults = delivery.flatMap((status, i) => status.finding ? [{ page: pages[i].slug, ...status.finding }] : []);
   const health = conversationFaults.length ? { ...transportHealth, state: 'degraded', conversationFaults } : transportHealth;
+  const upgradeAdvisories = await collectUpgradeAdvisories(workspace, { versions, catchup, broadcasts, health }).catch(() => null);
   return { workspace: workspace.root, service: workspace.config.service, agent: { ...workspace.config.agent, ...(agent ? { remote: agent } : {}) },
     versions,
     ...(compositionCheck.present ? {
@@ -1502,6 +1504,7 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
     } : {}),
     ...(broadcasts ? { broadcasts } : {}),
     ...(catchup ? { catchup } : {}),
+    ...(upgradeAdvisories?.hasUpdates ? { upgradeAdvisories } : {}),
     ...(health ? { health } : {}),
     ...(agent?.account?.pages ? { limits: pageLimitSummary(agent.account.pages) } : {}),
     pages: pages.map((page, i) => ({ ...page, granted: granted ? granted.some(item => item.id === page.id) : null,

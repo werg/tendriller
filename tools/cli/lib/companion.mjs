@@ -17,6 +17,7 @@ import {
   acquireLease, ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLease, sweepLeases, touchLease,
 } from './session-leases.mjs';
 import { createPageFromTemplate, detectRepoRoot, findSessionInstance, listInstances, listTemplates, rawParams } from './templates.mjs';
+import { collectUpgradeAdvisories, formatUpgradeAdvisoriesNotice } from './upgrade-advisories.mjs';
 import { agentBio, agentHandle } from './workspace.mjs';
 
 const fail = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
@@ -207,8 +208,10 @@ async function startSession(workspace, flags, signal) {
       initial = 'written';
     } catch (error) { initial = error.code === 'OWNER_UNREACHABLE' ? 'agent_program_not_running' : (error.code ?? 'failed'); }
   }
+  const upgradeAdvisories = await collectUpgradeAdvisories(workspace).catch(() => null);
   return {
     ...created, session: id, initial, ...(daemon ? { daemon } : {}),
+    ...(upgradeAdvisories?.hasUpdates ? { upgradeAdvisories } : {}),
     next: initial === 'agent_program_not_running'
       ? `Start tendril agent run (it admits the person's browser and accepts these updates), then give the person ${created.open_url ? 'open_url' : 'page_url'}.`
       : `Give the person ${created.open_url ? 'open_url' : 'page_url'}. Keep it current: tendril session status "…", tendril session todo add "…", tendril session event "…".`,
@@ -619,6 +622,9 @@ export async function harnessHook(workspace, event, flags = {}, { signal, input:
         const hubSlug = hubConfig?.config.slug ?? null;
         context = startGuidance((await listTemplates(workspace.root, { ...(hookRepo ? { repoRoot: hookRepo } : {}) })).filter(item => item.session), { workspaceRoot: workspace.root, harness, sessionId, hubSlug });
       }
+      const advisories = await collectUpgradeAdvisories(workspace).catch(() => null);
+      const notice = formatUpgradeAdvisoriesNotice(advisories);
+      if (notice) context = `${context}\n${notice}`;
       return formatContextOutput(harness, 'SessionStart', context);
     }
 

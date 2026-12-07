@@ -105,13 +105,21 @@ export function trackHistory(session, {
       if (hostRoundsStarted(session) === before) { hostReachable = false; emit(); scheduleRetry(); }
     }).finally(() => { kicking = false; });
   }
+  let prevConnectedPeers = inputs().connectedPeers;
   function observeReadiness() {
-    const { admissionPhase, keysReady } = inputs();
+    const { admissionPhase, keysReady, connectedPeers } = inputs();
+    const reconnected = connectedPeers > 0 && prevConnectedPeers === 0;
+    prevConnectedPeers = connectedPeers;
     const ready = keysReady && (admissionPhase === null || admissionPhase === 'admitted');
     if (ready && readyAfter === null) {
       // Only requests sent from here on can prove this device caught up.
       readyAfter = hostRequestsSent(session);
       verdict = null; retries = 0;
+      kick();
+    } else if (ready && reconnected && (verdict !== 'current' || hostReachable === false)) {
+      // Peer/network reconnected: clear long backoff timer and retry promptly.
+      retries = 0;
+      clearTimeout(retryTimer); retryTimer = undefined;
       kick();
     } else if (!ready && readyAfter !== null) {
       readyAfter = null; verdict = null;

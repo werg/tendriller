@@ -1,0 +1,289 @@
+// The page's Chronolog log service (`/_tendril/log/*` on a page origin, `/log/*` in its Durable
+// Object). It is `@chronolog/peer-session/log-service` as is: one `LogService` per page over a
+// store in this object's SQLite. Each call's writes land in one synchronous batch, and a woken
+// object reads only the head records of the page's log, never its history. Every rule (signed authority facts, signed fresh requests, group keys and
+// pseudonyms, import cuts) runs in Chronolog; this file adds only what the host knows: who owns
+// the page, and which signed-in account a device acts for.
+
+import {
+  createLogIdentity,
+  createLogServiceHandler,
+  createSqlLogStorage,
+  decodeLogWire,
+  encodeLogWire,
+  LOG_SERVICE_MAX_BODY_BYTES,
+  LOG_SERVICE_METHODS,
+  openLogServiceHost,
+  type LogPrincipalIdentity,
+  type LogServiceHost,
+  type LogServiceMethod,
+  type LogSqlRunner,
+  type LogSqlValue,
+} from '@chronolog/peer-session/log-service';
+import { accountActive, authenticateLocalPage, currentPrincipal } from './access';
+import { chargesOwner } from './capacity';
+import type { Db } from './db';
+import { HttpError, json, readJson } from './http';
+import { ACCOUNT_STORAGE_LIMIT } from './limits';
+import { requireWritesOpen } from './service-state';
+import type { Tendril } from './tendril';
+import { admitPageTraffic } from './traffic-budget';
+
+/** What this tier runs: every Log Service rule, on the page's own Durable Object. */
+export function logServiceCapabilities() {
+  return {
+    v: 2,
+    tier: 'worker' as const,
+    methods: [...LOG_SERVICE_METHODS],
+    hosting: 'persistent' as const,
+    fallback: 'node-service' as const,
+  };
+}
+
+/**
+ * Durable Object SQLite as the storage's SQL: blobs cross as `ArrayBuffer`. Each multi-write batch
+ * runs inside `storage.transactionSync` so a caught error rolls back cleanly instead of leaving
+ * partial state in `log_store`.
+ */
+export function doLogSqlRunner(db: Db): LogSqlRunner {
+  const bind = (params: readonly LogSqlValue[]) =>
+    params.map(p => (p instanceof Uint8Array ? p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength) : p));
+  return {
+    run: (sql, params) => db.run(sql, ...bind(params)),
+    all: (sql, params) => db.all(sql, ...bind(params)),
+    transaction: fn => db.transaction(fn),
+  };
+}
+
+const IDENTITY_KEY = 'log_service_identity';
+
+/** Calls that put a log on the page: its signed-in owner's alone, while the page has none. */
+const OWNER_METHODS: ReadonlySet<string> = new Set<LogServiceMethod>([
+  'openLog',
+  'beginAdoption',
+  'adoptRecords',
+  'adoptCasNodes',
+  'completeAdoption',
+  'abortAdoption',
+]);
+const LOG_KEY = 'log_service_log';
+
+/** The page's sequencer key: made once, kept in the object's metadata. */
+function serviceIdentity(db: Db): LogPrincipalIdentity {
+  const stored = db.get<string | null>(IDENTITY_KEY, null);
+  if (stored !== null) return decodeLogWire(stored) as LogPrincipalIdentity;
+  const identity = createLogIdentity({ accountId: 'tendriller-log-service' });
+  db.set(IDENTITY_KEY, encodeLogWire(identity));
+  return identity;
+}
+
+const hosts = new WeakMap<Tendril, LogServiceHost>();
+const opening = new WeakSet<Tendril>();
+
+/** Drop the cached host for a destroyed Durable Object so a recreated DO never reuses stale state. */
+export function evictLogServiceHost(tendril: Tendril): void {
+  hosts.delete(tendril);
+  opening.delete(tendril);
+}
+
+function wire(status: number, body: unknown): Response {
+  return new Response(encodeLogWire(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+}
+
+async function readBoundedText(req: Request, maxBytes: number): Promise<string | null> {
+  const declaredHeader = req.headers.get('content-length');
+  if (declaredHeader !== null) {
+    const declared = Number(declaredHeader);
+    if (!Number.isFinite(declared) || declared < 0 || declared > maxBytes) return null;
+  }
+  const body = req.body;
+  if (body === null) return '';
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+/** The page's hosted service over its store; the log's head records load on first use after a wake. */
+export function logServiceHost(tendril: Tendril): LogServiceHost {
+  let host = hosts.get(tendril);
+  if (host === undefined) {
+    host = openLogServiceHost({
+      identity: serviceIdentity(tendril.db),
+      now: () => tendril.now(),
+      store: createSqlLogStorage(doLogSqlRunner(tendril.db)),
+    });
+    hosts.set(tendril, host);
+  }
+  return host;
+}
+
+async function requirePageLink(tendril: Tendril, req: Request) {
+  const bare = req.headers.get('x-tendril-bare') === '1';
+  const link = bare ? tendril.mainLink() : await tendril.linkForKey(req.headers.get('x-tendril-key') ?? '');
+  if (!link) throw new HttpError(404, 'not_found', 'Unknown or expired link');
+  return { bare, link };
+}
+
+async function pagePrincipal(tendril: Tendril, req: Request) {
+  const { bare, link } = await requirePageLink(tendril, req);
+  const { principal } = await authenticateLocalPage(tendril, req, link, { bare });
+  const policy = await tendril.checkPagePolicy(principal.accountId);
+  if (policy === 'page') throw new HttpError(403, 'disabled', 'This tendril is unavailable');
+  if (policy === 'visitor') throw new HttpError(401, 'unauthorized', 'Page sign-in required');
+  if (principal.role === 'guest' && principal.accountId && !(await accountActive(tendril, principal.accountId))) {
+    throw new HttpError(401, 'unauthorized', 'Page sign-in required');
+  }
+  const effectiveKey = bare ? undefined : (req.headers.get('x-tendril-key') ?? '');
+  if (!currentPrincipal(tendril, principal, effectiveKey)) {
+    throw new HttpError(401, 'unauthorized', 'Page sign-in required');
+  }
+  return principal;
+}
+
+const LOG_SERVICE_ALLOWED = new Set<string>(LOG_SERVICE_METHODS);
+const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
+  'info',
+  'boot',
+  'fetchLockbox',
+  'getGroupEpochInfo',
+  'getLatestCheckpoint',
+  'pullAfter',
+  'reconcileUnsequenced',
+  'getEntriesByFactIds',
+  'canNotify',
+  'badNoticeStatus',
+  'proveExportedViewLookup',
+  'proveGroupEpoch',
+  'genesisOf',
+  'takeoversOf',
+  'exportCasNodes',
+  'hasCasNode',
+]);
+
+function checkLogStorageBudget(tendril: Tendril): void {
+  let sqlBytes = 0;
+  try { sqlBytes = tendril.ctx.storage.sql.databaseSize; } catch { return; }
+  if (sqlBytes >= ACCOUNT_STORAGE_LIMIT) {
+    throw new HttpError(413, 'quota', 'Page storage limit reached');
+  }
+}
+
+export async function handleLogService(tendril: Tendril, req: Request, url: URL): Promise<Response> {
+  // Validate the page link before touching storage or servicing any log method (expired/revoked links get 404).
+  await requirePageLink(tendril, req);
+  const subPath = url.pathname.replace(/^\/log/, '') || '/';
+  if (subPath === '/capabilities') {
+    if (req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use GET' });
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    return json(logServiceCapabilities());
+  }
+
+  // The host's sign-in attestation: the signed-in account vouches that `deviceHex` acts for it on
+  // the page's log, which the log trusts when it names this service among its trusted issuers.
+  if (subPath === '/attest') {
+    if (req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
+    const principal = await pagePrincipal(tendril, req);
+    if (!principal.accountId) throw new HttpError(401, 'unauthorized', 'Sign in to join this log');
+    const budget = `account:${principal.accountId}`;
+    await admitPageTraffic(tendril.env, tendril.tid, chargesOwner(budget) ? tendril.db.get<string | null>('owner_account', null) : null);
+    await requireWritesOpen(tendril.env);
+    const body = await readJson<{ deviceHex?: unknown }>(req, 4096);
+    const logId = tendril.db.get<string | null>(LOG_KEY, null);
+    if (typeof body.deviceHex !== 'string' || !/^[0-9a-f]{3904}$/.test(body.deviceHex)) {
+      throw new HttpError(400, 'bad_request', 'deviceHex must be an ML-DSA-65 public key in hex');
+    }
+    if (logId === null) throw new HttpError(404, 'not_found', 'This page has no log yet');
+    const host = logServiceHost(tendril);
+    return json(host.service.issueJoinAttestation(logId, {
+      deviceHex: body.deviceHex,
+      accountId: principal.accountId,
+      issuedAtMs: tendril.now(),
+    }));
+  }
+
+  const method = subPath.slice(1) as LogServiceMethod;
+  // Validate route & HTTP method BEFORE calling logServiceHost() so bogus requests never allocate an identity row.
+  if (!LOG_SERVICE_ALLOWED.has(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
+  if (req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
+
+  if (OWNER_METHODS.has(method)) {
+    // A page has one log, which its signed-in owner opens, or adopts page by page from another
+    // sequencer after a takeover that names this page's service (`transferLog` drives the steps).
+    const principal = await pagePrincipal(tendril, req);
+    if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner opens or adopts its log');
+    const budget = `account:${principal.accountId}`;
+    await admitPageTraffic(tendril.env, tendril.tid, chargesOwner(budget) ? tendril.db.get<string | null>('owner_account', null) : null);
+    await requireWritesOpen(tendril.env);
+    checkLogStorageBudget(tendril);
+    if (tendril.db.get<string | null>(LOG_KEY, null) !== null || opening.has(tendril)) {
+      throw new HttpError(409, 'conflict', opening.has(tendril) ? 'The page log is busy; retry' : 'This page already has a log');
+    }
+    // Claim the per-page lock synchronously before any await, so two owner calls never interleave.
+    opening.add(tendril);
+    try {
+      const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
+      if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
+      let args: unknown;
+      try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
+      if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
+      if (method === 'openLog') {
+        const param = args[0] as { readonly genesis?: { readonly creatorAccountId?: unknown } } | null;
+        const claimedAccount = param?.genesis?.creatorAccountId;
+        if (claimedAccount !== undefined && claimedAccount !== principal.accountId) {
+          return wire(403, { error: 'FORBIDDEN: genesis.creatorAccountId must match the signed-in page owner' });
+        }
+      }
+      const host = logServiceHost(tendril);
+      const result = await host.call(method, args);
+      // The page's log is the one it opened, or the one an adoption completed
+      if (method === 'openLog' || method === 'completeAdoption') tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
+      return wire(200, { result });
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      return wire(400, { error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      opening.delete(tendril);
+    }
+  }
+  // On private bare-URL pages, block unauthenticated CAS existence probing (`hasCasNode`) while
+  // keeping signature-carrying Chronolog device flows (`boot`, `submitEntry`, `pullAfter`, etc.) working.
+  if (method === 'hasCasNode' && req.headers.get('x-tendril-bare') === '1' && !tendril.db.get<boolean>('open_readers', false)) {
+    await pagePrincipal(tendril, req);
+  }
+  // Visitor/device-signed log calls charge only the page's public budget, never the owner's account budget.
+  await admitPageTraffic(tendril.env, tendril.tid, null);
+  if (!LOG_SERVICE_READ_ONLY.has(method)) {
+    await requireWritesOpen(tendril.env);
+    if (method !== 'deleteLog') checkLogStorageBudget(tendril);
+  }
+  const host = logServiceHost(tendril);
+  const handler = createLogServiceHandler(host, {
+    prefix: '/log',
+    methods: LOG_SERVICE_METHODS.filter(m => !OWNER_METHODS.has(m)),
+  });
+  const res = await handler(req);
+  if (res === null) throw new HttpError(404, 'not_found');
+  if (method === 'deleteLog' && res.ok) tendril.db.set(LOG_KEY, null);
+  return res;
+}

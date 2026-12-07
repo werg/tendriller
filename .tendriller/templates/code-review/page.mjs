@@ -4,7 +4,7 @@ import { createApplicationBackend, createLiveView } from '@chronolog/peer-sessio
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { messageDelivery, watchAgentsPresence } from '@tendriller/kit/helpers/agent-requests';
@@ -235,7 +235,7 @@ async function connect() {
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });
-    live = createLiveView(adoptedSnapshotReads(session), deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}.`; } });
+    live = createLiveView(session, deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}.`; } });
     live.subscribe(render);
     watchPresence();
     await mountChat();

@@ -1,0 +1,69 @@
+name: Large-page & mobile 4x CPU performance benchmark
+
+# Scheduled nightly and manual dispatch benchmark for long-lived pages (5,000 ops,
+# 100 members, 4 key-rotation removals, desktop + mobile 4x CPU) and unified Log Service.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+    inputs:
+      large_runs:
+        description: Repetitions per large-page variant
+        type: string
+        default: '3'
+
+concurrency:
+  group: perf-large-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  large-page:
+    name: Large page (5k ops, 100 members, desktop + phone 4x CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install native build tools
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends build-essential python3
+      - run: npm ci
+      - run: npm run build
+      - run: npm run build:tools
+      - name: Unified Log Service, SQLite-CAS clean fork & memory ceiling benchmark
+        run: npm run bench:log-service -- --assert --out .results/performance-large/log-service.json
+      - name: Large page desktop + mobile 4x CPU benchmark
+        env:
+          LARGE_RUNS: ${{ inputs.large_runs || '3' }}
+        run: |
+          npm run bench -- --scenarios large --large-runs "$LARGE_RUNS" --out .results/performance-large/large.json
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const r = JSON.parse(readFileSync(".results/performance-large/large.json", "utf8"));
+            const bad = [];
+            for (const name of ["large", "large-warm", "large-phone", "large-phone-warm"]) {
+              const s = r.scenarios?.[name];
+              if (!s?.summary) { bad.push(`${name}: missing scenario`); continue; }
+              if (s.runs?.some(run => run.timedOut)) bad.push(`${name}: timed out`);
+              if ((s.summary.jsHeapUsedMiB?.max ?? 0) > 384) bad.push(`${name}: jsHeapUsedMiB=${s.summary.jsHeapUsedMiB.max} > 384`);
+            }
+            if (bad.length) { console.error("LARGE_BENCH_FAILED:\n" + bad.join("\n")); process.exit(1); }
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-large-report
+          path: .results/performance-large/
+          include-hidden-files: true
+          if-no-files-found: ignore

@@ -1,0 +1,218 @@
+import { describe, expect, it } from 'vitest';
+import {
+  LogSession,
+  admitPrincipal,
+  createPseudonym,
+  generateEpochKey,
+  groupEpoch,
+  sealGroupLockbox,
+  type LogPrincipalIdentity,
+  connectLogService,
+  createLog,
+  createLogIdentity,
+  createSqlLogStorage,
+  createTakeover,
+  decodeLogWire,
+  transferLog,
+  encodeLogWire,
+  openLogServiceHost,
+  type LogServiceApi,
+} from '@chronolog/peer-session/log-service';
+import { signHostRequest } from '@chronolog/peer-session';
+import { doLogSqlRunner } from '../src/log-service';
+import { create, inDO, req, type Handle } from './helpers';
+
+const notes = {
+  hash: 'n'.repeat(64),
+  reduce: (state: unknown, _command: string, input: unknown) => ({ state: [...(Array.isArray(state) ? state : []), input] }),
+};
+
+function logBase(h: Handle): string {
+  const base = h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`;
+  return `${base}_tendril/log`;
+}
+
+/** The page's log service, as its signed-in owner (`anonymous`: as a visitor on the page origin). */
+function client(h: Handle, anonymous = false): LogServiceApi {
+  const origin = new URL(h.page_url).origin;
+  return connectLogService(logBase(h), {
+    fetch: (input, init) => req(input, { ...init, ...(anonymous ? { anonymous: true, headers: { ...init.headers, Origin: origin } } : {}) }),
+  });
+}
+
+describe('page log service (Chronolog LogService on the page Durable Object)', () => {
+  it('advertises the methods it serves', async () => {
+    const h = await create();
+    const res = await req(`${logBase(h)}/capabilities`);
+    expect(res.status).toBe(200);
+    const cap = await res.json() as { tier: string; methods: string[]; hosting: string };
+    expect(cap.tier).toBe('worker');
+    expect(cap.hosting).toBe('persistent');
+    expect(cap.methods).toContain('submitEntry');
+    expect(cap.methods).not.toContain('issueJoinAttestation');
+  });
+
+  it('lets only the signed-in owner open the page log, once', async () => {
+    const h = await create();
+    const owner = createLogIdentity({ accountId: h.account! });
+    await expect(createLog(client(h, true), { creator: owner })).rejects.toThrow();
+    const genesis = await createLog(client(h), { creator: owner });
+    expect(genesis.creatorAccountId).toBe(h.account);
+    await expect(createLog(client(h), { creator: owner })).rejects.toThrow();
+    // Every other method is open to visitors: their signatures carry the authority
+    expect((await client(h, true).genesisOf(genesis.logId)).logId).toBe(genesis.logId);
+  });
+
+  it('serves sessions over HTTP and goes on from its tables after a wake, replaying nothing', async () => {
+    const h = await create();
+    const api = client(h);
+    const owner = createLogIdentity({ accountId: h.account! });
+    const member = createLogIdentity();
+    const group = 'e'.repeat(64);
+    const key = generateEpochKey();
+    const memberPseudonym = createPseudonym();
+    const genesis = await createLog(api, {
+      creator: owner,
+      domains: [
+        { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' },
+        { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' },
+      ],
+      initialGroups: [groupEpoch(group, key, 1, [memberPseudonym.publicKey])],
+    });
+    const box = (who: LogPrincipalIdentity) => sealGroupLockbox({
+      logId: genesis.logId, group, epoch: 1, epochKey: key,
+      recipientPublicKeyHex: who.publicKeyHex, recipientWrapPublicKey: who.wrapPublicKey, pseudonymSeed: memberPseudonym.seed,
+    });
+    await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'writer', lockboxes: [await box(member)] });
+
+    const session = new LogSession({
+      logId: genesis.logId,
+      identity: member,
+      host: client(h, true),
+      domains: genesis.domains,
+      programs: [notes],
+      initialBindings: [
+        { domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] },
+        { domain: 'team', topic: 'notes', programHash: notes.hash, initialState: [] },
+      ],
+      hideMetadata: true,
+    });
+    expect((await session.bootFromHost()).unwrappedLockboxCount).toBe(1);
+    session.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'hidden' }, authorTimeMs: Date.now() });
+    session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'public' }, authorTimeMs: Date.now() });
+    expect((await session.syncWithHost()).pushedCount).toBe(2);
+    const live = await api.boot({ logId: genesis.logId });
+
+    // A woken object opens the service again from its own tables
+    const woken = await inDO(h.id, async t => {
+      const identity = decodeLogWire(t.db.get<string>('log_service_identity', '')) as LogPrincipalIdentity;
+      const host = openLogServiceHost({ identity, now: () => t.now(), store: createSqlLogStorage(doLogSqlRunner(t.db)) });
+      const boot = await host.boot({ logId: genesis.logId });
+      return { root: boot.authorityRoot, statements: encodeLogWire([boot.authorityStatement, boot.domainStatements]) };
+    });
+    // Nothing is replayed or signed again: the woken object serves the statements it committed
+    expect(woken.root).toBe(live.authorityRoot);
+    expect(woken.statements).toBe(encodeLogWire([live.authorityStatement, live.domainStatements]));
+  });
+
+  it('attests a device for the signed-in account once the page has a log', async () => {
+    const h = await create();
+    const device = createLogIdentity();
+    const attest = (anonymous: boolean) => req(`${logBase(h)}/attest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(anonymous ? { Origin: new URL(h.page_url).origin } : {}) },
+      body: JSON.stringify({ deviceHex: device.publicKeyHex }),
+      anonymous,
+    });
+    expect((await attest(false)).status).toBe(404);
+    await createLog(client(h), { creator: createLogIdentity({ accountId: h.account! }) });
+    expect((await attest(true)).status).toBe(401);
+    const ok = await attest(false);
+    expect(ok.status).toBe(200);
+    const body = await ok.json() as { issuerHex: string; signatureHex: string };
+    expect(body.issuerHex).toMatch(/^[0-9a-f]+$/);
+    expect(body.signatureHex.length).toBeGreaterThan(0);
+  });
+
+  it('sequences concurrent writers one at a time and keeps every accepted write', async () => {
+    const h = await create();
+    const api = client(h);
+    const owner = createLogIdentity({ accountId: h.account! });
+    const genesis = await createLog(api, {
+      creator: owner,
+      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' }],
+    });
+    const writers = Array.from({ length: 4 }, () => createLogIdentity());
+    for (const w of writers) await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: w.publicKeyHex, role: 'writer' });
+    const sessions = writers.map(w => new LogSession({
+      logId: genesis.logId, identity: w, host: client(h, true), domains: genesis.domains, programs: [notes],
+      initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
+    }));
+    for (const [i, s] of sessions.entries()) {
+      for (let n = 0; n < 3; n++) s.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i, n }, authorTimeMs: Date.now() });
+    }
+    const pushed = await Promise.all(sessions.map(s => s.syncWithHost()));
+    expect(pushed.reduce((sum, r) => sum + r.pushedCount, 0)).toBe(12);
+    const pulled = await api.pullAfter(genesis.logId, 'feed', 0);
+    expect(pulled.entries).toHaveLength(12);
+    expect(new Set(pulled.entries.map(e => e.position)).size).toBe(12);
+  });
+
+  it('hands a page log of several pages to another page after a takeover; the old page stops sequencing it', async () => {
+    const from = await create();
+    const to = await create();
+    const owner = createLogIdentity({ accountId: from.account! });
+    const governors = [createLogIdentity(), createLogIdentity()];
+    const genesis = await createLog(client(from), {
+      creator: owner,
+      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' }],
+      takeover: { governedSigners: governors.map(g => g.publicKeyHex), governedThreshold: 2 },
+    });
+    // About 2.4 MiB of entries: more than one export page
+    const writer = new LogSession({
+      logId: genesis.logId, identity: owner, host: client(from, true), domains: genesis.domains, programs: [notes],
+      initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
+    });
+    const blob = 'x'.repeat(150_000);
+    for (let i = 0; i < 16; i++) writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i, blob }, authorTimeMs: Date.now() });
+    expect((await writer.syncWithHost()).pushedCount).toBe(16);
+
+    // A visitor may not export the log; a governed signer may
+    await expect(client(from, true).exportLog(
+      signHostRequest({ action: 'export_log', logId: genesis.logId, body: {}, issuedAtMs: Date.now(), signer: createLogIdentity() }),
+    )).rejects.toThrow(/REQUEST_UNAUTHORIZED/);
+    const takeover = (t: { anchor: Parameters<typeof createTakeover>[0]['transfer']['anchor']; domainTips: Parameters<typeof createTakeover>[0]['transfer']['domainTips']; successorHex: string }) =>
+      createTakeover({ transfer: t, successorHex: t.successorHex, signers: governors });
+
+    // Only the destination page's owner adopts it, into a page with no log yet
+    await expect(transferLog({ from: client(from, true), to: client(to, true), logId: genesis.logId, exporter: governors[0]!, takeover }))
+      .rejects.toThrow();
+    let pages = 0;
+    const handed = await transferLog({
+      from: client(from, true), to: client(to), logId: genesis.logId, exporter: governors[0]!, takeover,
+      onProgress: () => void pages++,
+    });
+    expect(pages).toBeGreaterThan(2);
+    // Anyone may tell the old page (transferLog did): from then on it serves the chain and sequences nothing
+    expect(handed.notified).toBe(true);
+    await expect(transferLog({ from: client(from, true), to: client(to), logId: genesis.logId, exporter: governors[0]!, takeover }))
+      .rejects.toThrow();
+    const boot = await client(to, true).boot({ logId: genesis.logId });
+    expect(boot.authorityStatement.epoch).toBe(2);
+    expect(boot.takeovers).toHaveLength(1);
+    expect((await client(to, true).pullAfter(genesis.logId, 'feed', 0)).entries).toHaveLength(16);
+    expect((await client(from, true).takeoversOf(genesis.logId))).toHaveLength(1);
+    const session = new LogSession({
+      logId: genesis.logId, identity: owner, host: client(from, true), domains: genesis.domains, programs: [notes],
+      initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
+    });
+    session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'late' }, authorTimeMs: Date.now() });
+    await expect(session.syncWithHost()).rejects.toThrow(/LOG_HANDED_OVER/);
+    const moved = new LogSession({
+      logId: genesis.logId, identity: owner, host: client(to, true), domains: genesis.domains, programs: [notes],
+      initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
+    });
+    moved.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'moved' }, authorTimeMs: Date.now() });
+    expect((await moved.syncWithHost()).pushedCount).toBe(1);
+  });
+});

@@ -227,6 +227,7 @@ export function createAgentHealthTracker({
   // Recovery is scoped to the page that faulted. A workspace/hub observation
   // is a separate scope (null), never evidence for a specific page.
   const recoveryByPage = new Map();
+  const clientUpgrades = new Map();
   let stopped = false;
 
   const persist = () => {
@@ -237,6 +238,7 @@ export function createAgentHealthTracker({
       workspace: workspaceRoot || null,
       updatedAt: new Date(now()).toISOString(),
       activeAlert,
+      ...(clientUpgrades.size ? { clientUpgrades: [...clientUpgrades.values()] } : {}),
       recentFaults: events.slice(-8).map(({ at, severity, code, page, message }) => ({
         at: new Date(at).toISOString(),
         severity,
@@ -304,6 +306,28 @@ export function createAgentHealthTracker({
 
   function observe(value) {
     if (stopped) return null;
+    if (value && typeof value === 'object' && Object.hasOwn(value, 'clientUpgradeRecommended')) {
+      const page = typeof value.slug === 'string'
+        ? value.slug
+        : (typeof value.page === 'string' ? value.page : null);
+      if (page) {
+        const rec = value.clientUpgradeRecommended;
+        if (rec && typeof rec === 'object' && typeof rec.current === 'string' && typeof rec.minimum === 'string') {
+          const prev = clientUpgrades.get(page);
+          if (!prev || prev.current !== rec.current || prev.minimum !== rec.minimum) {
+            clientUpgrades.set(page, {
+              page,
+              current: rec.current,
+              minimum: rec.minimum,
+              observedAt: new Date(now()).toISOString(),
+            });
+            persist();
+          }
+        } else if (clientUpgrades.delete(page)) {
+          persist();
+        }
+      }
+    }
     const parsed = classifyAgentReport(value);
     if (!parsed) return null;
     const t = now();

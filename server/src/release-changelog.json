@@ -12,6 +12,36 @@
   },
   "entries": [
     {
+      "slug": "2026-12-07-log-service-and-storage-20",
+      "date": "2026-12-07",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Unified persistent Log Service (DO + Node 22+) and storage revision 20",
+      "summary": "Each page's Durable Object now hosts Chronolog's persistent `LogService` at `/_tendril/log/*` (storage revision 20, `log_store` table) with identical Node 22+ self-hosting (`server/node-service.mjs`) and genesis-declared sequencer takeover.",
+      "body": "Every page Durable Object hosts `@chronolog/peer-session/log-service` directly over DO SQLite (`log_store`, `STORAGE_SCHEMA_REVISION = 20`), loading only head records on wake and enforcing identical signed-fact, Prolly-tree authority proof, content-intrinsic Negentropy, epoch-rotation rewrap, and genesis-declared sequencer takeover (`exportLog`, `adoptLog`, `noteTakeovers`) rules as the standalone Node 22+ Log Service (`server/node-service.mjs`, `deploy/Dockerfile.node-service`, `deploy/tendriller-node-service.service`). Storage revision 20 requires a fresh Durable Object namespace (`TendrilS20`, `AdmissionS20`, `AgentHubS20`) and fresh D1 `s20-accounts` databases; see `docs/OPERATIONS.md`.",
+      "docs_path": "/docs/OPERATIONS.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_kynfxgwseuxjib7iddpc2wpvhr",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Unified persistent Log Service (DO + Node 22+) and storage revision 20",
+        "summary": "Each page's Durable Object now hosts Chronolog's persistent `LogService` at `/_tendril/log/*` (storage revision 20, `log_store` table) with identical Node 22+ self-hosting (`server/node-service.mjs`) and genesis-declared sequencer takeover.",
+        "body": "Every page Durable Object hosts `@chronolog/peer-session/log-service` directly over DO SQLite (`log_store`, `STORAGE_SCHEMA_REVISION = 20`), loading only head records on wake and enforcing identical signed-fact, Prolly-tree authority proof, content-intrinsic Negentropy, epoch-rotation rewrap, and genesis-declared sequencer takeover (`exportLog`, `adoptLog`, `noteTakeovers`) rules as the standalone Node 22+ Log Service (`server/node-service.mjs`, `deploy/Dockerfile.node-service`, `deploy/tendriller-node-service.service`). Storage revision 20 requires a fresh Durable Object namespace (`TendrilS20`, `AdmissionS20`, `AgentHubS20`) and fresh D1 `s20-accounts` databases; see `docs/OPERATIONS.md`.",
+        "docs_path": "/docs/OPERATIONS.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1799193600000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-06-forks-and-partitions",
       "date": "2026-12-06",
       "category": "breaking",

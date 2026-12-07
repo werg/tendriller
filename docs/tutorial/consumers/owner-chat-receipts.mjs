@@ -29,10 +29,12 @@ export function eligibleOwnerChat(info, feed, admission) {
   const { applicationId: app, value } = feed;
   if (![owner, page, app].every(value => typeof value === 'string' && value) || !Array.isArray(value?.messages))
     throw new Error('Inbox identity or feed unavailable.');
+  const nowMs = Date.now();
   const trusted = new Set();
   for (const row of members((admission.value ?? admission).members)) {
     const { attested } = row;
-    if (row.writer === true && (row.subject ?? 'device') === 'device' &&
+    const expired = typeof row.expiresAtMs === 'number' && Number.isFinite(row.expiresAtMs) && row.expiresAtMs <= nowMs;
+    if (!expired && row.writer === true && (row.subject ?? 'device') === 'device' &&
         attested?.subject === 'device' && attested.accountId === owner &&
         attested.attestation?.payload?.publicKey === row.publicKey)
       trusted.add(row.publicKey);

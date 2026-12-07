@@ -156,8 +156,13 @@ export function monitorConversationDelivery(session, { root, pageId, slug, decla
     try {
       const watcher = watchAgentsPresence(session, { signal, onChange(live) {
         if (checkEnded) return;
+        // When no remote peer is connected (`connectedPeers === 0`), `watchAgentsPresence` reports
+        // all workers offline even though local IPC receivers are healthy; avoid falsely degrading
+        // an idle workspace until a live peer connection observes absence.
+        const active = live?.[session.identity?.publicKey]?.chatReceiverActive === true;
+        if (!active && (session.status?.connectedPeers ?? 0) === 0 && last === true) return;
         // A peer or an arbitrary enrolled browser is not proof of our receiver.
-        publish(live?.[session.identity?.publicKey]?.chatReceiverActive === true);
+        publish(active);
       } });
       // The helper emits an empty final snapshot when its stream ends. Keep the
       // unknown cause visible rather than retaining that as an absence.

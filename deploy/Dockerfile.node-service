@@ -1,0 +1,40 @@
+# Self-hosted Node 22+ Chronolog Log Service for Tendriller.
+#
+# Runs `server/node-service.mjs` over Node 24's built-in `node:sqlite`, hosting the
+# same `@chronolog/peer-session/log-service` that each page's Durable Object runs
+# (persistent SQLite store, per-call atomic commits, head-only loading on restart,
+# identical `/log/<method>` wire protocol).
+#
+# Build from the Tendriller repository root:
+#   docker build -f deploy/Dockerfile.node-service -t tendriller-node-service .
+#
+# Run bound to loopback with a private persistent data volume (terminate TLS in front):
+#   docker run --name tendriller-node-service -p 127.0.0.1:8788:8788 \
+#     --mount type=bind,src=/srv/tendriller-node-service,dst=/var/lib/tendriller-node-service \
+#     --stop-timeout=15 tendriller-node-service
+FROM node:24-bookworm-slim
+
+WORKDIR /app
+
+COPY --chown=node:node test/artifacts/chronolog-peer-session-*.tgz ./test/artifacts/
+RUN npm install --ignore-scripts --no-audit --no-fund --no-save ./test/artifacts/chronolog-peer-session-*.tgz \
+  && rm -rf ./test/artifacts
+
+COPY --chown=node:node server/node-service.mjs ./server/node-service.mjs
+
+RUN mkdir -p /var/lib/tendriller-node-service \
+  && chown node:node /var/lib/tendriller-node-service \
+  && chmod 700 /var/lib/tendriller-node-service
+
+USER node
+
+ENV NODE_ENV=production
+ENV TENDRILLER_NODE_SERVICE_HOST=0.0.0.0
+ENV TENDRILLER_NODE_SERVICE_PORT=8788
+ENV TENDRILLER_NODE_SERVICE_DATA_DIR=/var/lib/tendriller-node-service
+
+EXPOSE 8788
+VOLUME ["/var/lib/tendriller-node-service"]
+STOPSIGNAL SIGTERM
+
+CMD ["node", "server/node-service.mjs"]

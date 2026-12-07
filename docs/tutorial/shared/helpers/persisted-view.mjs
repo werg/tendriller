@@ -76,7 +76,7 @@ export function syncState(status, { stale = false } = {}) {
  * it is joining or syncing. Local authoring is never blocked by any of these.
  * Returns `{ kind: 'empty' | 'joining' | 'syncing' | 'unknown', text }`.
  */
-export function zeroRecordState(history, { empty = 'Nothing here yet.' } = {}) {
+export function zeroRecordState(history, { empty = 'Nothing here yet.', status = null } = {}) {
   if (history === 'current') return { kind: 'empty', text: empty };
   if (history === 'awaiting-admission') return { kind: 'joining', text: 'Joining — waiting for approval' };
   if (status?.presentation === 'provisional') return { kind: 'checking', syncing: true, text: 'Checking in background…' };

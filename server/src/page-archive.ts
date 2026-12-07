@@ -24,6 +24,7 @@ import { activeLogId, readStoredGenesisBytes, rosterMembers, servedRelease } fro
 import { sha256Hex } from './ids';
 import { reserveActiveSlot } from './page-lifecycle';
 import { keepLocal } from './lifetime';
+import { evictLogServiceHost } from './log-service';
 
 const ARCHIVED = 'archived_at';
 const DELETED = 'host_data_deleted_at';
@@ -148,10 +149,11 @@ async function tombstoneOf(t: Tendril, archivedAt: number, bytes: number): Promi
 const FREED_META_PREFIXES = ['pub_receipt:', 'pub_version:', 'cas_drv:', 'cas_audit:'];
 const FREED_META = ['control_cache', 'latest_snapshot', 'bootstrap_pub_receipt', 'publications_managed', 'latest', 'current',
   'mailbox_seq', 'join_requests', 'enrollment_nonces', 'known_readers', 'member_account_ids', 'authored_icon', 'authored_theme_color',
+  'log_service_log',
   // Version numbers restart at 1 after a purge; a stale withdrawal must not hide the new version 1.
   'withdrawn_versions'];
 const FREED_TABLES = ['control_ops', 'control_cas', 'checkpoints', 'mailbox_envelopes', 'mailbox_ops', 'history_segments', 'history_control', 'history_cas', 'mailbox_cas', 'mcp_store',
-  'version_files', 'versions', 'stored_files', 'trusted_versions', 'release_events', 'visitor_signals'];
+  'version_files', 'versions', 'stored_files', 'trusted_versions', 'release_events', 'visitor_signals', 'log_store'];
 
 async function purge(t: Tendril, body: Record<string, unknown>): Promise<Response> {
   const archivedAt = t.db.get<number | null>(ARCHIVED, null);
@@ -176,6 +178,7 @@ async function purge(t: Tendril, body: Record<string, unknown>): Promise<Respons
     addActivity(t, { kind: 'host_data_deleted', summary: 'Host copy deleted; devices keep their data and can re-seed it', by });
   });
   t.db.clearCache();
+  evictLogServiceHost(t);
   await t.env.ACCOUNTS.prepare(`UPDATE tendrils SET reserved = 0, host_data_deleted_at = ?, host_bytes = ? WHERE id = ?`)
     .bind(tombstone.host_data_deleted_at, bytes, t.tid).run();
   notifyGrantedAgents(t, 'page-lifecycle', { lifecycle: 'host_data_deleted' });

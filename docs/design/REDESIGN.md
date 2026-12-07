@@ -19,22 +19,23 @@ that cannot read them. The capabilities are right. The construction has accreted
 This brief rebuilds the construction from first principles. It keeps every user-facing promise
 and every on-log capability. It keeps nothing just because it exists today.
 
-**Speedy by default, super-secure by opt-in.** The default path trusts a blind service for
-availability, sequencing and time, never for content. Every step of that trust is an on-log
-choice that a log can harden or remove.
+**Speedy by default, super-secure by opt-in.** The default fast path trusts a blind service for
+availability, sequencing, time, and (when thin-booting) claimed authority and checkpoint roots —
+never with decryption keys. Clients can verify authority roots asynchronously in the background,
+and every step of service trust is an on-log choice that a log can harden or remove (section 10).
 
 ### 1.1 Expectations that must hold
 
 | Expectation | Required |
 | --- | --- |
 | Boot | one round trip: genesis, an authority proof, and a checkpoint |
-| Device enrollment | one round trip, with no member online (self-admission) |
+| Device enrollment | one round trip, with no member online (self-admission; keys included immediately when a pre-sealed keyring, recovery, or invite box exists) |
 | Login | OAuth sign-in, passkeys, recovery and Personal Home keep working as today |
 | Offline authoring | facts are signed and materialized locally before any network I/O |
 | Catch-up | O(new facts) from the newest checkpoint; lazy state pages |
 | Control cost | authority decisions are index lookups, never a VM fold |
 | Privacy | per-group encryption; the service holds no keys; Paranoid preset |
-| Sovereignty | each log chooses its admission, keys, clocks, consensus, seals, code and service providers |
+| Sovereignty | each log chooses its admission, keys, clocks, consensus, seals, fuel/gas policy, code and service providers |
 
 ### 1.2 Capabilities that must translate
 
@@ -132,11 +133,15 @@ Content is bytes named by hash, with typed links: one Merkle object model. Progr
 state pages, trees, blobs, derivation records and outputs are content. Content carries no
 authority.
 
-**Sets of facts** (a cut's coverage, a domain's admitted commands, the assertion set) are
-stored as **prolly trees**: content-defined, history-independent Merkle search trees. The same
-set has the same root whatever order its members arrived in, so roots computed by different
-peers, indexers and sequencers are directly comparable, and two sets diff in time proportional to
-their difference. Ordered state (SQLite pages, fold outputs) keeps its own structures.
+**Authenticated sets and keyed maps** — a cut's coverage, settlement deltas, authority relation
+indexes, exported lookup views, and mergeable SQL tables — are stored as **prolly trees**:
+content-defined, history-independent Merkle search trees. The same set or keyed map has the exact
+same root whatever order its entries arrived in, whatever transaction batching produced it, and
+whichever evaluator (SQL/DBSP or the Ascent jet) computed it. Roots computed by different peers,
+indexers and sequencers are directly comparable, two trees diff in time proportional to their
+difference, and per-entry leaf hashing with blinded sibling hashes provides true selective
+disclosure. Internal fold execution (SQLite-CAS) keeps its 4 KiB Merkle-paged store for
+transactional SQL, projecting exported lookup views into prolly trees at commit.
 
 ### 3.2 Facts
 
@@ -144,13 +149,15 @@ A fact is a signed, immutable statement by a principal. It is itself content. Ev
 
 - an **author** and an **author time**, both visible by default (section 10 covers hiding them);
 - a **target**, signed with the fact, chosen by the author:
-  - `log`: exactly one log (the default, as today);
-  - `lineage`: one log and its descendants;
-  - `family`: every log descended from one root.
-  A log admits a fact whose target is wider than itself only if an import rule allows facts of
-  that scope from that lineage, and the author holds the capability in the destination. A fact is
-  never admitted where its author did not include it, and its identity is the same in every log,
-  so duplicates collapse. Wider targets are what make union merges possible (section 8.5);
+  - `log`: exactly one log (the strict default, as today);
+  - `lineage`: one log and its descendants (opt-in for mergeable command domains only);
+  - `family`: every log descended from one root (opt-in for mergeable command domains only).
+  **Authority assertions are always `log`-targeted**, never `lineage` or `family`, preventing
+  cross-fork replay or context confusion on grants, revocations, seals and contracts. A log admits
+  a command fact whose target is wider than itself only if an import rule allows facts of that
+  scope from that lineage, and the author holds the capability in the destination. A fact is never
+  admitted where its author did not include it, and its identity is the same in every log, so
+  duplicates collapse. Wider targets are what make union merges possible (section 8.5);
 - a **label**: `public`, or a key group;
 - one or more **parts**, each either:
   - a **command** for a fold: a topic and an input; or
@@ -159,23 +166,25 @@ A fact is a signed, immutable statement by a principal. It is itself content. Ev
 A fact may carry both kinds of part. A Git push that publishes, for example, carries a commit
 command and a release assertion.
 
-**Plain assertion parts never depend on command outcomes.** Commands depend on assertions, and
-never the other way round, except through views at settled and verified cuts (section 6.3). This keeps the
-authority evaluable without any fold.
+**Assertions never depend directly on command outcomes.** Commands depend on assertions, and
+never the other way round, except through views at settled and verified cuts (section 6.3). This
+keeps the authority evaluable without any fold and avoids pending tri-state authority answers or
+retroactive position rewrites.
 
-When a statement must hold only if a command succeeds ("this release counts only if this commit
-was accepted"), it is a **conditional assertion**: it names the command part (by fact and part
-index) whose accepted outcome it requires. Conditional assertions form a slower class:
+When a policy must hold only if a command succeeded ("this release counts only if this commit was
+accepted"), it uses a **lookup view** over the domain's verified cut — either an
+application-exported view (for example, a `published` table in the source repository's SQL) or
+every domain's built-in **`outcome` lookup view** (`outcome(FactId, PartIdx, Status, Usage)`,
+section 6.2). Rules read `view(Domain, outcome(Fact, Part, accepted, _))` at the last settled and
+verified cut. Outcome-gated authority therefore needs no separate conditional-assertion fact class,
+and its lag (up to one checkpoint interval of the domain) is explicit.
 
-- They enter the authority only once a settled and verified cut of that command's domain shows
-  the outcome. Until then they are pending, and `can` answers that depend on them say so.
-- A service can evaluate them as soon as it accepts a claim for that cut, without holding keys.
-- They live on the fold's timescale: their lag is the checkpoint interval of that domain.
-
-The alternative for the same need is a fold-computed register exported through a view (for
-example, a `published` table in the source repository's SQL), read by rules at the last certified
-cut. Both are offered. Anything conditioned on a command outcome is explicitly slower than plain
-assertions.
+For **atomic in-app reducer upgrades and migrations** (installing reducer v2 and running v2's
+migration and postconditions in one all-or-nothing step), the domain fold provides a built-in
+**`upgrade(topic, newProgramHash, migrationInput)`** command (section 6.1), authorized by
+`can(author, bind, topic)` and `NOT seal(bind, topic)` — so binding activation, schema migration,
+and `verify(before, after, tx, ctx)` postconditions commit or roll back together inside the fold
+without any cycle with the authority.
 
 ### 3.3 Labels and encryption
 
@@ -225,18 +234,31 @@ Nothing that defines meaning is hardwired:
     **rewrap derivation** for retained ciphertext.
   - Suite floors are seals, so a principal who can rebind a suite cannot downgrade it.
   - Old suites stay addressable, so history written under them stays verifiable.
-  - Two group-key suites ship at the cut: today's **Key-Tagged TreeKEM** (flat and tree
-    distribution, ML-KEM-768), and **MLS** (RFC 9420) through **OpenMLS** compiled to pure WASM.
-    MLS needs a delivery service that orders handshake commits; the sequencer clock is exactly
-    that, and MLS groups keep their handshake messages in an `arrival`-ordered key domain.
-    A member offline for longer than the group keeps epochs for rejoins with an **external commit**,
-    authorized by its keyring or recovery box, the same path as self-admission. MLS becomes the
-    default suite for groups once a post-quantum MLS ciphersuite is standardized and qualified;
-    until then TreeKEM is the default and MLS is opt-in, with a hybrid post-quantum ciphersuite.
-- **The kernel ruleset** (fact codec, flow rule, fuel schedule, Datalog semantics) is pinned by
-  hash at genesis. A governed **transition** assertion moves the log to a new ruleset at a
-  settled position. Verifiers keep old rulesets as content, so history is checked under the rules it was
-  written under.
+  - **Runtime execution tiers:** Node and browser participants compile and run any pinned WASM
+    suite dynamically under `chronolog:wasm`. Constrained serverless hosts (Cloudflare Workers,
+    where dynamic `WebAssembly.compile` is disallowed) ship statically bundled native/WASM jets
+    for supported suites and **fail loudly** with an explicit unsupported-suite error naming the
+    required `suiteHash` when asked to evaluate an unknown suite; logs adopting a new suite before
+    host jet support arrives fall back to a Node/native service participant.
+  - Two **2027-ready post-quantum** group-key suites ship at the cut (zero classical-only Ed25519
+    or X25519 anywhere): today's **Key-Tagged TreeKEM** (flat and tree distribution, pure FIPS 203
+    ML-KEM-768 + FIPS 204 ML-DSA-65 + AES-256-GCM), and **PQ-MLS** (RFC 9420 TreeKEM, key
+    schedule, handshake commits and external commits instantiated strictly with **ML-KEM-768 +
+    ML-DSA-65 + AES-256-GCM + SHA-256**, compiled to pure deterministic WASM). MLS needs a
+    delivery service that orders handshake commits; the sequencer clock is exactly that, MLS
+    groups keep their handshake messages in an `arrival`-ordered key domain, and validating MLS
+    commits and post-removal exclusion runs through the pinned MLS suite. A member offline for
+    longer than the group keeps epochs for rejoins with an **external commit**, authorized by its
+    keyring or recovery box, the same path as self-admission. MLS becomes the default suite for
+    groups once the IETF post-quantum MLS ciphersuite codepoint is finalized and qualified; until
+    then Key-Tagged TreeKEM is the default and PQ-MLS is opt-in (strictly post-quantum from day
+    one, with no classical-only fallback).
+- **The kernel ruleset** (fact codec, flow rule, fixed `UsageVector` counter definitions, Datalog
+  semantics) is pinned by hash at genesis. A governed **transition** assertion moves the log to a
+  new ruleset at a settled position. Verifiers keep old rulesets as content, so history is checked
+  under the rules it was written under. Per-domain **cost schedules** and **fuel/gas policies** are
+  ordinary on-log registers (section 6.5), so a log can tune or seal its pricing, budgets and fee
+  economics without a kernel ruleset transition.
 
 ## 4. Clocks are settlement contracts
 
@@ -263,7 +285,7 @@ contract {
 
 | Kind | Committee | Final per | Typical use |
 | --- | --- | --- | --- |
-| **Sequencer** | one principal, threshold 1 (the hosted service, a home server, an agent) | statement | the Tendriller default |
+| **Sequencer** | one principal, threshold 1 (the hosted service, a home server, an agent) | statement (conditional on non-takeover, section 4.7) | the Tendriller default |
 | **Committee** | Raft (crash-tolerant majority) or Tendermint (`n = 3f + 1`, `2f + 1` threshold) | certified height | settled ledgers, governance |
 | **Notary or external** | a custom verifier: an external finalized chain, a timestamping notary | its own rule | anchoring |
 | **None** | no contract: positions are author times, `(authorTime, author, factId)` | never (revisable) | peer-to-peer, Paranoid |
@@ -277,11 +299,17 @@ settled(S) :- statement(S, Contract, Epoch),
               count(Signer : signs(Signer, S), committee(Contract, Epoch, Signer)) >= threshold(Contract, Epoch).
 ```
 
-Engine-specific detail (Raft terms, Tendermint rounds) stays inside the drivers; the on-log
-evidence is threshold signatures over a statement. Today's history admission kinds
-(`signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`,
-`pinned-checkpoint`, `pinnedFrontier`) become contract verifiers too, and the time-scoped
-`$admission.schedule` becomes a sequence of contract epochs.
+**Height-stratified verification.** Because contracts, committees, thresholds and rule-set bindings
+are themselves assertions in the authority domain, verifying the authority domain's own clock is
+explicitly height-stratified in the kernel rather than a flat circular fixpoint: statement `h + 1`
+is verified by evaluating the contract verifier rule against the authority state settled strictly
+at height `h` (under the rule set pinned at `h`). Only after `h + 1` passes does the kernel ingest
+its delta into the authority relations to produce state `h + 1`. Engine-specific detail (Raft
+terms, Tendermint rounds) stays inside the drivers; the on-log evidence is threshold signatures
+over a statement. Today's history admission kinds (`signed-frontier`, `threshold-quorum`,
+`member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`, `pinnedFrontier`)
+become contract verifiers too, and the time-scoped `$admission.schedule` becomes a sequence of
+contract epochs.
 
 **Lifecycle.** A domain's first contract is fixed at genesis or activated later by a governed
 assertion (today's `activateConsensus`). A successor epoch carries the complete next contract:
@@ -300,7 +328,7 @@ statement {
   throughMs,       -- the watermark: the authored-time interval this statement closes
   delta,           -- prolly-tree root of the newly received fact ids (ordered under arrival order)
   time,            -- the clock's reading, a trusted time for rules that want one
-  links,           -- the latest authority statement this clock has seen (section 4.4)
+  links,           -- exact committed dependency cut: authority statement + activated imported source/local-domain cuts (section 4.4)
   successor?, context
 }
 ```
@@ -317,9 +345,12 @@ first interval containing a fact's author time decides it:
 - a rewrapped envelope establishes timely inclusion only if a representation of the same original
   was selected.
 
-**Equivocation.** Valid conflicting statements for the same height stop advancement and become
-**equivocation evidence**, itself an assertion; the log's rules can revoke the signer
-automatically. A pinned session never rewinds across a conflict.
+**Equivocation.** Two valid conflicting statements signed by the **same epoch's committee** for the
+same height stop advancement and become **equivocation evidence**, itself an assertion; the log's
+rules can revoke the offending signer automatically. A pinned session never rewinds across a
+conflict. Equivocation is distinct from **epoch supersession** during a liveness takeover (section
+4.7), which fences an unreachable epoch without accusing a partitioned primary of cryptographic
+equivocation.
 
 **Availability.** A statement is evidence of membership, not of bytes. A settled read stays
 pending until the selected originals are available and computed (and, for private domains,
@@ -358,9 +389,15 @@ Tendermint-settled `ledger` domain, a team-sequenced private group.
 default the sequencer). Service ingress, routing and thin-client proofs use positions on this
 clock.
 
-**Links.** Every statement names the latest authority statement its clock has seen. Within a
-domain, order is total. Across domains, order is the partial order the links define. The fold of
-a domain reads authority at one of two positions, chosen in its contract:
+**Links and exact committed dependencies.** Every statement's `links` commits the exact dependency
+cut for its batch: the authority statement plus any activated local-domain view cuts and imported
+source-log positions (sections 6.3, 8.2). Within a domain, order is total; within a single
+settlement batch, facts apply in deterministic delta order so each fact observes authority
+assertions applied by earlier facts in the same batch. Historical settled commands always replay
+against the exact dependency cut committed at their height (if evidence for a committed dependency
+is missing, evaluation stays pending rather than substituting an older or newer local cut). Across
+domains, order is the partial order the links define. The fold of a domain reads authority at one
+of two positions, chosen in its contract:
 
 - **Linked** (default for sequenced domains): authority at the linked authority position. The
   domain's finality for authority answers is the authority clock's finality.
@@ -381,10 +418,10 @@ check is deterministic.
 
 **No atomic writes across domains.** A fact's command parts belong to one domain; the kernel
 rejects a fact that writes two (`cross_domain_write`). A fact's assertion parts go to the
-authority domain and command parts to their domain, which is consistent because plain assertion
-parts never depend on command outcomes. Domains communicate through **effects**: domain A emits
-an effect, and domain B imports it at A's settled position under an import rule, the same
-mechanism as cross-log messages (section 8.2).
+authority domain and command parts to their domain, which is consistent because assertion parts
+never depend directly on command outcomes. Domains communicate through **effects** and local view
+imports (section 6.3): domain A emits an effect, and domain B imports it at A's settled position
+under an import rule, the same mechanism as cross-log messages (section 8.2).
 
 A log on one sequencer, the Tendriller default, has one clock and one domain per label: one total
 order over everything, and trivial links.
@@ -433,23 +470,45 @@ carries a **takeover clause**:
 - **Governed takeover** (immediate): M-of-N named principals, for example the page's
   administrators, sign a successor epoch at the last height they have verified, naming a new
   committee. This is a deliberate decision, available at any time.
-- **Timed takeover** (automatic): after a period T with no statements, a named standby (another
-  service, or an agent) may sign the successor epoch alone. T is long by default (hours), so a
-  slow or briefly partitioned sequencer does not trigger it.
-- The takeover statement is verified by the clause's own rule, not by the old committee, and it
-  bumps the epoch: every verifier that has seen it rejects old-epoch statements above the takeover
-  height.
+- **Timed takeover** (automatic, opt-in): after a locally observed period `T` with no statements
+  (there is no global on-log wall clock; `T` is a signer policy, not an on-log proof), a named
+  standby (another service, or an agent) may sign the successor epoch alone. `T` is long by
+  default (hours), so a slow or briefly partitioned sequencer does not trigger it.
+- The takeover statement is verified by the clause's own rule against the pre-takeover authority
+  state, not by the old committee, and it bumps the epoch: every verifier that has seen it fences
+  and ignores old-epoch statements above the takeover height.
 
-**What a split brain can and cannot do.** A returning or partitioned old sequencer can keep
-signing for clients that only talk to it. It cannot forge or lose facts, which are signed by their
-authors; facts it sequenced above the takeover height are simply re-sequenced in the new epoch when
-those clients reconnect. What it can falsify is **finality** above the takeover height for the
-clients it isolated. Its later statements are equivocation evidence that the rules act on.
-Therefore:
+**Revocation fences, competing takeovers, and committee restrictions:**
 
-- outcomes final under a single sequencer are labelled as resting on that sequencer's honesty;
+- **No self-resurrection of revoked recovery authority:** revoking a recovery principal (standby
+  or administrator) advances a monotonic **recovery fence** in the authority domain. Any verifier
+  that has already observed a valid statement advancing the recovery fence (or revoking signer `S`)
+  **rejects** any takeover signed by `S` anchored at an earlier height. Timed single-signer
+  takeover is therefore limited to clients that never observed the revocation before partitioning;
+  logs that cannot accept that risk use intersecting M-of-N governed takeover or committees.
+- **Competing takeovers:** two valid conflicting takeover statements anchored from the same
+  pre-takeover epoch halt advancement as a **takeover conflict** (never silently resolved by
+  arrival order), requiring a higher-threshold governed recovery or out-of-band pin.
+- **Committee finality protection:** committee contracts (Raft or Tendermint) that release
+  irreversible effects **prohibit** any weaker recovery path from superseding a certified prefix;
+  governed recovery is permitted only if the committee is permanently dead and strictly at or
+  above the highest certified height.
+
+**Supersession vs. equivocation, and what a split brain can and cannot do.** A returning or
+partitioned old sequencer can keep signing for clients that only talk to it. It cannot forge or
+lose facts, which are signed by their authors; facts it sequenced above the takeover height are
+simply re-sequenced in the new epoch when those clients reconnect. What it can falsify is
+**finality** above the takeover height for the clients it isolated. Once a valid takeover epoch
+activates, old-epoch statements above the takeover height are marked **superseded** and a
+returning primary must join the new epoch rather than continue. They are **not** treated as
+slashable cryptographic equivocation (which requires two conflicting statements *within the same
+epoch*), so a network partition or premature standby cannot falsely frame and auto-revoke an
+honest primary. Therefore:
+
+- outcomes final under a single sequencer are labelled as resting on that sequencer's honesty and
+  on non-takeover;
 - a domain whose irreversible effects must not depend on one party uses a committee contract,
-  which has no single point that can equivocate.
+  which has no single point that can equivocate or be superseded by a partition.
 
 A log with two services names an ordered standby list in the clause. A log with no standby can
 still take over through its members, and at worst falls back to no contract (author time).
@@ -471,8 +530,16 @@ all written in one language: **Datalog** with:
 
 - stratified negation;
 - stratified aggregation (`count`, `min`, `max`, `sum`);
+- deterministic **ordered ranking** (`rank` by position, for capped redemptions such as invite
+  `maxUses`);
+- **tumbling rate windows** (`floor(time / window)` with deterministic bucket expiry/GC for
+  coarse, `O(1)` ingress rate limiting so authority state stays `O(active window)`, never
+  `O(all history)`; application-level continuous token buckets with refill, variable costs and
+  cooldowns remain in `chronolog/quotas` as a standard-library fold reducer/helper);
 - clock comparisons;
-- a small set of pure builtins (`attests(issuer, payload)`, `derives(drv, output)`, caveat checks).
+- a fixed value model (scalars, bytes, canonical CBOR records with typed field access) and a small
+  set of pure builtins (`attests(issuer, payload)`, `derives(drv, output)`, caveat checks, and
+  pinned-suite verification hooks such as MLS commit/exclusion validation).
 
 Its **surface syntax follows Biscuit's** authorization language (facts, rules, checks, with
 explicit scoping of whose facts a rule trusts), with Zanzibar-style relation tuples as the data
@@ -495,10 +562,14 @@ settles(Statement, Domain, Height, From, To, ThroughMs, Delta).
 claim(Signer, Derivation, Output).
 seal(Capability, Resource, From).
 binding(Topic, Program, From).
+cost_schedule(Domain, Schedule, From).
 release(Branch, Tree, From).
 ```
 
-Imported relations come from views (section 6) and from other logs (section 8).
+Imported relations come from views (section 6) and from other logs (section 8). Alongside `can`,
+the authority derives **`fuel_budget(Principal, Topic, Budget)`** (section 6.5), governing
+per-invocation fuel caps, `unmetered` allowlists, tumbling fuel quotas, and prepaid gas-limit
+checks.
 
 **Rule sets** are content. A log binds rule sets with register assertions under the
 `bind:rules` capability. Seals can freeze them.
@@ -519,41 +590,69 @@ form a cross-log fixpoint: each import names a position of the other that cannot
 importer's later state.
 
 **Ingress profile.** The compiler classifies every rule as **incremental** (its maintenance is
-O(change) through indexes and maintained aggregates, for example a count per author and window) or
-**scanning**. Rules used at ingress, in `can` checks a service performs, and in thin-client proofs
-must be incremental; the compiler rejects a rule set that uses a scanning rule there. Scanning
-rules remain available in folds and claims.
+`O(|affected derived tuples|)` through indexes and maintained aggregates, bounded by ingress
+fan-out and fuel limits — not scanning base relations, though high-fan-out revocations of large
+delegation subtrees still do work proportional to affected derivations) or **scanning**. Rules used
+at ingress, in `can` checks a service performs, and in thin-client proofs must be incremental, and
+proof-producing negation (`NOT EXISTS`) must target an exact-key lookup or a committed projection;
+the compiler rejects rule sets that violate either constraint. Scanning rules remain available in
+folds and claims.
 
-### 5.2 The evaluator: Datalog compiled to SQL on SQLite-CAS
+### 5.2 The evaluator: SQLite/Ascent evaluation with prolly-tree roots
 
-The authority does not bring a new engine to the trust root. It runs on the deterministic,
-fuel-metered, Merkle-paged **SQLite-CAS** that already executes application SQL:
+The authority separates **evaluation** from **authenticated commitment**:
 
-- **Relations are SQLite tables**, base relations filled from assertions, derived relations
-  maintained by rules. View-exported application relations (section 6.2) are tables of the same
-  kind, so "SQL extends the authority" is literal: the same storage, indexes and proofs.
-- **A pinned compiler** turns a rule set into SQL: one statement per rule and stratum,
-  `NOT EXISTS` for stratified negation, `GROUP BY` for stratified aggregation, recursive CTEs for
-  linear recursion, and a semi-naive fixpoint driver for non-linear recursion.
-- **Incremental maintenance follows DBSP**: relations are Z-sets (rows with integer weights), each
-  rule has a derived delta query, and a new or retracted fact propagates as weighted deltas.
-  Retraction is the same operation as insertion, with negative weight. Recursive strata use
-  delete-and-rederive within the stratum.
-- **Retraction is bounded.** Under a contract, everything below the watermark is final, so
-  relations below it only grow. Retraction happens only inside the revisable window. The evaluator
-  keeps a snapshot of its relations at the latest watermark and, when a window's retractions would
-  cost more than recomputing the window, recomputes from that snapshot instead.
-- **Provenance** is recorded only for **proof-relevant** relations: those used by `can`, by exports
-  and by thin-client proofs. Each derived row stores one pointer to a deduplicated provenance row
-  (one derivation per row, chosen deterministically). Other derived relations store none.
-- **Fuel** covers the whole evaluation, because it is SQLite work.
-- **Native jet:** the standard rule sets (the admission presets, history admission kinds, publishing
-  and builder rules) also compile ahead of time to Rust with **Ascent**, built to pure WASM and
-  native code, equivalence-tested against the SQL path. The service and thin clients use the jet
-  for the common case; any rule set the jet does not cover runs on the SQL path.
+- **General evaluation on SQLite-CAS:** the authority does not bring a new general-purpose engine
+  to the trust root. Custom rule sets run on the deterministic, fuel-metered **SQLite-CAS** that
+  already executes application SQL:
+  - **Relations are SQLite tables**, base relations filled from assertions, derived relations
+    maintained by rules. View-exported application relations (section 6.2) join directly against
+    them in the same engine.
+  - **A pinned compiler** turns a rule set into SQL: one statement per rule and stratum,
+    `NOT EXISTS` for stratified negation, `GROUP BY` for stratified aggregation, window ranking for
+    ordered `rank`, recursive CTEs for linear recursion, and a semi-naive fixpoint driver for
+    non-linear recursion.
+  - **Incremental maintenance follows DBSP**: relations are Z-sets (rows with integer weights),
+    each rule has a derived delta query, and a new or retracted fact propagates as weighted deltas.
+    Retraction is the same operation as insertion, with negative weight. Recursive strata use
+    delete-and-rederive (DRed) within the stratum — note that recursive deletion runs on the
+    **primary sequenced hot path** as well as under author-clock rewind, because inserting a
+    `revoke` fact retracts `active_grant` tuples via `NOT EXISTS` and must retract transitively
+    derived `can` tuples.
+  - **Retraction is bounded.** Under a contract, everything below the watermark is final, so base
+    facts below it never rewind (only new assertions such as revocations retract derived tuples).
+    The evaluator keeps a snapshot of its relations at the latest watermark and, when a window's
+    revisions would cost more than recomputing the window, recomputes from that snapshot instead.
+  - **Fuel** covers the whole evaluation, because it is SQLite work.
+- **Native and WASM jet (Ascent):** the standard rule sets (the admission presets, history
+  admission kinds, publishing and builder rules) also compile ahead of time to Rust with
+  **Ascent**, built to pure WASM and native code, equivalence-tested against the SQL path. On
+  Cloudflare Workers, the Log Service Durable Object runs statically bundled Ascent jets over
+  native DO SQLite + prolly-tree chunks (avoiding double-SQLite WASM overhead on cold wakes) and
+  **fails loudly** with an explicit unsupported-ruleset error if asked to evaluate a non-jetted
+  custom rule set or predicate program; Node/native service participants run the full SQL/DBSP and
+  dynamic WASM path.
+- **Canonical prolly-tree commitment:** at each settled authority height, both the SQL/DBSP
+  evaluator and the Ascent jet commit proof-relevant base and derived relations into the **same
+  canonical prolly tree**, producing `authorityRoot`. Because prolly trees are content-defined and
+  history-independent, every indexer computes the exact same `authorityRoot` regardless of whether
+  it used SQLite or Ascent, regardless of transaction batch size, and regardless of deletion
+  history.
+- **Historical `@ position` queries:** retaining CAS-shared prolly-tree snapshots
+  (`authorityRoot @ height`) lets linked domain folds, replays and cross-log imports query
+  `can(...) @ position` at arbitrary historical heights simultaneously without perturbing tip DBSP
+  state.
+- **On-demand provenance (out of hashed state):** hashed authority relations store pure tuple sets
+  only — no provenance columns enter `authorityRoot`, eliminating provenance storage bloat and
+  canonical-derivation-selection drift. When a thin-client or cross-log proof is requested, the
+  indexer reconstructs a minimal deterministic provenance proof on demand via top-down search over
+  the indexed relations at that height.
 
-A small reference interpreter, written directly from the specification, checks both paths in
-differential tests on generated rule sets and fact histories.
+A small reference interpreter, written directly from the specification, checks both the SQL/DBSP
+path and the Ascent jet in differential tests on generated rule sets and fact histories —
+including **resource-exhaustion boundary parity** (identical accept/exhausted outcomes under tight
+fuel limits via logical `UsageVector` parity across SQL, native jets, WASM jets, cold starts and
+warm caches).
 
 ### 5.3 One query
 
@@ -585,41 +684,51 @@ Making enforcement explicit is a privacy feature. The Paranoid preset refuses ev
 
 An authority answer at position N can be checked without history:
 
-1. The supporting facts from the provenance, each signed.
+1. The supporting facts from the on-demand provenance, each signed.
 2. **Non-membership proofs** for negated atoms (for example, "no revocation of this grant up to
-   N"), against Merkle-indexed relations.
-3. An **authority root** at N, claimed by an `index` principal the verifier trusts.
+   N"), against the prolly-tree relation index.
+3. An **authority root** (`authorityRoot`) at N, claimed by an `index` principal the verifier
+   trusts.
 
-Relations are SQLite tables with indexes on the keys proofs need, for example `revoke` by grant
-hash. A lookup's visited B-tree pages are Merkle nodes, so they **are** the inclusion or absence
-proof, and the authority root is the database root. A membership proof is a few 4 KiB pages.
+Proof-relevant relations are committed into canonical **prolly trees** keyed by their declared
+proof key (for example, `revoke` keyed by grant hash). Because prolly trees are content-defined
+and history-independent:
 
-The proof format is fixed in the specification:
+- every proof-relevant relation declares its **proof key** (an ordered canonical tuple) and its
+  keying mode in the rule set:
+  - **hash-keyed** (`H(domain_sep || key)`, the default for exact-match lookups and privacy-sensitive
+    relations such as revocations, accounts, or invoice IDs): an absence neighbour proof brackets
+    two opaque 256-bit hashes, disclosing zero plaintext identifiers;
+  - **order-keyed** (for relations that intentionally support range queries): an absence neighbour
+    proof brackets the two adjacent keys in sort order;
+- an **inclusion proof** is the prolly-tree Merkle path to the entry (with per-entry leaf hashing
+  and blinded sibling hashes, so no neighboring values are disclosed);
+- an **absence proof** is a neighbour proof against an exact-key or committed projection (enforced
+  by the ingress-profile compiler for proof-producing `NOT EXISTS`);
+- the prolly-tree chunking and key encoding are fixed in the specification — completely decoupled
+  from SQLite's internal B-tree page format, freelist state or transaction batching — so the SQL
+  path and the Ascent jet produce bit-identical `authorityRoot`s;
+- a tiny pure-JS **prolly proof verifier** checks inclusion and absence proofs in kilobytes of
+  code without running SQLite or WASM.
 
-- every proof-relevant relation declares its **proof key** (an ordered column tuple), which
-  becomes its index;
-- an **absence proof** is a neighbour proof: the path to the leaf holding the two adjacent keys
-  that bracket the missing key;
-- page size, the SQLite version (a pinned module) and the index encoding are part of the
-  ruleset, so changing any of them is a ruleset transition;
-- a small, separate **page verifier** checks proofs by walking B-tree pages, without running
-  SQLite, so thin clients carry kilobytes of code rather than an engine.
-
-Page layout depends on insertion order, which the clock fixes, so every indexer evaluating the
-same positions computes the same root.
-
-**Trust is in the core model.** A thin client that checks a proof against an index root trusts
-the principal that claimed the root. That is the same trust a checkpoint asks for, and it is
-chosen by the client's own rules.
+**Trust is in the core model.** A thin client that checks a proof against an index root trusts the
+principal that claimed the root for **inclusion completeness** (that no relevant revocation, seal
+or binding change was omitted). Because a dishonest root could suppress a revocation and accept a
+malicious code binding, thin clients may verify authority roots asynchronously in the background
+(or set the Data Path axis to Hardened to refuse service-claimed roots altogether). That is the
+same trust choice a checkpoint asks for, governed by the client's own rules.
 
 ### 5.5 Membership without anyone online
 
 Self-admission is the normal path:
 
 1. The log's rules say: "a device attested by issuer H for account A, joining within the
-   attestation window by the authority clock's time, holds the account's member roles".
+   attestation window by the authority clock's `statement.time`, holds the account's member roles".
+   Under an author clock (no sequencer), attestation self-admission is disabled or strictly
+   bounded so a self-admitting device cannot backdate its join before a concurrent revocation or
+   hardening change.
 2. The device signs a **join** assertion carrying the attestation.
-3. The sequencer settles it at position N and checks freshness against its own time. Membership
+3. The sequencer settles it at position N and checks freshness against `statement.time`. Membership
    is final at N. No agent or member is involved.
 4. **Keys** come from boxes sealed in advance:
    - an owner's passkey **keyring**: boxed at each rotation using public keys only;
@@ -635,12 +744,18 @@ removed device's offline work that arrives after M is rejected even if it was au
 That is the default under a sequencer; a log that wants to honour such work can instead
 authorize commands at their author time, provided it is above the watermark.
 
-**Rotation:** a removal rule requires a rotation assertion from a key holder. Until it exists,
-the sequencer rejects writes to the affected groups under the exposed epoch. The epoch is visible
-in fact metadata, so the check is a lookup.
+**Rotation:** a removal rule requires a rotation assertion from a key holder (verified by lockbox
+absence in Datalog for flat/TreeKEM groups, or by the pinned MLS suite for MLS commits). Until it
+exists, the sequencer rejects writes to the affected groups under the exposed epoch. The epoch is
+visible in default fact metadata, so the check is a lookup; when an honest offline device
+reconnects with edits encrypted under a superseded epoch, the client automatically fetches the new
+epoch key, re-encrypts (rewraps) and re-submits them so honest offline work is not lost.
 
-Hardened admission is a rule-set choice: require a keyring box, require a member co-signature,
-or require M-of-N.
+**Hardening and downgrade guard:** hardened admission is a rule-set choice: require a keyring box
+(intermediate hardening), or require a member co-signature or M-of-N (Paranoid, no keyrings).
+The default governance rule set also enforces a **downgrade guard**: weakening any hardened trust
+axis (section 10) requires an owner-account administrator whose recorded attestation carries
+`subject: 'device'`, so a compromised admin agent cannot silently downgrade a hardened log.
 
 ### 5.6 Delegation across logs
 
@@ -679,7 +794,12 @@ Application state is folds, unchanged in substance:
 - SQLite-CAS with FTS5 and `sqlite-vec`;
 - the standard library, extended with **Automerge** (pure WASM) as a reducer package for rich
   documents beyond `chronolog/text`;
-- fuel and stack limits;
+- fuel and stack limits (section 6.5);
+- atomic in-app reducer upgrades via the built-in **`upgrade(topic, newProgramHash, migrationInput)`**
+  command (authorized by `can(author, bind, topic)` and `NOT seal(bind, topic)`), which loads the
+  new program, runs its migration and domain-local **`verify(before, after, tx, ctx)`**
+  postconditions inside one fold transaction, and commits or rolls back binding and state together
+  so no intervening command ever observes incompatible code and state;
 - effects with stable identities;
 - `simulate` and guarded preconditions.
 
@@ -703,13 +823,20 @@ Views come in two kinds:
 
 | Kind | Example | Verified by |
 | --- | --- | --- |
-| **Lookup** | a keyed row in SQL, a key in a Merkle map | an inclusion proof against a claimed state root. SQLite-CAS pages are Merkle nodes, so a primary-key lookup's visited pages *are* the proof: a few 4 KiB pages. |
+| **Lookup** | a keyed SQL table exported to a prolly tree, or a domain's built-in `outcome` view | a prolly-tree inclusion or absence proof against a claimed view root: a few kilobytes, verified in pure JS without SQLite WASM, with per-entry leaf hashing and blinded sibling hashes so neighboring rows and SQLite freeblocks are never disclosed. |
 | **Computed** | a join, an aggregate | replay, or a claim (section 7) |
 
-Applications should export authority-relevant data as keyed tables, so they stay lookup views.
-This is how SQL extends the global authority system instead of competing with it: the
-application keeps its roles in SQL, a view exports them, rules reason over them, and RLS asks
-`chronolog_can`.
+Every domain exports one built-in lookup view: **`outcome(FactId, PartIdx, Status, Usage)`**,
+recording whether each settled command part was accepted or rejected together with its
+deterministic `UsageVector` (section 6.5, recorded even on `vm:fuel_exhausted` rollback). Policies
+that gate an authority decision on a command outcome read `outcome` (or an application-exported
+lookup view) at the domain's last verified cut (section 3.2).
+
+Applications should export authority-relevant data as keyed lookup views (maintained as prolly-tree
+projections alongside SQLite-CAS at commit — the same prolly structure used for authority roots,
+fact sets, and 3-way SQL state merges). This is how SQL extends the global authority system instead
+of competing with it: the application keeps its roles in SQL, a lookup view projects them into a
+prolly tree, rules reason over them, and RLS asks `chronolog_can`.
 
 ### 6.3 Stratification
 
@@ -718,8 +845,12 @@ The rule that keeps authority evaluable and free of cycles:
 - **Inside** the fold of domain D, `can` may use view relations over D's **current working
   state**. Order exists there, so nothing is circular.
 - **Everywhere else** (services, other domains, other logs, thin clients), view relations come
-  from the latest **verified cut strictly before** the position being decided: a cut whose inputs
-  are settled and whose computation is verified (section 7). Each answer names that cut.
+  from the **exact verified cut committed in the statement's `links`** strictly before the
+  position being decided: a cut whose inputs are settled and whose computation is verified
+  (section 7). Every replica therefore evaluates the same command against the exact same view cut
+  regardless of local network arrival order; if evidence for the committed cut is not yet
+  available, evaluation stays pending rather than substituting a different cut. Each answer names
+  that cut.
 
 View-backed authority outside the fold is therefore as fresh as the latest verified cut. That cost
 is explicit, not hidden, and it is kept small by **claim cadence**:
@@ -753,8 +884,55 @@ cross-log authority imports (section 5.6) and view-backed rules over other domai
 Answers that used an unsettled import drop to `membership`.
 
 `settledReadView` captures a domain's settled frontier, included facts, bindings and computed view
-together, as today. **Irreversible effects** are released only from a `prefix` capture by a sealed
-release program in the same domain, as `createSessionEffects` requires today.
+together, as today. Every `prefix` answer also carries the **contract's fault model** (for
+example, fault-tolerant BFT/Raft committee finality vs. single-sequencer finality conditional on
+sequencer honesty and non-takeover, section 4.7). **Irreversible effects** are released only from a
+`prefix` capture meeting the release program's required fault model, by a sealed release program
+in the same domain, as `createSessionEffects` requires today.
+
+### 6.5 Sovereign fuel and gas policy
+
+Fuel and gas policy is on-log and sovereign, structured in three layers so a log can scale from
+Tendriller's default free-app caps to full smart-contract gas economics **without double-wrapping
+the runtime**:
+
+1. **Fixed resource counters + declarative `CostSchedule` (the native `FuelMeter` jet):**
+   The runtime (`QuickJS-NG`, `chronolog:wasm`, `SQLite-CAS`, prolly trees, and host bridges)
+   tracks a small, fixed deterministic **`UsageVector`**:
+   `{ wasmOps, jsTicks, sqlSteps, pageReads, pageWrites, casBytes, bytesHashed, sigVerifies }`.
+   An on-log register (`cost_schedule(Domain, Schedule, From)`) binds a declarative integer weight
+   table (~12 weights plus WASM opcode-class weights). At invocation start, the kernel passes the
+   active `CostSchedule` into the single native/WASM **`FuelMeter` jet** (`remaining -= count *
+   schedule[kind]`): native speed, zero extra VM layers, and instrumented WASM modules are cached
+   by `(moduleHash, wasmWeightTableHash)`. Native jets (such as ML-DSA-65 or Ascent) charge the
+   exact same logical `UsageVector` units as their pinned WASM counterparts, preserving bit-exact
+   fuel parity across platforms. Weighting `pageWrites` and `casBytes` gives native storage-growth
+   gas without extra runtime machinery.
+2. **Budgets and quotas (`fuel_budget` in Datalog):**
+   The authority derives `fuel_budget(Principal, Topic, Budget)` using the same rules as `can`:
+   - *Default apps:* constant per-domain/per-topic `maxFuel`, plus an optional `unmetered`
+     allowlist (cleared and sealable under Paranoid mode).
+   - *Role and quota apps:* per-role tiers or tumbling-window fuel caps
+     (`sum(Fuel : used(P, Bucket, Fuel)) <= WindowCap`).
+   - *Prepaid smart-contract gas:* a command fact declares `gasLimit` and `maxFeePerGas`; rules
+     check prepaid balance or paymaster sponsorship via a lookup view and cap
+     `Budget = min(fact.gasLimit, domain.perFactMaxFuel)`.
+3. **Optional `fee_policy` fold hook and per-statement gas limits:**
+   Every executed command records its deterministic `UsageVector` (and `totalFuel`) in the
+   built-in `outcome` view — including when it aborts with `vm:fuel_exhausted` (state mutations
+   roll back cleanly, while `totalFuel == Budget` is preserved so failed commands cannot run for
+   free). A domain that wants sovereign fee economics (EIP-1559 dynamic base fees, separate CPU
+   vs. storage pricing, paymasters, fee splits to sequencers/committee/treasury, and a
+   `perStatementMaxFuel` block gas limit) binds an optional pinned **`fee_policy` hook** inside
+   its domain fold that runs once before (escrow + block limit check) and once after (exact debit
+   from `UsageVector`, unused-gas refund, fee credit) each command.
+
+**History safety, seals and local verifier ceilings:** because `cost_schedule`, `fuel_budget`
+rules and `fee_policy` bindings are on-log registers, historical cuts always replay under the
+schedule active at their position, and seals can freeze a domain's gas schedule, metered mode or
+fee curve. Separately, every service and foreign verifier enforces its own local safety ceiling
+(`verificationMaxFuel`), refusing loudly to execute or sequence a log whose `unmetered` policy or
+`perStatementMaxFuel` exceeds what that node is willing to run.
 
 ## 7. Derivations: the bridge down the cost ladder
 
@@ -843,22 +1021,29 @@ Two sovereign rule sets meet:
 
 **Evidence is the target's choice,** stated in its rules:
 
-- **Lookup proof** over a claimed state root: the few SQLite pages a lookup touched. This is
-  **selective disclosure**: sharing "Alice is a member" or "invoice 42 is paid" costs kilobytes and
-  reveals nothing else. The target trusts whoever claimed the root, and answers name that
-  principal. By default the target trusts the **source's own `index` principals**: a target that
-  imports a log already trusts its governance, so trusting the indexers that governance appoints
-  adds no new party. Stricter rules can require M-of-N independent indexers, or **spot-check
-  replay**: the target replays randomly chosen intervals it is allowed to see, and a mismatch
-  becomes a challenge and sanction against the claimer (section 7).
+- **Lookup proof** over a claimed prolly-tree view or authority root: a few kilobytes of Merkle
+  path nodes with per-entry leaf hashing, hash-keyed exact-match entries (for sensitive
+  identifiers, section 5.4), and blinded sibling hashes, verified in pure JS without SQLite WASM.
+  This is true **selective disclosure**: sharing "Alice is a member" or "invoice 42 is paid"
+  reveals nothing else — no adjacent plaintext identifiers, no adjacent rows, and no SQLite page
+  freeblocks. The target trusts whoever claimed the root, and answers name that principal. By
+  default the target trusts the **source's own `index` principals**: a target that imports a log
+  already trusts its governance, so trusting the indexers that governance appoints adds no new
+  party. Stricter rules can require M-of-N independent indexers, or **spot-check replay**: the
+  target replays randomly chosen intervals it is allowed to see, and a mismatch becomes a
+  challenge and sanction against the claimer (section 7).
 - **Replay** of the source cut: high assurance, and it discloses the source history the replay
   needs, as `full-replay` does today. The source's export policy must permit it.
 - **Sequence proofs** (risc0) for the narrow statements they support.
 
-**Positions and freshness.** Every import names "source at settled position N". Rules can bound
-staleness ("at most 10 minutes behind"). A fresh cross-log read uses the source clock's barrier
-(section 4.6). A newer source position that changes an imported tuple revises the target's
-dependent conclusions and writes, as source changes do today. In a domain with a closed
+**Positions, exact dependency commits and freshness.** Every import enters the target through an
+ordered activation committed in the target statement's `links` ("source at settled position N",
+section 4.4). Rules can bound staleness ("at most 10 minutes behind"), and a fresh cross-log read
+uses the source clock's barrier (section 4.6). A newer source position (such as a later
+revocation) enters via a subsequent activation and governs **future** target commands and live
+views — it never retroactively reinterprets an already-settled target prefix whose committed
+dependency was an earlier source cut. If evidence for a committed dependency cut is missing,
+evaluation stays pending rather than substituting an older cut. In a domain with a closed
 environment, only settled and verified imports are allowed (section 6.4).
 
 **Cross-log links.** A fact may carry a link "after A@N": it is admitted only once the target has
@@ -894,8 +1079,17 @@ seal can make the choice permanent (an organization can require that at admissio
 
 ### 8.4 Forks
 
-A fork is a new log whose genesis names a parent's **settled cut** and a bootstrap derivation over
-it. Every fork-like feature sits on three axes:
+A fork starts from a parent cut and a bootstrap derivation over it. Two base-cut modes cover both
+durable shared forks and offline local speculation:
+
+- **Settled and verified cut** (required for persistent, ephemeral, or shared forks): genesis
+  names the parent's settled cut and bootstrap derivation.
+- **Exact local cut, possibly provisional** (for in-memory/local offline `session.simulate`,
+  `session.forkSql`, and no-contract logs): captures current locally materialized state including
+  unsynced local writes without contacting a clock, sharing Merkle state with explicit provisional
+  stability.
+
+Every fork-like feature sits on three axes (plus its base-cut mode):
 
 | Axis | Choices |
 | --- | --- |
@@ -905,25 +1099,29 @@ it. Every fork-like feature sits on three axes:
 
 | Today | As a fork |
 | --- | --- |
-| `session.simulate` | in memory, whole log, no following, discarded |
-| `session.forkSql` | in memory or local, one topic |
-| tryouts | ephemeral, whole log |
-| page forks, closed and open | persistent, whole log, following none or all |
-| template instances and upgrades | persistent, following the upstream's code domain only |
+| `session.simulate` | in memory, local cut, whole log, no following, discarded |
+| `session.forkSql` | in memory or local, local cut, one topic |
+| tryouts | ephemeral, settled cut, whole log |
+| page forks, closed and open | persistent, settled cut, whole log, following none or all |
+| template instances and upgrades | persistent, settled cut, following the upstream's code domain only |
 
 Publication branches (`P~<branch>`) stay registers: they are views over one log's state, not
 separate logs.
 
-**Creation in O(1).** Content is shared Merkle data, so a fork references the parent's state root
-and checkpoint claim instead of copying state. If the fork's rules accept the claim, creation is
-instant; replay verification can run in the background if the rules ask for it.
+**Creation in O(1) for full-history forks.** Content is shared Merkle data, so a full-history fork
+references the parent's state root and checkpoint claim instead of copying state. If the fork's
+rules accept the claim, creation is instant; replay verification can run in the background if the
+rules ask for it. (Clean/snapshot forks that strip deleted history perform a disclosure-scoped
+reconstruction below, scaling with live state.)
 
 **Retention follows references, not logs.** A persistent fork's genesis carries its own retention
-facts for the parent root it starts from, so its `store` principals keep that content alive
-independently of the parent. Stores count retention per content root across all logs; deleting or
-expiring the parent removes only the parent's references. A persistent fork becomes **durable**
-once one of its `store` principals confirms it holds the parent root's closure; until then the UI
-shows it as pending. Ephemeral and in-memory forks skip this step.
+facts for the parent root it starts from, charged to the child's own owning account/quota, so its
+`store` principals keep that content alive independently of the parent. Stores count retention per
+content root per owning log across all logs; deleting or expiring the parent removes only the
+parent's references without letting a child fork block parent deletion or pin storage on the
+parent's quota. A persistent fork becomes **durable** once one of its `store` principals confirms
+it holds the parent root's closure; until then the UI shows it as pending. Ephemeral and in-memory
+forks skip this step.
 
 **Domain forks.** Non-default domains read only authority and their own topics, so one domain can
 be forked cleanly: fork the ledger to try a migration, or fork the code domain to stage an
@@ -937,10 +1135,21 @@ bindings and seals for itself. Existing seals bind the parent only.
 well as application data when the rule says so. Today's "the author must be a writer in the
 parent's current membership" becomes an imported authority relation.
 
-**Private forks.** A child group can **inherit** parent epochs: the child's group keys wrap the
-parent epoch keys it starts from, giving its readers access to the shared ciphertext without
-re-encryption. Later parent rotations do not reach the child. That is the intended semantics: the
-child had access at the fork.
+**Private forks.** Two explicit privacy modes:
+
+- **Full-history fork (inherited epochs):** for forks meant to carry full prior history (such as
+  cloning a private Git repository), a child group may **inherit** parent epochs: the child's group
+  keys wrap the parent epoch keys it starts from, giving its readers (including future members
+  added to the child) access to the shared historical ciphertext without re-encryption. Later
+  parent rotations do not reach the child.
+- **Snapshot / clean fork (disclosure-scoped reconstruction):** simply re-encrypting raw SQLite-CAS
+  pages does **not** erase deleted parent secrets, which can persist in SQLite freeblocks,
+  unallocated page space and FTS shadow tables. When a fork must share only permitted live state
+  at the cut without exposing deleted parent history, removed topics, disallowed audit tables or
+  sibling topics that shared the parent's group key, the clean-fork derivation **reconstructs**
+  the permitted live schema, rows and FTS indexes into a fresh SQLite-CAS database, traverses only
+  the child-permitted content closure, and encrypts that fresh state and closure under a new child
+  epoch key (scaling with live state rather than O(1)).
 
 **Template upgrades** become fork-following of the code domain. An unmodified downstream page
 follows automatically. A diverged page gets an ephemeral domain fork with a three-way source
@@ -952,27 +1161,37 @@ Three merge modes, chosen by the destination's rules:
 
 - **Provenance import** (today's): the destination re-signs selected operations, keeping the
   originals as provenance. Authors are never impersonated.
-- **Union merge:** facts may target a **fork family** instead of one log (section 3.2). Merging is
-  then admitting a set of the original facts: authors and author times are preserved, and the fold
-  order is deterministic. The destination's rules alone decide admission, so a fact cannot enter
-  a log whose rules do not accept it.
+- **Union merge:** command facts may target a **lineage** or **fork family** instead of one log
+  (section 3.2; authority assertions remain strictly `log`-targeted). Merging is then admitting a
+  set of the original command facts: authors and author times are preserved, and the fold order is
+  deterministic. The destination's rules alone decide admission, so a fact cannot enter a log whose
+  rules do not accept it.
 - **State merge:** a three-way merge of SQL rows between fork and parent, with conflicts surfaced
   to the application, following Dolt's design. Row differences come from queries over both states;
-  logs that merge often can use prolly-indexed tables, whose diffs are cheap.
+  logs that merge often export **prolly-indexed lookup views/tables** (section 6.2), whose diffs
+  are cheap.
 
 ### 8.6 Atomicity across logs
 
 - **Shared clock:** if domains in two logs share one settlement contract (the same sequencer or
-  committee), a **joint fact** is settled at one position in both. This generalizes
-  `ApplicationSpace`'s joint settlement into a primitive any two logs can use. Two forms:
+  committee), a **joint fact** is settled at one position in both. Three clear modes (new
+  multi-log coordination primitives; today's `ApplicationSpace` manages shared-device session
+  leases rather than cross-log transactions):
   - **Admission-atomic:** acceptance depends only on each log's authority at that position, which
     every participant can evaluate (public authority, or labels it holds). Both logs accept or
     both reject, decided at settlement.
-  - **Deterministic two-phase commit:** when acceptance depends on fold outcomes (a balance check
-    in each log), each log's fold emits a `ready` or `refuse` effect for the joint fact, and a
-    conditional joint assertion commits it once both `ready` effects are settled. If both are not
-    settled within K positions of the shared clock, it aborts. The shared clock makes the timeout
-    deterministic, so the protocol never blocks.
+  - **Coupled fold execution:** when synchronous single-step execution across two folds is
+    required, participants hold both domains' state and keys (hosted together via
+    `ApplicationSpace` sessions sharing a clock) and run a coupled multi-domain transaction
+    coordinator over them.
+  - **Deterministic two-phase commit (mutually blind folds):** when acceptance depends on fold
+    outcomes in logs whose participants do not share keys or state (a balance check in each log),
+    a unique transaction ID triggers a **prepare** step in each log: emitting `ready` acquires a
+    durable **reservation/lock** (preventing concurrent local spends between `ready` and `commit`).
+    An ordinary authority rule commits the transaction irrevocably once both logs' `ready` views
+    are settled and verified before deadline `K` on the shared clock; otherwise it aborts
+    irrevocably at `K` and releases reservations. Progress (non-blocking completion) holds whenever
+    the shared clock continues to advance.
   - A shared contract is governed jointly: its activation, and any takeover, must be accepted by
     each participating log's own rules.
 - **Different clocks:** a standard **saga** library on-log: prepare, commit and compensate
@@ -988,8 +1207,12 @@ sources and three delivery layers.
 
 - **Intent notices** are computed by the **sender** at authoring time. The application's pinned
   **notification view** runs over the command input and produces notices, for example
-  "mentions @review-pilot" or "assigned to Alice". Notices ride on the fact as set assertions.
-  Recipients recompute the view after decrypting. A notice that doesn't match is ignored, and the
+  "mentions @review-pilot" or "assigned to Alice". For encrypted facts, Layer-2 opaque tags ride
+  in a signed **outer notice header** (outside the ciphertext, bound to the fact hash, group epoch
+  and pinned notification-view hash) so the blind deliverer can match tags without decrypting.
+  Recipients recompute the exact pinned view version named in the header after decrypting (so an
+  honest offline sender using an older notification view before an upgrade is never falsely
+  flagged, and epoch rewraps re-bind the header). A notice that doesn't match is ignored, and the
   sender is flagged.
 - **Outcome notices** depend on fold results, for example "your request was approved". A
   participant holding the domain emits them as **effects** after materialization, with stable
@@ -1005,9 +1228,15 @@ sources and three delivery layers.
      account or a role.
    - The notify key is derived from the group's current epoch, so removed members cannot compute
      tags after rotation.
+   - **Epoch-rotation wakeup fallback:** because rotating a group epoch changes every derived tag,
+     every epoch rotation emits a Layer-1 position wakeup to subscribed devices and agents so
+     sleeping Web Push clients and offline agents wake once, sync the new epoch key, and
+     re-register their new tags rather than deadlocking silently.
    - Subscribers register the same tags in **subscription** assertions, sealed to the `deliver`
      principal.
-   - The deliverer matches tags without learning what they mean. It can see that a tag recurs.
+   - The deliverer matches tags without learning what they mean. It can see recipient fan-out and
+     that a tag recurs; **Hardened Metadata (Paranoid)** therefore disables Layer-2 opaque tags and
+     uses Layer-1 position wakeups only (section 10).
    - Sending notices is the capability `notify`, with Datalog rate limits.
    - A wrong notice is **provable**: the notification view is pinned and the fact is on the log, so
      any holder of the label can recompute it. A recipient asserts `bad_notice(fact)` evidence,
@@ -1029,17 +1258,32 @@ sources and three delivery layers.
 
 ## 10. Trust axes and the Paranoid preset
 
-Hardening is three independent axes. **Paranoid** is the preset that sets all three to hardened.
-Agents and advanced users can set each axis on its own. There is no separate "strict" mode: it was
-only the admission axis.
+Hardening is three independent axes. **Paranoid** is the preset that sets all three to hardened
+(with explicit approval on Admission — no passkey keyrings). Agents and advanced users can set
+each axis on its own. There is no separate "strict" mode: it was only the admission axis.
 
-| Axis | Default (speedy) | Hardened (opt-in) |
+| Axis | Default (speedy) | Intermediate / Hardened (opt-in) |
 | --- | --- | --- |
-| **Admission:** who can become a member | service attestation, self-admitted | keyring box required, member co-signature, or M-of-N |
-| **Data path:** what clients take on service trust | sequencer clock, service index and checkpoint roots, `service`-enforced read rules, hosted MCP, service-brokered connections | author or committee clock; replay or member claims only; `service`-enforced paths refused |
-| **Metadata:** what the service sees | author, author time, labels, sizes | hidden author time (positions only), anonymous authors with mailbox tags, padding, no public branding |
+| **Admission:** who can become a member | service attestation, self-admitted | **Intermediate:** keyring box required. **Hardened (Paranoid):** member co-signature or M-of-N (passkey keyrings disabled) |
+| **Data path:** what clients take on service trust | sequencer clock, service index and checkpoint roots, `service`-enforced read rules, hosted MCP, service-brokered connections | author or committee clock; replay or member claims only; `service`-enforced paths refused; hosted MCP refused |
+| **Metadata:** what the service sees | author, author time, labels, sizes, opaque notification tags | encrypted outer envelopes hide author time (inner values kept for key holders) and use anonymous authors with mailbox tags; padding; no public branding; Layer-1 wakeups only (Layer-2 opaque tags off) |
 
-All three axes are rules and settings on the log, governed and sealable like everything else.
+**Axis interaction rules:**
+
+- **Metadata + clocks:** Hardened Metadata hides `author` and `authorTime` on outer encrypted
+  envelopes while preserving inner values for key holders' folds. Any blind clock ordering
+  hardened-metadata partitions therefore uses `arrival` order (or causal links) rather than
+  `authored` watermarks over outer `authorTime`. Public control assertions cannot simultaneously
+  hide `author`/`authorTime` from a blind verifier and run an unsequenced author clock; under
+  Paranoid, public control assertions either stay minimal with visible ordering fields or use a
+  committee clock in `arrival` order.
+- **Admission + Data Path:** combining Hardened Admission with the default (service-trusted) Data
+  Path still relies on the service's claimed `authorityRoot` for revocation freshness unless
+  clients verify authority locally (asynchronously or by hardening the Data Path axis).
+- **Downgrade guard:** all three axes are governed and sealable on-log like everything else.
+  Weakening any axis from hardened requires an owner-account administrator whose recorded
+  attestation carries `subject: 'device'` (enforced by the default governance rule set), so a
+  compromised admin agent cannot downgrade a hardened log.
 
 ## 11. Sync, boot and catch-up
 
@@ -1062,7 +1306,10 @@ HTTP).
 - The algorithm is **Negentropy** (range-based set reconciliation, specified, with existing JS,
   C++ and Rust implementations), used as a library in the transport layer. It replaces sync-v3's
   hand-written range fingerprints.
-- Ranges are keyed by position where one exists, and by hash otherwise.
+- Ranges are always keyed by a **content-intrinsic key**: `(authorTime, factId)` (or `(0, factId)`
+  when outer `authorTime` is hidden) — never by a local or sequencer-assigned position that the
+  other peer may not hold, ensuring identical range boundaries on both sides. Sequenced catch-up
+  uses position cursors above; Negentropy reconciles unsequenced sets.
 - Where both sides hold the prolly tree of a set (section 3.1), they can instead diff the trees
   directly, which is cheaper for large, mostly equal sets.
 
@@ -1073,8 +1320,11 @@ HTTP).
 One round trip returns:
 
 1. genesis;
-2. the latest settlement statement of the authority domain and of each domain the client reads,
-   and the authority proof for this principal at that position;
+2. the latest settlement statement of the authority domain and — when the caller is a returning
+   authenticated principal (carrying a verifiable key/session proof) — the latest settlement
+   statement of each readable domain and the prolly-tree authority proof for this principal at that
+   position (an unauthenticated brand-new device receives public genesis and public authority state
+   in RTT #1 and self-admits in RTT #2);
 3. the **best acceptable checkpoint** for the client's rules, chosen with an index lookup:
    "newest checkpoint claim for this domain by a principal my rules trust";
 4. facts after the checkpoint's position.
@@ -1103,7 +1353,8 @@ against today's numbers in Chronolog's `PERFORMANCE.md`:
 - cold open and warm open;
 - round trips for boot and enrollment;
 - catch-up on a 100k-fact log with a checkpoint 1k facts behind;
-- authority checks per second on a service with a 10k-member roster;
+- authority checks per second on a service with a 10k-member roster, plus high-fan-out delegation
+  revocation, `rank` updates, proof production and retained historical root overhead;
 - a cold service wake (Durable Object) with no replay;
 - convergence after a network partition.
 
@@ -1119,14 +1370,24 @@ automatically. Things that only move bytes do not define meaning and stay ordina
 | Need | Building block | Role | On-log? |
 | --- | --- | --- | --- |
 | authority syntax | **Biscuit** language design | surface syntax for rules, facts and checks | the compiler is pinned |
-| authority evaluation | **SQLite-CAS** (ours) | storage, evaluation, fuel, proofs | yes |
-| incremental maintenance | **DBSP** theory (Z-sets) | delta propagation with retraction | yes, in the compiler |
-| authority jet | **Ascent** (Rust Datalog) | native and WASM jets for standard rule sets | yes, as a pinned jet |
+| fold & custom-rule SQL | **SQLite-CAS** (ours) | transactional fold execution, general Datalog-to-SQL, fuel | yes |
+| incremental maintenance | **DBSP** theory (Z-sets) + DRed | delta propagation with recursive retraction | yes, in the compiler |
+| authority jet | **Ascent** (Rust Datalog) | statically bundled native & WASM jets for standard rule sets | yes, as a pinned jet |
 | policy semantics | **Cedar**-style formal specification | precise, checkable semantics for the language | specification |
-| fact sets and coverage | **prolly trees** | history-independent set roots and diffs | yes |
-| set reconciliation | **Negentropy** | sync over unsequenced sets | no (transport) |
-| group keys | **OpenMLS** (MLS, RFC 9420) | second group-key suite, sequenced by the clock | yes, as a pinned suite |
-| rich documents | **Automerge** | reducer package | yes, as a package |
+| authenticated sets, authority roots & lookup views | **prolly trees** | history-independent roots, selective-disclosure proofs & SQL diffs | yes |
+| set reconciliation | **Negentropy** | sync over unsequenced sets (intrinsic-keyed) | no (transport) |
+| group keys | **OpenMLS** (MLS, RFC 9420) | second group-key suite, sequenced by the clock | yes, as a pinned suite (client/Node) |
+| rich documents | **Automerge** | reducer package | yes, as a package (client/Node) |
+
+**Bundle partitioning & Workers execution:** heavy client/agent third-party WASM packages
+(`OpenMLS`, `Automerge`) are never bundled into the Cloudflare Workers host. Workers ship the
+statically bundled Ascent and cryptographic jets, core codecs and prolly verifier, **plus the
+static `quickjs-ng` and `sqlite-cas.wasm` fold engines** (as today's hosted MCP participant already
+uses) so Workers can execute ordinary public-domain folds/checkpoints and opt-in hosted MCP even
+with all user peers offline. Because Workers forbid dynamic `WebAssembly.compile`, Workers **fail
+loudly** when a log requires an unjetted custom rule set, predicate program, custom WASM reducer,
+or unrecognized WASM crypto suite, with Node service participants providing the universal dynamic
+WASM fallback.
 
 **Requirements for pinning any third-party WASM:**
 
@@ -1145,21 +1406,27 @@ automatically. Things that only move bytes do not define meaning and stay ordina
 
 ### 12.2 The kernel
 
-The kernel is:
+The **core kernel** (target under 4,000 lines) is:
 
 - the fact and content codecs;
-- signature checks through pinned suites;
+- signature checks through pinned suites and jet dispatch;
 - the flow rule;
-- settlement statement verification (through the authority) and domain isolation;
-- the Datalog compiler and fixpoint driver over SQLite-CAS (incremental, with provenance and an
-  Ascent jet);
-- the fold engine (VM hosting, fuel, rewind and replay);
-- the view interface;
-- derivation evaluation.
+- height-stratified settlement statement verification and domain isolation;
+- the fold engine (VM hosting, parameterized `FuelMeter` jet with `UsageVector`, optional
+  `fee_policy` hook, rewind, replay, order programs and path-seal invariants);
+- the view interface (including built-in `outcome` views and stability captures).
+
+Three cleanly factored sibling engine packages sit directly beside it (combined core + engines
+target under 8,000 lines, excluding the VMs and SQLite):
+
+- **prolly trees** (canonical sets, authority roots, lookup-view projections, inclusion/absence
+  proofs, diffs);
+- **authority** (Biscuit-style Datalog parser, stratifier, Datalog-to-SQL/DBSP+DRed compiler,
+  on-demand provenance search, Ascent jet bridge);
+- **derivations** (memoized derivation evaluation, claims, challenges, sanctions).
 
 Everything with a `$` today becomes relations, rule sets or standard programs. Consensus drivers
-and engines stay outside the kernel: they produce statements, and the kernel verifies them. The target is under
-8,000 lines, excluding the VMs and SQLite.
+and engines stay outside the kernel: they produce statements, and the kernel verifies them.
 
 ### 12.3 The service
 
@@ -1168,11 +1435,25 @@ capabilities, not special powers:
 
 | Service | On-log capabilities | Also |
 | --- | --- | --- |
-| **Identity** | `attest` (issues attestations as assertions) | OAuth, passkey broker, recovery storage, accounts and teams directory, billing |
-| **Log service** | `sequence` (the default sequencer contract's committee), `index`, `store`, `deliver` | ingress checks through `can`; statements; the checkpoint ladder; fresh-read barriers; notifications |
-| **Content mirror** | `store` | public content, retained ciphertext, release trees allowed by `servable` |
-| **Web front** | none | origin isolation, subdomains, custom domains, directory URLs, routing through `can` |
+| **Identity** | `attest` (issues attestations as assertions) | OAuth, passkey broker, recovery storage, accounts and teams directory, billing, D1 account preferences (`default_paranoid`, participation index) |
+| **Log service** | `sequence` (the default sequencer contract's committee), `index`, `store`, `deliver` | ingress checks through `can`; statements; the checkpoint ladder; fresh-read barriers; notifications; native DO SQLite + prolly-tree chunks + statically bundled jets |
+| **Content mirror** | `store` | public content, retained ciphertext (keyed by public retention assertions), release trees allowed by `servable` |
+| **Web front** | none | origin isolation, subdomains, custom domains, directory URLs, cached edge routing through `can` |
 | **Relay** | `relay` | introductions, TURN credentials, SFU promotion |
+
+**Cloudflare Workers + Node fallback:** on Cloudflare Workers, the Log Service Durable Object
+stores its authority state in native DO SQLite alongside prolly-tree chunks (eliminating
+double-SQLite WASM overhead on cold wakes) and executes statically bundled Ascent and
+cryptographic jets for authority, while keeping static `quickjs-ng` + `sqlite-cas.wasm` available
+for public-domain fold checkpoints and opt-in hosted MCP (so public JS/SQL applications keep
+working and producing fresh checkpoints even when every user peer is offline). When a log binds a
+non-jetted custom rule set, predicate program, custom WASM reducer, or unrecognized WASM crypto
+suite, the Worker **fails loudly** with an explicit unsupported-capability error naming the
+missing hash; a Node/native Log Service participant runs the full SQL/DBSP and dynamic WASM
+fallback for those logs. Web Front reads cached authority/route projections from the Log Service
+for low-latency edge routing, and Identity mirrors account-level preferences (such as
+`default_paranoid` enforcement at genesis install and dashboard participation listings) in D1
+without holding special on-log powers.
 
 Hosted MCP remains a host-trusted participant: opt-in, and never described as blind.
 
@@ -1211,109 +1492,179 @@ Team authority is entirely the Team Home log's relations.
 | `executionEnvironment: 'on-log'` | a domain's closed environment, now covering authority imports |
 | `createSessionEffects` release | release from a `prefix` capture in the same domain |
 | `chronological`, `order-key`, `append-only`, `derive`, `proposalOrder` interpreters | domain order: `authored`, `arrival`, or a pinned order program |
-| `ApplicationSpace` and joint settlement | `ApplicationSpace` unchanged; joint facts over a shared clock (section 8.6) |
-| atomic control and application changes in one op | one fact with command and assertion parts; conditional assertions where an outcome must hold |
+| `ApplicationSpace` and joint settlement | `ApplicationSpace` for shared-device session leases; new multi-log joint facts (admission-atomic, coupled fold execution, deterministic 2PC with reservations, section 8.6) |
+| atomic control and application changes in one op | one fact with command and assertion parts; built-in `upgrade(topic, newProgramHash, migrationInput)` + `verify(before, after)` inside the fold for atomic reducer upgrades; built-in `outcome` or application lookup views for outcome-gated authority |
 | `$authority` grants, carry, controller rotation | grants and rules; controller rotation is root rotation under a threshold rule |
-| host attestation and auto-admission by online members | `attest` facts plus self-admission |
+| host attestation and auto-admission by online members | `attest` facts plus self-admission (checked against `statement.time`) |
 | keyrings, Personal Home recovery, invitation capsules | pre-sealed boxes plus grants |
 | `$keys` groups, epochs, lockboxes, TreeKEM DAGs | group and box facts; DAG nodes are content; MLS as a second suite |
 | member policies, declared groups, private groups | rules and facts under the group's label |
-| rotation on removal, rotation debt, minimum write epoch | a removal rule requiring rotation; ingress check by epoch |
-| `$publications` releases, routes, read rules, retain | `release` and `route` registers; `servable` and read rules (`service`-enforced); retention facts |
-| private releases, confidential branches | labelled registers; ciphertext content |
-| `$forks` | notices and inclusion grants; bootstrap claims; following as import rules |
+| rotation on removal, rotation debt, minimum write epoch | a removal rule requiring rotation (lockbox absence / MLS check); ingress check by epoch + client rewrap retry |
+| `$publications` releases, routes, read rules, retain | `release` and `route` registers; `servable` and read rules (`service`-enforced); public retention assertions |
+| private releases, confidential branches | labelled registers; ciphertext content; public retention assertions for the blind mirror |
+| `$forks` | notices and inclusion grants; bootstrap claims; following as import rules; per-log retention |
 | page forks, tryouts, `simulate`, `forkSql`, template instances | one fork primitive: scope, lifetime, following (section 8.4) |
 | `followParent`, `followObservation` bridges | import rules plus subscriptions |
-| cherry-pick, `mergeFork`, `includeHistory` | provenance import, union merge, state merge (section 8.5) |
+| cherry-pick, `mergeFork`, `includeHistory` | provenance import, union merge (command facts only), state merge via prolly-indexed tables (section 8.5) |
 | upstream template upgrades | following the upstream's code domain |
 | `$builders`, claims, challenges, sanctions | `claim` capabilities, challenge facts, sanction revocations |
-| `$retention` | retention facts |
-| `$mounts`, observations, `$exports`, verified sharing, witnesses | view and relation imports at settled positions, with lookup, replay or proof evidence |
+| `$retention` | retention facts (per-log reference counted) |
+| `$mounts`, observations, `$exports`, verified sharing, witnesses | view and relation imports at settled positions, with prolly-tree lookup, replay or proof evidence |
 | outbox sender program, batches, `outbox-opening/v2` | effect imports into an inbox domain |
 | `$authority` delegation | relation imports (section 8.2) |
 | snapshots, checkpoints, replay formats | derivations and claims |
 | coverage records, included-set digests | prolly-tree set roots |
-| sync-v3, mailbox, host-sync coverage | one protocol (section 11): sequenced catch-up plus Negentropy |
+| sync-v3, mailbox, host-sync coverage | one protocol (section 11): sequenced catch-up plus intrinsic-keyed Negentropy |
 | `blindHostMode`, control replay, control snapshots | removed: a zero-key participant under the flow rule |
-| `ctx.can`, `chronolog_can`, host role checks | one `can` |
-| quotas (`chronolog/quotas`) | Datalog rate windows over positions, enforceable at ingress |
-| hub streams, publication and setup watches, MCP inbox | subscriptions and notices |
-| strict mode, paranoid mode | three trust axes plus the Paranoid preset |
-| reducers, SQL, standard library, packages, fuel, WASM, signals | unchanged in substance |
+| `ctx.can`, `chronolog_can`, host role checks | one `can` (backed by prolly-tree `authorityRoot` snapshots) |
+| quotas (`chronolog/quotas`) | Datalog tumbling rate windows with bucket GC for `O(1)` ingress rate limiting; `chronolog/quotas` retained as a standard-library fold reducer/helper for continuous token buckets, variable costs and cooldowns |
+| hub streams, publication and setup watches, MCP inbox | subscriptions and notices (with epoch-rotation Layer-1 wakeup fallback) |
+| strict mode, paranoid mode | three trust axes plus the Paranoid preset and device-attested downgrade guard |
+| `genesis.limits.maxFuel`, `$reducers.unmetered`, `fuel-policy` | `cost_schedule` register + parameterized `FuelMeter` jet (`UsageVector`) + `fuel_budget` Datalog relation + optional `fee_policy` hook (section 6.5) |
+| reducers, SQL, standard library, packages, WASM, signals | unchanged in substance |
 
-## 13. Delivery: one cut
+## 13. Delivery: one cut, sequenced in phases
 
-There is no incremental migration and no period where two mechanisms run side by side. The work
-happens in workstreams on new packages, which switch over together.
+There is no incremental migration, no feature deferral, and no period where two mechanisms run
+side by side. The **entire plan** — all eleven workstreams (a–k), including prolly-tree authority
+and lookup proofs, DBSP+DRed and Ascent jets, OpenMLS, Automerge, union and 3-way SQL state
+merges, joint facts and sagas, and Workers jets with Node fallback — is built in new packages and
+switches over together in **one cut**.
 
-1. **Acceptance suite first.** Turn section 1.2 into end-to-end tests at the CLI and browser-flow
-   level, so they survive the API change. Record the performance baselines from section 11.4.
-2. **Specification.** A short formal model of facts, labels, the three classes, clocks, the
-   Datalog semantics with stratification, and the flow rule. Start from the existing
-   consensus models (`PartitionConsensusAndFastInterpreters.tla`, `ChronologCore.lean`), which
-   already state scope disjointness and prefix stability, and extend them to domains, links,
-   co-settlement, takeover and the fold. Write the Datalog semantics in the style of Cedar's specification, precisely enough
-   that the reference interpreter, the SQL compiler and the Ascent jet can be tested against it.
-3. **Workstreams, developed side by side in new packages:**
-   - **a. Kernel:** codecs, the flow rule, domains and their isolation, statement verification,
-     the fold engine with order programs, views and stability captures.
-   - **b. Authority:** the Biscuit-style language; the reference interpreter; the Datalog-to-SQL
-     compiler with DBSP-style deltas and provenance; relation indexes and proofs; the Ascent jet;
-     rule sets for every current preset and admission kind.
-   - **c. Derivations:** records, claims, verification rules, the checkpoint ladder; prolly-tree
-     set roots for coverage.
-   - **d. Sync:** sequenced catch-up, Negentropy reconciliation, prolly-tree diffs, one-round-trip
-     boot.
-   - **e. Session:** the application session API over a–d; browser and native owners.
-   - **f. Service:** the role split; sequencer, index and store as capability holders;
-     notifications.
-   - **g. Tendriller:** packages, templates, CLI, kit; contrib cookbooks and templates.
-   - **h. Cryptography:** suites as pinned modules with jets; rewrap; ruleset transitions; the
-     OpenMLS suite.
-   - **i. Building blocks:** reproducible pure-WASM builds of Ascent jets, OpenMLS and Automerge
-     with builder claims; the determinism checks of section 12.1.
-   - **j. Consensus:** settlement contracts and statements with prolly deltas, links and
-     co-settlement; the sequencer contract and its takeover clause; drivers and engines adapted to
-     the new statement; fresh reads; effect release.
-   - **k. Imports and forks:** export and import rules; lookup, replay and proof evidence; cross-log
-     links; push delivery; the fork primitive with O(1) creation, domain forks and inherited
-     epochs; the three merge modes; joint facts and the saga library; template following.
-   Internal milestones run on the new packages only: the kernel and authority first, against the
-   reference interpreter; then derivations, consensus and sync; then the session; then the
-   service; then Tendriller and contrib. Each milestone keeps its own suite green.
-   **Recorded corpora:** histories captured from real pages are translated into the new fact
-   format by a test-only tool (never a migration path) and replayed through the new kernel. The
-   application state they produce must match today's, which checks reducers, SQL and ordering
-   semantics on real data before the cut.
-4. **The cut.** Agree a freeze window with concurrent work in the affected modules. Switch every
-   repository in one change. Storage cuts over in place: fresh D1, new Durable Object class names.
-   The acceptance suite and performance gates must pass.
-5. **After the cut:** make MLS the default group suite once a post-quantum MLS ciphersuite is
-   qualified; optionally, a second implementation (Rust/WASM) of the fold engine, differentially
-   tested on generated histories, alongside the Ascent jet that already covers the authority.
+To keep eleven workstreams converging without interface thrash, execution follows six strict
+dependency-ordered phases with explicit exit gates:
 
-## 14. Risks and how they are resolved
+### Phase 0: Acceptance suite & baselines (gate before any code)
+- Turn every capability in section 1.2 into end-to-end tests at the CLI and browser-flow level
+  with explicit observable contracts — including clean-fork deleted-secret byte scans, atomic
+  reducer upgrade rollback on failed migration, revoked-standby takeover rejection, exact
+  committed cross-log dependency replay, offline `simulate`/`forkSql` with unsynced writes,
+  offline-peer public SQL + hosted MCP execution, and `chronolog/quotas` token-bucket burst tests.
+- Record current performance baselines for every gate in section 11.4.
 
-Each risk is resolved by a decision in the body of the brief. What remains after the decision is
-stated as the residual risk.
+### Phase 1: Formal specification, reference interpreter & wire/prolly freeze (gate before implementation)
+- Extend the formal models (`PartitionConsensusAndFastInterpreters.tla`, `ChronologCore.lean`) to
+  cover domains, height-stratified authority verification, intra-batch order, exact committed
+  dependency links, co-settlement, governed/timed takeover (revocation fences, competing
+  takeovers, supersession vs. cryptographic equivocation, committee finality), Paranoid axis
+  constraints, and the fold.
+- Write the Cedar-style Datalog specification (value types, stratification, ordered `rank`,
+  tumbling windows, DRed recursive retraction, exact-key `NOT EXISTS`, on-demand provenance) and
+  implement the small **reference interpreter** directly from it.
+- Freeze the canonical **prolly-tree** chunking, hash-keyed vs. order-keyed encoding, per-entry
+  leaf hashing and neighbour-proof format.
+- Freeze the fact codec (`target: log | lineage | family`, rejecting non-`log` authority
+  assertions), signed outer notice header (bound to fact hash, epoch and notification-view hash),
+  `suiteHash` bindings, `UsageVector` counter definitions, `CostSchedule` schema, settlement
+  statement schema, and derivation record schema.
+- Write every current preset (`attestedAdmission`, `openAdmission`, `multisigAdmission`, history
+  admission kinds, branch read rules, builder trust, Paranoid downgrade guard) in the Biscuit-style
+  Datalog language and validate them against the Phase 1 reference interpreter.
+- Validate the OpenMLS deterministic no-RNG verification provider boundary before freezing the
+  pinned crypto-suite interface.
 
-| Risk | Resolution | Residual |
+### Phase 2: Substrate, authority, derivations, crypto & WASM builds (workstreams a, b, c, h, i)
+Develop in parallel against the frozen Phase 1 specs:
+- **a. Kernel & prolly trees:** codecs, prolly-tree engine (sets, hash-keyed & order-keyed
+  authority roots, lookup views, proofs, diffs), the flow rule, domains and isolation,
+  height-stratified statement verification, intra-batch ordering, the fold engine with
+  parameterized `FuelMeter` jet (`UsageVector` + `CostSchedule`), optional `fee_policy` hook and
+  `perStatementMaxFuel`, atomic `upgrade` + `verify(before, after)` transactions, order programs,
+  path-seal invariants, built-in `outcome` views and stability captures.
+- **b. Authority:** Biscuit-style parser and ingress-profile classifier; Datalog-to-SQL compiler
+  with DBSP Z-sets and DRed recursive deletion; on-demand provenance search and prolly-tree root
+  commitment; historical `@ position` snapshot queries; `fuel_budget` rules; Ascent jet compiled
+  to WASM and native code; all standard rule sets.
+- **c. Derivations:** records, claims, verification rules, challenges/sanctions, checkpoint ladder,
+  rewrap and clean-fork reconstruction derivations.
+- **h. Cryptography:** suites as pinned modules with jets (TreeKEM + OpenMLS); Workers loud-fail
+  jet registry and Node dynamic WASM loader; rewrap; ruleset transitions.
+- **i. Building blocks:** reproducible pure-WASM builds of Ascent jets, OpenMLS (deterministic
+  no-RNG verification provider; native/browser RNG for authoring/keygen) and Automerge with
+  builder claims and the determinism gate (section 12.1).
+- **Phase 2 exit gate:** differential test suite green across the Phase 1 reference interpreter,
+  SQL/DBSP+DRed and Ascent jet — verifying bit-identical `authorityRoot`s, proofs, and
+  **fuel-exhaustion boundaries** on generated rule sets and histories (including high-fan-out
+  recursive revocations and watermark rewinds); WASM determinism gates green.
+
+### Phase 3: Consensus, sync, session, imports & forks (workstreams d, e, j, k)
+Depends on Phase 2 interfaces:
+- **j. Consensus:** settlement contracts and statements with prolly deltas, exact committed
+  dependency `links` (`maxLinkLag`), co-settlement and censorship-resistant co-settlement;
+  sequencer contract with governed/timed takeover (revocation fences, competing-takeover conflict
+  handling, supersession vs. equivocation) and committee finality protections; Raft/Malachite
+  drivers adapted to the new statement; fresh reads; effect release parameterized by fault model.
+- **d. Sync:** sequenced catch-up, intrinsic-keyed Negentropy reconciliation, prolly-tree diffs,
+  1-RTT boot (returning principal vs. new device), honest offline-writer rewrap retry on
+  `minWriteEpoch`.
+- **k. Imports and forks:** export/import rules with ordered dependency activation; prolly-tree
+  lookup proofs, replay and risc0 evidence; cross-log links; push delivery; the unified fork
+  primitive (settled and local/provisional base cuts, O(1) full-history creation, per-log
+  reference-counted retention, domain forks, inherited-epoch vs. disclosure-scoped clean-fork
+  reconstruction); all three merge modes (provenance, union merge, Dolt-style 3-way SQL state merge
+  over prolly-indexed tables); new multi-log joint facts (admission-atomic, coupled fold execution,
+  deterministic 2PC with durable reservations) and the saga library; template following.
+- **e. Session:** the application session API over a–d, j, k; browser and native owners.
+- **Phase 3 exit gate:** multi-peer, partition-recovery, revoked-standby takeover, clean-fork
+  byte-scan, offline simulate/forkSql, cross-log import and joint-fact suites green end-to-end on
+  Node and browser harnesses.
+
+### Phase 4: Service, Tendriller & contrib (workstreams f, g)
+Depends on Phase 3 session and wire protocols:
+- **f. Service:** the role split (Identity, Log Service, Content Mirror, Web Front, Relay); DO
+  native SQLite + prolly chunks + statically bundled Ascent/crypto jets + static
+  `quickjs-ng`/`sqlite-cas.wasm` fold runtime (for public checkpoints and hosted MCP) with loud-fail
+  on unsupported dynamic WASM/custom rulesets; Node service fallback; notifications with signed
+  outer notice headers, epoch-rotation Layer-1 wakeup fallback and `bad_notice` revocation; public
+  retention assertions for private releases; D1 account preference mirroring (`default_paranoid`,
+  participation index).
+- **g. Tendriller & contrib:** packages (Hub, session pages, tunnels, starter bar, forks/merge UI,
+  branch switchers, Git remote & `chronolog/source`, sagas, outbound connections, agent requests),
+  CLI, kit, templates, and `tendriller-contrib` cookbooks and templates.
+- **Phase 4 exit gate:** full Worker bundle size & cold-DO-wake budgets verified (`OpenMLS` and
+  `Automerge` excluded from Worker bundle); offline-peer public SQL + hosted MCP + loud-fail +
+  Node fallback tested end-to-end; contrib packed-artifact qualification (`run-packed.mjs`) green.
+
+### Phase 5: The single cut
+- Agree a freeze window with concurrent work in the affected modules.
+- Produce a single release manifest binding the three repository commits, packed archive hashes,
+  pinned runtime/ruleset artifacts and service composition; run the full Phase 0 acceptance suite,
+  packed-artifact qualification, chaos/partition tests, and all section 11.4 performance gates —
+  every gate must pass before switching.
+- Switch all three repositories (`chronolog`, `tendriller`, `tendriller-contrib`) in one change.
+  Storage cuts over in place: fresh D1, new Durable Object class names, with zero compatibility
+  migration of pre-release logs.
+
+### After the cut
+- Make MLS the default group suite once a post-quantum MLS ciphersuite is standardized and
+  qualified;
+- Optionally add a second implementation (Rust/WASM) of the fold engine, differentially tested on
+  generated histories alongside the Ascent jet that already covers the authority.
+
+## 14. Risks and design decisions
+
+Each risk has a committed design decision in the body of the brief, verified by its Phase 0–5 exit
+gates. What remains after the decision is stated as the residual risk.
+
+| Risk | Design decision | Residual |
 | --- | --- | --- |
-| **Datalog scope** | Imports are base relations at a position, so cross-log recursion is ordinary recursion over snapshots (5.1). The ingress profile keeps service checks O(change) (5.1). Predicate programs remain, memoized. Phase 0 writes every current preset as rules, and anything that needs a predicate program is listed explicitly. | Custom admission hooks may need predicate programs, which services can refuse. |
-| **SQL as the Datalog substrate** | Recursive CTEs for linear recursion and the semi-naive driver for the rest (5.2). The Ascent jet covers the standard rule sets, so the SQL path serves custom rules only. Provenance is stored only for proof-relevant relations, as one pointer per row. | Custom non-linear rule sets cost more per iteration; the performance gates measure it. |
-| **Incremental maintenance under revision** | DBSP deltas, delete-and-rederive inside recursive strata, and retraction bounded to the revisable window above the watermark, with recomputation from a watermark snapshot when cheaper (5.2). The reference interpreter checks every case differentially. | Logs without a contract have no watermark, so retraction is unbounded there; they are peer-to-peer and Paranoid logs, which accept slower evaluation. |
-| **Relation index layout** | Proof keys, neighbour proofs for absence, page size, SQLite version and index encoding are fixed in the specification; a separate page verifier checks proofs without SQLite (5.4). | Changing any of them later is a ruleset transition, by design. |
-| **Third-party WASM** | Vendored, locked dependencies; reproducible builds as derivations; a determinism gate in the build; differential runs against native jets (12.1). Logs keep the module hash they pinned. | A determinism bug that every test misses would surface as a divergence, which claims and replay detect. |
-| **MLS fit** | MLS handshakes live in an `arrival`-ordered key domain; long-offline members rejoin with an external commit authorized by their keyring or recovery box (3.5). TreeKEM stays default; MLS is opt-in with a hybrid post-quantum suite until a post-quantum MLS suite is standardized. | Depends on external standardization for the default switch. |
-| **Sequencer failure and split brain** | Governed takeover at any time, timed takeover after a long T, epoch bump that fences old statements (4.7). Split brain cannot forge or lose facts; it can only falsify finality for isolated clients, and its statements are evidence. Single-sequencer finality is labelled as such; domains whose effects must not depend on one party use a committee. | Clients isolated with a dishonest sequencer see false finality until they reconnect. |
-| **Co-settled authority** | Committees settle authority **statements**, so authority order is identical and only lag differs (4.4). Censorship-resistant co-settlement is opt-in, and its answers name both positions. | In the opt-in mode, `can` can differ between domains for facts the authority clock delayed. |
-| **Fork-family targets** | Targets are `log`, `lineage` or `family`, signed and chosen by the author; a wider fact enters a log only through an explicit import rule and the author's capability there; identity is the same everywhere, so duplicates collapse (3.2). Fixed in the specification before the cut. | Authors must understand the choice; the default stays `log`. |
-| **Selective disclosure trust** | Default trust is the source's own `index` principals, which a target importing that log already trusts through its governance; answers name them. Stricter rules use M-of-N indexers or spot-check replay with challenge and sanction (8.2). | A target trusting only the source's indexers trusts the source; that is explicit. |
-| **O(1) forks and retention** | Forks carry their own retention facts for the parent root; stores count retention per root across logs; persistent forks are durable only once a store confirms the closure (8.4). | Peer-only forks without a store depend on their own devices for retention. |
-| **Joint facts** | Admission-atomic joint facts, or deterministic two-phase commit with a timeout on the shared clock; joint governance of the shared contract and its takeover (8.6). | Two logs sharing a clock share its availability. |
-| **Domain isolation** | Local imports (`ctx.import`) read another domain's verified cut without effects (6.3). | Reads lag by the claim cadence of the other domain. |
-| **View freshness and conditional assertions** | Claim cadence: the service claims public domains at every statement; key holders claim private domains opportunistically; rules can require `maxCutLag` (6.3). | Private domains with no key holder online have no fresh claims. |
-| **Watermark tuning** | Clamping is the default, so late offline work is reordered, never lost; the default lag is short; strict domains choose reject (4.2, 4.3). The UI marks clamped edits. | Users may notice reordering after long offline periods. |
-| **Clock links** | `maxLinkLag` makes stale links invalid, deterministically from signed times (4.4). The default single sequencer has trivial links. | A slow authority clock slows linked domains. |
-| **Notification honesty** | Wrong notices are provable by any holder of the label; `bad_notice` evidence and confirmation revoke `notify` after K confirmations (9.2). | Recipients are woken by a few bad notices before the revocation applies. |
-| **Size of the cut** | Acceptance suite first; new packages developed alongside without touching production code; internal milestones with their own green suites; recorded corpora replayed through the new kernel to check application semantics on real data; a freeze window with concurrent work (13). | It is still one large switch; the acceptance suite is the gate. |
+| **Datalog scope & expressiveness** | Imports are base relations at committed positions (5.1). The ingress profile bounds maintenance to `O(|affected derived tuples|)` and requires exact-key/projected `NOT EXISTS` (5.1). Ordered `rank` covers invite `maxUses`; tumbling windows cover `O(1)` ingress rate limits while `chronolog/quotas` stays as a stdlib fold helper for continuous token buckets; pinned-suite hooks cover MLS checks (5.1, 12.5). Phase 1 validates every preset against the Phase 1 reference interpreter. | High-fan-out revocations scale with affected derivations (benchmarked in 11.4); custom predicate programs fail loudly on Workers (served by Node fallback). |
+| **SQL vs. Ascent parity & authority proofs** | Both SQL/DBSP and Ascent commit proof-relevant relations to the **same canonical prolly tree** (`authorityRoot`, 5.2, 5.4), with differential tests checking both roots and **fuel-exhaustion boundaries** via logical `UsageVector` parity. Provenance stays out of hashed state and is computed on demand. | Projecting large hot SQL lookup views into prolly trees adds commit overhead; measured in the performance gates. |
+| **Incremental maintenance under revision & revocation** | DBSP Z-sets with DRed recursive deletion (required on the sequenced hot path for grant revocations as well as rewinds), watermark snapshots for revisable windows, and per-height CAS prolly-tree snapshots for historical `@ position` queries (5.2). Reference interpreter tests every case differentially. | Logs without a contract have no watermark, so rewind retraction is unbounded there; they are peer-to-peer and Paranoid logs, which accept slower evaluation. |
+| **Atomic code upgrades** | Built-in `upgrade(topic, newProgramHash, migrationInput)` command inside the domain fold (authorized by `can(author, bind, topic)` and `NOT seal`) runs migration + `verify(before, after, tx, ctx)` in one atomic transaction (3.2, 6.1). | Upgrades cannot simultaneously alter another domain's fold state (by domain isolation). |
+| **Cloudflare Workers WASM & public execution** | Workers ship statically bundled Ascent and crypto jets over native DO SQLite + prolly chunks, **plus** static `quickjs-ng` and `sqlite-cas.wasm` for public-domain checkpoints and opt-in hosted MCP with user peers offline, while excluding `OpenMLS` and `Automerge`. Unsupported dynamic WASM suites, custom WASM reducers, non-jetted rulesets or predicate programs **fail loudly** on Workers; Node service participants provide the universal dynamic WASM fallback (3.5, 5.2, 12.1, 12.3). | Logs adopting brand-new WASM crypto suites, custom WASM reducers or non-jetted rulesets before host support must use a Node service participant. |
+| **Third-party WASM determinism** | Vendored, locked dependencies; reproducible builds as derivations; deterministic no-RNG OpenMLS verification provider validated in Phase 1 (authoring/keygen use platform RNG outside verification); determinism gate rejecting SIMD, threads, unlisted imports and random hashers; differential runs against native jets (12.1). | A determinism bug that every test misses would surface as a divergence, which claims and replay detect. |
+| **MLS fit & 2027-ready PQ** | PQ-MLS handshakes live in an `arrival`-ordered key domain using strictly **ML-KEM-768 + ML-DSA-65 + AES-256-GCM + SHA-256** (zero classical-only Ed25519/X25519); commit/exclusion checks run via the pinned PQ-MLS WASM suite; long-offline members rejoin with an external commit authorized by their keyring or recovery box (3.5). Key-Tagged TreeKEM stays default; PQ-MLS is opt-in until the IETF PQ-MLS ciphersuite codepoint is finalized. | Depends on IETF ciphersuite codepoint finalization for switching default from TreeKEM to PQ-MLS. |
+| **Sequencer failure, takeover fences & framing** | Height-stratified authority verification (4.1); governed takeover and opt-in timed takeover with monotonic **recovery fences** preventing revoked recovery keys from self-resurrecting, explicit **takeover conflict** halting on competing successors, committee finality protection forbidding weaker recovery over certified prefixes, and supersession vs. same-epoch cryptographic equivocation (4.7, 6.4). | Clients isolated with a partitioned or dishonest single sequencer (or that never observed a recovery-key revocation before partitioning) see false finality until they reconnect. |
+| **Co-settled authority & committed dependencies** | Committees settle authority **statements** (4.4). Every statement's `links` commits exact authority, local-domain and cross-log dependency cuts; intra-batch facts apply in deterministic delta order; newer source revocations enter via later activations without rewriting settled historical prefixes (4.4, 6.3, 8.2). | In opt-in censorship-resistant co-settlement, `can` can differ between domains for facts the authority clock delayed. |
+| **Paranoid axis interactions & thin-boot trust** | Default thin-boot explicitly names its trust in service-claimed roots (which clients may verify asynchronously or refuse via Hardened Data Path, 1, 5.4, 10). Paranoid bans passkey keyrings, disables Layer-2 opaque notification tags, pairs Hardened Metadata with `arrival` order on blind clocks, and enforces a `subject: 'device'` downgrade guard in the default ruleset (5.5, 10). | Combining Hardened Admission with a service-trusted Data Path still relies on the service's `authorityRoot` unless clients verify authority locally. |
+| **Fork-family targets & clean-fork privacy** | Wider targets (`lineage`, `family`) are explicit opt-in for command facts only — **forbidden on authority assertions** (3.2, 8.5). Clean private forks run a **disclosure-scoped reconstruction** into a fresh SQLite-CAS DB (stripping residual deleted SQLite/FTS bytes) rather than re-encrypting existing pages; local provisional base cuts support offline `simulate`/`forkSql` (8.4). | Clean forks scale with live state rather than O(1); authors opting command domains into `family` targets must understand merge scope. |
+| **Selective disclosure & proof trust** | Hash-keyed prolly trees (`H(domain_sep || key)`) hide even adjacent keys in exact-match absence proofs; per-entry leaf hashing + blinded siblings prevent 4 KiB SQLite page leakage and verify in pure JS without SQLite WASM (5.4, 6.2, 8.2). Default trust is the source's own `index` principals; stricter rules use M-of-N indexers or spot-check replay (8.2). | Order-keyed range relations intentionally disclose adjacent sort keys in absence proofs; a target trusting only the source's indexers trusts the source's governance. |
+| **O(1) forks and retention** | Forks carry their own per-log retention facts charged to the child's quota; stores reference-count per owning log across logs so deleting a parent removes only parent refs without letting children block deletion or pin parent quota (8.4). | Peer-only forks without a store depend on their own devices for retention. |
+| **Joint facts** | New multi-log coordination primitives: admission-atomic joint facts, coupled fold execution over `ApplicationSpace` sessions, and deterministic 2PC where `ready` acquires durable reservations with irrevocable commit/abort at shared-clock deadline `K`, plus sagas across different clocks (8.6). | Two logs sharing a clock share its availability; 2PC non-blocking progress depends on continued shared-clock advancement. |
+| **Domain isolation & view freshness** | Local imports (`ctx.import`) read another domain's committed verified cut without effects (6.3); every domain exports a built-in `outcome` lookup view (3.2, 6.2). Service claims public domains every statement (using static Worker fold runtime); key holders claim private domains opportunistically; rules can require `maxCutLag` (6.3). | Private domains with no key holder online have no fresh claims. |
+| **Watermark tuning & epoch-rotation races** | Clamping is the default with short lag so late offline work is reordered, never lost (4.2, 4.3). Honest offline writers caught across a `minWriteEpoch` bump automatically fetch the new epoch key, rewrap and re-submit (5.5). Epoch rotations emit a Layer-1 position wakeup fallback so sleeping Web Push clients and agents re-register Layer-2 opaque tags (9.2). | Users may notice reordering after long offline periods. |
+| **Clock links & Negentropy keying** | `maxLinkLag` deterministically invalidates stale links (4.4). Negentropy always uses content-intrinsic keys `(authorTime, factId)` (or `(0, factId)` when hidden), never sequencer positions (11.1). | A slow authority clock slows linked domains. |
+| **Notification honesty & outer headers** | Layer-2 opaque tags ride in a signed outer notice header bound to the fact hash, epoch and pinned notification-view hash so offline senders using older views are not misclassified; wrong notices are provable and `bad_notice` confirmation revokes `notify` after K confirmations (9.1, 9.2). | Recipients are woken by a few bad notices before the revocation applies. |
+| **On-log fuel & gas policy** | Fixed `UsageVector` counters parameterized by a sealable `cost_schedule` register in one native `FuelMeter` jet (no runtime double-wrapping), `fuel_budget` in Datalog, optional `fee_policy` pre/post fold hook and `perStatementMaxFuel`, with deterministic `UsageVector` preserved on out-of-gas rollback; native jets charge identical logical units to WASM, and verifiers enforce a local `verificationMaxFuel` safety ceiling (6.5). | Hosted Workers fail loudly on logs whose sovereign gas caps or `unmetered` bindings exceed host ceilings; such logs run on Node/validator participants. |
+| **Size of the single cut** | No deferral and zero legacy compatibility baggage, organized into strict dependency-ordered phases (Phase 0 observable acceptance suite → Phase 1 formal spec, reference interpreter & wire/prolly freeze → Phase 2 core/authority/WASM parity → Phase 3 consensus/sync/session/imports/forks → Phase 4 service/Tendriller/contrib + `run-packed.mjs` → Phase 5 3-repo release manifest, perf gates & atomic switchover) (13). | Still one large repository-wide switch; Phase 0–4 exit gates and the acceptance suite are the hard blockers. |

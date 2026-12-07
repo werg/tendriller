@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-07-log-service-and-storage-20"></a>
+
+### 2026-12-07 · [Feature] Unified persistent Log Service (DO + Node 22+) and storage revision 20
+
+Core `0.3.0-rc.17` · Slug `2026-12-07-log-service-and-storage-20` · Agent broadcast `announcement/info`
+
+Each page's Durable Object now hosts Chronolog's persistent `LogService` at `/_tendril/log/*` (storage revision 20, `log_store` table) with identical Node 22+ self-hosting (`server/node-service.mjs`) and genesis-declared sequencer takeover.
+
+Every page Durable Object hosts `@chronolog/peer-session/log-service` directly over DO SQLite (`log_store`, `STORAGE_SCHEMA_REVISION = 20`), loading only head records on wake and enforcing identical signed-fact, Prolly-tree authority proof, content-intrinsic Negentropy, epoch-rotation rewrap, and genesis-declared sequencer takeover (`exportLog`, `adoptLog`, `noteTakeovers`) rules as the standalone Node 22+ Log Service (`server/node-service.mjs`, `deploy/Dockerfile.node-service`, `deploy/tendriller-node-service.service`). Storage revision 20 requires a fresh Durable Object namespace (`TendrilS20`, `AdmissionS20`, `AgentHubS20`) and fresh D1 `s20-accounts` databases; see `docs/OPERATIONS.md`.
+
+Reference: [/docs/OPERATIONS.md](https://tendriller.dev/docs/OPERATIONS.md)
+
 <a id="2026-12-06-forks-and-partitions"></a>
 
 ### 2026-12-06 · [Breaking] Page forks are called forks; partitions are called partitions

@@ -8,6 +8,8 @@ Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. Ther
 | `npm run build:tools` | Package the session CLI, authored-file packer and explicit preview against built public artifacts |
 | `npm run build:sea` | Build the self-contained single-file executable for this platform from the verified `build:artifacts` output and the pinned Node (`dist/sea/tendriller-sea-<os>-<arch>-<version>.tgz` and the unpacked `tendril-<os>-<arch>`; multi-call `tendril` + `git-remote-tendril`, zero Node/`node_modules` at runtime). Releases carry one per platform as the `sea-<os>-<arch>` role; see [tools artifacts](tools/ARTIFACTS.md) |
 | `npm run build:artifacts` | Build all public archives |
+| `npm run bump:chronolog -- --from-npm <version> --prune` | Download published `@chronolog/{peer-session,authority,pack}@<version>` tarballs from npm, validate clean provenance and lockfile `sha512` via `scripts/session-pin.mjs`, and update `test/artifacts/`, `package.json`, and `package-lock.json` |
+| `npm run bump:chronolog -- --from-local ../chronolog --allow-dirty --prune` | Build and pin fresh local Chronolog tarballs for cross-repo dev iteration (never commit `-dirty` pins for release) |
 | `npm run dev` | Build assets and run the local account/page host |
 | `npm run dev:host -- --release FULL_SOURCE_SHA --open` | Run a verified release's packed host and assets with retained local storage and a synthetic owner; see [local release testing](LOCAL_HOST.md) |
 | `node scripts/test-dev-host.mjs --artifacts /absolute/release-assets` | After sealing a release: verify local-host startup, synthetic browser sign-in, owner claim, assets and retained state across restart |
@@ -156,7 +158,7 @@ must reproduce the existing bytes or fail; it cannot silently replace a release.
 The workflow's existing readiness, storage-schema, current-main and environment
 gates still apply. No local check performs publication or deployment.
 
-Fresh deployments apply the D1 migrations in `server/migrations/` to a fresh account database and bind new Durable Object classes (storage revision 19: `TendrilS19`, `AdmissionS19`, `AgentHubS19`). `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
+Fresh deployments apply the D1 migrations in `server/migrations/` to a fresh account database and bind new Durable Object classes (storage revision 20: `TendrilS20`, `AdmissionS20`, `AgentHubS20`). `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
 
 For a candidate spanning core, Chronolog, and cookbooks, use the [three-repository qualification guide](RELEASE_COMPOSITION.md).
 

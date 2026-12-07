@@ -1,6 +1,6 @@
 # Host participant protocol
 
-Tendriller is a blind Chronolog public-control participant over authenticated HTTP. Every application runs over one owned Chronolog session (`@chronolog/peer-session`); the Cloudflare Worker Durable Object replays ONLY public `$*` control operations (`TopicKernel({ blindHostMode: true })`) with zero decryption keys and zero application database. Opt-in hosted MCP is the one host-trusted exception: the server generates each grant's wrap key and seals it under its own OAuth signing key, so a host operator could unwrap it.
+Tendriller is a zero-key Chronolog participant holding `{ 'public' }` over authenticated HTTP under the flow rule (zero `blindHostMode`). Every application runs over one owned Chronolog session (`@chronolog/peer-session`); each page Durable Object hosts Chronolog's persistent `LogService` (`/_tendril/log/*`) over DO SQLite and evaluates only public `$*` control operations with zero decryption keys and zero private application database (`server/node-service.mjs` hosts the identical `LogService` on Node 22+). Opt-in hosted MCP is the one host-trusted exception: the server generates each grant's wrap key and seals it under its own OAuth signing key, so a host operator could unwrap it.
 
 ## Envelope and routes
 
@@ -14,6 +14,7 @@ Agent credentials use `/api/agent/pages/<page>/` as the API base. Browsers use `
 | Mailbox sync (`POST sync/mailbox`) | Chronolog binary CBOR sync-v3 for admitted readers | Opaque AEAD envelopes for private logs; each must name this log and a reached epoch, anonymous authors need a `mailboxTag`, per-uploader quotas apply with oldest-first eviction |
 | Publication (`peers/publication`) | `read`, `publish` | Signed `$publications` public-control op + immutable R2 UI assets (`chronolog-tree/v1` `treeRoot` + SHA-256 file graph) |
 | CAS & Derivation Mirror (`/_tendril/{cas,derivations,audits,trees}/*` on the page origin) | `GET` | WinterCG content-addressed mirror (`@chronolog/peer-session/mirror`), public partition only; trees only for the served release. `derivations/<drvHash>` serves signed derivation claims (`build`, `publication`, `state`, `control`, `checkpoint`; Chronolog `SignedClaim`), `audits/<outputHash>` audit claims keyed by the audited output |
+| Persistent Log Service (`/_tendril/log/*` on page origin; `/log/*` on Node 22+) | `GET /capabilities`, `POST /attest`, `POST /<method>` (`openLog`, `boot`, `submitEntry`, `pullAfter`, `reconcileUnsequenced`, `publishExportedView`, `proveGroupEpoch`, `exportLog`, `adoptLog`, `noteTakeovers`, …) | Chronolog's `LogService` (`@chronolog/peer-session/log-service`) backed by DO SQLite (`log_store`) or `node:sqlite`: 1-RTT boot, Prolly-tree proofs, content-intrinsic Negentropy, epoch-rotation rewrap, and genesis-declared sequencer takeover |
 | History archive (`GET history/head`, `GET history/segment/<sha256>`, `GET peers/snapshot/<sha256>`; public logs) | read | The history head (manifest + tail, sync-v3 CBOR), immutable history segments and the snapshot by hash, each served only while the current manifest lists it ([History archive](#history-archive)) |
 | Discovery & Invitations | `read`, `advertise`, `withdraw`, `invite` | Bounded expiring routing hints and WebRTC introductions |
 
@@ -214,8 +215,8 @@ frontier.
 
 ## Signed code release (`$publications`)
 
-Publishing UI code signs a public-control operation targeting `$publications` naming `entry` and the exact `{ path, hash, size, type }` file graph (with optional `expectedRevision` and `treeRoot`). The host verifies the signature and replays the op through `TopicKernel({ blindHostMode: true })` to enforce `$admission`, `$seals`, and revision guards, uploads new immutable bytes to R2, and commits the version atomically. Served HTML injects runtime tags (`<base>`, config, `Link` preload hints for `tendril.js`, QuickJS WASM, and CSS) at request time while the signed manifest covers the authored bytes.
+Publishing UI code signs a public-control operation targeting `$publications` naming `entry` and the exact `{ path, hash, size, type }` file graph (with optional `expectedRevision` and `treeRoot`). The host verifies the signature and evaluates the public `{ 'public' }` partition to enforce `$admission`, `$seals`, and revision guards, uploads new immutable bytes to R2, and commits the version atomically. Served HTML injects runtime tags (`<base>`, config, `Link` preload hints for `tendril.js`, QuickJS WASM, and CSS) at request time while the signed manifest covers the authored bytes.
 
 ## Storage and lifecycle
 
-Host storage (DO schema revision 17) contains account access, `LogGenesis`, verified `$*` public-control ops & public CAS, admission evidence, opaque blind-mailbox envelopes, R2 code assets, and bounded audit metadata. The host keeps delivery records and public control state. Readers materialize their own application databases and hold epoch keys.
+Host storage (DO schema revision 20) contains account access, `LogGenesis`, per-page `log_store` records for Chronolog's `LogService`, verified `$*` public-control ops & public CAS, admission evidence, opaque blind-mailbox envelopes, R2 code assets, and bounded audit metadata. The host keeps delivery records and public control state. Readers materialize their own application databases and hold epoch keys.

@@ -1,11 +1,15 @@
 {
   "format": "tendriller-perf-budgets/v1",
-  "newCounterAllowance": 200,
+  "newCounterAllowance": 50,
   "scenarios": {
     "cold": {
       "times": {
         "tendrilReady": 2142,
         "dataRendered": 2911
+      },
+      "memory": {
+        "jsHeapUsedMiB": 256,
+        "hostRssMiB": 1024
       },
       "counters": {
         "cbor.decode": 164,
@@ -46,6 +50,10 @@
         "tendrilReady": 1185,
         "dataRendered": 219
       },
+      "memory": {
+        "jsHeapUsedMiB": 256,
+        "hostRssMiB": 1024
+      },
       "counters": {
         "cbor.decode": 125,
         "cbor.encode": 3824,
@@ -71,6 +79,10 @@
       "times": {
         "tendrilReady": 2332,
         "dataRendered": 2925
+      },
+      "memory": {
+        "jsHeapUsedMiB": 256,
+        "hostRssMiB": 1024
       },
       "counters": {
         "cbor.decode": 170,
@@ -110,6 +122,10 @@
       "times": {
         "tendrilReady": 3462,
         "dataRendered": 5434
+      },
+      "memory": {
+        "jsHeapUsedMiB": 256,
+        "hostRssMiB": 1024
       },
       "counters": {
         "cbor.decode": 248,

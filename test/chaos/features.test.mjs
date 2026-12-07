@@ -165,3 +165,16 @@ test('a source publication is served as published and re-derives to its tree', (
   assert.equal(checkDerivedRelease({ slug: 'square', published: root, served: root, derived: other })[0].detail, 're-deriving the release yields another tree');
   assert.ok(ACTIONS['source.publish'] && INVARIANTS['served-release-is-derived']);
 });
+
+test('the unified chaos preset deterministically plans /_tendril/log/*, epoch-rewrap, and #~branch actions', () => {
+  const { out } = plan('unified', 19, { steps: 120 });
+  const names = out.map(entry => entry.name);
+  for (const name of ['log.reconcile', 'log.epochRewrap', 'branch.encryptedSwitch']) {
+    assert.ok(ACTIONS[name], `missing action ${name}`);
+    assert.ok(names.includes(name), `unified preset did not schedule ${name}`);
+  }
+  for (const inv of ['log-proof-valid', 'epoch-rewrap-enforced', 'branch-switch-clean']) {
+    assert.ok(INVARIANTS[inv], `missing invariant ${inv}`);
+  }
+  assert.deepEqual(plan('unified', 19, { steps: 120 }).out, out);
+});

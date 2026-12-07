@@ -75,10 +75,12 @@ export async function resubmitExcluded(session, opId) {
   if (bytesToHex(core.author) !== session.identity.publicKey) {
     throw Object.assign(new Error('Only the original author can re-author this request.'), { code: 'RESUBMISSION_AUTHOR_REQUIRED' });
   }
+  const now = BigInt(Date.now());
+  const minTs = BigInt(closed) + 1n;
   return session.submit({
     operationId,
     visibility: core.visibility,
-    authorTimestampMs: BigInt(closed) + 1n,
+    authorTimestampMs: now > minTs ? now : minTs,
     updates: core.updates,
     ...(core.assumptions === undefined ? {} : { assumptions: core.assumptions }),
     ...(core.attestation === undefined ? {} : { attestation: core.attestation }),

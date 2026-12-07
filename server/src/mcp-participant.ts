@@ -72,12 +72,50 @@ const PRIV_CAS_PREFIX = 'priv-cas/';
 const HOSTED_REQUESTS_PREFIX = 'hosted-requests/';
 const SNAPSHOT_PREFIX = 'snapshot/';
 
+function collectReducerTopics(session: ApplicationSession): Record<string, any> {
+  const merged: Record<string, any> = {};
+  const add = (raw: unknown) => {
+    const topics = (raw as { topics?: Record<string, any> } | null)?.topics;
+    if (!topics || typeof topics !== 'object' || Array.isArray(topics)) return;
+    for (const [name, binding] of Object.entries(topics)) merged[name] = binding;
+  };
+  add(session.topic('$reducers'));
+  if (session.genesis?.privateLog !== false) {
+    add(session.topic('chronolog.reducers.default'));
+    const groups = (session.topic('$keys') as { groups?: Record<string, unknown> } | null)?.groups;
+    if (groups && typeof groups === 'object' && !Array.isArray(groups)) {
+      for (const group of Object.keys(groups)) {
+        if (group === 'default') continue;
+        add(session.topic(`chronolog.reducers.${group}`));
+      }
+    }
+  }
+  return merged;
+}
+
+function mapApplicationError(error: unknown, kind: 'command' | 'query', name: string): HttpError {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code : '';
+  if (kind === 'command' && message.startsWith('APPLICATION_COMMAND_UNKNOWN')) {
+    return new HttpError(404, 'command_not_found', `Unknown command "${name}".`);
+  }
+  if (kind === 'query' && message.startsWith('APPLICATION_QUERY_UNKNOWN')) {
+    return new HttpError(404, 'query_not_found', `Unknown query "${name}".`);
+  }
+  if (/unauthorized|forbidden|not authorized|authorization denied|not_admitted|capability/i.test(`${code} ${message}`)) {
+    return new HttpError(403, 'forbidden', message);
+  }
+  if (/fuel|stack_exhausted|reducer:crash|runtime/i.test(`${code} ${message}`)) {
+    return new HttpError(422, 'execution_failed', message);
+  }
+  return new HttpError(400, 'invalid_input', message);
+}
+
 async function invokeApplicationCommand(session: ApplicationSession, name: string, input: unknown, operationId: string) {
   try { return await session.command(name, input, { operationId }); }
   catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (message.startsWith('APPLICATION_COMMAND_UNKNOWN')) throw new HttpError(404, 'command_not_found', `Unknown command "${name}".`);
-    throw new HttpError(400, 'invalid_input', message);
+    throw mapApplicationError(error, 'command', name);
   }
 }
 
@@ -595,7 +633,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       const inspected = await t.serializeMcp(() =>
         withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
           const desc = await session.describe().catch(() => null);
-          const redTopics = (session.topic('$reducers') as { topics?: Record<string, any> } | null)?.topics ?? {};
+          const redTopics = collectReducerTopics(session);
           const appTopics: Record<string, unknown> = {};
           const schemas: Record<string, unknown> = {};
           for (const [name, binding] of Object.entries(redTopics)) {
@@ -756,7 +794,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       const format = params.format === 'rows' ? 'rows' : 'objects';
       const requestedTopic = typeof params.topic === 'string' && params.topic.trim() ? params.topic.trim() : null;
       return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const redTopics = (session.topic('$reducers') as { topics?: Record<string, any> } | null)?.topics ?? {};
+        const redTopics = collectReducerTopics(session);
         let targetTopic = requestedTopic;
         if (!targetTopic) {
           const sqlTopics = Object.entries(redTopics)
@@ -817,7 +855,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       const requestedTopic = typeof params.topic === 'string' && params.topic.trim() ? params.topic.trim() : null;
       const unresolvedOnly = params.unresolvedOnly !== false;
       return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const redTopics = (session.topic('$reducers') as { topics?: Record<string, any> } | null)?.topics ?? {};
+        const redTopics = collectReducerTopics(session);
         let targetTopic = requestedTopic;
         if (!targetTopic) {
           const sqlTopics = Object.entries(redTopics)
@@ -848,7 +886,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       const requestedWorkflow = typeof params.workflowTopic === 'string' && params.workflowTopic.trim() ? params.workflowTopic.trim() : null;
       const withRowGuards = params.withRowGuards !== false;
       return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const redTopics = (session.topic('$reducers') as { topics?: Record<string, any> } | null)?.topics ?? {};
+        const redTopics = collectReducerTopics(session);
         let sqlTopic = requestedTopic;
         if (!sqlTopic) {
           const sqlTopics = Object.entries(redTopics)
@@ -972,9 +1010,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           const result = await session.query(queryName, (params.input ?? null) as any);
           return json({ value: { revision: result.revision, value: result.value } });
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.startsWith('APPLICATION_QUERY_UNKNOWN')) throw new HttpError(404, 'query_not_found', `Unknown query "${queryName}".`);
-          throw new HttpError(400, 'invalid_input', msg);
+          throw mapApplicationError(err, 'query', queryName);
         }
       });
     }

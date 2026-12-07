@@ -9,77 +9,51 @@ A page opens from two things the device already holds:
 | Layer | Where it lives | How it opens |
 | --- | --- | --- |
 | Code: the signed, immutable release | Service worker cache | A saved, complete release opens at once, online or offline. The network response only refreshes the cache for the next launch (stale-while-revalidate). |
-| Data: Chronolog state | IndexedDB: device keys, the encrypted journal, and a materialized view snapshot | `createLiveView(session, derive, { persistKey, storage: liveViewStorage(profileId) })` stores each coherent snapshot in the profile's `chronolog-views:<profileId>` database. `shared/helpers/persisted-view.mjs` reads it at startup and paints it, marked stale, before the worker has opened. |
+| Data: Chronolog state | IndexedDB: device keys, the encrypted journal, prolly-tree snapshots, and a materialized view snapshot | `createLiveView(session, derive, { persistKey, storage: liveViewStorage(profileId) })` stores each coherent snapshot in the profile's `chronolog-views:<profileId>` database. `shared/helpers/persisted-view.mjs` reads it at startup and paints it, marked stale, before the worker has opened. |
 
 The network never sits on the launch path. The only exceptions are the first visit, and an explicit forced refresh, which waits at most 3 s before falling back to the saved release. A device that already holds the page opens its session from the local copy without the host. An open that still fails for a transient reason (host unreachable, timeout, 429, 5xx) retries by itself with jittered backoff from 1 s doubling to 30 s, honouring Retry-After (`openBrowserOwner`'s `onRetry` reports each wait); permanent causes such as an expired sign-in or a missing page do not retry. A Worker script that fails to load (`WORKER_LOAD_FAILED`) or never reports ready (`BOOT_TIMEOUT`) is transient too: that Worker is terminated and a new one opens on the same backoff.
 
 A page module script that fails to load (a 5xx, a truncated response, a dropped connection) is retried by the runtime (`runtime/src/boot-retry.ts`), with the same backoff and an "Opening retries in N s…" notice. The first retries re-add the entry script under a fresh `?tendril-retry=N` query (the document's module map keeps a failed URL failed); after that the runtime reloads the document, once a probe shows it answers again. The runtime script itself is covered too: the host injects a small inline retry before the deferred `tendril.js` tag (`server/src/runtime-retry.ts`), so a runtime that fails to load shows the same notice and reloads the document once both the runtime and the document answer, instead of leaving the page half-loaded. Once the service worker controls the page, it retries every GET it serves for a page document or an immutable page or runtime asset through a 408/429/502/503/504 answer (three more attempts within about 4 s; a request that fails outright, as offline, falls through at once) after checking its caches, and a document it has not saved that keeps failing opens as an "Opening this page" status page that retries by itself with the same backoff. The starter pages load their public `configuration.json` with `loadPublicConfiguration()` (`shared/helpers/boot-fetch.mjs`): a network error, a 408/429/5xx or a truncated body retries the same way with the notice, and only a 404 is final. In the owner Worker, a failed configuration or WASM download rejects with a `host_*` code, so `openBrowserOwner` opens a new Worker on backoff. A failed service worker registration retries later in the session (5 s doubling to 5 min, and when the device comes online). The publication watch (`_tendril/publication-ready`) reconnects only after its socket closed. It waits with jittered backoff from 1 s doubling to 60 s, and never less than the Retry-After its one failure probe reads on a 429 or 503. The backoff resets only after a socket stayed open for 30 s, so a socket that keeps dropping right after it opens keeps backing off.
 
-## First visit and catch-up
+## First visit, 1-RTT boot, and unified catch-up
 
-A usable page needs its current first view and the permissions and keys for its
-ordinary actions; a painted cached view alone does not establish that. The load
-benchmark's `usable` milestone requires current-view readiness, the expected
-records and an enabled authoring control. Its cold and warm scenarios run after
-the synthetic owner has explicitly chosen separate page access; account setup
-and real identity-provider latency are separate qualifications.
+A usable page needs its current first view and the permissions and keys for its ordinary actions; a painted cached view alone does not establish that. The load benchmark's `usable` milestone requires current-view readiness, the expected records, and an enabled authoring control.
 
-Keep optional work outside that path. The genesis/control bootstrap does no
-upstream update polling; updates use their own endpoint and discovery pushes.
-The encrypted shell imports its required helpers directly, leaving the broad
-helper kit importable without preloading it. Service Worker readiness starts
-beside release selection and verified content retrieval, and keeps the Blob
-fallback when no controller is available. The private shell loads device-management
-controls only while access is needed, and discards a late load after admission.
-These shortcuts retain signature,
-history, membership, content-hash and key checks.
+Keep optional work outside that path. The genesis/authority bootstrap does no upstream update polling; updates arrive via subscriptions and discovery pushes. The encrypted shell imports its required helpers directly, leaving the broad helper kit importable without preloading it. Service Worker readiness starts beside release selection and verified content retrieval, and keeps the Blob fallback when no controller is available.
 
-A first visit has no local copy. The device is admitted, receives the page keys, and then fetches the existing history. Nothing in that path waits for the session to be ready:
+### 1-RTT boot (returning principal vs. new device)
 
-1. At boot, beside the genesis bootstrap, the device enrolls (its keys and a fresh single-use proof, for the host's attestation) and starts downloading the sealed snapshot. A device that already holds the page's genesis does neither.
-2. While it waits, the device holds the snapshot and, for a device of the page owner's account, the mailbox envelopes the snapshot does not cover, all still ciphertext.
-3. When a member admits it, the host pushes the admitting control op (with the device's sealed lockbox) over the device's open discovery socket, so no control round trip follows.
-4. With the key and verified application code, a non-paranoid device renders a candidate snapshot immediately. It replays original history in the background and corrects the view if needed. The next host round reconciles its held facts.
+- **Returning authenticated principal:** One round trip (`GET _tendril/application?bootstrap=1`) returns genesis, the latest authority settlement statement, the latest settlement statement of each readable domain, a **prolly-tree authority proof** (`authorityRoot`, verifiable in kilobytes of pure JS without SQLite WASM), the best acceptable checkpoint claim for the client's rules, and the tail of facts after that checkpoint. State pages load lazily.
+- **Brand-new unauthenticated device:** RTT #1 returns public genesis and public authority state; RTT #2 enrolls its ML-DSA-65 signing key and mandatory ML-KEM-768 `wrapKey` with a fresh single-use proof (`issuedAt` + `nonce`) and **self-admits** against the authority clock's `statement.time`. If a pre-sealed passkey keyring, Personal Home recovery box, or invitation capsule exists, the device unlocks keys immediately with zero members online; otherwise it downloads ciphertext while waiting and unlocks as soon as a member pushes its lockbox over the open discovery socket.
 
 See [session bootstrap](SESSION_BOOTSTRAP.md#first-visit-enroll-at-boot-admission-pushed) for the wire details.
 
-### Independently verified cold starts
+### Sequenced catch-up, content-intrinsic Negentropy & offline rewrap retry
 
-A snapshot bundle remains a candidate until this device independently replays its covered original
-operations. Neither administrator signatures nor history-admission checkpoints certify state.
-Non-paranoid sessions use saved/received candidates for immediate application queries and SQL views,
-with verified reducer code and controls. The browser owner opens with `backgroundReplay: true`;
-`createLiveView` and browser `query` / `readView` select provisional presentation automatically.
-Paranoid mode keeps verified reads. Native sessions retain verified defaults; UI callers can request
-`{ provisional: true }`, while `{ provisional: false }` explicitly selects verified reads.
+One sync protocol runs across HTTP, WebSocket, and WebRTC:
 
-The UI remains editable while `status.presentation === 'provisional'`. `syncState(status, { stale })`
-shows “Checking in background…”. Submission acknowledges durable storage immediately; do not await
-`materialized()` to clear an ordinary editing form during catch-up. Retain the original operation
-identity and draft until its replayed outcome is known. Backdated edits and control changes are not
-projected onto candidate state. A mismatch corrects the view without deleting drafts or signed edits.
+- **Sequenced cursor catch-up (`O(new facts)`):** Pulls facts after position `N` per domain with settlement statements and their prolly-tree `delta` roots as integrity checks (assertions first, then commands for readable labels, then content lazily by hash).
+- **Content-intrinsic Negentropy & prolly diffs:** For peer-to-peer links, unsequenced local edits, and clockless logs, reconciliation uses **Negentropy** keyed strictly by **content-intrinsic keys** — `(authorTime, factId)`, or `(0, factId)` under Hardened Metadata when outer `authorTime` is hidden — never by local or sequencer positions. Peers already holding prolly trees of a set can diff them directly in `O(Δ)`.
+- **Honest offline-writer rewrap retry (`minWriteEpoch`):** When an offline device reconnects with locally authored edits encrypted under an epoch superseded by a key rotation (`minWriteEpoch`), the client automatically fetches the new epoch key, **rewraps (re-encrypts)** those edits (re-binding any signed outer notice header), and re-submits them so honest offline work is never lost.
+- **Notifications & epoch-rotation wakeup fallback:** Layer-1 content-free position wakeups drive live UI refresh, background sync, and agent wakeups, including an automatic **Layer-1 wakeup on every group epoch rotation** so sleeping Web Push clients and offline agents wake once, sync the new epoch key, and re-register their Layer-2 opaque HMAC tags (which ride in signed outer notice headers verified against the pinned notification view, with confirmed `bad_notice` revoking `notify`). Hardened Metadata (Paranoid) uses Layer-1 wakeups only.
 
-Controls, code installation, permissions, keys, receipts, outgoing messages, observations, snapshots
-and checkpoints still use independently verified state. Provisional views carry
-`basis: { state: 'provisional', control: 'replayed' }` and never become verified persistent caches.
-Existing device-local derived views may paint before the Worker opens, marked stale. Apps that fold
-historical events still need those events; state/SQL queries can use the O(state) candidate directly.
+### Checkpoints, late earlier facts, and independent verification
 
-Original covered history is retrieved from peers or the host archive in the background. Snapshot
-coverage never suppresses it. Missing verified application code can still delay the application's
-first execution, and replay cost remains proportional to history even though presentation can proceed.
-See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
+A checkpoint is a derivation claim (`@chronolog/derivations`) covering a range of settled **positions** (not a time prefix):
+
+- Under **`authored` order with a contract** (the default), a late fact authored before the watermark is **clamped** to the current watermark by default (with its original `authorTime` kept for display), so offline work is reordered rather than lost and checkpoints taken at the watermark never rewind. (Strict domains such as ledgers may choose `reject` instead.)
+- Under **`arrival` order**, position is order, so nothing rewinds after settlement.
+- **Without a contract** (P2P / Paranoid), `index` principals keep a logarithmic **checkpoint ladder** so a late earlier fact rewinds in one fetch.
+
+On the default Data Path, thin clients may trust service-claimed `authorityRoot`s and checkpoint claims for immediate first paint and verify them asynchronously in the background (with explicit provisional presentation while background replay runs). Setting the **Data Path** trust axis to **Hardened (Paranoid)** refuses service-claimed roots and provisional candidates altogether, requiring independent local replay or trusted member claims.
+
+The UI remains editable while `status.presentation === 'provisional'`. `syncState(status, { stale })` shows “Checking in background…”. Submission acknowledges durable storage immediately; do not await `materialized()` to clear an ordinary editing form during catch-up. Retain the original operation identity and draft until its replayed outcome is known. Controls, code installation, permissions, keys, receipts, outgoing messages, imports, and irreversible effects always use independently verified state. See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
 
 #### Host storage and missing history
 
-The host moves older original operations and encrypted envelopes into immutable archive
-segments while keeping hot storage bounded. It retains required control dependencies too.
-A history-admission frontier no longer authorizes permanent deletion of signed operation bytes.
+The host moves older original operations and encrypted envelopes into immutable archive segments while keeping hot storage bounded and retaining required control dependencies. A history-admission frontier no longer authorizes permanent deletion of signed operation bytes.
 
-Mailbox replies report `mailboxTrimmed`, storage budgets and unavailable facts. If original
-history cannot be recovered from the archive or a peer, verification remains incomplete;
-a signed snapshot cannot replace it. A converged host round describes the host's held facts,
-not global completeness or availability of bytes reported missing.
+Mailbox replies report `mailboxTrimmed`, storage budgets, and unavailable facts. If original history cannot be recovered from the archive or a peer, replay verification remains incomplete; a signed snapshot cannot replace it. A converged host round describes the host's held facts, not global completeness or availability of bytes reported missing.
 
 ### `session.status.extensions.history`
 
@@ -90,11 +64,11 @@ The tab's `session.status.extensions.history` says whether this device holds the
 | `awaiting-admission` | The admission phase is `waiting-admission` or `waiting-approval`. |
 | `unknown` | The latest host round failed and no peer is connected (also for a removed or closed device). Nothing can be said. A round that failed only because its holder closed the link (`HTTP_SYNC_CLOSED`, participation closing), or a failure that ends after a later round started, does not count. |
 | `catching-up` | The page keys are still missing, or no qualifying host round has converged yet. |
-| `current` | A host round that **started** after admission and key arrival completed with the control scope `converged: true` and, on a private log where this device is a reader, the mailbox scope `converged: true` and not held back for a snapshot. |
+| `current` | A host round that **started** after admission and key arrival completed with the authority/control scope `converged: true` and, on a private log where this device is a reader, the mailbox scope `converged: true` and not held back for a snapshot. |
 
 `current` means exactly this: at that round, this device held everything the host held. It never claims more. When the device becomes ready, its owner requests one host round, and retries with backoff from 1 s to 5 min until a round converges. A later round that does not converge returns it to `catching-up`. A later round that fails turns a `current` device `unknown`, and the owner keeps retrying on the same backoff until the host answers again. These rounds are the owner's own (`history:host-sync` on the timeline). Every tab runs them for itself ([multi-tab](MULTI_TAB.md)).
 
-The owner Worker derives it (`trackHistory`, from the admission phase and the host sync-v3 rounds) and publishes it as the `history` status extension (`session.setStatusExtension('history', …)`, from `serveBrowserOwner` in `session/worker.mjs`); a change is an ordinary status notice.
+The owner Worker derives it (`trackHistory`, from the admission phase and host sync rounds) and publishes it as the `history` status extension (`session.setStatusExtension('history', …)`, from `serveBrowserOwner` in `session/worker.mjs`); a change is an ordinary status notice.
 
 Starter helpers:
 
@@ -121,7 +95,7 @@ See `scripts/bench/README.md`.
 
 ### The first visit after a publish
 
-A new publication's files are cold at the edge until something reads them. When the host accepts a publish (`page publish`, or a browser publisher), the Worker that forwarded it reads every pinned asset of the release once, in the background (`warmPinnedAssets` in `server/src/files.ts`), through the same path that serves `_publications/<n>/` files. It skips HTML (the page object renders it) and stops at 256 files, 8 MiB per file or 64 MiB in all. That byte cache is the Workers Cache API, which is per data center. So warming covers the data center that handled the publish, which for an agent next to its person is usually theirs. A visitor elsewhere still reads each file from R2, which is global, on the first request in their data center.
+A new publication's files are cold at the edge until something reads them. When the host accepts a publish (`page publish`, or a browser publisher), the Worker that forwarded it reads every pinned asset of the release once, in the background (`warmPinnedAssets` in `server/src/files.ts`), through the same path that serves `_publications/<n>/` files. It skips HTML (the page object renders it) and stops at 256 files, 8 MiB per file, or 64 MiB in all. That byte cache is the Workers Cache API, which is per data center. So warming covers the data center that handled the publish, which for an agent next to its person is usually theirs. A visitor elsewhere still reads each file from R2, which is global, on the first request in their data center.
 
 The page runtime starts the page Worker from the document before the page's modules load (`runtime/src/prestart.ts`), and posts it the WASM it compiled from the document's preloads. `openBrowserOwner` takes it explicitly with `tendril.takeWorker(workerUrl)` and passes it as `worker` to Chronolog's `connectTabWorkerOwner`. The take hands the Worker over once, for its own module URL only, and replays every message the Worker posted meanwhile after the caller's listeners are attached. `window.Worker` is never replaced. A take for another URL, a second take, a take after the Worker failed to load or after 60 s unadopted (when the runtime terminates it), or a take once local data closed returns `undefined`, and `openBrowserOwner` constructs its own Worker (as every retry does). A device whose page data was removed starts no Worker until a sign-in navigation. Every reload starts and takes its own new Worker.
 
@@ -129,9 +103,9 @@ The starter build (`shared/page-build.mjs`) turns the session's own lazy chunks 
 
 ## Why stale code is safe
 
-State semantics live on the log: `$reducers` are pinned in the log, not in the release. Every peer, including a tab running an older release, materializes state with the same reducers. An older release can only *display* newer state imperfectly; it cannot corrupt it.
+State semantics live on the log: program bindings and atomic `upgrade(topic, newProgramHash, migrationInput)` transitions are pinned in the log, not in the UI release. Every peer, including a tab running an older release, materializes state with the same reducers. An older release can only *display* newer state imperfectly; it cannot corrupt it.
 
-So launch always opens the saved release. A newer release takes over through the live update controller as soon as no application hold, IME composition, pointer gesture or typed draft defers it. Agents should write views that tolerate fields and rows they don't recognise.
+So launch always opens the saved release. A newer release takes over through the live update controller as soon as no application hold, IME composition, pointer gesture, or typed draft defers it. Agents should write views that tolerate fields and rows they don't recognise.
 
 ## Access changes
 
@@ -151,57 +125,48 @@ The page behaves as if the host were unreachable. Page API requests use manual r
 Removal is never inferred from a host reply or a transient phase. The admission controller sets `selfRemoved` only when all of these hold:
 
 - the phase is `removed`;
-- this device's key is on the verified on-log `$admission.admission.removed` list, which an administrator-signed `removeMember` writes and readmission clears;
-- the host agreed: either two consecutive completed host control syncs, or the host refused this principal's mailbox sync with 403 `participant_member_required` (no key of the signed-in account or link reads the log any more).
+- this device's key is revoked in the verified on-log authority state (and not readmitted);
+- the host agreed: either two consecutive completed host authority/control syncs, or the host refused this principal's mailbox sync with 403 `participant_member_required` (no key of the signed-in account or link reads the log any more).
 
-The host never refuses a removed device's control sync, so the device can always learn of its removal and of a readmission. A transient failure (offline, 429, 5xx, a truncated reply) never counts as agreement.
+The host never refuses a removed device's public authority sync, so the device can always learn of its removal and of a readmission. A transient failure (offline, 429, 5xx, a truncated reply) never counts as agreement.
 
-The confirming syncs do not wait for the next scheduled poll. As soon as the phase is `removed` and the key is on the verified removed list (from a host sync, a host push or a peer), the controller runs the next control sync 250 ms later, so a pushed removal wipes the device in about 1.5 s. A failed sync retries after 250 ms, doubling to 4 s and never sooner than the host's Retry-After (`removalConfirmDelayMs`, `maxRemovalConfirmDelayMs`).
+The confirming syncs do not wait for the next scheduled poll. As soon as the phase is `removed` and the key is revoked on-log, the controller runs the next sync 250 ms later, so a pushed removal wipes the device in about 1.5 s. A failed sync retries after 250 ms, doubling to 4 s and never sooner than the host's Retry-After (`removalConfirmDelayMs`, `maxRemovalConfirmDelayMs`).
 
 A device that learns of its removal from a peer while the host is unreachable waits until the host syncs before it wipes anything. A device that is merely waiting for admission is never `removed`.
 
 Only one tab needs to confirm. Every tab of the page shares one profile and one origin, whatever base it was entered through (`/s/<key>/` or the bare `/`). The confirming tab tells the others over the origin's `tendril-local` BroadcastChannel, and each of them closes and wipes at once, without a confirmation of its own.
 
-Admission traffic is never starved by other traffic on the page. Each page request (except pinned `_publications/<n>/` asset files, which have their own per-principal allowance) is charged to the page budget and to its owner account's budget (`PAGE_RATE`, `ACCOUNT_RATE`), shared by every device on the page. A refused request gets 429 `page_rate_limited` or `account_rate_limited` with `Retry-After: 5`. A control sync (a browser's `POST _tendril/sync/control`, or the agent's `POST /api/agent/pages/:id/sync/control`, whose lane principal is the agent) that these budgets refuse can still pass on the page's control lane (`CONTROL_LANE` in `server/src/traffic-budget.ts`), which is used only then. The lane allows each account (or the shared open-public link) a burst of 6 syncs, refilling one every 3 s, and the whole page a burst of 30, refilling one per second. Waiting for admission, removal and readmission all travel on the control scope, so they get through on a busy page, while minting many principals still cannot bypass the page budget. The session's own retries back off and honour Retry-After too: the participation retry (1 s doubling to 2 min, jittered), its bounded dialing ([Many participants online](PEER_CONNECTIONS.md#many-participants-online)) and the host-sync link's background rounds.
+Admission traffic is never starved by other traffic on the page. Each page request (except pinned `_publications/<n>/` asset files, which have their own per-principal allowance) is charged to the page budget and to its owner account's budget (`PAGE_RATE`, `ACCOUNT_RATE`), shared by every device on the page. A refused request gets 429 `page_rate_limited` or `account_rate_limited` with `Retry-After: 5`. A control/authority sync that these budgets refuse can still pass on the page's control lane (`CONTROL_LANE` in `server/src/traffic-budget.ts`), which is used only then (burst of 6 syncs per account refilling 1 every 3 s; burst of 30 page-wide refilling 1/s). The session's own retries back off and honour Retry-After too: the participation retry (1 s doubling to 2 min, jittered), its bounded dialing ([Many participants online](PEER_CONNECTIONS.md#many-participants-online)), and the host-sync link's background rounds.
 
 ### Nothing is written after the wipe starts
 
-From the moment a removal wipe starts (a confirmed removal, or **Sign out and remove this page's data from this device**), the document writes no more local data. A late `pagehide`, `visibilitychange` or input handler cannot leave fresh data on a removed device.
+From the moment a removal wipe starts (a confirmed removal, or **Sign out and remove this page's data from this device**), the document writes no more local data. A late `pagehide`, `visibilitychange`, or input handler cannot leave fresh data on a removed device.
 
 - **`tendril.local.closed`** turns true synchronously, before any wipe runs, and stays true for the life of the document. `tendril.local.onClose(listener)` runs each listener once, at that moment. For sign-out, it turns true before the logout request.
-- **Every tab closes before anything is deleted.** Each open tab announces itself on the origin's `tendril-local` channel at boot, when it becomes visible and when it resumes, answers other tabs' announcements, and says goodbye when it enters the back/forward cache, freezes or unloads. At the close the tab broadcasts it to the page's other tabs, which close and acknowledge. Nothing is deleted until every live tab it knows of has acknowledged and the channel has been quiet for 50 ms (`CLOSE_QUIET_MS`, which catches a tab that announced itself just before the close), and never later than 1 s after the close (`CLOSE_ACK_MAX_MS`, for a known tab that never answers). A tab alone deletes about 50 ms after its close. A tab that was not live at the time writes nothing, and closes on the removal marker when it returns.
-- **Every wipe registered when the removal starts still runs**, including one whose owner unregisters it from a close listener. Afterwards the runtime also deletes every `chronolog-*` database left at the origin, unregisters every service worker there and removes every `tendril:` key.
-- **The runtime blocks writes in the document.** Right after the close, `localStorage.setItem` and `sessionStorage.setItem` do nothing (removal still works). `indexedDB.open` throws `InvalidStateError` (`deleteDatabase` still works), `new Worker` and `new SharedWorker` throw, and service worker registration and `caches.open` reject. Nothing in that document recreates a deleted `chronolog-*` database, a session Worker, a device key or a saved release.
-- **A removal marker survives the wipe.** The close writes `tendril:local-removed` (`{ reason, at }`, not page data) to `localStorage`. A tab that missed the broadcast closes on its `storage` event, or when it returns from the back/forward cache or becomes visible. A tab opened or reloaded later closes at boot, before the page can open its session, and shows the removal page. Only a sign-in navigation (`?_tendril_signin=1`, the removal page's **Open this page again** link) clears the marker. The page then boots as a new device.
-- **A tab that boots after the removal runs none of the page's code.** The host injects a small removal gate right after the deferred runtime tag. When the marker is set, the gate makes the rest of the document inert text, so the page's markup and scripts are never parsed. The runtime then shows the removal page, and `DOMContentLoaded` and `load` still fire. If the runtime closes before the page's code has started (before `DOMContentLoaded`), it holds that code itself. During parsing it drops every node the parser adds, scripts included. As the deferred runtime it replaces the document, which drops the queued module scripts. Inline classic scripts in a document parsed before the removal began have already run. The runtime's boot retry ignores module scripts a removed document dropped.
-- **The removal page carries no app element ids.** When local data closes mid-session, the removal page replaces the whole document after the wipe, so a handler that runs late finds none of the app's elements.
-- **The starter helpers stop at the close**, so templates need no checks of their own:
-  - `openPageStorage({ profileId })` (`shared/helpers/page-storage.mjs`) gives `{ storage, viewId, persistent }`. Pass its `storage` to `createViewStore` and `mountDevices`. Its keys live under one per-profile namespace, `tendril-page:<profileId>:`. After the close, writes are no-ops and reads return null. The wipe deletes the whole namespace and the tab's view id.
-  - `liveViewStorage(profileId)` (`persisted-view.mjs`) neither reads nor writes IndexedDB after the close. This covers both live-view snapshots and `persistedSnapshot`.
-  - After the close, `registerLifecycleFlush` never flushes, `mountDevTelemetry` closes, and `mountObservations` closes. The wipe deletes the panel's pending observation.
-  - After the close, a guarded storage's reads return null without touching browser storage, so a view store's `readDraft` answers null and never throws.
-  - `pageElement(selector)` (`page-element.mjs`) answers like `document.querySelector`. After the close, a lookup that finds nothing returns a detached stand-in element, so a late write goes nowhere. `await untilLocalOpen()` never settles once local data closed.
-- **The templates shut down in a close listener.** Each template stops its live view, its listeners and its attachment from `tendril.local.onClose`, before the removal page replaces the document. The templates (notes, inventory, knowledge, call, session) look up elements with `pageElement`, and they `await untilLocalOpen()` after loading their configuration, so a page removed while it was booting starts nothing more. Their `pagehide` handlers null-guard the DOM reads they make.
+- **Every tab closes before anything is deleted.** Each open tab announces itself on the origin's `tendril-local` channel at boot, when it becomes visible and when it resumes, answers other tabs' announcements, and says goodbye when it enters the back/forward cache, freezes, or unloads. At the close the tab broadcasts it to the page's other tabs, which close and acknowledge. Nothing is deleted until every live tab it knows of has acknowledged and the channel has been quiet for 50 ms (`CLOSE_QUIET_MS`), and never later than 1 s after the close (`CLOSE_ACK_MAX_MS`).
+- **Every wipe registered when the removal starts still runs**, including one whose owner unregisters it from a close listener. Afterwards the runtime also deletes every `chronolog-*` database left at the origin, unregisters every service worker there, and removes every `tendril:` key.
+- **The runtime blocks writes in the document.** Right after the close, `localStorage.setItem` and `sessionStorage.setItem` do nothing (removal still works). `indexedDB.open` throws `InvalidStateError` (`deleteDatabase` still works), `new Worker` and `new SharedWorker` throw, and service worker registration and `caches.open` reject.
+- **A removal marker survives the wipe.** The close writes `tendril:local-removed` (`{ reason, at }`, not page data) to `localStorage`. A tab opened or reloaded later closes at boot and shows the removal page. Only a sign-in navigation (`?_tendril_signin=1`, the removal page's **Open this page again** link) clears the marker and boots as a new device.
+- **A tab that boots after the removal runs none of the page's code.** The host injects a small removal gate right after the deferred runtime tag that makes the rest of the document inert when the marker is set.
+- **The removal page carries no app element ids**, and starter helpers (`openPageStorage`, `liveViewStorage`, `registerLifecycleFlush`, `mountDevTelemetry`, `mountObservations`, `pageElement`, `untilLocalOpen`) stop cleanly at the close.
 
 Afterwards the device holds no `chronolog-*` IndexedDB database and no key of this page in `localStorage` except the removal marker.
 
 ## History closing on open-write pages
 
-A page that accepts anonymous writes (`openWrite`) is a free-for-all chronolog. Anonymous ops enter the log with full effect: nothing is provisional and nothing is refused because a budget is full. Instead the page closes history behind a checkpoint, on a schedule:
+A page that accepts anonymous writes (`openWrite`) can close history behind a settlement / history-admission contract (`signed-frontier` or committee):
 
-- **Who signs.** The page's history admission (`$admission.schedule`) names a `signed-frontier` signer: a member or administrator device, or the page's agent program. It is never the host. A page created with `createPageGenesis({ admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'signed-frontier', signer } }] })` gets it from the start; `session.admission.schedulePolicy` adds it later.
-- **When.** After each completed host sync the signer's checkpoint writer (`session/checkpoint-writer.mjs` → `session/history-closing.mjs`) signs a checkpoint through `now - lagMs` once the last frontier is at least `cadenceMs` older, and the next sync carries the evidence. Page policy `$admission.historyClosing: { cadenceMs, lagMs }` sets both; the default is a daily checkpoint 24 h behind now.
-- **Coverage.** A checkpoint names exact covered operation IDs for history-admission policy. It does not certify their computed state. Original signed bodies remain available for independent replay.
-- **Retention.** Closing history changes inclusion policy, not retention. Host archives and peers retain the original signed operations needed to verify state.
-- **New devices** independently replay covered original history before using a checkpoint candidate.
-- **Late inputs.** An input omitted from a verified closed selection stays inspectable as excluded. Background sync and checkpointing never change its logical identity or silently make a new request. An application can offer an explicit “Submit again” action using `resubmitExcluded(session, opId)` from `@tendriller/core/history-closing`; this signs one new intent at the closure boundary and retains its exact bytes for retries across uncertain replies and restart. Readiness reports excluded and waiting-history counts separately from current execution, so the accepted view stays usable. Closing input selection does not by itself prove execution or freeze an outcome whose authority context can still change.
+- **Who signs.** The page's contract names a `signed-frontier` signer (a member or administrator device, or the page's agent program — never the host by default).
+- **When.** After each completed host sync the signer's checkpoint writer (`session/checkpoint-writer.mjs` → `session/history-closing.mjs`) signs a statement/checkpoint through `now - lagMs` once the last frontier is at least `cadenceMs` older (default: daily checkpoint 24 h behind now).
+- **Coverage & retention.** Every statement commits its covered set by **prolly-tree root**, never an unbounded inline list, and closing history changes inclusion policy without deleting original signed bytes from archives or peers.
+- **Late inputs.** Under `authored` order with clamping, late offline writes are placed at the current watermark; under strict `reject` policies, an omitted input stays inspectable as excluded and can be explicitly re-submitted via `resubmitExcluded(session, opId)` from `@tendriller/core/history-closing`.
 
 ## Durable storage
 
 A local-first page is only reliable if the browser won't evict its storage. Browsers keep "best-effort" storage until disk pressure, so a page asks for persistent storage only when it protects something real:
 
 - **When the app is installed.** Chromium grants persistence to installed apps without a prompt.
-- **The first time this device holds local writes it could not deliver,** because it is offline or the host is unreachable. The session's host link counts facts the host has not received (`HttpSyncLink.pendingDelivery`, forwarded to the tab as the `delivery` owner extension). The runtime shows "Keep this page's data on this device?" in its own chrome when that count is above zero while offline, signed out or with the host unreachable, or for more than 10 s otherwise. Its button calls `tendril.local.storage.request()` (`navigator.storage.persist()`, like Chronolog's `requestPersistentStorage()`), so the browser prompt follows a user gesture. The notice is offered once per device.
+- **The first time this device holds local writes it could not deliver,** because it is offline or the host is unreachable. The session's host link counts facts the host has not received (`HttpSyncLink.pendingDelivery`, forwarded to the tab as the `delivery` owner extension). The runtime shows "Keep this page's data on this device?" in its own chrome when that count is above zero while offline, signed out, or with the host unreachable, or for more than 10 s otherwise. Its button calls `tendril.local.storage.request()` (`navigator.storage.persist()`), so the browser prompt follows a user gesture. The notice is offered once per device.
 
 Pages never request persistence at boot; `openBrowserOwner` no longer has a `persistStorage` option. Diagnostics read `persistentStorageState()` and never request.
 

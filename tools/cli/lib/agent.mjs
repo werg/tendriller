@@ -13,6 +13,7 @@ import { attachFrontierCloser } from './frontier-closer.mjs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker, participationReporter } from './health.mjs';
 import { clearDaemonState, leasesDirectory, sweepLeases, writeDaemonState } from './session-leases.mjs';
+import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
 
 const PAGE_RETRY_MS = 1000, PAGE_MAX_RETRY_MS = 60_000;
@@ -259,6 +260,13 @@ export async function runAgent(workspace, {
     detectWorkspaceVersions(workspace.root, workspace.config.kit),
     readBroadcastState(workspace),
   ]);
+  void collectUpgradeAdvisories(workspace, { versions })
+    .then(advisories => {
+      if (!stopping && advisories?.hasUpdates) {
+        report({ event: 'upgrade_advisories', advisories });
+      }
+    })
+    .catch(() => {});
   const broadcastListeners = new Set();
   const broadcastCache = {
     lastSeq: broadcastState.lastSeq,
@@ -534,13 +542,33 @@ export async function runAgent(workspace, {
       // `canAuthor` is data authoring (writer + epoch key). Chronolog's combined flag is also true
       // for a publisher that can only author control ops, which made agents report ready (and
       // commands fail with EPOCH_KEY_MISSING) before their page keys arrived.
-      entry.stopStatus = owner.session.onStatus(status => report({ page: id, slug: entry.slug,
-        canAuthor: status.canAuthorData ?? status.canAuthor, ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
-        ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database,
-        // The host trimmed old envelopes for space (tendril status shows it; older history comes from checkpoints or peers).
-        ...(status.extensions?.hostStorage ? { hostStorage: status.extensions.hostStorage } : {}),
-        // Facts this agent holds that the host refused for good (`auth`: written without the role).
-        ...(status.extensions?.hostRefused ? { hostRefused: status.extensions.hostRefused } : {}) }));
+      entry.stopStatus = owner.session.onStatus(status => {
+        const rec = status.clientUpgradeRecommended;
+        report({ page: id, slug: entry.slug,
+          canAuthor: status.canAuthorData ?? status.canAuthor, ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
+          ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database,
+          ...(rec ? { clientUpgradeRecommended: rec } : {}),
+          // The host trimmed old envelopes for space (tendril status shows it; older history comes from checkpoints or peers).
+          ...(status.extensions?.hostStorage ? { hostStorage: status.extensions.hostStorage } : {}),
+          // Facts this agent holds that the host refused for good (`auth`: written without the role).
+          ...(status.extensions?.hostRefused ? { hostRefused: status.extensions.hostRefused } : {}) });
+        const upgradeKey = rec ? `${rec.current}->${rec.minimum}` : null;
+        if (upgradeKey !== (entry.lastClientUpgradeKey ?? null)) {
+          entry.lastClientUpgradeKey = upgradeKey;
+          if (!rec) {
+            try { health.observe({ slug: entry.slug, clientUpgradeRecommended: null }); } catch {}
+          } else {
+            void collectUpgradeAdvisories(workspace, {
+              versions,
+              clientUpgrades: [{ page: entry.slug, current: rec.current, minimum: rec.minimum }],
+            }).then(advisories => {
+              if (!stopping && advisories?.hasUpdates) {
+                report({ event: 'upgrade_advisories', page: id, slug: entry.slug, advisories });
+              }
+            }).catch(() => {});
+          }
+        }
+      });
       // Once per page: a lockbox that exists but does not open is reported with the cause.
       entry.stopUnsealDiagnosis = owner.session.onStatus(status => {
         if (status.keyState !== 'pending-unseal' || entry.unsealDiagnosed) return;

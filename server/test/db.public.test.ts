@@ -19,7 +19,7 @@ it('initializes a fresh schema and reopens matching storage without changing its
     const db = new Db(storage);
     db.init();
     expect(db.all('SELECT id,revision FROM storage_schema')).toEqual([{ id: 1, revision: STORAGE_SCHEMA_REVISION }]);
-    expect(db.all("SELECT name FROM sqlite_schema WHERE name GLOB 'v2_*' OR name = 'participant_records'")).toEqual([]);
+    expect(db.all("SELECT name FROM sqlite_schema WHERE name GLOB 'v2_*' OR name GLOB 'v3_*' OR name = 'participant_records'")).toEqual([]);
     expect(db.all("SELECT name FROM sqlite_schema WHERE name IN ('command_usage','record_log','record_log_entries','application_changes','devices','events')")).toEqual([]);
     db.set('saved_work', { text: 'Keep this data' });
     db.run('INSERT INTO control_cas(hash,bytes) VALUES(?,?)', 'control', new Uint8Array([1,2,3]).buffer);
@@ -139,8 +139,8 @@ it('pins SCHEMA content to STORAGE_SCHEMA_REVISION so table changes cannot ship 
   // If you intentionally modify SCHEMA in server/src/db.ts, bump STORAGE_SCHEMA_REVISION
   // and update both pinned values below so existing DO namespaces never silently drift.
   expect({ revision: STORAGE_SCHEMA_REVISION, schemaSha256: hex }).toEqual({
-    revision: 19,
-    schemaSha256: '5caa9503bb17d82e6225c24110cb56273293ce1e897c44b6981a276d17b1a3e6',
+    revision: 20,
+    schemaSha256: '1174f639d8ce954043a265b45fca47eafc3b14cf531568d48a9507cfde815351',
   });
 });
 
