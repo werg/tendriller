@@ -77,13 +77,42 @@ Each lands green and committed; the exit test names what proves it.
   admitters, members fetching their own lockboxes. Tested end to end on an encrypted domain.
 - 2026-12-07 (Chronolog `2b37fe4`): content over the log service (`ApplicationContent` on the
   session's store; put publishes nodes, ciphertext for private content; get fetches closures).
+- 2026-12-07 (Chronolog `63a8b02`): invitations on-log (`invite`, `revoke_invite`, `redeem`
+  relations; single-use and multi-use, expiry), `join` by attestation, invite or open role.
+- 2026-12-07 (Chronolog `b4f5fc7`, `479493c`, `dccccb0`, `04f27fa`, `32d5eb9`): the log owner port
+  (`serveLogApplication` / `connectLogApplication`), browser tab owners serving the log session,
+  sibling tabs over one IndexedDB store, lazy heavy imports in passive entries, and a cursor that
+  waits before encrypted entries whose key has not arrived.
+- 2026-12-07 (Chronolog `f0ebd47`, `b21838e`, `18072dd`, `fec549a`): the log session is the app
+  API: `applicationId`, revisions, `readView`, typed change notices, operations by the caller's
+  `operationId` (idempotent across reloads; `get`/`retry`/`subscribe`, `inspect`), `write`;
+  `createLiveView` and `bindApplicationSession` work on the port client; owner extensions;
+  membership changes ride status events; `createApplicationBackend` is structural.
+- 2026-12-07, milestone 5 first slice (Tendriller `8597a251`): the page Worker opens the page's log
+  (`session/log-page.mjs`: create as owner, attested join, invite join, topic binding), serves
+  `admission.*` and `app.definition` (`session/log-admission.mjs`), and the tab wraps the client as
+  the page session (`session/page-session.mjs`). `GET _tendril/log/page`. Verified in Chromium
+  (`scripts/test/browser/notes-log-smoke.test.mjs`): the first-app notes starter saves, reloads,
+  renders at phone width, and a second device joins and converges.
+
+### Old session members on the log session
+
+Kept or translated: `applicationId`, `identity.publicKey`, `submit`, `command` (definition
+routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus`,
+`operations.get|retry|subscribe`, `inspect`/`materialized`/`finalized`, `content.*`, `signal`,
+`extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
+`app.definition`).
+Not yet on the log (each is a next step, none is dropped): live `signals` (refuse with
+`signal_unavailable` until the service relays them), `admission.paranoid|ownerGrant|quarantine|keyring.*`,
+home unlock/sharing and recovery, email invites through the host's invite route, declared groups,
+forks (`forkInfo`, `enableForks`, merges), private publications, hosted MCP, the agent program and
+CLI on the log, `connectedPeers` (always 0: the service is the only peer), private-label modules.
 
 ## Next, in order
 
-1. Milestone 3 surface still to port onto `LogApplicationSession`: signals, declared groups
-   (subset-private labels), invitations and attested/open self-admission from the application
-   session, persisting unpublished content roots, `definition` binding (`bindApplicationSession`), forks/simulate/forkSql (`LogSession.fork`),
-   publications. List each old member as kept, translated or removed here.
+1. Milestone 3 surface still to port: signals (a relay on the log service), declared groups
+   (subset-private labels), forks/simulate/forkSql (`LogSession.fork`), publications, private-label
+   modules, the admission settings listed above.
 2. Milestone 2: releases/routes/read rules, guardians and recovery, scopes and caveats, retention,
    path seals, fork notices, builder claims as Datalog relations with preset rules.
 3. Milestone 4 then 5: page DO serves its log/content/releases from `LogService` only; Tendriller's
