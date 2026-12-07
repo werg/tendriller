@@ -608,7 +608,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const stop = observeAdmission(session, render, error => { status.textContent = `Device list unavailable: ${error.message}`; });
   // An invite link's secret lives in the fragment; present it once to this page's host, then drop it from the address bar.
   const fragment = location.hash.slice(1);
-  if (/^invite=[0-9a-f]{32}\.[0-9a-f]{64}$/u.test(fragment)) {
+  if (/^invite=[0-9a-f]{64}$/u.test(fragment)) {
     history.replaceState(history.state, '', location.pathname + location.search);
     inviteAttention = !root.closest('dialog[open].ds-sheet');
     setBanner('Presenting your invite…'); attention();

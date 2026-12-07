@@ -1,0 +1,140 @@
+// The page owner's `admission.*` methods over a log application session: who is in, invitations,
+// redeeming an invite, letting a device in and removing one. The devices view
+// (`@tendriller/kit/helpers/devices-view`) and `observeAdmission` call these through the owner
+// port's extensions (`session.extensions.call('admission.state')`) and receive
+// `{ topic: 'admission', state }` whenever membership changes.
+const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
+const ROLES = new Set(['administrator', 'writer', 'reader']);
+
+const refused = (code, message) => Object.assign(Error(message), { code });
+
+function roleOf(value) {
+  if (!ROLES.has(value)) throw refused('ADMISSION_ROLE_INVALID', `Unknown role ${value}`);
+  return value;
+}
+
+/** The admission state the devices view renders, from the log's members and invites. */
+export async function admissionState(app, { now = Date.now() } = {}) {
+  const self = app.publicKeyHex;
+  const member = app.isMember();
+  const [members, invites] = await Promise.all([
+    member ? app.members() : [],
+    member && app.can('admit') ? app.invites() : [],
+  ]);
+  const administrator = app.isAdministrator();
+  return {
+    phase: member ? 'admitted' : 'waiting-admission',
+    logId: app.logId,
+    publicKey: self,
+    subject: 'device',
+    administrator,
+    canAdmit: app.can('admit'),
+    accountRole: members.find(m => m.principalHex === self)?.role ?? null,
+    ownerGrant: 'administrator',
+    paranoid: false,
+    members: members.map(m => ({
+      publicKey: m.principalHex,
+      self: m.principalHex === self,
+      subject: 'device',
+      label: m.accountId ?? null,
+      accountId: m.accountId ?? null,
+      role: m.role,
+      administrator: m.capabilities.includes('admin'),
+      writer: m.capabilities.includes('write'),
+      attested: m.accountId !== undefined,
+      via: m.accountId !== undefined ? 'account' : 'grant',
+      scopes: m.capabilities,
+      keyReady: m.wrapKey,
+    })),
+    invites: invites.map(i => ({
+      inviteId: i.inviteId,
+      role: i.role,
+      maxUses: i.maxUses,
+      redemptions: i.uses,
+      expiresAtMs: i.expiresAtMs,
+      revoked: i.revoked,
+      expired: i.expiresAtMs <= now,
+      binding: { kind: i.maxUses === 1 ? 'open' : 'public', max: i.maxUses },
+    })),
+    pending: [],
+    stuck: [],
+    denied: [],
+    notices: [],
+    keyrings: [],
+    error: app.status.syncError,
+  };
+}
+
+/**
+ * The `LogOwnerExtensions` a page Worker serves beside its log application session.
+ * `onJoined` runs after this device redeemed an invite (the Worker binds topics then, when it may).
+ */
+export function admissionExtensions(app, { onJoined = async () => {} } = {}) {
+  const state = () => admissionState(app);
+  const methods = {
+    'admission.state': state,
+    'admission.refresh': async () => { await app.sync().catch(() => {}); return state(); },
+    'admission.invite': async ({ role, expiresInMs = 7 * 86_400_000, binding = { kind: 'open' } } = {}) => {
+      if (binding.kind === 'email') throw refused('ADMISSION_EMAIL_INVITE_HOST', 'Email invites are sent by the page host: use `tendril page invite --email`');
+      const maxUses = binding.kind === 'public' ? (Number.isSafeInteger(binding.max) && binding.max > 0 ? binding.max : 1000) : 1;
+      const invite = await app.createInvite({ role: roleOf(role ?? 'writer'), maxUses, expiresAtMs: Date.now() + expiresInMs });
+      return { inviteId: invite.inviteId, role: invite.role, maxUses: invite.maxUses, expiresAtMs: invite.expiresAtMs, fragment: `invite=${invite.token}` };
+    },
+    'admission.revokeInvite': async inviteId => { await app.revokeInvite(inviteId); return state(); },
+    'admission.redeem': async fragment => {
+      const match = INVITE_FRAGMENT.exec(String(fragment ?? ''));
+      if (!match) throw refused('ADMISSION_INVITE_MALFORMED', 'This invite link is not valid');
+      if (!app.isMember()) {
+        await app.join({ inviteToken: match[1] });
+        await onJoined();
+      }
+      return state();
+    },
+    'admission.approve': async (publicKey, role = 'writer') => { await app.admitMember({ principalHex: publicKey, role: roleOf(role) }); return state(); },
+    'admission.remove': async publicKey => { await app.removeMember(publicKey); return { removed: true, state: await state() }; },
+    'admission.removeAccount': async accountId => {
+      for (const m of await app.members()) if (m.accountId === accountId) await app.removeMember(m.principalHex);
+      return state();
+    },
+  };
+  const access = {
+    'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
+    'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write',
+  };
+  return {
+    methods,
+    access,
+    subscribe(emit) {
+      let last = '', queued = false;
+      const push = () => {
+        if (queued) return;
+        queued = true;
+        queueMicrotask(() => {
+          queued = false;
+          void state().then(next => {
+            const key = JSON.stringify(next);
+            if (key !== last) { last = key; emit({ topic: 'admission', state: next }); }
+          }).catch(() => {});
+        });
+      };
+      const stopChange = app.onChange(push);
+      const stopStatus = app.onStatus(push);
+      return () => { stopChange(); stopStatus(); };
+    },
+  };
+}
+
+/**
+ * Everything a page Worker serves beside its session: the `admission.*` methods and, when the
+ * page has one, its application definition (`app.definition`), which the tab binds so
+ * `session.command(name, input)` and `session.query(name, input)` follow its routes.
+ */
+export function pageOwnerExtensions(app, { definition = null, onJoined } = {}) {
+  const admission = admissionExtensions(app, { onJoined });
+  const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
+  return {
+    methods: { ...admission.methods, 'app.definition': () => plain },
+    access: { ...admission.access, 'app.definition': 'read' },
+    subscribe: admission.subscribe,
+  };
+}
