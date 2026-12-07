@@ -743,7 +743,7 @@ Nearly all of this is rules, contracts and pinned programs, evaluated by every p
 | import rules: what an import confers (target authority) | fetching content and proofs |
 | verifying a foreign log's statements, by running that log's pinned contract verifier | producing claims (evaluating derivations) |
 | following, merge acceptance, fork policies | consensus drivers producing statements |
-| joint facts across logs (section 8.5) | |
+| joint facts across logs (section 8.6) | |
 | cross-log links and their staleness bounds | |
 | the saga library for logs on different clocks | |
 
