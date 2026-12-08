@@ -224,7 +224,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       const deployStarted = Date.now();
       const published = await setup(['deploy', slug]);
       log(`chaos setup: page ${slug} built and deployed in ${Date.now() - deployStarted} ms`);
-      assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
+      assert.match(published.treeRoot ?? '', /^cas:sha256-[a-f0-9]{64}$/, 'A deploy must name its release tree.');
       pages[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey,
         built: join('pages', slug, 'dist') };
     }
@@ -242,7 +242,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       const deployStarted = Date.now();
       const published = await setup(['deploy', slug]);
       log(`chaos setup: page ${slug} built and deployed in ${Date.now() - deployStarted} ms`);
-      assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
+      assert.match(published.treeRoot ?? '', /^cas:sha256-[a-f0-9]{64}$/, 'A deploy must name its release tree.');
       open[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey, built: join('pages', slug, 'dist'), authority: 'open' };
     }
     // Media pages (call template): not notes pages, so the notes invariants never look at them.
@@ -256,7 +256,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       const deployStarted = Date.now();
       const published = await setup(['deploy', slug]);
       log(`chaos setup: page ${slug} built and deployed in ${Date.now() - deployStarted} ms`);
-      assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
+      assert.match(published.treeRoot ?? '', /^cas:sha256-[a-f0-9]{64}$/, 'A deploy must name its release tree.');
       media[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey, built: join('pages', slug, 'dist'), template: 'call' };
     }
     log('chaos setup: owner browser initializes each page, then admits the agent from its signed grant');

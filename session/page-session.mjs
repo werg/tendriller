@@ -17,7 +17,8 @@ export function pageStatus(session, status = session.status) {
     ...status,
     keyState: member ? 'ready' : 'missing-keys',
     canAuthorData: status.canAuthor,
-    connectedPeers: 0,
+    // The page's log service is its one peer: counted while the session reaches it
+    connectedPeers: status.online ? 1 : 0,
     extensions: Object.freeze({ history: pageHistory(session, status) }),
   });
 }
