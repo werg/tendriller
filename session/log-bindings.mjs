@@ -21,7 +21,7 @@ export function logBindings(app) {
 
 /**
  * Bind topics to modules: `sources` (specifier → ES module source) and packed `packages`
- * (`{ specifier, ref, nodes: [{ bytes, links }] }`) go into the log's content first; `topics`
+ * (`{ specifier, ref, nodes: [{ hash, bytes }] }`, encoded CAS nodes as `@chronolog/pack` returns them) go into the log's content first; `topics`
  * names each topic's module by specifier (`{ module, export? }`). A topic must be one of the log's.
  */
 export async function bindLogTopics(app, { sources = {}, packages = [], topics = {} } = {}) {
@@ -36,7 +36,12 @@ export async function bindLogTopics(app, { sources = {}, packages = [], topics =
   }
   for (const pkg of packages) {
     if (!CAS_REF.test(pkg?.ref ?? '') || !Array.isArray(pkg.nodes)) throw refused('LOG_BIND_INVALID', `Package ${pkg?.specifier} needs a cas:sha256 ref and its nodes`);
-    for (const node of pkg.nodes) await app.cas.put(node.bytes instanceof Uint8Array ? node.bytes : new Uint8Array(node.bytes), node.links ?? [], 'public');
+    for (const node of pkg.nodes) {
+      const bytes = node.bytes instanceof Uint8Array ? node.bytes : new Uint8Array(node.bytes);
+      // Packed nodes arrive encoded, under their hash (their links are inside); others as bytes and links
+      if (typeof node.hash === 'string') await app.cas.putRaw(node.hash, bytes, 'public');
+      else await app.cas.put(bytes, node.links ?? [], 'public');
+    }
     imports[pkg.specifier] = pkg.ref;
   }
   const known = new Set(app.genesis.domains.flatMap(d => d.topics));

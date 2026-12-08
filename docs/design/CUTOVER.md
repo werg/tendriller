@@ -159,7 +159,7 @@ Each lands green and committed; the exit test names what proves it.
   `simulate` folds a would-be write into a fork of the owner's local state (Chronolog `761c3d8`,
   `LogApplicationSession.simulate`).
   Not yet on the log (refused with `session_command_unported`): `forks`, `groups`,
-  `mount`, `builders`, `derive` (without an owner evaluator), `seals seal|spec|audit`,
+  `mount`, `builders`, `derive`, `seals seal|spec|audit`,
   `sql history`, `admission recovery-*|multisig-*`, `publication-history|recover|rollback`.
   Verified by `tools/cli/test/session-log.test.mjs` against a real log service and owner port.
 
@@ -171,6 +171,13 @@ Each lands green and committed; the exit test names what proves it.
   server until that fixture serves the agent's `/log/*` routes from a `LogService`. Tests of the
   old CLI commands (`admission schedule|set-open|multisig-*`, `publication-history`, old hosted
   MCP sealing) were removed with those commands.
+- 2026-12-08, tools suite on the log: the workspace fixture page runs its log in the agent
+  program (a file-backed `LogService`) and serves `serveLogApplication` with the page owner
+  extensions; `reducers publish --pack` seeds the packed nodes encoded under their hashes
+  (`putRaw`), so their links survive. `derive` is unported outright (the owner's old control
+  channel `evaluateDerivation` goes with milestone 4). Removed with the commands they drove:
+  attached `publish` publication tests (`hot-publish-logs`, `shutdown`, all of
+  `transport-causes.test.mjs`), `forks select`, and `builders`.
 
 ### Old session members on the log session
 

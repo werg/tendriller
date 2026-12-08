@@ -296,7 +296,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           if (verdict !== 'passed-bounded' && verdict !== 'proved') throw Error(`Packed reducer verification failed for ${specifier}: verdict=${String(verdict)}`);
         }
         casUri = entry.pkgRef;
-        pkg = { specifier, ref: casUri, nodes: packed.casNodes.map(n => ({ bytes: n.bytes, links: n.links ?? [] })) };
+        pkg = { specifier, ref: casUri, nodes: packed.casNodes.map(n => ({ hash: n.hash, bytes: n.bytes })) };
         packedMeta = { builtins: entry.manifest.builtins ?? [], diagnostics: packed.diagnostics };
       } else {
         source = readFileSync(filePath, 'utf8');
@@ -323,9 +323,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   if (command === 'mount') throw unported('mount', 'Other logs\' state comes in through foreign imports on the log.');
   if (command === 'builders') throw unported(`builders ${args[0] ?? 'inspect'}`, 'Builder claims become Datalog relations on the log.');
   if (command === 'derive') {
-    const rawTarget = required(args[0], 'a derivation cas:sha256-... reference or derivation JSON');
-    const target = rawTarget.trim().startsWith('{') ? jsonInput(rawTarget, 'derivation JSON') : rawTarget.trim();
-    if (typeof owned.control?.evaluateDerivation === 'function') return owned.control.evaluateDerivation(target);
+    required(args[0], 'a derivation cas:sha256-... reference or derivation JSON');
     throw unported('derive', 'Derivations come back with builder claims on the log.');
   }
   if (command === 'admission') {

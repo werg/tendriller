@@ -51,16 +51,6 @@ test('source copying refuses symlinks instead of following them into another wor
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('branch selection submits exact original hashes with a stable operation id and never includes the whole branch', async () => {
-  const calls = [], logId = 'aa'.repeat(32), opId = 'bb'.repeat(32);
-  const operation = { async inspect() { return { operationId: 'approve' }; } };
-  const session = { async setForkStatus(input, options) { calls.push({ input, options }); return operation; } };
-  assert.deepEqual(await runSessionCommand({ session }, 'forks', ['select', logId], { operation: 'approve', operations: `${opId},${opId}` }), { operationId: 'approve' });
-  assert.deepEqual(calls, [{ input: { action: 'select', logId, opIds: [opId] }, options: { operationId: 'approve' } }]);
-  await assert.rejects(runSessionCommand({ session }, 'forks', ['select', logId], { operations: opId }), /stable operation/);
-  assert.equal(calls.length, 1);
-});
-
 test('merge previews the real atomic outcome and retries its retained selection without importing later source edits', async () => {
   const { createApplicationSession, createLogGenesis, openApplicationDevice } = await import('@chronolog/peer-session');
   const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');

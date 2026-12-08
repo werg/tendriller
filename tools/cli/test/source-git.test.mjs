@@ -197,31 +197,6 @@ for (const privateLog of [false, true]) {
   });
 }
 
-test('tendril builders drives every $builders action through one table', async () => {
-  const { session } = await openSourceLog({ builders: { builders: [], threshold: 1 } });
-  const builder = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  try {
-    let n = 0;
-    const run = (...args) => runSessionCommand({ session }, 'builders', args, { wait: 'materialized', operation: `builders-${n++}` });
-    const key = builder.identity.publicKey;
-    assert.equal((await run('add', key.slice(0, 64))).materialized.outcome, 'rejected');
-    assert.deepEqual(session.topic('$builders').builders, []);
-    await run('add', key);
-    assert.deepEqual(session.topic('$builders').builders, [key]);
-    await run('remove', key);
-    assert.deepEqual(session.topic('$builders').builders, []);
-    await run('set-policy', '{"quorum":3}');
-    assert.equal(session.topic('$builders').quorum, 3);
-    const pardon = await run('pardon', key);
-    assert.equal(JSON.stringify(pardon).includes('not_distrusted'), true, JSON.stringify(pardon));
-    assert.deepEqual((await run('sanctions')).sanctions, []);
-    // `prove` reaches the reducer's one-step proof check: a claim that is not a signed claim is refused there.
-    const proof = await run('prove', JSON.stringify({ claim: { payload: {} }, verify: { kind: 'replay-step', proof: {}, derivation: {} } }));
-    assert.ok(JSON.stringify(proof).includes('invalid_claim'), JSON.stringify(proof));
-    await assert.rejects(run('nope'), /builders inspect\|sanctions/u);
-  } finally { await session.close(); await builder.close(); }
-});
-
 test('a concurrent push with an earlier timestamp keeps both commits and the refs converge', async () => {
   const { session: a, open } = await openSourceLog();
   const otherDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
