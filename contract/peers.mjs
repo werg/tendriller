@@ -2,7 +2,6 @@ import { clientCloseCode, createPeerDiscoveryWatcher, validatePeerDiscoveryWatch
 export * from './discovery-watch.mjs';
 import { validatePeerAdvertisement, validatePeerAdvertisementPresence, validatePeerDirectory, validatePeerId, validatePeerInstance } from './discovery.mjs';
 export * from './discovery.mjs';
-import { createAuthorityClient } from './authority.mjs';
 export * from './authority.mjs';
 import { createPeerInvitationListener, validatePeerInvitation, PEER_INVITATION_PROTOCOL } from './invitations.mjs';
 export * from './invitations.mjs';
@@ -11,7 +10,6 @@ export * from './relay.mjs';
 /** Bounded introduction only. Application framing belongs to the chosen peer transport. */
 const MAX_BOOTSTRAP_ENDPOINTS = 8;
 // Content references remain SHA-256 digests, independently of signing-key size.
-const CONTENT_HASH_RE = /^[0-9a-f]{64}$/u;
 export class PeerConnectionError extends Error {
   constructor(code, message) { super(message); this.name = 'PeerConnectionError'; this.code = code; }
 }
@@ -201,15 +199,9 @@ export function createPeerRendezvous(socket, { signal, timeoutMs = PEER_RENDEZVO
 }
 
 /** Shared browser/agent host client. Construction performs no network work. */
-export function createPeersClient({ base, request: dispatch, fetch: syncFetch, applicationId, initialBootstrap, protocols = [PEER_RENDEZVOUS_PROTOCOL], socket = (url, protocols) => new WebSocket(url, protocols) }) {
+export function createPeersClient({ base, request: dispatch, initialBootstrap, protocols = [PEER_RENDEZVOUS_PROTOCOL], socket = (url, protocols) => new WebSocket(url, protocols) }) {
   const prefix = base.replace(/\/+$/, '');
-  let snapshotRouteAbsent = false;
-  let controlSnapshotRouteAbsent = false;
   const request = async (path, options) => { options?.signal?.throwIfAborted(); const value = await (options === undefined ? dispatch(path) : dispatch(path, options)); options?.signal?.throwIfAborted(); return value; };
-  const authority = createAuthorityClient(request, { applicationId });
-  // Raw byte requests (sync-v3, snapshots): the authenticated page transport for agents, else same-origin fetch.
-  const transport = typeof syncFetch === 'function' ? syncFetch
-    : typeof globalThis.fetch === 'function' ? (url, init) => globalThis.fetch(url, init) : undefined;
   const discovery = (action, payload, options) => request('peers/discovery', { method: 'POST', body: { action, ...payload }, signal: options?.signal });
   const socketUrl = (path, code) => {
     const url = new URL(prefix + '/' + path);
@@ -220,113 +212,12 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
     return url;
   };
   return Object.freeze({
-    ...authority,
-    // The one fact path to the host: Chronolog sync-v3 (`connectHttpSync`) at `<base>/sync/{control,mailbox}`.
-    syncEndpoint: Object.freeze({ baseUrl: prefix, ...(typeof syncFetch === 'function' ? { fetch: syncFetch } : {}) }),
     initialBootstrap: initialBootstrap === undefined ? null : validatePeerBootstrap(initialBootstrap),
     recoveryBackup(input) {
       return request('account/recovery-backup', input ? { method: 'POST', body: input } : undefined);
     },
     async bootstrap() { return validatePeerBootstrap(await request('peers/bootstrap')); },
     async setBootstrap(value) { return validatePeerBootstrap(await request('peers/bootstrap', { method: 'PUT', body: validatePeerBootstrap(value) })); },
-    async fetchSnapshot(options = {}) {
-      if (snapshotRouteAbsent || typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
-      const headers = options.ifNoneMatch ? { 'If-None-Match': options.ifNoneMatch } : {};
-      const res = await transport(`${prefix}/peers/snapshot`, {
-        method: 'GET',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      if (res.status === 404) { snapshotRouteAbsent = true; return null; }
-      if (res.status === 204 || res.status === 304) return null;
-      if (!res.ok) return null;
-      return {
-        bytes: new Uint8Array(await res.arrayBuffer()),
-        etag: res.headers.get('ETag'),
-        historyDigest: res.headers.get('X-Tendril-Snapshot-Digest'),
-      };
-    },
-    async fetchSnapshotByHash(hash, options = {}) {
-      if (snapshotRouteAbsent || typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || typeof hash !== 'string' || !CONTENT_HASH_RE.test(hash)) return null;
-      const res = await transport(`${prefix}/peers/snapshot/${hash}`, {
-        method: 'GET',
-        credentials: 'same-origin',
-        cache: 'force-cache',
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      if (res.status === 404) { snapshotRouteAbsent = true; return null; }
-      if (!res.ok) return null;
-      return {
-        bytes: new Uint8Array(await res.arrayBuffer()),
-        etag: res.headers.get('ETag'),
-        historyDigest: res.headers.get('X-Tendril-Snapshot-Digest'),
-      };
-    },
-    /**
-     * The page's history head (`GET _tendril/history/head`): the manifest and the tail as one
-     * sync-v3 CBOR message, edge-cached by path. `{ bytes, etag }`, `{ notModified, etag }` for
-     * a matching `ifNoneMatch`, or null when the host has none (private log, no access).
-     */
-    async fetchHistoryHead(options = {}) {
-      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
-      const res = await transport(`${prefix}/history/head`, {
-        method: 'GET',
-        credentials: 'same-origin',
-        headers: options.ifNoneMatch ? { 'If-None-Match': options.ifNoneMatch } : {},
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      if (res.status === 304) return { notModified: true, etag: res.headers.get('ETag') };
-      if (!res.ok) { await res.body?.cancel(); return null; }
-      return { bytes: new Uint8Array(await res.arrayBuffer()), etag: res.headers.get('ETag') };
-    },
-    /** One history segment the current manifest lists, by SHA-256 (verify the hash before use). */
-    async fetchHistorySegment(hash, options = {}) {
-      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || typeof hash !== 'string' || !CONTENT_HASH_RE.test(hash)) return null;
-      const res = await transport(`${prefix}/history/segment/${hash}`, {
-        method: 'GET',
-        credentials: 'same-origin',
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      if (!res.ok) { await res.body?.cancel(); return null; }
-      return new Uint8Array(await res.arrayBuffer());
-    },
-    /** A host pass (`grant: 'pass'`, writer only) for `publicKey`: pass it as an op's `attestation` on a public page with `passes`. */
-    async requestPass(publicKey, options = {}) {
-      return request('peers/enrollment', { method: 'POST', body: { action: 'pass', publicKey }, signal: options.signal });
-    },
-    async uploadSnapshot(bytes, options = {}) {
-      if (snapshotRouteAbsent || typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
-      const res = await transport(`${prefix}/peers/snapshot`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        // The host reads the op count from the sealed bundle header (`ops.count`).
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: bytes,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      if (res.status === 404) { snapshotRouteAbsent = true; return null; }
-      if (!res.ok) return null;
-      return res.json().catch(() => null);
-    },
-    /**
-     * Store this device's control bundle (`session.exportControlSnapshot()`) on the host, which
-     * serves it to never-opened devices in the bootstrap. Answers `{ stored, reason?, opCount }`.
-     */
-    async uploadControlSnapshot(bytes, options = {}) {
-      if (controlSnapshotRouteAbsent || typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
-      const res = await transport(`${prefix}/peers/control-snapshot`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: bytes,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      if (res.status === 404) { controlSnapshotRouteAbsent = true; return null; }
-      if (!res.ok) return null;
-      return res.json().catch(() => null);
-    },
     async discover(options = {}) { return validatePeerDirectory(await discovery('read', {}, options)); },
     async advertise(value, options = {}) {
       return validatePeerAdvertisementPresence(await discovery('advertise', { advertisement: validatePeerAdvertisement(value) }, options));

@@ -1,5 +1,4 @@
 import type { ApplicationSession, GitIdentity, JsonValue } from '@chronolog/peer-session';
-import type { CasMirrorClient } from '@chronolog/peer-session/mirror';
 
 export declare const SOURCE_TOPIC: 'source';
 export declare const SOURCE_FORMAT: 'chronolog-source/v2';
@@ -222,8 +221,6 @@ export interface SourceRepo {
 
 export declare function createSourceRepo(session: ApplicationSession, options?: { readonly topic?: string }): SourceRepo;
 export declare function createSourceOwnerExtensions(session: ApplicationSession): { call(name: string, args?: readonly unknown[]): Promise<unknown> };
-export declare function casMirrorContentSource(mirror: CasMirrorClient, options?: { readonly maxBytes?: number }): { manifest(): Promise<null>; chunk(): Promise<null>; blobInfo(hash: string): Promise<{ readonly hash: string; readonly bytes: number } | null>; blobChunk(hash: string, index: number): Promise<Uint8Array | null> };
-
 export interface SourcePublication {
   readonly branch?: string;
   readonly published: { readonly branch?: string; readonly revision: number; readonly opId: string; readonly treeRoot: string | null; readonly derivation: string | null; readonly signer: string | null;

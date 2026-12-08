@@ -37,16 +37,7 @@ export interface PeerRendezvous {
   send(message: PeerRendezvousMessage): Promise<void>;
   close(): void;
 }
-/** Where a session reconciles facts with the host (Chronolog sync-v3, `connectHttpSync`). */
-export interface PeerSyncEndpoint {
-  /** Base URL of `/sync/control` and `/sync/mailbox`. */
-  readonly baseUrl: string;
-  /** Authenticated transport (agents); browsers use the same-origin global `fetch`. */
-  readonly fetch?: typeof fetch;
-}
-
-export interface PeersClient extends AuthorityClient {
-  readonly syncEndpoint: PeerSyncEndpoint;
+export interface PeersClient {
   recoveryBackup(): Promise<{ readonly enrollment: string | null; readonly accountStorage: boolean; readonly passkeyStorage: boolean; readonly hosted: boolean; readonly passkey: boolean }>;
   recoveryBackup(input:
     | { action:'forget' | 'remove-hosted' | 'open-passkey'; enrollment:string }
@@ -62,26 +53,6 @@ export interface PeersClient extends AuthorityClient {
   setBootstrap(hints: PeerBootstrap): Promise<PeerBootstrap>;
   /** Explicit lookup on join/reconnect. No background polling is installed. */
   discover(options?: { readonly signal?: AbortSignal }): Promise<PeerDirectory>;
-  /** Fetch a content-addressed public snapshot by its SHA-256 hash. */
-  fetchSnapshotByHash?(hash: string, options?: { readonly signal?: AbortSignal }): Promise<{ readonly bytes: Uint8Array; readonly etag: string | null; readonly historyDigest: string | null } | null>;
-  /**
-   * The page's history head (`GET _tendril/history/head`, public logs): the history manifest and
-   * the tail as one sync-v3 CBOR message (`decodeHttpSyncPayload`; `meta.manifest` is the CBOR
-   * `tendril-history-manifest/v1`, `meta.controlTail` counts the leading control ops of `push`).
-   */
-  fetchHistoryHead?(options?: { readonly signal?: AbortSignal; readonly ifNoneMatch?: string }): Promise<
-    | { readonly notModified: true; readonly etag: string | null }
-    | { readonly bytes: Uint8Array; readonly etag: string | null }
-    | null
-  >;
-  /** Fetch one `tendril-history-segment/v1` the current manifest lists, by its SHA-256 hash. */
-  fetchHistorySegment?(hash: string, options?: { readonly signal?: AbortSignal }): Promise<Uint8Array | null>;
-  /** A host pass (`chronolog/host-attestation/v2`, `grant: 'pass'`, writer only) for an op's `attestation` on a public page with `passes`. */
-  requestPass?(publicKey: string, options?: { readonly signal?: AbortSignal }): Promise<{
-    readonly attestation: { readonly payload: Record<string, unknown>; readonly signature: string };
-    readonly capabilities: readonly string[];
-    readonly expiresAtMs: number;
-  }>;
   /** Socket-bound availability hints. Peer authentication and authority are verified independently. */
   advertise(advertisement: PeerAdvertisement, options?: { readonly signal?: AbortSignal }): Promise<PeerAdvertisementPresence>;
   withdraw(peerId: string, options: { readonly instance: string; readonly signal?: AbortSignal }): Promise<void>;
@@ -103,17 +74,13 @@ export declare function validatePeerIceCandidate(value: unknown): PeerIceCandida
 export declare function createPeerRendezvous(socket: PeerSocket, options?: PeerRendezvousOptions): PeerRendezvous;
 export declare function createPeersClient(options: {
   readonly base: string;
-  readonly applicationId?: string;
   readonly initialBootstrap?: PeerBootstrap;
   readonly request: (path: string, options?: { method?: 'PUT' | 'DELETE' | 'POST'; body?: unknown; signal?: AbortSignal }) => Promise<unknown>;
-  /** Authenticated fetch for byte requests under `base` (sync-v3, snapshots); default: the global `fetch`. */
-  readonly fetch?: typeof fetch;
   readonly protocols?: readonly string[];
   readonly socket?: (url: string, protocols: readonly string[]) => PeerSocket;
 }): PeersClient;
 import type { PeerAdvertisement, PeerAdvertisementPresence, PeerDirectory } from './discovery.mjs';
 export * from './discovery.mjs';
-import type { AuthorityClient } from './authority.mjs';
 export * from './authority.mjs';
 import type { PeerInvitation, PeerInvitationOptions, PeerInvitationListener } from './invitations.mjs';
 export * from './invitations.mjs';
