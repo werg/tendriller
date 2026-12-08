@@ -22,6 +22,8 @@ import { fetchBootJsonOnce, fetchBootResponse } from './boot-fetch.mjs';
 // compiled there, from the document's preloaded responses: first `wasm-plan` (the URLs it will
 // send), then one `wasm` message per URL with its module (null when the document failed).
 const PRESTART_NAME = 'tendriller-prestart', PRESTART_PROTOCOL = 'tendriller/prestart';
+/** How often an open copy that follows its parent takes the parent's later commands. */
+const FOLLOW_INTERVAL_MS = 60_000;
 const documentWasm = (() => {
   if (self.name !== PRESTART_NAME) return null;
   const modules = new Map();
@@ -137,16 +139,24 @@ export function servePageWorker({
             // The owner's device gives newly granted agents their role (and an agent that
             // prepared the page, the owner's account its own)
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
+            // A copy that follows its parent takes the parent's later commands while it is open
+            let stopFollowing = () => {};
             const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
-            const forks = forkExtensions(opened.app, { configuration, sqliteDriver }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
+            const forks = forkExtensions(opened.app, { configuration, sqliteDriver, store }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
+            if (forks.follower && opened.app.can('admin')) {
+              const follow = () => void forks.follower.follow().catch(error => mark('worker:follow-failed', { error: error?.code ?? 'follow_failed' }));
+              follow();
+              const timer = setInterval(follow, FOLLOW_INTERVAL_MS);
+              stopFollowing = () => clearInterval(timer);
+            }
             const owned = { ...page, methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access } };
             // A template's own owner methods (Home's recovery), beside the page's
             const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration }) : null;
             return {
               session: opened.app,
               extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,
-              onWake() { void opened.app.sync().catch(() => {}); },
-              async close() { stopRoles(); store.close?.(); },
+              onWake() { void opened.app.sync().catch(() => {}); if (forks.follower && opened.app.can('admin')) void forks.follower.follow().catch(() => {}); },
+              async close() { stopRoles(); stopFollowing(); await forks.follower?.close().catch(() => {}); store.close?.(); },
             };
           } catch (error) {
             store.close?.();

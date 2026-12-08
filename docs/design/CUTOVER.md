@@ -269,12 +269,19 @@ Each lands green and committed; the exit test names what proves it.
   `forks.familyFacts` (read) and `forks.importFamily` (admin; `admitAuthors` admits the parent's
   writers for a copy that keeps them). `tendril page fork --follow-parent [--keep-parent-writers]`,
   `tendril page follow` and `tendril page merge [--operations]` replace `fork_follow_unported` and
-  `fork_merge_unported`; the host refuses a following browser copy with `fork_follow_workspace`
-  (a browser copy has no session on its parent yet). Seeds stay on the copy's own log. Private
+  `fork_merge_unported`. Seeds stay on the copy's own log. Private
   domains keep their writes on their own log (`PAGE_FORK_FOLLOW_PRIVATE`). Announcements are host
   page metadata on the parent (`announceFork`, `GET _tendril/forks`, the agent's
   `POST …/forks/announce`): id, name and origin, never the keyed link; the browser panel lists
   them and offers **List my copy on this page**.
+- 2026-12-08, browser copies follow their parent (`fork_follow_workspace` is gone). A following
+  browser copy's `forkHandoff` carries the parent's public address (`parentUrl`); the copy's Worker
+  reads the parent's log with `openPublicLog` (`session/log-public-reader.mjs`, exported as
+  `@tendriller/core/log-public-reader`): a Chronolog session with a throwaway key that never
+  joins, over the parent's `/_tendril/log/<method>` with credentials omitted, verifying the genesis,
+  the statement chain and every signature as a signed-out visitor's session does. The copy imports
+  the family commands after its place (`parentFollower`, `forks.followParent`), kept on the device
+  that made it. The host refuses following a private page with `fork_follow_private`.
 - 2026-12-08, Paranoid pages hold the owner's account back too (Chronolog `87489e9`). Chronolog
   `1f5b733` lets accounts a log names join on their attestation in approval mode (the owner's
   recovery path); `admission.paranoid(true)` now also sets `approval_scope: 'every'`, so on a

@@ -43,7 +43,7 @@ export const schemas = Object.freeze({
     lifetime: { enum: ['ephemeral', 'ad_hoc'] }, starter: { enum: ['clean', 'state', 'follow'] } }, ['requestId', 'name', 'mode', 'announce', 'keepParentWriters']),
   pageForkHandoff: object({ requestId: { type: 'string', pattern: '^[A-Za-z0-9-]{8,96}$' },
     sourceOrigin: string, parentLogId: hexKey, mode: { enum: ['closed', 'open'] }, label: { type: 'string', maxLength: 100 }, keepParentWriters: { type: 'boolean' },
-    lifetime: { enum: ['ephemeral', 'ad_hoc'] }, starter: { enum: ['clean', 'state', 'follow'] } }, ['requestId', 'sourceOrigin', 'parentLogId', 'mode', 'label', 'keepParentWriters', 'lifetime', 'starter']),
+    lifetime: { enum: ['ephemeral', 'ad_hoc'] }, starter: { enum: ['clean', 'state', 'follow'] }, parentUrl: string }, ['requestId', 'sourceOrigin', 'parentLogId', 'mode', 'label', 'keepParentWriters', 'lifetime', 'starter']),
   pageForkAllocation: object({ id: pageId, name: string, page_url: string, open_url: string, application,
     lifetime: { enum: ['ephemeral', 'ad_hoc'] }, expires_at: nullable({ type: 'integer' }),
     forkHandoff: { $ref: '#/$defs/pageForkHandoff' } }, ['id', 'name', 'page_url', 'application', 'forkHandoff'], true),

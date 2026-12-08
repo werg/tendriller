@@ -1,8 +1,9 @@
 // A small page-level fork UI: make an independent copy of this page (with its current data or
 // clean) and download its blueprint. Allocation stays with the caller's authenticated page
 // provider; this view never receives credentials, private keys or the copy's data. A copy may be
-// listed on this page (announced); the copies listed here show below. Copies that follow this page
-// and merging back run from an agent workspace (`tendril page fork --follow-parent`, `page merge`).
+// listed on this page (announced); the copies listed here show below. A copy of a public page may
+// follow it: while the copy is open its owner's device takes this page's later public changes.
+// Merging a copy back runs from an agent workspace (`tendril page merge`).
 import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
 import { openPageStorage } from './page-storage.mjs';
 import { browserProfileId } from './browser-profile.mjs';
@@ -53,7 +54,15 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   root.classList.add('bv');
   const title = element('h2', { textContent: 'Forks', className: 'bv-h' });
   const lineageTitle = element('b', { textContent: 'This page' }), lineageSub = element('span', { textContent: 'Looking up where it came from…' });
-  const lineage = element('div', { className: 'lineage' }, element('span', { className: 'bubble' }, icon('branch')), element('div', {}, lineageTitle, lineageSub));
+  const followNow = button('Get the original’s changes', () => void run(async () => {
+    const result = await session.extensions.call('forks.followParent', [], { timeoutMs: 120_000 });
+    if (closed) return;
+    if (!result.following) { status.textContent = 'This device did not make the copy, so it does not follow the original. Open the copy on the device that made it.'; return; }
+    toast(result.imported ? `${result.imported} change${result.imported === 1 ? '' : 's'} taken from the original` : 'Up to date with the original');
+    if (result.refused) created.textContent = `${result.refused} change${result.refused === 1 ? ' was' : 's were'} refused here: their authors may not write to this copy.`;
+  }), { iconName: 'refresh' });
+  followNow.hidden = true;
+  const lineage = element('div', { className: 'lineage' }, element('span', { className: 'bubble' }, icon('branch')), element('div', {}, lineageTitle, lineageSub), followNow);
   const status = element('p', { role: 'status', className: 'bv-status' });
   const forkForm = element('form', { className: 'page-fork' });
   const prefix = root.id || `page-forks-${crypto.randomUUID()}`;
@@ -64,8 +73,23 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const starter = element('select', { id: `${prefix}-starter`, className: 'ds-input' },
     element('option', { value: 'state', textContent: 'Copy current data' }),
     element('option', { value: 'clean', textContent: 'Start clean (keep app and source)' }));
-  const starterHelp = element('p', { id: `${prefix}-starter-help`, className: 'hint',
-    textContent: 'A copy is independent: later changes here do not reach it. It copies the data you can read; clean copies keep the app but start without data.' });
+  // Offered on a public page once its lineage says so (`forks.describe` canFollow)
+  const followOption = element('option', { value: 'follow', textContent: 'Copy current data and keep following this page', hidden: true, disabled: true });
+  starter.append(followOption);
+  const STARTER_HELP = {
+    state: 'A copy is independent: later changes here do not reach it. It copies the data you can read.',
+    clean: 'A clean copy keeps the app but starts without data, and goes on independently.',
+    follow: 'The copy takes this page’s later changes while you have it open. Its own changes stay in the copy.',
+  };
+  const starterHelp = element('p', { id: `${prefix}-starter-help`, className: 'hint', textContent: STARTER_HELP.state });
+  // A command the copy takes from this page counts only if its author may write in the copy
+  const keepWriters = element('input', { id: `${prefix}-keep-writers`, type: 'checkbox' });
+  const keepWritersField = element('div', { className: 'field', hidden: true }, element('label', { htmlFor: keepWriters.id }, keepWriters, ' Let this page’s writers write in the copy'),
+    element('p', { className: 'hint', textContent: 'Without this, the copy takes only changes by people it lets write. Only this page’s owner can choose it.' }));
+  starter.addEventListener('change', () => {
+    starterHelp.textContent = STARTER_HELP[starter.value] ?? STARTER_HELP.state;
+    keepWritersField.hidden = starter.value !== 'follow';
+  });
   starter.setAttribute('aria-describedby', starterHelp.id);
   const announce = element('input', { id: `${prefix}-announce`, type: 'checkbox' });
   const announceField = element('div', { className: 'field' }, element('label', { htmlFor: announce.id }, announce, ' List my copy on this page'),
@@ -86,6 +110,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   forkForm.append(
     element('div', { className: 'field' }, element('label', { htmlFor: name.id, textContent: 'New page name' }), name, suggest),
     element('div', { className: 'field' }, element('label', { htmlFor: starter.id, textContent: 'Starting data' }), starter, starterHelp),
+    keepWritersField,
     announceField,
     element('div', {}, create), retained, restartHelp, created);
   if (!onFork) {
@@ -122,9 +147,10 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const setBusy = value => {
     busy = value;
     if (request) {
-      name.value = request.name; starter.value = request.starter === 'clean' ? 'clean' : 'state'; announce.checked = request.announce === true;
+      name.value = request.name; starter.value = ['clean', 'follow'].includes(request.starter) ? request.starter : 'state'; announce.checked = request.announce === true;
+      keepWriters.checked = request.keepParentWriters === true; keepWritersField.hidden = request.starter !== 'follow';
     }
-    for (const control of [name, starter, announce, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
+    for (const control of [name, starter, announce, keepWriters, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
     create.replaceChildren(icon('branch'), request ? 'Retry this copy' : 'Fork this page');
     retained.hidden = !request;
     restartHelp.hidden = !request || !restartAllowed;
@@ -144,7 +170,8 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     void run(async () => {
       // A failed/uncertain reply keeps this request and its original reviewed
       // fields. Retrying cannot mint a second page from changed controls.
-      request ??= { requestId: actionId(), name: name.value.trim(), mode: 'closed', starter: starter.value, announce: announce.checked, keepParentWriters: false };
+      const follows = starter.value === 'follow';
+      request ??= { requestId: actionId(), name: name.value.trim(), mode: follows ? 'open' : 'closed', starter: starter.value, announce: announce.checked, keepParentWriters: follows && keepWriters.checked };
       storage?.setItem('page-fork-pending', JSON.stringify(request));
       const alreadyUncertain = retryOnly;
       retryOnly = true; restartAllowed = false; setBusy(true);
@@ -170,10 +197,13 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     known = current;
     // The text stays one line for scripts that read it ("Original page · …" / "Copy of …").
     lineage.dataset.text = current.parentLogId
-      ? `Copy of ${short(current.parentLogId)} · Independent`
+      ? `Copy of ${short(current.parentLogId)} · ${current.follows ? 'Follows it' : 'Independent'}`
       : `Original page · ${short(current.logId)}`;
     lineageTitle.textContent = current.parentLogId ? 'A copy of another page' : 'The original page';
     lineageSub.textContent = lineage.dataset.text;
+    followNow.hidden = current.follows !== true;
+    followOption.hidden = followOption.disabled = current.canFollow !== true;
+    if (followOption.disabled && starter.value === 'follow' && !request) { starter.value = 'state'; starterHelp.textContent = STARTER_HELP.state; keepWritersField.hidden = true; }
     await listCopies();
   }
   async function listCopies() {

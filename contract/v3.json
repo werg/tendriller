@@ -278,6 +278,9 @@
             "state",
             "follow"
           ]
+        },
+        "parentUrl": {
+          "type": "string"
         }
       },
       "required": [
