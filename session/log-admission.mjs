@@ -27,8 +27,12 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     member && app.can('admit') ? app.invites() : [],
   ]);
   const administrator = app.can('admit');
+  // A removal is a settled revoke_device on the log's authority: the runtime wipes this
+  // device's local data when it sees `removed` with `selfRemoved` (runtime/src/device.ts)
+  const selfRemoved = !member && app.session.authority?.latest().registers.revoked?.has(self) === true;
   return {
-    phase: member ? 'admitted' : 'waiting-admission',
+    phase: member ? 'admitted' : selfRemoved ? 'removed' : 'waiting-admission',
+    ...(selfRemoved ? { selfRemoved: true } : {}),
     logId: app.logId,
     publicKey: self,
     subject: 'device',

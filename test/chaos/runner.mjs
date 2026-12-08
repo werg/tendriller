@@ -206,8 +206,8 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
         const id = `${profile.id}/${tab.id}`;
         if (!page || page.isClosed()) { state.tabMissing[id] = ['tab closed']; continue; }
-        const rows = await readTabRows(page).catch(() => []);
-        const missing = missingFrom({ rows }, required[tab.slug]);
+        const rows = await readTabRows(page).catch(error => ({ error: String(error?.message ?? error).slice(0, 600) }));
+        const missing = rows.error ? [`read failed: ${rows.error}`] : missingFrom({ rows }, required[tab.slug]);
         if (missing.length) state.tabMissing[id] = missing;
         const view = await readTabState(page).catch(error => ({ error: error.message }));
         if (!isLocallyReady(view) || !hasConnectedPeers(view)) state.notConnected[id] = { peer: view.peer, data: view.data, viewError: view.viewError, error: view.error };

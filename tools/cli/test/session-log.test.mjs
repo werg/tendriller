@@ -155,3 +155,24 @@ test('commands of replaced mechanisms say what replaces them; unported ones say 
     await assert.rejects(run(command, args), error => error.code === code, `${command} ${args.join(' ')}`);
   }
 });
+
+test('a removed device reads its removal from the log authority, so the runtime wipes it', async t => {
+  const { admissionState } = await import('@tendriller/core/log-admission');
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity(), guest = createLogIdentity();
+  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
+  const admin = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+  t.after(() => admin.close());
+  await admin.sync();
+  await admin.admitMember({ principalHex: guest.publicKeyHex, role: 'writer' });
+  const device = await LogApplicationSession.open({ genesis, identity: guest, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+  t.after(() => device.close());
+  await device.sync();
+  assert.equal((await admissionState(device)).phase, 'admitted');
+  assert.equal((await admissionState(device)).selfRemoved, undefined);
+  await admin.removeMember(guest.publicKeyHex);
+  await device.sync().catch(() => {});
+  const removed = await admissionState(device);
+  assert.equal(removed.phase, 'removed');
+  assert.equal(removed.selfRemoved, true);
+});
