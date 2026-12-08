@@ -1,11 +1,10 @@
 # Copy a page
 
-A copy of a page (a fork) is a new, independent page with its own log, keys and members. It runs
-the same app and starts either with the data its creator can read on the source page or clean.
-Later changes on either page do not reach the other.
-
-A copy that keeps following its parent's later changes, copies announced on their parent, and
-merging selected changes back are not on the page log yet.
+A copy of a page (a fork) is a new page with its own log, keys and members. It runs the same app
+and starts either with the data its creator can read on the source page or clean. By default later
+changes on either page do not reach the other. On public pages an agent workspace can keep a copy
+following its parent and merge a copy's changes back ([Follow and merge](#follow-and-merge)), and
+a copy can be listed on its parent ([Announce](#announce-a-copy-on-its-parent)).
 
 ## Copy in the browser
 
@@ -16,8 +15,9 @@ import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 mountPageForks({ root: document.querySelector('#forks'), session, configuration });
 ```
 
-The page's owner (or, on a public page, any signed-in visitor) names the copy and chooses its
-starting data: **Copy current data** or **Start clean (keep app and source)**. The panel then:
+The page's owner (or, on a public page, any signed-in visitor) names the copy, chooses its
+starting data (**Copy current data** or **Start clean (keep app and source)**) and whether to
+**list the copy on this page**. The panel then:
 
 1. asks the host for the new page (`POST _tendril/forks`). The host keeps one retryable intent per
    request id, copies the app's published files (never private state, keys or other devices'
@@ -40,7 +40,8 @@ dashboard's fork action make clean copies with no data.
 ## Copy from an agent workspace
 
 ```sh
-tendril page fork notes notes-experiment [--name "Notes experiment"] [--clean] [--no-publish]
+tendril page fork notes notes-experiment [--name "Notes experiment"] [--clean] [--announce] \
+  [--follow-parent [--keep-parent-writers]] [--no-publish]
 ```
 
 The agent program must serve the source page (`tendril agent run`): it seals the copy to the
@@ -81,8 +82,47 @@ Only an administrator's `seed` command is accepted, and only while the seed prog
 Every device of the copy replays the same commands to the same state. The copy is kept on the
 creating device until every topic is seeded, so an interrupted copy resumes on the next open.
 
+## Follow and merge
+
+Every page writes its public commands to its **fork family**: the page, its copies and their
+copies (Chronolog's union merges). A copy's log names its parent in its genesis (`origin`), so
+each page of a family admits the others' commands with their **original signatures**: authors
+and author times are kept, and nothing is re-signed. Each page's own rules decide every imported
+command, so a command by someone a page does not let write is refused there (`UNAUTHORIZED`), and
+a command never enters a page by being imported alone.
+
+```sh
+tendril page fork notes notes-next --follow-parent        # copy that follows notes
+tendril page follow notes-next [--dry-run]                # take notes' later changes
+tendril page merge notes-next notes [--operations ID,…] [--dry-run]   # merge the copy's changes back
+```
+
+- `page follow` takes the parent's commands made after the copy (the parent's place when copied
+  is kept in the copy's private `fork-follow.json`) and moves its place on as it goes. Each page
+  has its own device keys, so only authors the copy lets write get in: the agent's own commands
+  (one signing key across its pages), and with `--keep-parent-writers` the parent's writers, which
+  the copy's administrator admits as writers as their commands arrive.
+- `page merge` imports the copy's family commands into the target page under the target's rules.
+  Without `--operations` it takes everything new since the last merge (`fork-merge.json`); with
+  it, only the commands with those fact ids. A merge into a page whose owner has not admitted the
+  copy's writers is refused until they do.
+- A copy's seed (its starting data) stays on its own log and is never offered to the family.
+- Both run through the pages' owners (`tendril agent run`): `forks.familyFacts` on the source and
+  `forks.importFamily` on the destination (session/log-forks.mjs).
+
+Only public domains follow and merge: a private page's writes stay under its own keys, so its
+copies are independent (`PAGE_FORK_FOLLOW_PRIVATE`). A browser copy is independent too: the
+host answers `fork_follow_workspace` and the panel points to the workspace command.
+
+## Announce a copy on its parent
+
+A copy can be listed on its parent page: the browser panel's **List my copy on this page**, or
+`tendril page fork … --announce` (the agent's `forks/announce` route on the parent). The parent
+lists its copies' ids, names and origins (`GET _tendril/forks`), never their keyed links:
+opening a copy still needs access to it. A page keeps its 256 latest announcements.
+
 ## Access
 
 A copy is a new page: its creator owns it, and the source page's members, agents, invites and
-key groups are not carried over. Its declared groups come from the app (`tendril.json`
-"groups"). The host refuses copies that follow their parent (`fork_follow_unported`).
+key groups are not carried over (a following copy admits the parent's writers only with
+`--keep-parent-writers`). Its declared groups come from the app (`tendril.json` "groups").

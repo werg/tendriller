@@ -15,7 +15,7 @@ import { HttpError, json, readJson } from './http';
 import { HOUR } from './limits';
 import { allocateFork, findAllocatedPage, type AllocatedOwnerPage, type ForkLifetime } from './owner-pages';
 import { requireWritesOpen } from './service-state';
-import { pageUrl } from './urls';
+import { pageOriginForLabel, pageUrl } from './urls';
 import { validateSchema, schemas } from '../../contract/index.mjs';
 
 type Starter = 'clean' | 'state' | 'follow';
@@ -57,8 +57,9 @@ function parseRequest(input: Record<string, unknown>): ForkRequest {
   // One policy: following the parent is `open`; a tryout or clean start is a closed copy.
   if ((starter === 'follow') !== (mode === 'open') || (lifetime === 'ephemeral' && mode !== 'closed') ||
       (input.keepParentWriters === true && mode !== 'open')) throw new HttpError(400, 'fork_request_invalid');
-  // A copy that follows its parent is not on the page log yet (docs/design/CUTOVER.md)
-  if (mode === 'open') throw new HttpError(409, 'fork_follow_unported', 'A copy that follows this page’s later changes is not available yet. Make an independent copy.');
+  // Following takes the parent's later commands into the copy, which needs both pages' participants:
+  // an agent workspace does that (`tendril page fork --follow-parent`, `tendril page follow`)
+  if (mode === 'open') throw new HttpError(409, 'fork_follow_workspace', 'A browser copy is independent. To keep a copy following this page, fork it from an agent workspace: tendril page fork SOURCE NEW-SLUG --follow-parent.');
   return { requestId: input.requestId as string, name: input.name.trim(), mode, announce: input.announce as boolean,
     keepParentWriters: input.keepParentWriters as boolean, lifetime, starter };
 }
@@ -77,7 +78,34 @@ function admitIntent(t: Tendril, accountId: string): void {
   if (total >= FORK_INTENTS_PER_PAGE) throw new HttpError(429, 'fork_intent_limit', 'This page has too many fork requests in progress. Try again later.');
 }
 
+/** Copies announced on this page, at most this many (the oldest go first). */
+export const ANNOUNCED_FORKS_MAX = 256;
+const ANNOUNCED = 'forked:';
+const ANNOUNCED_RANGE = "k >= 'forked:' AND k < 'forked;'";
+export interface AnnouncedFork { readonly id: string; readonly name: string; readonly origin: string; readonly announcedAt: number }
+
+/**
+ * Announce a copy on its parent page: its id, name and origin, never its keyed link (opening the
+ * copy still needs access to it). Announcing again updates the name.
+ */
+export function announceFork(t: Tendril, fork: { readonly id: string; readonly name: string }): AnnouncedFork {
+  if (!/^[a-z2-7]{12}$/u.test(fork.id) || typeof fork.name !== 'string' || !fork.name.trim() || fork.name.length > 100) throw new HttpError(400, 'fork_announce_invalid');
+  const announced: AnnouncedFork = { id: fork.id, name: fork.name.trim(), origin: pageOriginForLabel(t.env, fork.id), announcedAt: t.now() };
+  t.db.set(`${ANNOUNCED}${fork.id}`, announced);
+  const all = announcedForks(t);
+  for (const old of all.slice(0, Math.max(0, all.length - ANNOUNCED_FORKS_MAX))) t.db.del(`${ANNOUNCED}${old.id}`);
+  return announced;
+}
+
+/** The copies announced on this page, oldest first. */
+export function announcedForks(t: Tendril): AnnouncedFork[] {
+  return t.db.all<{ k: string; v: string }>(`SELECT k, v FROM meta WHERE ${ANNOUNCED_RANGE}`)
+    .map(row => JSON.parse(row.v) as AnnouncedFork).sort((a, b) => a.announcedAt - b.announcedAt || (a.id < b.id ? -1 : 1));
+}
+
 export async function handlePageForks(t: Tendril, req: Request, principal: Principal): Promise<Response> {
+  // Anyone who reads the page sees the copies announced on it
+  if (req.method === 'GET') return json({ forks: announcedForks(t) }, 200, { 'Cache-Control': 'no-store' });
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   const openPublicSource = t.db.get<boolean>('open_readers', false);
   const isOwner = principal.kind === 'page' && Boolean(principal.accountId) && allows(principal, 'page.owner');
@@ -145,6 +173,7 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
   authorize();
   intent = { ...intent, result };
   t.db.set(key, intent);
+  if (request.announce) announceFork(t, { id: result.id, name: request.name });
   return json({ ...result, forkHandoff: intent.handoff }, created ? 201 : 200, { 'Cache-Control': 'no-store' });
 }
 

@@ -36,12 +36,17 @@ test('the owner copies a notes page with its notes into a new page that goes on 
     await page.getByRole('menuitem', { name: /Versions & forks/ }).click();
     await page.getByLabel('New page name').fill('Field Notes copy');
     await expect(page.getByLabel('Starting data')).toHaveValue('state');
+    // Listed on this page: its name and origin, never its keyed link
+    await page.getByLabel('List my copy on this page').check();
     const popup = ctx.waitForEvent('page');
     await page.getByRole('button', { name: 'Fork this page' }).click();
     const copy = await popup;
     await expect(page.getByRole('status').filter({ hasText: 'Your copy is ready' }).first()).toBeVisible({ timeout: 150_000 });
     await expect(copy.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 90_000 });
     await expect(copy.locator('body')).toContainText(kept, { timeout: 30_000 });
+    const listed = page.locator('section').filter({ hasText: 'Copies listed on this page' });
+    await expect(listed.getByRole('link', { name: 'Field Notes copy' })).toBeVisible({ timeout: 30_000 });
+    expect(await listed.getByRole('link', { name: 'Field Notes copy' }).getAttribute('href')).toBe(new URL(copy.url()).origin + '/');
 
     // The copy goes on by itself: its notes do not reach the parent, and the parent's do not reach it
     const onlyCopy = 'Only in the copy';

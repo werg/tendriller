@@ -238,8 +238,8 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert(reports.some(value => value.state === 'fixture_opened' && value.hostPage === `${fake.origin}/api/agent/pages/${PAGE}`));
   const self = JSON.parse((await tendril(directory, ['--page', 'notes', 'self'])).stdout);
   assert.equal(self.identity.publicKey, opened.publicKey); assert.equal(self.mode, 'attach'); assert.equal(self.applicationId, opened.applicationId);
-  // Page forks are not on the page log yet: the command says so by code
-  await assert.rejects(tendril(directory, ['--page', 'notes', 'forks', 'status']), error => JSON.parse(error.stderr).error.code === 'session_command_unported');
+  // The old fork registry's commands name their workspace replacements, by code
+  await assert.rejects(tendril(directory, ['--page', 'notes', 'forks', 'select', 'x']), error => JSON.parse(error.stderr).error.code === 'session_command_replaced');
   const applied = JSON.parse((await tendril(directory, ['--page', PAGE, 'command', 'add', '"from the terminal"', '--operation', 'first', '--wait', 'materialized'])).stdout);
   assert.equal(applied.stored, true); assert.equal(applied.materialized.outcome, 'accepted');
   const notes = JSON.parse((await tendril(directory, ['--page', 'notes', 'query', 'notes', 'null'])).stdout);
