@@ -54,71 +54,11 @@ async function matchWorkspacePage(workspace, target) {
 }
 
 /**
- * Open an ephemeral read-only Chronolog session against a public `openRead` page URL as a viewer:
- * `GET _tendril/application?bootstrap=1` for the genesis, then `readPublicPage` (the host's state
- * snapshot when the session can adopt it, and one host round that fetches newer ops by sync-v3
- * and archived ones from history segments), with source trees and blobs read from the
- * `_tendril/cas` mirror (`casMirrorContentSource`). Needs neither a workspace nor `tendril agent run`.
+ * A page URL outside every workspace page: reading it means opening its page log as an anonymous
+ * visitor, which the page log does not offer yet (anonymous public read). Fails without fetching.
  */
-async function withPublicReadOnlySession(rawUrl, fn) {
-  const baseUrl = `${clean(rawUrl)}/`;
-  const origin = new URL(baseUrl).origin;
-  const appUrl = new URL('_tendril/application?bootstrap=1', baseUrl).href;
-  const res = await fetch(appUrl, { headers: { Accept: 'application/json' } });
-  if (res.status === 401 || res.status === 403) {
-    throw Object.assign(new Error(`${clean(rawUrl)} is private or not granted to this workspace. Fork it (\`tendril page fork\`) or ask its owner to grant this agent, then retry.`), { code: 'page_not_granted' });
-  }
-  if (!res.ok) {
-    throw Object.assign(new Error(`Could not bootstrap ${clean(rawUrl)} (HTTP ${res.status}).`), { code: 'public_bootstrap_failed' });
-  }
-  const metadata = await res.json();
-  if (!metadata?.genesis) {
-    throw Object.assign(new Error(`${clean(rawUrl)} has not been initialized yet.`), { code: 'application_uninitialized' });
-  }
-  const [{ createApplicationSession, MemoryBytesStore, openApplicationDevice }, { createCasMirrorClient }, { authorityRecordBytes }, { casMirrorContentSource }, { createPeersClient }, { readPublicPage }] = await Promise.all([
-    import('@chronolog/peer-session'),
-    import('@chronolog/peer-session/mirror'),
-    import('@tendriller/core/authority'),
-    import('@tendriller/core/source'),
-    import('@tendriller/core/peers'),
-    import('@tendriller/core/participation'),
-  ]);
-  const genesisBytes = authorityRecordBytes(metadata.genesis, 1024 * 1024);
-  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const controlCas = Array.isArray(metadata.controlCas)
-    ? metadata.controlCas.map(c => ({ hash: c.hash, bytes: authorityRecordBytes(c.bytes, 4 * 1024 * 1024), partition: 'public' }))
-    : [];
-  const session = await createApplicationSession({ device, genesis: genesisBytes, casNodes: controlCas });
-  // Source trees and blobs are public content the page's CAS mirror serves (bootstrap carries
-  // control CAS only).
-  session.content.attachSource('tendril-cas-mirror', casMirrorContentSource(createCasMirrorClient(new URL('_tendril/', baseUrl).href)));
-  try {
-    if (session.genesis?.privateLog) {
-      throw Object.assign(new Error(`${clean(rawUrl)} is a private encrypted page. Join or fork it in a Tendriller workspace first.`), { code: 'page_not_granted' });
-    }
-    const withOrigin = (url, init = {}) => fetch(url, { ...init, headers: { ...(init.headers ?? {}), Origin: origin } });
-    const peers = createPeersClient({
-      base: new URL('_tendril', baseUrl).href,
-      fetch: withOrigin,
-      request: async (path, { method = 'GET', body, signal } = {}) => {
-        const reply = await withOrigin(new URL(`_tendril/${path}`, baseUrl).href, {
-          method, ...(signal ? { signal } : {}),
-          ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
-        });
-        if (!reply.ok) throw Object.assign(new Error(`HTTP ${reply.status} for ${path}`), { code: 'public_read_failed' });
-        return reply.json();
-      },
-    });
-    try {
-      await readPublicPage(session, peers);
-    } catch (error) {
-      // A failed read must fail the fetch: control ops alone would list a stale or empty repository.
-      throw Object.assign(new Error(`Could not sync ${clean(rawUrl)}: ${error?.message ?? error}`), { code: 'public_sync_failed' });
-    }
-    return await fn(session, { readOnly: true, url: clean(rawUrl) });
-  } finally {
-    await session.close();
-  }
+function publicReadUnavailable(rawUrl) {
+  return Object.assign(new Error(`${clean(rawUrl)} is not a page of this workspace, and reading a page anonymously is not on the page log yet. Fork it (\`tendril page fork\`) or ask its owner to grant this agent, then retry from the workspace.`), { code: 'public_read_unported' });
 }
 
 try {
@@ -158,9 +98,7 @@ try {
           return withSession(options => attachPage(workspace, slug, options), ({ session }) => fn(session, { slug, workspaceRoot: workspace.root }));
         }
       }
-      if (target.kind === 'url') {
-        return withPublicReadOnlySession(target.url, fn);
-      }
+      if (target.kind === 'url') throw publicReadUnavailable(target.url);
       if (!root) {
         throw Object.assign(new Error('No Tendriller workspace found (checked TENDRIL_WORKSPACE, parent folders, and `git config tendril.workspace`). Run from inside a workspace, set TENDRIL_WORKSPACE, or use `tendril git ...`.'), { code: 'workspace_required' });
       }

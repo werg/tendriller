@@ -28,7 +28,7 @@ test('old Home roots require explicit recreation rather than compatibility autho
 
 test('team setup waits for explicit consent, validates shared approval, and never reprompts an existing root',async()=>{
   const document=doc(),configuration={homeSetup:org,page_url:'https://home.example/'};
-  const fetch=async()=>({ok:true,json:async()=>({homeSetup:org,genesis:null})});
+  const fetch=async url=>{assert.equal(String(url),'https://home.example/_tendril/log/page');return {ok:true,json:async()=>({logId:null})};};
   const pending=configureHomeAuthority(configuration,{document,fetch});
   await new Promise(resolve=>setImmediate(resolve));
   const form=document.body.children[0];
@@ -43,7 +43,7 @@ test('team setup waits for explicit consent, validates shared approval, and neve
   keys.value=other;input.value='2';form.listeners.submit({preventDefault(){}});
   await pending;
   assert.deepEqual(configuration.homeAuthority,{controllers:[other],threshold:2});
-  const reopened=doc();await configureHomeAuthority({homeSetup:org,page_url:configuration.page_url},{document:reopened,fetch:async()=>({ok:true,json:async()=>({homeSetup:org,genesis:{}})})});
+  const reopened=doc();await configureHomeAuthority({homeSetup:org,page_url:configuration.page_url},{document:reopened,fetch:async()=>({ok:true,json:async()=>({logId:'aa'.repeat(32)})})});
   assert.equal(reopened.body.children.length,0);
 });
 

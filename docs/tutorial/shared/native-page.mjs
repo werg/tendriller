@@ -4,20 +4,16 @@
 // new devices in and delivers them the page's keys while no person's device is online), and opens
 // the log of a page it prepares before anyone claims it.
 import { join } from 'node:path';
-import { bytesToHex, describeApplication, encodeSignedOperation, exportSigningPrivateKey, genesisLogId, hexToBytes, verifySignedOperation } from '@chronolog/peer-session';
+import { describeApplication, exportSigningPrivateKey, hexToBytes } from '@chronolog/peer-session';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { createLogIdentity, createSqliteCasDriver, decodeLogWire, encodeLogWire, serveLogApplication } from '@chronolog/peer-session/log-service';
-import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
 import { openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { branchExtensions } from '@tendriller/core/publication';
 import { pageSession } from '@tendriller/core/page-session';
-import { createHash } from 'node:crypto';
-
-const digest = value => createHash('sha256').update(value).digest('hex');
 
 /** What an attached terminal may call: its binding's capabilities, as owner-port access. */
 function attachAccess(policy) {
@@ -55,65 +51,56 @@ function agentPageRoutes(context) {
   };
 }
 
-export function publicationControl(context, definition) {
+/** Raw bytes per release-file upload request (base64 in JSON stays under the host's 8 MiB). */
+const UPLOAD_BYTES = 5 * 1024 * 1024;
+const releaseFileRecord = files => Object.fromEntries(files.map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }]));
+
+/**
+ * The page's main-branch release on its log, for an attached terminal and the re-seed of a
+ * restored page: `preparePublication` checks a release's files, `publish` stores the files the
+ * host does not hold yet (`/log/assets`) and states the release on the log (`publishRelease`,
+ * which the host serves once it settles). A release already current on the log is not stated again.
+ */
+export function publicationControl(context, definition, app) {
+  const current = () => app.releases().main ?? null;
   return Object.freeze({
     definition: async () => ({ definition: describeApplication(definition) }),
-    publication: () => context.host.peers.publication(),
-    async publicationOperation(id) {
-      const saved = await context.readPrivate(`pub-v2-${digest(id)}.json`, true);
-      return saved ? {
-        op: saved.op,
-        opId: saved.opId,
-        operationId: saved.operationId,
-        receipt: await context.host.peers.publication(saved.opId),
-      } : null;
+    publication: async () => {
+      const release = current();
+      return release ? { branch: 'main', ...release } : null;
     },
     async preparePublication({ operationId, entry = 'index.html', files, treeRoot }) {
-      // Every release names its files' chronolog-tree/v1 (the publications reducer refuses one without).
+      // Every release names its files' chronolog-tree/v1 (the log refuses one without).
       if (typeof treeRoot !== 'string' || !/^cas:sha256-[0-9a-f]{64}$/u.test(treeRoot)) {
         throw Object.assign(Error('A publication names its files\' treeRoot (@tendriller/core/publication preparePublication).'), { code: 'publication_tree_root_required' });
       }
-      const name = `pub-v2-${digest(operationId)}.json`;
-      const saved = await context.readPrivate(name, true);
-      if (saved) {
-        if (saved.entry !== entry || JSON.stringify(saved.files) !== JSON.stringify(files)) {
-          throw Object.assign(Error('Publication operation ID already binds another graph'), { code: 'PEER_PUBLICATION_OPERATION_REUSED' });
-        }
-        return saved.op;
-      }
-      const metadata = await context.host.peers.application();
-      const targetLogId = metadata.genesis
-        ? bytesToHex(genesisLogId(authorityRecordBytes(metadata.genesis, 1024 * 1024)))
-        : metadata.selection.id;
-      const previous = await context.host.peers.publication();
-      const { signOperationCore } = await import('@chronolog/peer-session/kernel');
-      const signed = await signOperationCore({
-        version: 1,
-        logId: hexToBytes(targetLogId),
-        author: hexToBytes(context.signer.publicKey),
-        operationId,
-        authorTimestampMs: BigInt(Date.now()),
-        nonce: crypto.getRandomValues(new Uint8Array(16)),
-        visibility: 'public',
-        updates: [{
-          topic: '$publications',
-          input: {
-            action: 'publish',
-            entry,
-            files,
-            // How peers address, retain and recover the files once the host prunes this version.
-            treeRoot,
-            ...(previous ? { previous: previous.opId, expectedRevision: previous.revision } : {}),
-          },
-        }],
-      }, context.signer.privateKey);
-      const { opId: opIdBytes } = await verifySignedOperation(signed);
-      const opId = bytesToHex(opIdBytes);
-      const op = authorityRecord(encodeSignedOperation(signed));
-      await context.savePrivate(name, { entry, files, op, opId, operationId });
-      return op;
+      if (!Array.isArray(files) || files.length === 0) throw Object.assign(Error('A publication names its files.'), { code: 'publication_files_required' });
+      return { payload: { operationId, entry, treeRoot, files: files.map(({ path, hash, size, type }) => ({ path, hash, size, type })) } };
     },
-    publish: (op, assets) => context.host.peers.publish(op, assets),
+    async publish(publication, assets) {
+      const { entry, treeRoot, files } = publication?.payload ?? {};
+      if (typeof treeRoot !== 'string' || !Array.isArray(files)) throw Object.assign(Error('Prepare the publication first (preparePublication).'), { code: 'publication_unprepared' });
+      const host = context.host;
+      const types = new Map(files.map(f => [f.hash, f.type]));
+      const { missing } = await host.request('/log/assets', { method: 'POST', body: { have: assets.map(a => a.hash) } });
+      const wanted = new Set(missing);
+      let batch = [], bytes = 0, uploaded = 0;
+      const flush = async () => {
+        if (batch.length) await host.request('/log/assets', { method: 'POST', body: { assets: batch } });
+        uploaded += batch.length; batch = []; bytes = 0;
+      };
+      for (const asset of assets) {
+        if (!wanted.has(asset.hash)) continue;
+        const size = Math.floor(asset.bytes.length * 3 / 4);
+        if (bytes + size > UPLOAD_BYTES) await flush();
+        batch.push({ hash: asset.hash, bytes: asset.bytes, type: types.get(asset.hash) ?? 'application/octet-stream' });
+        bytes += size;
+      }
+      await flush();
+      const unchanged = current()?.treeRoot === treeRoot;
+      if (!unchanged) await app.publishRelease({ branch: 'main', treeRoot, entry, files: releaseFileRecord(files) });
+      return { branch: 'main', treeRoot, uploaded, ...(unchanged ? { unchanged: true } : {}) };
+    },
   });
 }
 
@@ -169,7 +156,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
     session,
     app,
     created: opened.created,
-    control: publicationControl(context, definition),
+    control: publicationControl(context, definition, app),
     /** Serve the session to an attached terminal under its binding's policy. */
     attach: (port, policy) => serveLogApplication(app, port, { access: attachAccess(policy), extensions }),
     close: () => closing ??= (async () => {

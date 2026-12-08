@@ -1,9 +1,8 @@
 // Try-Before-You-Fork bar, Ephemeral 24h "Keep" banner, and In-Browser Source Inspector.
 // Works on any public read-only starter (`openRead && !openWrite`), any live public page,
 // and any hosted ephemeral fork (`configuration.expiresAt`).
-import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
-import { casMirrorContentSource, createSourceRepo } from '@tendriller/core/source';
+import { createSourceRepo } from '@tendriller/core/source';
 
 const escapeHtml = value => String(value ?? '')
   .replaceAll('&', '&amp;')
@@ -44,12 +43,9 @@ export function mountPublicStarterBar({
   const isEphemeral = expiresAt !== null && expiresAt > 0;
   const pageEndpoint = configuration.page_url ? new URL('_tendril/', configuration.page_url) : null;
   const forkPage = pageEndpoint && session?.extensions?.call ? createBrowserPageForkProvider({ session, configuration }) : null;
-  // Read-only visitors may have no connected peer: the host's public CAS mirror serves public blobs,
-  // which the repository verifies against their Git SHAs like any other source.
   if (!openRead && !isEphemeral) return { unmount() {} };
-  const detachMirror = openRead && pageEndpoint && session?.content?.attachSource
-    ? session.content.attachSource('tendril-cas-mirror', casMirrorContentSource(createCasMirrorClient(pageEndpoint.href)))
-    : () => {};
+  // The page log's content reads source blobs from the device or the log service, which the
+  // repository verifies against their Git SHAs
   const repo = session?.content ? createSourceRepo(session) : null;
 
   const host = document.createElement('aside');
@@ -294,7 +290,6 @@ export function mountPublicStarterBar({
     unmount() {
       if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
       closeOverlays();
-      detachMirror();
       host.remove();
     },
   };

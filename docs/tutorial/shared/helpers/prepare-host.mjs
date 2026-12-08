@@ -1,10 +1,12 @@
 import { describeApplication } from '@chronolog/peer-session';
+import { interfaceOf } from '@tendriller/core/log-page';
 
 /**
- * Prepare host metadata with the workspace's existing opaque signer.
- * The host accepts only `publisherKeys`, `tools` and `executionProfile`. Chain genesis
- * (`$reducers`, `$admission` with its history schedule, `$keys`, `$seals`, `$publications`)
- * is the separate page-data step (`initializePageData`).
+ * State the page's application definition (its commands and queries) to the host for hosted MCP
+ * (`/log/definition`, needs the agent's `host:manage` scope). The page log itself (its genesis,
+ * key groups and topic bindings) is created when the agent first opens it (`initializePageData`).
+ * `executionProfile`, `admissionSchedule` and `seals` are retained beside the configuration only
+ * so a retry with different genesis choices is refused.
  */
 export async function prepareHost(context, { definition, executionProfile = 'chronolog-v2', admissionSchedule, seals } = {}) {
   const configuration = {
@@ -13,7 +15,7 @@ export async function prepareHost(context, { definition, executionProfile = 'chr
     tools: describeApplication(definition),
   };
   // Genesis choices are irreversible, so they are retained beside the host configuration and a
-  // retry with different choices is refused. Only `configuration` is sent to the host.
+  // retry with different choices is refused.
   const retained = {
     ...configuration,
     ...(admissionSchedule === undefined ? {} : { admissionSchedule }),
@@ -24,10 +26,7 @@ export async function prepareHost(context, { definition, executionProfile = 'chr
     throw Error('Retained preparation differs. Preserve the original workspace signer, application description and genesis choices.');
   }
   await context.savePrivate('host-configuration.json', retained);
-  const metadata = await context.host.peers.prepare(configuration);
-  if (metadata.selection.id !== context.page.applicationId) {
-    throw Error('Host application scope differs from this explicitly granted page');
-  }
+  await context.host.request('/log/definition', { method: 'PUT', body: { definition: interfaceOf(definition) }, ...(context.signal ? { signal: context.signal } : {}) });
   await context.savePrivate('prepared.json', { applicationId: context.page.applicationId, publisherKey: context.signer.publicKey });
   return { prepared: true, page_url: context.page.pageUrl };
 }

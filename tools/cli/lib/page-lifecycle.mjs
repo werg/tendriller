@@ -92,28 +92,29 @@ async function outputAssets(output, files) {
 }
 
 /**
- * Re-seed a host-data-deleted page from the agent program's open session: the host sync
- * pushes the log as soon as the session connects; this re-sends the current publication
- * from this workspace's build output (`output`, verified against the signed hashes), the
- * blobs the session retained at publish time, or connected peers.
+ * Re-send the files of the page log's main release (`app.releases()`) from the agent program's
+ * open page: from this workspace's build output (`output`, verified against the release's
+ * hashes), the blobs the session retained at publish time, or connected peers.
  */
-export async function reseedPublication({ session, control }, { output, signal, attempts = 5, report = () => {} } = {}) {
+export async function reseedPublication({ session, app, control }, { output, signal, attempts = 5, report = () => {} } = {}) {
   if (!control) return { republished: false, reason: 'no_publisher_port' };
-  const current = (await session.query('$publications', {}))?.value?.current ?? null;
-  if (!current || !Array.isArray(current.files) || !current.files.length) return { republished: false, reason: 'no_publication' };
-  const local = await outputAssets(output, current.files);
-  const rest = current.files.filter(file => !local.has(file.hash));
-  const recovered = rest.length ? await recoverPublication(session, { ...current, files: rest }, { signal }) : { complete: true, files: [], missing: [] };
+  const log = app ?? session;
+  // The page log's main release (its files keyed by path)
+  const release = typeof log?.releases === 'function' ? (await log.releases())?.main ?? null : null;
+  const files = release?.files ? Object.entries(release.files).map(([path, f]) => ({ path, type: f.type, size: f.size, hash: f.hash })) : [];
+  if (!files.length) return { republished: false, reason: 'no_publication' };
+  const local = await outputAssets(output, files);
+  const rest = files.filter(file => !local.has(file.hash));
+  const recovered = rest.length ? await recoverPublication(session, { ...release, files: rest }, { signal }) : { complete: true, files: [], missing: [] };
   if (!recovered.complete) throw fail('reseed_assets_missing', 'Some published files are not in this workspace or on connected peers; publish the page source again.', { missing: recovered.missing.map(f => f.path) });
-  const files = current.files.map(file => ({ path: file.path, type: file.type, size: file.size, hash: file.hash }));
   const assets = [...new Map([...local, ...recovered.files.map(file => [file.hash, file.bytes])]
     .map(([hash, bytes]) => [hash, { hash, bytes: Buffer.from(bytes).toString('base64') }])).values()];
   let lastError;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      const publication = await control.preparePublication({ operationId: `reseed-${String(current.opId).slice(0, 16)}`, entry: current.entry, files, treeRoot: current.treeRoot });
+      const publication = await control.preparePublication({ operationId: `reseed-${String(release.treeRoot).slice(-16)}`, entry: release.entry, files, treeRoot: release.treeRoot });
       const receipt = await control.publish(publication, assets);
-      report({ reseed: 'published', version: receipt?.version ?? null });
+      report({ reseed: 'published', treeRoot: receipt?.treeRoot ?? release.treeRoot });
       return { republished: true, receipt };
     } catch (error) {
       // The host may still be receiving the log from this session's first sync round.

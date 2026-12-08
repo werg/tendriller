@@ -136,8 +136,8 @@ Each lands green and committed; the exit test names what proves it.
   `LogApplicationSession.history`). Still to port: `query_as_of`, `propose_sql_branch`,
   and `audit_verifications`. They are not advertised and answer `mcp_tool_unported`. The `source_*`
   tools are on the log (2026-12-08, below).
-  When paranoid mode is ported, hosted MCP must refuse paranoid pages again
-  (`paranoid_hosted_mcp`, as the connect-chatgpt cookbook says).
+  Hosted MCP refuses paranoid pages again (the log's `admissionMode` `approval`;
+  `paranoid_hosted_mcp`, on connect and per call, as the connect-chatgpt cookbook says).
 
 - 2026-12-08, CLI session commands on the log (`tools/cli/lib/session.mjs`, Chronolog `b76e49d`
   adds `history` to the owner protocol). The page owner serves `log.bindings` and `log.bind`
@@ -360,6 +360,15 @@ Each lands green and committed; the exit test names what proves it.
   capability decides who publishes) and branch labels and descriptions. Page builds keep a
   dependency's dynamic `node:` import external (Chronolog's WASI isolation), and the CLI gives
   page builds a 300 s default deadline.
+- 2026-12-08, client callers of the retired v2 control plane. `prepareHost` states the
+  application definition on `/log/definition` (the log itself is created when the agent opens
+  it); the agent's publication control port (`publicationControl`, used by attached terminals and
+  the re-seed) stores files on `/log/assets` and states the release with `publishRelease`;
+  organization Home setup asks `_tendril/log/page` whether the log exists; in-browser upstream
+  upgrades and rollbacks upload to `_tendril/log/assets` and publish on the log; the starter bar
+  reads source through the log's content. Failing clearly until anonymous public read is on the
+  page log: `git clone tendril::<url>` of a page outside the workspace (`public_read_unported`)
+  and Tendril-page upstreams (`UPSTREAM_TENDRIL_UNPORTED`, `UPSTREAM_CAS_UNPORTED`).
 
 ### Old session members on the log session
 

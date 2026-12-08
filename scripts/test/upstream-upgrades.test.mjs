@@ -31,7 +31,6 @@ import {
 import { officialTemplateCreateArgs, buildOfficialTemplateManifest, listOfficialTemplates } from '../publish-official-templates.mjs';
 import { publicationFileHash } from '../../session/publication.mjs';
 import { analyzeTemplatePropagation, mergeUpstreamInGit } from '../../tools/cli/lib/upstream-merge.mjs';
-import { upstreamProofWorld } from './helpers/upstream-proof-world.mjs';
 
 const enc = s => new TextEncoder().encode(s);
 const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -83,8 +82,24 @@ test('a pinned official manifest permits fast-forward and rejects asset tamperin
   });
   assert.equal(inspection.status, 'fast-forward');
   assert.equal(inspection.fastForwardEligible, true);
-  await assert.rejects(applyFastForwardUpgrade({publishRelease:async()=>({materialized:async()=>({outcome:'rejected',rejectionCode:'publisher_required'})})},inspection,{fetcher:validFetcher}),error=>error.code==='UPSTREAM_PUBLICATION_REJECTED');
-  await assert.rejects(applyFastForwardUpgrade({publishRelease:async()=>({materialized:async()=>{throw Error('materialization disconnected');}})},inspection,{fetcher:validFetcher}),/materialization disconnected/);
+  // The page log refuses a release (no bind capability): the upgrade fails and publishes nothing
+  await assert.rejects(applyFastForwardUpgrade({publishRelease:async()=>{throw Object.assign(Error('bind required'),{code:'publisher_required'});}},inspection,{fetcher:validFetcher}),error=>error.code==='UPSTREAM_PUBLICATION_REJECTED'&&/bind required/.test(error.message));
+
+  // On the page log the host stores the files it lacks (`_tendril/log/assets`) before the release is stated
+  const calls=[];
+  const logFetcher=async(url,init)=>{
+    if(!String(url).endsWith('/_tendril/log/assets'))return validFetcher(url);
+    const body=JSON.parse(init.body);calls.push(body);
+    return body.have?jsonRes({missing:body.have.slice(0,1)}):jsonRes({stored:body.assets.length});
+  };
+  let stated;
+  const logged=await applyFastForwardUpgrade({publishRelease:async release=>{stated={release,uploads:calls.length};}},inspection,{fetcher:logFetcher,pageBaseUrl:'https://home.example/'});
+  assert.equal(logged.upgraded,true);
+  assert.equal(calls.length,2,'one have query, one upload of the missing file');
+  assert.equal(calls[1].assets.length,1);
+  assert.equal(stated.uploads,2,'files are stored before the release is stated');
+  assert.deepEqual(Object.keys(stated.release.files).sort(),['index.html','page.mjs']);
+  assert.equal(stated.release.files['page.mjs'].hash,jsHash);
 
 
   // Tampered file bytes MUST fail SHA-256 verification before publishing!
@@ -225,11 +240,7 @@ test('Phase 3: mergeUpstreamInGit handles clean 3-way merge to upgrade-upstream 
   assert.deepEqual(conflicted.conflicts, ['page.mjs']);
 });
 
-test('Phase 3: analyzeTemplatePropagation discovers multi-hop Official -> Org Template -> Team Page graph', async t => {
-  const official = await upstreamProofWorld(t);
-  const organization = await upstreamProofWorld(t);
-  const officialRelease = await official.publish('<title>Official template v2</title>');
-  const organizationRelease = await organization.publish('<title>Organization template v2</title>');
+test('Phase 3: analyzeTemplatePropagation discovers the multi-hop Official -> Org Template -> Team Page graph', async t => {
   const wsDir = mkdtempSync(join(tmpdir(), 'tendril-phase3-prop-'));
   t.after(() => rmSync(wsDir, { recursive: true, force: true }));
 
@@ -245,33 +256,20 @@ test('Phase 3: analyzeTemplatePropagation discovers multi-hop Official -> Org Te
   writeFileSync(join(wsDir, 'pages/official-hub/tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'official-hub', title: 'Official Hub' }));
   writeFileSync(join(wsDir, 'pages/acme-hub-template/tendril.json'), JSON.stringify({
     format: 'tendriller-page/v1', name: 'acme-hub-template', title: 'Acme Hub Template',
-    upstream: { name: 'official-hub', url: 'https://official-hub.tendriller.site/', logId: official.session.logId, baseReleaseRev: 1 },
+    upstream: { name: 'official-hub', url: 'https://official-hub.tendriller.site/', logId: 'a'.repeat(64), baseReleaseRev: 1 },
   }));
   writeFileSync(join(wsDir, 'pages/acme-app-1/tendril.json'), JSON.stringify({
     format: 'tendriller-page/v1', name: 'acme-app-1', title: 'Acme App 1',
-    upstream: { name: 'acme-hub-template', url: 'https://acme-template.tendriller.site/', logId: organization.session.logId, baseReleaseRev: 2 },
+    upstream: { name: 'acme-hub-template', url: 'https://acme-template.tendriller.site/', logId: 'b'.repeat(64), baseReleaseRev: 2 },
   }));
 
-  const descriptorFor = url => new URL(url).hostname === 'official-hub.tendriller.site'
-    ? officialRelease.descriptor : organizationRelease.descriptor;
+  // Discovery finds every hop; inspecting a Tendril page upstream is not on the page log yet
   const prop = await analyzeTemplatePropagation({ root: wsDir,config:{pages:{'official-hub':{id:'official-id'}}} }, 'official-hub', {
-    fetcher: async url => jsonRes(descriptorFor(url)),
+    fetcher: async () => jsonRes({}),
   });
   assert.equal(prop.downstreamCount, 2);
-  assert.equal(prop.downstream[0].slug, 'acme-hub-template');
-  assert.equal(prop.downstream[0].hop, 1);
-  assert.equal(prop.downstream[0].status, 'fast-forward');
-  assert.equal(prop.downstream[1].slug, 'acme-app-1');
-  assert.equal(prop.downstream[1].hop, 2);
-  assert.equal(prop.downstream[1].status, 'up-to-date');
-
-  // Discovery remains useful, but neither an upstream URL nor an asserted revision
-  // can authorize propagation when its independently replayable history is omitted.
-  const withheld = await analyzeTemplatePropagation({ root: wsDir,config:{pages:{'official-hub':{id:'official-id'}}} }, 'official-hub', {
-    fetcher: async url => jsonRes({ ...descriptorFor(url), witness: undefined }),
-  });
-  assert.equal(withheld.downstreamCount, 2);
-  for (const child of withheld.downstream) {
+  assert.deepEqual(prop.downstream.map(child => [child.slug, child.hop]), [['acme-hub-template', 1], ['acme-app-1', 2]]);
+  for (const child of prop.downstream) {
     assert.equal(child.status, 'error');
     assert.equal(child.fastForwardEligible, false);
     assert.equal(child.recommendedAction, 'inspect');
@@ -452,12 +450,13 @@ test('Item 6: live WebSocket upstream_hint extension events wake non-Paranoid wa
     onState: s => states.push(s),
   });
   await watcher.checkNow();
-  assert.equal(watcher.snapshot()?.phase, 'error', 'unsigned metadata is never verified');
-  const before = requests;
+  assert.equal(watcher.snapshot()?.phase, 'error', 'a Tendril page upstream is not verified on the page log yet');
+  const before = states.length;
   rev = 2;
   extListener?.({ topic: 'upstream_hint', hint: { sourceId: 'upstream', latestRev: 2, observedAtMs: Date.now() } });
   await new Promise(r => setTimeout(r, 40));
-  assert.ok(requests > before, 'the hint wakes a new independent verification attempt');
+  assert.ok(states.length > before, 'the hint wakes a new independent verification attempt');
+  assert.equal(requests, 0, 'nothing is fetched for a Tendril page upstream');
   assert.equal(watcher.snapshot()?.phase, 'error');
   watcher.stop();
 
@@ -531,27 +530,16 @@ test('inspection escalates config-only reducer changes and removals instead of s
 });
 
 
-test('a file-only update cannot replace application reducers or drop a local topic',async t=>{
-  const source=await upstreamProofWorld(t),target=await upstreamProofWorld(t);
-  const release=await source.publish('<title>Version two</title>');
-  const fetched=async url=>String(url).includes('_tendril/upstream/release')?jsonRes(release.descriptor):new Response(release.bytes);
-  const upstream={...source.spec,baseReleaseRev:1};
-  const inspection=await inspectUpstream(target.session,{upstream,fetcher:fetched});
-  assert.equal(inspection.fastForwardEligible,true,JSON.stringify({status:inspection.status,reason:inspection.blockedReason}));
-  const update=await target.session.updateReducers({topics:{notes:{module:'chronolog/sql'}}});
-  assert.equal((await update.materialized()).outcome,'accepted');
-  const changed=await inspectUpstream(target.session,{upstream,fetcher:fetched});
-  assert.equal(changed.fastForwardEligible,false);
-  assert.equal(changed.blockedReason,'reducer_migration_required');
-  await assert.rejects(applyFastForwardUpgrade(target.session,inspection,{fetcher:fetched}),error=>error.code==='UPSTREAM_REDUCER_REVIEW_REQUIRED');
-});
-
-test('restore checks acceptance, uploads operation.id, and keeps recovery available on upload failure',async()=>{
-  const target={treeRoot:'cas:sha256-'+ 'a'.repeat(64),entry:'index.html',files:[]};
-  await assert.rejects(rollbackToRelease({publishRelease:async()=>({materialized:async()=>({outcome:'rejected',rejectionCode:'publisher_required'})})},target),error=>error.code==='UPSTREAM_PUBLICATION_REJECTED');
-  let requested;
-  const session={publishRelease:async()=>({id:'b'.repeat(64),materialized:async()=>({outcome:'accepted'})}),extensions:{call:async(method,args)=>{requested={method,args};return new Uint8Array([1]);}}};
+test('restore states the release on the page log only while the host still holds its files',async()=>{
+  const target={treeRoot:'cas:sha256-'+ 'a'.repeat(64),entry:'index.html',files:[{path:'index.html',hash:'c'.repeat(64),size:3,type:'text/html'}]};
+  await assert.rejects(rollbackToRelease({publishRelease:async()=>{throw Error('bind required');}},target),error=>error.code==='UPSTREAM_PUBLICATION_REJECTED');
+  let stated=null;
+  const session={publishRelease:async release=>{stated=release;}};
+  await assert.rejects(rollbackToRelease(session,target,{pageBaseUrl:'https://page.example/',fetcher:async()=>jsonRes({missing:['c'.repeat(64)]})}),error=>error.code==='UPSTREAM_ROLLBACK_FILES_MISSING');
+  assert.equal(stated,null);
   await assert.rejects(rollbackToRelease(session,target,{pageBaseUrl:'https://page.example/',fetcher:async()=>new Response('unavailable',{status:503})}),error=>error.code==='UPSTREAM_HOST_PUBLISH_FAILED');
-  assert.deepEqual(requested,{method:'publication.publicOp',args:['b'.repeat(64)]});
+  const restored=await rollbackToRelease(session,target,{pageBaseUrl:'https://page.example/',fetcher:async()=>jsonRes({missing:[]})});
+  assert.equal(restored.rolledBack,true);
+  assert.deepEqual(stated,{branch:'main',entry:'index.html',treeRoot:target.treeRoot,files:{'index.html':{hash:'c'.repeat(64),size:3,type:'text/html'}}});
 });
 

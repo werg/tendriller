@@ -157,7 +157,7 @@ export const EXACT = Object.freeze({
   SESSION_WATCH_ENDED: 'The change feed ended because the session closed. Reopen the session and watch again from your saved cursor.',
   SESSION_CHANGES_SINGLE_CONSUMER: 'The session change feed supports one consumer. Share one reader among your views, or use session.changes() through a separate attachment.',
   SESSION_BLIND_HOST_CANNOT_AUTHOR: 'A blind host holds only the public control partition and cannot author application operations. Author from a member device.',
-  SESSION_GENESIS_NOT_FOUND: 'No genesis for this page is held here. Fetch it from the host or a peer (GET _tendril/application?bootstrap=1) before opening the session.',
+  SESSION_GENESIS_NOT_FOUND: 'No genesis for this page is held here. Open the page while online: the page log names it (GET _tendril/log/page, then the log service genesisOf).',
   SESSION_GENESIS_MISMATCH: 'The genesis supplied is not the one this profile was created with. Use the page\'s original genesis; do not reuse the profile for another page.',
   SESSION_CHAIN_ID_MISMATCH: 'The history chain presented belongs to a different log. Check that you are syncing the same page.',
   SESSION_OPERATION_LIMIT: 'The session holds its maximum number of unfinished operations. Wait for pending operations to materialize or fail, then submit again.',
