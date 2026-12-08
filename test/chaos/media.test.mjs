@@ -27,8 +27,8 @@ function plannedLog(preset, seed, model, steps = 300) {
 const digest = log => createHash('sha256').update(JSON.stringify(log)).digest('hex').slice(0, 16);
 
 test('existing presets replay exactly as before the media actions existed (pinned plan digests)', () => {
-  // Digests of 300 planned entries recorded before the media actions were added.
-  const pinned = { 'chaos/1': '7a5728788aebf1c1', 'chaos/77': 'fc89453615e8b1e6', 'membership/2': '13a3157f5f48e940',
+  // Digests of 300 planned entries (re-recorded 2026-12-08: friends join as members on the page log).
+  const pinned = { 'chaos/1': 'd5dbf28d7422fa27', 'chaos/77': 'fc89453615e8b1e6', 'membership/2': '5f4f8b059c896ea4',
     'network/3': 'c98ad67ad25b0550', 'stress/1': '57f29af59ba0e886' };
   for (const [key, value] of Object.entries(pinned)) {
     const [preset, seed] = key.split('/');

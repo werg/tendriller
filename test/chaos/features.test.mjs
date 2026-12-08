@@ -153,7 +153,7 @@ test('the forks preset forks the open page at most twice, edits forks and merges
 test('the keys preset mixes removals (key rotations) with checkpoint joins after them', () => {
   const { out } = plan('keys', 9, { accounts: true, steps: 200 });
   const names = out.map(entry => entry.name);
-  for (const name of ['guest.join', 'guest.approve', 'guest.remove', 'history.fill', 'history.seal']) assert.ok(names.includes(name), name);
+  for (const name of ['guest.join', 'guest.remove', 'history.fill', 'history.seal']) assert.ok(names.includes(name), name);
   assert.deepEqual(plan('keys', 9, { accounts: true, steps: 200 }).out, out);
 });
 

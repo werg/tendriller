@@ -917,11 +917,13 @@ export async function readTabRows(page) {
     }
     // Notes render as cards (title, preview, author); each card names its note by stable ID.
     const dom = [...document.querySelectorAll('#notes a.ds-item[data-ds-item]')].map(link => link.dataset.dsItem);
-    // The notes topic's query, page by page by its keyset cursor (as the page itself reads them)
+    // The app's notes query, page by page by its keyset cursor (as the agent reads them)
     const notes = [];
     let before = null;
     for (;;) {
-      const page = (await backend.query('notes', { query: 'notes', arguments: { limit: 500, ...(before ? { before } : {}) } })) ?? [];
+      // The app's declared notes query (a value, or a result naming it)
+      const result = await backend.query('notes', { limit: 500, ...(before ? { before } : {}) });
+      const page = Array.isArray(result) ? result : result?.value ?? [];
       notes.unshift(...page.map(note => ({ noteId: note.id, text: note.text, author: note.author, operationId: note.operationId })));
       if (page.length < 500) break;
       before = { authorTimestampMs: String(page[0].authorTimestampMs), id: String(page[0].id) };

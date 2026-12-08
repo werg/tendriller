@@ -348,9 +348,11 @@ export const ACTIONS = ({
     },
     effect(model, params) {
       bump(model, 'profile', params.profile); bump(model, 'tab', params.tab);
-      const invited = params.via === 'invite';
-      model.profiles.push({ id: params.profile, account: params.account, open: true, online: true, enrolled: invited ? [params.slug] : [],
-        pending: invited ? [] : [params.slug], revoked: [], tabs: [{ id: params.tab, slug: params.slug, draft: '' }] });
+      // On the page log a friend's signed-in device joins on the host's sign-in attestation
+      // (attestedAdmission): a member at once, by link or invite. A stranger is turned away.
+      const admitted = params.account === 'friend';
+      model.profiles.push({ id: params.profile, account: params.account, open: true, online: true, enrolled: admitted ? [params.slug] : [],
+        pending: admitted ? [] : [params.slug], revoked: [], tabs: [{ id: params.tab, slug: params.slug, draft: '' }] });
     },
   },
   'guest.approve': {

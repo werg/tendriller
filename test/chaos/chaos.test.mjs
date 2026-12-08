@@ -260,7 +260,7 @@ test('shrinking normalizes candidates to the entries that would apply', async ()
   assert.ok(trials < 10);
 });
 
-test('guests wait, are approved, are removed, and a removed tab stays open but out of every member flow', () => {
+test('friends join on their sign-in, strangers wait, members are removed, and a removed tab stays open but out of every member flow', () => {
   const model = createModel({ pages: ['notes', 'journal'], browsers: 4, accounts: true });
   applyEntry(model, { name: 'browser.enroll', params: { profile: 'b0', tab: 't0', slug: 'notes' } });
   assert.ok(eligibleActions(model).some(item => item.name === 'guest.join'));
@@ -272,15 +272,12 @@ test('guests wait, are approved, are removed, and a removed tab stays open but o
   // An invite needs an administrator tab on that page (b0 shows notes, not journal).
   assert.equal(paramsStillValid(model, { name: 'guest.join', params: { profile: 'b9', tab: 't9', slug: 'journal', account: 'friend', via: 'invite', admin: { profile: 'b0', tab: 't0' } } }), false);
   const admin = { profile: 'b0', tab: 't0' };
-  // Waiting guests are no live tabs: no saves, reloads or navigation from them.
-  assert.deepEqual(liveTabs(model).map(({ profile }) => profile.id), ['b0']);
-  assert.equal(pendingTabs(model).length, 2);
-  assert.equal(paramsStillValid(model, { name: 'guest.approve', params: { profile: 'b2', slug: 'journal', admin } }), false, 'strangers are never approved');
-  assert.equal(paramsStillValid(model, { name: 'guest.approve', params: { profile: 'b1', slug: 'notes', admin: null } }), false, 'approval needs an administrator tab');
-  const approvals = eligibleActions(model).find(item => item.name === 'guest.approve');
-  assert.ok(approvals);
-  assert.ok(applyEntry(model, { name: 'guest.approve', params: { profile: 'b1', slug: 'notes', admin, method: 'qr' } }));
+  // On the page log a friend's signed-in device is admitted on the host's attestation; only the
+  // stranger waits, is no live tab, and is never approved.
+  assert.deepEqual(model.profiles.find(item => item.id === 'b1').enrolled, ['notes'], 'a friend is a member as soon as it joins');
   assert.deepEqual(liveTabs(model).map(({ profile }) => profile.id).sort(), ['b0', 'b1']);
+  assert.equal(pendingTabs(model).length, 1);
+  assert.equal(paramsStillValid(model, { name: 'guest.approve', params: { profile: 'b2', slug: 'journal', admin } }), false, 'strangers are never approved');
   // A friend navigates only between pages it is a member of.
   const friend = model.profiles.find(item => item.id === 'b1');
   assert.equal(ACTIONS['browser.navigate'].pre({ ...model, profiles: [friend] }), false, 'not enrolled on journal: only owner devices are admitted on the way');
@@ -359,7 +356,7 @@ test('presets reweight planning only and reject unknown actions', () => {
   const a = plan(77);
   assert.deepEqual(a, plan(77));
   const kinds = new Set(a.map(entry => entry.name));
-  for (const name of ['guest.join', 'guest.approve']) assert.ok(kinds.has(name), name);
+  for (const name of ['guest.join', 'guest.remove']) assert.ok(kinds.has(name), name);
 });
 
 test('the slow preset plans slow reducer calls only from online tabs, with valid parameters', () => {
