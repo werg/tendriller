@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { basename, resolve } from 'node:path';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { fetchPinnedNode, readSeaNodePin } from '../../../scripts/sea-node-pin.mjs';
 import { randomUUID } from 'node:crypto';
 import { NETWORK_PROFILES } from './scenarios.mjs';
 import { releaseAnchor, sha256 } from './anchor.mjs';
@@ -11,7 +12,7 @@ import { networkLabResources } from './resources.mjs';
 
 const { values } = parseArgs({ options: {
   output: { type: 'string' }, image: { type: 'string', default: 'tendriller-network-lab:playwright-1.65' },
-  'node-binary': { type: 'string', default: process.execPath },
+  'node-binary': { type: 'string' },
   'browser-controls': { type: 'boolean', default: false },
   'artifact-root': { type: 'string' }, profile: { type: 'string' },
   'idle-ms': { type: 'string', default: '15000' },
@@ -19,9 +20,30 @@ const { values } = parseArgs({ options: {
   // Run seeded chaos (scripts/test-chaos.mjs --network) in the lab instead of a profile.
   chaos: { type: 'string' },
 } });
-if (!values.output) throw new Error('Usage: node test/e2e/network-qualification/run.mjs --output NEW_DIRECTORY [--node-binary NODE24]');
-// The lab mounts this Node into its container. A distribution's Node that loads a shared libnode
-// (Debian/Ubuntu's nodejs) cannot start there: the container would exit at once.
+if (!values.output) throw new Error('Usage: node test/e2e/network-qualification/run.mjs --output NEW_DIRECTORY [--node-binary OFFICIAL_LINUX_NODE]');
+// The lab mounts a Node into its Linux container. This Node serves when it is an official Linux
+// build. A distribution's Node that loads a shared libnode (Debian/Ubuntu's nodejs) cannot start
+// there, nor can a macOS binary: the lab then uses the official Node pinned in
+// scripts/sea-node.json, downloaded once, checked against its pinned SHA-256 and kept in .cache/.
+async function labNode() {
+  const own = process.execPath;
+  if (process.platform === 'linux' && !(await readFile(own)).includes('libnode.so')) return own;
+  const platform = `linux-${process.arch}`;
+  const pin = readSeaNodePin();
+  const entry = pin.platforms[platform];
+  if (!entry) throw new Error(`NETWORK_LAB_NODE_UNAVAILABLE: no pinned official Node for ${platform}; pass --node-binary with an official Linux Node build`);
+  const cacheDirectory = fileURLToPath(new URL('../../../.cache/node-downloads/', import.meta.url));
+  const target = resolve(cacheDirectory, `node-v${pin.version}-${platform}`);
+  console.error(`The lab needs an official Linux Node (${own} ${process.platform === 'linux' ? 'loads a shared libnode' : 'is not a Linux build'}); using the pinned Node v${pin.version}.`);
+  // The kept archive is checked against its pinned SHA-256 on every run, and the binary taken from it
+  const binary = await fetchPinnedNode(pin, platform, { cacheDirectory });
+  await mkdir(cacheDirectory, { recursive: true });
+  await writeFile(`${target}.tmp`, binary, { mode: 0o755 });
+  await chmod(`${target}.tmp`, 0o755);
+  await rename(`${target}.tmp`, target);
+  return target;
+}
+values['node-binary'] ??= await labNode();
 {
   const head = await readFile(values['node-binary']);
   if (head.includes('libnode.so')) {

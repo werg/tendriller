@@ -158,16 +158,16 @@ Fast-forward only and never forced (divergent histories fail cleanly with `non_f
 
 ## 4. Published Branch Views (`P~<branch>/`), Participant Routing & Branch ACLs
 
-A single Tendril page can publish **multiple built UIs from different Git branches over the exact same Chronolog state** (`$publications` format `chronolog-publications/v2`):
+A single Tendril page can publish **multiple built UIs from different Git branches over the exact same Chronolog state**: each branch's release (`release`), its read rule (`branch_policy`) and the participant routes (`route`) are page log authority facts.
 
 - **Addressable branch URLs:** Every published branch is addressable at `P~<branch>/` (where `P` is `/` or `/s/<key>/`; `P~<branch>` without a trailing slash redirects `302` to `P~<branch>/`). Top-level paths starting with `_tendril`, `_publications`, or `~` are reserved across the build, contract, and `$publications` reducer. `window.tendril.identity.base` remains anchored at `P`, while `window.tendril.identity.branch` (`sessionBranch()` / `mountBranchSwitcher` in `@tendriller/kit`) exposes `{ id, base, defaultBranch, isPersonal, readable }`.
-- **Automatic per-participant default routing at root `P` (100% reducer-owned in `$publications`):** Opening root `P` resolves the signed-in viewer's branch deterministically through `$publications` (`resolveBranchForPrincipal`, zero PII on the public log — bindings use opaque IDs, and zero host-side permission/route tables):
-  1. `$publications.routes['account:<accountId>']`
-  2. `$publications.routes['pk:<3904-hex>']` (for any attested device/agent key of the viewer)
-  3. `$publications.routes['invite:<32-hex-inviteId>']` (for any signed `$admission` invite redeemed by the viewer)
-  4. `$publications.routes['link:<linkId>']`
+- **Automatic per-participant default routing at root `P` (the page log's `route` facts):** Opening root `P` resolves the signed-in viewer's branch deterministically from the page log's routes (`resolveBranchForPrincipal`, zero PII on the public log — bindings use opaque IDs, and zero host-side permission/route tables):
+  1. `route['account:<accountId>']`
+  2. `route['pk:<3904-hex>']` (for any attested device/agent key of the viewer)
+  3. `route['invite:<32-hex-inviteId>']` (for any signed `$admission` invite redeemed by the viewer)
+  4. `route['link:<linkId>']`
   5. Personal branch whose `policy.kind === 'personal'` and `policy.owner.accountId` matches the viewer
-  6. Global `$publications.defaultBranch` (`main` by default)
+  6. The `default` route (the page's default branch, `main` unless set)
 - **"Prepare & Invite by email" workflow (works even before the invitee has a Tendriller account; 100% on-log):**
   1. Prepare and publish the companion branch (for example `supervisor` with a high-level executive dashboard over the same Chronolog SQL/event topics):
      ```sh
@@ -210,7 +210,7 @@ On private pages (`privateLog: true`), application reducers, schemas, and `sourc
 Source publishes of standard bundled builds default to encrypted on private logs. To create a host-routed `P~<branch>/` view, set `publication: 'public'` in the build declaration or use `tendril source publish --publication public`. The Git push option uses the commit's publication declaration.
 
 - **Public layer (`$publications`):** Generic preloaded boot shell (`index.html`, `shell.mjs`), generic Worker (`worker.mjs` + QuickJS/SQLite WASM with **zero** `domain.mjs` / schemas), and preloaded shared runtime chunks (`@tendriller/kit`, `@chronolog/peer-session/browser`, `@tendriller/core/browser-owner`, plus optional `sharedDependencies`). Optionally add opt-in `publicBranding` (`{ title, icon, themeColor }`) and `publicAssets` (such as PWA icons/manifests); in **Paranoid Mode**, `publicBranding` and `publicDependencies` are forced off automatically.
-- **Private release (`chronolog.publications.<group>`):** `app.html`, compact `app.mjs` (externalizing shared chunks via `<script type="importmap">` and auto-registering `domain.definition`), private CSS, private template `params`, `encryptedAssets`, and on-demand `encryptedBlobs`, each stored as the key group's private content (convergent ciphertext, `content.put(..., { visibility: 'private', group })`). The release record lives in the encrypted `chronolog.publications.<group>`; the host's CAS mirror keeps the ciphertext only while public `$publications` retains it under an opaque key (`{ action: 'retain', key, roots }`), and the agent program keeps every private release pinned. Members read it from peers or the mirror and decrypt inside the browser Worker (epoch keys never touch the main thread). When the group rotates, the signed rotation rewraps the retained release key. The branch revision and mirrored ciphertext stay stable, including on confidential branches. Each new release uses a fresh release key.
+- **Private release (encrypted `tendriller.releases[.<domain>]` topic):** `app.html`, compact `app.mjs` (externalizing shared chunks via `<script type="importmap">` and auto-registering `domain.definition`), private CSS and private template `params`, each stored as the key group's private content on the page log (sealed under the group's epoch key, `content.put(..., { visibility: 'private', group })`, published as ciphertext CAS nodes). The release record (entry, CSS, params, tree root and each file's content reference) lives in the group's encrypted releases topic (program `tendriller/releases`, administrators only); the log keeps the ciphertext as long as the log keeps it. Members list and open releases through the `privatePub.list|open|readFile` owner extensions and decrypt inside the browser Worker (epoch keys never touch the main thread). Files over 512 KiB load lazily.
 - **Cryptographic branch confidentiality:** Publish a branch to a restricted Chronolog Key Group (`--group <groupId>`) without leaking the branch name or assets into public `$publications`:
 
 ```js
@@ -242,7 +242,7 @@ Manage public `$publications` branches and policies from the CLI:
 ```sh
 tendril source branches <slug>
 tendril source branch-policy <slug> supervisor --kind shared --read restricted --read-links invite:<inviteId> --hidden
-tendril source branch-policy <slug> alice --kind personal --owner-account <accountId> --read restricted --write restricted
+tendril source branch-policy <slug> alice --kind personal --owner-account <accountId> --read restricted
 tendril source branch-policy <slug> eng --read restricted --read-groups github-team:acme/eng,google-domain:acme.com --hidden
 tendril source route <slug> account:<accountId> supervisor
 tendril source publish <slug> --ref supervisor --branch supervisor --publication public
@@ -268,7 +268,7 @@ surface:
 | `source_commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
 | `source_delete_ref` | Delete a branch, tag, or resolved conflict ref |
 | `source_default_branch` | Read or change the repository's default branch |
-| `source_branch_policy` | Set a published branch's read/write policy (`$publications` `configureBranch`), including `read.groups` |
+| `source_branch_policy` | Set a published branch's read policy, including `read.groups` (not on the page log yet: use `tendril source branch-policy`) |
 | `source_route` | Route `account:` / `pk:` / `invite:` / `link:` targets to a branch at the page address, or clear the route |
 
 On private pages the trees and files are encrypted content held by the page's devices. Use the

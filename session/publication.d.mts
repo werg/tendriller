@@ -22,3 +22,12 @@ export declare function publishSeededRelease(
   seeded: { readonly version?: number; readonly entry?: string; readonly files: readonly PublicationFile[]; readonly treeRoot?: string },
   options?: { readonly operationId?: string },
 ): Promise<{ materialized(): Promise<{ outcome: string; rejectionCode?: string | null }> }>;
+
+export interface LogBranchPolicy {
+  readonly kind?: 'personal';
+  readonly owner?: { readonly accountId?: string; readonly publicKey?: string };
+  readonly read: { readonly mode: 'all' | 'members' | 'restricted'; readonly accounts?: readonly string[]; readonly keys?: readonly string[]; readonly links?: readonly string[]; readonly groups?: readonly string[]; readonly hidden?: boolean };
+}
+export declare function logBranchPolicy(policy: Record<string, unknown> | null): LogBranchPolicy | null;
+export declare function readLogBranches(app: unknown): { defaultBranch: string; branches: { name: string; treeRoot?: string; policy: LogBranchPolicy }[]; routes: Record<string, string> };
+export declare function branchExtensions(app: unknown): { readonly methods: Record<string, (...args: any[]) => unknown>; readonly access: Record<string, 'read' | 'write'> };

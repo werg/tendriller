@@ -15,13 +15,41 @@ import { deviceLogIdentity, openLogPage, watchAccountRoles } from '../../session
 import { forkExtensions, openForkSeed } from '../../session/log-forks.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions } from '../../session/log-home.mjs';
+import { privateReleaseExtensions, releasesTopic } from '../../session/private-publication.mjs';
+import { branchExtensions } from '../../session/publication.mjs';
+import { rollbackToRelease } from '../../session/upstream.mjs';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
 
 const BASE = 'https://page.test/';
 
+/** The log service's store, keeping its keys so a test can read everything the host holds. */
+class RecordingStore extends MemoryBytesStore {
+  seen = new Set();
+  async put(key, bytes) { this.seen.add(key); return super.put(key, bytes); }
+  async conditionalBatch(condition, changes, options) {
+    const ok = await super.conditionalBatch(condition, changes, options);
+    if (ok) for (const change of changes) if (change.value) this.seen.add(change.key);
+    return ok;
+  }
+  /** Whether any value the host holds contains `text`. */
+  async holds(text) {
+    const needle = new TextEncoder().encode(text);
+    for (const key of this.seen) {
+      const value = await this.get(key);
+      if (!value) continue;
+      outer: for (let i = 0; i + needle.length <= value.length; i++) {
+        for (let j = 0; j < needle.length; j++) if (value[i + j] !== needle[j]) continue outer;
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
 function pageHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity({ accountId: 'page-sequencer' });
-  const service = new LogService({ identity, store: new MemoryBytesStore() });
+  const serviceStore = new RecordingStore();
+  const service = new LogService({ identity, store: serviceStore });
   const host = { service, call: (method, args) => service[method](...args) };
   const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
   let logId = null;
@@ -68,7 +96,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       return result;
     },
   });
-  return { fetchAs, agents, agentRoutes, emailBindings, invitedGuests, claim: account => { claimedBy = account; }, get logId() { return logId; } };
+  return { fetchAs, agents, agentRoutes, emailBindings, invitedGuests, serviceStore, claim: account => { claimedBy = account; }, get logId() { return logId; } };
 }
 
 const imports = {
@@ -501,6 +529,123 @@ export default {
   await phone.app.close();
   await child.app.close();
   await parent.app.close();
+});
+
+test('private releases: the owner seals the app as the page group\'s content; members open it, a declared group\'s release stays with its members', { timeout: 180_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
+  const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
+  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const open = account => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+  const owner = await open('acct:owner');
+  const ext = privateReleaseExtensions(owner.app);
+  assert.deepEqual(ext.methods['privatePub.meta'](), { privateLog: true, paranoid: false });
+  const text = value => new TextEncoder().encode(value);
+  const big = new Uint8Array(700 * 1024).fill(7);
+  const app = [
+    { path: 'app.html', bytes: text('<main id="secret">SECRET_UI_MARKER</main>') },
+    { path: 'app.mjs', bytes: text('export const marker = "SECRET_UI_MARKER";') },
+    { path: 'style.css', bytes: text('main{color:red}') },
+    { path: 'large.bin', bytes: big },
+  ];
+  const published = await ext.methods['privatePub.publish']({ files: app, entry: 'app.mjs', css: ['style.css'], params: { title: 'PARAM_MARKER_93' } });
+  assert.equal(published.group, 'default');
+  assert.equal(published.revision, 1);
+  assert.match(published.treeRoot, /^cas:sha256-[0-9a-f]{64}$/u);
+  // Publishing the same files again changes nothing
+  assert.equal((await ext.methods['privatePub.publish']({ files: app, entry: 'app.mjs', css: ['style.css'], params: { title: 'PARAM_MARKER_93' } })).unchanged, true);
+  // The host holds ciphertext only: no file, path or param of the release in anything it stores
+  assert.ok(owner.app.session.authority.latest().registers.bindings.has(releasesTopic('app')));
+  assert.ok(host.serviceStore.seen.size > 0);
+  for (const plain of ['SECRET_UI_MARKER', 'style.css', 'main{color:red}', 'PARAM_MARKER_93']) assert.equal(await host.serviceStore.holds(plain), false, plain);
+  // A guest account's device (a writer in the page group) lists and opens the release
+  const guest = await open('acct:guest');
+  await owner.app.sync();
+  await guest.app.sync();
+  const guestExt = privateReleaseExtensions(guest.app);
+  const listed = guestExt.methods['privatePub.list']().publicationsByGroup;
+  assert.deepEqual(Object.keys(listed), ['default']);
+  const record = listed.default.branches.main.current;
+  assert.equal(record.treeRoot, published.treeRoot);
+  const opened = await guestExt.methods['privatePub.open']({ release: record });
+  assert.deepEqual(opened.files.map(f => f.path).sort(), ['app.html', 'app.mjs', 'style.css']);
+  assert.equal(new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes), '<main id="secret">SECRET_UI_MARKER</main>');
+  assert.deepEqual(opened.lazy.map(f => f.path), ['large.bin']);
+  assert.deepEqual(opened.params, { title: 'PARAM_MARKER_93' });
+  const lazy = await guestExt.methods['privatePub.readFile']({ release: record, path: 'large.bin' });
+  assert.equal(lazy.bytes.byteLength, big.byteLength);
+  // A reader cannot open a forged or malformed release, nor publish
+  // A record the device does not hold must still rebuild its treeRoot from its files
+  await assert.rejects(guestExt.methods['privatePub.open']({ release: { ...record, treeRoot: `cas:sha256-${'0'.repeat(64)}` } }), { code: 'private_release_tree_mismatch' });
+  await assert.rejects(guestExt.methods['privatePub.open']({ release: { treeRoot: 'x', files: [] } }), { code: 'private_release_unknown' });
+  await assert.rejects(guestExt.methods['privatePub.publish']({ files: app, entry: 'app.mjs' }), { code: 'private_release_bind_required' });
+  // A confidential branch for the owner-only group: the guest never sees it
+  const secret = await ext.methods['privatePub.publish']({ files: [{ path: 'index.html', bytes: text('ONLY_THE_OWNER') }], entry: 'index.html', group: 'journal', branch: 'supervisor' });
+  assert.equal(secret.group, owner.app.groupOfTopic('journal'));
+  for (const plain of ['ONLY_THE_OWNER', 'supervisor']) assert.equal(await host.serviceStore.holds(plain), false, plain);
+  await owner.app.sync();
+  await guest.app.sync();
+  assert.deepEqual(Object.keys(ext.methods['privatePub.list']().publicationsByGroup).sort(), ['default', secret.group].sort());
+  assert.deepEqual(Object.keys(guestExt.methods['privatePub.list']().publicationsByGroup), ['default']);
+  // A second device of the owner opens both
+  const again = await open('acct:owner');
+  await owner.app.sync();
+  await again.app.sync();
+  const both = privateReleaseExtensions(again.app).methods['privatePub.list']().publicationsByGroup;
+  const supervisor = both[secret.group].branches.supervisor.current;
+  const read = await privateReleaseExtensions(again.app).methods['privatePub.open']({ release: supervisor });
+  assert.equal(new TextDecoder().decode(read.files[0].bytes), 'ONLY_THE_OWNER');
+  for (const s of [again, guest, owner]) await s.app.close();
+});
+
+test('a private page rolls back to an earlier private release through the owner extensions, keeping its bytes', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const ext = privateReleaseExtensions(owner.app);
+  const session = { extensions: { call: async (name, args) => ext.methods[name](...args) } };
+  const text = value => new TextEncoder().encode(value);
+  await ext.methods['privatePub.publish']({ files: [{ path: 'app.html', bytes: text('<title>First</title>'), type: 'text/html' }], entry: 'app.html' });
+  const original = ext.methods['privatePub.list']().publicationsByGroup.default.branches.main.current;
+  await ext.methods['privatePub.publish']({ files: [{ path: 'app.html', bytes: text('<title>Second</title>'), type: 'text/html' }], entry: 'app.html' });
+  const restored = await rollbackToRelease(session, original, { encrypted: true });
+  assert.equal(restored.rolledBack, true);
+  assert.equal(restored.revision, 3);
+  assert.equal(restored.treeRoot, original.treeRoot);
+  const current = ext.methods['privatePub.list']().publicationsByGroup.default.branches.main.current;
+  const opened = await ext.methods['privatePub.open']({ release: current });
+  assert.equal(new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes), '<title>First</title>');
+  await owner.app.close();
+});
+
+test('branch rules on the log: an administrator restricts a branch to an invite and routes it there in one fact; a writer cannot', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const open = account => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+  const owner = await open('acct:owner');
+  const ext = branchExtensions(owner.app);
+  const inviteId = 'a'.repeat(64);
+  const routed = await ext.methods['branches.inviteRoute']({ branch: 'supervisor', inviteId, restricted: true, hidden: true });
+  assert.deepEqual(routed, { branch: 'supervisor', readLinkToken: `invite:${inviteId}`, restricted: true, hidden: true });
+  const listed = await ext.methods['branches.list']();
+  assert.equal(listed.defaultBranch, 'main');
+  assert.deepEqual(listed.routes, { [`invite:${inviteId}`]: 'supervisor' });
+  assert.deepEqual(listed.branches, [{ name: 'supervisor', policy: { read: { mode: 'restricted', links: [`invite:${inviteId}`], hidden: true } } }]);
+  // A second invite adds to the readers; the default route and a policy's removal
+  await ext.methods['branches.inviteRoute']({ branch: 'supervisor', inviteId: 'b'.repeat(64), restricted: true });
+  assert.deepEqual((await ext.methods['branches.list']()).branches[0].policy.read.links, [`invite:${inviteId}`, `invite:${'b'.repeat(64)}`]);
+  await ext.methods['branches.route']('default', 'supervisor');
+  assert.equal((await ext.methods['branches.list']()).defaultBranch, 'supervisor');
+  await assert.rejects(ext.methods['branches.setPolicy']('eng', { kind: 'shared', write: { mode: 'restricted' }, read: { mode: 'all' } }), { code: 'branch_write_policy_unported' });
+  await assert.rejects(ext.methods['branches.route']('nobody', 'eng'), { code: 'route_key_invalid' });
+  // A writer reads the rules and cannot change them
+  const guest = await open('acct:guest');
+  await guest.app.sync();
+  const guestExt = branchExtensions(guest.app);
+  assert.equal((await guestExt.methods['branches.list']()).branches[0].name, 'supervisor');
+  await assert.rejects(guestExt.methods['branches.setPolicy']('supervisor', null), { code: 'branch_admin_required' });
+  await ext.methods['branches.setPolicy']('supervisor', null);
+  assert.deepEqual((await ext.methods['branches.list']()).branches, []);
+  for (const s of [owner, guest]) await s.app.close();
 });
 
 test('paranoid mode: a signed-in device waits until an administrator approves it; the owner grant sets what owner devices get', { timeout: 120_000 }, async () => {

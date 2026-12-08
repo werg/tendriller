@@ -13,7 +13,6 @@
 import { replayUpstreamRelease, bindUpstreamDescriptor, assertUpstreamApplicable } from './upstream-proof.mjs';
 import { createCrossLogWatcher } from '@chronolog/peer-session/browser';
 import { preparePublication, publicationFileHash } from './publication.mjs';
-import { openPrivateRelease, publishPrivateRelease } from './private-publication.mjs';
 import { createSourceRepo, redactGitRemoteUrl } from '../contract/source.mjs';
 
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
@@ -22,13 +21,6 @@ const HEX64_RE = /^[0-9a-f]{64}$/u;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const canonical=value=>JSON.stringify(value,(_key,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])):v);
-
-async function privateMirror(pageBaseUrl,fetcher,signal){
-  if(!pageBaseUrl)return undefined;
-  const {createCasMirrorClient}=await import('@chronolog/peer-session/mirror');
-  const base=new URL('_tendril',pageBaseUrl.endsWith('/')?pageBaseUrl:pageBaseUrl+'/').href;
-  return createCasMirrorClient(base,{fetch:(url,init)=>fetcher(url,{...init,credentials:'same-origin',...(signal?{signal}:{})})});
-}
 
 const fail = (code, message, detail = {}) => Object.assign(new Error(message), { code, ...detail });
 
@@ -660,14 +652,8 @@ export async function applyFastForwardUpgrade(session, inspection, {
   };
 
   if (encrypted) {
-    const published = await publishPrivateRelease(session, {
-      files: entries,
-      entry: remote.entry || 'index.html',
-      group,
-      branch,
-      mirror:await privateMirror(pageBaseUrl,fetcher,signal),
-      ...(remote.derivation ? { derivation: remote.derivation } : {}),
-    });
+    // The page's owner seals the files as the group's private content (private releases carry no provenance claim yet)
+    const published = await session.extensions.call('privatePub.publish', [{ files: entries, entry: remote.entry || 'index.html', group, branch }], { timeoutMs: 300_000 });
     return finishWithWatchdog({
       upgraded: true,
       mode: 'encrypted',
@@ -863,9 +849,11 @@ export async function rollbackToRelease(session, target, {
 } = {}) {
   if (!target?.treeRoot) throw fail('ROLLBACK_TARGET_INVALID', 'A rollback target with a verified treeRoot is required.');
   if (encrypted) {
-    const opened=await openPrivateRelease(session,target,{signal,eagerBytes:Infinity});
-    const files=[...opened.files].map(([path,file])=>({path,bytes:file.bytes,type:file.type}));
-    const result=await publishPrivateRelease(session,{files,entry:opened.entry,css:opened.css,params:opened.params,group,branch,mirror:await privateMirror(pageBaseUrl,fetcher,signal)});
+    const opened = await session.extensions.call('privatePub.open', [{ release: target }]);
+    const files = [...opened.files];
+    for (const lazy of opened.lazy ?? []) files.push(await session.extensions.call('privatePub.readFile', [{ release: target, path: lazy.path }]));
+    const result = await session.extensions.call('privatePub.publish', [{ files: files.map(f => ({ path: f.path, bytes: f.bytes, type: f.type })),
+      entry: opened.entry, css: opened.css, params: opened.params, group, branch }], { timeoutMs: 300_000 });
     if(appId)clearUpgradeWatchdog(appId,storage);
     return {rolledBack:true,mode:'encrypted',branch,treeRoot:result.treeRoot,revision:result.revision};
   }

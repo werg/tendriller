@@ -13,7 +13,7 @@ import { bytesToHex, type JsonValue } from '@chronolog/authority';
 import {
   controlCan, decodeOperationCore, decodeSignedOperation, evaluateBranchRead, genesisLogId,
   isControlTopic, operationIdDigest, resolveBranchForPrincipal, verifySignedOperation,
-  type BlindHostControlResult, type BranchAdmission, type BranchAdmissionMemberLike, type BranchReadPrincipal, type KernelOperationInput, type LogGenesis, type SignedOperation,
+  type BlindHostControlResult, type BranchAdmission, type BranchAdmissionMemberLike, type BranchReadPrincipal, type BranchPolicyLike, type KernelOperationInput, type LogGenesis, type SignedOperation,
 } from '@chronolog/peer-session/kernel';
 import { authorityRecordBytes, type AuthorityRecord } from '../../../contract/authority.mjs';
 import { currentPrincipal, localAgentGrant, type Principal } from '../access';
@@ -31,6 +31,35 @@ export interface ControlState {
   /** Upstream `replayBlindHostControl()` result, unchanged. */
   readonly control: BlindHostControlResult;
 }
+
+/**
+ * A page log's branches as branch policy reads them (`server/src/log-service.ts` `logBranchState`):
+ * each released branch with its `branch_policy`, the participant routes, the `default` route's
+ * branch, and the log's members and administrators.
+ */
+export interface LogBranchState {
+  readonly kind: 'log';
+  readonly pub: BranchView;
+  readonly admission: BranchAdmission;
+  /** The device keys an account holds on the log. */
+  accountKeys(accountId: string): string[];
+}
+
+/** Branches, routes and the default branch, as branch policy reads them. */
+export interface BranchView {
+  readonly defaultBranch: string;
+  readonly branches: Readonly<Record<string, { readonly policy?: BranchPolicyLike }>>;
+  readonly routes: Readonly<Record<string, string>>;
+}
+
+/** Where a page's branch rules come from: the page log, or the old control state. */
+export type BranchSource = ControlState | LogBranchState;
+const isLogSource = (state: BranchSource): state is LogBranchState => (state as LogBranchState).kind === 'log';
+/** A branch source's branches, routes and default branch. */
+export function branchesOf(state: BranchSource): BranchView {
+  return isLogSource(state) ? state.pub : publicationsBranches(state);
+}
+const admissionOf = (state: BranchSource, nowMs: number): BranchAdmission => isLogSource(state) ? state.admission : controlBranchAdmission(state, nowMs);
 
 export interface ControlMember {
   readonly publicKey: string;
@@ -426,10 +455,10 @@ export function mayUploadPublicationContent(state: ControlState, key: string, no
   return Object.values(publicationsBranches(state).branches).some(entry => entry.policy?.write?.mode === 'restricted');
 }
 
-function branchPrincipalOf(t: Tendril, current: Principal): BranchReadPrincipal {
+function branchPrincipalOf(t: Tendril, current: Principal, state: BranchSource | null = null): BranchReadPrincipal {
   const ownerAccount = t.db.get<string | null>('owner_account', null);
-  const keys = principalKeys(t, current);
   const accountId = current.kind === 'page' ? current.accountId : null;
+  const keys = state && isLogSource(state) ? (accountId ? state.accountKeys(accountId) : []) : principalKeys(t, current);
   const linkId = current.kind === 'page' ? current.linkId : null;
   const inviteIds: string[] = [];
   if (linkId) {
@@ -453,14 +482,14 @@ function branchPrincipalOf(t: Tendril, current: Principal): BranchReadPrincipal 
 /** Whether `principal` (or an anonymous visitor when `principal === null`) may read/load published branch `branch`. */
 export function canReadBranch(
   t: Tendril,
-  state: ControlState | null,
+  state: BranchSource | null,
   principal: Principal | null,
   branch: string,
 ): { allowed: boolean; hidden: boolean } {
   const current = principal ? currentPrincipal(t, principal) : null;
   if (principal && !current) return { allowed: false, hidden: false };
   if (!state) return { allowed: true, hidden: false };
-  const pub = publicationsBranches(state);
+  const pub = branchesOf(state);
   // Pre-genesis bootstrap publication: genesis was initialized before any on-log `$publications`
   // release was published. While `!publications_managed`, the default branch still serves the
   // pre-genesis bootstrap version (`current > 0`), so allow already-admitted principals to read it.
@@ -472,8 +501,8 @@ export function canReadBranch(
   ) {
     return { allowed: true, hidden: false };
   }
-  const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current) : { isAnonymous: true };
-  return evaluateBranchRead(pub, branch, bp, controlBranchAdmission(state, t.now()));
+  const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current, state) : { isAnonymous: true };
+  return evaluateBranchRead(pub, branch, bp, admissionOf(state, t.now()));
 }
 
 /**
@@ -481,14 +510,14 @@ export function canReadBranch(
  * `$publications` reducer (`account:<id>` -> `pk:<hex>` -> `invite:<inviteId>` -> `link:<linkId>`
  * -> personal branch owned by `accountId` -> global `defaultBranch`, or `null` when denied).
  */
-export function resolveParticipantBranch(t: Tendril, state: ControlState | null, principal: Principal | null): { branch: string | null; defaultBranch: string; personalized: boolean } {
+export function resolveParticipantBranch(t: Tendril, state: BranchSource | null, principal: Principal | null): { branch: string | null; defaultBranch: string; personalized: boolean } {
   if (!state) return { branch: t.db.get<string>('default_branch', 'main'), defaultBranch: t.db.get<string>('default_branch', 'main'), personalized: false };
   const current = principal ? currentPrincipal(t, principal) : null;
-  const pub = publicationsBranches(state);
+  const pub = branchesOf(state);
   if (principal && !current) return { branch: null, defaultBranch: pub.defaultBranch, personalized: false };
   const availableBranches = new Set(t.db.all<{ branch: string }>('SELECT branch FROM branch_versions').map(r => r.branch));
-  const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current) : { isAnonymous: true };
-  const resolved = resolveBranchForPrincipal(pub, bp, controlBranchAdmission(state, t.now()), availableBranches);
+  const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current, state) : { isAnonymous: true };
+  const resolved = resolveBranchForPrincipal(pub, bp, admissionOf(state, t.now()), availableBranches);
   return { branch: resolved.branch, defaultBranch: resolved.defaultBranch, personalized: resolved.personalized };
 }
 
@@ -498,11 +527,11 @@ export type BranchDeliveryDecision =
 
 function evaluateBranchDeliveryForPrincipal(
   t: Tendril,
-  state: ControlState | null,
+  state: BranchSource | null,
   bp: BranchReadPrincipal,
   requestedBranch?: string | null,
 ): BranchDeliveryDecision {
-  const defBranch = state ? publicationsBranches(state).defaultBranch : t.db.get<string>('default_branch', 'main');
+  const defBranch = state ? branchesOf(state).defaultBranch : t.db.get<string>('default_branch', 'main');
   const deny = (branch: string | null, hidden: boolean): BranchDeliveryDecision => ({
     allowed: false,
     branch,
@@ -516,8 +545,8 @@ function evaluateBranchDeliveryForPrincipal(
     const branch = requestedBranch || defBranch;
     return { allowed: true, branch, defaultBranch: defBranch, personalized: branch !== defBranch };
   }
-  const pub = publicationsBranches(state);
-  const admission = controlBranchAdmission(state, t.now());
+  const pub = branchesOf(state);
+  const admission = admissionOf(state, t.now());
   const readAllowed = (branch: string): { allowed: boolean; hidden: boolean } => {
     if (
       !Object.hasOwn(pub.branches, branch)
@@ -553,29 +582,29 @@ function evaluateBranchDeliveryForPrincipal(
  */
 export function resolveBranchDelivery(
   t: Tendril,
-  state: ControlState | null,
+  state: BranchSource | null,
   principal: Principal | null,
   requestedBranch?: string | null,
 ): BranchDeliveryDecision {
   const current = principal ? currentPrincipal(t, principal) : null;
   if (principal && !current) {
-    const defBranch = state ? publicationsBranches(state).defaultBranch : t.db.get<string>('default_branch', 'main');
+    const defBranch = state ? branchesOf(state).defaultBranch : t.db.get<string>('default_branch', 'main');
     return { allowed: false, branch: requestedBranch ?? null, defaultBranch: defBranch, hidden: false, status: 403, code: 'branch_forbidden', message: 'You do not have access to this branch' };
   }
-  const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current) : { isAnonymous: true };
+  const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current, state) : { isAnonymous: true };
   return evaluateBranchDeliveryForPrincipal(t, state, bp, requestedBranch);
 }
 
 /** Branch-delivery decision for an authenticated account RPC (such as `/remix-source`). */
 export function resolveBranchDeliveryForAccount(
   t: Tendril,
-  state: ControlState | null,
+  state: BranchSource | null,
   accountId: string,
   requestedBranch?: string | null,
 ): BranchDeliveryDecision {
   const ownerAccount = t.db.get<string | null>('owner_account', null);
   const isOwner = Boolean(accountId && accountId === ownerAccount);
-  const keys = accountId
+  const keys = state && isLogSource(state) ? state.accountKeys(accountId) : accountId
     ? t.db.all<{ public_key: string }>('SELECT public_key FROM member_accounts WHERE account_id = ?', accountId).map(r => r.public_key)
     : [];
   const inviteIds = accountId

@@ -9,6 +9,8 @@ import { IndexedDbBytesStore, QuickJsSandbox, createSqliteCasDriver, perfCounter
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { forkExtensions } from '@tendriller/core/log-forks';
+import { privateReleaseExtensions } from '@tendriller/core/private-publication';
+import { branchExtensions } from '@tendriller/core/publication';
 import { receiveForkSeed } from '@tendriller/core/browser-forks';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { mark, span } from '@tendriller/core/timeline';
@@ -136,8 +138,8 @@ export function servePageWorker({
             // prepared the page, the owner's account its own)
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
             const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
-            const forks = forkExtensions(opened.app, { configuration, sqliteDriver });
-            const owned = { ...page, methods: { ...page.methods, ...forks.methods }, access: { ...page.access, ...forks.access } };
+            const forks = forkExtensions(opened.app, { configuration, sqliteDriver }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
+            const owned = { ...page, methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access } };
             // A template's own owner methods (Home's recovery), beside the page's
             const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration }) : null;
             return {

@@ -772,7 +772,7 @@ async function readSessionPrivacyMeta(session) {
   }
   if (typeof session?.extensions?.call === 'function') {
     try {
-      const meta = await session.extensions.call('source.meta', []);
+      const meta = await session.extensions.call('privatePub.meta', []);
       if (meta && typeof meta === 'object') {
         if (typeof meta.privateLog === 'boolean') return { privateLog: meta.privateLog, paranoid: Boolean(meta.paranoid) };
       }
@@ -854,8 +854,8 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
     publication: plan.publication ?? {},
     paranoid,
   });
-  const existing = (await session.query('$publications', { branch: 'main' }))?.value;
-  const hasPublicShell = Boolean(existing?.current?.files?.some(f => f.path === 'shell.mjs'));
+  const releases = await session.releases().catch(() => ({}));
+  const hasPublicShell = Boolean(releases?.main?.files && Object.hasOwn(releases.main.files, 'shell.mjs'));
   // Confidential branch names stay in the encrypted log. The public shell is always on main.
   const publishPublicShell = !skipPublicShell && (branch === 'main' || !hasPublicShell);
   if (publishPublicShell) await writePageOutput(plan.source.output, built.publicFiles);

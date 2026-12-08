@@ -45,7 +45,7 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
-import { checkLogInvite, pageLogId, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, isLogSignalSocket } from './log-service';
+import { checkLogInvite, logBranchState, pageLogId, readBranchSource, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, isLogSignalSocket } from './log-service';
 import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -806,8 +806,7 @@ export class Tendril extends DurableObject<Env> {
     if (!requester || (requester !== owner && !openReaders)) {
       throw new HttpError(403, "forbidden", "Only the owner (or any signed-in user on a public page) can copy this page.");
     }
-    const control = await readControlState(this);
-    const delivery = resolveBranchDeliveryForAccount(this, control, requester, null);
+    const delivery = resolveBranchDeliveryForAccount(this, await readBranchSource(this), requester, null);
     if (!delivery.allowed) {
       throw new HttpError(delivery.status, delivery.code, delivery.message);
     }
@@ -1046,8 +1045,10 @@ export class Tendril extends DurableObject<Env> {
       const control = await readControlState(this);
       // Only a finalized release's files may be cached as immutable (files.ts `pinnedAssetResponse`).
       const finalized = control !== null && versionFinalized(this, control, version);
-      if (pinnedGrant) return json({ grant: control && isParanoid(control) ? null : pinnedPublicationGrant(this, version, principal.role, finalized, control, principal) });
-      return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role, finalized, control, principal));
+      // A page log's branch read policies, else the control state's
+      const branches = control ?? await logBranchState(this);
+      if (pinnedGrant) return json({ grant: control && isParanoid(control) ? null : pinnedPublicationGrant(this, version, principal.role, finalized, branches, principal) });
+      return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role, finalized, branches, principal));
     }
     if (url.pathname === "/claim/session" && req.method === "POST") {
       const b = await readJson(req, 4096);

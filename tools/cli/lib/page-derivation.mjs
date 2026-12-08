@@ -334,6 +334,9 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
           return { path: args.path, namespace: 'vfs' };
         }
         const key = `${args.importer}\0${args.path}`;
+        // A Node built-in a dependency imports dynamically (Chronolog's WASI process isolation,
+        // guarded by try/catch) stays an import the browser never runs
+        if (args.kind === 'dynamic-import' && args.path.startsWith('node:')) { resolutions[key] = null; return { path: args.path, external: true }; }
         let abs = null;
         if (/^@tendriller\/kit(?:\/|$)/u.test(args.path)) {
           abs = kitCandidates(args.path).find(candidate => existsSync(candidate)) ?? null;

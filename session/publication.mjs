@@ -78,3 +78,83 @@ export async function publishSeededRelease(session, seeded, { operationId } = {}
     ...(operationId ? { operationId } : {}),
   });
 }
+
+const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
+const ROUTE_KEY = /^(?:account:.{1,256}|pk:[0-9a-f]{64,4096}|invite:[0-9a-f]{32,64}|link:.{1,256})$/u;
+const branchFailure = (code, message = code) => Object.assign(Error(message), { code });
+
+/**
+ * A branch read policy as the page log keeps it (`branch_policy`): `kind`, `owner` and `read`.
+ * Who may publish a branch is the log's `bind` capability, so a write policy other than the
+ * default is refused (`branch_write_policy_unported`); labels and descriptions are not kept.
+ */
+export function logBranchPolicy(policy) {
+  if (policy === null) return null;
+  if (!policy || typeof policy !== 'object') throw branchFailure('branch_policy_invalid', 'A branch policy is an object with a read rule.');
+  const write = policy.write?.mode;
+  if (write !== undefined && write !== 'publishers' && !(policy.kind === 'personal' && write === 'restricted'))
+    throw branchFailure('branch_write_policy_unported', 'On the page log, whoever holds the bind capability publishes every branch; branch write rules are not available.');
+  const read = policy.read ?? { mode: 'all' };
+  return {
+    ...(policy.kind === 'personal' ? { kind: 'personal' } : {}),
+    ...(policy.owner ? { owner: policy.owner } : {}),
+    read: Object.fromEntries(['mode', 'accounts', 'keys', 'links', 'groups', 'hidden'].filter(k => read[k] !== undefined).map(k => [k, read[k]])),
+  };
+}
+
+/** The page log's branches: released branches, read policies, participant routes and the default branch. */
+export function readLogBranches(app) {
+  const routes = app.routes();
+  const releases = app.releases();
+  const policies = app.branchPolicies?.() ?? {};
+  const names = [...new Set([...Object.keys(releases), ...Object.keys(policies)])].sort();
+  return {
+    defaultBranch: routes.default ?? 'main',
+    branches: names.map(name => ({ name, ...(releases[name] ? { treeRoot: releases[name].treeRoot } : {}), policy: policies[name] ?? { read: { mode: 'all' } } })),
+    routes: Object.fromEntries(Object.entries(routes).filter(([key]) => key !== 'default')),
+  };
+}
+
+async function submitBranchFacts(app, assertions) {
+  if (!app.can('admin')) throw branchFailure('branch_admin_required', 'Only a page administrator sets who reads a branch or where participants land.');
+  const res = await app.session.submitAuthority(assertions);
+  if (!res.ok) throw branchFailure(res.code ?? 'branch_rejected', `${res.code}: ${res.reason ?? ''}`);
+  return res;
+}
+
+/**
+ * Owner extensions for a page log's branches (`branches.*`), served by the page Worker and the
+ * agent program: list them, set a read policy, route a participant or the default, and restrict a
+ * branch to one invite while routing it there in the same authority fact.
+ */
+export function branchExtensions(app) {
+  const name = branch => { if (typeof branch !== 'string' || !BRANCH_NAME.test(branch)) throw branchFailure('branch_name_invalid'); return branch; };
+  const methods = {
+    'branches.list': async () => readLogBranches(app),
+    'branches.setPolicy': async (branch, policy) => {
+      const value = logBranchPolicy(policy);
+      await submitBranchFacts(app, [{ relation: 'branch_policy', branch: name(branch), policy: value }]);
+      return { branch, policy: value };
+    },
+    'branches.route': async (key, branch) => {
+      if (key !== 'default' && (typeof key !== 'string' || !ROUTE_KEY.test(key))) throw branchFailure('route_key_invalid', 'Route account:<id>, pk:<key>, invite:<id>, link:<id> or default.');
+      await submitBranchFacts(app, [{ relation: 'route', key, branch: branch === null ? null : name(branch) }]);
+      return { key, branch };
+    },
+    /** `{ branch, inviteId, restricted?, hidden? }`: route the invite to the branch, and restrict the branch's reads to it. */
+    'branches.inviteRoute': async ({ branch, inviteId, restricted = false, hidden = false } = {}) => {
+      if (typeof inviteId !== 'string' || !/^[0-9a-f]{32,64}$/u.test(inviteId)) throw branchFailure('invite_id_invalid');
+      const token = `invite:${inviteId}`;
+      const assertions = [{ relation: 'route', key: token, branch: name(branch) }];
+      if (restricted || hidden) {
+        const current = (app.branchPolicies?.() ?? {})[branch]?.read ?? { mode: 'all' };
+        const read = { ...current, mode: 'restricted', links: [...new Set([...(current.links ?? []), token])], ...(hidden ? { hidden: true } : {}) };
+        const prior = (app.branchPolicies?.() ?? {})[branch] ?? {};
+        assertions.unshift({ relation: 'branch_policy', branch, policy: { ...prior, read } });
+      }
+      await submitBranchFacts(app, assertions);
+      return { branch, readLinkToken: token, ...(restricted || hidden ? { restricted: true, hidden: Boolean(hidden) } : {}) };
+    },
+  };
+  return { methods, access: { 'branches.list': 'read', 'branches.setPolicy': 'write', 'branches.route': 'write', 'branches.inviteRoute': 'write' } };
+}

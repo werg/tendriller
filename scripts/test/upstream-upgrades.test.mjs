@@ -555,16 +555,3 @@ test('restore checks acceptance, uploads operation.id, and keeps recovery availa
   assert.deepEqual(requested,{method:'publication.publicOp',args:['b'.repeat(64)]});
 });
 
-test('private restore uses the real private publication path and preserves verified file bytes',async t=>{
-  const {publishPrivateRelease,openPrivateRelease}=await import('../../session/private-publication.mjs');
-  const world=await upstreamProofWorld(t,{privateLog:true}),session=world.session;
-  await publishPrivateRelease(session,{files:[{path:'app.html',bytes:enc('<title>First</title>'),type:'text/html'}],entry:'app.html'});
-  const original=session.topic('chronolog.publications.default').branches.main.current;
-  await publishPrivateRelease(session,{files:[{path:'app.html',bytes:enc('<title>Second</title>'),type:'text/html'}],entry:'app.html'});
-  const restored=await rollbackToRelease(session,original,{encrypted:true});
-  assert.equal(restored.rolledBack,true);
-  const current=session.topic('chronolog.publications.default').branches.main.current;
-  const opened=await openPrivateRelease(session,current,{eagerBytes:Infinity});
-  assert.equal(new TextDecoder().decode(opened.files.get('app.html').bytes),'<title>First</title>');
-  assert.ok(Object.values(session.topic('$publications').retained).length>0);
-});

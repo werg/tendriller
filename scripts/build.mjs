@@ -301,6 +301,17 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
   });
 }
 
+// The Worker has no Node built-ins. A dependency's guarded dynamic `import("node:…")` (Chronolog's
+// WASI process isolation, which falls back in-process when it fails) loads a module that throws, so
+// the Worker bundle names no `node:` module and the dependency takes its fallback.
+const noNodeDynamicImports = { name: 'no-node-dynamic-imports', setup(builder) {
+  builder.onResolve({ filter: /^node:/ }, args => args.kind === 'dynamic-import' ? { path: args.path, namespace: 'no-node' } : undefined);
+  builder.onLoad({ filter: /.*/, namespace: 'no-node' }, args => ({
+    contents: `throw Object.assign(new Error(${JSON.stringify(`${args.path} is not available in the Worker`)}), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });`,
+    loader: 'js',
+  }));
+} };
+
 async function buildEngine() {
   mkdirSync(join(dist, "engine"), { recursive: true });
   const authorityRoot = join(root, 'node_modules/@chronolog/authority');
@@ -326,7 +337,7 @@ async function buildEngine() {
   const result = await build({
     entryPoints: [join(root, "server/src/index.ts")],
     outfile: join(dist, "engine/worker.mjs"),
-    plugins: [releaseIdentity, wasmBundlePlugin],
+    plugins: [releaseIdentity, wasmBundlePlugin, noNodeDynamicImports],
     bundle: true,
     platform: "browser",
     conditions: ["workerd", "worker", "browser", "import", "default"],

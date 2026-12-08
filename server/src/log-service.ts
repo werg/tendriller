@@ -31,6 +31,9 @@ import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
 import { deriveKeyringSeeds } from '../../contract/keyring.mjs';
 import type { Tendril } from './tendril';
+import type { BranchSource, LogBranchState } from './control/state';
+import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
+import { readControlState } from './control/replay';
 import { admitPageTraffic } from './traffic-budget';
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
 import { hostedLogAccounts, mirroredAgents } from './agent-grants';
@@ -240,6 +243,55 @@ export async function keyringPublicKey(secret: Uint8Array, logId: string): Promi
 /** The page's log, once it has one. */
 export function pageLogId(tendril: Tendril): string | null {
   return tendril.db.get<string | null>(LOG_KEY, null);
+}
+
+/**
+ * The page log's branches as branch policy reads them: each released branch with its read policy
+ * (`branch_policy`; none: everyone reads it), the participant routes, the `default` route's branch,
+ * and the log's members (administrators and owners administer every branch). Null before the page
+ * has a log.
+ */
+export async function logBranchState(tendril: Tendril): Promise<LogBranchState | null> {
+  const logId = pageLogId(tendril);
+  if (logId === null) return null;
+  const regs = await logServiceHost(tendril).service.authorityRegisters(logId);
+  const policies: ReadonlyMap<string, BranchPolicyLike> = (regs as { branchPolicies?: ReadonlyMap<string, BranchPolicyLike> }).branchPolicies ?? new Map();
+  const branches: Record<string, { policy?: BranchPolicyLike }> = {};
+  // Every branch the log released or set a policy for, and those the host serves (a bootstrap release)
+  const served = tendril.db.all<{ branch: string }>('SELECT DISTINCT branch FROM branch_versions').map(row => row.branch || 'main');
+  for (const name of new Set([...regs.releases.keys(), ...policies.keys(), ...served])) branches[name] = policies.has(name) ? { policy: policies.get(name) } : {};
+  const routes: Record<string, string> = {};
+  for (const [key, branch] of regs.routes) if (key !== 'default') routes[key] = branch;
+  const accountOf = (key: string): string | undefined => regs.accounts.get(key) ?? regs.settledJoins.get(key);
+  const roleOf = (key: string): string | undefined => {
+    if (regs.revoked.has(key)) return undefined;
+    const direct = regs.roles.get(key) ?? regs.openJoins.get(key);
+    if (direct !== undefined) return direct;
+    const account = regs.settledJoins.get(key);
+    const role = account === undefined ? undefined : regs.accountRoles.get(account);
+    return role === 'owner' ? (regs.ownerGrant ?? 'owner') : role;
+  };
+  const isMember = (key: string) => !regs.revoked.has(key) && (regs.roles.has(key) || regs.openJoins.has(key) || regs.settledJoins.has(key));
+  const record = (key: string) => {
+    const role = roleOf(key), accountId = accountOf(key);
+    return { publicKey: key, administrator: role === 'owner' || role === 'admin', ...(accountId ? { attested: { accountId } } : {}) };
+  };
+  const members = () => [...new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys()])].filter(isMember);
+  return {
+    kind: 'log',
+    pub: { defaultBranch: regs.routes.get('default') ?? tendril.db.get<string>('default_branch', 'main'), branches, routes },
+    admission: {
+      isAdministrator: key => { const role = roleOf(key); return role === 'owner' || role === 'admin'; },
+      member: key => (isMember(key) ? record(key) : undefined),
+      visit: visit => { for (const key of members()) if (visit(record(key), key)) return; },
+    },
+    accountKeys: accountId => members().filter(key => accountOf(key) === accountId),
+  };
+}
+
+/** A page's branch rules: the old control state's, else its log's (null before either exists). */
+export async function readBranchSource(tendril: Tendril): Promise<BranchSource | null> {
+  return (await readControlState(tendril)) ?? await logBranchState(tendril);
 }
 
 /** A granted agent's account on the page log: its devices join attested as it. */

@@ -123,8 +123,7 @@ test('knowledge template declared key groups (agents: false): owner personal mem
   }
 });
 
-// Private (encrypted) publications are not on the page log yet (docs/design/CUTOVER.md)
-test.fixme('encrypted private publication (--publication encrypted): zero-leak public shell decrypts in RAM, authors and survives reload', async ({ browser }) => {
+test('encrypted private publication (--publication encrypted): zero-leak public shell decrypts in RAM, authors and survives reload', async ({ browser }) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-encrypted-pub-');
   const pageIds: string[] = [];

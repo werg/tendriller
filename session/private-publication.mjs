@@ -1,29 +1,69 @@
-import { ciphertextNodes, uploadCiphertextNodes } from './ciphertext-mirror.mjs';
-// Private releases of a private page: a key group's encrypted `chronolog.publications.<group>`.
+// Private releases of a private page, on its log.
 //
-// A private release is an ordinary Chronolog release (`chronolog/publications:signedReleases`,
-// bound there with `config: { contentGroup }`) whose files are that group's private content:
+// A private page's public release (the log's `release` register for `main`) is only the generic
+// Tendriller boot shell, Worker and shared runtime chunks. The page's own app (its HTML, modules,
+// CSS, private params and assets) is a private release of a key group:
 //
-// - every file is `content.put(bytes, { visibility: 'private', group, deduplicate: true })`:
-//   convergent ciphertext chunks plus an `chronolog-enc-blob/v1` manifest, public-partition CAS
-//   nodes no one without the group's epoch key can read. `files[].content` names it.
-// - `treeRoot` is the release as a `chronolog-tree/v1` of path -> `cas:sha256-<content id>`;
-//   members rebuild it from `files` (paths are names, so the tree node is never stored publicly).
-// - `tendril-release.json` (one more private file) carries what the boot shell needs beside the
-//   files: the CSS list, the private template params and the host retention key.
-// - the host keeps the ciphertext only because public `$publications` names its manifests in a
-//   `retain` set under an opaque random key (no paths, branch names or plaintext); the agent
-//   program's release retainer keeps every retained release recoverable from peers.
+// - every file is the group's private content (`app.content.put(bytes, { visibility: 'private',
+//   group })`): sealed under the group's epoch key, its ciphertext published to the log service as
+//   public CAS nodes no one without the key can read. `files[].content` names it.
+// - the release record (paths, hashes, the content references, entry, CSS and params) is the
+//   state of the domain's encrypted topic `tendriller.releases` (`tendriller.releases.<domain>` for
+//   a declared group's domain), bound to the releases program below: only members of the group
+//   read it, so paths and branch names never reach the host.
+// - `treeRoot` is the release as a `chronolog-tree/v1` of path -> `cas:sha256-<content id>`; the
+//   loader mounts the decrypted files at `/_tendril/private/<treeRoot>/*`.
 //
-// Epoch keys never leave the session that holds them (the page Worker, the agent program).
+// The page Worker (and the agent program) serve `privatePub.*` (privateReleaseExtensions): the
+// loader lists and opens releases through them, and `tendril page publish` publishes through them.
+// Group keys never leave the session that holds them.
+import { contentImports } from './log-page.mjs';
 
-export const PRIVATE_RELEASE_META = 'tendril-release.json';
-export const PRIVATE_RELEASE_META_FORMAT = 'tendriller-private-release/v1';
-/** Files at most this big are opened with the release; larger ones on demand (`readFile`). */
+export const RELEASES_MODULE = 'tendriller/releases';
+/** Files at most this big are opened with the release; larger ones on demand (`privatePub.readFile`). */
 export const EAGER_FILE_BYTES = 512 * 1024;
+/** Most files in one private release. */
+export const PRIVATE_RELEASE_MAX_FILES = 4096;
 
 const HEX32 = /^[0-9a-f]{64}$/u;
+const BRANCH = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
 const fail = (code, message) => Object.assign(new Error(message), { code });
+
+/**
+ * The releases program: an administrator publishes (or unpublishes) a branch's private release.
+ * Its state is `{ branches: { [branch]: { current, revision } } }`.
+ */
+export const RELEASES_SOURCE = `const BRANCH = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const HEX = /^[0-9a-f]{64}$/;
+const validRelease = r => r && typeof r === 'object' && typeof r.entry === 'string' && typeof r.treeRoot === 'string'
+  && Array.isArray(r.files) && r.files.length > 0 && r.files.length <= 4096
+  && r.files.every(f => f && typeof f.path === 'string' && HEX.test(f.hash) && Number.isSafeInteger(f.size) && f.content && HEX.test(f.content.id));
+export default {
+  reduce(state, tx, ctx) {
+    if (!ctx.can('administrator')) return { ok: false, code: 'private_release_administrator' };
+    const input = tx.payload;
+    const current = state && typeof state === 'object' && state.branches ? state : { branches: {} };
+    if (!input || typeof input.branch !== 'string' || !BRANCH.test(input.branch)) return { ok: false, code: 'private_release_branch_invalid' };
+    const previous = current.branches[input.branch];
+    if (input.command === 'publish') {
+      if (!validRelease(input.release)) return { ok: false, code: 'private_release_invalid' };
+      const revision = (previous?.revision ?? 0) + 1;
+      return { ok: true, state: { ...current, branches: { ...current.branches, [input.branch]: { current: input.release, revision } } } };
+    }
+    if (input.command === 'unpublish') {
+      if (!previous) return { ok: false, code: 'private_release_branch_unknown' };
+      const branches = { ...current.branches };
+      delete branches[input.branch];
+      return { ok: true, state: { ...current, branches } };
+    }
+    return { ok: false, code: 'private_release_command_unknown' };
+  },
+  query(state) { return state; },
+};
+`;
+
+/** The encrypted topic holding a domain's private releases. */
+export const releasesTopic = domain => (domain === 'app' ? 'tendriller.releases' : `tendriller.releases.${domain}`);
 
 export async function sha256Hex(bytes) {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -33,12 +73,11 @@ export async function sha256Hex(bytes) {
   return hex;
 }
 
-const groupOf = group => {
-  if (group === undefined || group === null || group === '' || group === 'default') return 'default';
-  if (typeof group === 'string' && HEX32.test(group)) return group;
-  throw fail('private_release_group_invalid', `Private release group "${group}" must be "default" or a 64-hex key group id.`);
-};
-const contentGroupOf = content => (content && typeof content.group === 'string' ? content.group : 'default');
+function typeOf(path) {
+  const ext = path.split('.').at(-1);
+  return ({ html: 'text/html; charset=utf-8', mjs: 'text/javascript', js: 'text/javascript', json: 'application/json', wasm: 'application/wasm',
+    css: 'text/css', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', txt: 'text/plain; charset=utf-8' })[ext] ?? 'application/octet-stream';
+}
 
 /** `chronolog-tree/v1` root of a private release's files (path -> its content manifest). */
 export async function privateReleaseTreeRoot(files) {
@@ -52,243 +91,30 @@ export async function privateReleaseTreeRoot(files) {
   return `cas:sha256-${computeCasHash(node.bytes, node.links)}`;
 }
 
-/** The CAS roots (content manifest ids) a host keeps for `release`: what `retain` names. */
-export function privateReleaseRoots(release) {
-  return [...new Set((release?.files ?? []).map(f => f?.content?.id).filter(id => typeof id === 'string' && HEX32.test(id)))].sort();
-}
-
-function typeOf(path) {
-  const ext = path.split('.').at(-1);
-  return ({ html: 'text/html; charset=utf-8', mjs: 'text/javascript', js: 'text/javascript', json: 'application/json', wasm: 'application/wasm',
-    css: 'text/css', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', txt: 'text/plain; charset=utf-8' })[ext] ?? 'application/octet-stream';
-}
-
 /**
- * Encrypt `files` (`[{ path, bytes, type? }]`) as `group`'s private content in `session` and
- * return the `chronolog.publications.<group>` publish input plus the host retention request.
- * `retainKey` keeps the branch's retention slot across releases (a fresh random one otherwise).
+ * The private domains of a page log: `key` is `default` for the page's own domain, else the
+ * declared group's id; `group` is the domain's key group.
  */
-export async function preparePrivateRelease(session, { files, entry, css = [], params = {}, group = 'default', branch, derivation, runtime, signer, retainKey, expectedRevision, previous, signal } = {}) {
-  const resolvedGroup = groupOf(group);
-  if (typeof session?.content?.put !== 'function') throw fail('private_release_session_required', 'Sealing a private release needs a session that holds the group key.');
-  if (!Array.isArray(files) || files.length === 0) throw fail('private_release_invalid', 'A private release needs files.');
-  const key = typeof retainKey === 'string' && HEX32.test(retainKey) ? retainKey : await sha256Hex(crypto.getRandomValues(new Uint8Array(32)));
-  const meta = { format: PRIVATE_RELEASE_META_FORMAT, css: css.filter(c => typeof c === 'string'), params: params ?? {}, retainKey: key };
-  const all = [...files.filter(f => f.path !== PRIVATE_RELEASE_META), { path: PRIVATE_RELEASE_META, bytes: new TextEncoder().encode(JSON.stringify(meta)), type: 'application/json' }];
-  const entries = [];
-  for (const file of all.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) {
-    signal?.throwIfAborted();
-    const bytes = file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes);
-    entries.push({path:file.path, hash:await sha256Hex(bytes), size:bytes.byteLength, type:file.type ?? typeOf(file.path), bytes});
-  }
-  const sameFiles = entries.length === previous?.files.length && entries.every((file, i) => {
-    const old = previous.files[i];
-    return old.path === file.path && old.hash === file.hash && old.size === file.size && old.type === file.type;
-  });
-  const out = [];
-  if (sameFiles) out.push(...previous.files);
-  else {
-    const releaseKey = await sha256Hex(crypto.getRandomValues(new Uint8Array(32)));
-    for (const {bytes, ...file} of entries) {
-      const content = await session.content.put(bytes, { visibility:'private', durability:'peer-only', deduplicate:true,
-        releaseKey, mediaType:file.type, group:resolvedGroup, ...(signal ? {signal} : {}) });
-      if (content.releaseKey !== releaseKey || (out.length && out[0].content.epoch !== content.epoch)) {
-        throw fail('private_release_key_changed', 'The release key changed while encrypting files. Retry publication.');
-      }
-      out.push({...file,content});
-    }
-  }
-  const treeRoot = await privateReleaseTreeRoot(out);
-  let provenance = null;
-  if (derivation) {
-    const claimSigner = signer ?? session.device?.identity;
-    if (!claimSigner?.privateKey) throw fail('private_release_signer_required', 'Signing private release derivation provenance requires a signing identity.');
-    const { publicationProvenance } = await import('@chronolog/peer-session/kernel');
-    provenance = await publicationProvenance({ derivation, treeRoot, runtime: runtime ?? 'external' }, claimSigner);
-  }
-  const input = {
-    action: 'publish',
-    ...(branch ? { branch } : {}),
-    entry,
-    files: out,
-    ...(provenance ?? { treeRoot }),
-    ...(Number.isSafeInteger(expectedRevision) && expectedRevision >= 0 ? { expectedRevision } : {}),
-  };
-  return { input, retain: { key, roots: privateReleaseRoots(input), release: {id:out[0].content.releaseKey, group:resolvedGroup, epoch:out[0].content.epoch} } };
+function privateDomains(app) {
+  return (app.session.domains ?? [])
+    .filter(spec => typeof spec.label === 'string' && HEX32.test(spec.label))
+    .map(spec => ({ domain: spec.domain, group: spec.label, key: spec.isDefaultDomain ? 'default' : spec.label }));
 }
 
-/** The retention key a private release keeps in its metadata file, or null. */
-async function previousRetainKey(session, release) {
-  if (!release) return null;
-  const metaFile = release.files.find(f => f.path === PRIVATE_RELEASE_META);
-  if (!metaFile?.content) throw fail('private_release_metadata_missing', 'The selected private release has no retention metadata.');
-  const bytes = await session.content.get(metaFile.content, { expectedBytes: metaFile.size });
-  const meta = bytes instanceof Uint8Array ? JSON.parse(new TextDecoder().decode(bytes)) : null;
-  if (!HEX32.test(meta?.retainKey ?? '')) throw fail('private_release_metadata_invalid', 'The selected private release has an invalid retention key.');
-  return meta.retainKey;
-}
-
-async function retainRelease(session, key, roots, release) {
-  const submitted = await session.submit({
-    visibility: 'public',
-    awaitMaterialized: true,
-    updates: [{ topic: '$publications', input: { action: 'retain', key, roots, ...(release ? {release} : {}) } }],
-  });
-  const result = await submitted.materialized();
-  if (result.outcome !== 'accepted') {
-    throw fail(result.rejectionCode ?? 'private_retain_rejected', `Retention rejected (${result.rejectionCode ?? result.outcome})`);
+function domainFor(app, group = 'default') {
+  const domains = privateDomains(app);
+  const found = group === 'default' ? domains.find(d => d.key === 'default')
+    : domains.find(d => d.group === group || d.domain === `g-${group}`);
+  if (!found) {
+    if (!domains.length) throw fail('encrypted_publication_unsupported', 'Encrypted publication needs a private page.');
+    throw fail('group_unknown', `Key group "${group}" is not one of this page's groups.`);
   }
-  return submitted.id;
+  return found;
 }
 
 /**
- * Upload ciphertext before selecting a release. Use a separate retention slot while uploading
- * so rejected candidates cannot displace the current release or its history.
- */
-export async function publishPrivateRelease(session, { files, entry, css = [], params = {}, group = 'default', branch = 'main', derivation, runtime, signer, mirror, operationId, retainKey: requestedRetainKey, expectedRevision } = {}) {
-  if (requestedRetainKey !== undefined && !HEX32.test(requestedRetainKey)) throw fail('private_release_retention_invalid', 'A retained publication intent needs a 64-hex retention key.');
-  const resolvedGroup = groupOf(group);
-  const { controlFamilyTopic } = await import('@chronolog/peer-session');
-  const topic = controlFamilyTopic('publications', resolvedGroup);
-  const previous = (await session.query(topic, { branch }))?.value ?? null;
-  const prevRev = previous?.revision ?? 0;
-  if (expectedRevision !== undefined && expectedRevision !== prevRev) throw fail('revision_conflict', 'The branch changed while preparing its private release.');
-  const retainKey = await previousRetainKey(session, previous?.current) ?? requestedRetainKey;
-  const { input, retain } = await preparePrivateRelease(session, { files, entry, css, params, group: resolvedGroup, branch, derivation, runtime, signer, retainKey, previous:previous?.current, expectedRevision: prevRev });
-  const sameRelease = previous?.current?.treeRoot === input.treeRoot
-    && previous.current.entry === input.entry && (previous.current.derivation ?? undefined) === (input.derivation ?? undefined);
-  const remembered = sameRelease
-    ? (await session.query('$publications', {}))?.value?.retained?.[retain.key]?.sets?.at(-1)
-    : null;
-  const alreadyRetained = remembered?.length === retain.roots.length
-    && retain.roots.every((root, index) => root === remembered[index]);
-  const stagingKey = !alreadyRetained
-    ? (retainKey ? await sha256Hex(crypto.getRandomValues(new Uint8Array(32))) : retain.key)
-    : null;
-  let releaseMayBeCurrent = sameRelease;
-  let retentionFinalized = false;
-  let stagingOpId = null;
-  try {
-    if (stagingKey) {
-      stagingOpId = await retainRelease(session, stagingKey, retain.roots, retain.release);
-    }
-    if (mirror) await uploadCiphertextNodes(mirror, ciphertextNodes(session, retain.roots));
-    let opId = previous?.current?.opId;
-    if (!sameRelease) {
-      releaseMayBeCurrent = true;
-      const op = await session.submit({
-        ...(operationId ? { operationId } : {}),
-        awaitMaterialized: true,
-        updates: [{ topic, input }],
-      });
-      const outcome = await op.materialized();
-      if (outcome.outcome !== 'accepted') {
-        releaseMayBeCurrent = false;
-        throw fail(outcome.rejectionCode ?? 'private_publication_rejected', `Private release rejected (${outcome.rejectionCode ?? outcome.outcome})`);
-      }
-      opId = op.id;
-    }
-    let retainOpId = null;
-    if (!alreadyRetained) {
-      retainOpId = stagingKey === retain.key ? stagingOpId : await retainRelease(session, retain.key, retain.roots, retain.release);
-    }
-    retentionFinalized = true;
-    return { opId, retainOpId, revision: prevRev + Number(!sameRelease), treeRoot: input.treeRoot, retainKey: retain.key, roots: retain.roots, group: resolvedGroup, branch };
-  } finally {
-    // If activation may have succeeded but permanent retention failed, leave the ciphertext
-    // retained. No selected release should depend on a successful cleanup.
-    if (stagingKey && (!releaseMayBeCurrent || (retentionFinalized && stagingKey !== retain.key))) {
-      await retainRelease(session, stagingKey, null).catch(() => {});
-    }
-  }
-}
-
-/**
- * Open `release` (a `chronolog.publications.<group>` record) in a session holding its group key:
- * checks its `treeRoot` against its files, reads every file up to `EAGER_FILE_BYTES` (and the
- * meta file), each verified by its SHA-256, and reads larger files on demand.
- */
-export async function openPrivateRelease(session, release, { signal, eagerBytes = EAGER_FILE_BYTES } = {}) {
-  if (!release || !Array.isArray(release.files) || typeof release.entry !== 'string') throw fail('private_release_invalid', 'Expected a private release with files.');
-  if (release.treeRoot !== await privateReleaseTreeRoot(release.files)) throw fail('private_release_tree_mismatch', 'The release files do not rebuild its treeRoot.');
-  const byPath = new Map(release.files.map(f => [f.path, f]));
-  const cache = new Map();
-  const readFile = async path => {
-    if (cache.has(path)) return cache.get(path);
-    const file = byPath.get(path);
-    if (!file) return null;
-    const bytes = await session.content.get(file.content, { expectedBytes: file.size, cache: true, ...(signal ? { signal } : {}) });
-    if (!(bytes instanceof Uint8Array)) throw fail('private_content_missing', `Private file ${path} is not available yet.`);
-    if (bytes.byteLength !== file.size || await sha256Hex(bytes) !== file.hash) throw fail('private_content_mismatch', `Private file ${path} failed its integrity check.`);
-    const entry = { bytes, type: file.type, sha256: file.hash };
-    cache.set(path, entry);
-    return entry;
-  };
-  const files = new Map();
-  const eagerList = release.files.filter(file => file.path === PRIVATE_RELEASE_META || file.path === release.entry || file.path === 'app.html' || file.size <= eagerBytes);
-  const concurrency = Math.max(1, Math.min(4, eagerList.length));
-  let idx = 0;
-  await Promise.all(Array.from({ length: concurrency }, async () => {
-    while (idx < eagerList.length) {
-      const file = eagerList[idx++];
-      files.set(file.path, await readFile(file.path));
-    }
-  }));
-  let meta = {};
-  const metaEntry = files.get(PRIVATE_RELEASE_META);
-  if (metaEntry) {
-    try { meta = JSON.parse(new TextDecoder().decode(metaEntry.bytes)); } catch { throw fail('private_release_invalid', 'Unreadable private release metadata.'); }
-    files.delete(PRIVATE_RELEASE_META);
-    for (const path of Array.isArray(meta.css) ? meta.css : []) {
-      if (!files.has(path) && byPath.has(path)) files.set(path, await readFile(path));
-    }
-  }
-  return {
-    treeRoot: release.treeRoot,
-    group: contentGroupOf(release.files[0]?.content),
-    entry: release.entry,
-    css: Array.isArray(meta.css) ? meta.css : [],
-    params: meta.params && typeof meta.params === 'object' ? meta.params : {},
-    retainKey: typeof meta.retainKey === 'string' ? meta.retainKey : null,
-    files,
-    lazy: release.files.filter(f => f.path !== PRIVATE_RELEASE_META && !files.has(f.path)).map(f => ({ path: f.path, size: f.size, type: f.type })),
-    readFile,
-  };
-}
-
-/**
- * Collect decrypted `chronolog.publications.<group>` states across every key group the session
- * actually holds keys for (`default` plus any subgroups).
- *
- * A provisional snapshot adopted before on-log admission can carry encrypted publication metadata
- * for groups this device does not hold keys for yet; skipping groups where `hasKey(group)` is
- * false keeps the encrypted boot shell waiting for admission/key delivery instead of failing
- * immediately with `CONTENT_KEY_MISSING`.
- */
-export async function collectDecryptedPublications(session) {
-  const { controlFamilyTopic } = await import('@chronolog/peer-session');
-  const groups = new Set(['default']);
-  if (typeof session?.groups?.list === 'function') {
-    const listed = await Promise.resolve(session.groups.list()).catch(() => []);
-    for (const g of listed ?? []) if (typeof g === 'string') groups.add(g);
-  }
-  const publicationsByGroup = {};
-  for (const group of groups) {
-    if (typeof session?.groups?.hasKey === 'function') {
-      const held = await Promise.resolve(session.groups.hasKey(group)).catch(() => false);
-      if (!held) continue;
-    }
-    const state = await Promise.resolve(session?.topic?.(controlFamilyTopic('publications', group))).catch(() => null);
-    if (state && typeof state === 'object' && state.branches && Object.keys(state.branches).length > 0) {
-      publicationsByGroup[group] = state;
-    }
-  }
-  return publicationsByGroup;
-}
-
-/**
- * Pick the private release this participant sees, from every group's decrypted
- * `chronolog.publications.<group>` state the session holds (`{ [group]: state }`):
+ * Pick the private release this participant sees, from every group's decrypted releases state
+ * (`{ [group]: state }`):
  * 1. an explicit `#~<branch>` fragment;
  * 2. a route for `pk:<selfPublicKey>` (a non-default group's first);
  * 3. the newest release of a non-default group (members of a confidential group land on it);
@@ -324,77 +150,137 @@ export function resolveEncryptedBranch({ publicationsByGroup, selfPublicKey, fra
   return { ...(subgroup ?? def), available };
 }
 
-/** Every group this session holds a key for (`default` first). */
-function heldGroups(session) {
-  const out = new Set(['default']);
-  for (const g of session.groups?.list?.() ?? []) if (typeof g === 'string' && HEX32.test(g)) out.add(g);
-  return [...out];
+async function ensureReleasesBound(app, { domain }) {
+  const topic = releasesTopic(domain);
+  const map = await contentImports(app.cas, { [RELEASES_MODULE]: RELEASES_SOURCE });
+  const module = map[RELEASES_MODULE];
+  const bound = app.session.authority?.latest().registers.bindings.get(topic);
+  if (bound?.module === module && bound.domain === domain) return topic;
+  const result = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
+  if (!result.ok) throw fail(result.code ?? 'private_release_bind_refused', `Binding the private releases of ${domain} was refused: ${result.code}`);
+  return topic;
 }
 
-/* Keep retained ciphertext available from the local peer as well as the mirror. */
-export function attachPrivateReleaseKeeper(session, { signal, report } = {}) {
-  const pinned = new Map();
-  let closed = false, running = null, again = false;
-  const pass = async () => {
-    const { controlFamilyTopic } = await import('@chronolog/peer-session');
-    let pinnedCount = 0, unpinnedCount = 0;
-    let enumerated = true;
-    const wanted = new Set();
-    for (const group of heldGroups(session)) {
-      if (closed || signal?.aborted) break;
-      let state;
-      try { state = (await session.query(controlFamilyTopic('publications', group), {}))?.value; }
-      catch (error) {
-        enumerated = false;
-        report?.({ privateReleaseQueryFailed: String(error?.message ?? error) });
-        continue;
-      }
-      for (const entry of Object.values(state?.branches ?? {})) {
-        for (const release of [entry?.current, ...(Array.isArray(entry?.history) ? entry.history : [])]) {
-          for (const file of release?.files ?? []) {
-            const ref = file?.content;
-            if (!ref?.id) continue;
-            wanted.add(ref.id);
-            if (pinned.has(ref.id)) continue;
-            const bytes = await session.content.get(ref, { cache: true, expectedBytes: file.size, ...(signal ? { signal } : {}) }).catch(() => null);
-            if (!(bytes instanceof Uint8Array)) continue;
-            if (typeof session.content.pin !== 'function') continue;
-            try { await session.content.pin(ref); }
-            catch (error) { report?.({ privateReleasePinFailed: String(error?.message ?? error) }); continue; }
-            pinned.set(ref.id, ref); pinnedCount++;
-          }
-        }
-      }
+/**
+ * Publish `files` (`[{ path, bytes, type? }]`) as `group`'s private release on `branch`: seal each
+ * file as the group's private content (published to the log service as ciphertext), then write
+ * the release record to the group's encrypted releases topic. Needs `bind` and the group's key.
+ */
+export async function publishPrivateRelease(app, { files, entry, css = [], params = {}, group = 'default', branch = 'main', timestampMs = Date.now(), signal } = {}) {
+  if (!app.can('bind')) throw fail('private_release_bind_required', 'Publish from the page owner’s device or its agent: publishing needs the bind right.');
+  if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
+  if (!Array.isArray(files) || files.length === 0) throw fail('private_release_invalid', 'A private release needs files.');
+  if (files.length > PRIVATE_RELEASE_MAX_FILES) throw fail('private_release_too_large', `A private release has at most ${PRIVATE_RELEASE_MAX_FILES} files.`);
+  if (typeof entry !== 'string' || !files.some(f => f.path === entry)) throw fail('private_release_invalid', `The release's entry ${entry} is not one of its files.`);
+  const target = domainFor(app, group);
+  if (!app.holdsGroup(target.group)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key, so it cannot publish its private release.');
+  const out = [];
+  for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+    signal?.throwIfAborted?.();
+    const bytes = file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes);
+    const type = file.type ?? typeOf(file.path);
+    const content = await app.content.put(bytes, { visibility: 'private', deduplicate: true, mediaType: type,
+      ...(target.key === 'default' ? {} : { group: target.group }), ...(signal ? { signal } : {}) });
+    out.push({ path: file.path, hash: await sha256Hex(bytes), size: bytes.byteLength, type, content: JSON.parse(JSON.stringify(content)) });
+  }
+  // Readers fetch the ciphertext from the log service: it must be there before the release names it
+  if (app.content.unpublished > 0) await app.sync().catch(() => {});
+  if (app.content.unpublished > 0) throw fail('private_release_upload_incomplete', 'The encrypted files did not reach the page host yet. Retry when it is reachable.');
+  const release = { entry, css: css.filter(c => typeof c === 'string'), params: params ?? {}, treeRoot: await privateReleaseTreeRoot(out), timestampMs, files: out };
+  const topic = await ensureReleasesBound(app, target);
+  const previous = app.topic(topic)?.branches?.[branch];
+  if (previous?.current?.treeRoot === release.treeRoot && previous.current.entry === release.entry
+      && JSON.stringify([previous.current.css, previous.current.params]) === JSON.stringify([release.css, release.params])) {
+    return { branch, group: target.key, treeRoot: release.treeRoot, revision: previous.revision, unchanged: true };
+  }
+  const op = await app.write(topic, 'publish', { command: 'publish', branch, release });
+  const result = await op.finalized();
+  if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'private_publication_rejected', `Private release rejected (${result.rejectionCode ?? result.outcome})`);
+  return { branch, group: target.key, treeRoot: release.treeRoot, revision: app.topic(topic)?.branches?.[branch]?.revision ?? (previous?.revision ?? 0) + 1, opId: op.id ?? null };
+}
 
-    }
-    if (enumerated && !closed && !signal?.aborted) {
-      for (const [id, ref] of [...pinned.entries()]) {
-        if (wanted.has(id)) continue;
-        if (typeof session.content.unpin !== 'function') continue;
-        try { await session.content.unpin(ref); }
-        catch (error) { report?.({ privateReleaseUnpinFailed: String(error?.message ?? error) }); continue; }
-        pinned.delete(id);
-        unpinnedCount++;
-      }
-    }
-    return { pinned: pinnedCount, unpinned: unpinnedCount };
+/** Every private release this device can read: `{ [group]: state }` (`default` for the page's own). */
+export function readPrivateReleases(app) {
+  const out = {};
+  for (const target of privateDomains(app)) {
+    if (!app.holdsGroup(target.group)) continue;
+    const state = app.topic(releasesTopic(target.domain));
+    if (state && typeof state === 'object' && state.branches && Object.keys(state.branches).length > 0) out[target.key] = state;
+  }
+  return out;
+}
+
+/**
+ * The release `record` names: a current one as the log keeps it, or an earlier one a caller kept
+ * (a rollback). An earlier record only names content: opening it still rebuilds its `treeRoot`
+ * from its files and checks each file's hash, and reads only content this device can decrypt.
+ */
+function knownRelease(app, record) {
+  for (const state of Object.values(readPrivateReleases(app))) {
+    for (const entry of Object.values(state.branches)) if (entry?.current?.treeRoot === record?.treeRoot) return entry.current;
+  }
+  const file = f => f && typeof f.path === 'string' && /^[0-9a-f]{64}$/u.test(f.hash ?? '') && Number.isSafeInteger(f.size) && f.size >= 0 &&
+    typeof f.type === 'string' && HEX32.test(f.content?.id ?? '');
+  if (!record || typeof record.treeRoot !== 'string' || typeof record.entry !== 'string' || !Array.isArray(record.files) ||
+      record.files.length === 0 || record.files.length > PRIVATE_RELEASE_MAX_FILES || !record.files.every(file) ||
+      !record.files.some(f => f.path === record.entry))
+    throw fail('private_release_unknown', 'That private release is not one this device can read.');
+  return { entry: record.entry, css: Array.isArray(record.css) ? record.css.filter(c => typeof c === 'string') : [],
+    params: record.params && typeof record.params === 'object' ? record.params : {}, treeRoot: record.treeRoot,
+    timestampMs: Number(record.timestampMs) || 0, files: record.files };
+}
+
+/**
+ * Open `release` (a record from `readPrivateReleases`): checks its `treeRoot` against its files,
+ * reads every file up to `eagerBytes` (and the entry, `app.html` and the CSS), each verified by its
+ * SHA-256, and reads larger files on demand (`readFile`).
+ */
+export async function openPrivateRelease(app, release, { eagerBytes = EAGER_FILE_BYTES } = {}) {
+  const readFile = await privateReleaseReader(app, release);
+  const eager = release.files.filter(f => f.path === release.entry || f.path === 'app.html' || (release.css ?? []).includes(f.path) || f.size <= eagerBytes);
+  const files = [];
+  for (let i = 0; i < eager.length; i += 4) files.push(...await Promise.all(eager.slice(i, i + 4).map(f => readFile(f.path))));
+  const opened = new Set(files.map(f => f.path));
+  return {
+    treeRoot: release.treeRoot, entry: release.entry, css: release.css ?? [], params: release.params ?? {},
+    files, lazy: release.files.filter(f => !opened.has(f.path)).map(f => ({ path: f.path, size: f.size, type: f.type })),
+    readFile,
   };
-  const keepNow = () => {
-    if (closed || signal?.aborted) return Promise.resolve({ pinned: 0, unpinned: 0 });
-    if (running) { again = true; return running; }
-    running = pass().catch(() => ({ pinned: 0, unpinned: 0 })).finally(() => {
-      running = null;
-      if (again && !closed) { again = false; void keepNow(); }
-    });
-    return running;
+}
+
+/** Read one file of `release` by path (null if it has none), verified by its SHA-256. */
+async function privateReleaseReader(app, release) {
+  if (release.treeRoot !== await privateReleaseTreeRoot(release.files)) throw fail('private_release_tree_mismatch', 'The release files do not rebuild its treeRoot.');
+  const byPath = new Map(release.files.map(f => [f.path, f]));
+  return async path => {
+    const file = byPath.get(path);
+    if (!file) return null;
+    const bytes = await app.content.get(file.content, { expectedBytes: file.size });
+    if (!(bytes instanceof Uint8Array)) throw fail('private_content_missing', `Private file ${path} is not available yet.`);
+    if (bytes.byteLength !== file.size || await sha256Hex(bytes) !== file.hash) throw fail('private_content_mismatch', `Private file ${path} failed its integrity check.`);
+    return { path, bytes, type: file.type };
   };
-  const offChange = typeof session.onChange === 'function' ? session.onChange(change => {
-    const changed = change?.changedTopics;
-    if (!Array.isArray(changed) || changed.some(t => t === '$admission' || t === '$keys' || String(t).startsWith('chronolog.publications.'))) void keepNow();
-  }) : () => {};
-  const offPeer = typeof session.onPeerLink === 'function' ? session.onPeerLink(ev => { if (ev?.type === 'connected') void keepNow(); }) : () => {};
-  void keepNow();
-  const close = () => { closed = true; offChange(); offPeer(); };
-  signal?.addEventListener('abort', close, { once: true });
-  return Object.freeze({ keepNow, close });
+}
+
+/** Whether the page's own domain is private (encrypted). */
+export const isPrivatePage = app => privateDomains(app).some(d => d.key === 'default');
+
+/**
+ * The private release methods a page's owner serves (the page Worker, the agent program):
+ * `privatePub.meta|publish|list|open|readFile`.
+ */
+export function privateReleaseExtensions(app) {
+  return {
+    methods: {
+      'privatePub.meta': () => ({ privateLog: isPrivatePage(app), paranoid: app.admissionMode === 'approval' }),
+      'privatePub.publish': options => publishPrivateRelease(app, options ?? {}),
+      'privatePub.list': () => ({ publicationsByGroup: readPrivateReleases(app) }),
+      'privatePub.open': async ({ release } = {}) => {
+        const { readFile: _read, ...opened } = await openPrivateRelease(app, knownRelease(app, release));
+        return opened;
+      },
+      'privatePub.readFile': async ({ release, path } = {}) => (await privateReleaseReader(app, knownRelease(app, release)))(path),
+    },
+    access: { 'privatePub.meta': 'read', 'privatePub.publish': 'write', 'privatePub.list': 'read', 'privatePub.open': 'read', 'privatePub.readFile': 'read' },
+  };
 }

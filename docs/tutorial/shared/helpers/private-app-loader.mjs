@@ -1,13 +1,13 @@
 // Browser-side loader for a private page's private release.
 //
-// The public `$publications` release is only the generic Tendriller shell, Worker and shared
-// runtime chunks. Once the session holds a key group, its `chronolog.publications.<group>` names
-// the private release: files that are that group's private content. The page Worker reads them
-// (from peers or the host's CAS mirror, which keeps the ciphertext for `$publications.retain`),
-// decrypts and checks every file's SHA-256 (epoch keys never leave the Worker); this loader mounts
+// The page's public release is only the generic Tendriller shell, Worker and shared runtime
+// chunks. Once the session holds a key group, its encrypted releases topic names the private
+// release: files that are that group's private content (@tendriller/core/private-publication).
+// The page Worker reads them from the log service (`privatePub.*`), decrypts and checks every
+// file's SHA-256 (epoch keys never leave the Worker); this loader mounts
 // them in the Service Worker at `/_tendril/private/<treeRoot>/*` (a Blob URL fallback on a cold
 // first visit), hydrates the private HTML, CSS and params, and runs the private application.
-import { collectDecryptedPublications, openPrivateRelease, resolveEncryptedBranch } from '@tendriller/core/private-publication';
+import { resolveEncryptedBranch } from '@tendriller/core/private-publication';
 
 function parseFragmentBranch() {
   if (typeof location === 'undefined') return null;
@@ -66,19 +66,12 @@ async function mountInServiceWorker(releaseId, filesMap, controller) {
 }
 
 /**
- * Collect all decrypted `chronolog.publications.<group>` states across every key group
- * this session holds (`default` plus any confidential branch subgroups).
+ * Every private releases state this session's Worker can read, by key group (`default` plus any
+ * declared group it holds).
  */
 export async function readDecryptedPublications(session) {
-  if (typeof session?.extensions?.call === 'function') {
-    try {
-      const listed = await session.extensions.call('privatePub.list', []);
-      if (listed && typeof listed.publicationsByGroup === 'object') {
-        return listed.publicationsByGroup;
-      }
-    } catch { /* fall back to direct session reads */ }
-  }
-  return collectDecryptedPublications(session);
+  const listed = await session.extensions.call('privatePub.list', []);
+  return listed && typeof listed.publicationsByGroup === 'object' ? listed.publicationsByGroup : {};
 }
 
 /**
@@ -139,26 +132,17 @@ const rootHashOf = treeRoot => String(treeRoot).replace(/^cas:sha256-/u, '');
 
 async function openReleaseViaSession({ session, release }) {
   const toBytes = value => (value instanceof Uint8Array ? value : new Uint8Array(value));
-  let opened;
-  if (typeof session?.extensions?.call === 'function') {
-    try {
-      const listed = await session.extensions.call('privatePub.open', [{ release }]);
-      const files = new Map(listed.files.map(item => [item.path, { bytes: toBytes(item.bytes), type: item.type }]));
-      opened = {
-        ...listed,
-        files,
-        async readFile(path) {
-          if (files.has(path)) return files.get(path);
-          const res = await session.extensions.call('privatePub.readFile', [{ release, path }]);
-          return res ? { bytes: toBytes(res.bytes), type: res.type } : null;
-        },
-      };
-    } catch (err) {
-      if (err?.code !== 'EXTENSION_UNKNOWN') throw err;
-    }
-  }
-  // A session in this realm (tests, native shells) opens the release itself.
-  opened ??= await openPrivateRelease(session, release);
+  const listed = await session.extensions.call('privatePub.open', [{ release }]);
+  const files = new Map(listed.files.map(item => [item.path, { bytes: toBytes(item.bytes), type: item.type }]));
+  const opened = {
+    ...listed,
+    files,
+    async readFile(path) {
+      if (files.has(path)) return files.get(path);
+      const res = await session.extensions.call('privatePub.readFile', [{ release, path }]);
+      return res ? { bytes: toBytes(res.bytes), type: res.type } : null;
+    },
+  };
   return { ...opened, rootHash: rootHashOf(opened.treeRoot) };
 }
 

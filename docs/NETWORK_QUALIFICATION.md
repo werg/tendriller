@@ -8,9 +8,15 @@ CI worker if local Docker policy prohibits that capability.
 ```sh
 node --test test/e2e/network-qualification/*.test.mjs
 docker build -t tendriller-network-lab:playwright-1.65 test/e2e/network-qualification
-node test/e2e/network-qualification/run.mjs --output /absolute/new-evidence-directory --node-binary /absolute/node24
-node test/e2e/network-qualification/run.mjs --browser-controls --output /absolute/new-browser-evidence-directory --node-binary /absolute/node24
+node test/e2e/network-qualification/run.mjs --output /absolute/new-evidence-directory
+node test/e2e/network-qualification/run.mjs --browser-controls --output /absolute/new-browser-evidence-directory
 ```
+
+The lab mounts a Node into its Linux container. It uses the Node running the command when that is
+an official Linux build. A distribution's Node that loads a shared libnode (Debian/Ubuntu's
+`nodejs`), or a macOS Node, cannot start there; the lab then uses the official Node pinned in
+`scripts/sea-node.json`, downloaded once into `.cache/node-downloads/` and checked against its
+pinned SHA-256 on every run. `--node-binary` names another official Linux build.
 
 The packet-control probe exercises real IPv4 **and** IPv6 UDP echo before,
 during, and after an OUTPUT firewall block. DNS remains permitted, and real TCP
@@ -46,7 +52,7 @@ With a clean restored graph, run the complete suite once against the same
 retained test application:
 
 ```sh
-node test/e2e/network-qualification/run.mjs --artifact-root /absolute/qualified-root --profile suite --output /absolute/new-application-evidence-directory --node-binary /absolute/node24
+node test/e2e/network-qualification/run.mjs --artifact-root /absolute/qualified-root --profile suite --output /absolute/new-application-evidence-directory
 ```
 
 Available individual profiles are `offline`, `impaired`, `freeze`, `background`,
