@@ -37,17 +37,14 @@ export function createFirstAppRequestActivity() {
     // this same POST endpoint. Path-only evidence cannot distinguish actions.
     if (path.endsWith('/peers/discovery')) return 'discovery';
     if (path.endsWith('/peers/invite')) return 'invitation-send';
-    if (path.endsWith('/peers/enrollment')) return 'enrollment';
-    if (/\/sync\/(?:control|mailbox)$/.test(path)) return 'host-sync';
+    // The page log service (`/_tendril/log/<method>`): sync, writes, attestation, adoption.
+    if (/\/_tendril\/log(?:\/|$)/.test(path)) return 'page-log';
     if (path.endsWith('/peers/bootstrap')) return 'peer-bootstrap';
-    if (path.endsWith('/peers/snapshot')) return 'snapshot';
-    if (path.endsWith('/peers/publication')) return 'publication';
     if (path.endsWith('/_tendril/icon-raster')) return 'icon-raster';
     if (path.includes('/_tendril/push/')) return 'push';
     if (path.includes('/_tendril/auth/')) return 'auth';
     if (path.endsWith('/peers/pairing')) return 'peer-pairing';
     if (/^\/api\/agent\/pages\/[^/]+\/?$/.test(path)) return 'access-probe';
-    if (path.endsWith('/application')) return 'application-control';
     if (path.endsWith('/_tendril/sw.js')) return 'service-worker';
     if (path.endsWith('/favicon.ico')) return 'favicon';
     if (path.includes('/_tendril/runtime/')) return 'runtime-asset';

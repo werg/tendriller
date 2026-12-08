@@ -30,7 +30,7 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 | `--out FILE` | result path (default `test-results/bench/<timestamp>.json`) |
 | `--cpu-profile` | save `.cpuprofile` files (page and every Worker, from worker start) of the first `cold` and `fresh-large` run and the last `cold-agent` run next to the result JSON and print their top self-time functions; profiling slows those runs |
 | `--large-runs N` | cold visits per `large` variant (desktop, phone; default `--runs`) |
-| `--large-ops`, `--large-notes`, `--large-deletes`, `--large-records`, `--large-state-bytes`, `--large-members`, `--large-removals`, `--large-waves`, `--large-member-role`, `--large-seed` | the large page's fixture (see "Large page") |
+| `--large-ops`, `--large-notes`, `--large-deletes`, `--large-records`, `--large-state-bytes`, `--large-seed` | the large page's fixture (see "Large page") |
 | `--large-phone-cpu N` | CPU slowdown of the `large-phone` variant (default 4) |
 | `--skip-cold-object` | skip the large page's cold page-object visit (it restarts the local host) |
 | `--headed`, `--keep` | show Chromium; keep the temporary world directory |
@@ -87,23 +87,11 @@ not comparable with a quiet run.
 
 `--scenarios large` adds a third page, `bulk`, seeded by `large-page.mjs` so it looks like a
 long-lived page (defaults: 5,000 operations; 3,000 notes of 120 B-6 KB, 1,946 edits, 50 deletes and
-4 inline records of 50-200 KB, ~5 MiB of note text alive at the end; 100 members admitted in 10
-waves; 4 of them removed, one key rotation each). Plan and text are deterministic per `--large-seed`.
+4 inline records of 50-200 KB, ~5 MiB of note text alive at the end). Plan and text are
+deterministic per `--large-seed`. The owner tab submits `putNote`/`deleteNote` through
+`window.tendril.application.backend.submit` in batches of 16; any rejection fails the setup.
 
-- **Operations**: the owner tab submits `putNote`/`deleteNote` through
-  `window.tendril.application.backend.submit` in batches of 16; any rejection fails the setup.
-- **Members**: each is a synthetic device of the owner account with its own ML-DSA-65 signing key,
-  ML-KEM-768 (post-quantum) wrap key. Its signed enrollment proof is POSTed to
-  `_tendril/peers/enrollment` from the owner's page origin, so the host attests it as it attests a
-  browser, and the online owner admits it (`session.admitMember`, attested owner-account
-  auto-admission). They join as writers (`--large-member-role writer`, set once through the
-  Devices panel; `admin` keeps the page default) and never come online. At most 32 per wave (the
-  host keeps 64 pending sign-ins).
-- **Removals**: "Remove device" in the owner's Devices panel (`session.removeMember` with
-  `rotateEpoch`), spread over the history, so later operations are sealed under new epochs.
-
-`result.setup.bulk` records the seeding time (`opsMs`, `admitMs`, `removeMs`, `msPerOp`,
-`msPerMember`, `msPerRemoval`). `node scripts/bench/large-page.mjs [--dry-run] [--keep] [--ops N ...]`
+`result.setup.bulk` records the seeding time (`opsMs`, `msPerOp`). `node scripts/bench/large-page.mjs [--dry-run] [--keep] [--ops N ...]`
 seeds the same page in a world of its own (`--dry-run` prints the plan only).
 
 Then, for `large` (desktop, `--cpu`) and `large-phone` (390x844, `--large-phone-cpu`, default 4x),
@@ -113,14 +101,10 @@ profile reopens the page in a new tab (`large-warm`, `large-phone-warm`). Beside
 | Metric | Source |
 |---|---|
 | `dataRendered` | all notes rendered (the first data a user sees of this page) |
-| `historyCurrent` | first session status with `extensions.history === 'current'` (`session/history.mjs`), watched through `window.tendril.application.backend.onStatus` |
-| `snapshotProvisional`, `snapshotVerified` | Chronolog `status.snapshot`: the state rests on another device's snapshot bundle (`provisional`), then its background verifying replay verified it (the field leaves `provisional`) |
-| `controlSnapshotProvisional`, `controlSnapshotVerified` | the same for the control state (`status.controlSnapshot`) |
-| `backgroundReplayMs`, `controlReplayMs` | verified - max(`dataRendered`, provisional); null when no bundle was provisional (adopted and verified before the status showed it, or none adopted) |
-| `backgroundMs` | from `dataRendered` until history is current and every provisional bundle verified |
+| `historyCurrent` | first page log status after a completed sync with no unsettled writes (`lastSyncAtMs` set, `pendingOperations` 0), watched through `window.tendril.application.backend.onStatus` |
+| `backgroundMs` | from `dataRendered` until history is current |
 | `backgroundRequests`, `backgroundBytes` | page and worker requests (Playwright) started in that window, and their header+body bytes |
-| `backgroundSpanMs` (+ per-run `backgroundSpans`) | `tendril.perf()` history spans (host-sync, mailbox backfill, merges, snapshot import) started in that window |
-| `snapshotBytes` | size of the imported snapshot (`participation:snapshot-import`) |
+| `backgroundSpanMs` (+ per-run `backgroundSpans`) | `tendril.perf()` history spans (sync, merges, replay) started in that window |
 | `releaseSaved` | the page's Service Worker activated (the release is saved), before the warm reopen |
 
 `large-cold-object` (skip with `--skip-cold-object`): Miniflare cannot evict a single Durable
@@ -181,9 +165,7 @@ The same marks are visible in the DevTools Performance panel (Timings track) as
 | `worker:quickjs-compile`, `worker:device-open`, `worker:genesis`, `worker:session-create`, `worker:merge-genesis-facts` | Worker boot steps (starter `page-worker.mjs`); `worker:genesis-opened` says whether genesis came from the host, cache or was created |
 | `admission:refresh` | an admission pass was requested (`detail.scopes`) |
 | `admission:attest`, `admission:control-sync` (`:export`, `:index`, `:cas-filter`, `:request`, `:merge`) | host attestation and public-control sync, with upload/download counts in `detail` |
-| `admission:admit-member` | this device admitted another one |
 | `admission:phase:<phase>`, `admission:can-write` | first time this device reached an admission phase |
-| `participation:directory`, `:mailbox`, `:snapshot-fetch`, `:snapshot-import`, `:link`, `:first-link`, `:passive-wait`, `:notifications-ready` | peer discovery, mailbox and snapshot transfers, peer links (`detail.kind`, `detail.route`) |
 
 ### Comparing runs
 
@@ -203,9 +185,8 @@ stored per run.
 
 ## Host-side request log
 
-Action-multiplexed RPC routes (`POST peers/enrollment`, `POST peers/discovery`) are
-split by their JSON `action` (`sync`, `enroll`, `mailbox`, `admissions`, `read`, …)
-and record request body bytes (`requestBytes`).
+The action-multiplexed `POST peers/discovery` route is split by its JSON `action`
+(`read`, `advertise`, …) and records request body bytes (`requestBytes`).
 
 
 `host.mjs` wraps the first-app WebSocket forwarding Worker with a bench front
@@ -251,25 +232,3 @@ cd /path/to/tendriller && npm run bench -- --root /tmp/tendriller-baseline
   admitted five devices. `cold-agent` also reuses that page before admitting
   five more devices. A single trial measures a smaller membership history.
 - Synthetic owner session with an explicit separate-page access choice before measurement; no OAuth provider or first-run Home setup latency.
-
-## Scale harness (`scale/`)
-
-`node scripts/bench/scale/run.mjs --dir DIR --root BUILD --ops 2k,5k,10k --members 50,200,500 --removals 1,3,6`
-grows one notes page through a ladder of sizes and measures it at every rung. Seeding runs from Node,
-not a browser: real `ApplicationSession`s of the owner account (`scale/peer.mjs`, child processes)
-opened from the host's genesis bootstrap like the agent program. One `admin` peer (admitted by the
-owner's first browser, which then closes) runs admission + participation (it admits every new device and
-writes checkpoints) and executes the bulk steps: `admitMember` of synthetic ML-KEM-768 members, `removeMember`
-with key rotation. `--authors N` author peers (writers admitted directly by the admin) author the
-deterministic notes workload (`scale/plan.mjs`, `--seed`) in parallel; they sync control but push only
-their own envelopes (no folding of each other's ops), and each wave waits until the admin holds every
-op. After each rung: an explicit checkpoint export/upload, a new Node device's attested admission and time
-to current data (`--probe-admissions`), a cold Chromium visit plus warm reopen (bench `measureLoad`,
-history current, IndexedDB usage; `--cold-runs`, `--no-browser`), host request log per route, workerd RSS,
-host storage. `DIR` is kept; rerunning with a larger ladder grows the same page. Ports `--port`/`--front-port`
-(8830/8831). `SCALE_CPU_PROF=1` writes `.cpuprofile`s of every peer under `DIR/profiles/`.
-
-Focused probes without a host: `scale/kernel-bench.mjs` (per-op authoring/merge cost and checkpoint
-size of the page's reducer), `scale/member-bench.mjs` (admitMember / rotation op size and time against
-member count), `scale/reconcile-sim.mjs` (sync-v3 mailbox reconcile requests/bytes against history length
-and tombstones), `scale/factset-cost.mjs` (host CPU per sync request against listed ids).

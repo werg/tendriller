@@ -423,11 +423,11 @@ test('latency samples summarize and become bench-comparable scenarios; request s
   assert.deepEqual(summary, { 'save.stored': { count: 5, p50: 3, p95: 5, max: 5, mean: 3 } });
   assert.deepEqual(samplesAsScenarios({ x: [1, 2] }), { 'chaos:x': { runs: [{ metrics: { ms: 1 } }, { metrics: { ms: 2 } }] } });
   const requests = summarizeRequests([
-    { t: 0, route: 'page /sync/control', status: 200 }, { t: 30_000, route: 'page /sync/control', status: 503, fault: 'failed' },
+    { t: 0, route: 'page /_tendril/log/sync', status: 200 }, { t: 30_000, route: 'page /_tendril/log/sync', status: 503, fault: 'failed' },
     { t: 60_000, route: 'page /peers/discovery', status: 200, fault: 'truncated' }]);
   assert.equal(requests.total, 3); assert.equal(requests.perMinute, 3);
   assert.deepEqual(requests.injected, { failed: 1, truncated: 1 });
-  assert.deepEqual(requests.top[0], { route: 'page /sync/control', count: 2, status5xx: 1, faults: 1 });
+  assert.deepEqual(requests.top[0], { route: 'page /_tendril/log/sync', count: 2, status5xx: 1, faults: 1 });
   // The front Worker source is a loadable module for both socket modes, and starts unshaped.
   for (const trackSockets of [false, true]) {
     const source = frontWorkerSource({ trackSockets });

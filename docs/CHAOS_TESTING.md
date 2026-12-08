@@ -254,30 +254,18 @@ panel (the shared devices view).
 These presets weigh actions that are 0 everywhere else, so the other presets plan what they planned
 before. Their pure parts (actions, invariant checks) are in `test/chaos/*-actions.mjs`, their
 executors and heal checks in `history.mjs`, `open.mjs`, `hosted.mjs` and `forks.mjs`, with unit tests
-in `features.test.mjs`. Nothing forces sealing or archiving: the actions write enough history for the
-product's own triggers and observe the host's history head (`_tendril/history/head`, decoded from
-sync-v3 CBOR by `readHistoryManifest`).
+in `features.test.mjs`.
 
-- `--preset history` (pass `--browsers 6`): `history.fill` (the agent saves 16-40 notes in one
-  `command-batch`, enough for an administrator tab's checkpoint writer to seal a snapshot), `history.seal`
-  (waits until the head names a newer snapshot and records the archived segments; every 12 s the agent saves a
-  small note, because a writer whose random delay ran out in a quiet spell writes after the next completed sync),
-  `history.join` (a
-  brand-new owner browser joins, preferably after a snapshot exists, with every page request recorded),
-  `history.lateOp` (an agent note stamped 20 s-10 min in the past, never before the fixture admitted the
-  agent) and `history.bigState` (a `big` JSON topic whose operations append 256 KiB-3 MiB to its state,
-  toward and past the 16 MiB topic state cap, so snapshots grow too; an administrator tab binds the topic,
-  as for `reducer.slow`) and `release.recover` (`publication-recover` of an older UI release, pruned by the
-  host or not, beside the more frequent `publish`). Invariants:
-  `checkpoint-boot-converges`, `checkpoint-boot-no-covered-download` (a device that adopted a trusted
-  snapshot never fetches a covered history segment), `checkpoint-boot-survives-reload`,
-  `late-earlier-op-converges`, `large-state-converges` and `pruned-release-recovers`. A seal needs an
-  administrator device whose own replay holds state and control (a device that adopted the host's control
-  bundle never seals), so `history.seal` records the tab's checkpoint spans when nothing is sealed.
+- `--preset history` (pass `--browsers 6`): `history.fill` (the agent saves 16-64 notes in one
+  `command-batch`, sometimes 256 in four), `history.join` (a brand-new owner browser joins a page with a
+  long history and reloads), `history.lateOp` (an agent note stamped 20 s-10 min in the past, never
+  before the fixture admitted the agent) and `release.recover` (`publication-recover` of an older UI
+  release, pruned by the host or not, beside the more frequent `publish`). Invariants:
+  `late-join-converges`, `late-join-survives-reload`, `late-earlier-op-converges` and
+  `pruned-release-recovers`.
 - `--preset keys` (pass `--browsers 6`): the membership actions (each removal rotates the page key) mixed
-  with `history.fill`, `history.seal` and `history.join`, so devices join after rotations and boot from a
-  snapshot, and the host moves pruned lockbox sets into cold `cas` segments (recorded per seal). The
-  readers' side is `converges` and the joins' invariants; the removed side is `revoked-cannot-read`,
+  with `history.fill` and `history.join`, so devices join after rotations and catch up on the whole log.
+  The readers' side is `converges` and the joins' invariants; the removed side is `revoked-cannot-read`,
   `revoked-writes-refused` and `removal-wipes-device`. Pages are created with the default `visible` key
   history: Tendriller has no switch for `from-join`, so "a joiner cannot read pre-join content" is not tested.
 - `--preset open`: the fixture gets an agent-created open-write page (`square`: `--authority open`, a

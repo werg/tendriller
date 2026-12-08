@@ -11,10 +11,11 @@ import { callPage, readCallView, MEDIA_EXECUTORS } from './media.mjs';
 import { callTabs, joinedParticipants, participantName, profileById } from './model.mjs';
 import { checkCallViews, checkExercised, checkViewerWrites, EXERCISED } from './invariants.mjs';
 import { tokenOf } from './text.mjs';
-import { bigStateHeal } from './history.mjs';
 import { openHeal, openSweep } from './open.mjs';
 import { hostedHeal } from './hosted.mjs';
 import { forksHeal } from './forks.mjs';
+// History executors (the `history` preset) register themselves on import.
+import './history.mjs';
 import './unified.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -298,7 +299,6 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       fail(open.violations, entry);
       result.open = open.results;
     }
-    if (model.bigState) fail((await bigStateHeal({ world, runtime, model, count })).violations, entry);
     if (model.forks?.length) fail((await forksHeal({ world, model, deadlineMs: config.healDeadlineMs, count })).violations, entry);
     if (model.mcp?.connected) {
       const hosted = await hostedHeal({ world, runtime, model, deadlineMs: config.healDeadlineMs, count });

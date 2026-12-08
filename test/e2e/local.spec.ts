@@ -1,6 +1,4 @@
 import { test, expect, request, chromium } from '@playwright/test';
-import { join } from 'node:path';
-import { build } from 'esbuild';
 import { encodeRecord, signRecord } from '@chronolog/authority';
 import { authorityRecord } from '../../dist/sdk/authority.mjs';
 import { LOCAL_WORKER_HOST_RULES } from '../../scripts/e2e-network.mjs';
@@ -308,7 +306,8 @@ test('sibling page origins of one agent isolate storage and cannot mutate each o
     expect(new URL(pa.url()).origin).not.toBe(new URL(pb.url()).origin);
     await pa.evaluate(() => localStorage.setItem('origin-proof', 'a'));
     expect(await pb.evaluate(() => localStorage.getItem('origin-proof'))).toBeNull();
-    const endpoint = `${localPageUrl(b)}_tendril/sync/control`;
+    // A cookie-gated page log method of the sibling origin refuses a cross-origin credentialed request.
+    const endpoint = `${localPageUrl(b)}_tendril/log/attest`;
     const blocked = pa.waitForResponse(response => response.url() === endpoint && response.request().method() === 'POST');
     await pa.evaluate(async ({ endpoint, applicationId }) => {
       await fetch(endpoint, { method: 'POST', mode: 'no-cors', credentials: 'include', body: new Uint8Array([0xa0]) }).catch(() => {});
@@ -317,12 +316,13 @@ test('sibling page origins of one agent isolate storage and cannot mutate each o
   } finally { await deletePage(b, { revokeAgent: false }); await deletePage(a); }
 });
 
-test('host sync requires a token and rejects retired sync endpoints', async () => {
+test('the agent page API requires a token and rejects retired sync endpoints', async () => {
   const handle = await createPage();
   try {
-    const denied = await (await requester()).post(`${handle.api}/sync/control`, { data: Buffer.from([0xa0]) });
+    const denied = await (await requester()).post(`${handle.api}/peers/discovery`, { data: { action: 'read' } });
     expect(denied.status()).toBe(401);
-    for (const path of ['/peers/participant', '/mcp/sync']) expect((await agent(handle, path, 'POST', {})).status, path).toBe(404);
+    for (const path of ['/sync/control', '/sync/mailbox', '/peers/participant', '/peers/enrollment', '/peers/snapshot', '/mcp/sync'])
+      expect((await agent(handle, path, 'POST', {})).status, path).toBe(404);
   } finally { await deletePage(handle); }
 });
 
@@ -389,100 +389,4 @@ test('two browsers can open the same unclaimed page as its intended owner', asyn
     await second.close();
     await deletePage(handle);
   }
-});
-
-
-test('a publication whose app cannot initialize this browser\'s page data gets an explicit update and retains its original genesis and local draft', async ({ page, context }) => {
-  const handle = await createPage();
-  try {
-    await signInFixture(context); await claim(context, handle);
-    // Exercise the maintained public browser bootstrap, profile and draft consumers. The first browser creates
-    // the page genesis, but its initialize request is lost (aborted before it leaves the browser), so the
-    // released app cannot finish creating the page data.
-    const fixture = await build({ stdin: { resolveDir: process.cwd(), sourcefile: 'publication-notice-fixture.mjs', contents: `
-      import { browserProfileId } from './docs/tutorial/shared/helpers/browser-profile.mjs';
-      import { bootstrapBrowser } from './docs/tutorial/shared/helpers/browser-bootstrap.mjs';
-      import { createViewStore } from '@chronolog/peer-session/browser';
-      import { createSigningIdentity, exportSigningIdentity, importSigningIdentity, decodeRecord } from '@chronolog/authority';
-      import { createWrapKeyPair, decodeLogGenesis } from '@chronolog/peer-session';
-      const configuration={applicationId:window.__TENDRIL__.application.id,page_url:window.tendril.identity.base};
-      const profileId=browserProfileId(configuration.applicationId), viewKey=profileId+':view', identityKey=profileId+':identity', storeKey=profileId+':store:';
-      const viewId=sessionStorage.getItem(viewKey)||crypto.randomUUID();sessionStorage.setItem(viewKey,viewId);
-      const view=createViewStore({storage:localStorage,applicationId:configuration.applicationId,profileId,viewId});
-      // One retained device: a resumed document reuses its identity and stored bootstrap record, never a new key.
-      const saved=localStorage.getItem(identityKey);
-      const identity=saved?await importSigningIdentity(JSON.parse(saved)):await createSigningIdentity();
-      if(!saved)localStorage.setItem(identityKey,JSON.stringify(await exportSigningIdentity(identity)));
-      const wrapKey=await createWrapKeyPair();
-      const store={
-        async get(key){const value=localStorage.getItem(storeKey+key);return value===null?null:Uint8Array.from(atob(value),c=>c.charCodeAt(0));},
-        async put(key,bytes){let s='';for(let i=0;i<bytes.length;i+=0x8000)s+=String.fromCharCode(...bytes.subarray(i,i+0x8000));localStorage.setItem(storeKey+key,btoa(s));},
-      };
-      const input=document.querySelector('textarea');input.value=view.readDraft('draft')||'';
-      input.addEventListener('input',()=>view.writeDraft(input.value,'draft'));
-      document.querySelector('button').onclick=async()=>{
-        try{
-          await bootstrapBrowser({configuration,device:{identity,wrapKey,store},imports:{},topics:{},signal:AbortSignal.timeout(20_000)});
-        }
-        catch{document.querySelector('#enrollment').textContent='Initialization unavailable; original genesis retained';}
-      };
-      window.fixture={async snapshot(){
-        const raw=await store.get('tendriller/admission/genesis/'+configuration.applicationId),intent=raw&&decodeRecord(raw);
-        const genesis=intent&&decodeLogGenesis(intent.genesisBytes);
-        const members=genesis?.initialTopics?.$admission?.members??{};const rootMember=Object.keys(members)[0];
-        return {profileId,viewId,device:identity.publicKey,draft:view.readDraft('draft'),
-          bootstrap:intent&&{publicKey:rootMember,epochKey:Array.from(intent.epoch0Key)}};
-      }};
-    ` }, alias: { '@tendriller/core/peers': join(process.cwd(), 'dist/sdk/peers.mjs'),
-      '@tendriller/core/authority': join(process.cwd(), 'dist/sdk/authority.mjs'),
-      '@tendriller/core/blueprint': join(process.cwd(), 'dist/sdk/session/blueprint.mjs'),
-      '@tendriller/core/log-forks': join(process.cwd(), 'dist/sdk/session/log-forks.mjs'),
-      '@tendriller/core/browser-forks': join(process.cwd(), 'dist/sdk/session/browser-forks.mjs'),
-      '@tendriller/core/groups': join(process.cwd(), 'dist/sdk/session/groups.mjs'),
-      '@tendriller/core/home-link': join(process.cwd(), 'dist/sdk/session/home-link.mjs'),
-      '@tendriller/core/publication': join(process.cwd(), 'dist/sdk/session/publication.mjs'),
-      '@tendriller/core/admission': join(process.cwd(), 'dist/sdk/session/admission.mjs') }, bundle: true,
-      format: 'esm', platform: 'browser', write: false });
-    const assets = (version: string) => ({
-      'index.html': { type: 'text/html', body: '<!doctype html><title>Uninitialized publication</title><meta name="tendriller-updates" content="careful"><h1>'+version+'</h1><label>Local draft<textarea></textarea></label><button>Connect this device</button><p id="enrollment">Not initialized</p><script type="module" src="./page.mjs"></script>' },
-      'page.mjs': { type: 'text/javascript', body: fixture.outputFiles[0].text },
-    });
-    const first=await publishFiles(handle,assets('Uninitializable v1'));
-    const requests: string[]=[];let sentFrames=0;
-    page.on('request',request=>{if(request.url().includes('/_tendril/'))requests.push(request.method()+' '+new URL(request.url()).pathname);});
-    page.on('websocket',socket=>{if(new URL(socket.url()).pathname.endsWith('/_tendril/publication-ready'))socket.on('framesent',()=>sentFrames++);});
-    await page.route('**/_tendril/peers/enrollment',route=>route.request().postDataJSON()?.action==='initialize'?route.abort('failed'):route.continue());
-    const initial=page.waitForEvent('websocket',socket=>new URL(socket.url()).pathname.endsWith('/_tendril/publication-ready'))
-      .then(socket=>socket.waitForEvent('framereceived',frame=>JSON.parse(String(frame.payload)).current===first.version));
-    await openClaimed(page,handle);await initial;
-    await expect(page.getByRole('heading',{name:'Uninitializable v1'})).toBeVisible();
-    await page.getByRole('textbox',{name:'Local draft'}).fill('Retain this unresolved local draft');
-    await page.getByRole('button',{name:'Connect this device'}).click();
-    await expect(page.locator('#enrollment')).toHaveText('Initialization unavailable; original genesis retained');
-    const before=await page.evaluate(()=>(window as any).fixture.snapshot());
-    // The exact genesis and its epoch key were durably retained before the first initialize request, signed by this device's own key.
-    expect(before.bootstrap.publicKey).toBe(before.device);expect(before.bootstrap.epochKey).toHaveLength(32);
-    expect(before.draft).toBe('Retain this unresolved local draft');
-    expect(await page.evaluate(()=>(window as any).tendril.application.available)).toBe(false);
-    const enrollmentRequests=()=>requests.filter(value=>value.includes('/peers/enrollment')).length;
-    const enrollmentBefore=enrollmentRequests();expect(enrollmentBefore).toBeGreaterThan(0);
-    const pinned=page.url();const quietBaseline=requests.length;
-    await publishFiles(handle,assets('Repaired v2'));
-    // A deferred update (a typed draft holds it) starts collapsed into Page options: no card covers the page.
-    const options=page.getByRole('button',{name:'Page options, new version available',exact:true});
-    await expect(options).toBeVisible();
-    await expect(page.locator('tendril-utility').locator('[aria-label="Publication update"]')).toBeHidden();
-    await expect(page.getByRole('textbox')).toHaveValue(before.draft);expect(page.url()).toBe(pinned);
-    expect(await page.evaluate(()=>(window as any).fixture.snapshot())).toEqual(before);
-    expect(requests.slice(quietBaseline)).toEqual([]);expect(sentFrames).toBe(0);
-    await options.click();
-    const update=page.locator('tendril-utility').locator('#page-options').getByRole('button',{name:'Update now',exact:true});
-    await expect(update).toBeVisible();
-    await update.click();await expect(page.getByRole('heading',{name:'Repaired v2'})).toBeVisible();
-    await expect(page.getByRole('textbox')).toHaveValue(before.draft);
-    // The resumed document keeps the same device and original genesis; no update retries initialization or replaces it.
-    expect(await page.evaluate(()=>(window as any).fixture.snapshot())).toEqual(before);
-    expect(enrollmentRequests()).toBe(enrollmentBefore);
-    await expect(page.getByRole('button',{name:'Page options',exact:true})).toBeVisible();
-  } finally { await deletePage(handle); }
 });

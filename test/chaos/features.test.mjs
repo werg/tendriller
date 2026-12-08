@@ -6,7 +6,6 @@ import { ACTIONS, applyEntry, paramsStillValid, registryFor, OPEN_PRESETS } from
 import { createModel } from './model.mjs';
 import { createPlanner, runIdForSeed } from './planner.mjs';
 import { INVARIANTS } from './invariants.mjs';
-import { checkCoveredDownloads, coveredSegments, summarizeManifest } from './history-actions.mjs';
 import { checkClosedExcluded, closedOpenNotes, compareTokenSets, requiredOpenNotes } from './open-actions.mjs';
 import { checkCpuBudgetReply, checkMcpRead } from './hosted-actions.mjs';
 import { checkDerivedRelease, checkForkBootstrap, requiredForkNotes } from './forks-actions.mjs';
@@ -31,47 +30,26 @@ function plan(preset, seed, { steps = 150, open = [], browsers = 6, accounts = f
   return { out, model };
 }
 
-test('the history preset plans fills, seals, checkpoint joins and late operations deterministically', () => {
+test('the history preset plans fills, late joins and late operations deterministically', () => {
   const a = plan('history', 7), b = plan('history', 7);
   assert.deepEqual(a.out, b.out);
   const kinds = new Set(a.out.map(entry => entry.name));
-  for (const name of ['history.fill', 'history.seal', 'history.join', 'history.lateOp']) assert.ok(kinds.has(name), name);
+  for (const name of ['history.fill', 'history.join', 'history.lateOp']) assert.ok(kinds.has(name), name);
+  for (const name of ['history.seal', 'history.bigState']) assert.equal(ACTIONS[name], undefined, name);
   // A join is a brand-new owner profile on its page; profiles never exceed --browsers.
   assert.ok(a.model.profiles.length <= 6);
-  assert.ok(a.model.profiles.some(profile => profile.checkpointJoin));
-  // Fills are big enough for the checkpoint writer (16 uncovered operations), sometimes a whole archive segment (256).
+  assert.ok(a.model.profiles.some(profile => profile.lateJoin));
+  // Fills save 16-64 notes, sometimes 256.
   for (const entry of a.out.filter(item => item.name === 'history.fill')) { const count = entry.params.items.length; assert.ok(count === 256 || (count >= 16 && count <= 64), String(count)); }
-  for (const name of ['checkpoint-boot-converges', 'checkpoint-boot-no-covered-download', 'checkpoint-boot-survives-reload', 'late-earlier-op-converges']) assert.ok(INVARIANTS[name], name);
+  for (const name of ['late-join-converges', 'late-join-survives-reload', 'late-earlier-op-converges']) assert.ok(INVARIANTS[name], name);
 });
 
-test('history.seal needs an online owner tab on its page; history.fill records accepted notes as saved', () => {
+test('history.fill records accepted notes as saved', () => {
   const model = createModel({ pages: ['notes'], browsers: 3 });
-  assert.equal(ACTIONS['history.seal'].pre(model), false);
-  applyEntry(model, { name: 'browser.enroll', params: { profile: 'b0', tab: 't0', slug: 'notes' } });
-  assert.equal(paramsStillValid(model, { name: 'history.seal', params: { profile: 'b0', tab: 't0', slug: 'notes' } }), true);
-  applyEntry(model, { name: 'browser.offline', params: { profile: 'b0' } });
-  assert.equal(ACTIONS['history.seal'].pre(model), false);
   const items = [0, 1, 2].map(n => ({ n, token: `chaos-x-${n}`, text: `chaos-x-${n}`, operation: `f-${n}` }));
   applyEntry(model, { name: 'history.fill', params: { slug: 'notes', items } }, { results: [{ outcome: 'accepted', operationId: 'f-0' }, { outcome: 'rejected' }] });
   assert.deepEqual(model.notes.notes.map(note => [note.token, note.status]), [['chaos-x-0', 'saved'], ['chaos-x-1', 'uncertain']]);
   assert.equal(model.counters.note, 3);
-});
-
-test('covered segments and the no-covered-download check', () => {
-  const manifest = summarizeManifest({ revision: 3n, segments: [
-    { hash: 'a', kind: 'control', firstSeq: 1n, lastSeq: 9n, count: 9n, bytes: 10n, covered: true },
-    { hash: 'b', kind: 'envelopes', firstSeq: 1, lastSeq: 40, count: 40, bytes: 99, covered: true },
-    { hash: 'c', kind: 'envelopes', firstSeq: 41, lastSeq: 60, count: 20, bytes: 50 },
-    { hash: 'd', kind: 'ops', firstSeq: 1, lastSeq: 256, count: 256, bytes: 500 },
-    { hash: 'e', kind: 'ops', firstSeq: 257, lastSeq: 512, count: 256, bytes: 500 }],
-  stateSnapshot: { outputRef: 'r', coversThroughSeq: 300, bundle: { opCount: 300 } } });
-  assert.equal(manifest.revision, 3);
-  assert.deepEqual(coveredSegments(manifest).map(segment => segment.hash), ['a', 'b', 'd']);
-  assert.deepEqual(checkCoveredDownloads({ device: 'b1/t1', slug: 'notes', hashes: ['c', 'e'], manifests: [manifest], trusted: true }), []);
-  assert.equal(checkCoveredDownloads({ device: 'b1/t1', slug: 'notes', hashes: ['b', 'c', 'b'], manifests: [manifest], trusted: true })[0].segments.length, 1);
-  // A provisional (verifying) snapshot may backfill covered history.
-  assert.deepEqual(checkCoveredDownloads({ device: 'b1/t1', slug: 'notes', hashes: ['b'], manifests: [manifest], trusted: false }), []);
-  assert.deepEqual(summarizeManifest(null), { error: 'no history manifest' });
 });
 
 test('the open preset needs the open page; a history close puts unseen earlier anonymous notes behind the frontier', () => {
@@ -141,10 +119,10 @@ test('the forks preset copies the open page at most twice and edits the copies',
   assert.equal(checkForkBootstrap({ fork: 'fork0', error: 'PAGE_FORK_CONTROL_DEPENDENCY_UNKNOWN', forkTokens: [], parentTokens: [] })[0].invariant, 'fork-bootstrap');
 });
 
-test('the keys preset mixes removals (key rotations) with checkpoint joins after them', () => {
+test('the keys preset mixes removals (key rotations) with late joins after them', () => {
   const { out } = plan('keys', 9, { accounts: true, steps: 200 });
   const names = out.map(entry => entry.name);
-  for (const name of ['guest.join', 'guest.remove', 'history.fill', 'history.seal']) assert.ok(names.includes(name), name);
+  for (const name of ['guest.join', 'guest.remove', 'history.fill', 'history.join']) assert.ok(names.includes(name), name);
   assert.deepEqual(plan('keys', 9, { accounts: true, steps: 200 }).out, out);
 });
 

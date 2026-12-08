@@ -32,7 +32,7 @@ export const LARGE_SCENARIOS = ['large', 'large-warm', 'large-phone', 'large-pho
 export const TIME_METRICS = ['tendrilReady', 'dataRendered', 'usable'];
 export const MEMORY_METRICS = ['jsHeapUsedMiB', 'hostRssMiB'];
 /** Time metrics of a scenario: a large page's cold visit also budgets history and its background replay. */
-export const timeMetricsOf = name => ['large', 'large-phone'].includes(name) ? [...TIME_METRICS, 'historyCurrent', 'backgroundReplayMs'] : TIME_METRICS;
+export const timeMetricsOf = name => ['large', 'large-phone'].includes(name) ? [...TIME_METRICS, 'historyCurrent'] : TIME_METRICS;
 const TIME_FACTOR = 2.0, COUNTER_FACTOR = 1.35, COUNTER_SLACK = 15, NEW_COUNTER_ALLOWANCE = 50;
 const MEMORY_FACTOR = 1.5, MEMORY_FLOOR_MIB = 32;
 export const LARGE_TIME = Object.freeze({ factor: 1.2, floorMs: 1000 });
