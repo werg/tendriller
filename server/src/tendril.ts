@@ -40,7 +40,7 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
-import { checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, isLogSignalSocket } from './log-service';
+import { checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket } from './log-service';
 import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -362,6 +362,11 @@ export class Tendril extends DurableObject<Env> {
           stored_files: this.db.all("SELECT hash, size FROM stored_files ORDER BY hash"),
         });
         if (url.pathname === "/account/delete" && req.method === "POST") { await this.destroy(); return json({ ok: true }); }
+        // The page log as its owner's Home reaches it (home-account-api.ts `account/t/<page>/log/*`)
+        if (url.pathname.startsWith("/account/log/")) {
+          if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled", "This page is unavailable");
+          return handleOwnerLogProxy(this, req, url.pathname.slice("/account/log/".length), req.headers.get("x-account-id") ?? "");
+        }
         if (url.pathname === "/account/invite" && req.method === "POST") {
           await requireWritesOpen(this.env);
           if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled", "This page is unavailable");

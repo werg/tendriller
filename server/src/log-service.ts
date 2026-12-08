@@ -45,6 +45,7 @@ import { handleDefinition } from './log-definition';
 import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
+import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentralAuthority } from './central-access';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -479,6 +480,8 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
       agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX),
       hosted: hostedLogAccounts(tendril),
       ...(owner ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
+      // The host's central-access keyring, which an administrator admits as a key courier
+      ...(agent.manage ? { centralAccess: await centralAccessOffer(tendril) } : {}),
     });
   }
   if (rest === 'log/home-seal') {
@@ -558,6 +561,8 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       noteMemberAccounts(tendril, change.after);
       noteOpenRoles(tendril, change.after.openRoles);
       noteOrgGroupRules(tendril, change.after.orgGroupRoles);
+      // Central access: forget a removed keyring's secret, or seal keys to devices that joined without them
+      noteCentralAuthority(tendril, change.after);
     };
     hosts.set(tendril, host);
   }
@@ -669,7 +674,16 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(principal?.role === 'owner' ? { agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX), hosted: hostedLogAccounts(tendril) } : {}),
       // The owner's Home inbox key: an administrator seals the page's Home keyring secret to it
       ...(principal?.role === 'owner' ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
+      // The host's central-access keyring (null: off, paranoid or a public page), which the owner's device admits
+      ...(principal?.role === 'owner' ? { centralAccess: await centralAccessOffer(tendril) } : {}),
     });
+  }
+
+  // Central access (central-access.ts): its status, and the owner turning it off or on again
+  if (subPath === '/central-access') {
+    const principal = await pagePrincipal(tendril, req);
+    if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', "Only the page's owner changes central access");
+    return handleCentralAccess(tendril, req);
   }
 
   // The page's Home keyring secret sealed to the owner's Home inbox key: public ciphertext Home
@@ -768,6 +782,85 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), null);
   }
   // A settled release is served before its publisher hears back
+  await serveSettledReleases(tendril);
+  return res;
+}
+
+/** Who holds access to the page log, as its owner's Home lists it: members, join requests, invites, central access. */
+export async function pageAccessSummary(tendril: Tendril) {
+  const logId = pageLogId(tendril);
+  const central = await centralAccessStatus(tendril);
+  if (logId === null) return { logId: null, central };
+  const service = logServiceHost(tendril).service;
+  const [regs, genesis] = await Promise.all([service.authorityRegisters(logId), service.genesisOf(logId)]);
+  const seal = tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null);
+  const members = [];
+  for (const pk of new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys()])) {
+    if (regs.revoked.has(pk)) continue;
+    const role = effectiveRole(regs, genesis, pk);
+    if (role === null) continue;
+    const accountId = regs.accounts.get(pk) ?? regs.settledJoins.get(pk) ?? null;
+    members.push({
+      publicKey: pk, role, accountId,
+      keyring: accountId?.startsWith('keyring:') ? accountId.slice('keyring:'.length).replace(/^invite:.*/u, 'invite') : null,
+      keyReady: regs.wrapKeys.has(pk),
+      ...(pk === genesis.creatorPublicKeyHex ? { creator: true } : {}),
+    });
+  }
+  return {
+    logId,
+    private: regs.groups.size > 0,
+    admissionMode: regs.admissionMode,
+    approvalScope: regs.approvalScope,
+    ownerGrant: regs.ownerGrant,
+    openRoles: [...regs.openRoles],
+    members,
+    requests: [...regs.joinRequests].map(([pk, r]) => ({
+      publicKey: pk, accountId: r.accountId ?? null, requestedAtMs: r.requestedAtMs,
+      ...(r.accountId !== undefined && regs.accountRoles.has(r.accountId) ? { accountRole: regs.accountRoles.get(r.accountId) } : {}),
+    })),
+    invites: [...regs.invites].map(([inviteId, i]) => ({ inviteId, role: i.role, maxUses: i.maxUses, uses: i.uses, expiresAtMs: i.expiresAtMs, revoked: i.revoked, email: inviteEmail(tendril, inviteId) })),
+    /** The page is linked to the owner's Home: Home holds its keyring (an owner) through the seal. */
+    homeLinked: seal !== null && members.some(m => m.publicKey === seal.keyring),
+    central,
+  };
+}
+
+/** Log service methods the owner's Home may call on a page's log: its signed calls, never those that put or delete a log. */
+const HOME_PROXY_METHODS = LOG_SERVICE_METHODS.filter(m => !OWNER_METHODS.has(m) && m !== 'deleteLog');
+
+/**
+ * The page log as its owner's Personal Home reaches it (`/_tendril/account/t/<page>/log/<sub>` on
+ * Home's origin; `/account/log/<sub>` here, once Home's object checked the account owns the page):
+ * who holds access (`access`), the Home seal, email invite binding, central access, and the log
+ * service's signed calls, which Home makes as the page's Home keyring.
+ */
+export async function handleOwnerLogProxy(tendril: Tendril, req: Request, sub: string, accountId: string): Promise<Response> {
+  if (tendril.db.get<string | null>('owner_account', null) !== accountId) throw new HttpError(403, 'forbidden', 'Not your page');
+  if (sub === 'access') {
+    if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
+    return json(await pageAccessSummary(tendril), 200, { 'Cache-Control': 'no-store' });
+  }
+  if (sub === 'home-seal') {
+    if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
+    return json({ seal: tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null) }, 200, { 'Cache-Control': 'no-store' });
+  }
+  if (sub === 'invite-email') {
+    await requireWritesOpen(tendril.env);
+    return handleInviteEmail(tendril, req);
+  }
+  if (sub === 'central-access') return handleCentralAccess(tendril, req);
+  const method = sub as LogServiceMethod;
+  if (!HOME_PROXY_METHODS.includes(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
+  if (req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
+  await admitPageTraffic(tendril.env, tendril.tid, null);
+  if (!LOG_SERVICE_READ_ONLY.has(method)) {
+    await requireWritesOpen(tendril.env);
+    checkLogStorageBudget(tendril);
+  }
+  const handler = createLogServiceHandler(logServiceHost(tendril), { prefix: '/log', methods: HOME_PROXY_METHODS });
+  const res = await handler(new Request(`https://tendril.internal/log/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await req.text() }));
+  if (res === null) throw new HttpError(404, 'not_found');
   await serveSettledReleases(tendril);
   return res;
 }

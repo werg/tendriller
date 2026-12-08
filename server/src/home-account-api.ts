@@ -36,6 +36,7 @@ import { checkSubdomainAvailability, isSemanticPageSubdomain, setPageSubdomain, 
 import type { Tendril } from './tendril';
 import { pageOriginForHost, publicBase } from './urls';
 import { isAllowedPageHost } from './hostnames';
+import { LOG_SERVICE_MAX_BODY_BYTES } from '@chronolog/peer-session/log-service';
 
 const HEADERS = { 'Cache-Control': 'private, no-store' };
 const TENDRIL_ID_RE = /^[a-z2-7]{12}$/u;
@@ -463,6 +464,24 @@ export async function handleHomeAccountRequest(
     const lifetime = isPlainObject(body) ? forkLifetime(body.lifetime) : 'ad_hoc';
     const created = await allocateFork(t.env, forkMatch[1], { accountId, name, lifetime });
     return json(created, 201, HEADERS);
+  }
+
+  // A page's log as Home manages it: who holds access, central access, and the log service's
+  // signed calls Home makes as the page's Home keyring (log-service.ts `handleOwnerLogProxy`)
+  const logMatch = /^account\/t\/([a-z2-7]{12})\/log\/([a-zA-Z-]{1,40})$/.exec(sub);
+  if (logMatch) {
+    if (m !== 'GET' && m !== 'HEAD') requireOwnerBrowser('Changing access to a page requires your browser session.');
+    const owned = await t.env.ACCOUNTS.prepare('SELECT 1 AS ok FROM tendrils WHERE id = ? AND owner_account = ?')
+      .bind(logMatch[1], accountId).first();
+    if (!owned) throw new HttpError(404, 'not_found', 'Page not found.');
+    const body = m === 'GET' || m === 'HEAD' ? undefined : await req.arrayBuffer();
+    if (body && body.byteLength > LOG_SERVICE_MAX_BODY_BYTES) throw new HttpError(413, 'too_large', 'Request too large');
+    const res = await t.env.TENDRIL.get(t.env.TENDRIL.idFromName(logMatch[1])).fetch(new Request(`https://tendril.internal/account/log/${logMatch[2]}`, {
+      method: m,
+      headers: { 'Content-Type': req.headers.get('Content-Type') ?? 'application/json', 'x-account-id': accountId },
+      ...(body ? { body } : {}),
+    }));
+    return new Response(res.body, { status: res.status, headers: { 'Content-Type': res.headers.get('Content-Type') ?? 'application/json', ...HEADERS } });
   }
 
   const inviteMatch = /^account\/t\/([a-z2-7]{12})\/invite$/.exec(sub);

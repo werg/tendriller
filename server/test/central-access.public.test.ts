@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest';
+import {
+  LogApplicationSession,
+  MemoryBytesStore,
+  QuickJsSandbox,
+  connectLogService,
+  createLog,
+  createLogIdentity,
+  generateEpochKey,
+  groupEpoch,
+  type LogServiceApi,
+} from '@chronolog/peer-session/log-service';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import { create, inDO, req, type Handle } from './helpers';
+
+const logBase = (h: Handle) => `${h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`}_tendril/log`;
+const client = (h: Handle): LogServiceApi => connectLogService(logBase(h), { fetch: (input, init) => req(input, init) });
+const getJson = async (h: Handle, path: string, init?: RequestInit) => {
+  const res = await req(`${logBase(h)}/${path}`, init);
+  return { status: res.status, body: await res.json() as any };
+};
+const bytesHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+const open = (genesis: any, identity: any, h: Handle) => LogApplicationSession.open({
+  genesis, identity, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
+});
+
+/** A private page log as the page Worker makes it: one key group, sign-ins attested by the page's service. */
+async function privatePage(h: Handle) {
+  const page = (await getJson(h, 'page')).body as { sequencerPublicKeyHex: string };
+  const owner = createLogIdentity({ accountId: h.account! });
+  const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
+  const key = generateEpochKey();
+  const genesis = await createLog(client(h), {
+    creator: owner,
+    domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
+    admissionPreset: 'attestedAdmission',
+    trustedIssuers: [page.sequencerPublicKeyHex],
+    defaultSelfAdmitRole: 'writer',
+    initialGroups: [groupEpoch(group, key)],
+  });
+  const app = await open(genesis, owner, h);
+  app.session.setGroupKey(group, 1, key);
+  await app.sync();
+  return { app, genesis, group, owner };
+}
+
+/** A new device of the owner's account: attested by the host, joined, its wrap key published. */
+async function newDevice(h: Handle, genesis: any) {
+  const identity = createLogIdentity({ accountId: h.account! });
+  const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }) })).body;
+  const app = await open(genesis, identity, h);
+  await app.join({ accountId: h.account!, attestation });
+  await app.sync();
+  return app;
+}
+
+async function eventually<T>(read: () => Promise<T>, ok: (value: T) => boolean): Promise<T> {
+  let value = await read();
+  for (let i = 0; i < 40 && !ok(value); i++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    value = await read();
+  }
+  return value;
+}
+
+describe('central access (the host as a key courier on a private page log)', () => {
+  it('seals the page keys to a new device of the account once the owner admitted its keyring, and forgets them when removed', async () => {
+    const h = await create();
+    const { app, genesis, group } = await privatePage(h);
+    const devices: LogApplicationSession[] = [];
+    try {
+      // The owner's device is offered the host's keyring and admits it as a key courier
+      const offer = (await getJson(h, 'page')).body.centralAccess as { keyring: string; wrapKey: string };
+      expect(offer.keyring).toMatch(/^[0-9a-f]{3904}$/u);
+      expect(JSON.stringify(await getJson(h, 'page'))).not.toMatch(/secret/u);
+      expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'on', onLog: false });
+      await app.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
+      expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'on', onLog: true, keyring: offer.keyring });
+
+      // With the owner's device gone, a new device of the account still gets the keys
+      await app.close();
+      const device = await newDevice(h, genesis);
+      devices.push(device);
+      const keyed = await eventually(async () => { await device.sync(); return device.session.getGroupKey(group, 1); }, key => key !== null);
+      expect(keyed).not.toBeNull();
+      expect(device.status.awaitingKeys).toBe(false);
+
+      // Removing the keyring rotates the keys; the host forgets its secret and offers nothing more
+      const owner = await open(genesis, createLogIdentity({ accountId: h.account! }), h);
+      devices.push(owner);
+      const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: owner.publicKeyHex }) })).body;
+      await owner.join({ accountId: h.account!, attestation });
+      await eventually(async () => { await owner.sync(); return owner.session.getGroupKey(group, 1); }, key => key !== null);
+      await owner.removeMember(offer.keyring);
+      const off = await eventually(async () => (await getJson(h, 'central-access')).body, s => s.state === 'off');
+      expect(off).toMatchObject({ state: 'off', onLog: false, keyring: null });
+      expect((await getJson(h, 'page')).body.centralAccess).toBeNull();
+      expect(await inDO(h.id, t => JSON.stringify(t.db.get('central_access', null)))).not.toMatch(/secret/u);
+
+      // Turned on again: a fresh keyring
+      const on = await getJson(h, 'central-access', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      expect(on.status).toBe(200);
+      expect(on.body.offer.keyring).not.toBe(offer.keyring);
+
+      // Paranoid pages keep no key at the host
+      await owner.setAdmissionMode('approval');
+      expect((await getJson(h, 'page')).body.centralAccess).toBeNull();
+      expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'unavailable', reason: 'paranoid' });
+    } finally {
+      for (const d of devices) await d.close().catch(() => {});
+      await app.close().catch(() => {});
+    }
+  });
+
+  it('is only the owner\'s to change, and is not offered on a public page', async () => {
+    const h = await create();
+    await createLog(client(h), { creator: createLogIdentity({ accountId: h.account! }) });
+    expect((await getJson(h, 'page')).body.centralAccess).toBeNull();
+    expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'unavailable', reason: 'public' });
+    const anonymous = await req(`${logBase(h)}/central-access`, { method: 'DELETE', anonymous: true, headers: { Origin: new URL(h.page_url).origin } });
+    expect(anonymous.status).toBe(401);
+  });
+
+  it('lets the owner\'s Home read who holds access and reach the log service, never put or delete a log', async () => {
+    const h = await create();
+    const { app } = await privatePage(h);
+    try {
+      const home = (path: string, init: RequestInit = {}, account = h.account!) => inDO(h.id, async t => {
+        const res = await t.fetch(new Request(`https://tendril.internal/account/log/${path}`, { ...init, headers: { 'x-account-id': account, 'Content-Type': 'application/json', ...(init.headers ?? {}) } }));
+        return { status: res.status, body: await res.text() };
+      });
+      const access = await home('access');
+      expect(access.status).toBe(200);
+      const summary = JSON.parse(access.body);
+      expect(summary).toMatchObject({ logId: app.logId, private: true, admissionMode: 'attested', homeLinked: false, central: { state: 'on' } });
+      expect(summary.members).toEqual([expect.objectContaining({ publicKey: app.publicKeyHex, role: 'owner', creator: true })]);
+      expect((await home('access', {}, crypto.randomUUID())).status).not.toBe(200);
+      expect((await home('openLog', { method: 'POST', body: '[]' })).status).toBe(404);
+      expect((await home('deleteLog', { method: 'POST', body: '[]' })).status).toBe(404);
+      expect((await home('info', { method: 'POST', body: '[]' })).status).toBe(200);
+    } finally { await app.close(); }
+  });
+});
