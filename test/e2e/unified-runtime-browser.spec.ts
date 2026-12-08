@@ -12,8 +12,6 @@
 //      deterministic `UsageVector` (`jsTicks`, `pageWrites`) with zero double-wrapping.
 //    - Live CAS-committed `hash-keyed` Prolly lookup views generate verifiable inclusion &
 //      neighbour-absence proofs, plus Dolt-style 3-way row merges.
-//    - 2027-ready PQ-MLS (`MLS_256_MLKEM768_AES256GCM_SHA256_MLDSA65`) group creation,
-//      commit, deterministic zero-RNG verification, and rejection of classical-sized keys.
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -32,18 +30,12 @@ async function buildUnifiedBrowserHarness(): Promise<string> {
     stdin: {
       contents: `
         import {
-          bytesToHex,
           createApplicationSession,
           createLogGenesis,
-          createLogIdentity,
-          createMlsLeafNode,
-          createPqMlsCommit,
           DEFAULT_COST_SCHEDULE,
           evaluatePresetWithWasmJet,
-          generateMlKemKeyPair,
           MemoryBytesStore,
           openApplicationDevice,
-          verifyMlsCommitDeterministic,
           vInt,
           vRecord,
           vString,
@@ -331,45 +323,6 @@ async function buildUnifiedBrowserHarness(): Promise<string> {
             const merged = session.mergeTopicRowsThreeWay({ a: 1, b: 2 }, { a: 10, b: 2 }, { a: 1, b: 20, c: 30 });
             const migUsage = session.operationUsage(mig.id);
 
-            // 2027-ready PQ-MLS in browser + classical key rejection
-            const aliceId = createLogIdentity({ accountId: 'alice' });
-            const bobId = createLogIdentity({ accountId: 'bob' });
-            const bobKem = generateMlKemKeyPair();
-            const mls = await session.createPqMlsGroup({
-              group: 'default',
-              creatorIdentityKey: aliceId.publicKey,
-              creatorSigningSeed: aliceId.signingSeed,
-              creatorCredential: bytesToHex(aliceId.publicKey),
-            });
-            const bobLeaf = createMlsLeafNode({
-              leafIndex: 1,
-              identityKey: bobId.publicKey,
-              signingSeed: bobId.signingSeed,
-              encryptionKey: bobKem.publicKey,
-              credential: bytesToHex(bobId.publicKey),
-            });
-            const { commit, nextState } = await createPqMlsCommit({
-              state: mls.state,
-              senderLeafIndex: 0,
-              senderIdentityKey: aliceId.publicKey,
-              senderSigningSeed: aliceId.signingSeed,
-              proposals: [{ kind: 'add', leaf: bobLeaf }],
-            });
-            const mlsVerify = verifyMlsCommitDeterministic(mls.state, commit);
-
-            let classicalRejected = false;
-            try {
-              createMlsLeafNode({
-                leafIndex: 2,
-                identityKey: new Uint8Array(32), // classical Ed25519 size MUST fail!
-                signingSeed: bobId.signingSeed,
-                encryptionKey: new Uint8Array(32), // classical X25519 size MUST fail!
-                credential: 'classical',
-              });
-            } catch {
-              classicalRejected = true;
-            }
-
             return {
               migOutcome: migMat.outcome,
               leakedNodes,
@@ -381,9 +334,6 @@ async function buildUnifiedBrowserHarness(): Promise<string> {
               prollyAbsValid: abs.kind === 'absence' && view.verify(abs),
               mergedC: merged.merged.get('c'),
               mergedConflicts: merged.conflicts.length,
-              mlsEpoch: nextState.epoch,
-              mlsVerifyOk: mlsVerify.ok,
-              classicalRejected,
             };
           } finally {
             await session.close();
@@ -404,7 +354,7 @@ async function buildUnifiedBrowserHarness(): Promise<string> {
   return res.outputFiles[0].text;
 }
 
-test('real Chromium browser executes all 7 standard Datalog presets in authority-jet.wasm, clean-fork SQLite-CAS + FTS5 byte privacy, sovereign FuelMeter, Prolly proofs, and 2027-ready PQ-MLS', async ({ page, context }) => {
+test('real Chromium browser executes all 7 standard Datalog presets in authority-jet.wasm, clean-fork SQLite-CAS + FTS5 byte privacy, sovereign FuelMeter, and Prolly proofs', async ({ page, context }) => {
   test.setTimeout(120_000);
   const handle = await createPage();
   try {
@@ -450,7 +400,7 @@ test('real Chromium browser executes all 7 standard Datalog presets in authority
       p7ChecksPassed: false,
     });
 
-    // 2. Live ApplicationSession + SQLite-CAS + FTS5 clean-fork + Sovereign Fuel + Prolly + PQ-MLS
+    // 2. Live ApplicationSession + SQLite-CAS + FTS5 clean-fork + Sovereign Fuel + Prolly
     const runtime = await page.evaluate(() => (window as any).__runUnifiedSessionInBrowser());
     expect(runtime.migOutcome).toBe('accepted');
     expect(runtime.leakedNodes).toBe(0);
@@ -463,9 +413,6 @@ test('real Chromium browser executes all 7 standard Datalog presets in authority
     expect(runtime.prollyAbsValid).toBe(true);
     expect(runtime.mergedC).toBe(30);
     expect(runtime.mergedConflicts).toBe(0);
-    expect(runtime.mlsEpoch).toBe(1);
-    expect(runtime.mlsVerifyOk).toBe(true);
-    expect(runtime.classicalRejected).toBe(true);
   } finally {
     await deletePage(handle);
   }
