@@ -200,9 +200,9 @@ Each lands green and committed; the exit test names what proves it.
   method table, CLI watch over projections, and native wire types (bigint/bytes query values).
   Marked `fixme`/skipped until their feature is on the log (each listed below): restricted
   branch invites (`agentic-and-multiuser-live`), Personal Home and recovery
-  (`dashboard-pages`), encrypted publications (`declared-groups-and-privacy`), source publication and published branch views
-  (`git-dx-and-branches`, `offline-branches-and-removal`), re-seeding a deleted host copy
-  (`page-restore`). Passkey keyrings (`passkey-unlock`) are back on the log (below).
+  (`dashboard-pages`), encrypted publications (`declared-groups-and-privacy`), re-seeding a deleted host copy
+  (`page-restore`). Passkey keyrings (`passkey-unlock`), source publication and published branch
+  views (`git-dx-and-branches`, `offline-branches-and-removal`) are back on the log (below).
 - 2026-12-08, Personal Home and its recovery on the log. Home's log is created by the owner's
   first browser with its declared `access` group (owner and `home-recovery`, no agents); the old
   `$admission`/`$keys`/`$publications` overlays, `homeGovernance` and the steward's control-plane
@@ -262,7 +262,11 @@ Each lands green and committed; the exit test names what proves it.
   (sealed to the agent; the agent seeds the copy when it first opens it) use it. Copies that follow
   their parent (`mode: 'open'`, refused with `fork_follow_unported`), announcements on the parent,
   and merges (`page merge`, `forks …`) are not on the log; the old `session/forks.mjs`, its fork
-  registry and its tests are removed.
+  registry and its tests are removed. They wait on Chronolog: a log imports another log's exported authority
+  views (`relation: 'import'`), not its application commands, so a copy cannot follow its parent's
+  writes, nor a merge carry a copy's writes back, under their own authors. Relaying them in
+  Tendriller would re-author every write as the relaying device and duplicate REDESIGN §8.2/8.4
+  (cross-log command imports with an import rule); they come with that.
 - 2026-12-08, declared groups on the log (Chronolog `63090a9`). `tendril.json` "groups" become
   genesis domains `g-<label>` under their own key groups, with a `group_policy` per group in the
   creator's first fact (`session/log-groups.mjs` maps member selectors). Members deliver a group

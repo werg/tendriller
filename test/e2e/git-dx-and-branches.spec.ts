@@ -14,8 +14,7 @@ import { claim, OWNER, OWNER_TOKEN, SERVICE, signInFixture } from './local-helpe
 
 const execute = promisify(execFile);
 
-// Source publication and published branch views are not on the page log yet (docs/design/CUTOVER.md)
-test.fixme('self-hosted Git DX (git clone tendril:// + git push -o publish) updates main and P/~review/ live in Chromium', async ({ browser }) => {
+test('self-hosted Git DX (git clone tendril:// + git push -o publish) updates main and P/~review/ live in Chromium', async ({ browser }) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-git-dx-');
   const pageIds: string[] = [];
