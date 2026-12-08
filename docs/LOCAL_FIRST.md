@@ -26,7 +26,7 @@ Keep optional work outside that path. The genesis/authority bootstrap does no up
 - **Returning authenticated principal:** One round trip (`GET _tendril/application?bootstrap=1`) returns genesis, the latest authority settlement statement, the latest settlement statement of each readable domain, a **prolly-tree authority proof** (`authorityRoot`, verifiable in kilobytes of pure JS without SQLite WASM), the best acceptable checkpoint claim for the client's rules, and the tail of facts after that checkpoint. State pages load lazily.
 - **Brand-new unauthenticated device:** RTT #1 returns public genesis and public authority state; RTT #2 enrolls its ML-DSA-65 signing key and mandatory ML-KEM-768 `wrapKey` with a fresh single-use proof (`issuedAt` + `nonce`) and **self-admits** against the authority clock's `statement.time`. If a pre-sealed passkey keyring, Personal Home recovery box, or invitation capsule exists, the device unlocks keys immediately with zero members online; otherwise it downloads ciphertext while waiting and unlocks as soon as a member pushes its lockbox over the open discovery socket.
 
-See [session bootstrap](SESSION_BOOTSTRAP.md#first-visit-enroll-at-boot-admission-pushed) for the wire details.
+See [session bootstrap](SESSION_BOOTSTRAP.md#admission-wire-contract) for the wire details.
 
 ### Sequenced catch-up, content-intrinsic Negentropy & offline rewrap retry
 

@@ -14,7 +14,7 @@ pages/<slug>/                  instance.json (thin template instance) or copied 
 .tendriller/pages/<page-id>/    private page record, signed publication/genesis intents, page data store and initialized.json
 ```
 
-Run either the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node, `npm`, or `node_modules` required; includes `tendril`, `git-remote-tendril`, `@tendriller/kit`, `esbuild-wasm`, `quickjs-ng`, `sqlite-cas.wasm`, and pure-JS WebRTC) or Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the immutable universal `firstApp.release` kit's exact SDK/kit/tools/authority/session archives once. The Notes template uses a custom ES module reducer over `chronolog:sqlite`, running on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`) directly from `$reducers`.
+Run either the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node, `npm`, or `node_modules` required; includes `tendril`, `git-remote-tendril`, `@tendriller/kit`, `esbuild-wasm`, `quickjs-ng`, `sqlite-cas.wasm`, and pure-JS WebRTC) or Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the immutable universal `firstApp.release` kit's exact SDK/kit/tools/authority/session archives once. The Notes template uses a custom ES module reducer over `chronolog:sqlite`, running on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`), bound to its topic on the page's log.
 
 ## Open your first page
 
@@ -37,12 +37,9 @@ or a [standalone session page](../SESSION_PAGES.md) for one task.
 
 Alternatively use the account-linked route: `tendril workspace key --service ORIGIN --handle HANDLE`, call `register_agent` with its public arguments, retain the result privately, then `tendril workspace adopt --service ORIGIN --credential FILE`. The account and explicit per-page grants are independent of data membership and keys. Join an existing owner-approved agent with `workspace join`; existing pages need the dashboard's explicit agent grant and `tendril page grant <slug> <id>`. Keep the same service origin, credential and shared key across uncertain replies; never create another agent merely to retry.
 
-`page:new` refuses nonempty source folders. `init` prepares host metadata and creates the Chronolog `LogGenesis` (public control `$reducers`, `$admission` pinning the owner account and host attestation key, `$seals`, `$keys` supporting pure PQ ML-KEM-768, TreeKEM, and anonymous padded envelopes, `$publications`) plus epoch 0 key locally (`shared/helpers/page-data.mjs`), and installs application reducers into encrypted `chronolog.reducers.default` so app logic and SQL schemas stay blind to the host, recorded by `initialized.json`. The genesis admission policy makes the owner account's devices administrators unless `--owner-grant writer|reader` says otherwise. `--browser-first` skips agent creation and leaves it to the owner's first browser. `deploy` / `tendril page publish` signs a `$publications` release — or, with `publication: 'encrypted'` (or `--publication encrypted`), publishes a generic preloaded public shell in `$publications` while sealing bespoke HTML/JS/CSS, private params, and `encryptedAssets`/`encryptedBlobs` into a key group's private release on encrypted `chronolog.publications.<group>`, whose ciphertext the host keeps while public `$publications` retains it (and confidential branches via `--group <groupId>`, opened locally at `#~<branch>`).
+`page:new` refuses nonempty source folders. `init` states the application definition to the host and opens the page's log as the agent (`shared/helpers/page-data.mjs`, `shared/native-page.mjs`): the agent creates the log with the app's topics bound to their pinned modules, encrypted under a key group unless the page is public, holds the page's keys, and records `initialized.json`. The owner account's signed-in devices get the owner role unless `--owner-grant writer|reader` says otherwise. `--browser-first` skips agent creation and leaves it to the owner's first browser. `deploy` / `tendril page publish` uploads the release files (`log/assets`) and publishes the release on the page's log through the running agent (`session.publishRelease`); before the page has a log, the host serves the deploy as its bootstrap release. With `publication: 'encrypted'` (or `--publication encrypted`), a generic public shell is the public release, while the bespoke app files are sealed under a key group's key and published as ciphertext, with each branch's release record in an encrypted releases topic (`@tendriller/core/private-publication`).
 
-The owner signs in on the published page. The browser (`shared/helpers/browser-bootstrap.mjs`) loads genesis + control state in 1 RTT (`application?bootstrap=1`), creates its persistent ML-DSA-65 + mandatory ML-KEM-768 (`wrapKey`) device keys, and obtains a host-signed ML-DSA-65 attestation (`signHostAttestationV2`) in 1 RTT; the running agent (or any online administrator) calls `session.admitMember(...)` to atomically add the device to `$admission` AND seal historical + current epoch lockboxes into `$keys`. Cached browsers open local state before background discovery.
-
-Owners can also remix existing pages or import a portable `PageBlueprint`
-directly from `/dashboard`.
+The owner signs in on the published page. The browser Worker (`shared/helpers/page-worker.mjs`) creates its persistent ML-DSA-65 device key and ML-KEM-768 wrap key, opens the page's log (`openLogPage`), and joins with the host's join attestation for its account (`_tendril/log/attest`); the running agent (or any online administrator) seals it the page's keys. Cached browsers open local state before they sync.
 
 ## Templates and session pages
 
@@ -57,20 +54,18 @@ templates; install one before using it with `--template`.
 
 ## Genesis choices
 
-Choose these irreversible options **before creating** an agent-created page.
-Add them to the initial `page new` command, which already initializes genesis.
-For example, choose either or both for a new page:
+Choose these options **before creating** an agent-created page. Add them to the
+initial `page new` command, which already creates the page's log (or to the first
+`npm run init -- <slug>` of source you prepared without initializing a page).
+`--owner-grant admin|writer|reader` and `--paranoid` are applied when the agent
+creates the log; a browser-first page sets them after its first open with
+`tendril page owner-grant` and `tendril page paranoid`. Declared key groups
+(below) are fixed when the log is created.
 
-```sh
-npx tendril page new quorum-notes --template notes --admission-schedule '{"kind":"member-quorum","threshold":2,"scope":"admission:attest"}'
-npx tendril page new sealed-notes --template notes --seals '{"reducers":["notes"]}'
-```
-
-If you prepared source without initializing a page, pass the same options to
-its first `npm run init -- <slug>` instead. Do not re-run `init` with different
-genesis options after `page new`; the retained genesis does not change.
-
-`--admission-schedule` takes one history policy (`open`, `signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`) or a full `[{effectiveAfterMs, policy}]` schedule. `--seals` writes the initial kernel-enforced `$seals`: `reducers` names topics whose resolved reducer hash is pinned (this also freezes that reducer's import map, so live evolution of a sealed topic ends), and `paths` lists `{topic, path, mode}` entries with `mode` `frozen` or `append-only`. Genesis is public, so on a private page a genesis path seal may name only `$*` topics; seal application paths after creation with `seals seal`, which records them in the topic group's encrypted `chronolog.seals.<group>` topic. Programmatic callers pass the same `admissionSchedule` and `seals` to each template's `initializePage`. Later seals use `npx tendril --page <slug> seals seal <json> --operation ID`; inspect them with `seals inspect`.
+History admission schedules and path seals are not on the page log yet: `init`
+refuses `--admission-schedule`, `--seals` and the other genesis settings the log
+does not take with `page_setting_unported`. `npx tendril --page <slug> seals inspect`
+lists sealed actions and program hashes.
 
 Use `session.simulate({ updates })` (or `npx tendril --page <slug> simulate <topic> <json>`) to inspect the outcome before signing an irreversible command.
 
@@ -85,7 +80,7 @@ A page that holds something private to a subset declares a key group beside its 
 }
 ```
 
-`init` binds those topics inside their groups instead of the shared partition; the page code keeps calling them `journal` and `stats`. `mountVisibilityLabel(el, session, 'journal')` from `@tendriller/kit/helpers/visibility` shows who can read one ("Only you", "You and Bob"). With `"agents": false` the agent never holds that key, so the group is created on the owner's first visit. `tendril page groups <slug> [--apply]` reconciles later changes; see [Declared key groups](../MEMBERSHIP.md#declared-key-groups-by-person-and-role).
+`init` binds those topics inside their groups instead of the shared partition; the page code keeps calling them `journal` and `stats`. `mountVisibilityLabel(el, session, 'journal')` from `@tendriller/kit/helpers/visibility` shows who can read one ("Only you", "You and Bob"). With `"agents": false` the agent never holds that key, so the group's keys start on the owner's first visit. Groups are fixed when the page's log is created (`page_groups_fixed`); see [Key groups & declared groups](../MEMBERSHIP.md#key-groups--declared-groups).
 
 ## Adapt the starter
 
@@ -95,7 +90,7 @@ decide how the app will handle work that first arrives behind a closed
 author-time frontier. Device admission, publication and history closure each
 have their own controls.
 
-Use the shared Worker and browser bootstrap when creating another template.
+Use the shared Worker (`servePageWorker`) when creating another template.
 Pass the page configuration inline and install the matching session facade.
 Same-profile tabs share their retained journal and coordinate network ownership.
 SQLite templates pass the pinned SQLite-CAS WASM URL into the shared Worker.
@@ -117,7 +112,7 @@ Optional hosted MCP access is opted in per page and OAuth grant on `/connections
 
 ## Verify facts and lifecycle
 
-History admission defaults to `open`: stored, coherent/revisable materialization, named-peer retention, finalized inclusion and exclusion are different observations. Under an open schedule without a pinned frontier, `finalized()` waits fail as unsupported. A closing schedule (`npm run init -- <slug> --admission-schedule '{"kind":"signed-frontier","signer":"<pk>"}'`) is policy, not demonstrated signer availability; sealed time can exclude genuine unseen offline work. Inspect/retry the retained original—never silently change its timestamp, signer, bytes or operation ID.
+Stored, coherent/revisable local materialization and settlement by the page's log service (`finalized()`) are different observations. Inspect/retry the retained original—never silently change its timestamp, signer, bytes or operation ID.
 
 Verify desktop and 320px fresh profiles, owner sign-in admitted by the agent, offline graph save/CRUD/reload, second-device admission and Remove device, convergence, actual peer receipts, late earlier DDL/state, denied SQL rights, keyboard/focus/Back/deep links, long content, unavailable optional features and cancellation. Keep before/after screenshots. A static preview or installed adapter is not qualification. Stop all browsers/native processes and live synchronization and new-device admission stop; saved local work does not require them. Report actual process lifetimes and exact untested boundaries. Production rollout is separate.
 
