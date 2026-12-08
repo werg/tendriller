@@ -65,7 +65,8 @@ export interface RollbackTarget {
   readonly revision: number | null;
   readonly treeRoot: string;
   readonly entry: string;
-  readonly files: readonly unknown[];
+  /** A private release's files, or a page log release's files by path. */
+  readonly files: readonly unknown[] | Readonly<Record<string, unknown>>;
   readonly version: string | null;
   readonly publishedAtMs: number | null;
   readonly branch: string;

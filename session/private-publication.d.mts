@@ -62,6 +62,8 @@ export declare function publishPrivateRelease(app: LogApplicationSession, option
   readonly branch: string; readonly group: string; readonly treeRoot: string; readonly revision: number; readonly unchanged?: true; readonly opId?: string | null;
 }>;
 export declare function readPrivateReleases(app: LogApplicationSession): Record<string, PrivateReleasesState>;
+export declare function privateReleaseHistory(app: LogApplicationSession, options?: { readonly group?: string; readonly branch?: string }): (PrivateRelease & { readonly revision: number; readonly publishedAtMs: number })[];
+export declare function unpublishPrivateRelease(app: LogApplicationSession, options: { readonly group?: string; readonly branch: string }): Promise<{ readonly unpublished: boolean; readonly branch: string }>;
 export declare function openPrivateRelease(app: LogApplicationSession, release: PrivateRelease, options?: { readonly eagerBytes?: number }): Promise<OpenedPrivateRelease>;
 export declare function isPrivatePage(app: LogApplicationSession): boolean;
 export declare function privateReleaseExtensions(app: LogApplicationSession): { readonly methods: Record<string, (...args: any[]) => unknown>; readonly access: Record<string, 'read' | 'write'> };

@@ -195,8 +195,8 @@ export function mountUpgradePreviewBar(container, {
 }
 
 /**
- * Mount a 1-click Rollback control (Item 4) inside a Device/Settings panel, listing previous
- * signed releases on `$publications` (or `chronolog.publications.<group>`) + watchdog baseline.
+ * Mount a 1-click Rollback control (Item 4) inside a Device/Settings panel, listing the page log's
+ * earlier releases of a branch (or a key group's private releases) + watchdog baseline.
  */
 export function mountRollbackControl(container, {
   session,
