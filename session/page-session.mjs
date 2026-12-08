@@ -118,6 +118,14 @@ export function pageSession(session, { applicationId = session.applicationId, de
       return { async *[Symbol.asyncIterator]() { for await (const inspection of source) yield scope(inspection); } };
     },
   };
+  // A new listener hears the current status first: status events come only on change (the service
+  // pushes notices of new facts, nothing polls), so a page attaching to a ready session would wait forever.
+  const onStatus = listener => {
+    let live = true;
+    const stop = session.onStatus(status => { if (live) listener(pageStatus(session, status)); });
+    queueMicrotask(() => { if (live) listener(pageStatus(session)); });
+    return () => { live = false; stop?.(); };
+  };
   return new Proxy(session, {
     get(target, property) {
       if (property === 'identity') return identity;
@@ -126,7 +134,7 @@ export function pageSession(session, { applicationId = session.applicationId, de
       if (property === 'signals') return signals;
       if (property === 'changes') return (options = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
-      if (property === 'onStatus') return listener => target.onStatus(status => listener(pageStatus(target, status)));
+      if (property === 'onStatus') return onStatus;
       if (property === 'describe') return describe;
       if (methods.has(property)) return methods.get(property);
       const value = Reflect.get(target, property, target);
