@@ -14,18 +14,18 @@ import { hostLog as createHostLog } from './host.mjs';
 import { measureDetailNavigation } from '../harness/detail-navigation.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { launchBrowser, measureLoad, MILESTONES, newProfile, throttlePage } from './browser.mjs';
-import { backgroundAfterFirstData, importPeerSession, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, seedLargePage, watchHistory } from './large-page.mjs';
+import { backgroundAfterFirstData, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, seedLargePage, watchHistory } from './large-page.mjs';
 import { aggregateRoutes, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
 const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'large', 'navigation', 'agent', 'cold-agent'];
-// `large` (a long-lived page: thousands of ops, ~100 members, key rotations) is opt-in.
+// `large` (a long-lived page: thousands of ops, megabytes of notes) is opt-in.
 const DEFAULT_SCENARIOS = ALL.filter(name => name !== 'large');
 const LARGE_FLAGS = LARGE_FLAG_NAMES.map(name => largeFlagName(name, 'large-'));
 // Report rows of the large-page load scenarios.
 const LARGE_LOADS = ['large', 'large-warm', 'large-phone', 'large-phone-warm'];
-const LARGE_KEYS = ['historyCurrent', 'snapshotVerified', 'controlReplayMs', 'backgroundMs', 'backgroundReplayMs', 'backgroundSpanMs', 'backgroundBytes', 'backgroundRequests', 'releaseSaved', 'documentFromServiceWorker'];
+const LARGE_KEYS = ['historyCurrent', 'backgroundMs', 'backgroundSpanMs', 'backgroundBytes', 'backgroundRequests', 'releaseSaved', 'documentFromServiceWorker'];
 const USAGE = `Usage: npm run bench -- [options]
   --runs N            repetitions per load scenario (default 5)
   --ops N             operations for convergence scenarios (default 10)
@@ -49,10 +49,9 @@ const USAGE = `Usage: npm run bench -- [options]
   --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold and fresh-large run
                       next to the result JSON, and print their top self-time functions
   --large-runs N      cold loads per large-page variant (desktop, phone; default --runs)
-  --large-ops N, --large-notes N, --large-deletes N, --large-records N, --large-state-bytes N,
-  --large-members N, --large-removals N, --large-waves N, --large-member-role writer|admin, --large-seed N
+  --large-ops N, --large-notes N, --large-deletes N, --large-records N, --large-state-bytes N, --large-seed N
                       the large page's fixture (scripts/bench/large-page.mjs; defaults 5000 ops,
-                      ~5 MiB of notes, 4 records of 50-200 KB, 100 members, 4 removals)
+                      ~5 MiB of notes, 4 records of 50-200 KB)
   --large-phone-cpu N CPU slowdown of the phone variant (default 4; viewport 390x844)
   --skip-cold-object  skip the large page's cold page-object visit (restarts the local host)
   --headed            show the browser
@@ -344,37 +343,31 @@ setInterval(() => {
   // profile once the release is saved), then one visit after the host went cold.
   if (largePlan) await runScenario('large', async () => {
     const bulk = world.pages.bulk, plan = largePlan, url = bulk.page_url;
-    log(`bench: large page: seed ${plan.totals.ops} ops, ${plan.totals.members} members, ${plan.totals.removals} removals (${Math.round(plan.totals.finalTextBytes / 1024)} KiB of notes)`);
+    log(`bench: large page: seed ${plan.totals.ops} ops (${Math.round(plan.totals.finalTextBytes / 1024)} KiB of notes)`);
     const createStarted = Date.now();
     const tab = ownerTabs.bulk = await owner.context.newPage();
     await openOwnerTab(tab, url);
     const created = Date.now() - createStarted;
-    const seeded = await seedLargePage({ tab, pageUrl: url, peerSession: await importPeerSession(world.app), plan, log });
-    result.setup.bulk = { firstBrowserCreateMs: created, ...seeded, members: seeded.members.length, removed: seeded.removed.length };
-    log(`bench: large page seeded in ${seeded.seedMs} ms (${seeded.msPerOp} ms/op, ${seeded.msPerMember} ms/member, ${seeded.msPerRemoval} ms/removal)`);
+    const seeded = await seedLargePage({ tab, plan, log });
+    result.setup.bulk = { firstBrowserCreateMs: created, ...seeded };
+    log(`bench: large page seeded in ${seeded.seedMs} ms (${seeded.msPerOp} ms/op)`);
     await checkpoint();
-    // A long-lived page's owner has uploaded its snapshots before a new device arrives.
+    // A long-lived page's owner has settled its writes before a new device arrives.
     await sleep(5_000);
     const timeoutMs = 300_000;
-    /** After first data: wait until history is current (and an adopted snapshot verified), then record the background work. */
+    /** After first data: wait until history is current, then record the background work. */
     const settle = async (page, load, profileValue) => {
-      const settled = await page.waitForFunction(() => { const marks = window.__bench?.marks ?? {};
-        return 'historyCurrent' in marks && (!('snapshotProvisional' in marks) || 'snapshotVerified' in marks)
-          && (!('controlSnapshotProvisional' in marks) || 'controlSnapshotVerified' in marks); }, null, { timeout: timeoutMs, polling: 100 })
+      const settled = await page.waitForFunction(() => 'historyCurrent' in (window.__bench?.marks ?? {}), null, { timeout: timeoutMs, polling: 100 })
         .then(() => true, () => false);
       const after = await page.evaluate(() => { let perf = null; try { perf = window.tendril?.perf?.() ?? null; } catch {}
         return { marks: { ...window.__bench?.marks }, transitions: window.__benchHistory ?? [], entries: perf ? JSON.parse(JSON.stringify(perf.entries)) : [] }; });
       const round = value => Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
-      const { historyCurrent, snapshotProvisional, snapshotVerified, controlSnapshotProvisional, controlSnapshotVerified } = after.marks;
+      const { historyCurrent } = after.marks;
       const dataRendered = load.metrics.dataRendered;
       const background = backgroundAfterFirstData({ requests: profileValue.requests, entries: after.entries, timeOrigin: load.timeOrigin, dataRendered,
-        until: Math.max(historyCurrent ?? -Infinity, snapshotVerified ?? -Infinity, controlSnapshotVerified ?? -Infinity) });
+        until: historyCurrent ?? -Infinity });
       const { backgroundSpans, ...numbers } = background ?? {};
-      // The background verifying replay of an adopted snapshot bundle, from first data (or adoption) until verified.
-      const replay = (from, to) => Number.isFinite(to) ? round(Math.max(0, to - Math.max(dataRendered ?? 0, from))) : null;
-      Object.assign(load.metrics, { historyCurrent: round(historyCurrent), snapshotProvisional: round(snapshotProvisional), snapshotVerified: round(snapshotVerified),
-        controlSnapshotProvisional: round(controlSnapshotProvisional), controlSnapshotVerified: round(controlSnapshotVerified),
-        backgroundReplayMs: replay(snapshotProvisional, snapshotVerified), controlReplayMs: replay(controlSnapshotProvisional, controlSnapshotVerified), ...numbers });
+      Object.assign(load.metrics, { historyCurrent: round(historyCurrent), ...numbers });
       Object.assign(load, { backgroundSettled: settled, backgroundSpans: backgroundSpans ?? {}, historyTransitions: after.transitions.map(item => ({ ...item, t: round(item.t) })) });
       return load;
     };

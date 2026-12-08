@@ -37,7 +37,7 @@ const noteItem = (rng, model, context, target, offset, kinds) => {
 const SHAPES = {
   slow: rng => ({ latencyMs: rng.int(100, 600), jitterMs: rng.int(0, 300), failRate: 0, truncateRate: 0, routes: null }),
   flaky: rng => ({ latencyMs: rng.int(0, 80), jitterMs: rng.int(0, 80), failRate: rng.pick([0.05, 0.15, 0.3]), truncateRate: 0,
-    routes: rng.pick([null, '/sync/(control|mailbox)$', '/peers/(discovery|enrollment)$']) }),
+    routes: rng.pick([null, '/_tendril/log(/|$)', '/peers/discovery$']) }),
   truncating: rng => ({ latencyMs: 0, jitterMs: 0, failRate: 0, truncateRate: rng.pick([0.05, 0.15]), routes: rng.pick(['/sync/(control|mailbox)$', '/(_tendril|peers)/']) }),
   hostile: rng => ({ latencyMs: rng.int(200, 900), jitterMs: rng.int(100, 500), failRate: 0.2, truncateRate: 0.05, routes: null }),
 };
@@ -674,19 +674,18 @@ export const PRESETS = Object.freeze({
     'agent.kill': 0.8, 'agent.stop': 0.3, 'agent.pause': 0.3, 'race.saveKill': 0.3, 'host.restart': 0.5, 'agent.skew': 0.2 }),
   // Niche features mixed with the usual faults: read-only invitees trying to write, a lighter call
   // workload, and ordinary membership churn. Needs a fixture with a media page.
-  // Checkpoints and archived history: batches of notes for an administrator tab's checkpoint writer
-  // to seal, brand-new devices booting from the snapshot (and reloading), late operations stamped
-  // before it, under kills, offline spells, dropped sockets and host restarts. Wants --browsers 6.
-  history: Object.freeze({ 'history.fill': 3, 'history.seal': 4, 'history.join': 2, 'history.lateOp': 2, 'history.bigState': 1, 'release.recover': 1,
+  // Long history: batches of notes, brand-new devices catching up on the whole log (and reloading),
+  // late operations stamped in the past and older releases recovered, under kills, offline spells,
+  // dropped sockets and host restarts. Wants --browsers 6.
+  history: Object.freeze({ 'history.fill': 3, 'history.join': 2, 'history.lateOp': 2, 'release.recover': 1,
     'browser.addNote': 4, 'browser.enroll': 1, 'browser.burst': 1, 'browser.reload': 1, 'browser.secondTab': 0.5, 'browser.navigate': 0.5,
     'browser.offline': 1, 'browser.online': 2, 'browser.closeProfile': 0.3, 'agent.command': 1, 'agent.kill': 0.5, 'agent.stop': 0.3,
     'race.saveKill': 0.3, 'host.restart': 0.3, 'net.dropSockets': 1, 'net.shape': 0.5, 'net.clear': 1, 'publish': 1.2, 'wait': 0.5,
     'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0, 'revoked.write': 0, 'agent.pause': 0.2, 'agent.skew': 0 }),
   // Key rotation under history: friends join, are approved and removed (each removal rotates the page
-  // key), removed devices try to write and read; meanwhile history fills, checkpoints seal (the host then
-  // moves pruned lockbox sets into cold `cas` segments, recorded by history.seal) and brand-new devices
-  // join after the rotations and boot from the snapshot. Wants --browsers 6.
-  keys: Object.freeze({ 'guest.join': 3, 'guest.approve': 4, 'guest.remove': 2.5, 'revoked.write': 2, 'history.fill': 2, 'history.seal': 2.5,
+  // key), removed devices try to write and read; meanwhile history fills and brand-new devices join
+  // after the rotations and catch up on the whole log. Wants --browsers 6.
+  keys: Object.freeze({ 'guest.join': 3, 'guest.approve': 4, 'guest.remove': 2.5, 'revoked.write': 2, 'history.fill': 2,
     'history.join': 1.5, 'history.lateOp': 0.5, 'browser.addNote': 3, 'browser.burst': 1, 'browser.enroll': 1, 'agent.command': 1, 'browser.reload': 0.5,
     'browser.offline': 0.5, 'browser.online': 1.5, 'agent.kill': 0.4, 'host.restart': 0.25, 'net.dropSockets': 0.5, 'agent.pause': 0, 'agent.skew': 0,
     'net.shape': 0, 'publish': 0.2 }),
@@ -836,14 +835,6 @@ export function paramsStillValid(model, { name, params }) {
     if (name === 'open.anonOffline') return Boolean(visitor?.online);
     if (name === 'open.anonOnline') return Boolean(visitor && !visitor.online);
     return true;
-  }
-  if (name === 'history.bigState') {
-    const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
-    return Boolean(profile?.open && profile.online && tab?.slug === params.slug && profile.enrolled.includes(params.slug));
-  }
-  if (name === 'history.seal') {
-    const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
-    return Boolean(profile?.open && profile.online && isOwnerProfile(profile) && tab?.slug === params.slug && profile.enrolled.includes(params.slug));
   }
   if (name === 'viewer.write') {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);

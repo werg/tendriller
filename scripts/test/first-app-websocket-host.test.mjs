@@ -206,19 +206,16 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
     ['/api/agent/pages/private/peers/relay', 'relay'],
     ['/api/agent/pages/private/setup/watch', 'setup-watch'],
     ['/s/private/publication-ready', 'publication-watch'],
-    ['/api/agent/pages/private/sync/control', 'host-sync'],
+    ['/api/agent/pages/private/_tendril/log/sync', 'page-log'],
     ['/api/agent/pages/private/peers/bootstrap', 'peer-bootstrap'],
-    ['/api/agent/pages/private/peers/snapshot', 'snapshot'],
-    ['/s/private/_tendril/peers/snapshot', 'snapshot'],
-    ['/s/private/_tendril/peers/publication', 'publication'],
+    ['/s/private/_tendril/log/write', 'page-log'],
+    ['/s/private/_tendril/log', 'page-log'],
     ['/s/private/_tendril/icon-raster', 'icon-raster'],
     ['/s/private/_tendril/push/subscribe', 'push'],
     ['/s/private/_tendril/auth/logout', 'auth'],
-    ['/api/agent/pages/private/application', 'application-control'],
     ['/api/agent/hubs', 'api-control'], ['/api/agent/pages', 'api-control'],
     ['/s/private/peers/pairing', 'peer-pairing'],
     ['/api/agent/pages/private', 'access-probe'],
-    ['/s/private/application', 'application-control'],
     ['/s/private/_tendril/sw.js', 'service-worker'],
     ['/favicon.ico', 'favicon'],
     ['/s/private/_tendril/brand/favicon.ico', 'favicon'],
@@ -238,8 +235,8 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
   assert.ok(snapshot.items.every(x => x.receivedAt >= before && x.receivedAt <= Date.now()));
   assert.ok(snapshot.items.every(x => JSON.stringify(Object.keys(x)) === JSON.stringify(['sequence', 'receivedAt', 'method', 'category', 'surface'])));
   const surfaceOf = path => snapshot.items[paths.findIndex(x => x[0] === path)].surface;
-  assert.equal(surfaceOf('/api/agent/pages/private/peers/snapshot'), 'agent-api');
-  assert.equal(surfaceOf('/s/private/_tendril/peers/snapshot'), 'page');
+  assert.equal(surfaceOf('/api/agent/pages/private/_tendril/log/sync'), 'agent-api');
+  assert.equal(surfaceOf('/s/private/_tendril/log/write'), 'page');
   assert.equal(surfaceOf('/api/private'), 'api');
   assert.equal(surfaceOf('/favicon.ico'), 'other');
   for (const secret of ['private', 'token', 'Authorization', 'Bearer', 'private-body', 'PRIVATE-METHOD', 'secret']) {
@@ -256,15 +253,15 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
 });
 
 
-test('host sync operations remain opaque to path-only receipt classification', () => {
+test('page log operations remain opaque to path-only receipt classification', () => {
   const activity = createFirstAppRequestActivity();
   for (const method of ['GET', 'PUT', 'POST', 'DELETE']) activity.record({
-    method, url: 'https://private.invalid/api/agent/pages/private/sync/mailbox',
+    method, url: 'https://private.invalid/api/agent/pages/private/_tendril/log/sync',
     get body() { assert.fail('must never inspect a sync body to classify it'); },
     get headers() { assert.fail('must never inspect auth headers'); },
   });
   assert.deepEqual(activity.snapshot().items.map(x => [x.method, x.category]),
-    ['GET', 'PUT', 'POST', 'DELETE'].map(method => [method, 'host-sync']));
+    ['GET', 'PUT', 'POST', 'DELETE'].map(method => [method, 'page-log']));
   activity.record(new Request('https://private.invalid/api/agent/pages/private/peers/invitation'));
   assert.equal(activity.snapshot().items.at(-1).category, 'api-control', 'Do not invent a singular invitation route absent from the current contract');
 });

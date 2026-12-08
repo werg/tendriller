@@ -221,21 +221,13 @@ test('signed page origins isolate storage and reject sibling participant request
   await page.evaluate(() => localStorage.setItem('isolation-proof', 'from-a'));
   expect(await other.evaluate(() => localStorage.getItem('isolation-proof'))).toBeNull();
 
-  const endpoint = `${b.page_url}_tendril/sync/control`;
+  // A cookie-gated page log method of the sibling origin refuses a cross-origin credentialed request.
+  const endpoint = `${b.page_url}_tendril/log/attest`;
   const blocked = page.waitForResponse(response => response.url() === endpoint && response.request().method() === 'POST');
   await page.evaluate(async ({ endpoint, applicationId }) => {
     await fetch(endpoint, { method: 'POST', credentials: 'include', mode: 'no-cors', body: new Uint8Array([0xa0]) }).catch(() => {});
   }, { endpoint, applicationId: b.application.id });
   expect((await blocked).status()).toBe(403);
-});
-
-test('Chronolog SQL peers share guarded changes, recover and reopen through the live host', async ({ page }) => {
-  const consumer = process.env.E2E_CHRONOLOG_CONSUMER;
-  test.skip(!consumer, 'Install an exact --sql-native Chronolog archive and set E2E_CHRONOLOG_CONSUMER');
-  const { runStagingSql } = await import('./staging-sql');
-  const handle = await createPage('Chronolog shared task board');
-  await openHoldingPage(page, handle);
-  await runStagingSql({ consumer: consumer!, handle, page, peers: client(handle).peers });
 });
 
 test('field inspection keeps a photo and notes through offline reload and reconnect', async ({ page, context }) => {
@@ -306,39 +298,6 @@ test('field inspection keeps a photo and notes through offline reload and reconn
   await page.getByRole('button', { name: 'Discard local draft' }).click();
 });
 
-test('private intake permits corrections and releases only a reviewed aggregate to a separate audience', async ({ page, browser }) => {
-  const consumer = process.env.E2E_CHRONOLOG_CONSUMER;
-  test.skip(!consumer, 'Install an exact --sql-native Chronolog archive and set E2E_CHRONOLOG_CONSUMER');
-  const { runStagingSql } = await import('./staging-sql');
-  const handle = await createPage('Private intake');
-  await openHoldingPage(page, handle);
-  const outsider = await stagingSession();
-  const context = await browser.newContext();
-  try {
-    await outsider.signIn(context);
-    const response = await context.request.get(handle.page_url);
-    expect(response.status()).toBe(403);
-    const summary = await runStagingSql({ consumer: consumer!, handle, page, peers: client(handle).peers, privateIntake: true });
-    expect(summary).toEqual({ count: 1, revision: 2 });
-    const shared = await createPage('Reviewed intake summary', outsider.email);
-    const display = await context.newPage();
-    await openHoldingPage(display, shared);
-    await publishAssetGraph(client(shared).peers, shared.signer, {
-      'index.html': { type: 'text/html', body: '<!doctype html><html lang="en"><head><title>Reviewed results</title></head><body><h1>Reviewed results</h1><p id="count"></p><script type="module" src="./results.mjs"></script></body></html>' },
-      'results.mjs': { type: 'text/javascript', body: `const summary = ${JSON.stringify(summary)}; document.querySelector("#count").textContent = \`Responses received: \${summary.count} · Reviewed revision \${summary.revision}\`;` },
-    });
-    await expect(display.getByText('Responses received: 1 · Reviewed revision 2')).toBeVisible({ timeout: 25_000 });
-    expect(shared.application.id).not.toBe(handle.application.id);
-    expect(await display.locator('body').textContent()).not.toContain('Corrected private answer');
-    const result = await context.request.get(new URL('results.mjs', display.url()).href);
-    expect(await result.text()).not.toContain('private answer');
-  } finally {
-    await context.close();
-    await cleanPages();
-    outsider.close();
-  }
-});
-
 test('mobile inspection keeps drafts across connectivity loss and offers camera fallback', async ({ browser }) => {
   test.skip(process.env.E2E_MOBILE_MATRIX !== '1', 'Install Chromium and WebKit and set E2E_MOBILE_MATRIX=1');
   const { readFile } = await import('node:fs/promises');
@@ -382,75 +341,3 @@ test('mobile inspection keeps drafts across connectivity loss and offers camera 
     } finally { await Promise.all([android.close(), iphone.close()]); }
   } finally { await mobileWebKit.close(); }
 });
-
-for (const isPrivate of [false, true]) {
-  test(`real Chromium SQL: ${isPrivate ? 'private intake correction' : 'shared checklist and reopen'}`, async ({ page, browser }) => {
-    const consumer = process.env.E2E_CHRONOLOG_CONSUMER;
-    test.skip(!consumer, 'Requires the pinned Chronolog v2 session consumer');
-    const { openBrowserSqlSpecimen } = await import('./staging-browser-sql');
-    const handle = await createPage(isPrivate ? 'Browser intake' : 'Browser checklist');
-    const secondContext = await browser.newContext();
-    const guest = await stagingSession();
-    try {
-      await guest.signIn(secondContext);
-      const second = await secondContext.newPage();
-      await openHoldingPage(page, handle);
-      const invitation = await fetch(`${handle.api}/links`, { method: 'POST',
-        headers: { Authorization: `Bearer ${handle.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: 'guest', label: 'Acceptance guest' }) });
-      expect(invitation.status).toBe(201);
-      const { url: guestUrl } = await invitation.json();
-      await second.goto(guestUrl);
-      await expect(second.getByRole('heading')).toHaveText(/is getting ready/, { timeout: 20_000 });
-      const fixture = await test.step('Publish and open browser SQL peers', () => openBrowserSqlSpecimen({ consumer: consumer!,
-        peers: client(handle).peers, pageUrl: handle.page_url, applicationId: handle.application.id,
-        pages: [page, second], isPrivate, guestAccount: guest.id }));
-      async function expectReplication(source: Page, target: Page, text: string) {
-        try {
-          await expect(source.locator('#status')).toHaveText(
-            /Applied here|Shared with another device/, { timeout: 15_000 });
-          await expect(target.getByText(text)).toBeVisible({ timeout: 15_000 });
-        } catch (error) {
-          const status = (peer: Page) => peer.locator('#status').textContent({ timeout: 1_000 }).catch(() => 'unavailable');
-          const [sender, receiver] = await Promise.all([status(source), status(target)]);
-          throw new Error(`Replication did not become visible. Sender: ${sender}. Receiver: ${receiver}.`, { cause: error });
-        }
-      }
-      if (isPrivate) {
-        await page.getByRole('textbox', { name: 'Your answer' }).fill('First answer');
-        await page.getByRole('button', { name: 'Save answer' }).click();
-        await expectReplication(page, second, 'Current answer: First answer');
-        await expect(second.getByRole('textbox', { name: 'Your answer' })).toHaveCount(0);
-        await page.getByRole('textbox', { name: 'Your answer' }).fill('Corrected answer');
-        await page.getByRole('button', { name: 'Save answer' }).click();
-        await expectReplication(page, second, 'Current answer: Corrected answer');
-      } else {
-        await page.getByLabel('Task title').fill('Check the spare tire');
-        await page.getByRole('button', { name: 'Add task' }).click();
-        await expectReplication(page, second, 'Check the spare tire · Open');
-        await second.getByRole('button', { name: 'Claim task' }).click();
-        await expectReplication(second, page, 'Check the spare tire · Claimed by a teammate');
-        await expect(page.getByRole('button', { name: 'Claim task' })).toBeDisabled();
-        await second.getByRole('button', { name: 'Complete task' }).click();
-        await expectReplication(second, page, 'Check the spare tire · Done');
-        await secondContext.setOffline(true);
-        await page.getByLabel('Task title').fill('Check the jack');
-        await expect(page.getByText('Draft saved on this device.')).toBeVisible();
-        const reopened = await fixture.reopenFirst();
-        await expect(reopened.getByText('Check the spare tire · Done')).toBeVisible();
-        await expect(reopened.getByLabel('Task title')).toHaveValue('Check the jack');
-        await expect(reopened.getByText('Restored draft from this device. It has not been submitted.')).toBeVisible();
-        await reopened.getByRole('button', { name: 'Add task' }).click();
-        await expect(reopened.getByText('Check the jack · Open')).toBeVisible();
-        await expect(reopened.getByRole('status').first()).toHaveText('Applied here. Waiting for another device to retain the change.');
-        await secondContext.setOffline(false);
-        await fixture.reconnect();
-        await expectReplication(reopened, second, 'Check the jack · Open');
-        await expect(reopened.getByRole('status').first()).toHaveText('Shared with another device.', { timeout: 15_000 });
-      }
-    } finally {
-      await secondContext.close();
-      guest.close();
-    }
-  });
-}

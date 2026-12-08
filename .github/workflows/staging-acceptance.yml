@@ -66,7 +66,7 @@ jobs:
         run: |
           SESSION_ARCHIVE="$PWD/dist/$(node -p "require('./dist/manifest.json').artifacts.find(a => a.role === 'session').file")"
           npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts "$SESSION_ARCHIVE"
-      - name: Qualify asymmetric SQL startup against the restored engine
+      - name: Qualify the SQL tutorial against the restored engine
         run: |
           export E2E_CHRONOLOG_CONSUMER="$RUNNER_TEMP/consumer"
           node node_modules/@playwright/test/cli.js test --config test/e2e/browser-sql-opening.playwright.config.ts

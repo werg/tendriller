@@ -299,7 +299,6 @@ export function checkViewerWrites(view, notes) {
  */
 export const EXERCISED = Object.freeze({
   'reducer.slow': result => result?.installed === true && result?.submitted === true,
-  'history.bigState': result => Number(result?.state?.n) > 0,
   'mcp.write': result => Boolean(result?.operationId) && !result?.error,
   'mcp.read': result => !result?.error,
   'source.publish': result => typeof result?.treeRoot === 'string',

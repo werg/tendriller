@@ -22,10 +22,9 @@ export const NO_SHAPING = Object.freeze({ latencyMs: 0, jitterMs: 0, failRate: 0
 /** Route classes for `routes` (a regular expression source over the request path). */
 export const ROUTE_CLASSES = Object.freeze({
   all: null,
-  sync: '/sync/(control|mailbox)$',
+  log: '/_tendril/log(/|$)',
   discovery: '/peers/discovery$',
-  enrollment: '/peers/enrollment$',
-  bootstrap: '/_tendril/application',
+  bootstrap: '/peers/bootstrap$',
   api: '/(_tendril|peers|api)/',
 });
 
@@ -165,8 +164,8 @@ export default {
     const item = { seq: ++benchSeq, t: Date.now(), method: request.method, route: benchRoute(url), ws: websocket };
     // Which participant (peer id prefix) a peer route belongs to, for attributing reconnect churn.
     const peer = url.searchParams.get('peerId'); if (peer) item.peer = peer.slice(0, 12);
-    // Action-multiplexed RPC routes (peers/enrollment, peers/discovery) aggregate per action.
-    if (request.method === 'POST' && (url.pathname.endsWith('/peers/enrollment') || url.pathname.endsWith('/peers/discovery')) && /json/.test(request.headers.get('Content-Type') ?? '')) {
+    // The action-multiplexed peers/discovery route aggregates per action.
+    if (request.method === 'POST' && url.pathname.endsWith('/peers/discovery') && /json/.test(request.headers.get('Content-Type') ?? '')) {
       try {
         const text = await request.clone().text();
         item.requestBytes = text.length;

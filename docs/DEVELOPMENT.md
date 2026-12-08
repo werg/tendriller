@@ -68,37 +68,7 @@ failures and missing assets are failures, never passing skips for a release.
 
 The application session's command/query/replication implementation is qualified in Chronolog and by independent contrib consumers. A static browser fixture does not establish RTC, convergence or database guarantees. The public host fixture permits combining those real boundaries without private imports.
 
-With a restored qualified deployment graph and the matching combined SQL consumer
-and WASM engine, run `E2E_CHRONOLOG_CONSUMER=/absolute/consumer E2E_CHRONOLOG_WASM=/absolute/wasm node node_modules/@playwright/test/cli.js test --config test/e2e/browser-sql-opening.playwright.config.ts`.
-The pre-merge SQL starter gate runs the actual tutorial publication, explicit
-browser enrollment, replication, uncertain-command reload/retry, and device-only
-checkpoint replay with matching native/WASM assets. Staging acceptance runs that
-scenario and the asymmetric-startup regression before the live scenarios, using
-the packaged Worker with bundling disabled. It retains SQL replication, correction and
-reopen checks while delaying either peer's metadata response by twelve seconds,
-and combining a six-second metadata delay with a cold SQL response held for at
-least twenty-one seconds. This explicit SQL fixture keeps metadata preparation's
-25-second bound and gives SQL activation a separate fixed 30-second readiness
-phase before exposing the page facade. Only metadata readiness starts that phase;
-engine progress cannot renew it, and a successful first SQL read is required.
-The ordinary page RPC deadline stays 20 seconds. This separates fixture startup
-qualification from an operation latency bound; metadata alone does not qualify SQL.
-The view subscribes before reading and consumes the initial change snapshot;
-revision equality coalesces that notification instead of starting a second read
-after “Ready”. Its bounded 20-second initial observation exposes Ready only after
-a coherent read, including changes arriving during that read. Deterministic
-blocked-read tests run in `test:ci`; the browser regression requires one initial
-view read on both peers. This removes fixture overlap without qualifying a kernel
-latency claim.
-Replication checks first observe the source's materialized result within its declared
-15-second bound, then start the unchanged five-second remote-display check.
-Fixed startup stages/timings and cached session-state diagnostics identify which
-boundary failed without logging keys, request bodies or authored data.
-The SQL specimen deliberately opens a one-shot relay rather than canonical
-`participate()` discovery. Both sessions must finish preparation before either
-physical connection starts; canonical participation instead owns bounded
-connection failures and backoff during asymmetric startup. This fixture check
-does not replace qualification of that controller or rebuild deployed bytes.
+The SQL tutorial browser gate runs with `node node_modules/@playwright/test/cli.js test --config test/e2e/browser-sql-opening.playwright.config.ts`.
 
 See [authorization and storage verification](SECURITY_VERIFICATION.md) for the invariant-to-test map, required failure boundaries, mutation controls and the scope of the bounded models.
 
