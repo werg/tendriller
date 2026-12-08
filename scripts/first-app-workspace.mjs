@@ -95,12 +95,12 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     try { await expect(first.page.locator('#notes')).toContainText('Optional native workspace author', { timeout: 30000 }); }
     catch (cause) {
       // Where the agent's note stopped: still in the agent's outbox, settled but unread by the browser, or not shown
-      const [agent, settled, browserRows] = await Promise.all([
+      const [agent, settled, devices] = await Promise.all([
         peer.request('diagnostics', {}, 5000).catch(error => ({ error: error.message })),
         peer.request('settled', { factId: firstCommand.opId }, 5000).catch(error => ({ error: error.message })),
-        first.page.evaluate(() => window.tendril.application.query('notes', null).then(rows => rows.map(row => row.text), error => String(error))).catch(error => String(error)),
+        first.page.locator('#devices').textContent({ timeout: 2000 }).catch(error => String(error)),
       ]);
-      report.workspace_native_note = { opId: firstCommand.opId, agentStatus: agent.status, agentSync: agent.sync, agentStatusLog: agent.statusLog?.slice?.(-12), settled, browserRows };
+      report.workspace_native_note = { opId: firstCommand.opId, agentStatus: agent.status, agentSync: agent.sync, agentStatusLog: agent.statusLog?.slice?.(-12), settled, browserDevices: devices?.slice?.(0, 2000) };
       throw cause;
     }
     passed('one hub, agent admitted automatically from its signed grant, exact native retries keep proposal/time and browser convergence through the page log');
