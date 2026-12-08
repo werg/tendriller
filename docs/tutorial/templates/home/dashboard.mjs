@@ -2,7 +2,6 @@ import {observeAdmission} from '@tendriller/kit/connection';
 import {openHome} from './home-session.mjs';
 import {accountGet, accountPost, pageApiUrl} from './account-api.mjs';
 import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
-import { mountHomeAuthority } from '@tendriller/kit/helpers/home-authority';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
 import { mountTeamDeviceGrantHelper } from '@tendriller/kit/helpers/team-access';
 import { createSourceRepo } from '@tendriller/core/source';
@@ -44,7 +43,6 @@ let rollbackControl = null;
 // Eagerly mounted Devices & Access and Native Authority hosts so #invite=, #admit=, and
 // controller governance stay neatly inside systemSheet instead of appending raw cards to body.
 const eagerDevicesHost = el('div');
-const eagerAuthorityHost = el('div');
 let eagerDevicesHandle = null;
 let latestDiagnosticsStatus = null;
 let activeDiagnosticsHandle = null;
@@ -233,7 +231,7 @@ const shell = mountAppShell(document.body, {
   menu: buildShellMenu(''),
 });
 
-const systemTitles = { devices: 'Devices & access', authority: 'Access to connected pages', forks: 'Page forks & lineage', diagnostics: 'Diagnostics' };
+const systemTitles = { devices: 'Devices & access', forks: 'Page forks & lineage', diagnostics: 'Diagnostics' };
 const systemSheet = mountSheet({
   path: '/system',
   title: id => systemTitles[id] || 'Home settings',
@@ -243,16 +241,9 @@ const systemSheet = mountSheet({
       return;
     }
     if (id === 'devices') {
-      body.append(eagerAuthorityHost, eagerDevicesHost);
+      body.append(eagerDevicesHost);
       return () => {
         if (eagerDevicesHost.parentNode === body) body.removeChild(eagerDevicesHost);
-        if (eagerAuthorityHost.parentNode === body) body.removeChild(eagerAuthorityHost);
-      };
-    }
-    if (id === 'authority') {
-      body.append(eagerAuthorityHost);
-      return () => {
-        if (eagerAuthorityHost.parentNode === body) body.removeChild(eagerAuthorityHost);
       };
     }
     if (id === 'forks') {
@@ -2721,18 +2712,6 @@ try {
   }));
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
-  // The access panel verifies its own controls. Directory reads and responders
-  // can start immediately without waiting for every saved grant to be checked.
-  let leaving = false, closeAuthorityStatus;
-  window.addEventListener('pagehide', event => {
-    if (!event.persisted) { leaving = true; closeAuthorityStatus?.(); }
-  });
-  void mountHomeAuthority(session, configuration, { root: eagerAuthorityHost, pageName: id => cachedLinks.find(page => page.log_id === id)?.name }).then(close => {
-    if (leaving || session.signal?.aborted) close();
-    else closeAuthorityStatus = close;
-  }).catch(error => {
-    if (!leaving) toast(`Access settings unavailable: ${error.message}`);
-  });
   scopeParam = configuration?.params?.scope || 'account';
   document.getElementById('personal-home-recovery').hidden = scopeParam !== 'account';
   const bootTeamSlug = configuration?.params?.teamSlug || (scopeParam.startsWith('team:') ? scopeParam.slice('team:'.length) : '');

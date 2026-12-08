@@ -382,6 +382,15 @@ Each lands green and committed; the exit test names what proves it.
   reads source through the log's content. Failing clearly until anonymous public read is on the
   page log: `git clone tendril::<url>` of a page outside the workspace (`public_read_unported`)
   and Tendril-page upstreams (`UPSTREAM_TENDRIL_UNPORTED`, `UPSTREAM_CAS_UNPORTED`).
+- 2026-12-08, Home governance on the page log is its roles, admission mode and approval scope.
+  Organization Home setup no longer asks for controller keys and an approval threshold
+  (`configuration.homeAuthority`; `configureHomeAuthority` is now `requireHomeSetup`, which only
+  checks the reservation), and the multisig controller panel (`helpers/home-authority.mjs`,
+  `session.authority` proposals and endorsements) and `homeAuthorityPolicy` /
+  `validHomeAuthorityPolicy` are removed. Gallery media goes through the log's content: a put is
+  stored on the device and on the log service at the next sync, and the owner's
+  `content.status|retry|release` extensions (`contentExtensions`) replace the blind mirror's
+  per-attachment leases (`attachments.*`).
 
 ### Old session members on the log session
 

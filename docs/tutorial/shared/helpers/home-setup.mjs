@@ -1,98 +1,15 @@
 import { accessFeedback } from './access-feedback.mjs';
 import { authorityCommandId, normalizeAuthorityCommand } from '@chronolog/peer-session';
 
-/** Explicit organization controller selection; OAuth groups do not choose cryptographic controllers. */
-export async function configureHomeAuthority(configuration, {document: doc=globalThis.document, fetch: fetcher=globalThis.fetch}={}) {
+/**
+ * A Home page carries its reservation (`configuration.homeSetup`, `tendriller-home-setup/v1`).
+ * Home governance is the page log's: roles, admission mode and approval scope, set on the log
+ * after its first owner device opened it (no controller or threshold choice at setup).
+ */
+export function requireHomeSetup(configuration) {
   const setup=configuration?.homeSetup;
   if (!setup || setup.format !== 'tendriller-home-setup/v1') throw Object.assign(new Error('This Home needs to be set up again. Open Home recovery to create its replacement and reconnect your pages. Your existing pages are not deleted.'), {code:'HOME_NATIVE_ROOT_REQUIRED'});
-  if (setup.kind!=='organization') return;
-  const base=new URL(configuration.page_url ?? globalThis.location.href);
-  if (!base.pathname.endsWith('/')) base.pathname+='/';
-  // The page log names its id once its first owner device opened it: setup is asked only before
-  const response=await fetcher(new URL('_tendril/log/page',base),{credentials:'same-origin',cache:'no-store'});
-  if (!response.ok) throw new Error('Could not verify organization Home setup.');
-  const page=await response.json();
-  if (page.logId!==null) return;
-  const bootEl = doc.getElementById?.('boot');
-  const prevBootDisplay = bootEl?.style?.display;
-  if (bootEl?.style) bootEl.style.display = 'none';
-  try {
-    configuration.homeAuthority = await new Promise(resolve => {
-      const isTeam = typeof setup.scope === 'string' && setup.scope.startsWith('team:');
-      const teamLabel = isTeam ? `@${setup.scope.slice(5)}` : setup.scope;
-      const form = doc.createElement('form');
-      form.className = 'card ds-card';
-      form.setAttribute('aria-label', 'Set up team Home');
-      if (form.style) {
-        form.style.cssText = 'max-width:36rem;margin:2rem auto;padding:1.5rem;display:grid;gap:.85rem;box-sizing:border-box;overflow-wrap:anywhere';
-      }
-      const heading = doc.createElement('h2');
-      heading.textContent = 'Set up your team Home';
-      if (heading.style) heading.style.margin = '0';
-      const intro = doc.createElement('p');
-      intro.textContent = `You will manage ${isTeam ? teamLabel : 'your organization'} from this device. You can connect another device and invite teammates after setup. Signing in to an account alone does not give it permission to approve access.`;
-      if (intro.style) intro.style.margin = '0';
-      const custody = doc.createElement('p');
-      custody.textContent = 'Managers with access to Home can read pages shared with it. Requiring several approvals protects access changes; it does not require several people to read a page.';
-      if (custody.style) custody.style.cssText = 'margin:0;font-size:.86rem;opacity:.8';
-      const keysLabel = doc.createElement('label');
-      keysLabel.textContent = 'Additional manager device keys (one per line)';
-      if (keysLabel.style) keysLabel.style.cssText = 'display:grid;gap:.35rem;font-size:.9rem;font-weight:500';
-      const keys = doc.createElement('textarea');
-      keys.className = 'ds-input';
-      keys.rows = 4;
-      keys.maxLength = 16 * 3905;
-      keys.placeholder = 'For an existing shared-management setup. This device is already included.';
-      if (keys.style) keys.style.cssText = 'width:100%;box-sizing:border-box;font-family:monospace;font-size:.82rem';
-      keysLabel.append(keys);
-      const thresholdLabel = doc.createElement('label');
-      thresholdLabel.textContent = 'Approvals needed for access changes';
-      if (thresholdLabel.style) thresholdLabel.style.cssText = 'display:grid;gap:.35rem;font-size:.9rem;font-weight:500';
-      const threshold = doc.createElement('input');
-      threshold.className = 'ds-input';
-      threshold.type = 'number';
-      threshold.min = '1';
-      threshold.max = '16';
-      threshold.required = true;
-      threshold.value = '1';
-      thresholdLabel.append(threshold);
-      const quickSolo = doc.createElement('button');
-      quickSolo.type = 'button';
-      quickSolo.className = 'ds-btn secondary sm';
-      quickSolo.textContent = 'Use only this device for now';
-      quickSolo.addEventListener('click', () => {
-        keys.value = '';
-        threshold.value = '1';
-        error.textContent = '';
-        submit.focus?.();
-      });
-      const error = doc.createElement('p');
-      error.setAttribute('role', 'alert');
-      if (error.style) error.style.cssText = 'margin:0;color:var(--ds-danger,#c62828);font-size:.88rem';
-      const submit = doc.createElement('button');
-      submit.type = 'submit';
-      submit.className = 'ds-btn';
-      submit.textContent = 'Create team Home';
-      const advanced = doc.createElement('details');
-      const summary = doc.createElement('summary'); summary.textContent = 'Require approval from more than one device';
-      advanced.append(summary, custody, keysLabel, thresholdLabel, quickSolo);
-      form.append(heading, intro, advanced, error, submit);
-      form.addEventListener('submit', event => {
-        event.preventDefault();
-        const controllers = keys.value.split(/\s+/u).filter(Boolean), count = Number(threshold.value);
-        if (controllers.some(key => !/^[0-9a-f]{3904}$/u.test(key)) || new Set(controllers).size !== controllers.length || controllers.length >= 16 || !Number.isInteger(count) || count < 1 || count > controllers.length + 1) {
-          error.textContent = 'Check the additional device keys. Each device must be listed once, and the number of approvals cannot exceed the number of devices, including this one.';
-          return;
-        }
-        form.remove();
-        resolve({ controllers, threshold: count });
-      });
-      doc.body.append(form);
-      submit.focus();
-    });
-  } finally {
-    if (bootEl?.style) bootEl.style.display = prevBootDisplay ?? '';
-  }
+  return setup;
 }
 
 let deviceApprovalOpen=false;
