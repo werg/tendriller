@@ -213,8 +213,9 @@ Each lands green and committed; the exit test names what proves it.
   host keeps account and passkey copies under the keyring's enrollment id (`recoveryEnrollmentId`)
   and reads the active keyring from the log's registers; an account copy opens only to a device of
   the account on Home's log, sealed to the wrap key it published there. An approval-required Home
-  keeps recovery private (code only), and recovering a device on it still needs another Home
-  device's approval (the recovery keyring is a reader). Pages link to Home with a keyring
+  keeps recovery private (code only); its recovery keyring is an owner, so the code admits its own
+  waiting device with the account's role and opens Home with nobody online (turning approval on
+  removes an earlier keyring, which the host may hold a copy of: recovery is set up again). Pages link to Home with a keyring
   `keyring:home` (`session/home-link.mjs`): Home makes a secret per page log, keeps it with the
   page's origin in its `access` group (`homeLink.prepare|secret`, the `homeAccess` program's
   `link|unlink`), and hands it to that origin only, in a pop-up the page opened; the page's
@@ -228,8 +229,14 @@ Each lands green and committed; the exit test names what proves it.
   `keyring:home` secret to it (`_tendril/log/home-seal`) and admits the keyring, with Home closed;
   Home opens the seal when a new device asks. A new device's page says it waits for its key and
   offers **Open with Home**; the Home pop-up opens Home itself first. Chronolog adds
-  `member_wrap_key` (an admitter states an offline member's wrap key). Invite-carried keys are not
-  done.
+  `member_wrap_key` (an admitter states an offline member's wrap key).
+- 2026-12-08, invites carry the page keys (`session/log-invite-keyring.mjs`): an invite created on a
+  private page by a device that holds its keys admits a reader keyring `keyring:invite:<inviteId>`
+  derived from the link's token, so the invitee opens the page with nobody online; it retires on
+  withdrawal, and when an administrator device opens the page after the invite expired or was used
+  up. `admission.quarantine` is not ported, by decision: it skipped a write an unmetered fold hung
+  on, and the log meters every fold (`fuel` is not a log setting), so a runaway write is rejected
+  alike on every replica and nothing waits behind it. It returns with unmetered folds, if ever.
 - 2026-12-08, page forks on the log as independent copies (`session/log-forks.mjs`). The source
   device captures each topic it can read (JSON state as is; a SQLite topic as its schema and rows;
   topics of groups it does not hold start empty; attachments are refused), seals it to the target
@@ -343,7 +350,7 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `operations.get|retry|subscribe`, `inspect`/`materialized`/`finalized`, `content.*`, `signal`,
 `extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
 `app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
-Not yet on the log (each is a next step, none is dropped): `admission.quarantine`,
+Not yet on the log (each is a next step, none is dropped):
 row-level private groups (`session.groups.seal`),
 copies that follow their parent, fork announcements and merges, source publication (`tendril source
 publish` and the MCP `source_*` tools such as `source_branch_policy`: they read `$keys`/`$reducers`/`$publications` and the owner's raw CAS), re-seeding a page
@@ -357,7 +364,7 @@ yet (`page_setting_unported`: groups, ownerGrant, authority, seals, consensus, p
 ## Next, in order
 
 1. Milestone 3 surface still to port: copies that follow their parent and merges (cross-log
-   imports), `forkSql`, publications, private-label modules, `admission.quarantine`.
+   imports), `forkSql`, publications, private-label modules.
 2. Milestone 2: releases/routes/read rules, guardians and recovery, scopes and caveats, retention,
    path seals, fork notices, builder claims as Datalog relations with preset rules.
 3. Milestone 4 then 5: page DO serves its log/content/releases from `LogService` only; Tendriller's

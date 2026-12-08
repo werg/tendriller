@@ -81,6 +81,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     } finally { bytes.fill(0); }
   };
   async function saveCopies(bytes, enrollment, { hosted = false, passkey = null } = {}) {
+    // An approval-required Home's code approves new devices: nobody but the owner keeps it
+    if ((hosted === true || passkey) && app.admissionMode === 'approval') {
+      throw refused('HOME_RECOVERY_PRIVATE_ONLY', 'This Home requires approval for new devices, so its recovery code stays with you only.');
+    }
     if (hosted === true) await backup({ action: 'save-hosted', enrollment, seed: bytesToHex(bytes) });
     if (passkey) {
       const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -108,12 +112,28 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     return withCode(seed, async (_bytes, keyring) => {
       const kit = await requireActive();
       if (kit.publicKey !== keyring.publicKeyHex) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
-      if (!app.isMember()) {
-        throw refused('HOME_RECOVERY_APPROVAL', 'This Home requires approval for new devices: approve this device from another Home device, then use your code again.');
-      }
+      if (!app.isMember()) await approveWithCode(keyring);
       const keys = await app.unlockWith(keyring);
       return { recovered: true, keys };
     });
+  }
+  /**
+   * An approval-required Home: the device waits as a join request, and the recovery code (the
+   * owner's alone there: the host keeps no copy) approves it. Its keyring is an owner on such a
+   * Home and admits the device with its account's role.
+   */
+  async function approveWithCode(keyring) {
+    const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.publicKeyHex);
+    const approver = app.members().find(m => m.principalHex === keyring.publicKeyHex);
+    const registers = app.session.authority?.latest().registers;
+    const accountRole = request ? registers?.accountRoles.get(request.accountId) : undefined;
+    if (!request || !approver?.capabilities.includes('admit') || !accountRole) {
+      throw refused('HOME_RECOVERY_APPROVAL', 'This Home requires approval for new devices: approve this device from another Home device, then use your code again.');
+    }
+    const role = accountRole === 'owner' ? (registers.ownerGrant ?? 'owner') : accountRole;
+    const res = await app.session.submitAuthorityAs(keyring, [{ relation: 'admit', principalHex: app.publicKeyHex, role, accountId: request.accountId }]);
+    if (!res.ok) throw refused('HOME_RECOVERY_APPROVAL', `Your recovery code could not approve this device (${res.code}).`);
+    await app.sync();
   }
   const links = () => app.topic('homeAccess') ?? {};
   const accessHolder = () => {
@@ -152,7 +172,13 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           if (expectedEnrollment !== undefined && before?.publicKey !== keyring.publicKeyHex && (before?.enrollment ?? null) !== expectedEnrollment) {
             throw refused('HOME_RECOVERY_CHANGED', 'Recovery changed on another device. Reopen setup to use the current method.');
           }
-          if (!app.isMember(keyring.publicKeyHex)) await app.enrollKeyring(keyring, RECOVERY_ACCOUNT);
+          if (!app.isMember(keyring.publicKeyHex)) {
+            // On an approval-required Home the code approves its own new device: its keyring is an
+            // owner (only owners admit owner devices), as the code is the owner's alone there
+            if (app.admissionMode === 'approval') {
+              await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'owner', accountId: RECOVERY_ACCOUNT, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
+            } else await app.enrollKeyring(keyring, RECOVERY_ACCOUNT);
+          }
           // One code at a time: the previous keyring leaves (its groups rotate)
           await removeRecoveryKeyrings(keyring.publicKeyHex);
           await app.sync();

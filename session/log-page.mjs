@@ -18,6 +18,7 @@ import {
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
 import { seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
+import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -308,6 +309,8 @@ export async function openLogPage({
   }
   const app = await LogApplicationSession.open({
     genesis, identity, host, store,
+    // A page whose log was handed to another service follows it there (the takeover names it)
+    resolveService: endpoint => connectLogService(endpoint, { fetch: pageFetch, ...(webSocket !== undefined ? { webSocket } : {}) }),
     ...(sqliteDriver ? { sqliteDriver } : {}),
     ...(sandbox ? { sandbox } : {}),
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
@@ -367,6 +370,8 @@ export async function openLogPage({
       })();
     };
     await linkHome(page);
+    // Invites that were withdrawn, expired or used up no longer carry the page keys
+    await retireInviteKeyrings(app).catch(() => {});
     if (definition && (page.role === 'owner' || page.role === 'agent')) {
       // Best effort: an agent without the manage scope is refused, and hosted MCP then has none
       const plain = interfaceOf(definition);
@@ -383,6 +388,7 @@ export async function openLogPage({
       if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);
       await linkHome(now);
+      await retireInviteKeyrings(app).catch(() => {});
     };
     return { app, created, joined, identity, page, bindTopics, refreshRoles, inviteEmail };
   } catch (error) {
