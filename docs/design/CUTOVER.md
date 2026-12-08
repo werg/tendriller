@@ -204,6 +204,26 @@ Each lands green and committed; the exit test names what proves it.
   (`declared-groups-and-privacy`), source publication and published branch views
   (`git-dx-and-branches`, `offline-branches-and-removal`), re-seeding a deleted host copy
   (`page-restore`), passkey keyrings (`passkey-unlock`).
+- 2026-12-08, release qualifications on the log. The first-app feedback qualification runs on
+  the log: the agent finds the browser's writes in its settled history (`settled`, author times
+  compared as decimal strings), waits for log sync (`sync-wait`) instead of RTC routes, publishes
+  through the running agent (a browser-first page holds the host's bootstrap release until its
+  first log release), and its consumer follows the `notes` log topic. Signals qualify the
+  service's relay: the authenticated author, the page scope (`pageSession` stamps the
+  application id), addressing (to the agent: delivered; elsewhere: withheld), the native reply to
+  the browser. Content references name the log (`session.logId ?? session.applicationId`).
+  Chronolog `539d602`: content calls through the page Worker honor an `AbortSignal` locally (it
+  cannot cross the port). Chronolog `dbb9236`: the service pushes a `$log` notice to the log's
+  signal watchers after each commit that appended statements; sessions keep one watch open and
+  sync on each notice and on reconnect, polling only while no watch is up (every tab used to poll
+  every 2 s). The Node self-hosted service (`server/node-service.mjs`) serves the same
+  receive-only signal socket at `/log/signals` (a minimal RFC 6455 endpoint on `node:http`), so
+  its clients are pushed too. The notes receipt counts a note the service settled as shared
+  with everyone (no device reports peer retention on a log). The network lab faults the browser's
+  way to the log service (offline authoring that converges once back, impaired, freeze, hidden
+  sync, and a zero-request idle window); removed with RTC: the `relay-upgrade` profile, the
+  direct-route waits (`wait-direct.mjs`), the connection inspector qualification
+  (`first-app-connections.mjs`), and the participation route helpers of the qualification agent.
 
 ### Old session members on the log session
 

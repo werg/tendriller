@@ -2,7 +2,9 @@
 // page Durable Objects host (server/src/log-service.ts), for a self-hosted or fallback sequencer.
 // One service over a store in `node:sqlite`, each call committed in one transaction; a restart
 // goes on at once, loading only the head records of each log it is asked about;
-// `/log/<method>` speaks the same wire as a page's `/_tendril/log/<method>`.
+// `/log/<method>` speaks the same wire as a page's `/_tendril/log/<method>`, and `/log/signals`
+// is the same receive-only signal socket: a listener's first frame is its signed `signal_poll`,
+// then the service pushes it the log's signals addressed to it (and `$log` notices of new facts).
 //
 //   TENDRILLER_NODE_SERVICE_HOST (default 127.0.0.1), TENDRILLER_NODE_SERVICE_PORT (8788),
 //   TENDRILLER_NODE_SERVICE_DATA_DIR (state directory; in memory when unset)
@@ -17,6 +19,7 @@ import {
   encodeLogWire,
   LOG_SERVICE_MAX_BODY_BYTES,
   LOG_SERVICE_METHODS,
+  LOG_SIGNAL_PROTOCOL,
   LOG_STORAGE_SCHEMA_SQL,
   openLogServiceHost,
 } from '@chronolog/peer-session/log-service';
@@ -141,6 +144,120 @@ export async function createNodeLogServiceHandler(options = {}) {
   return { handle, host, close: () => db.close() };
 }
 
+// ── Live signals: a minimal receive-only WebSocket (RFC 6455, text frames) on node:http ──
+const MAX_SIGNAL_SOCKETS = 256;
+const MAX_SIGNAL_REQUEST_BYTES = 64 * 1024;
+
+function wsFrame(opcode, payload) {
+  const length = payload.length;
+  const head = length < 126 ? Buffer.from([0x80 | opcode, length])
+    : length < 65536 ? Buffer.from([0x80 | opcode, 126, length >> 8, length & 255])
+    : (() => { const h = Buffer.alloc(10); h[0] = 0x80 | opcode; h[1] = 127; h.writeBigUInt64BE(BigInt(length), 2); return h; })();
+  return Buffer.concat([head, payload]);
+}
+
+/** Parse the client frames buffered so far: `{ frames, rest }`, or null when one is malformed. */
+function wsFrames(buffer) {
+  const frames = [];
+  let at = 0;
+  while (buffer.length - at >= 2) {
+    const fin = (buffer[at] & 0x80) !== 0, opcode = buffer[at] & 0x0f, masked = (buffer[at + 1] & 0x80) !== 0;
+    let length = buffer[at + 1] & 0x7f, offset = at + 2;
+    if (!masked) return null; // a client must mask
+    if (length === 126) { if (buffer.length < offset + 2) break; length = buffer.readUInt16BE(offset); offset += 2; }
+    else if (length === 127) {
+      if (buffer.length < offset + 8) break;
+      const big = buffer.readBigUInt64BE(offset);
+      if (big > BigInt(MAX_SIGNAL_REQUEST_BYTES)) return null;
+      length = Number(big); offset += 8;
+    }
+    if (length > MAX_SIGNAL_REQUEST_BYTES) return null;
+    if (buffer.length < offset + 4 + length) break;
+    const mask = buffer.subarray(offset, offset + 4);
+    const payload = Buffer.from(buffer.subarray(offset + 4, offset + 4 + length));
+    for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+    frames.push({ fin, opcode, payload });
+    at = offset + 4 + length;
+  }
+  return { frames, rest: buffer.subarray(at) };
+}
+
+/** Accept signal sockets on `/log/signals` and push them the host's relayed signals. */
+function serveSignalSockets(server, host) {
+  const { createHash } = builtin('node:crypto');
+  const sockets = new Set();
+  const send = (entry, value) => { try { entry.socket.write(wsFrame(0x1, Buffer.from(encodeLogWire(value)))); } catch { /* closing */ } };
+  const close = (entry, code, reason) => {
+    if (!sockets.delete(entry) && entry.closed) return;
+    entry.closed = true;
+    const body = Buffer.alloc(2 + Buffer.byteLength(reason)); body.writeUInt16BE(code, 0); body.write(reason, 2);
+    try { entry.socket.end(wsFrame(0x8, body)); } catch { /* gone */ }
+  };
+  host.service.signalListener = (logId, signal) => {
+    for (const entry of sockets) {
+      const state = entry.state;
+      if (state === null || state.logId !== logId || signal.from === state.signerHex || (signal.to !== null && signal.to !== state.signerHex)) continue;
+      // A removed reader stops hearing the log
+      host.service.canReadLog(logId, state.signerHex).then(allowed => {
+        if (!allowed) close(entry, 4003, 'Signal access revoked');
+        else send(entry, { ring: state.ring, cursor: signal.seq, signals: [signal] });
+      }, () => {});
+    }
+  };
+  const refuse = (socket, status, text) => {
+    socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  };
+  server.on('upgrade', (req, socket, head) => {
+    let pathname;
+    try { pathname = new URL(req.url ?? '/', 'http://localhost').pathname; } catch { pathname = ''; }
+    const protocols = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map(p => p.trim());
+    const key = req.headers['sec-websocket-key'];
+    if (pathname !== '/log/signals' || String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || typeof key !== 'string') return refuse(socket, 404, 'Not Found');
+    if (!protocols.includes(LOG_SIGNAL_PROTOCOL)) return refuse(socket, 400, 'Bad Request');
+    if (sockets.size >= MAX_SIGNAL_SOCKETS) return refuse(socket, 429, 'Too Many Requests');
+    const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: ${LOG_SIGNAL_PROTOCOL}\r\n\r\n`);
+    socket.setNoDelay(true);
+    // Until its signed request arrives the socket is nobody's
+    const entry = { socket, state: null, closed: false, pending: Buffer.alloc(0), message: [] };
+    sockets.add(entry);
+    const onData = chunk => {
+      const parsed = wsFrames(Buffer.concat([entry.pending, chunk]));
+      if (parsed === null) return close(entry, 1009, 'Malformed or oversized frame');
+      entry.pending = parsed.rest;
+      for (const frame of parsed.frames) {
+        if (frame.opcode === 0x8) return close(entry, 1000, 'closed');
+        if (frame.opcode === 0x9) { try { socket.write(wsFrame(0xA, frame.payload)); } catch { /* gone */ } continue; }
+        if (frame.opcode === 0xA) continue;
+        if (entry.state !== null || entry.authorizing) return close(entry, 1008, 'Signal sockets are receive-only');
+        entry.message.push(frame.payload);
+        if (entry.message.reduce((n, part) => n + part.length, 0) > MAX_SIGNAL_REQUEST_BYTES) return close(entry, 1009, 'Request too large');
+        if (!frame.fin) continue;
+        entry.authorizing = true;
+        const text = Buffer.concat(entry.message).toString('utf8');
+        entry.message = [];
+        (async () => {
+          try {
+            const request = decodeLogWire(text);
+            const answer = await host.service.authorizeSignalWatch(request);
+            if (entry.closed) return;
+            entry.state = { logId: request.logId, signerHex: answer.signerHex, ring: answer.ring };
+            send(entry, { ring: answer.ring, cursor: answer.cursor, signals: answer.signals });
+          } catch (err) {
+            send(entry, { error: err instanceof Error ? err.message : String(err) });
+            close(entry, 1008, 'Signal watch refused');
+          }
+        })();
+      }
+    };
+    socket.on('data', onData);
+    socket.on('error', () => { sockets.delete(entry); entry.closed = true; });
+    socket.on('close', () => { sockets.delete(entry); entry.closed = true; });
+    if (head?.length) onData(head);
+  });
+  return { closeAll: () => { for (const entry of [...sockets]) close(entry, 1001, 'Service closing'); } };
+}
+
 /** Serve the Node Log Service over HTTP at `host:port`. */
 export async function createNodeLogServiceServer(options = {}) {
   const http = builtin('node:http');
@@ -206,6 +323,7 @@ export async function createNodeLogServiceServer(options = {}) {
       }
     }
   });
+  const signals = serveSignalSockets(server, service.host);
   await new Promise((resolve, reject) => {
     const onError = err => { server.off('listening', onListen); reject(err); };
     const onListen = () => { server.off('error', onError); resolve(); };
@@ -220,6 +338,7 @@ export async function createNodeLogServiceServer(options = {}) {
     handler: service.handle,
     host: service.host,
     close: () => new Promise(resolve => {
+      signals.closeAll();
       server.closeIdleConnections?.();
       server.close(() => { service.close(); resolve(); });
     }),
