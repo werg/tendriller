@@ -1,6 +1,6 @@
 # Agent workspace
 
-One maintenance agent, one account credential, one shared signer and shared ML-KEM-768 wrapping key; any number of explicitly granted pages. One install and optional `tendril agent run` program serve them through one control-only hub and local attach endpoint. Application operations remain on participating browsers/native page stores, never the host database or hub.
+One maintenance agent, one account credential, one shared signer and shared ML-KEM-768 wrapping key; any number of explicitly granted pages. One install and optional `tendril agent run` program serve them through one control-only hub and local attach endpoint. Application writes are signed facts on participating browsers/native page stores; the page's own log service on the host stores them as ciphertext, and the hub carries none.
 
 ## Layout
 
@@ -11,7 +11,7 @@ templates/<name>/              template.json + page source (home, notes, project
 templates/session-*/           manifest-only session variants (chat, monitor, review, brief)
 pages/<slug>/                  instance.json (thin template instance) or copied page source → dist/
 .tendriller/agent/             private shared signer, wrap keys, account credential and attach state
-.tendriller/pages/<page-id>/    private page record, signed publication/genesis intents, page data store and initialized.json
+.tendriller/pages/<page-id>/    private page record (page.json), the page log's store (log.sqlite), descriptor and setup records, initialized.json
 ```
 
 Run either the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node, `npm`, or `node_modules` required; includes `tendril`, `git-remote-tendril`, `@tendriller/kit`, `esbuild-wasm`, `quickjs-ng`, `sqlite-cas.wasm`, and pure-JS WebRTC) or Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the immutable universal `firstApp.release` kit's exact SDK/kit/tools/authority/session archives once. The Notes template uses a custom ES module reducer over `chronolog:sqlite`, running on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`), bound to its topic on the page's log.
@@ -29,8 +29,8 @@ npm run agent
 
 Open the `open_url` from `page new` and sign in as the owner. If you are building
 for someone else, give them the returned URL after publication. Keep the agent
-online for first-time device admission. Once admitted, a browser with a retained
-copy can read and save without the agent.
+online until the owner's first browser has received the page's keys. After that,
+a browser with a retained copy can read and save without the agent.
 
 To follow coding work, choose a [Project Hub](../PROJECT_HUB.md) for a shared repo
 or a [standalone session page](../SESSION_PAGES.md) for one task.
@@ -84,11 +84,10 @@ A page that holds something private to a subset declares a key group beside its 
 
 ## Adapt the starter
 
-Notes and Inventory include an optional history-admission panel backed by the
-local session. Open history remains the default. Before scheduling a signer,
-decide how the app will handle work that first arrives behind a closed
-author-time frontier. Device admission, publication and history closure each
-have their own controls.
+The Notes template mounts a history-admission panel (`mountHistoryAdmission`).
+It needs a session that exposes `admission.status()`, which a page log session
+does not, so on a page log it shows "History checks aren’t available on this
+page". History admission schedules are not on the page log yet. Device admission and publication have their own controls.
 
 Use the shared Worker (`servePageWorker`) when creating another template.
 Pass the page configuration inline and install the matching session facade.
@@ -108,13 +107,13 @@ npx tendril mcp-stdio
 
 Attach calls name a page and never open a second signer; detaching does not stop the agent. Hub loss reopens bounded control streams with backoff, while existing local authoring and direct links remain independent. The hub carries no application operations. Native SQL needs its explicit matching native capability only when that optional page executes SQL.
 
-Optional hosted MCP access is opted in per page and OAuth grant on `/connections` (`_tendril/mcp/connect`), using OAuth-token-wrapped ML-KEM-768 keys with zero plaintext keys stored at rest. Hosted MCP is host-trusted: the server generates the grant's wrap key and seals it under its own OAuth signing key, so a host operator could unwrap the page keys sealed to that grant. Use the local agent program when the host must stay blind. Local media preview never shares or stores an image without explicit consent and a configured authorized provider.
+Optional hosted MCP access is opted in per page and OAuth grant on `/connections` (`_tendril/mcp/connect`), using OAuth-token-wrapped ML-KEM-768 keys with zero plaintext keys stored at rest. Hosted MCP is host-trusted: the server generates the grant's wrap key and seals it under its own OAuth signing key, so a host operator could unwrap the page keys sealed to that grant. Use the local agent program on a Paranoid page when the host must stay blind: pages that are not Paranoid also give the host central access to their keys (see [Security scenarios](../SECURITY_SCENARIOS.md)). Local media preview never shares or stores an image without explicit consent and a configured authorized provider.
 
 ## Verify facts and lifecycle
 
 Stored, coherent/revisable local materialization and settlement by the page's log service (`finalized()`) are different observations. Inspect/retry the retained original—never silently change its timestamp, signer, bytes or operation ID.
 
-Verify desktop and 320px fresh profiles, owner sign-in admitted by the agent, offline graph save/CRUD/reload, second-device admission and Remove device, convergence, actual peer receipts, late earlier DDL/state, denied SQL rights, keyboard/focus/Back/deep links, long content, unavailable optional features and cancellation. Keep before/after screenshots. A static preview or installed adapter is not qualification. Stop all browsers/native processes and live synchronization and new-device admission stop; saved local work does not require them. Report actual process lifetimes and exact untested boundaries. Production rollout is separate.
+Verify desktop and 320px fresh profiles, owner sign-in admitted by the agent, offline graph save/CRUD/reload, second-device admission and Remove device, convergence, actual settlement by the log service (`finalized()`), late earlier DDL/state, denied SQL rights, keyboard/focus/Back/deep links, long content, unavailable optional features and cancellation. Keep before/after screenshots. A static preview or installed adapter is not qualification. Stop all browsers/native processes and live synchronization and new-device admission stop; saved local work does not require them. Report actual process lifetimes and exact untested boundaries. Production rollout is separate.
 
 ## Connect a request worker or conversation
 

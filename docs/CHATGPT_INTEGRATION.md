@@ -10,8 +10,11 @@ model, execution engines and tool list.
 
 The hosted MCP participant runs inside the host and is host-trusted, not blind:
 the host generates each OAuth grant's wrap key, so a host operator could unwrap
-the keys of pages the owner connects to it. Browsers, `tendril agent run` and
-sync-v3 stay blind. Tell the owner this before they connect a page.
+the keys of pages the owner connects to it. It is refused on Paranoid pages. Browsers
+and `tendril agent run` keep their keys on their own devices, and the page's log
+service holds none unless central access is on (the default on private pages, never
+on Paranoid ones; see [Session bootstrap](SESSION_BOOTSTRAP.md)). Tell the owner
+this before they connect a page.
 
 ## Start inside a connected chat
 

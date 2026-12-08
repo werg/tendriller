@@ -61,8 +61,9 @@ All routes sit under `/v1/apps/APP_ID/` and require `authorize`.
 
 A command body has exactly `command`, `input`, the original `operationId` and an
 optional `wait`. Any other field is rejected with 400. There is no `basedOn`
-ordering prerequisite, because the session orders operations by signed author time
-and never by request order. The adapter has no retry route or queue: retry is
+ordering prerequisite, because the session orders operations itself (a page log
+folds provisionally, then in the order its log service settles) and never by
+request order. The adapter has no retry route or queue: retry is
 the same command body with the same `operationId`, which the session resolves to
 the original signed proposal.
 
@@ -72,8 +73,8 @@ the original signed proposal.
 | --- | --- |
 | `stored` (default) | `session.command` resolved, so the exact signed intent is durable in the owned store. No network, materialization or retention wait. |
 | `materialized` | The current accepted or rejected outcome exists at a revision. It remains revisable by earlier operations. |
-| `retained` | Authenticated peer retention evidence exists. |
-| `finalized` | Closed-time inclusion verifies under the configured `$admission.schedule`. Under the default `open` schedule without a pinned frontier it is rejected as `admission_unfinalized` (409) before submission, so no command is stored for it. |
+| `retained` | Authenticated peer retention evidence exists. A page log session has no peer retention: its `retained()` resolves at once with an empty list. |
+| `finalized` | The session reports the operation final. On a page log that is once the page's log service has settled it. A session that exposes `admission.status()` (the previous session stack, with its `$admission.schedule`) and has no non-`open` schedule or pinned frontier rejects it as `admission_unfinalized` (409) before submission, so no command is stored for it. A page log session exposes no `admission` and is never rejected this way. |
 
 Unknown values are rejected with no aliases.
 
@@ -90,7 +91,7 @@ never serialized.
 An `uncertain` submission returns HTTP 202 with its original ID and error. A
 `stored` command whose wait reaches its deadline or wait timeout also returns 202,
 because the work is durable. Inspect the operation rather than creating a new ID.
-An operation that a configured closed frontier excluded fails its wait with 409,
+An operation that a session reports excluded (a page log never does) fails its wait with 409,
 `excludedOperation` and `excluded: true`. Its original intent stays inspectable
 and is never retimestamped or resubmitted. Batch error responses retain completed
 results and identify the unsubmitted tail with `complete: false`. Flush/close

@@ -213,23 +213,27 @@ tendril hub plan publish docs/plans/auth-rfc.md --slug auth-rfc --status active 
 
 Any repository can ship self-contained interactive tools — site copy editors, design-system reviewers,
 schema explorers, benchmark dashboards, or QA checklists — that slot directly into the Project Hub
-(`#/tools/<id>`) without editing `project-hub` itself or triggering `$publications` rebuilds:
+(`#/tools/<id>`) without editing `project-hub` itself or publishing a new page release:
 
 ```text
 .tendriller/tools/<id>/
   tool.json      # manifest: id, title, icon, description, topic, reducer, view, actions, watch
-  reducer.mjs    # optional Chronolog ES Module bound dynamically to `tool/<id>` (encrypted on private logs)
+  reducer.mjs    # optional Chronolog ES Module bound dynamically to `tool/<id>`
   view.mjs       # browser ESM exporting `mount(container, ctx)` (bundled & uploaded to CAS)
   actions.mjs    # optional host-machine actions (`rebuild_preview`, `apply_batch`, ...) run by `tendril hub runner`
 ```
 
 How a Repo Tool integrates end-to-end:
-- **Zero-fork dynamic state:** `tendril hub tool sync [id]` binds `reducer.mjs` onto `tool/<id>` via
-  encrypted `chronolog.reducers.<group>` (private logs) or `$reducers`, bundles `view.mjs` into CAS,
-  and registers the tool in the Hub's FTS5-indexed `tools` catalog (`#/tools/<id>`).
-  An executable view needs a page publisher to run the sync. Existing tool code can be approved
-  by syncing it again with a publisher. Approve only browser code you trust to run as part of the Hub.
-- **Encrypted CAS asset trees (no `$publications` rebuilds):** Host actions publish rendered HTML
+- **Zero-fork dynamic state:** `tendril hub tool sync [id]` binds `reducer.mjs` onto `tool/<id>`
+  on the page log, bundles `view.mjs` into content on the log, and registers the tool in the Hub's
+  FTS5-indexed `tools` catalog (`#/tools/<id>`). The reducer module is public content on the log:
+  private-label modules are not on the page log yet. The sync still publishes the reducer through
+  the pre-page-log path in `tools/cli/lib/reducer-publish.mjs` and is not confirmed on the page
+  log; to bind a topic by hand, use `tendril --page <slug> reducers publish <specifier> <file> --bind tool/<id>=<specifier>`.
+  An executable view needs a page publisher (a device with the log's `bind` capability) to run the
+  sync. Existing tool code can be approved by syncing it again with a publisher. Approve only
+  browser code you trust to run as part of the Hub.
+- **Encrypted CAS asset trees (no page release needed):** Host actions publish rendered HTML
   previews, screenshots, or bundles with `publishAssetTree(session, files)` (`tendril-asset-tree/v1`),
   and browser views mount them with `mountAssetTree(session, manifestRef)` via the Service Worker
   (`/_tendril/private/<treeId>/*`) with instant Blob fallback.

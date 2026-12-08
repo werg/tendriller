@@ -17,17 +17,19 @@ and page access by grant.
   and one mandatory ML-KEM-768 wrapping key. Register
   the 1,952-byte signing public key as unpadded base64url and the 1,216-byte ML-KEM-768
   public key as lowercase hex. The private signing and wrapping seeds stay local.
-  The agent is an administrator of its created pages; on other granted pages an
-  online member admits its attested identity and grants ML-KEM-768 epoch lockboxes.
+  The agent opens each page's log as a device of account `agent:<id>`. It is an
+  administrator of its created pages; on other granted pages the owner's device gives
+  it the log's `admin` role and an online member seals it the page keys (ML-KEM-768
+  lockboxes).
 - **Page access & primary selection:** pages an agent creates are granted to it
   automatically (and the first granted agent becomes the page's default primary
   agent). Existing pages need an explicit owner grant. Each page has at most one
   primary agent (`PUT _tendril/agents/primary`, Manage page, or Dashboard).
 - **One connection for control traffic only:** setup notices, discovery,
   invitations and WebRTC rendezvous share the hub connection, and live roster
-  changes arrive as `'agents-changed'` hub events. Application facts reach the
-  host only through per-page sync-v3 (`sync/control`, `sync/mailbox`); direct
-  data (WebRTC data channels, relay) keeps per-page connections.
+  changes arrive as `'agents-changed'` hub events. Application facts reach a page
+  only through its log service (`_tendril/log/<method>`): signed facts the service
+  sequences and settles, with live notices pushed over `_tendril/log/signals`.
 
 ## Host model
 
@@ -91,16 +93,16 @@ agent_join_codes(code_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL,
   its ordinary owner claim; a page refused by quota stays an invitation). Claimed agents create pages already owned by the account. The
   creator receives a full grant and becomes the initial primary agent.
 - `/api/agent/pages/<id>/<rest>` — the page routes (metadata, release, links,
-  activity, application, `sync/control` and `sync/mailbox` (sync-v3, `participants:connect` scope), push, setup/watch, peers/*). The router authenticates the token in D1, requires a
+  activity, forks, the page log routes `log/page`, `log/attest`, `log/openLog`, `log/assets`, `log/bootstrap-release`, `log/definition`, `log/invite-email` and `log/home-seal` (`participants:connect` scope), push, setup/watch, peers/*). The router authenticates the token in D1, requires a
   grant for `<id>`, and forwards to the page object with internal headers
   `x-tendril-agent` (agent id) and `x-tendril-agent-scopes`.
 
 The page object keeps a local mirror of its grants (`agent_grants` table:
 agent id, public key, ML-KEM-768 wrap key, scopes, revision) written through internal routes when a
 grant changes. `currentPrincipal` checks that mirror synchronously, so
-revocation applies at commit time without a D1 round trip. Creating a grant
-also issues the agent's host attestation into the page's pending admissions, so
-an online member admits it without further action.
+revocation applies at commit time without a D1 round trip. A granted agent asks
+the host for its join attestation (`POST log/attest`, as account `agent:<id>`) and
+joins the page's log with it; the owner's device then gives the account its role.
 
 ### Hub
 
@@ -160,7 +162,7 @@ my-pages/
   .tendriller/             # private, gitignored
     sessions/              # agent session records (session id → page, delivered page messages)
     agent/                 # identity.sqlite (shared signer), wrap-key.json (ML-KEM-768 public key/private seed), credential.json (token, `wrapKey`)
-    pages/<page-id>/       # device.sqlite, descriptor, cursors, page.json, initialized.json after npm run init
+    pages/<page-id>/       # log.sqlite (the page log's store), descriptor and setup records, page.json, initialized.json after npm run init
 ```
 
 - `tendril workspace init --service <origin> --owner <email> --handle <handle>` creates the
@@ -173,11 +175,11 @@ my-pages/
   `tendril page sync-template` moves instances to their template's current version. Templates and
   per-session companion pages: [Session pages](SESSION_PAGES.md).
 - `tendril page grant <slug> <page-id>` / `tendril page list` / `tendril status`.
-- `tendril page devices|approve|remove-device|mode|owner-grant|agent-grant|invite|revoke-invite <slug>`
+- `tendril page devices|approve|remove-device|remove-account|paranoid|owner-grant|invite|revoke-invite <slug>`
   run admission actions inside the running agent program's page owner.
 - `tendril agent run` is the one optional local program: one hub
-  connection, one Chronolog session per initialized page (each with its own device
-  store, the shared signer and wrap keys, one sync-v3 link to the host, and one admission controller), one local socket for attach clients that name
+  connection, one page-log session per initialized page (each with its own log
+  store, the shared signer and wrap keys, and the page's log service as its peer), one local socket for attach clients that name
   a page, one combined request/event stream with a cursor per page, automatic
   reconnection.
 - `tendril mcp-stdio` serves every page; each tool takes `page`.
@@ -197,7 +199,7 @@ my-pages/
 
 ## Cross-page federated queries (Hosted MCP & local workspaces)
 
-- **Hosted MCP (`/mcp`):** Call `describe_application` to inspect live `$reducers` topic bindings and automatic `sqlSchemas` (`tables`, `columns`, `policies`) for every `chronolog/sql` topic without a separate bundle. Use `query_sql` (or `POST /v1/apps/:appId/sql`) for read-only parameterized SQL, or `query_multiple_applications` to fan out up to 8 read-only SQL or declared queries across opted-in pages in one parallel turn with per-page capability and grant isolation.
+- **Hosted MCP (`/mcp`):** Call `describe_application` to inspect the page log's topic bindings and automatic `sqlSchemas` (`tables`, `columns`, `policies`) for every `chronolog/sql` topic without a separate bundle. Use `query_sql` (or `POST /v1/apps/:appId/sql`) for read-only parameterized SQL, or `query_multiple_applications` to fan out up to 8 read-only SQL or declared queries across opted-in pages in one parallel turn with per-page capability and grant isolation.
 - **Local workspace agents:** Import `queryMultipleSessions` from `shared/helpers/multi-page.mjs` to query multiple local pages concurrently with bounded concurrency, revision attribution, and per-page error isolation.
 
 ## One conversation, several pages

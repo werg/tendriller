@@ -6,11 +6,11 @@ A request to build an app includes setup, signed publication, real device-owned 
 
 Read the exact service's `/api/service`, discovery and `/api/readiness` before package acquisition. Continue only with open creation readiness; stop on a pause or unavailable readiness and keep the same origin. Register the workspace agent once (`tendril workspace init` with the owner's verified email, `workspace join` with a dashboard code, or MCP `register_agent` plus `workspace adopt`; see [Build an app](BUILD_AN_APP.md)). The workspace holds one agent credential, one signing key and one wrap key for every page. Create each page with `npm run page:new` (the creating agent is granted it automatically); an existing page needs the owner's explicit per-agent grant (dashboard checkbox or the page's **Add people & devices → An agent**). Retain the private workspace (`.tendriller/`) across lost replies. The host derives the verified owner.
 
-Choose history-admission and availability semantics explicitly (the `open` schedule by default), prepare the publisher policy (signed by the workspace's one shared signer, an independent right from data access) create the page keys as the agent (`npm run init`), and publish the complete signed UI before owner sign-in. Start `npm run agent`, then give the human the ready page link without asking for a claimed reply: `open_url` (the first-open link, which starts at the service's sign-in step and saves a round trip on their first visit), or `page_url` when the CLI or API returned no `open_url`. Either way the browser ends on `page_url`, the address they bookmark or install. They perform their own sign-in; the host attests the browser's keys for their account and the agent admits it and wraps its keys. Additional devices, paranoid-mode approval and invites use the same admission; see [membership](MEMBERSHIP.md#admission).
+Create the page's log as the agent (`npm run init`) and publish the complete signed UI before owner sign-in. Start `npm run agent`, then give the human the ready page link without asking for a claimed reply: `open_url` (the first-open link, which starts at the service's sign-in step and saves a round trip on their first visit), or `page_url` when the CLI or API returned no `open_url`. Either way the browser ends on `page_url`, the address they bookmark or install. They perform their own sign-in; the browser joins the page's log with the host's join attestation for their account, and an online member (the agent program) seals it the page's keys. Additional devices, paranoid-mode approval and invites use the same admission; see [admitting devices](SESSION_BOOTSTRAP.md#admit-devices-without-distributing-secrets).
 
 ## Browser and optional process lifetime
 
-The browser's owned signer/store can durably author with no peer, agent program or history-admission signer. Cached local authority/identity/data open before remote refresh/discovery. Live synchronization requires participating devices/routing to be available, and admitting a new device requires one online member holding the keys (the agent program, or an admitted device); stopping them does not revoke an admitted browser's local Save capability.
+The browser's owned signer/store can durably author with no peer, agent program or log service reachable. Cached local authority/identity/data open before remote refresh/discovery. Live synchronization requires participating devices/routing to be available, and admitting a new device requires one online member holding the keys (the agent program, or an admitted device); stopping them does not revoke an admitted browser's local Save capability.
 
 The workspace's optional local program is:
 
@@ -18,11 +18,11 @@ The workspace's optional local program is:
 npm run agent        # tendril agent run
 ```
 
-It holds one hub connection to the host for every page's control traffic (setup notices, discovery, invitations, rendezvous, assistant adapter) and opens one Chronolog session per initialized page, each with its own device store, the agent's shared signing key and wrap key, and an admission controller that admits the owner's browsers and keeps keys wrapped. Page sync data (WebRTC, relay) keeps per-page connections and never uses the hub. Start it in the supported execution environment and retain enough process information to monitor, stop and restart it; the private workspace must survive future invocations. CLI queries, commands and publication attach to it with `--page <slug|id>`; an unavailable program is `OWNER_UNREACHABLE`, never a reason to open a second signer. UI publication attaches through an explicitly authorized [publication binding](tools/CLI.md#publication-capability-and-retained-bindings). For an agent integration, connect the session's public application tools and changes (`createApplicationTools`, `serveApplicationToolLines` from `@chronolog/peer-session`) to the agent's actual execution loop; merely printing changes does not make an LLM respond.
+It holds one hub connection to the host for every page's control traffic (setup notices, discovery, invitations, rendezvous, assistant adapter) and opens one page log session per initialized page (`openNativePage`), each with its own device store, the agent's shared signing key and wrap key, and the page owner's `admission.*` methods; it seals the page keys to each device that joins. Page sync data (WebRTC, relay) keeps per-page connections and never uses the hub. Start it in the supported execution environment and retain enough process information to monitor, stop and restart it; the private workspace must survive future invocations. CLI queries, commands and publication attach to it with `--page <slug|id>`; an unavailable program is `OWNER_UNREACHABLE`, never a reason to open a second signer. UI publication attaches through an explicitly authorized [publication binding](tools/CLI.md#publication-capability-and-retained-bindings). For an agent integration, connect the page's requests to the agent's actual execution loop with a supervised worker (`consumers/request-worker.mjs` over `consumeNativeEvents` from `@tendriller/kit/helpers/agent-consumer`; see [agent requests](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint)); merely printing changes does not make an LLM respond.
 
 Report the program's PID/process manager, start command, retained state location and stop/resume behavior only when actually established. A detached child may die when the execution environment ends. Do not call it permanent, resident or resumable merely because an adapter is installed. Root locks protect one physical profile, not global data order.
 
-A closing history schedule (`signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`) names its signers in `$admission`: named public keys, administrators, or members holding the policy's scope. Report actual tested signer availability separately from policy configuration. A missing signer may delay finality, never local authoring/provisional reads. Explain sealed-time exclusion of unseen offline work and preserve excluded original intents visibly.
+The page's log service settles every write; `operation.finalized()` resolves with the settled outcome. Closing history schedules (`signed-frontier`, `member-quorum` and the like) are not on the page log yet: `init` refuses `--admission-schedule` with `page_setting_unported`. An unreachable log service delays settlement, never local authoring or provisional reads.
 
 The page owner, request worker and conversation receiver have separate lifetimes,
 even when they share a machine or signer. Bind `announceAgentPresence` and any
@@ -36,8 +36,8 @@ for a supervised loop with durable handling/checkpoint evidence.
 
 Set up a receive route by default unless the user opts out or the app is clearly
 static or passive. Listen for requests addressed to the agent and app-defined,
-user-relevant events, not every edit or sensor sample. Browser-first genesis
-does not opt the page out of listening. Prepare all authorized setup before
+user-relevant events, not every edit or sensor sample. A browser-first page
+is not opted out of listening. Prepare all authorized setup before
 handoff; if owner sign-in or a grant is required, report receipt as pending and
 name the next action. Use on-demand catch-up when that's the strongest supported
 route; don't describe it as a listener running in the background.
@@ -67,7 +67,7 @@ Provide the ready page link (`open_url`, else `page_url`) and concise evidence:
 - A real command acknowledged **stored locally**, then its coherent **materialized locally** result (revisable).
 - Offline graph acknowledgment, disconnect, offline CRUD and reload retaining identity/drafts/operations.
 - A second genuinely separate profile/device shown waiting, then admitted with a **New device signed in** notice on the first; both replicas converge from authenticated operations. Remove device stops it receiving new changes under the rotated key.
-- Authenticated peer retention evidence, separately from execution. History admission is `open` (the default), pending, verified finalized, or excluded as actually observed; never report fake finality.
+- Authenticated peer retention evidence, separately from execution. Report a write as settled only once the log service settled it (`finalized()`); never report fake finality.
 - Late earlier state/schema/outcome revisions and preserved draft/focus/deep links.
 - Actual browser and agent-program/provider lifetimes, private-state resume path and explicit untested boundaries.
 - Agent receipt for the in-scope events: actual destination, live/scheduled/on-demand coverage, and a real event observed there (including the handled receipt or reply where supported). Say what remains pending, unavailable or opted out and how to finish or resume. An owner process, browser admission, and sync are not this evidence.
@@ -89,7 +89,7 @@ After the first working version, use this dedicated prompt:
 | Fresh owner | Signed UI already published; with the agent program running, sign-in is admitted automatically, showing only a short waiting state (no approval screen or pasted data); a reload and a second tab reopen locally; no extra ordering approval |
 | New second profile | Waiting state honest while no member is online; admitted and keyed automatically; New device notice on existing devices; paranoid mode holds it for Approve; Remove device ends its access |
 | Invites | Email/single-use/public link created, copied once, redeemed in another account; revoke and expiry honest |
-| Local Save | Enabled by local signer/store prerequisites even with zero peers, stale view, unavailable agent or history-admission signer |
+| Local Save | Enabled by local signer/store prerequisites even with zero peers, stale view, unavailable agent or unreachable log service |
 | Offline reload | Complete immutable graph saved; identity/keys/data and separate unsent drafts remain |
 | CRUD/list/detail | Stable entities update/move/disappear; derived counts/detail recompute; selection and local editor remain distinct |
 | Concurrent/late earlier work | Current success/rejection/events revise; original intent remains inspectable; no silent retimestamp/new ID |

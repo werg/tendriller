@@ -1,14 +1,14 @@
-# State models: `chronolog/sql`, `defineReducer`, `$seals`, key groups & `$admission`
+# State models: `chronolog/sql`, `defineReducer`, key groups & roles
 
-In Chronolog, a pinned interpretation derives an execution plan from an authenticated exact input cut; deterministic topic programs evaluate that plan. One topic (`$reducers`) maps each topic name to a hash-pinned QuickJS-NG ES Module (`cas:sha256-...`) or pure WASM module stored in a Merkle-DAG Content-Addressed Store (CAS).
+In Chronolog, deterministic topic programs fold a log's signed facts: provisionally on the device as soon as a write is stored, then in the order the page's log service settles them. Each topic is bound on-log (a `bind` register in the log's authority, written by a holder of `bind`) to a hash-pinned QuickJS-NG ES Module (`cas:sha256-...`) or pure WASM module stored in a Merkle-DAG Content-Addressed Store (CAS).
 
-Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted: the server holds that grant's wrap key, so a host operator could unwrap it) runs the exact same unified QuickJS-NG + `sqlite-cas.wasm` runtime directly from `$reducers` with deep-frozen inputs (`state`, `tx`, `ctx.config`, `ctx.topic()`), `ctx.can()`, `ctx.reject()`, `chronolog:crypto` (`crypto@4`: SHA-256, HMAC-SHA256, ML-DSA-65, WebAuthn P-256), and pre-flight `session.simulate()`.
+Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted: the server holds that grant's wrap key, so a host operator could unwrap it) runs the exact same unified QuickJS-NG + `sqlite-cas.wasm` runtime directly from the topic bindings on the page's log with deep-frozen inputs (`state`, `tx`, `ctx.config`, `ctx.topic()`), `ctx.can()`, `ctx.reject()`, `chronolog:crypto` (`crypto@4`: SHA-256, HMAC-SHA256, ML-DSA-65, WebAuthn P-256), and pre-flight `session.simulate()`.
 
 | Requirement | Start with |
 | --- | --- |
-| Relational tables, FTS5 full-text search, `sqlite-vec` vectors, atomic preconditions + rollback, write RLS, row stamping & audit logs, zero-copy branching (`forkSql`) | Pinned inventory program composing `chronolog/sql` (`templates/inventory/program.mjs`) + `shared/helpers/proposals.mjs`; see the [template catalog](https://cookbooks.tendriller.dev/) for optional examples |
-| Topic-level confidentiality inside a shared private log | A declared key group (`tendril.json` `"groups": { "journal": { "members": ["owner"], "topics": ["journal"] } }`, members by person and role); the app keeps using the plain topic name ([Declared key groups](MEMBERSHIP.md#declared-key-groups-by-person-and-role)) |
-| Fine-grained row/project encryption inside a shared private log | Private groups (`chronolog/groups` `privateGroups`, `session.groups.seal`/`unsealRows`) + `chronolog/rls` (`groupBoxPolicy`, `sealRecipientsPolicy`) or `session.sealFor()`/`unseal()` |
+| Relational tables, FTS5 full-text search, `sqlite-vec` vectors, atomic preconditions + rollback, write RLS, row stamping & audit logs (zero-copy branching, `session.forkSql`, is not on the page log yet) | Pinned inventory program composing `chronolog/sql` (`templates/inventory/program.mjs`) + `shared/helpers/proposals.mjs`; see the [template catalog](https://cookbooks.tendriller.dev/) for optional examples |
+| Topic-level confidentiality inside a shared private log | A declared key group (`tendril.json` `"groups": { "journal": { "members": ["owner"], "topics": ["journal"] } }`, members by person and role); the app keeps using the plain topic name ([Declared key groups](MEMBERSHIP.md#key-groups--declared-groups)) |
+| Fine-grained row/project encryption inside a shared private log | Not on the page log yet (private groups: `chronolog/groups` `privateGroups`, `session.groups.seal`/`unsealRows`, `chronolog/rls` `groupBoxPolicy`, `sealRecipientsPolicy`). Declare a key group per audience instead (the row above) |
 | Local-first encrypted AI memory & hybrid search (FTS5 BM25 + `sqlite-vec` k-NN + RRF) | Built-in `chronolog/sql` + `shared/helpers/hybrid-memory.mjs` |
 | Collaborative prose/code co-editing, Kanban ordering, maps, sets, counters | Built-in `chronolog/text` (`collaborativeText`) and `chronolog/crdt` (`lwwMap`, `orSet`, `pnCounter`, `orderedList`) |
 | Double-entry accounting, expiring holds & offline agent spending quotas (Escrow CRDTs) | Built-in `chronolog/ledger` (`doubleEntryLedger`) + `shared/helpers/allowances.mjs` |
@@ -18,10 +18,10 @@ Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted
 | Collections that grow (notes, messages, items, rows) with custom reducer logic | ES Module reducer over `chronolog:sqlite` (`withDb` from `chronolog/sqlite-helpers`), topic state only `{ dbRoot }` (`templates/notes/domain.mjs`) |
 | Small, bounded settings or document state, custom reducer logic | Declarative ES Module via `defineReducer` (`chronolog/reducer`) |
 | Multiple independent SQL databases or zero-trust cross-page SQL `JOIN`s | Bind multiple topics to `{ module: 'chronolog/sql' }`; join across separately encrypted local pages with `queryFederatedSql` |
-| Custom governance, cross-topic invariants, or history admission | Configure `$admission` (`attestedAdmission`, `multisigAdmission`, `openAdmission`, or `createAdmission({ authorize, verify, admit })`) |
-| Irreversible rule locks or frozen/append-only JSON subtrees | Kernel-enforced `$seals` (`chronolog/seals` `monotonicSeals`, `session.seal()`) |
+| Governance and cross-topic invariants | The log's roles (`ctx.can`, owners and admins hold `bind`), invites, approvals and the optional M-of-N quorum ([Membership](MEMBERSHIP.md)); a reducer enforces its own invariants. Custom admission programs and history admission schedules are not on the page log yet |
+| Irreversible rule locks or frozen/append-only JSON subtrees | Not on the page log yet (seals: `chronolog/seals` `monotonicSeals`, `session.seal()`, `--seals`) |
 | Multi-participant tasks, claims, fan-in | Built-in collaboration reducer (`@tendriller/core/collaboration`) |
-| Disposable presence, typing, telemetry | Ephemeral [signals](APPLICATION_SIGNALS.md) (governed by `$admission` signal policy) |
+| Disposable presence, typing, telemetry | Ephemeral [signals](APPLICATION_SIGNALS.md) (relayed by the page's log service to the log's readers) |
 
 ## Declare the interface and pin its meaning
 
@@ -39,33 +39,25 @@ The signed command carries `{ command: 'putNote', arguments: ... }`. Its pinned 
 
 The standard `chronolog/sql` component below also exposes a low-level SQL interface for tools and composition. Named application commands wrap that component inside pinned code, as the inventory template does; callers do not compile business commands into SQL independently.
 
-## Controller authority and message delivery
+## Access governance
 
-`createLogGenesis({authority, outbox})` installs sealed, closed programs for controller endorsements and grant-authorized message delivery. `session.authority.endorse`, `session.authority.query`, and `session.outbox.send` remain the convenient interfaces; their canonical command/query envelopes execute inside those pinned programs. Policies live in binding configuration, and `authorityPolicyOf(genesis)` / `outboxPolicyOf(genesis)` validate the exact standard compositions for tools that inspect an origin.
+Who may do what on a page is the log's roles and capabilities, held as facts on its authority (see [Membership](MEMBERSHIP.md)); a reducer reads them with `ctx.can`. An organization can require M of N approver accounts for access changes with `governance.setQuorum` (`session/log-governance.mjs`): a gated change becomes a proposal until enough approvers endorse it.
 
-The `authorityChronological` interpretation supplies the verified controller projection. Its command selection and history admission follow the same declared rules as the application. An authority that must keep evolving independently belongs in a separate source log. Code, configuration and runtime are sealed without freezing unrelated application imports. A custom admission program must compose these capabilities explicitly; the factory rejects conflicting helper options instead of replacing that program.
-
-A fresh blueprint excludes controller governance. Authority-enabled pages therefore require a participant fork to preserve it, or a separate template page with explicitly configured new governance. Ordinary application templates retain their existing blueprint flow.
+The controller-endorsement and outbox programs of the previous session stack (`createLogGenesis({authority, outbox})`, `session.authority.endorse`, `session.outbox.send`, `authorityPolicyOf`, `outboxPolicyOf`) are not on the page log, and neither is the Home controller panel built on them.
 
 ## Model 1: First-class declarative SQL (`chronolog/sql`) + crypto RLS
 
-Bind any topic (or multiple topics) directly to the audited built-in `chronolog/sql` reducer — **zero custom JS reducer code required** — and optionally pair it with a private-group registry (`chronolog/groups` `privateGroups`) for per-row cryptographic confidentiality:
+Bind any topic (or multiple topics) directly to the audited built-in `chronolog/sql` reducer — **zero custom JS reducer code required**. Declare the bindings in the page's `domain.mjs`; `npm run init` (or the page owner's first open) binds each topic on the page's log, and a holder of `bind` can change a binding later (`tendril reducers publish`):
 
 ```js
-const created = await createLogGenesis({
-  creator: {
-    publicKey: identity.publicKey,
-    wrapKey: wrapKey.publicKey,
-    administrator: true,
-    publisher: true,
-  },
-  topics: {
-    inventory: { module: 'chronolog/sql' },
-    groups: { module: 'chronolog/groups', export: 'privateGroups' },
-    analytics: { module: 'chronolog/sql', config: { allowUserDdl: false } },
-  },
+export const imports = Object.freeze({});
+export const topics = Object.freeze({
+  inventory: Object.freeze({ module: 'chronolog/sql' }),
+  analytics: Object.freeze({ module: 'chronolog/sql' }),
 });
 ```
+
+A binding on the page log names a module, its export, its imports and an optional initial state; there is no per-binding `config`, so set SQL options such as `allowUserDdl` with the administrator operation `setConfig`. Row-level private groups (`chronolog/groups` `privateGroups`) are not on the page log yet.
 
 ### Supported operations on `chronolog/sql`
 
@@ -106,19 +98,7 @@ An ordinary failed precondition, constraint, or RLS check rejects the operation 
 
 Captured views receive explicit invocations: `view.query('inventory', { query: 'sql', arguments: { sql: 'SELECT * FROM inventory' } })`. Inside pinned composition code, import `sqlDatabaseComponent` for its explicit raw component ABI. The public `sqlDatabase` program uses named envelopes throughout.
 
-For row confidentiality, seal a JSON value to a private group before writing and hydrate only the cells the reader can open:
-
-```js
-const { groupId } = await session.groups.create({ registry: 'groups', members: [alice, bob] });
-const box = await session.groups.seal(groupId, { salary: 120000 }, { registry: 'groups' });
-await session.command('inventory:exec', { statements: [
-  { sql: 'INSERT INTO private_notes(id, group_id, body) VALUES (?, ?, ?)', params: ['n1', groupId, JSON.stringify(box)] },
-] });
-const result = await session.query('inventory:sql', { sql: 'SELECT * FROM private_notes', format: 'objects' });
-const privateRows = await session.groups.unsealRows(result.value);
-```
-
-Enforce the encrypted cell's shape with `groupBoxPolicy` or `sealRecipientsPolicy` in the pinned SQL program. A reader without the relevant key sees `null` for that cell; ordinary columns remain readable.
+Row-level confidentiality (sealing a JSON value to a private group before writing it, `session.groups.create|seal|unsealRows`, and enforcing the cell's shape with `groupBoxPolicy` or `sealRecipientsPolicy`) is not on the page log yet. For confidentiality on the page log, put the topic in a declared key group: every member the group's policy admits reads all of its rows, and everyone else reads none.
 
 ### Atomic reviewed SQL proposals
 
@@ -127,7 +107,7 @@ Install the shared pinned coordinator alongside the workflow queue:
 ```js
 import { sqlProposals, proposeSqlBranch, approveSqlProposal } from '@tendriller/kit/helpers/proposals';
 const review = sqlProposals({ sqlTopic: 'db', workflowTopic: 'proposals' });
-// Include review.imports and review.topics in the application's genesis.
+// Include review.imports and review.topics in the application's domain.mjs imports and topics.
 const proposed = await proposeSqlBranch(session, {
   sqlTopic: 'db', title: 'Reconcile reviewed stock',
   mutate(branch) { branch.exec('UPDATE stock SET units = ? WHERE id = ?', [20, 'beans']); },
@@ -135,7 +115,7 @@ const proposed = await proposeSqlBranch(session, {
 const result = await approveSqlProposal(session, { id: proposed.id });
 ```
 
-`proposeSqlBranch` captures an isolated SQL diff and row preconditions. Approval submits the workflow transition and SQL application together, guarded by the workflow head read from one verified view. The pinned coordinator checks their signed ordering and exact reviewed payload. A partial M-of-N vote records approval without applying SQL; the final vote applies it. A SQL failure rejects the whole operation, including the workflow transition, unless the signed candidate selects `recordConflictOnRace: true` (the helper default). An accepted conflict has `conflictRecorded: true` and `applied: false`; acceptance alone never means that the proposed SQL ran.
+`proposeSqlBranch` captures an isolated SQL diff and row preconditions with `session.forkSql`, which is not on the page log yet. Approval submits the workflow transition and SQL application together, guarded by the workflow head read from one verified view. The pinned coordinator checks their signed ordering and exact reviewed payload. A partial M-of-N vote records approval without applying SQL; the final vote applies it. A SQL failure rejects the whole operation, including the workflow transition, unless the signed candidate selects `recordConflictOnRace: true` (the helper default). An accepted conflict has `conflictRecorded: true` and `applied: false`; acceptance alone never means that the proposed SQL ran.
 
 To compose this with an existing application, pass `programModule` and `module` to `sqlProposals`. The inventory starter wraps its own pinned command program this way, retaining RLS, named commands, and its normal read projection. The coordinator adds the approval command and conflict review surface.
 
@@ -240,122 +220,35 @@ Bound reads too. Arguments and results are finite JSON values with explicit trav
 
 A page using it sets `executionProfile: 'chronolog-v2-sqlite'` in its setup and passes `sqliteWasmUrl` (from `@chronolog/peer-session/sqlite-cas.wasm`) to `servePageWorker`; see `templates/notes/`.
 
-A session loads SQLite when a pinned local program or an independently replayed source declares that builtin. The loader is shared and cached: merely opening a session does not load it. The page's Git source repository (`chronolog/source`, itself SQL-backed) is bound by its first write (`createSourceRepo(session).init()`, `tendril source init`). Pages that keep source, send through the pinned outbox, or verify those source programs provide `sqliteWasmUrl` to the browser owner.
+A session loads SQLite when a pinned local program or an independently replayed source declares that builtin. The loader is shared and cached: merely opening a session does not load it. The page's Git source repository (`chronolog/source`, itself SQL-backed) is bound by its first write (`createSourceRepo(session).init()`, `tendril source init`). Pages that keep source provide `sqliteWasmUrl` to the browser owner.
 
 Custom SQL reducers can also import `{ openDb } from 'chronolog:sqlite'` and `{ applyRls, groupBoxPolicy, sealRecipientsPolicy, getOwnedTables, recordTableOwners } from 'chronolog/rls'` directly (or use `defineSqlReducer` from `chronolog/sqlite-helpers`), and verify signatures inside reducers via `chronolog:crypto` (`crypto@4`: SHA-256, HMAC-SHA256, ML-DSA-65, and P-256 `verifyP256(pub, msg, sig, 'der' | 'compact')` for WebAuthn). Pack reducers and npm dependencies deterministically into `chronolog-pkg/v1` packages with `@chronolog/pack` (`tendril reducers publish <spec> <file> --pack`).
 
-## Model 3: Unified `$admission`, kernel-enforced `$seals`, & `session.simulate()`
+## Model 3: Log roles, `ctx.can` & `session.simulate()`
 
-Neither Chronolog nor Tendriller forces a single governance model. `TopicKernel` automatically runs fail-closed `$admission.authorize(state, tx, ctx)` before every topic reducer (local reducers can only monotonically tighten), optional cross-topic `$admission.verify(before, after, tx, ctx)` post-conditions, and kernel-enforced `$seals` before every commit:
+Neither Chronolog nor Tendriller forces a single governance model. On a page log, who may do what is the log's roles and capabilities, held as facts on its authority (see [Membership](MEMBERSHIP.md)):
 
-- **`attestedAdmission`** (default for Tendriller pages): host-attested device admission + on-log `groupPolicy` + admin role management + M-of-N social recovery.
-- **`multisigAdmission`**: M-of-N threshold quorum governance (`{ threshold, signers, members, proposals }`) with zero host attestation (`admission: null`).
-- **`openAdmission`**: open public writers/readers with moderation (`blockAuthor`, `vouchAuthor`, `setAntiSpam`) and administrator governance over `$reducers` and `$publications` (`admission: null`).
-- **`createAdmission({ base, authorize, verify, admit, query })`** / **`defineAdmission(model)`**: custom admission (an overlay `authorize` can only tighten its base), cross-topic invariant verification, and history admission policies (`open` default, `signed-frontier`, `threshold-quorum`, `member-quorum { threshold, scope? }`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`).
-- **Membership checks (`ctx.can`)**: reducers call `ctx.can('writer')`, `ctx.can('administrator', pk)` or `ctx.can('scope:drafts:write', tx.author)`; SQL calls `chronolog_can(...)`.
-- **Kernel-enforced `$seals` (`chronolog/seals` `monotonicSeals`)**: irreversibly pin resolved `$reducers` CAS hashes (+ transitive imports) for individual topics (`reducers[topic] = true`) and lock JSON subtrees as `frozen` or `append-only` (`paths[topic][dotPath]`) — e.g. freezing `$admission.schedule` while keeping `$admission.members` mutable. Sealing a reducer freezes its whole import map; upgrade unsealed topics with direct `cas:` refs in `$reducers.topics`. On private logs `$seals.paths` names only `$*` topics; application path seals live in the encrypted `chronolog.seals.<group>` topic (`session.privateSeals(group)`).
-  ```js
-  await session.seal({ reducers: ['inventory'], paths: [{ topic: '$admission', path: 'schedule', mode: 'frozen' }] });
-  ```
-- **Per-topic trusted-authority upgrades (`$builders.topicPolicies` + `attestedReducers`)**: for the middle ground between admin-mutable and permanently frozen, configure `builders.topicPolicies` on `$builders` (or run `tendril builders set-topic-policy <topic|*> '<json>' --operation ID`). Any listed topic (or `'*'`) defaults to `allowAdminBypass: false`, requiring valid ML-DSA-65 build (and optional audit) claims from that topic's `authorities` even when an administrator submits the upgrade, and blocking deletion (`protected_topic_cannot_delete`). Seal `$reducers` and path-seal `$builders.topicPolicies` (`'append-only'` or `'frozen'`) in `$seals` so not even log administrators can remove the authority requirement while still deciding when to apply signed upgrades.
-- **Pre-flight dry runs (`session.simulate`)**: `await session.simulate({ updates })` returns `{ ok, outcome, rejectionCode, rejectionDetail?, events, changedTopics, stateRoot }` against live state without signing or writing to the log. Run it before a destructive command (`tendril simulate` on the CLI).
+- **Roles and admission on the page log:** `owner`, `admin`, `writer` and `reader`; owners and admins hold `bind`. A device joins with the host's join attestation (the default), an invite, or an approval (`--paranoid`). `--owner-grant` sets the role of the owner account's devices, `--authority open` opens the `reader` and `writer` roles, and an optional M-of-N quorum (`governance.setQuorum`) gates access changes.
+- **Membership checks (`ctx.can`)**: reducers call `ctx.can('writer')` or `ctx.can('administrator', pk)`; SQL calls `chronolog_can(...)`.
+- **Not on the page log yet:** the `multisigAdmission` preset and custom admission programs (`createAdmission({ base, authorize, verify, admit, query })`, `defineAdmission(model)`), history admission policies (`signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`), kernel-enforced seals (`chronolog/seals` `monotonicSeals`, `session.seal()`, `--seals`) and per-topic trusted-authority upgrades (`$builders.topicPolicies`, `tendril builders`). A binding names its module by content address and only a holder of `bind` changes it, but nothing freezes it irreversibly.
+- **Pre-flight dry runs (`session.simulate`)**: `await session.simulate({ updates })` returns `{ outcomes, states }` against live state without signing or writing to the log: for each update its `topic`, `command`, `outcome` (`accepted` or `rejected`), `reason` and `fuel`, and the resulting topic states. Run it before a destructive command (`tendril simulate` on the CLI).
 
-Home declares `homeGovernance` alongside its domain bindings. Browser and CLI initialization compile the selected controller policy, self-authorized outbox, and Home admission guards into one genesis. The admission program composes the standard pinned programs and imports them by immutable references; its closed binding is sealed alongside `$authority` and `$outbox`. Generic helpers reject a custom admission program combined with implicit governance. Stewardship limits membership, application writes, and messaging. Explicitly appointing the same key as a controller grants governance endorsement power without granting writer or administrator privileges; the outer authority wrapper ensures its accepted endorsements match the pinned interpretation. Home's private `homeAccess` component exposes the same named `prepare`, `activate`, `abort`, `entry`, and `list` contract through its friendly command/query aliases; descriptor versions use stable logical effect identity so a retry cannot strand a prepared bridge.
+Personal Home governs its pages by roles and access: its own `homeAccess` program refuses agents with `ctx.can('agent')`, and `homeGovernance` (controller keys and an approval threshold at setup) is gone. See `docs/design/HOME_KEYRING.md` in the repository.
 
-## Pinned interpretation, fast-path modes and portable blueprints
+## Pinned interpretation and portable blueprints
 
-Pages may choose a pinned interpretation with `createPageGenesis({ privateLog: false, interpretation: { module, export, mode, primary, config }, imports })`; `openPageGenesis`, agent initialization, and browser configuration pass the same contract through. Three algebraic modes share the same `TopicKernel`:
-- **`mode: 'order-key'`** (default for `chronological`): pure per-fact `orderKey(fact, ctx)` returns a canonical sort-key tuple (or `null` to omit), cached O(1) per `opId` with incremental insertion, suffix-only rewinds, and checkpoint folding. Setting `primary: 'authorTimestampMs'` prepends `fact.authorTimestampMs` and qualifies for `stability: 'prefix'`.
-- **`mode: 'append-only'`** (built-in `chronolog/interpretation:settlementOrder` or custom `orderBatch(facts, ctx)`): height-monotonic SMR batch ordering where each settled height strictly appends after earlier heights with zero settled rewinds, O(1) incremental batching, checkpoint folding, and `stability: 'prefix'`.
-- **`mode: 'derive'`**: general full-cut retrospective interpreter (`stability: 'membership'`).
+A pinned interpretation (a custom ordering or derivation program: `interpretation: { module, export, mode, primary, config }`, with its `order-key`, `append-only` and `derive` modes) is not on the page log yet: the genesis settings `interpretation`, `runtime` and `executionEnvironment` are refused with `page_setting_unported`. A page log orders and settles its facts through its log service.
 
-Its code, named export, mode, configuration, and genesis import bindings are part of the page's identity. On private pages, the interpreter receives only facts for its authorized application scope. Its context remains isolated from other private groups and from public control; blind hosts execute the public control view without learning private application history.
-
-`exportPageBlueprint(session)` captures public application code, the interpreter's complete static dependency graph, runtime manifest, execution limits, and optional empty SQL schema/RLS at one verified revision. The v2 format retains canonical CAS nodes, including reached standard modules and package dependencies. It carries no application rows, signed operations, admission roster, or encryption keys. A page with hidden program bindings refuses export by default. Choose **Include private source and configuration** in the Forks and branches panel, pass `includePrivatePrograms: true` to the SDK, or use CLI `--include-private-programs` to intentionally share those programs. Source and configuration can themselves contain secrets; review the resulting file before sharing it. Import preserves the original public/private placement of code, bindings, and imports. An imported blueprint creates a fresh log with a new creator and keys while preserving the pinned program bindings. An interpreter and current application that bind the same alias to different code must first use separately packaged dependencies; the exporter reports that conflict instead of choosing one version.
-
-Browser-first creation and `createGenesisFromBlueprint` use the same `preparePageBlueprint` compiler and canonical command envelopes for schema initialization. Unsupported runtime manifests, missing dependencies, altered CAS bytes, and custom private interpreters fail explicitly. The host retains the complete validated blueprint in the new page configuration. Independently scoped groups and state-bound private seals require a participant fork or a separately governed template; blueprint export refuses to flatten their policies.
+`tendril --page <slug> blueprint export [out.json]` writes `tendriller-log-blueprint/v1`: the application definition, the log's domains, and each topic's module, export and imports. It carries no application rows, signed facts, roster or keys. Importing a blueprint into a new log (**Import app template**, `createGenesisFromBlueprint`) is not restored yet; `exportPageBlueprint(session)` and the v2 `PageBlueprint` format are gone.
 
 ## Guarded operations & reactive views
 
-The default local-first interpretation orders by `(signed authorTimestampMs, author, opId)`; other interpretations pin their own selection and ordering rules. A new exact input cut can revise later SQL outcomes, balances, or schema. Always render from coherent snapshots (`createLiveView` / `session.query`) and keep local drafts separate (`createViewStore`).
+A write's outcome stays revisable by earlier writes until the page's log service settles it, and a revision can change later SQL outcomes, balances, or schema. Always render from coherent snapshots (`createLiveView` / `session.query`) and keep local drafts separate (`createViewStore`).
 
 For optimistic concurrency, `createGuardedTx(session, options)` records what a command read and submits the operation with those assumptions: `readRow` / `readSql` / `readQuery` capture `row_matches` / `based_on_row` assumptions, `requireTopicUnchanged(topic)`, `requireOwnHistory()` and `requireOp(opId, kind)` add explicit ones, and `addSqlPrecondition` / `addSqlPostcondition` attach SQL checks. When a late earlier operation invalidates an assumption, the guarded operation rejects without committing mutations, or accepts an explicit conflict-recording alternative with `onFailed: 'record_conflict'`. Every replica evaluates the same chosen alternative.
 
-## Optional partition-scoped settlement and external effects
+## Settlement and external effects
 
-Pages remain eventually consistent unless their creator explicitly supplies one or more disjoint
-`consensus` contracts at genesis (`--consensus <json>`) or activates them monotonically
-after genesis via `session.admission.activateConsensus(seed)` (write-once per scope in `$admission`;
-cannot overlap, downgrade, or be removed once active). Scopes can cover `'public'`, `'log'`, a
-public topic partition (`{ kind: 'topics', topics: ['ledger', 'effects'] }` with kernel-enforced
-read/write isolation so open topics like `notes` keep collaborating freely), or an encrypted key
-group on a private log (`{ kind: 'group', group }`). It does not create another application owner
-or another history. Local saves and ordinary views do not wait for settlement.
+The page's log service sequences and settles every write, and `op.finalized()` resolves once it has. Local saves and ordinary views do not wait for settlement.
 
-Use **`$admission.schedule`** when you only want periodic author-time checkpoints
-(`signed-frontier`, `member-quorum`, `optimistic-challenge`, etc.). Use **`consensus` +
-`executionEnvironment: 'on-log'`** when you need continuous input settlement (via a
-Raft/BFT driver or quorum certificates), `session.settledReadView({ partition })`, or prefix-stable
-irreversible external effects (`effectReleaseProgram` + `createSessionEffects(session, { scope })` +
-`createEffectDispatcher` from `@tendriller/core/collaboration/effects`).
-
-```js
-// 1. Sealed external effect release (works with privateLog: true, privateReducers: true):
-import { effectReleaseProgram, createSessionEffects, createEffectDispatcher } from '@tendriller/core/collaboration/effects';
-const fx = effectReleaseProgram({
-  format: 'chronolog-effect-program/v1',
-  source: { topic: 'orders', query: 'approvedPayout' },
-  capability: 'administrator',
-  destinations: ['provider'],
-});
-// Pass { ...fx, executionEnvironment: 'on-log', consensus } to createPageGenesis / domain.mjs.
-// At runtime, read only after prefix-stable settlement:
-const settled = await session.settledReadView();
-if (settled.kind === 'settled') {
-  try {
-    if (settled.capture.stability === 'prefix') {
-      const check = await createSessionEffects(session).release(effectId);
-      if (check.kind === 'released') await dispatcher.execute({ release: check.release });
-    }
-  } finally {
-    await settled.capture.close();
-  }
-}
-
-// 2. Post-genesis consensus activation (monotonic, write-once in $admission):
-await (await session.admission.activateConsensus({
-  partition: 'log',
-  members: [validatorA, validatorB, validatorC],
-  threshold: 2,
-})).materialized();
-
-// 3. Replayable query witness & multi-owner ApplicationSpace:
-// const witness = await session.createWitness({ queries: [{ topic: 'orders', input: { sql: 'SELECT ...' } }] });
-// await verifyExecutionWitness(witness, { genesis: session.genesisBytes, queries });
-// const space = defineApplicationSpace({ directory: ..., owners: { orders, billing } });
-```
-
-A settled input set alone does not make arbitrary retrospective application meaning
-irreversible. External effects use a normal pinned release command and then the
-source's qualified settled view. The optional effects helper requires immutable
-`executionEnvironment: 'on-log'`, its sealed program and runtime (which `createPageGenesis`
-keeps in public genesis automatically even when `privateReducers: true`), a reviewed payload,
-and the accepted release operation. That genesis restriction permanently prevents
-foreign observations or key-exposure context from changing a settled old command.
-Dependency-capable logs remain supported and report membership settlement only.
-A custom interpreter that can reinterpret an old effect remains unsupported for
-this release mode. Provider receipt lookup and a durable duplicate key are still
-necessary after process or network loss.
-
-Blueprints carry the current consensus verifier, configuration and complete public
-code closure, while leaving its certificates and past decisions behind. A standard
-quorum policy can initialize a fresh owner at epoch zero; old signatures bind the
-old log and cannot settle the new one. Pass an explicit `consensus` override when
-choosing a new committee. A custom verifier may encode assumptions about its old
-owner or epoch, so importing it requires an explicit new-owner policy (or use a
-participant fork to preserve the original governance).
-
-Blueprints also preserve the immutable execution environment and portable public
-program/runtime seals. They refuse state-dependent or control-governance seals
-that an empty new owner cannot reproduce; use a participant fork or an explicitly
-governed template for those cases.
+The optional partition-scoped settlement of the previous session stack is not on the page log yet: genesis `consensus` contracts (`--consensus`, `--execution-environment on-log`; both are refused with `page_setting_unported`), `session.admission.activateConsensus`, `session.settledReadView()`, Raft/BFT drivers, sealed external effects (`effectReleaseProgram`, `createSessionEffects`, `createEffectDispatcher`) and replayable query witnesses (`session.createWitness`). Until they are, an irreversible external effect should wait for `await op.finalized()` on the command that authorizes it. A provider receipt lookup and a durable duplicate key are still necessary after process or network loss.

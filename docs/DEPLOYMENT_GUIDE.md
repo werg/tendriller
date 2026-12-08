@@ -176,7 +176,7 @@ platform qualification.
 The workspace's native owner keeps application sessions alive. An actual
 request worker and a Codex/ChatGPT conversation receiver each need their own
 verified lifetime, restart policy and private retained state. Use the
-[runnable request worker](AGENT_REQUESTS.md#run-a-supervised-consumer-with-a-handled-checkpoint)
+[runnable request worker](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint)
 for worker-owned ephemeral presence, exact receipt/answer retries and a handled
 checkpoint. Stop only that worker and verify the assistant becomes stopped/stale
 while the native owner stays connected.

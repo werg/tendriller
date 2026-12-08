@@ -1,8 +1,8 @@
 # Decide the security scenario
 
-Every Tendriller security feature is declared once at setup (genesis) and managed with a `tendril` command. The browser shows only simple decisions to people: approve or remove a device, accept an invite, request or approve recovery. Complexity is the agent's job. Before `npm run init`, work out the app's security scenario, choose the settings below, and tell the person what you chose and why, in plain words ("Only you and people you invite can read this; if you lose every device, two of your three trusted contacts can restore access").
+Most Tendriller security settings are chosen once when the page's log is created and managed afterwards with a `tendril` command. The browser shows only simple decisions to people: approve or remove a device, accept an invite, recover with the Home recovery code or passkey. Complexity is the agent's job. Before `npm run init`, work out the app's security scenario, choose the settings below, and tell the person what you chose and why, in plain words ("Only you and people you invite can read this; if you lose every device, your Home recovery code opens it again").
 
-See [Membership, admission, seals and key groups](MEMBERSHIP.md) for the mechanics and [Authority and publications](AUTHORITY_AND_PUBLICATIONS.md) for the host's role.
+See [Membership, admission and key groups](MEMBERSHIP.md) for the mechanics and [Authority and publications](AUTHORITY_AND_PUBLICATIONS.md) for the host's role.
 
 ## Decide the scenario
 
@@ -11,66 +11,51 @@ Ask (or infer from the request, then confirm) five things:
 1. **Who reads?** Only the owner, invited people, a team with sub-groups, or anyone with the link?
 2. **Who writes?** Same as readers, a smaller set, or strangers (guestbook)? Which writes need review?
 3. **What must be private to a subset?** Notes for one project, one child's photos, an admin-only topic. These become key groups.
-4. **What must become final?** Prices, ledger entries, published results, the reducer code itself. These get `$seals` and a history schedule.
-5. **What could an attacker or a removed member do?** Spam a public page, replay or backdate writes, keep reading after removal, lose every device, impersonate the assistant, or forge a snapshot of the page's state.
+4. **What must become final?** Prices, ledger entries, published results, the reducer code itself. The page's log service sequences and settles every write, so a settled command is final (`op.finalized()`). Irreversibly freezing a reducer or a JSON path (seals) and closing history with a signed frontier or a quorum are not on the page log yet: limit who holds `bind` (owners and admins) instead, since only they change a topic's binding.
+5. **What could an attacker or a removed member do?** Spam a public page, replay or backdate writes, keep reading after removal, lose every device, or impersonate the assistant.
 
-Then pick the admission preset, key policy, groups, seals, history schedule, signal policy, provisional presentation and recovery from the tables, and report the choice.
+Then pick the owner grant, Paranoid mode, open roles, groups, invites and recovery from the tables, and report the choice.
 
 ## Decision table
 
-| App type | Admission preset | Key policy | Groups | Seals | History schedule | Signal policy | Recovery |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Personal journal | `attested`, `--owner-grant admin`, paranoid mode if devices are shared | `minSuite: 'mlkem'` (post-quantum floor), `hideEnvelopeAuthor: true`, bucket padding | `"journal": {"members":["owner"],"agents":false}` when even the agent must not read it | optional: seal the reducer once stable | `open` | `writers` | Trusted contacts (M-of-N) |
-| Team board | `attested`, `--owner-grant writer`; invite teammates as `writer`, leads as `admin` | defaults; `rotateOnRemove` stays on | one declared group per sub-team (`account:` members) | seal reducers after review | `open` | `writers` | Two admins hold recovery |
-| Public guestbook | `open` (`--authority open`); read-only pages use `openWrite: false` | none (log is public, not encrypted) | none | seal the moderation reducer and `$admission` paths | `open` | `open` | Not applicable (no private keys) |
-| Booking / payments | `attested` or `multisig` for membership changes | `minSuite: 'mlkem'` | optional finance group | `--seals` on reducers; `append-only` ledger paths | `member-quorum` (`threshold: 2`, `scope: 'admission:attest'`) | `writers` | Trusted contacts and 2 admins |
-| Family photos | `attested`; invite relatives by email as `reader`, parents as `writer` | defaults with padding | one key group per child or album (`account:` members) | none needed | `open` | `readers` | Social recovery with relatives |
-| Shared house or family list | `attested`; `page invite --email` for each person, `--role writer` | defaults | none | none | `open` | `writers` | Any second admin device |
+| App type | Roles and admission | Groups | Recovery |
+| --- | --- | --- | --- |
+| Personal journal | `--owner-grant admin`; paranoid mode if devices are shared | `"journal": {"members":["owner"],"agents":false}` when even the agent must not read it | Home recovery code or passkey |
+| Team board | `--owner-grant writer`; invite teammates as `writer`, leads as `admin` | one declared group per sub-team (`account:` members) | A second admin or owner device |
+| Public guestbook | `--authority open` (`--open-write false` for a read-only page); the log is created with `privateLog: false` | none (log is public, not encrypted) | Not applicable (no private keys) |
+| Booking / payments | `--owner-grant admin`; staff as `writer`; paranoid mode and an M-of-N quorum (`governance.setQuorum`) for access changes | optional finance group | Home recovery and a second admin |
+| Family photos | invite relatives by email as `reader`, parents as `writer` | one key group per child or album (`account:` members) | Home recovery; a second owner or admin account |
+| Shared house or family list | `page invite --email` for each person, `--role writer` | none | Any second admin device |
 
-Pick the narrowest row that fits and adjust. Signal policy controls only ephemeral presence and live frames; it never grants durable read or write.
+Pick the narrowest row that fits and adjust. Live signals (presence, live frames) go through the page's log service to the log's readers and never grant durable read or write.
 
-### Snapshot verification
+### State verification
 
-All pages independently verify state from signed history before using a foreign snapshot's
-state as verified. Administrator signatures authenticate a publisher; they cannot certify
-computation. Pending candidates provide no verified reads or access decisions. Non-paranoid
-owners may explicitly present provisional application data while replay runs; that presentation
-cannot grant access or release effects. Local verified reuse and qualified computation proofs
-may reduce replay work without changing that rule. The current bounded ZK profiles do not
-prove arbitrary application reducers. See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
-
-A mismatch discards the candidate, preserves independently derived state and reports
-`SNAPSHOT_REJECTED`. Original operations remain available for verification.
+Every device verifies state itself: it folds the log's signed facts, provisionally at first and then in the order the page's log service settled them. There are no host snapshots or history archives to trust, and no setting gives a checkpoint signer authority to assert state. A checkpoint is derived from facts the device already holds.
 
 ### Fuel tier
 
-Every reducer call runs under a fuel budget, so a reducer that loops forever is rejected (`vm:fuel_exhausted`) the same way on every replica. A new page picks its tier at genesis with `fuel`:
+Every reducer call on a page log is metered, so a reducer that loops forever is rejected (`vm:fuel_exhausted`) the same way on every replica, and nothing waits behind it. This holds for every page and for open-write pages in particular (anyone's write runs on every visitor).
 
-| Tier | What runs unmetered | When to choose it |
-| --- | --- | --- |
-| `metered` (default) | Nothing. Every binding runs under genesis `limits.maxFuel` (200,000 ticks by default, minutes of worst-case CPU per call). | Every page unless you have a reason: a runaway call is rejected deterministically everywhere. Required for open-write pages in practice (anyone's op runs on every visitor). |
-| `trusted` (opt-in) | The standard control bindings (`$admission`, `$keys`, `$reducers`, `$seals`, `$publications`, ...), as native jets, and the page's own reducer modules and packages pinned at genesis (listed on `$reducers.unmetered`). Code added later, imported third-party code and direct-hash bindings stay metered. | A members-only page whose code is entirely your own and whose calls legitimately exceed the budget. Risk: a reducer that loops hangs every replica until an administrator skips the op (below); never choose it for open-write pages or code you did not write. Not allowed on paranoid pages. |
-
-The page log does not take `fuel` yet: on it every fold is metered, so a runaway write is rejected alike everywhere and nothing waits behind it (no **Skip this update**). Unmetered code keeps its deterministic memory and stack limits; only the fuel count is gone. If it hangs, a local watchdog (30 s) stops it on that device. The op gets no outcome, later ops wait behind it, and `session.status.stuck` names it (`opId`, `topic`, `method`). Devices and access shows "A data update is stuck; an administrator can skip it." An administrator's **Skip this update** (`admission.quarantine`, which calls `session.quarantine(opId)`) authors a `$reducers` quarantine just before the op. Every replica then records the op as `quarantined` without evaluating it, and later ops resume. Fix the reducer before more such ops arrive.
+The page log does not take `fuel`: the unmetered `trusted` tier is not on it, and `init` and `page new` refuse `--fuel` with `page_setting_unported`. There is no **Skip this update** either (`admission.quarantine` is not ported): it existed to skip a write that an unmetered fold hung on.
 
 ## Surfaces
 
 ### Setup (agent-created page)
 
 ```sh
-npm run init -- <slug> [--authority attested|multisig|open] [--owner-grant reader|writer|admin] \
-  [--admission-schedule JSON] [--seals JSON] [--signal-policy writers|readers|open] \
-  [--fuel metered|trusted] [--paranoid]
+npm run init -- <slug> [--authority open] [--owner-grant reader|writer|admin] [--paranoid]
 ```
 
-`tendril page new --template NAME` takes the same flags, including `--fuel trusted` (opt-in).
+`tendril page new --template NAME` takes the same flags. `--owner-grant` and `--paranoid` are applied when the agent creates the log; on a `--browser-first` page set them after the first open with `tendril page owner-grant` and `tendril page paranoid`.
 
-In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, fuel, paranoid, ... })` or `createPageGenesis({ ..., fuel: 'metered' })` from `@tendriller/core/admission`.
+History admission schedules and path seals are not on the page log yet: `init` refuses `--admission-schedule`, `--seals` and the other genesis settings the log does not take (`--signal-policy`, `--fuel`, `--consensus`, `--execution-environment`, `--min-client-version`, an agent grant, a `multisig` `--authority`, ...) with `page_setting_unported`.
 
-`page signals` and `page paranoid` confirm their on-log changes. Computation verification is
-mandatory in every mode; no setting grants a checkpoint signer authority to assert state.
+In code: `initializePageData(context, { authority, ownerGrant, paranoid, groups, ... })` (`@tendriller/kit/helpers/page-data`) applies the settings above; `openLogPage` (`@tendriller/core/log-page`) takes `privateLog`, `topics` and `imports`.
 
-Key policy of the default group (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRemove`, `distribution`): genesis option `keysPolicy`. Key groups: declare them in the page's `tendril.json` `"groups"` by label, with members by person and role, and `tendril page init` / `sync-template` / `tendril page groups <slug> [--apply]` reconcile them ([Declared key groups](MEMBERSHIP.md#declared-key-groups-by-person-and-role)). A group's `policy` field sets its own key policy. `tendril --page <slug> groups status|get <label>|add-member <label> <member>|remove-member <label> <member>` manage them afterwards.
+`page paranoid` confirms its on-log change.
+
+Key groups: declare them in the page's `tendril.json` `"groups"` by label, with members by person and role; they are fixed when the log is created (`page_groups_fixed`), and `tendril page groups <slug> [--apply]` reconciles later changes of who holds them ([Declared key groups](MEMBERSHIP.md#key-groups--declared-groups)). `tendril --page <slug> groups status|get <label>|add-member <label> <member>|remove-member <label> <member>` manage them afterwards. The log has no per-group key policy: `minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRemove`, `distribution` and a group declaration's `policy` field are accepted but not applied, and a group rotates when a member leaves it.
 
 ### Key groups: who reads what
 
@@ -87,37 +72,31 @@ Things to know and tell: every device of a selected account gets the key when it
 
 ### Signal policy
 
-| Preset | Who may publish signals |
-| --- | --- |
-| `writers` (default) | Members who can write. |
-| `readers` | Any reader. |
-| `open` | Anyone; use for public pages. |
-
-Each preset is a fixed list of on-log role rules (`writer`, `reader` or `*`), so it applies to new members at once without anyone rewriting it. In every preset, `agent/*` topics (agent streams, presence and RPC replies) are accepted only from agent members, except the two that viewers send to agents: `agent/presence/ping` and `agent/rpc/req`. The protocol enforces this: every peer drops an `agent/*` signal from a human member, so clients do not need to filter. `tendril page signals <slug> [writers|readers|open]` sets the preset; with no argument it prints the current one. See [Application signals](APPLICATION_SIGNALS.md).
+The `writers`, `readers` and `open` signal-policy presets are not on the page log yet: `init` and `page new` refuse `--signal-policy` with `page_setting_unported`, and `tendril page signals` has no log method to call. On the page log, the log service relays signed live signals between the log's readers with their authenticated author. It keeps them in a bounded in-memory ring, never stores them, seals them under the page key on a private page, and pushes them over `_tendril/log/signals`. A signal never grants durable read or write. See [Application signals](APPLICATION_SIGNALS.md).
 
 ### Paranoid mode
 
 One per-page switch turns off every optimization that trades security for speed:
 
-- optional hosted snapshot distribution is disabled; computation verification remains mandatory in every mode;
-- no automatic admission: signed-in owner devices, attested agents, invite redemptions and org groups all wait for an administrator's approval;
+- no automatic admission: the log's `admission_mode` is `approval` and its `approval_scope` is `every`, so no host-signed join attestation admits a device. Signed-in owner devices, attested agents, invite redemptions and org groups all wait for an administrator's approval, the owner's own account included;
 - passkey keyrings are removed and cannot be set up (a keyring admits devices by itself);
-- hosted MCP is refused (it is host-trusted);
+- there is no central access and no Home keyring, so the host never delivers keys;
+- hosted MCP is refused (it is host-trusted; `paranoid_hosted_mcp`);
 - each published file is authorized on every request (no 5-second grant cache);
-- page reducers are metered (`$reducers.unmetered` is cleared; standard modules stay native).
+- every fold is metered, as on every page log.
 
-`tendril page paranoid <slug> on|off` (an administrator action; no value prints the state), the **Paranoid mode** checkbox in Devices and access, or `admission.paranoid(true)` in the page owner. `tendril page new --paranoid` (or `openPageGenesis({ paranoid: true })`) creates the page paranoid. It applies from the op onward: members admitted before stay, so review them with `tendril page devices <slug>`. Turning it off is an administrator op that every replica accepts only from one of the owner's own devices: an administrator whose recorded host attestation names an account the page admits (`accounts`), with subject `device`. An agent, a passkey keyring or another account's device gets `paranoid_downgrade_forbidden`, and so does changing the host key or the admitted accounts while the mode is on. The host refuses such an op too and never relays it. A device admitted without an attestation (the creator of a browser-first page) records its own when it turns paranoid mode on or off.
+`tendril page paranoid <slug> on|off` (an administrator action; no value prints the state), the **Paranoid mode** checkbox in Devices and access, or `admission.paranoid(true)` in the page owner. `npm run init -- <slug> --paranoid` or `tendril page new --paranoid` (`initializePageData({ paranoid: true })`) creates the page paranoid. It applies from the fact onward: members admitted before stay, so review them with `tendril page devices <slug>`. Any admitter may turn it on. Only one of the owner's own devices turns it off: an agent, a passkey keyring or another account's device cannot, and neither can the host.
 
 The account setting **Paranoid mode for new pages** (dashboard settings) makes the host refuse any new page that is not paranoid, including pages agents create (`paranoid_required`); `tendril page new` applies it by itself. With it on, the dashboard, `tendril pages` and `tendril status` flag every page you take part in that is not paranoid, and such a page shows you a notice naming what it trades. Your preference is never written to any page log.
 
-A compromised administrator agent still holds the data keys and can approve members, so keep agents non-administrators (`--agent-grant writer`) where that matters.
+A compromised administrator agent still holds the data keys and can approve members. An agent's log role follows its host grant: an agent with `host:manage` is an admin, and an agent with any other grant is a key courier (it writes and delivers keys). Give an agent no `host:manage` where that matters.
 
 ### Admission, invites and devices
 
 - `tendril page paranoid <slug> on|off`: off (default) auto-admits the owner's signed-in devices; on holds each for an administrator (see Paranoid mode).
 - `tendril page owner-grant <slug> reader|writer|admin`: rights the owner's devices receive.
-- `tendril page agent-grant <slug> reader|writer|admin`: rights the owner's attested agents receive (default `writer`, which also publishes). Any member admits an attested agent with exactly this grant; `admin` makes attested agents administrators. The agent that created the page is its administrator from genesis.
-- Each policy field (mode, owner grant, agent grant, host key, accounts, invites, removals) is its own signed action. Concurrent changes by administrators on different devices, even offline ones, merge field by field; for one field the later change wins.
+- An agent's role is not a setting on the page log yet (`--agent-grant` and `tendril page agent-grant` are not on it). The owner's devices set each granted agent's role from its host grant: `host:manage` makes it an admin, any other grant a key courier, and the devices of an agent whose grant is gone are removed. The agent that created the page keeps the owner role its genesis gave it.
+- Each policy field (admission mode, approval scope, owner grant, open roles, account roles, invites, removals) is its own signed fact on the log's authority. Concurrent changes by administrators on different devices, even offline ones, merge field by field; for one field the later change wins.
 - `tendril page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]` (or the devices view's invite form) prints a dedicated link `https://<service>/invite/<page-id>/<invite-id>#invite=<token>`; the token is the invite's secret seed and the invite id is the hash of its public key. Email and open invites admit one device, and `--public --max N` admits up to N. The page log holds the invite (role, uses, `expiresAtMs`) and refuses a redemption past the cap (`invite_exhausted`), after the expiry (`invite_expired`) or once revoked. An email binding stays off the log: the host keeps the address beside the invite id, and its invite route opens the page only for an account signed in with that address (`invite_email_mismatch`), checking the token, revocation, uses and expiry against the log first. The invitee's device then redeems the token on the log itself with the invite's role (no member needs to be online) instead of joining with the sign-in attestation, so a reader invite never becomes the default writer role. The account that used an invite may open the page through it again; its other devices join as any device of a member account does.
 - `tendril page revoke-invite <slug> <invite-id>` stops an invite.
 - `tendril page devices <slug>`, `tendril page approve <slug> <public-key>`, `tendril page remove-device <slug> <public-key>` (removal always rotates the key; on a pending device it is a denial). MCP: `page_devices`, `device_approve`, `device_remove`, `account_remove`.
@@ -134,19 +113,23 @@ A passkey lets the owner's new devices open a private attested page with no othe
 | --- | --- | --- |
 | Personal or single-owner page, team page | `account` (default) | One passkey opens all of the owner's pages; the broker on the service origin gives each page only its own derived secret. |
 | Owner who does not want to trust the host-served broker, or a custom domain | `page` | A passkey for this page only, run by the page itself. |
-| Paranoid, multisig or open page, or "new devices must wait for a person" | `off` | Paranoid mode removes keyrings anyway; multisig and open pages have none. |
+| Paranoid or open page, or "new devices must wait for a person" | `off` | Paranoid mode removes keyrings anyway; open pages have none. |
 
 Say it plainly: "With a passkey, your new devices open this page instantly. Anyone who has both your passkey and a sign-in to your account can let a device in, so treat the passkey like the account itself." Setting it up and removing it are one button in Devices and access; the agent chooses the setting with `tendril page passkey`.
 
 ### Recovery
 
-`tendril --page <slug> admission recovery-setup '{"threshold":2,"guardians":[...]}'`, then `recovery-request`, `recovery-approve <requestId>`, `recovery-status` (and `recovery-complete` on the new device). The browser side uses `docs/tutorial/shared/helpers/social-recovery.mjs` (`setupTrustedContacts`, `mountRecoveryPanel`). A threshold of guardians must approve before the new device becomes an administrator, so choose guardians the person trusts with full access. Set it up before the person depends on the page.
+The owner's access is recovered through Personal Home. Its recovery method (a recovery code, a synced passkey, or sign in and it opens) is a keyring on Home's log, so a new device of the account opens Home, and every private page links itself to Home so the device opens the page through it with no agent or other device online (`docs/design/HOME_KEYRING.md` in the repository; [Passkey unlock](PASSKEY_UNLOCK.md#home-authorization-and-encrypted-key-access)). Paranoid pages and approval-required Homes have no Home link and no account copy. Set recovery up before the person depends on the page.
+
+Social recovery by guardians (`tendril admission recovery-setup|recovery-request|recovery-approve|recovery-status|recovery-complete`, and `setupTrustedContacts` / `mountRecoveryPanel` in `docs/tutorial/shared/helpers/social-recovery.mjs`) is not on the page log yet: the `admission` commands are refused with `session_command_unported`.
 
 ### Seals, history schedule, and source settlement consensus
 
-- `--seals '{"reducers":["notes"],"paths":[...]}'` at init, or `tendril --page <slug> seals seal <json> --operation ID`. Irreversible: sealing a reducer ends live evolution for that topic. Dry-run first with `tendril simulate`. `tendril seals` inspects.
-- `--admission-schedule '{"kind":"member-quorum","threshold":2,"scope":"admission:attest"}'` (or `signed-frontier`, `threshold-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`). Closing checkpoints need real signers online: exercise `tendril --page <slug> admission notarize` before promising finality. History schedules never order operations and never block local saving.
-- `--consensus '{"partition":"log","members":["<pk>"],"threshold":1}' --execution-environment on-log` (or post-genesis `session.admission.activateConsensus(...)` in `$admission`, write-once and irreversible). Use `$admission.schedule` for periodic author-time checkpoints; use `consensus` + `executionEnvironment: 'on-log'` when you need continuous input settlement (`session.settledReadView()`), Raft/BFT drivers, or sealed irreversible external effects (`effectReleaseProgram()` + `createSessionEffects()` + `createEffectDispatcher()`). On private logs, `partition: 'log'` settles opaque envelope digests without exposing plaintext to blind validators.
+None of these is on the page log yet.
+
+- **Seals.** `init` and `page new` refuse `--seals` with `page_setting_unported`, and `tendril --page <slug> seals seal|spec|audit` is refused with `session_command_unported`. `tendril --page <slug> seals inspect` lists sealed actions and program hashes. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
+- **History admission schedules.** `--admission-schedule` (`signed-frontier`, `threshold-quorum`, `member-quorum`, ...) is refused with `page_setting_unported`, and `tendril admission schedule|notarize|close|submit` is refused with `session_command_replaced`: the page's log service sequences and settles every write, and `op.finalized()` resolves once it has. Closing signed frontiers (`attachFrontierCloser`) are not on the page log yet.
+- **Settlement consensus.** `--consensus` and `--execution-environment on-log` are refused with `page_setting_unported`. Sealed external effects and replayable query witnesses are not on the page log either.
 
 ### Hosted MCP
 
@@ -154,25 +137,25 @@ Connecting an assistant admits it as a member sealed to its OAuth grant's key, s
 
 ## Trust boundaries (say these plainly)
 
-- **The host is blind to private data, app reducers, and encrypted UI payloads.** On private pages, application data, SQLite-CAS databases, Git `source`, application reducers/schemas (`chronolog.reducers.<group>`), private reducer/path seals (`chronolog.seals.<group>`), and private releases & confidential branches (`chronolog.publications.<group>` and the group content its files name) are encrypted under device-held epoch keys. The host keeps a private release's ciphertext only while public `$publications` retains it: it learns how many opaque objects a release has and their sizes, never paths, branch names or plaintext. The host relays ciphertext, serves the shared generic boot shell and preloaded public dependencies (plus any optional `publicBranding` or explicit `publicAssets` the page opts into), and replays only public `$*` control topics (`$admission`, `$keys`, `$seals`, `$reducers`, `$publications`). Under device-held recovery the host stores ciphertext. Choosing account recovery explicitly gives the service an encrypted copy of the Home recovery secret and the ability to read content linked to that credential. (Legacy or explicit `publication: 'public'` pages still store plaintext HTML/JS in R2 and public `$reducers`, where server-side `scanContent()` applies.)
+- **The host holds ciphertext of private data, app reducers, and encrypted UI payloads.** On private pages, application data, SQLite-CAS databases, Git `source`, and private releases and confidential branches (app files sealed under a key group's epoch key and published as ciphertext CAS nodes, with each branch's release record in the encrypted `tendriller.releases[.<domain>]` topic) are encrypted under device-held epoch keys. The host's log service sequences and stores signed facts and ciphertext: it learns how many opaque objects a release has and their sizes, never file paths or plaintext. It serves the shared generic boot shell and preloaded public dependencies (plus any optional `publicBranding` or explicit `publicAssets` the page opts into), and reads the log's public authority facts to serve releases and branches. Under device-held recovery the host stores ciphertext. Choosing account recovery explicitly gives the service an encrypted copy of the Home recovery secret and the ability to read content linked to that credential. Central access, on by default for pages that are not paranoid, keeps a keyring secret at the host so it can deliver keys to new devices; with it on, the host could read the page. The owner turns it off from Home or with `DELETE _tendril/log/central-access`. (Legacy or explicit `publication: 'public'` pages still store plaintext HTML/JS in R2, where server-side `scanContent()` applies.)
 - **Hosted MCP is host-trusted, never blind.** The host runs the page in RAM with the assistant's keys, and the server seals each grant's wrap key under its own signing key. Tell the person that opting a page into hosted MCP lets the host operator read it while connected. Prefer a local agent for sensitive pages (and note that Paranoid Mode refuses Hosted MCP).
-- **A removed member keeps what they already synced.** Removal plus key rotation protects only data written afterwards. Rotate before writing anything the removed person must not see; key disclosure cannot be undone. An honest removed browser does delete its own copy: once the on-log removal of its key is confirmed by two completed host syncs, the page wipes that device's keys, journal, view snapshots, in-memory private SW mounts, and saved releases and shows a removal page. A modified or offline browser need not, so never rely on the wipe for secrecy.
+- **A removed member keeps what they already synced.** Removal plus key rotation protects only data written afterwards. Rotate before writing anything the removed person must not see; key disclosure cannot be undone. An honest removed browser does delete its own copy: once the log's settled `revoke_device` for its key reaches it, the page wipes that device's keys, journal, view snapshots, in-memory private SW mounts, and saved releases and shows a removal page. A modified or offline browser need not, so never rely on the wipe for secrecy.
 - **Published public shell files are checked once per visit.** A page's immutable public publication files (its shared boot shell and public dependencies, not its data or encrypted UI) are authorized once per visit and version, then served for up to 5 s without a new check. A revoked session may read already-granted immutable files of the same version for up to 5 s; documents, encrypted blobs, data and sync are checked on every request.
 - **An expired sign-in keeps the device copy.** When only the host session lapsed (a sign-in redirect or 401), the saved release and local data keep working with a "Sign in to sync" notice; the host still authenticates every request, so nothing new is granted. A page that is unavailable or gone (403, 404, 410) drops its saved release. See [local-first page loading](LOCAL_FIRST.md).
 - **Sign-out offers removal.** Page options → **Sign out** ends this browser's page session and keeps the device copy; **Sign out and remove this page's data from this device** also wipes it, for shared computers. Neither signs the account out of the service itself.
-- **The host sees public control state and the public shell layer.** Membership, policy, and key-group structure (`$admission`, `$keys`, `$seals`, `$publications`) are public on the log, along with sign-in/account metadata, sync timing, and any public shell assets/branding the page publishes. Member emails are stored only as salted digests, never plaintext. Key groups use opaque 64-hex ids so group labels do not leak, and application topic names/schemas stay inside encrypted `chronolog.reducers.<group>` (never public `$reducers`) on new private pages.
-- **First-visit browser trust.** Like every web app, the browser trusts the host on first visit to serve the shared open-source boot shell and Service Worker. Moving bespoke HTML and app code into the encrypted layer means private pages boot from one auditable generic shell instead of per-page server-rewritten HTML, and every decrypted file is checked against its SHA-256 in the signed private release (whose files rebuild its `treeRoot`) before execution. A member removed from a key group keeps the epoch keys it held, so it can still read releases published before its removal; the signed group rotation rewraps the retained release key while keeping the ciphertext and revision stable. Changed release files use a new release key, which a removed member cannot derive.
+- **The host sees public control state and the public shell layer.** Membership, roles, invites, group policies and key-group structure are facts on the log's authority and are public on the log, along with the public releases, routes and branch read policies, sign-in/account metadata, sync timing, and any public shell assets/branding the page publishes. Group and topic names are public on the log too (contents are not), so name them accordingly. An invite's email address never goes on the log: the host keeps it beside the invite id.
+- **First-visit browser trust.** Like every web app, the browser trusts the host on first visit to serve the shared open-source boot shell and Service Worker. Moving bespoke HTML and app code into the encrypted layer means private pages boot from one auditable generic shell instead of per-page server-rewritten HTML, and every decrypted file is checked against its SHA-256 in the signed private release (whose files rebuild its `treeRoot`) before execution. A member removed from a key group keeps the epoch keys it held, so it can still read releases published before its removal. A release published after the rotation is sealed under the new epoch key, which a removed member cannot derive.
 - **Invite links carry a secret in the URL fragment** (`#invite=...`), which browsers do not send to servers. Treat the link like a password: use `--email` binding, `--max`, and `--expires` for anything sensitive, and `revoke-invite` if it leaks.
-- **Signals are ephemeral** presence and live frames, authorized by the signal policy and not part of durable history.
-- **Snapshot verification is independent of the signer.** Every ordinary foreign snapshot remains a candidate until original signed facts reproduce its state. An administrator signature authenticates the publisher and cannot authorize computed state. Non-paranoid owners may explicitly present provisional application data while replay runs; verified reads, permissions, keys, receipts, outgoing effects and exports remain independently derived. Paranoid mode keeps verified presentation. Local verified reuse and separately qualified bounded proof profiles do not restore an administrator trust shortcut.
+- **Signals are ephemeral** presence and live frames. The log service relays them between the log's readers, never stores them, and they are not part of durable history.
+- **State is verified by the device itself.** Every device folds the log's signed facts and checks every signature; there are no host snapshots to accept. An administrator signature authenticates its author and cannot assert computed state.
 - **A passkey is a key to the page.** The keyring's secret exists only while the passkey is used; nothing stores it. Whoever holds the synced passkey (the passkey provider's account) and a sign-in to the owner's account can let a device in and read every epoch sealed to the keyring. A host that serves malicious page or broker code during a passkey prompt could capture the keyring secret, the same first-visit trust every page already places in the host. With the account-wide passkey, that broker code sees a secret that opens every page; choose `page` scope if that matters. Removing a lost device does not remove the passkey on it: remove **Passkey unlock** too (it rotates), then set up a new passkey. A stolen sign-in still gets an owner device admitted by an online agent, with or without a passkey; paranoid mode is the protection against that.
-- **Public pages are public.** With `--authority open` the log is unencrypted; mount `mountGovernanceBanner` so visitors understand that.
+- **Public pages are public.** A page whose log is created with `privateLog: false` is unencrypted, and `--authority open` lets anyone with the link read or write it; mount `mountGovernanceBanner` so visitors understand that.
 - **Org-group branch reads trust the host's group attestation, and lag membership.** A branch with `read.groups` (`tendril source branch-policy <slug> <branch> --read restricted --read-groups github-team:acme/eng`) serves members whose host-signed attestation names the group; the host attests only groups the page's policies name, so other memberships stay off the public log. A departure takes effect when an online administrator submits the refreshed attestation (seconds after a GitHub webhook; up to the 30-minute GitHub org sync otherwise). Use it for UI routing; protect the data itself with a key group when a departure must be immediate.
-- **Public Published Branch Views vs. Encrypted Confidential Branches.** Host-routed public branch views (`P~<branch>/` over `$publications`) are a UI/workflow boundary, NOT cryptographic confidentiality: any member with the default epoch key can sync default-group records outside the branch UI. For **cryptographic branch confidentiality** (hiding branch names, UI code, schemas, and records from both the host and non-members), publish the branch as an encrypted two-layer release under a Chronolog Key Group (`chronolog.publications.<groupId>` + `chronolog.reducers.<groupId>` + `g.<groupId>.<topic>`), routed client-side via `#~<branch>` or encrypted `routes`.
+- **Public Published Branch Views vs. Encrypted Confidential Branches.** Host-routed public branch views (`P~<branch>/` over the log's `release`, `route` and `branch_policy` registers) are a UI/workflow boundary, NOT cryptographic confidentiality: any member with the default epoch key can sync default-group records outside the branch UI. For **cryptographic branch confidentiality** (hiding branch names, UI code, and records from both the host and non-members), publish the branch as a private release under a declared key group (`--group <groupId>`; its record lives in the group's encrypted `tendriller.releases[.<domain>]` topic, and the data in the group's own domain), routed client-side via `#~<branch>`. A branch of a declared group is invisible to devices outside it.
 
 ## Checklist before delivery
 
-1. Questions answered and the choice stated to the person, with the reason (including whether provisional presentation is enabled).
+1. Questions answered and the choice stated to the person, with the reason.
 2. Genesis options and CLI commands recorded in the page source (README or setup notes) so a later agent can reproduce them.
 3. Recovery configured when the page holds private data.
-4. Test the real flows in the browser: invite accept, device approve and remove, recovery request, and (if used) an assistant connect and disconnect.
+4. Test the real flows in the browser: invite accept, device approve and remove, opening the page on a new device with the Home recovery method, and (if used) an assistant connect and disconnect.

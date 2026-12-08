@@ -42,7 +42,7 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   environments. New `@tendriller/core/admission`, starter helpers `page-data.mjs`,
   `browser-bootstrap.mjs` and `devices-view.mjs`, and `tendril page
   devices|approve|remove-device|mode|invite|revoke-invite`. See
-  [membership](docs/MEMBERSHIP.md#admission) and the
+  [admitting devices](docs/SESSION_BOOTSTRAP.md#admit-devices-without-distributing-secrets) and the
   [admission wire contract](docs/SESSION_BOOTSTRAP.md#admission-wire-contract).
 - Documentation follows the authored operation-set refactor: operations are signed, stored locally and unioned, and replicas order them only by signed author time, signing key and stable proposal ID. The docs drop generation, coordinator, takeover and reapplication guidance, and separate stored, materialized, retained and optionally finalized observations. This documentation entry records no release qualification.
 - **Worker-owned availability and durable consumption.** Presence can select the

@@ -79,7 +79,7 @@ against a model of the world. Its random choices are recorded as explicit parame
 | Publication | `publish`: a new signed UI version, marked `<!-- chaos-ui-vN -->`, while tabs are open |
 | People | `guest.join`: a new profile signed in as `friend@example.test` opens an email-bound host guest link (created by the agent program, which manages page links). It then waits for approval. Or, instead, it opens only the invite link that an owner tab's invite form creates (`<service>/invite/<page>/<invite>#invite=<secret>`): the host opens the page to that account and an online member admits the device automatically. Or a profile signed in as `stranger@example.test` opens the owner's link or the friend's guest link and must be turned away. `guest.approve`: an owner tab lets a waiting friend device in, with the "Approve this device" button or by opening the device's `#admit=<key>` code (the QR path) and confirming. `guest.remove`: an owner tab removes an approved friend device ("Remove device", rotating the page key); the friend's tab stays open. `revoked.write`: that removed tab tries to save |
 | Concurrency | `browser.burst`: 2–4 tabs, and half the time the agent program, save at the same moment |
-| Host and network | `host.restart` (dispose and reopen Miniflare on the same storage); `net.shape` (front-Worker shaping, one of `slow`: latency and jitter, `flaky`: a share of requests answered 503, optionally only sync or discovery routes, `truncating`: response bodies cut short, `hostile`: all of these); `net.clear`; `net.dropSockets` (close every forwarded WebSocket); `net.fault`/`net.restore` (packet faults, with `--network` in the lab only); `wait` |
+| Host and network | `host.restart` (dispose and reopen Miniflare on the same storage); `net.shape` (front-Worker shaping, one of `slow`: latency and jitter, `flaky`: a share of requests answered 503, optionally only log or discovery routes, `truncating`: response bodies cut short, `hostile`: all of these); `net.clear`; `net.dropSockets` (close every forwarded WebSocket); `net.fault`/`net.restore` (packet faults, with `--network` in the lab only); `wait` |
 | Clocks | `agent.skew`: restart the agent program with its wall clock 2–90 s fast or slow (or back to true time). Its signed operations carry the skewed author timestamps |
 | `heal` | Every `--heal-every` actions and at the end. Restores every actor, reopens tabs for undelivered browser work, then checks liveness |
 
@@ -139,7 +139,7 @@ and no packet fault is active. Within `--heal-deadline`:
 - `converges`: every note the model recorded as saved is in the agent query and in every
   open tab of its page. A browser note counts as saved once `#operation-status` names the
   attempt's own operation ID and reports `Stored locally: yes` (durable local storage of
-  the signed proposal; no peer, agent or history-admission signer is required). Other text alone is not
+  the signed fact; no peer, agent or page log service is required). Other text alone is not
   trusted, and uncertain attempts are reported and not required. A browser delivers a
   page's saved operations only while that page is open in one of its tabs. So before checking, heal reopens a tab for every (profile,
   page) that holds a submitted browser operation not yet seen applied and has no tab
@@ -155,12 +155,12 @@ and no packet fault is active. Within `--heal-deadline`:
 - `live-update`: every tab with no typed draft shows the latest confirmed publication.
 - `persists-across-reload`: after every tab reloads, all saved notes are still shown.
 - `invite-admits` (checked by `guest.join`): a friend device presenting a valid on-log email
-  invite is admitted by an online member without anyone approving it, within 90 s, unless
+  invite is admitted without anyone approving it, within 90 s, unless
   traffic shaping is active.
 - `admission-completes`: every approval has completed (heal retries unfinished ones first).
 - `same-snapshot`: every member tab of a page renders the same snapshot digest (after a
   15 s settle).
-- `history-current`: the page's first-sync history (`session.status.history`, which the notes
+- `history-current`: the page's first-sync history (`session.status.extensions.history`, which the notes
   template writes to `#empty[data-state]`) is never `current` on a tab still awaiting
   admission (checked every step). At heal, with the host reachable and writes quiet, every
   admitted tab reaches `current` within 30 s.
@@ -172,7 +172,7 @@ and no packet fault is active. Within `--heal-deadline`:
   (polled every 50 ms through one DevTools session per tab): `removal.closed` (the removed tab's `tendril.local.closed` or its
   removal page) and `removal.wipe` (the origin empty). `report.removals[]` keeps the removed
   tab's timeline and console for that window; `removal.wipeAtHeal` is the heal-time fallback.
-  Target: `removal.wipe` about 1.5 s after the removal push arrives (two prompt confirming control syncs).
+  Target: `removal.wipe` within moments of the removal settling on the page log (the device wipes when its next sync, woken by a pushed notice, shows its key in the settled `revoke_device` register).
 - `no-false-empty`: a tab never shows the empty state ("No notes yet") while its page held a
   live note applied by the agent at least 10 s before the tab's last navigation (checked every
   step; notes are never deleted in chaos, so one applied note means the page has a live record).
@@ -211,10 +211,12 @@ comparison, separate run modes.
 
 ## Slow reducer preset
 
-`--preset slow` exercises long reducer calls. On first use per page, `reducer.slow` installs a
-`slow` topic: the agent program places the module bytes (`reducers publish @chaos/slow`; it is only
-a writer, so its own `$reducers` op is refused), then an administrator tab binds the topic with its
-own metered budget of 40,000 fuel ticks. Then a tab saves an operation on it whose single call burns
+`--preset slow` exercises long reducer calls. It is not ported to the page log yet: its driver
+(`installSlowReducer` in `test/chaos/driver.mjs`) still binds the topic by submitting to the
+`chronolog.reducers.default` topic with a per-binding budget of 40,000 fuel ticks. On the page log a
+binding is an on-log `bind` register (`log.bind`, `tendril reducers`), and a per-binding fuel budget is
+not on the page log yet. The design is: on first use per page, `reducer.slow` installs a `slow` topic
+(an administrator tab binds it with its own metered budget). Then a tab saves an operation on it whose single call burns
 60-90% of that budget, 6-10 seconds of QuickJS on every device that replays it (each tab's
 reducer worker and the agent program's). While the devices replay it the action probes every open
 tab twice a second (a `readView`, a save of a spin-0 call on the slow page's tabs, the connection
@@ -256,11 +258,20 @@ before. Their pure parts (actions, invariant checks) are in `test/chaos/*-action
 executors and heal checks in `history.mjs`, `open.mjs`, `hosted.mjs` and `forks.mjs`, with unit tests
 in `features.test.mjs`.
 
+Parts of these presets still drive commands the page log has replaced or does not have yet, so they are
+not ported: `release.recover` calls `publication-history` and `publication-recover`, `open.close` calls
+`admission close` and `admission submit`, and `source.publish` calls `derive`. The CLI refuses them with
+`session_command_unported` or `session_command_replaced`, so those actions end as `error` entries. The open page's setup
+passes `--admission-schedule` to `tendril page init` (`test/chaos/environment.mjs`), which the page log refuses with
+`page_setting_unported`, so the `open`, `hosted` and `forks` presets cannot prepare their fixture until the
+harness drops the schedule. The `history` and `keys` actions that only save notes and open pages (`history.fill`,
+`history.join`, `history.lateOp`) run on the page log.
+
 - `--preset history` (pass `--browsers 6`): `history.fill` (the agent saves 16-64 notes in one
   `command-batch`, sometimes 256 in four), `history.join` (a brand-new owner browser joins a page with a
   long history and reloads), `history.lateOp` (an agent note stamped 20 s-10 min in the past, never
   before the fixture admitted the agent) and `release.recover` (`publication-recover` of an older UI
-  release, pruned by the host or not, beside the more frequent `publish`). Invariants:
+  release, beside the more frequent `publish`; not ported, see above). Invariants:
   `late-join-converges`, `late-join-survives-reload`, `late-earlier-op-converges` and
   `pruned-release-recovers`.
 - `--preset keys` (pass `--browsers 6`): the membership actions (each removal rotates the page key) mixed
@@ -269,7 +280,7 @@ in `features.test.mjs`.
   `revoked-writes-refused` and `removal-wipes-device`. Pages are created with the default `visible` key
   history: Tendriller has no switch for `from-join`, so "a joiner cannot read pre-join content" is not tested.
 - `--preset open`: the fixture gets an agent-created open-write page (`square`: `--authority open`, a
-  public log, with a `signed-frontier` history schedule signed by the agent; setup checks that its deploy is
+  public log, with a `signed-frontier` history schedule signed by the agent, which the page log does not take yet; setup checks that its deploy is
   served and writable to an anonymous visitor). `open.visit` opens its bare origin in a
   browser profile without an account cookie (an anonymous visitor), `open.anonWrite` saves there online or
   offline, `open.memberWrite` saves as the agent, `open.close` closes the history (`admission close`
@@ -284,13 +295,13 @@ in `features.test.mjs`.
   grant's ML-KEM-768 wrap key travels sealed in the token's `wk` claim, as the token endpoint does), seals a
   fresh hosted identity to it and calls `_tendril/mcp/connect` from an owner tab. `mcp.write` (sometimes at
   the same moment as a visitor's Save), `mcp.read` (sometimes with event history) and `open.fill` (64 agent
-  notes, toward the host's 256-op archive segments). Invariants: `mcp-reads-consistent`,
-  `hosted-cpu-budget-clean` and, at heal, `mcp-converges`. The harness cannot force a mailbox eviction or
-  the CPU-budget marker in the packed host; host restarts and archive segments are what it can drive.
+  notes in one batch). Invariants: `mcp-reads-consistent`,
+  `hosted-cpu-budget-clean` and, at heal, `mcp-converges`. The harness cannot force the CPU-budget
+  marker in the packed host; host restarts are what it can drive.
 - `--preset forks`: `fork.create` (`page fork --no-publish` of the open page: an independent copy whose
   log the agent program seeds with the data it can read), `fork.edit` (agent notes on a copy, beside
   parent edits), plus `source.publish` (`source publish --from-dir` of the open page's folder with a
-  signed derivation; the served release is re-derived with `derive`). Invariants: `fork-bootstrap`,
+  signed derivation; the served release is re-derived with `derive`, which is not on the page log yet). Invariants: `fork-bootstrap`,
   `served-release-is-derived` and, at heal, `fork-converges`.
 
 ## Read a report

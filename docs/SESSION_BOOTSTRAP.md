@@ -44,6 +44,11 @@ signed-in owner, or an agent that manages it, creates one; anyone else gets `PAG
 Once open, a device that may `bind` binds the app's topics to their pinned modules on-log.
 Application schema and policy changes are ordinary signed writes.
 
+If the host lost the page's log (`log/page` names it as `restoreLogId`, or it answers `LOG_NOT_FOUND`),
+the page never starts another log. An administrator's device or the agent that holds the whole
+verified history gives the host its log back (`app.restoreHost()`); any other device that kept it
+opens offline with `awaitingRestore`, and one that did not gets `PAGE_LOG_AWAITING_RESTORE`.
+
 The agent program does the same through `openNativePage` (`shared/native-page.mjs`), under the
 agent's shared signing and wrap keys, with its page API routes for page info, attestation and
 opening the log.
@@ -70,15 +75,15 @@ for a key. No participant needs to be reachable for local authoring on an admitt
 Three more parties can carry keys or roles (design: `docs/design/HOME_KEYRING.md`):
 
 - **Central access.** By default the host keeps a keyring per private page log (account `keyring:central`). An administrator device admits it as a key courier (`openLogPage` runs `syncCentralAccess`), and after each authority change the host seals the current keys to every member the group's policy admits that lacks them: owner devices, invitees, and open-role joins, with nobody else online. The trade-off is that the host could read the page. It is never on for a paranoid page. The owner turns it off (from Home, or `DELETE _tendril/log/central-access`), which removes the keyring, rotates the keys and makes the host forget the secret.
-- **Home.** Home's keyring is an owner of each linked page, so Home can approve and decline join requests, remove devices, and create invites that carry the page keys, all with the page closed (`homePages.*`). Home's list of people is the source of truth: Home publishes it as a Chronolog delegation view, and a linked page (`linkPageToHome`, paranoid pages too) follows it up to `admin` (owner and administrator → `admin`, writer, reader; never `owner`). A dropped account loses its delegated role. The page's own removal wins.
-- **Quorum.** A log can require M of N approver accounts or roles (`governance.setQuorum`). While a quorum is set, `admission.approve`, `remove`, `removeAccount`, `paranoid` and `ownerGrant` return `{proposed}` instead of applying, and the change waits for endorsements.
+- **Home.** Home's keyring is an owner of each linked page, so Home can approve and decline join requests, remove devices, and create invites that carry the page keys, all with the page closed (`homePages.*`). Home's list of people is the source of truth: Home publishes it as a Chronolog delegation view, and a linked page (`linkPageToHome`, paranoid pages too) follows it up to `admin` (owner and administrator → `admin`, writer, reader; never `owner`). A following page has no default join role, so an account Home does not list waits as a join request, and an account Home drops holds nothing on the page, checked by the page's own log. Approving a listed account's device with `'inherit'` keeps its role following Home's list. The page's own removal wins.
+- **Quorum.** A log can require M of N approvers (`governance.setQuorum`), which must be owners or admins; naming another approver is itself a proposal. While a quorum is set, `admission.approve`, `remove`, `removeAccount`, `paranoid` and `ownerGrant` return `{proposed}` instead of applying, and the change waits for endorsements.
 
 `pageOwnerExtensions(app, { definition, onJoined, inviteEmail })` (`@tendriller/core/log-admission`) provides the page owner's methods. The browser Worker (`servePageWorker`) and the agent program serve them with the session as owner extensions; views and the CLI call `session.extensions.call(name, args)`:
 
 | Action | Effect |
 | --- | --- |
 | `admission.state` / `admission.refresh` | Current admission state (phase, members, pending join requests, invites, keyrings, notices); `refresh` syncs first |
-| `admission.approve(publicKey, role?)` | Let a waiting device in with its account's role (or `role`), or admit another device as a member (writer by default) |
+| `admission.approve(publicKey, role?)` | Let a waiting device in with its account's role (or `role`; `'inherit'` keeps it following its account's sources, such as Home's list), or admit another device as a member (writer by default) |
 | `admission.remove(publicKey)` | Remove a member and rotate every key group it held, or decline a join request |
 | `admission.removeAccount(accountId)` | Remove every device of an account |
 | `admission.paranoid(true\|false)` | Paranoid mode on or off (no value answers the state). On: every signed-in device waits for approval, the owner account's included, and passkey keyrings are removed. Only an owner's own device turns it off. See [Paranoid mode](SECURITY_SCENARIOS.md#paranoid-mode) |
