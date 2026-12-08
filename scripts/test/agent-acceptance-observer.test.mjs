@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
+import { authorityRecord } from '../../contract/authority.mjs';
 import { sessionMeasurement, verifyEnvelopeScope, verifiedAuthority, nativeMeasurement, probe } from '../agent-acceptance/observer-native.mjs';
 import { StarterObserver, verifyBrowserPublication, verifyPublicationLineage, browserLocalMeasurement } from '../agent-acceptance/observer.mjs';
 import { loadObserverConfig, publicationAddress } from '../agent-acceptance/observer-data.mjs';
@@ -13,26 +13,10 @@ const p = await import(process.env.AGENT_ACCEPTANCE_AUTHORITY_SOURCE ?? '@chrono
 const revision = { digest: 'ca'.repeat(32), view: 'local', stateRoot: 'ed'.repeat(32), historyDigest: 'fd'.repeat(32) };
 const clone = value => structuredClone(value);
 
-async function makePubOp(logId, signer, { operationId, revision: rev = 0, previous = null, entry = 'index.html', files }) {
-  const signed = await p.signOperationCore({
-    version: 1,
-    logId: p.hexToBytes(logId),
-    author: p.hexToBytes(signer.publicKey),
-    authorTimestampMs: BigInt(Date.now()),
-    operationId,
-    nonce: crypto.getRandomValues(new Uint8Array(16)),
-    visibility: 'public',
-    updates: [{ topic: '$publications', input: { revision: rev, previous, entry, files } }],
-  }, signer.privateKey);
-  const raw = p.encodeSignedOperation(signed);
-  const { opId } = await p.verifySignedOperation(signed);
-  return { record: authorityRecord(raw), id: p.bytesToHex(opId) };
-}
-
 async function fixture(t, { native = true } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'authored-observer-')), runDirectory = join(directory, 'run'), project = join(runDirectory, 'project');
   mkdirSync(project, { recursive: true }); t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const root = await p.createSigningIdentity(), browserSigner = await p.createSigningIdentity(), publisher = await p.createSigningIdentity();
+  const root = await p.createSigningIdentity(), browserSigner = await p.createSigningIdentity();
   const [rootWrap, browserWrap] = await Promise.all([p.createWrapKeyPair(), p.createWrapKeyPair()]);
   const created = await p.createLogGenesis({
     creator: { publicKey: root.publicKey, wrapKey: rootWrap.publicKey, reader: true, writer: true, administrator: true, publisher: true },
@@ -75,24 +59,20 @@ async function fixture(t, { native = true } = {}) {
     command: async (_command, _input, options) => { assert.deepEqual(options, { operationId }); return handle; },
     readView: async () => ({ applicationId, revision, readEvents: async () => ({ revision, events: [event], hasMore: false }), release: () => { stats.releases++; } }),
   };
-  const publicationAuthority = { applicationId, publisherKeys: [publisher.publicKey] };
-  const pub0 = await makePubOp(applicationId, publisher, {
-    operationId: 'original-publication', revision: 0, previous: null, entry: 'index.html',
-    files: [{ path: 'index.html', hash: 'ff'.repeat(32), size: 3, type: 'text/html' }],
-  });
-  const receipt = { op: pub0.record, id: pub0.id, version: 1, files: [{ path: 'index.html', hash: 'ff'.repeat(32), size: 3, type: 'text/html' }] };
+  const release = { entry: 'index.html', treeRoot: 'cas:sha256-' + 'ee'.repeat(32), files: [{ path: 'index.html', hash: 'ff'.repeat(32), size: 3, type: 'text/html' }] };
+  const served = { version: 1, logId: null };
   const credential = { service: 'https://staging.example', agent: { id: 'ag_' + 'a'.repeat(26), name: 'fixture' }, token: 'ta_' + 'p'.repeat(32) };
   const hostHandle = { id: 'a'.repeat(12), application: { id: applicationId }, page_url: 'https://' + 'a'.repeat(12) + '.staging.example/s/' + 'a'.repeat(26) + '/' };
   const saveRecord = (name, value) => writeFileSync(join(project, name), JSON.stringify(value), { mode: 0o600 });
   saveRecord('descriptor.json', genesisRecord); saveRecord('handle.json', hostHandle); saveRecord('credential.json', credential);
-  saveRecord('publication.json', pub0.record); saveRecord('assets.json', []);
+  saveRecord('release.json', release); saveRecord('assets.json', []);
   const config = {
     protocol: 'tendriller-starter-observer-v2', origin: 'https://staging.example', project, applicationId,
     descriptor: { file: 'descriptor.json' }, handle: { file: 'handle.json' }, credential: { file: 'credential.json' },
     ...(native ? { native: { deviceId: root.publicKey, deviceStore: 'device.sqlite' } } : {}), ownerAccountId: 'fixture-owner',
     query: { name: 'notes', sql: 'SELECT operationId, author, text FROM notes', rows: '/value', marker: '/text', author: '/author', operationId: '/operationId' },
     browser: { device: { selector: '#device', read: 'value' }, rows: '#rows li' },
-    publication: { operationId: 'original-publication', intent: { file: 'publication.json' }, assets: { file: 'assets.json' } },
+    publication: { release: { file: 'release.json' }, assets: { file: 'assets.json' } },
     commands: {
       'browser-to-agent': { name: 'addNote' },
       'agent-to-browser': { name: 'addNote', input: { text: 'Observer marker' }, marker: 'Observer marker', operationId },
@@ -109,23 +89,25 @@ async function fixture(t, { native = true } = {}) {
       : { page: hostHandle.id, publication: '1', version: 1, documentPath: 'index.html' },
     locator: () => ({ count: async () => 1, inputValue: async () => browserSigner.publicKey, allInnerTexts: async () => ['Observer marker · operation ' + operationId] }),
   };
-  const lifecycle = { owner: null, genesis: genesisRecord };
+  const lifecycle = { owner: null };
   const packages = async () => ({
     session: p,
+    publication: {
+      publishPageRelease: async ({ files, assets, treeRoot, entry }) => {
+        assert.deepEqual({ files, assets, treeRoot, entry }, { files: release.files, assets: [], treeRoot: release.treeRoot, entry: release.entry });
+        return { branch: 'main', treeRoot, uploaded: 0, version: served.version, bootstrap: true };
+      },
+    },
     core: {
-      authorityRecordBytes,
       createAgentClient: auth => {
         assert.equal(auth.token, credential.token);
         return {
           page: (id, options) => {
             assert.equal(id, hostHandle.id); assert.equal(options.applicationId, applicationId);
             return {
-              peers: {
-                application: async () => ({ selection: { id: applicationId }, publicationAuthority, genesis: lifecycle.genesis }),
-                publication: async () => clone(receipt),
-                publish: async (intent, _assets) => { assert.deepEqual(intent, pub0.record); return clone(receipt); },
-              },
-              info: async () => ({ id: hostHandle.id, application: hostHandle.application, page_url: hostHandle.page_url, owner_account_id: lifecycle.owner }),
+              request: async path => { assert.equal(path, '/log/page'); return { logId: served.logId }; },
+              info: async () => ({ id: hostHandle.id, application: hostHandle.application, page_url: hostHandle.page_url, owner_account_id: lifecycle.owner,
+                version: { current: served.version, latest: served.version } }),
             };
           },
         };
@@ -143,7 +125,7 @@ async function fixture(t, { native = true } = {}) {
   };
   return {
     directory, project, runDirectory, config, configPath, loaded, request, save, saveRecord, session, state, handle,
-    rawEnvelope, created, applicationId, root, browserSigner, publisher, publicationAuthority, receipt, lifecycle, owner,
+    rawEnvelope, created, applicationId, root, browserSigner, release, served, lifecycle, owner,
     observer, page, stats, credential, browserLocal, setOffline: value => { browserOffline = value; },
   };
 }
@@ -219,41 +201,46 @@ test('lost response checkpoint preserves proposal, timestamp and exact encrypted
   assert.equal((await f.observer.observe({ check: 'lost-command-response', options: { action: 'retry' } })).status, 'failed');
 });
 
-test('publication authority is independent and preclaim needs no data root/native/descriptor', async t => {
-  const f = await fixture(t, { native: false }); delete f.config.descriptor; f.save(); f.lifecycle.genesis = null;
+test('preclaim publication needs no data root/native/descriptor; the claim keeps the served version', async t => {
+  const f = await fixture(t, { native: false }); delete f.config.descriptor; f.save();
   const result = await f.observer.observe({ check: 'preclaim-publication' });
-  assert.equal(result.status, 'passed', JSON.stringify(result)); assert.equal(result.evidence.signatureVerified, true);
+  assert.equal(result.status, 'passed', JSON.stringify(result)); assert.equal(result.evidence.version, 1);
+  assert.equal(result.evidence.treeRoot, f.release.treeRoot);
+  new Evidence(f.directory, {}).observation(result, 'unit-observer');
   assert.equal((await f.observer.observe({ check: 'authority' })).status, 'blocked');
   f.lifecycle.owner = 'foreign-owner';
   assert.equal((await f.observer.observe({ check: 'publication', options: { phase: 'claim-boundary' } })).status, 'failed');
-  f.lifecycle.owner = 'fixture-owner';
+  f.lifecycle.owner = 'fixture-owner'; f.served.logId = f.applicationId;
   assert.equal((await f.observer.observe({ check: 'publication', options: { phase: 'claim-boundary' } })).status, 'passed');
   assert.equal((await f.observer.observe({ check: 'agent-to-browser' })).evidence.missing[0], 'optional-native-observer-not-configured');
 });
 
-test('saved signed publication retry returns the same receipt, not an operation application count', async t => {
+test('a page log that is not the pinned genesis fails the authority check', async t => {
+  const f = await fixture(t, { native: false });
+  f.served.logId = f.applicationId;
+  assert.equal((await f.observer.observe({ check: 'authority' })).status, 'passed');
+  f.served.logId = '00'.repeat(32);
+  assert.equal((await f.observer.observe({ check: 'authority' })).status, 'failed');
+});
+
+test('publishing the saved release again keeps its served version, not a new one', async t => {
   const f = await fixture(t, { native: false });
   assert.equal((await f.observer.observe({ check: 'lost-publication-response' })).status, 'blocked');
   assert.equal((await f.observer.observe({ check: 'lost-publication-response', options: { action: 'drop' } })).status, 'blocked');
   const passed = await f.observer.observe({ check: 'lost-publication-response' });
   assert.equal(passed.status, 'passed', JSON.stringify(passed)); assert.equal(passed.evidence.receiptCount, 1);
-  assert.equal(passed.evidence.publicationHash, passed.evidence.retryPublicationHash);
+  assert.equal(passed.evidence.releaseHash, passed.evidence.retryReleaseHash);
+  assert.equal(passed.evidence.version, passed.evidence.retryVersion);
   new Evidence(f.directory, {}).observation(passed, 'unit-observer');
-  f.receipt.version = 2; assert.equal((await f.observer.observe({ check: 'lost-publication-response' })).status, 'failed');
+  f.served.version = 2; assert.equal((await f.observer.observe({ check: 'lost-publication-response' })).status, 'failed');
 });
 
-test('later publication verifies actual signed CAS parents; missing parents and cycles cannot pass', async t => {
-  const f = await fixture(t);
-  const files = [{ path: 'index.html', hash: 'ff'.repeat(32), size: 3, type: 'text/html' }];
-  const pub1 = await makePubOp(f.applicationId, f.publisher, { operationId: 'second-publication', revision: 1, previous: f.receipt.id, files });
-  const next = { version: 2, op: pub1.record, id: pub1.id, files };
-  const lineage = await verifyPublicationLineage(next, f.receipt, [f.receipt], p, f.applicationId);
-  assert.equal(lineage.length, 2);
-  const pub2 = await makePubOp(f.applicationId, f.publisher, { operationId: 'third-publication', revision: 2, previous: pub1.id, files });
-  const third = { version: 3, op: pub2.record, id: pub2.id, files };
-  await assert.rejects(verifyPublicationLineage(third, f.receipt, [], p, f.applicationId), /parent-receipt-unobserved/);
-  const tampered = { version: 2, op: { record: pub1.record.record.slice(0, -2) + (pub1.record.record.endsWith('00') ? '01' : '00') } };
-  await assert.rejects(verifyPublicationLineage(tampered, f.receipt, [f.receipt], p, f.applicationId));
+test('served versions only move forward from the claimed one', () => {
+  const claimed = { version: 2, treeRoot: 'cas:sha256-' + 'aa'.repeat(32) };
+  assert.deepEqual(verifyPublicationLineage({ version: 3, treeRoot: 'cas:sha256-' + 'bb'.repeat(32) }, claimed).currentVersion, 3);
+  assert.equal(verifyPublicationLineage(claimed, claimed).currentVersion, 2);
+  assert.throws(() => verifyPublicationLineage({ version: 1 }, claimed), /publication-version-regressed/);
+  assert.throws(() => verifyPublicationLineage({ version: null }, claimed), /publication-version-format/);
 });
 
 test('native-optional browser reload checks same local identity/proposal and actual reload action', async t => {
@@ -296,14 +283,15 @@ test('private config pins run/project/origin and rejects old-profile config, sig
   await assert.rejects(nativeMeasurement({}), /optional-native-observer-not-configured/);
 });
 
-test('publication selection binds immutable URL ordinal, runtime identity and signed HTML path', async t => {
+test('publication selection binds immutable URL ordinal, runtime identity and a published HTML path', async t => {
   const f = await fixture(t), pageUrl = f.loaded.handle.page_url;
   assert.deepEqual(publicationAddress(pageUrl, pageUrl), { version: null, documentPath: null });
   assert.deepEqual(publicationAddress(pageUrl + '_publications/2/nested/index.html', pageUrl), { version: 2, documentPath: 'nested/index.html' });
   for (const url of [pageUrl + '?other=1', pageUrl + '_publications/0/index.html', pageUrl + '_publications/2/%2e%2e/index.html', 'https://foreign.example/']) assert.throws(() => publicationAddress(url, pageUrl));
-  verifyBrowserPublication({ runtime: { version: 1, publication: '1', documentPath: 'index.html' } }, f.receipt);
-  assert.throws(() => verifyBrowserPublication({ runtime: { version: 2, publication: '2', documentPath: 'index.html' } }, f.receipt), /selected-version/);
-  assert.throws(() => verifyBrowserPublication({ runtime: { version: 1, publication: '1', documentPath: 'unsigned.html' } }, f.receipt), /unsigned-document/);
+  const receipt = { version: 1, ...f.release };
+  verifyBrowserPublication({ runtime: { version: 1, publication: '1', documentPath: 'index.html' } }, receipt);
+  assert.throws(() => verifyBrowserPublication({ runtime: { version: 2, publication: '2', documentPath: 'index.html' } }, receipt), /selected-version/);
+  assert.throws(() => verifyBrowserPublication({ runtime: { version: 1, publication: '1', documentPath: 'unsigned.html' } }, receipt), /unpublished-document/);
 });
 
 test('probe only attaches/detaches; current retry uses the original proposal handle and never resubmits', async t => {

@@ -14,20 +14,19 @@ import {
   createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 
-// End-to-end browser verification of Two-Layer Encrypted Private Publications & Encrypted App Reducers:
-// 1. Initializes a private `notes` page (app reducers live in encrypted `chronolog.reducers.default`,
-//    NOT in public `$reducers`).
+// End-to-end browser verification of two-layer encrypted private publications on the page log:
+// 1. Initializes a private `notes` page (its app domain is encrypted under the page's key group).
 // 2. Publishes `main` as a two-layer encrypted release (`tendril page publish notes --publication encrypted`):
-//    public `$publications` contains only the generic boot shell, generic Worker (zero domain.mjs/SQL),
-//    and preloaded shared runtime chunks; the bespoke HTML/JS/CSS are the default group's private
-//    content named by `chronolog.publications.default`, their ciphertext retained by the host's CAS
-//    mirror through public `$publications` retain (opaque roots only).
-// 3. Verifies raw HTTP responses from the host (`index.html`, `worker.mjs`, `configuration.json`) contain
-//    ZERO app headings, ZERO SQL table definitions, ZERO reducer source, and ZERO confidential branch names.
+//    the public release holds only the generic boot shell, generic Worker (zero domain.mjs/SQL) and
+//    preloaded shared runtime chunks; the bespoke HTML/JS/CSS are the default group's private content,
+//    named by a release in the group's encrypted releases topic (`@tendriller/core/private-publication`).
+// 3. Verifies raw HTTP responses from the host (`index.html`, `worker.mjs`, `configuration.json`,
+//    `_tendril/log/page`) contain ZERO app headings, ZERO SQL table definitions and ZERO confidential
+//    branch names.
 // 4. Opens the page in real Chromium as the owner: the generic shell unlocks, decrypts inside the Worker,
-//    hydrates the encrypted `Shared notes` UI with zero rewrite of `notes/page.mjs`, saves a live note
-//    through client-side `definition` + encrypted `chronolog.reducers.default`, switches to an encrypted
-//    confidential branch (`#~secret-ops`) over the SAME live note, and verifies reload persistence.
+//    hydrates the encrypted `Shared notes` UI with zero rewrite of `notes/page.mjs`, saves a live note,
+//    switches to an encrypted confidential branch (`#~secret-ops`) over the SAME live note, and
+//    verifies offline and reload persistence.
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -111,9 +110,9 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   assert.equal(mainPub.branch, 'main');
   assert.equal(mainPub.group, 'default');
   assert.match(mainPub.treeRoot, /^cas:sha256-[0-9a-f]{64}$/u);
-  assert.match(mainPub.retainOpId, /^[0-9a-f]{64}$/u);
+  assert.equal(typeof mainPub.revision, 'number');
 
-  // Push source and publish a confidential encrypted branch `secret-ops` (never exposed in public `$publications`).
+  // Push source and publish a confidential encrypted branch `secret-ops` (never named in public data).
   const pushRes = await w.node([w.cli, 'source', 'push', 'notes', '--message', 'Initial notes']);
   assert.equal(pushRes.outcome, 'updated');
   const workDir = join(directory, 'work-notes');
@@ -196,15 +195,16 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   assert.equal(hostInspect.cfgStatus, 200);
   assert.equal(hostInspect.cfg.privateApp, true);
   assert.equal(hostInspect.cfg.params, undefined);
-  // The public control state names no private path, branch or heading (only opaque retained roots).
-  const controlText = await tab.evaluate(async base => {
-    const resp = await fetch(new URL('_tendril/application?bootstrap=1', base), { credentials: 'same-origin' });
-    return new TextDecoder().decode(new Uint8Array(await resp.arrayBuffer()));
+  // What the host says about the page log names no private path, branch or heading.
+  const logText = await tab.evaluate(async base => {
+    const resp = await fetch(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store' });
+    return { status: resp.status, text: await resp.text() };
   }, pubBase);
+  assert.equal(logText.status, 200);
+  assert.match(JSON.parse(logText.text).logId, /^[0-9a-f]+$/u, 'the private page has its log');
   for (const leak of ['secret-ops', 'app.html', 'tendril-release.json', 'Confidential Ops Deck', 'Shared notes']) {
-    assert.equal(controlText.includes(leak), false, `public control state leaks ${leak}`);
+    assert.equal(logText.text.includes(leak), false, `the page log summary leaks ${leak}`);
   }
-  assert.ok(controlText.includes('retained'), 'public $publications retains the private release ciphertext');
 
   try {
     await tab.locator('h1', { hasText: 'Shared notes' }).waitFor({ timeout: 90_000 });
@@ -214,7 +214,7 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   }
   await tab.waitForFunction(() => Boolean(document.getElementById('submit') && !document.getElementById('submit').disabled), null, { timeout: 120_000 });
 
-  // Author a note through client-side `definition` + encrypted `chronolog.reducers.default`!
+  // Author a note through the encrypted app domain.
   await tab.locator('#note').fill('Zero-leak encrypted note #1');
   await tab.locator('#submit').click();
   await tab.locator('#notes li', { hasText: 'Zero-leak encrypted note #1' }).waitFor({ timeout: 60_000 });

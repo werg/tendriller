@@ -16,6 +16,20 @@ export declare function preparePublication(entries: readonly { readonly path: st
   readonly treeRoot: string;
 }>;
 
+export declare const RELEASE_UPLOAD_BYTES: number;
+export declare function releaseFileRecord(files: readonly PublicationFile[] | Record<string, { hash: string; size: number; type: string }> | null | undefined): Record<string, { hash: string; size: number; type: string }>;
+/** The page's host route: `'/log/assets'`, `'/log/page'`, `'/log/bootstrap-release'` with `{ method, body }`, answering parsed JSON. */
+export type PageHostRequest = (path: string, init?: { readonly method?: string; readonly body?: unknown }) => Promise<any>;
+export declare function uploadReleaseAssets(request: PageHostRequest, files: readonly PublicationFile[], assets: readonly { readonly hash: string; readonly bytes: string }[]): Promise<number>;
+export declare function publishPageRelease(input: {
+  readonly request: PageHostRequest;
+  readonly session?: { publishRelease(release: { branch: string; treeRoot: string; entry: string; files: Record<string, { hash: string; size: number; type: string }> }): unknown } | null;
+  readonly files: readonly PublicationFile[];
+  readonly assets: readonly { readonly hash: string; readonly bytes: string }[];
+  readonly treeRoot: string;
+  readonly entry?: string;
+  readonly branch?: string;
+}): Promise<{ branch: string; treeRoot: string; uploaded: number; version?: number; bootstrap?: true }>;
 /** Sign a host-seeded version on-log as a release with the treeRoot the host kept for it. */
 export declare function publishSeededRelease(
   session: { publishRelease(options: Record<string, unknown>): Promise<{ materialized(): Promise<{ outcome: string; rejectionCode?: string | null }> }> },

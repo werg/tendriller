@@ -12,7 +12,7 @@ import { openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
-import { branchExtensions } from '@tendriller/core/publication';
+import { branchExtensions, releaseFileRecord, uploadReleaseAssets } from '@tendriller/core/publication';
 import { pageSession } from '@tendriller/core/page-session';
 
 /** What an attached terminal may call: its binding's capabilities, as owner-port access. */
@@ -51,10 +51,6 @@ function agentPageRoutes(context) {
   };
 }
 
-/** Raw bytes per release-file upload request (base64 in JSON stays under the host's 8 MiB). */
-const UPLOAD_BYTES = 5 * 1024 * 1024;
-const releaseFileRecord = files => Object.fromEntries(files.map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }]));
-
 /**
  * The page's main-branch release on its log, for an attached terminal and the re-seed of a
  * restored page: `preparePublication` checks a release's files, `publish` stores the files the
@@ -80,23 +76,7 @@ export function publicationControl(context, definition, app) {
     async publish(publication, assets) {
       const { entry, treeRoot, files } = publication?.payload ?? {};
       if (typeof treeRoot !== 'string' || !Array.isArray(files)) throw Object.assign(Error('Prepare the publication first (preparePublication).'), { code: 'publication_unprepared' });
-      const host = context.host;
-      const types = new Map(files.map(f => [f.hash, f.type]));
-      const { missing } = await host.request('/log/assets', { method: 'POST', body: { have: assets.map(a => a.hash) } });
-      const wanted = new Set(missing);
-      let batch = [], bytes = 0, uploaded = 0;
-      const flush = async () => {
-        if (batch.length) await host.request('/log/assets', { method: 'POST', body: { assets: batch } });
-        uploaded += batch.length; batch = []; bytes = 0;
-      };
-      for (const asset of assets) {
-        if (!wanted.has(asset.hash)) continue;
-        const size = Math.floor(asset.bytes.length * 3 / 4);
-        if (bytes + size > UPLOAD_BYTES) await flush();
-        batch.push({ hash: asset.hash, bytes: asset.bytes, type: types.get(asset.hash) ?? 'application/octet-stream' });
-        bytes += size;
-      }
-      await flush();
+      const uploaded = await uploadReleaseAssets((path, init) => context.host.request(path, init), files, assets);
       const unchanged = current()?.treeRoot === treeRoot;
       if (!unchanged) await app.publishRelease({ branch: 'main', treeRoot, entry, files: releaseFileRecord(files) });
       return { branch: 'main', treeRoot, uploaded, ...(unchanged ? { unchanged: true } : {}) };

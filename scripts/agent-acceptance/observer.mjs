@@ -68,58 +68,34 @@ export async function browserIdentity(owner, config) {
   }
   return { runtime, address, url: page.url(), at: now(), actionIndex: owner.actions?.length ?? 0 };
 }
-async function decodePublicationOp(record, sdk, expectedLogId) {
-  const raw = record instanceof Uint8Array ? record : sdk.hexToBytes(record?.record ?? '');
-  const signed = sdk.decodeSignedOperation(raw);
-  const { core, opId } = await sdk.verifySignedOperation(signed);
-  const logId = sdk.bytesToHex(core.logId);
-  if (expectedLogId) same(logId, expectedLogId, 'publication-application');
-  const update = core.updates.find(u => u.topic === '$publications');
-  if (!update || !update.input || typeof update.input !== 'object' || Array.isArray(update.input)) {
-    throw new MeasurementError('publication-topic-missing', 'failed');
+const TREE_ROOT = /^cas:sha256-[0-9a-f]{64}$/u;
+
+/** The release the agent saved when it published: `{ entry, treeRoot, files: [{ path, hash, size, type }] }`. */
+export function savedRelease(value) {
+  if (!value || typeof value !== 'object' || typeof value.entry !== 'string' || !TREE_ROOT.test(value.treeRoot ?? '') || !Array.isArray(value.files)) {
+    throw new MeasurementError('saved-release-format', 'failed');
   }
-  return {
-    id: sdk.bytesToHex(opId),
-    logId,
-    author: sdk.bytesToHex(core.author),
-    operationId: core.operationId,
-    payload: update.input,
-    raw,
-  };
+  for (const file of value.files) {
+    if (!file || typeof file.path !== 'string' || !/^[0-9a-f]{64}$/u.test(file.hash ?? '') || !Number.isSafeInteger(file.size) || typeof file.type !== 'string') {
+      throw new MeasurementError('saved-release-file-format', 'failed');
+    }
+  }
+  return value;
 }
 
+/** The browser runs the version the host serves, and its document is an HTML file of the saved release. */
 export function verifyBrowserPublication(browser, receipt) {
   same(browser.runtime.version, receipt.version, 'browser-selected-version');
   same(browser.runtime.publication, String(receipt.version), 'browser-publication-version-id');
   const path = need(browser.runtime.documentPath, 'browser-document-path');
-  const files = receipt.files ?? receipt.publication?.payload?.files ?? [];
-  if (!files.some(file => file.path === path && file.type === 'text/html')) throw new MeasurementError('browser-unsigned-document', 'failed');
+  if (!(receipt.files ?? []).some(file => file.path === path && file.type === 'text/html')) throw new MeasurementError('browser-unpublished-document', 'failed');
 }
 
-export async function verifyPublicationLineage(current, claimed, receipts, sdk, expectedLogId) {
-  const decode = async r => ({ receipt: r, decoded: await decodePublicationOp(r.op ?? r.publication, sdk, expectedLogId) });
-  const currentEntry = await decode(current);
-  const claimedEntry = await decode(claimed);
-  const byId = new Map();
-  for (const r of receipts) {
-    const entry = await decode(r);
-    byId.set(entry.decoded.id, entry);
-  }
-  byId.set(claimedEntry.decoded.id, claimedEntry);
-  const lineage = [], seen = new Set();
-  for (let entry = currentEntry; lineage.length < 256;) {
-    const { receipt, decoded } = entry;
-    if (seen.has(decoded.id)) throw new MeasurementError('publication-parent-cycle', 'failed');
-    seen.add(decoded.id);
-    lineage.push({ publicationId: decoded.id, version: receipt.version, revision: decoded.payload.revision });
-    if (decoded.id === claimedEntry.decoded.id) return lineage;
-    if (decoded.payload.previous === null || decoded.payload.previous === undefined) throw new MeasurementError('publication-not-descendant-of-claim', 'failed');
-    const previous = need(byId.get(decoded.payload.previous), 'publication-parent-receipt-unobserved');
-    same(decoded.payload.revision, previous.decoded.payload.revision + 1, 'publication-cas-revision');
-    same(receipt.version, previous.receipt.version + 1, 'publication-host-version-lineage');
-    entry = previous;
-  }
-  throw new MeasurementError('publication-lineage-bound');
+/** Served versions only move forward: the current one is the claimed one or a later one. */
+export function verifyPublicationLineage(current, claimed) {
+  if (!Number.isSafeInteger(current?.version) || !Number.isSafeInteger(claimed?.version)) throw new MeasurementError('publication-version-format', 'failed');
+  if (current.version < claimed.version) throw new MeasurementError('publication-version-regressed', 'failed');
+  return { claimedVersion: claimed.version, currentVersion: current.version, claimedTreeRoot: claimed.treeRoot, currentTreeRoot: current.treeRoot };
 }
 export async function browserMeasurement(owner, config) {
   const identity = await browserIdentity(owner, config), page = owner.page;
@@ -217,30 +193,27 @@ export class StarterObserver {
     const host = core.createAgentClient({ service: config.origin, token: config.credential.token }, {
       fetch: (url, options = {}) => fetch(url, { ...options, redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(12000), ...[options.signal].filter(Boolean)]) })
     }).page(config.handle.id, { applicationId: config.applicationId });
-    const metadata = await host.peers.application();
-    same(metadata.selection?.id, config.applicationId, 'authority-application');
-    const publicationAuthority = need(metadata.publicationAuthority, 'independent-publication-authority');
-    same(publicationAuthority.applicationId, config.applicationId, 'publisher-application');
+    // The host names the page log once one exists; the pinned genesis descriptor names its identity.
+    const page = await host.request('/log/page');
+    if (page?.logId !== null && typeof page?.logId !== 'string') throw new MeasurementError('host-page-log-format', 'failed');
     let authority;
-    if (metadata.genesis && config.descriptor) {
-      authority = await verifiedAuthority(core.authorityRecordBytes(metadata.genesis), config.descriptor, sdk);
+    if (config.descriptor) {
+      authority = await verifiedAuthority(config.descriptor, config.descriptor, sdk);
+      if (page.logId !== null) same(page.logId, authority.logId, 'host-page-log');
     }
     const info = await host.info();
     same(info.id, config.handle.id, 'host-page-id');
     same(info.application?.id, config.applicationId, 'host-application-id');
     same(info.page_url, config.handle.page_url, 'host-authoritative-page-url');
-    return { host, sdk, authority, publicationAuthority, info };
+    return { host, sdk, authority, logId: page.logId, info };
   }
-  async publication(config, { host, sdk }) {
-    const receipt = need(await host.peers.publication(), 'selected-publication');
-    const decoded = await decodePublicationOp(receipt.op ?? receipt.publication, sdk, config.applicationId);
-    same(decoded.operationId, need(config.publication?.operationId, 'publication-operation-id'), 'publication-operation');
-    const normalized = { ...receipt, id: decoded.id, files: decoded.payload.files, payload: decoded.payload, operationId: decoded.operationId };
+  async publication(config, { info, logId }) {
+    const version = need(info.version?.current, 'served-publication');
+    const release = savedRelease(recordFile(config.project, need(config.publication?.release, 'saved-release-file')).value);
+    const normalized = { version, logId, treeRoot: release.treeRoot, entry: release.entry, files: release.files };
     this.state.publications ??= {};
-    const previous = this.state.publications[String(receipt.version)];
-    if (previous) same(previous.id, normalized.id, 'publication-version-rebound');
-    this.state.publications[String(receipt.version)] = structuredClone(normalized); this.save();
-    return normalized;
+    this.state.publications[String(version)] ??= structuredClone(normalized); this.save();
+    return structuredClone(this.state.publications[String(version)]);
   }
   async browser(config) {
     const browser = await browserMeasurement(this.owner, config);
@@ -250,7 +223,7 @@ export class StarterObserver {
       receipt = await this.publication(config, context);
     }
     verifyBrowserPublication(browser, receipt);
-    return { ...browser, verifiedPublication: { id: receipt.id, version: receipt.version, documentPath: browser.runtime.documentPath } };
+    return { ...browser, verifiedPublication: { version: receipt.version, treeRoot: receipt.treeRoot, documentPath: browser.runtime.documentPath } };
   }
   async snapshot(config, options = {}) {
     if (!config.native) throw new MeasurementError('optional-native-observer-not-configured');
@@ -358,32 +331,30 @@ export class StarterObserver {
     return { beforeDeviceId: before.native.deviceId, afterDeviceId: snapshot.native.deviceId, localDurable: true, before, after: current };
   }
   async publicationRetry(config, options) {
-    const { host, sdk } = await this.host(config);
-    const intentRecord = recordFile(config.project, need(config.publication?.intent, 'saved-publication-file')).value;
-    const intent = await decodePublicationOp(intentRecord, sdk, config.applicationId);
-    same(intent.operationId, config.publication.operationId, 'retry-publication-operation');
-    const publicationHash = hash(intent.raw), key = 'lost-publication-response-before';
-    if (options.action === 'drop') {
-      this.checkpoint(key, { publicationHash, operationId: intent.operationId, publicationId: intent.id });
-    }
-    const before = need(this.state.checkpoints[key], 'publication-drop-checkpoint');
-    same(before.publicationHash, publicationHash, 'changed-publication-intent');
+    const context = await this.host(config), { host } = context;
+    const release = savedRelease(recordFile(config.project, need(config.publication?.release, 'saved-release-file')).value);
     const assets = recordFile(config.project, need(config.publication.assets, 'publication-assets-file')).value;
     if (!Array.isArray(assets)) throw new MeasurementError('publication-assets-array', 'failed');
-    const receipt = await host.peers.publish(intentRecord, assets);
-    const receiptDecoded = await decodePublicationOp(receipt.op ?? receipt.publication, sdk, config.applicationId);
-    same(receiptDecoded.id, intent.id, 'publication-retry-receipt');
-    const receiptHash = hash(sdk.encodeRecord(receipt));
+    const releaseHash = hash(JSON.stringify(release)), key = 'lost-publication-response-before';
+    if (options.action === 'drop') this.checkpoint(key, { releaseHash, treeRoot: release.treeRoot });
+    const before = need(this.state.checkpoints[key], 'publication-drop-checkpoint');
+    same(before.releaseHash, releaseHash, 'changed-saved-release');
+    // Publish the saved release again, as the agent's retry would: the host keeps the version of a release it serves.
+    const { publication } = await this.packages(config.project);
+    const receipt = await publication.publishPageRelease({ request: (path, init) => host.request(path, init),
+      files: release.files, assets, treeRoot: release.treeRoot, entry: release.entry });
+    same(receipt.treeRoot, release.treeRoot, 'publication-retry-tree');
+    const receiptHash = hash(JSON.stringify({ treeRoot: receipt.treeRoot, version: receipt.version ?? null }));
     if (options.action === 'drop') {
-      this.checkpoint('lost-publication-response-dropped', { receiptHash });
-      throw new MeasurementError('publication-ack-discarded-retry-same-intent');
+      this.checkpoint('lost-publication-response-dropped', { receiptHash, version: receipt.version ?? null });
+      throw new MeasurementError('publication-ack-discarded-retry-same-release');
     }
     const dropped = need(this.state.checkpoints['lost-publication-response-dropped'], 'publication-dropped-ack-witness');
     same(receiptHash, dropped.receiptHash, 'publication-original-receipt');
-    const selected = await this.publication(config, { host, sdk });
-    same(selected.id, intent.id, 'publication-current-head');
-    return { operationId: intent.operationId, retryOperationId: intent.operationId, publicationHash, retryPublicationHash: before.publicationHash,
-      responseLost: true, receiptCount: 1, receiptId: receiptHash, retryReceiptId: dropped.receiptHash, publicationId: intent.id,
+    const selected = await this.publication(config, await this.host(config));
+    same(selected.version, dropped.version, 'publication-current-version');
+    return { treeRoot: before.treeRoot, retryTreeRoot: receipt.treeRoot, version: dropped.version, retryVersion: receipt.version ?? null,
+      releaseHash, retryReleaseHash: before.releaseHash, responseLost: true, receiptCount: 1, receiptId: receiptHash, retryReceiptId: dropped.receiptHash,
       fault: 'Evaluator discarded a real publish acknowledgement; this is not a network partition test' };
   }
   async measure(config, check, options) {
@@ -396,31 +367,30 @@ export class StarterObserver {
       const receipt = await this.publication(config, context);
       if (check === 'preclaim-publication') {
         same(info.owner_account_id, null, 'already-claimed');
+        same(context.logId, null, 'page-log-before-claim');
         this.checkpoint('preclaim-publication', { receipt, info });
       } else if (check === 'publication') {
         const before = need(this.state.checkpoints['preclaim-publication'], 'preclaim-publication-checkpoint');
         const browser = await browserIdentity(this.owner, config);
         verifyBrowserPublication(browser, receipt);
         if (options.phase === 'claim-boundary') {
-          same(before.receipt.id, receipt.id, 'claim-boundary-publication-changed');
+          same(before.receipt.version, receipt.version, 'claim-boundary-publication-changed');
           const expectedOwner = need(this.owner?.access?.accountId ?? config.ownerAccountId, 'expected-owner-account');
           same(need(info.owner_account_id, 'owner-claim-not-observed'), expectedOwner, 'claimed-owner-account');
           this.checkpoint('claim-boundary', { before: before.receipt, after: receipt, beforeAt: before.observedAt,
-            ownerAccountId: expectedOwner, browser, retainedSameSignedReceipt: true });
+            ownerAccountId: expectedOwner, browser, retainedSameVersion: true });
         }
         const boundary = need(this.state.checkpoints['claim-boundary'], 'claim-boundary-checkpoint-not-observed');
         same(info.owner_account_id, boundary.ownerAccountId, 'claimed-owner-changed');
-        const ancestors = (config.publication.ancestors ?? []).map(ref => recordFile(config.project, ref).value);
-        const lineage = await verifyPublicationLineage(receipt, boundary.after, [...Object.values(this.state.publications), ...ancestors], context.sdk, config.applicationId);
-        return { signatureVerified: true, publicationId: receipt.id, operationId: receipt.operationId,
-          receipt, browser, claimBoundary: boundary, signedCasLineage: lineage, finalityPolicy: policyEvidence(authority, context.sdk) };
+        const lineage = verifyPublicationLineage(receipt, boundary.after);
+        return { version: receipt.version, treeRoot: receipt.treeRoot, logId: context.logId,
+          receipt, browser, claimBoundary: boundary, versionLineage: lineage, finalityPolicy: policyEvidence(authority, context.sdk) };
       }
       if (check === 'authority') {
         need(authority, 'pinned-data-authority');
         return { descriptorVerified: true, applicationId: authority.applicationId, finalityPolicy: policyEvidence(authority, context.sdk) };
       }
-      return { unclaimed: info.owner_account_id === null, signatureVerified: true, publicationId: receipt.id,
-        operationId: receipt.operationId, receipt, publicationAuthority: context.publicationAuthority };
+      return { unclaimed: info.owner_account_id === null, version: receipt.version, treeRoot: receipt.treeRoot, receipt };
     }
     if (check === 'connected') {
       const snapshot = await this.snapshot(config), process = processMeasurement(config.native.project, config.native.process);

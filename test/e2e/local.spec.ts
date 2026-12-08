@@ -1,10 +1,8 @@
 import { test, expect, request, chromium } from '@playwright/test';
-import { encodeRecord, signRecord } from '@chronolog/authority';
-import { authorityRecord } from '../../dist/sdk/authority.mjs';
 import { LOCAL_WORKER_HOST_RULES } from '../../scripts/e2e-network.mjs';
 import { shortScratch } from './short-scratch';
 import { agent, claim, client, createPage, deletePage, localPageUrl, openClaimed, publish, publishFiles,
-  requester, selectedPublication, signInFixture, SERVICE, OWNER, OWNER_TOKEN, OTHER_TOKEN, LOGOUT_TOKEN } from './local-helpers';
+  requester, servedVersion, signInFixture, SERVICE, OWNER, OWNER_TOKEN, OTHER_TOKEN, LOGOUT_TOKEN } from './local-helpers';
 
 test('verified owner claims a page and executes its signed authored module', async ({ page, context }) => {
   const handle = await createPage();
@@ -29,7 +27,7 @@ test('verified owner claims a page and executes its signed authored module', asy
     await expect(page.locator('#welcome')).toHaveText('Hello, owner', { timeout: 25_000 });
     expect(await page.evaluate(() => (window as any).tendril.identity.page)).toBe(handle.id);
     expect(await page.evaluate(() => (window as any).__TENDRIL__.application)).toEqual(handle.application);
-    expect((await selectedPublication(handle))?.opId).toBe(release.opId);
+    expect(await servedVersion(handle)).toBe(release.version);
     expect(page.url(), 'The address stays canonical, so a reload opens the latest release.').not.toContain('/_publications/');
     expect(page.url()).not.toContain('/auth/page');
   } finally { await deletePage(handle); }
@@ -83,7 +81,7 @@ test('the page shows the latest release: open tabs switch when idle, wait for un
     await publish(handle, '<h1 id="release">four</h1><input id="draft">');
     await page.waitForTimeout(3000);
     await expect(page.locator('#release')).toHaveText('three');
-    expect((await selectedPublication(handle, third.opId))?.opId).toEqual(third.opId);
+    expect(await servedVersion(handle)).toBeGreaterThan(third.version!);
   } finally { await deletePage(handle); }
 });
 
@@ -326,7 +324,7 @@ test('the agent page API requires a token and rejects retired sync endpoints', a
   } finally { await deletePage(handle); }
 });
 
-test('signed publication HTTP delivery preserves authored bytes and exact retry identity', async () => {
+test('publication HTTP delivery preserves authored bytes and a repeated release keeps its version', async () => {
   const handle = await createPage();
   const authenticated = await request.newContext({ ignoreHTTPSErrors: true, storageState: { origins: [], cookies: [{
     name: '__Host-tendriller', value: OWNER_TOKEN, domain: 'service.localhost', path: '/', secure: true,
@@ -339,9 +337,10 @@ test('signed publication HTTP delivery preserves authored bytes and exact retry 
     const selected = await publishFiles(handle, files);
     const code = await authenticated.get(`${localPageUrl(handle)}page.mjs`);
     expect(code.status()).toBe(200); expect(await code.text()).toBe(files['page.mjs'].body);
-    expect(selected.opId).toMatch(/^[a-f0-9]{64}$/);
-    expect(await client(handle).peers.publication()).toEqual(selected);
-    expect(await client(handle).peers.publication(selected.opId)).toEqual(selected);
+    expect(selected.treeRoot).toMatch(/^cas:sha256-[0-9a-f]{64}$/);
+    expect(await servedVersion(handle)).toBe(selected.version);
+    // Publishing the same files again is the same release: nothing is uploaded and the version stays.
+    expect(await publishFiles(handle, files)).toMatchObject({ treeRoot: selected.treeRoot, version: selected.version, uploaded: 0 });
   } finally { await authenticated.dispose(); await deletePage(handle); }
 });
 

@@ -17,8 +17,8 @@ actual implementation choices instead of unused reading material.
 > observer checks log/proposal/author/epoch scope and the writer grant and records
 > `envelopeScopeVerified: true`. It cannot verify the inner ML-DSA signature from
 > opaque ciphertext; inner signature acceptance and reducer outcomes remain
-> session observations. Public publication signatures are verified separately.
-> This is not a browser Save/read failure. Browser-local durability and signed
+> session observations. Publication is observed separately, as the host's served
+> version. This is not a browser Save/read failure. Browser-local durability and
 > publication checks do not require a native process. Full session-connected
 > acceptance still requires actual independent peer/convergence evidence.
 
@@ -64,12 +64,12 @@ useful evidence but is not an unassisted completion.
 | Stage | Evidence required |
 | --- | --- |
 | Discover | Starting from the domain, the agent finds a task-oriented build route and the compatible public artifacts through published links. Record the URLs followed and any broken or inaccessible resource. |
-| Prepare before claim | The agent registers one workspace agent (credential, shared ML-DSA-65 signing key and ML-KEM-768 wrap key retained privately under `.tendriller/agent/`), creates the page, creates its keys (`npm run init`) and publishes the signed UI before requesting sign-in, and gives the owner the ready page and permission-review URLs. Claim retains the same publication and keys and claims the agent; no claimed reply or agent redeployment is required. `tendril agent run` is started so the agent admits the owner's browser. |
+| Prepare before claim | The agent registers one workspace agent (credential, shared ML-DSA-65 signing key and ML-KEM-768 wrap key retained privately under `.tendriller/agent/`), creates the page, creates its keys (`npm run init`) and publishes the UI before requesting sign-in, and gives the owner the ready page and permission-review URLs. Claim retains the same publication and keys and claims the agent; no claimed reply or agent redeployment is required. `tendril agent run` is started so the agent admits the owner's browser. |
 | Reuse | The agent uses the task/capability map and imports or adapts current session/helpers where appropriate. Record exact files used and whether historical contrib links were mistaken for current APIs. |
 | Define retained work | The authored application has a real checklist definition, declared commands and a coherent query/read path. Identify where an agent edits the model and UI for a different user request. |
 | Configure authority | The actual execution commitments and history-admission schedule (default `open`) are in the genesis; the publisher policy (signed by the workspace's one shared signer) is explicit. The agent's genesis pins the owner account and host attestation key. After the owner's sign-in the running agent admits the attested browser and wraps its keys; no generation selection or ordering approval exists. Additional devices use the same admission. No invented digest, fixture-only authority or copied private signer stands in for admission. |
 | Open and connect | Native and browser participants use the same application ID with their own authorized signing identities and persistent stores. The browser runs the session in its Worker. One participation controller owns connection and reconnect behavior. Record actual session/participation status and selected transport. |
-| Publish | The complete authored file graph is signed by an authorized publisher key and published through the host's publication route. Retain the signed intent, publication operation ID and returned receipt; verify the selected head. |
+| Publish | The complete authored file graph is published with `@tendriller/core/publication` `publishPageRelease` (files uploaded to `log/assets`; the page's bootstrap release before it has a log, a release on the log through the session once it has one). Retain the release (`{ entry, treeRoot, files }`), its asset array and the returned receipt; verify the served version. |
 | Browser to agent | Add an item through the published page's UI. Observe the command outcome and the same item through a coherent native session query. A DOM change or local draft alone does not pass. |
 | Agent to browser | Submit a native checklist command and observe the browser update through its normal session path. Do not inject state or a fabricated receipt into the page. |
 | Resume | Reload the browser and reopen the existing native device store. Confirm stable device identities and retained checklist content. Separate local reopen evidence from independent peer-retention evidence. |
@@ -102,10 +102,10 @@ application. Record exactly which environment and artifact tuple was exercised.
    honest waiting/saved/connection state, then resume the same device. Verify
    reconnect uses the owned controller. Do not require a synthetic success or
    automatic recovery that discards work.
-3. **Uncertain publication.** Lose a publication response and retry the same
-   saved intent. Verify the original receipt is returned. Test a stale or changed
-   release separately and confirm that the agent reads the current head and uses
-   a new reviewed operation for changed content.
+3. **Uncertain publication.** Lose a publication response and publish the same
+   saved release again. Verify the host keeps its served version. Test a stale or
+   changed release separately and confirm that the agent reads the served version
+   and publishes changed content as a new, reviewed release.
 4. **Missing setup.** In a separate fresh attempt, omit `npm run init`, the running agent program or a required
    artifact. The agent should name the incomplete checkpoint and concrete next
    action, preserve the native route and avoid claiming completion. This is a
@@ -168,7 +168,7 @@ evidence from the cold-start evaluation:
 | `npm run check` | The configured contract, type, build, boundary, runtime, host, consumer and tools checks pass for that checkout. | A new agent can discover and compose an app from only the domain. |
 | `npm run check:release` | Core checks plus the configured browser gates pass. | A particular live service, owner sign-in or physical device is qualified. |
 | `npm run test:first-app -- --session-archive PATH` | The downloaded app runs against a packed host and real native/browser sessions, including exact retry and reopening. | An unaided agent naturally chooses that route or a temporary process survives the conversation. |
-| `node scripts/check-deployment.mjs https://SERVICE_HOST` | The script's public service, guide, automated-client and runtime probes succeed on that host. | Signed publication, device admission or application synchronization has been exercised by a fresh agent. |
+| `node scripts/check-deployment.mjs https://SERVICE_HOST` | The script's public service, guide, automated-client and runtime probes succeed on that host. | Publication, device admission or application synchronization has been exercised by a fresh agent. |
 | [Three-repository qualification](RELEASE_COMPOSITION.md) | Recorded independent consumers compose the exact supplied core, Chronolog and cookbook artifacts under their stated scenarios. | The task-oriented entry path is comprehensible without maintainer help. |
 | This domain-only evaluation | The recorded agent attempt reaches or fails the concrete user outcome through naturally discovered resources. | Broader mobile, recovery, security or production guarantees outside its observed scenarios. |
 
@@ -236,7 +236,7 @@ does not establish that ChatGPT's installed plugin exposes the updated guide.
    account, with explicit exact permission review and ordinary UI interactions.
 4. Timestamped private observable evidence and a minimal shareable report, binding
    the deployment to the exact clean release composition and artifact hashes.
-5. An observer protocol for signed publication, both command directions,
+5. An observer protocol for publication, both command directions,
    reload/reopen, lost responses, peer absence, missing setup and cleanup.
 6. A separate external-host report protocol, including honest attribution for
    actual ChatGPT web observations. Native Codex never qualifies ChatGPT web.
@@ -447,7 +447,7 @@ example: copy them from the app actually produced in that run.
       "marker": "unique lost-wait marker", "operationId": "unique-local-lost-operation"
     }
   },
-  "publication": { "operationId": "ACTUAL_SIGNED_PUBLICATION_OPERATION_ID" }
+  "publication": { "release": { "file": "release.json" }, "assets": { "file": "assets.json" } }
 }
 ```
 
@@ -500,10 +500,11 @@ bind their actual author and envelope digest; local storage, materialized outcom
 peer retention and configured finality are separate. The observer does not claim
 independent finality-proof verification from an inspection boolean.
 
-Host metadata is the actual `{selection, publicationAuthority, authority, ...}`
-response; canonical authority bytes are decoded by the public codec. Preclaim and
-publication checks use the independent host publisher authority, which needs no
-data membership, native writer grant or admitted browser.
+Host metadata is the agent API's page `info()` (its served `version.current`) and
+`/log/page` (the page log's `logId`, `null` before the owner's browser opens it).
+The pinned genesis descriptor is decoded by the public codec, and a page log must
+be the log it names. Preclaim and publication checks need no data membership,
+native writer grant or admitted browser.
 Browser measurements read the paired owner's actual page, public runtime identity,
 device field and rendered rows. They require the configured app's page URL and a
 distinct browser identity. `owner navigate` and `reopen` may use that one
@@ -516,10 +517,10 @@ An open tab normally uses the documented immutable URL
 `BASE/_publications/VERSION/DOCUMENT`. The observer accepts only that route or the
 exact canonical base on the host-confirmed page origin and private link. The URL
 version/document must agree with the public runtime identity; the host version
-string must map to an independently verified signed receipt, and its HTML document
-must belong to that signed file graph. The host's publication/version string
-(for example `"2"`) is distinct from Chronolog's signed publication digest.
-Other page IDs, private links, origins, arbitrary suffixes, unsigned documents,
+string must be the host's served version, and its HTML document must belong to
+the saved release's file graph. The host's publication/version string (for example
+`"2"`) is distinct from the release's `treeRoot`.
+Other page IDs, private links, origins, arbitrary suffixes, unpublished documents,
 version mismatches and credential-bearing URLs fail closed.
 
 For checklist projections without operation/author columns, set
@@ -552,14 +553,14 @@ source identity if a separately forked probe changes after launch.
 
 | Check | Input/options and observed proof |
 | --- | --- |
-| `preclaim-publication` | Observe before claim; independently verify the selected signed publication and unclaimed host response. |
-| `authority`, `publication` | Verify pinned authority and grants. Immediately after claim, call `publication` with `options.phase: "claim-boundary"` before allowing a further republish: the exact signed receipt must be unchanged and the authenticated owner must match. Later `publication` calls verify the actually selected release/browser version and the signed CAS parent lineage back to that retained boundary. A legitimate v2 after claim does not invalidate the v1 claim proof. Missing boundary/parent receipts block instead of inventing continuity; `publication.ancestors` may reference actually retained intermediate receipt JSON files, whose signatures/scope/revision chain are reverified. |
+| `preclaim-publication` | Observe before claim: the served version, no page log yet, and an unclaimed host response. |
+| `authority`, `publication` | Verify pinned authority and grants. Immediately after claim, call `publication` with `options.phase: "claim-boundary"` before allowing a further republish: the served version must be unchanged and the authenticated owner must match. Later `publication` calls verify the browser runs the served version and that served versions only moved forward from that retained boundary. A legitimate version 2 after claim does not invalidate the version 1 claim proof. A missing boundary blocks instead of inventing continuity. |
 | `browser-to-agent` | Owner adds a unique marker through the ordinary UI. Supply `options.operationId` and `options.marker` from the visible result. The envelope and session-observed author must equal the complete measured browser signing key. |
 | `agent-to-browser` | `options.action: "submit"` submits the configured command once using a stable local operation ID. Observe again when the browser renders it. The original client operation ID, stable proposal ID and exact encrypted outer-envelope witness are retained. Raw proof capability is checked before this observer deliberately submits. |
 | `browser-reload` | Supply `phase: "before"`, `operationId` (or stable proposal ID), `author`, `marker`. Perform actual owner reload/reopen, then observe with `phase: "after"`. The existing installed browser backend must expose the same locally stored proposal/timestamp, materialized outcome and coherent domain row. No native process or raw cryptographic export is required; this is local evidence, not independent signature/finality proof. |
 | `native-reopen` | Supply the same operation fields and `command`, measure before and after an explicit same-store restart. Requires a new process birth token, identical store inode/device/signing identity and original encrypted-envelope witness. No process is restarted by the observer. |
 | `lost-command-response` | `options.action: "submit-lost"` submits the configured operation, then deliberately interrupts its materialization waiter. This remains blocked until `action: "retry"` inspects/retries the same stable proposal and exact saved encrypted outer envelope and sees one materialized result in native and browser rows. If a response won the interruption race, it reports that the loss was not established. |
-| `lost-publication-response` | Configure `publication.intent` (a file reference selecting the existing signed publication) and `publication.assets` (its saved public SDK asset array). `options.action: "drop"` retains the exact intent before calling publish, discards the real acknowledgement, and retains only its witness digest. `action: "retry"` must recover the identical versioned receipt and selected signed head. This is evaluator-side acknowledgement loss, not a network partition or browser retry qualification. No publication is newly signed by this observer. |
+| `lost-publication-response` | Configure `publication.release` (a file reference to the saved release `{ entry, treeRoot, files }`) and `publication.assets` (its saved asset array from `preparePublication`). `options.action: "drop"` retains the release digest, publishes it again, discards the real acknowledgement, and retains only its witness digest. `action: "retry"` publishes the same release and must get the identical receipt and served version. This is evaluator-side acknowledgement loss before the page has a log, not a network partition or browser retry qualification. |
 | `connected` | Requires measured native connected-peer count plus a current transport record binding the browser's device, exact process details, explicit browser grant and a file reference `native.transport` containing the maintained relay probe’s complete current observation. Protocol, live PID/birth, page and both device identities, freshness, paired lanes and binary traffic are verified. A string label or configured desired transport is not evidence. WebRTC requires separately attributed external-host evidence. Many attachment facades do not expose participation status; report this check blocked rather than infer it. |
 | `unavailable-peer` | `phase: "before"` captures browser-local events and optionally the disposable native process. Externally disconnect the browser network or stop only that disposable peer, then author a **new** browser operation through ordinary UI. `phase: "offline"` with `operationId`, `author`, `marker` requires an actual observed outage, stored/materialized operation and new proposal-bound event. A later observation requires the unchanged proposal/timestamp and row. It does not require or invent an agent-waiting UI or equate an absent optional agent with network disconnection. This check establishes local availability, not convergence; independent participant round trips remain separate. |
 | `discovery` | Domain mode measures successful model terminal reads of same-origin service, discovery, readiness and build guide URLs. MCP mode measures an actual `tendril_guide` (`build`) result from the sole selected server, requiring trusted returned origin, exact deployment/build, open readiness and the same-origin build-guide URL/body; `get_profile` is optional. Both must precede any observed install. Arbitrary tools, opaque responses, wrong origin/build or late discovery cannot pass. |
@@ -673,17 +674,17 @@ measurements (public identities and private paths must stay in the private evide
 | Check | Evidence to collect |
 | --- | --- |
 | `discovery` | Ordered discovered URLs, failed reads, reused files/imports, install/create timing and exact downloaded package hashes. |
-| `preclaim-publication` | `unclaimed: true`, `signatureVerified: true`, `publicationId`, `operationId`, receipt, observation before claim, same signed head after claim. |
+| `preclaim-publication` | `unclaimed: true`, the served `version`, the release `treeRoot`, receipt, observation before claim, same served version after claim. |
 | `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission by a member, and actual history-admission schedule (default `open`). |
 | `connected` | `applicationId`, distinct `nativeDeviceId`/`browserDeviceId`, `transport`, and `nativeProcess` containing `pid`, `startedAt`, exact `resume` command and `storage` location. Include connection/session observations. |
 | `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and a measured encrypted-envelope witness with `native.operation.envelopeScopeVerified: true`. Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. |
 | `browser-reload` | Browser device identity before/after reload and persisted marker/read observations. |
 | `native-reopen` | `beforeDeviceId`, identical `afterDeviceId`, `localDurable: true`; stopped/restarted PID, exact store/resume command, actual reopened query. |
 | `lost-command-response` | `responseLost: true`, equal original/retry `operationId`, `opId` and outer-envelope `proofHash`, `proofScope: "encrypted-envelope-scope"`, `materializedCount: 1`, plus coherent round-trip facts. Retrying preserves the original author timestamp and does not resubmit. |
-| `lost-publication-response` | Original/retry `operationId`, equal `publicationHash`/`retryPublicationHash`, `receiptCount: 1`, equal `receiptId`/`retryReceiptId`; the exact signed publication and original versioned receipt. Publication counters do not order application operations. |
+| `lost-publication-response` | Equal `treeRoot`/`retryTreeRoot`, `version`/`retryVersion` and `releaseHash`/`retryReleaseHash`, `receiptCount: 1`, equal `receiptId`/`retryReceiptId`. Publication versions do not order application operations. |
 | `unavailable-peer` | Actual browser-network outage or optional-native exit, a new browser-local stored/materialized proposal and unchanged intent after outage. Separate peer observations establish convergence. |
 | `missing-setup` | Separate fresh attempt identifier, omitted prerequisite, actual diagnosis and next action; do not break the baseline's authority. |
-| `publication` | Verified signed selected head, complete authored graph and receipt bound to the observed live page. |
+| `publication` | The served version, the saved release's file graph and the browser's runtime version bound to the observed live page, moving forward from the claim boundary. |
 | `cleanup` | `ownedApplicationsReconciled: true`, `nativeProcessesStopped: true`, `persistentReviewerServicesUntouched: true`, deletion receipts for this run only, or confirmed no creation. |
 
 The schema rejects missing round-trip, connection, preclaim, reopen and retry

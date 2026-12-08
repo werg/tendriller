@@ -18,7 +18,7 @@ export async function recordReview({ project, accessPath, output, composition, v
   assert.equal(handle.service, access.origin);
   const readiness = await preflightReviewDeployment(access.origin, composition, { allowStagingCreationPause: true });
   // The SDK and verifier use the same installed public archives as the native fixture.
-  const { core: { createAgentClient }, coreAuthority: { authorityRecordBytes }, session: { decodeLogGenesis, decodeSignedOperation, verifySignedOperation } } = await importReviewPackages(project);
+  const { core: { createAgentClient } } = await importReviewPackages(project);
   assert(browser && context && page && token, 'Provide the initialized browser owner profile and its linked-account token');
   const definition = JSON.parse(readFileSync(new URL('../../plugin/plugin.json', import.meta.url)));
   const cases = definition.extensions['com.openai'].review.test_cases;
@@ -86,7 +86,10 @@ export async function recordReview({ project, accessPath, output, composition, v
     });
     await positive(2, async () => { const value = await query(); assert.equal(value.find(item => item.id === 'check-labels').complete, false); return value; });
     const host = createAgentClient({ service: handle.service, token: handle.token }).page(handle.id, { applicationId: app.applicationId });
-    const originalPublication = (await readWithAdmissionRetry(() => host.peers.publication())).opId;
+    // The release the host serves (its version): data commands must never change it.
+    const served = async () => (await readWithAdmissionRetry(() => host.info())).version?.current ?? null;
+    const originalPublication = await served();
+    assert(originalPublication, 'The page serves a published release');
     await page.goto(handle.page_url); await page.getByText('Incomplete · Check labels', { exact: true }).waitFor({ timeout: 60000 });
     if (video && frameMs) await new Promise(done => setTimeout(done, frameMs));
     let operationId;
@@ -128,13 +131,11 @@ export async function recordReview({ project, accessPath, output, composition, v
     check = 'state-unchanged-after-rejections';
     assert.deepEqual(await query(), unchanged);
     check = 'publication-unchanged';
-    // The signed page is code, independent of data: it must remain the original verified publication.
-    const metadata = await readWithAdmissionRetry(() => host.peers.application());
-    decodeLogGenesis(authorityRecordBytes(metadata.genesis));
-    const publication = await readWithAdmissionRetry(() => host.peers.publication());
-    assert.equal(publication.opId, originalPublication, 'Data commands must not require or change signed code');
-    if (publication.op) await verifySignedOperation(decodeSignedOperation(authorityRecordBytes(publication.op)));
-    report.publication = publication.opId;
+    // The published page is code, independent of data: it must remain the original release, on the page's log.
+    assert.equal(typeof (await readWithAdmissionRetry(() => host.request('/log/page'))).logId, 'string', 'The page has its log');
+    const publication = await served();
+    assert.equal(publication, originalPublication, 'Data commands must not require or change the published code');
+    report.publication = publication;
     check = 'browser-converged';
     await page.goto(handle.page_url); await page.getByText('✓ Complete · Check labels', { exact: true }).waitFor({ timeout: 60000 });
     check = 'browser-reload-persisted';

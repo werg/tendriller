@@ -27,7 +27,7 @@ let localRequest: Promise<APIRequestContext> | undefined;
 export function requester() { return localRequest ??= request.newContext({ ignoreHTTPSErrors: true }); }
 /** A page plus the account-level credential of the agent that created it. */
 export type PageHandle = { id: string; page_url: string; api: string; token: string; agent: { id: string }; application: { id: string } };
-/** A created page plus the agent's one shared signing key, which signs every page's publications. */
+/** A created page plus the agent's one shared signing key (its device key on every page's log). */
 export type Handle = PageHandle & { signer: AgentSigner };
 const clients = new Map<string, ReturnType<ReturnType<typeof createAgentClient>['page']>>();
 
@@ -87,12 +87,12 @@ export function publish(handle: Handle, body: string) {
   return publishFiles(handle, { 'index.html': { type: 'text/html',
     body: `<!doctype html><html><head><meta charset="utf-8"><title>E2E</title></head><body>${body}</body></html>` } });
 }
-export function publishFiles(handle: Handle, files: Record<string, { type: string; body: string | Uint8Array }>) {
-  return publishAssetGraph(client(handle).peers, handle.signer, files);
+export function publishFiles(handle: Handle, files: Record<string, { type: string; body: string | Uint8Array }>): Promise<PublicationReceipt> {
+  return publishAssetGraph(client(handle), files);
 }
-/** The host's selected signed publication (or the one with this ID), read through the public authority client. */
-export async function selectedPublication(handle: PageHandle, id?: string) {
-  return await client(handle).peers.publication(id) as PublicationReceipt | null;
+/** The release version the host serves now (`version.current` of the agent's page info), or null. */
+export async function servedVersion(handle: PageHandle): Promise<number | null> {
+  return (await client(handle).info() as { version?: { current?: number | null } }).version?.current ?? null;
 }
 export function localPageUrl(handle: Pick<PageHandle, 'page_url'>) {
   const url = new URL(handle.page_url); url.port = new URL(SERVICE).port; return url.href;

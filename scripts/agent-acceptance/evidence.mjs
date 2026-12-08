@@ -55,16 +55,16 @@ export class Evidence {
         !['passed', 'failed', 'blocked', 'not-tested'].includes(value.status) ||
         !value.evidence || typeof value.evidence !== 'object' || !Number.isFinite(Date.parse(value.observedAt))) throw Error('Invalid adapter observation');
     if (value.check === 'preclaim-publication' && value.status === 'passed' &&
-      !(value.evidence.unclaimed === true && value.evidence.signatureVerified === true && value.evidence.publicationId && value.evidence.operationId)) throw Error('Preclaim needs verified signed publication, operation and unclaimed observation');
+      !(value.evidence.unclaimed === true && Number.isSafeInteger(value.evidence.version) && /^cas:sha256-[0-9a-f]{64}$/u.test(value.evidence.treeRoot ?? ''))) throw Error('Preclaim needs the served version, the saved release and an unclaimed observation');
     const e = value.evidence;
     if (value.check === 'lost-command-response' && value.status === 'passed' &&
       !(e.operationId && e.operationId === e.retryOperationId && /^[a-f0-9]{64}$/.test(e.opId ?? '') && e.opId === e.retryOpId &&
         /^[a-f0-9]{64}$/.test(e.proofHash ?? '') && e.proofHash === e.retryProofHash && e.proofScope === 'encrypted-envelope-scope' &&
         e.responseLost === true && e.materializedCount === 1)) throw Error('Lost command response needs the original proposal and exact saved encrypted envelope, not a new timestamp/submission');
     if (value.check === 'lost-publication-response' && value.status === 'passed' &&
-      !(e.operationId && e.operationId === e.retryOperationId && /^[a-f0-9]{64}$/.test(e.publicationHash ?? '') &&
-        e.publicationHash === e.retryPublicationHash && e.responseLost === true && e.receiptCount === 1 &&
-        e.receiptId && e.receiptId === e.retryReceiptId)) throw Error('Publication retry must return the original signed intent and receipt');
+      !(/^cas:sha256-[0-9a-f]{64}$/u.test(e.treeRoot ?? '') && e.treeRoot === e.retryTreeRoot && Number.isSafeInteger(e.version) && e.version === e.retryVersion &&
+        /^[a-f0-9]{64}$/.test(e.releaseHash ?? '') && e.releaseHash === e.retryReleaseHash && e.responseLost === true && e.receiptCount === 1 &&
+        e.receiptId && e.receiptId === e.retryReceiptId)) throw Error('Publication retry must publish the saved release again and keep its served version');
     if (['browser-reload', 'native-reopen'].includes(value.check) && value.status === 'passed' &&
       !(e.beforeDeviceId && e.beforeDeviceId === e.afterDeviceId && e.localDurable === true)) throw Error('Reopen must retain the same device and locally stored data; local durability is not peer retention');
     if (['browser-to-agent', 'agent-to-browser', 'lost-command-response'].includes(value.check) && value.status === 'passed' &&
@@ -96,7 +96,7 @@ export class Evidence {
     const browserChecks = ['discovery', 'preclaim-publication', 'authority', 'browser-reload', 'lost-publication-response', 'unavailable-peer', 'missing-setup', 'publication', 'cleanup'];
     const browserValues = browserChecks.map(name => this.data.checks[name].status);
     this.data.browserLocalAcceptance = { checks: browserChecks, outcome: this.data.assisted ? 'assisted' : browserValues.includes('failed') ? 'failed' : !this.data.deadlineReached && browserValues.every(status => status === 'passed') ? 'complete' : 'blocked',
-      scope: 'Local browser authoring/durability and signed publication only. Peer convergence and independent operation crypto evidence remain separate full acceptance requirements; no native process is required for browser Save.' };
+      scope: 'Local browser authoring/durability and publication only. Peer convergence and independent operation crypto evidence remain separate full acceptance requirements; no native process is required for browser Save.' };
     const values = Object.values(this.data.checks).map(c => c.status);
     this.data.outcome = this.data.assisted ? 'assisted' : values.includes('failed') ? 'failed' : !this.data.deadlineReached && values.every(s => s === 'passed') ? 'complete' : 'blocked';
     this.data.firstUnresolvedCheck = Object.entries(this.data.checks).find(([, check]) => check.status !== 'passed')?.[0] ?? null;

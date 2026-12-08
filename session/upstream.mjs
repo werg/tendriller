@@ -12,7 +12,7 @@
  */
 import { bindUpstreamDescriptor, assertUpstreamApplicable } from './upstream-proof.mjs';
 import { createCrossLogWatcher } from '@chronolog/peer-session/browser';
-import { logReleaseHistory, preparePublication, publicationFileHash } from './publication.mjs';
+import { logReleaseHistory, preparePublication, publicationFileHash, releaseFileRecord, uploadReleaseAssets } from './publication.mjs';
 import { createSourceRepo, redactGitRemoteUrl } from '../contract/source.mjs';
 
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
@@ -616,24 +616,17 @@ export async function applyFastForwardUpgrade(session, inspection, {
   });
 }
 
-/** Raw bytes per release-file upload request (base64 in JSON stays under the host's 8 MiB). */
-const UPLOAD_BYTES = 5 * 1024 * 1024;
-
-/** A release's files as the page log keeps them: keyed by path. */
-const logReleaseFiles = files => Array.isArray(files)
-  ? Object.fromEntries(files.map(({ path, hash, size, type }) => [path, { hash, size, type }]))
-  : (files ?? {});
 
 /** State a public release on the page log (`publishRelease`, needs `bind`). */
 async function publishLogRelease(session, { branch, entry, treeRoot, files }) {
   try {
-    await session.publishRelease({ branch, entry, treeRoot, files: logReleaseFiles(files) });
+    await session.publishRelease({ branch, entry, treeRoot, files: releaseFileRecord(files) });
   } catch (error) {
     throw fail('UPSTREAM_PUBLICATION_REJECTED', error?.message || 'The page did not accept the release.', { cause: error });
   }
 }
 
-/** POST to the page owner's `_tendril/log/assets` route. */
+/** POST to the page origin's `_tendril/log/assets` route. */
 async function logAssetsRequest(pageBaseUrl, body, { fetcher, signal }) {
   const endpoint = new URL('_tendril/log/assets', pageBaseUrl.endsWith('/') ? pageBaseUrl : `${pageBaseUrl}/`).href;
   const res = await fetcher(endpoint, {
@@ -649,19 +642,8 @@ async function logAssetsRequest(pageBaseUrl, body, { fetcher, signal }) {
 }
 
 /** Store the release files (`assets`: `{ hash, bytes: base64 }`) the page's host does not hold yet. */
-async function uploadLogAssets(pageBaseUrl, files, assets, options) {
-  const types = new Map(files.map(f => [f.hash, f.type]));
-  const { missing = [] } = await logAssetsRequest(pageBaseUrl, { have: assets.map(a => a.hash) }, options);
-  const wanted = new Set(missing);
-  let batch = [], bytes = 0;
-  for (const asset of assets) {
-    if (!wanted.has(asset.hash)) continue;
-    const size = Math.floor(asset.bytes.length * 3 / 4);
-    if (batch.length && bytes + size > UPLOAD_BYTES) { await logAssetsRequest(pageBaseUrl, { assets: batch }, options); batch = []; bytes = 0; }
-    batch.push({ hash: asset.hash, bytes: asset.bytes, type: types.get(asset.hash) ?? 'application/octet-stream' });
-    bytes += size;
-  }
-  if (batch.length) await logAssetsRequest(pageBaseUrl, { assets: batch }, options);
+function uploadLogAssets(pageBaseUrl, files, assets, options) {
+  return uploadReleaseAssets((path, init) => logAssetsRequest(pageBaseUrl, init.body, options), files, assets);
 }
 
 // ============================================================================
@@ -830,7 +812,7 @@ export async function rollbackToRelease(session, target, {
     if (appId) clearUpgradeWatchdog(appId, storage);
     return { rolledBack: true, mode: 'public', branch, treeRoot: target.treeRoot, revision: receipt?.revision ?? null };
   }
-  const files = logReleaseFiles(Array.isArray(target.files) ? target.files : target.files ?? []);
+  const files = releaseFileRecord(Array.isArray(target.files) ? target.files : target.files ?? []);
   // The host serves a restored release only while it still holds its files
   if (pageBaseUrl) {
     const hashes = [...new Set(Object.values(files).map(f => f.hash))];
