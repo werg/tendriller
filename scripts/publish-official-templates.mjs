@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Publish canonical Tendriller official templates (`home`, `project-hub`, `session`,
- * `code-review`, `feature-run`, `release-ship`) as Template Tendrils (public read is a TODO below)
+ * `code-review`, `feature-run`, `release-ship`) as public `openRead` Template Tendrils
  * and emit a pinned `official-templates.json` manifest (URL + 64-hex `logId` + commit SHA).
  *
  * Usage:
@@ -50,13 +50,9 @@ export function buildOfficialTemplateManifest(entries, { sourceCommit = null, ge
   };
 }
 
-// TODO: make each template page readable by anyone again. The page log refuses `--authority open`
-// at initialization (page_setting_unported); Chronolog 55f1830 adds `app.setOpenRoles(['reader'])`
-// to open roles after genesis, so once Tendriller's pin includes it, publish then call
-// setOpenRoles(['reader']) (not 'writer': templates are read-only) on each template's log.
 export function officialTemplateCreateArgs(tpl) {
   return ['page','new',tpl.slug,'--template',tpl.id,'--name',tpl.title,
-    '--repo',ROOT,'--agent-handle',tpl.slug];
+    '--repo',ROOT,'--agent-handle',tpl.slug,'--authority','open','--open-read','true','--open-write','false'];
 }
 export function readOfficialPageMetadata(workspace, slug) {
   const config=JSON.parse(readFileSync(join(workspace,'tendriller.json'),'utf8'));
