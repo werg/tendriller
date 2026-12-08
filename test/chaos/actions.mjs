@@ -335,7 +335,7 @@ export const ACTIONS = ({
   },
   'guest.join': {
     weight: 1.2,
-    description: 'Another person opens a page: a friend through an email-bound guest link (waiting for approval, or with an on-log invite), or a stranger who must be turned away.',
+    description: 'Another person opens a page: a friend through an email-bound guest link or an on-log invite (joining on the host\'s sign-in attestation), or a stranger who must be turned away.',
     pre: model => model.config.accounts && agentRunning(model) && model.host === 'running' && model.profiles.length < model.config.browsers,
     plan(rng, model) {
       const slug = rng.pick(model.config.pages), account = rng.pick(['friend', 'friend', 'stranger']);
@@ -357,7 +357,7 @@ export const ACTIONS = ({
   },
   'guest.approve': {
     weight: 3,
-    description: 'An owner tab lets a waiting friend device in: the "Approve this device" button, or opening its #admit= code (the QR path) and confirming.',
+    description: 'An owner tab lets a waiting friend device in: the "Approve this device" button, or opening its #admit= code (the QR path) and confirming. On a page log friends join on attestation, so this runs only where a device waits (paranoid mode).',
     pre: model => model.config.accounts && pendingFriends(model).length > 0,
     plan(rng, model) {
       const item = rng.pick(pendingFriends(model));
