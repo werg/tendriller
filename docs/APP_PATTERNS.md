@@ -340,7 +340,7 @@ for await (const next of session.operations.subscribe({operationId,signal})) {
 }
 ```
 
-`materialized()` is current local execution, not irrevocable success. `retained()` is authenticated availability evidence from named peers, not execution/finality. `finalized()` requires a closing history schedule and complete replay; under the default `open` schedule without a pinned frontier it explicitly rejects as unsupported. Optional history-admission signers never control ordinary Save.
+`materialized()` is current local execution, not irrevocable success. `retained()` is authenticated availability evidence from named peers, not execution/finality. `finalized()` resolves when the page's log service has settled the write, with the settled outcome. Settlement never gates ordinary Save.
 
 ## 3. Preserve uncertain intent before dispatch
 
@@ -426,9 +426,9 @@ A late earlier DDL transaction can revise an already displayed SQL outcome. Do n
 - **Capabilities:** `ctx.can`, `chronolog_can()`, `session.can` and `{kind: 'can'}` queries take one grammar: `reader`, `writer`, `administrator`, `publisher`, `member`, `guardian` or `scope:<name>`. The roster itself is `session.admission.roster()` (owner RPC `admission.roster`).
 - **No dynamic code in reducers:** `eval` and `Function` throw `EvalError` (`DYNAMIC_CODE_DISABLED`); the QuickJS stack is a deterministic 276 frames, so keep reducers iterative.
 
-## 5. Optional history admission, providers and reviewed media
+## 5. Access posture, providers and reviewed media
 
-`shared/helpers/admission-view.mjs` (`mountHistoryAdmission({ root, session })`) shows the `$admission` schedule and offers explicit, consented schedule and checkpoint-closure actions; it is never an automatic write gate. Warn before closing author time: unseen genuine offline work behind the frontier may be excluded. `threshold-quorum` and `member-quorum` policies require actual signatures. Configuration alone is not qualified signer availability.
+History admission (closing author time behind a signed frontier or quorum) is not on the page log yet, so the kit has no history panel. `shared/helpers/governance.mjs` (`mountGovernanceBanner({ root, session })`) reads the page's `admission.state` and stays hidden on a private, end-to-end encrypted page; it says so when the page has no key groups (members only, not encrypted) or the owner's Hosted MCP is active. It is never a write gate.
 
 Camera/file preview and analysis are separate stages. Keep explicit consent before sharing content with a named inference provider, permit cancellation, and let the person edit suggestions before a declared domain command. Missing agents disable only their tools/analysis. Session signals are disposable previews/progress; they do not persist domain state or establish exclusivity. Provisional claims are not authority for irreversible effects. See [reviewed input](AI_INPUT.md), [sensors](SENSORS.md), [signals](APPLICATION_SIGNALS.md), and optional `shared/ui/`/`shared/media/` modules.
 

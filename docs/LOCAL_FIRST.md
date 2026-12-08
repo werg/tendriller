@@ -126,7 +126,7 @@ Removal is never inferred from a host reply or a transient phase. The page owner
 
 Only one tab needs to confirm. Every tab of the page shares one profile and one origin, whatever base it was entered through (`/s/<key>/` or the bare `/`). The confirming tab tells the others over the origin's `tendril-local` BroadcastChannel, and each of them closes and wipes at once, without a confirmation of its own.
 
-Each page request (except pinned `_publications/<n>/` asset files, which have their own per-principal allowance) is charged to the page budget and to its owner account's budget (`PAGE_RATE`, `ACCOUNT_RATE`), shared by every device on the page. Device-signed log calls such as `pullAfter` and `submitEntries` charge only the page budget, never the owner account's. A refused request gets 429 `page_rate_limited` or `account_rate_limited` with `Retry-After: 5`. The session's own retries back off too: the participation retry (1 s doubling to 2 min, jittered), its bounded dialing ([Many participants online](PEER_CONNECTIONS.md#many-participants-online)), and the log sync's background rounds.
+Each page request (except pinned `_publications/<n>/` asset files, which have their own per-principal allowance) is charged to the page budget and to its owner account's budget (`PAGE_RATE`, `ACCOUNT_RATE`), shared by every device on the page. Device-signed log calls such as `pullAfter` and `submitEntries` charge only the page budget, never the owner account's. A refused request gets 429 `page_rate_limited` or `account_rate_limited` with `Retry-After: 5`.
 
 ### Nothing is written after the wipe starts
 

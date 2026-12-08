@@ -84,10 +84,11 @@ A page that holds something private to a subset declares a key group beside its 
 
 ## Adapt the starter
 
-The Notes template mounts a history-admission panel (`mountHistoryAdmission`).
-It needs a session that exposes `admission.status()`, which a page log session
-does not, so on a page log it shows "History checks aren’t available on this
-page". History admission schedules are not on the page log yet. Device admission and publication have their own controls.
+History admission schedules are not on the page log yet, so the starters mount no history
+panel. Device admission and publication have their own controls. To tell people when a page is
+not end-to-end encrypted or the owner's Hosted MCP is active, mount
+`mountGovernanceBanner({ root, session })` (`@tendriller/kit/helpers/governance`), which reads the
+page's `admission.state`.
 
 Use the shared Worker (`servePageWorker`) when creating another template.
 Pass the page configuration inline and install the matching session facade.

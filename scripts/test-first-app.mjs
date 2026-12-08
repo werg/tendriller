@@ -25,7 +25,7 @@ const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
 const { values } = parseArgs({ options: {
   'session-archive': { type: 'string' }, 'authority-archive': { type: 'string' }, 'first-app-archive': { type: 'string' },
-  profile: { type: 'string' }, 'ux-second-pass': { type: 'boolean' }, 'history-admission': { type: 'boolean' }, diagnostic: { type: 'boolean' },
+  profile: { type: 'string' }, 'ux-second-pass': { type: 'boolean' }, diagnostic: { type: 'boolean' },
   'native-workspace':{type:'boolean'},'native-only':{type:'boolean'},'sql-native-only':{type:'boolean'},'feedback-qualification':{type:'boolean'},'network-lab-profile':{type:'string'},
   report: { type: 'string' }, keep: { type: 'boolean' }, transport: { type: 'string', default: 'direct' },
 } });
@@ -236,7 +236,7 @@ try {
   const requestHost=async(path,init={})=>{const response=await fetch(SERVICE+'/api/agent/pages/'+handle.id+'/'+path,{...init,headers:{Authorization:'Bearer '+credential.token,...init.headers}});const value=await response.json();assert.ok(response.ok,JSON.stringify(value));return value;};
   if(nativeWorkspace&&!sqlBrowser)await prepareWorkspaceQualification({app,slug,feedback:feedbackQualification,network:networkLab});
   // The browser baseline lets the owner's first browser create the page data; the journal page is agent-first.
-  await setup(['init',slug,'--browser-first',...(values['history-admission']?['--admission-schedule',JSON.stringify({kind:'member-quorum',threshold:1})]:[])]);
+  await setup(['init',slug,'--browser-first']);
   assert.equal((await requestHost('application')).genesis,null,'A browser-first page has no data until its first browser creates it');
   const prepared=await jsonFile(join(app,'.tendriller/pages',created.id,'prepared.json')),secondPrepared=await jsonFile(join(app,'.tendriller/pages',journal.id,'prepared.json'));
   assert.equal(prepared.publisherKey,secondPrepared.publisherKey,'Every page uses the SAME registered workspace signer, never per-page signing keys');
@@ -523,41 +523,9 @@ try {
   passed('the second browser holds the first browser\'s write, which the page log service settled');
   const selectedOperation = await page.evaluate(async id => { const operation = await window.tendril.application.backend.operations.get(id); return operation ? operation.inspect() : null; }, originalOperation);
   assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, retained: selectedOperation.retained.length, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };
-  if (!values['history-admission']) {
-    // The page's log service settles every write: the final wait resolves with the settled outcome
-    const settled = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).finalized()).outcome, originalOperation);
-    assert.equal(settled, 'accepted'); passed('the page log settles the browser\'s write: its final wait resolves with the settled outcome');
-  } else {
-    checkpoint('exercise optional member-quorum history admission from the browser, with no native process');
-    // History checks live in ⋯ → History checks (#/system/history); the exact milliseconds sit in a collapsed field.
-    await page.evaluate(() => { location.hash = '#/system/history'; });
-    const controls = page.locator('[data-finality=close]');
-    await controls.waitFor({ timeout: 30_000 });
-    await controls.evaluate(node => { for (let parent = node.parentElement; parent; parent = parent.parentElement) if (parent.tagName === 'DETAILS') parent.open = true; });
-    const through = String(Date.now());
-    await page.locator('[data-finality=through]').fill(through); await page.locator('[data-finality=consent]').check(); await controls.click();
-    await expect(page.locator('[data-finality=status]')).toContainText(`Created checkpoint through ${through}.`, { timeout: 30_000 });
-    await expect.poll(() => page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()).finalized, originalOperation), { timeout: 30_000 }).toBe(true);
-    const excluded = await page.evaluate(async timestamp => {
-      const operation = await window.tendril.application.backend.submit({ operationId: 'explicit-late-behind-frontier', authorTimeMs: Number(timestamp),
-        updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'late-excluded', text: 'keep this original signed intent'  } } }] });
-      return { opId: operation.id, operationId: operation.operationId };
-    }, through);
-    await expect.poll(() => page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()).excluded, excluded.operationId), { timeout: 30_000 }).toBe(true);
-    const original = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()), excluded.operationId);
-    assert.equal(original.stored, true); assert.equal(original.authorTimestampMs, through); assert.equal(original.opId, excluded.opId);
-    const retried = await page.evaluate(async id => (await window.tendril.application.backend.operations.retry(id)).inspect(), excluded.operationId);
-    assert.equal(retried.opId, excluded.opId); assert.equal(retried.authorTimestampMs, through); assert.equal(retried.excluded, true);
-    const finalRevision = await page.evaluate(async () => { const view = await window.tendril.application.backend.readView({ view: 'final' }); try { return view.revision; } finally { await view.release(); } });
-    assert.equal(finalRevision.view, 'final');
-    // A late operation authored by other code is visible through the same receipt as the person's own notes.
-    await page.goto(new URL('#/notes/late-excluded',page.url()).href);await expect(page.locator('#detail-text')).toContainText('isn’t in the notebook right now');await page.keyboard.press('Escape');
-    await second.page.goto(new URL('#/notes/'+encodeURIComponent(await second.page.locator('#notes a.ds-item').filter({hasText:'first durable note'}).first().getAttribute('data-ds-item')),second.page.url()).href);
-    await expect(second.page.locator('#receipt [data-step="final"][data-done="true"]')).toBeVisible({timeout:30000});
-    await screenshot(page,'desktop-finality-excluded');report.finality_transport=await transportCounters();
-    report.browser_finality = { provider: 'owner-browser', nativeProcess: false, closedThroughMs: through, finalizedOriginal: true, excludedOriginalRetained: true, excludedNoteAbsentFromNotebook:true, secondBrowserFinalityVisible:true, excludedOperation:{...excluded,authorTimestampMs:original.authorTimestampMs}, qualifiedComposition: !values.diagnostic };
-    passed('actual browser closure/proofs, final read and explicit late exclusion with unchanged original bytes/time/ID');
-  }
+  // The page's log service settles every write: the final wait resolves with the settled outcome
+  const settled = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).finalized()).outcome, originalOperation);
+  assert.equal(settled, 'accepted'); passed('the page log settles the browser\'s write: its final wait resolves with the settled outcome');
   await screenshot(second.page, 'phone-after');
   assert.equal(await second.page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, '320px must not horizontally scroll');
   await second.page.reload(); await expect(saveButton(second.page)).toBeEnabled({ timeout: 60_000 }); await expect(second.page.locator('#public-key')).toHaveValue(secondKey);

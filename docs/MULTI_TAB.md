@@ -18,6 +18,9 @@ no role there is nothing to hand over, so there is no paused state to get stuck 
 
 ## Identity: one device key, one instance per tab
 
+Peer links between page sessions are not on the page log yet; the per-tab network address below
+applies to the host's peer primitives (discovery, invitations, relay), which page data does not use.
+
 All tabs of a profile share the device signing key and store (`storageId`), as before. Each
 participation controller draws a random **instance** id at start (`crypto.randomUUID()`, never
 persisted). A tab's place on the network is its **address**, `identity` plus `instance`:
