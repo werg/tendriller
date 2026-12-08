@@ -26,7 +26,7 @@ Rather than inventing parallel mechanisms, this design connects primitives that 
 | Capability | Existing Primitive | Where |
 |---|---|---|
 | Lossless Git commits, trees, refs, and `upstreamUrl` | `chronolog/source` (`createSourceRepo`, `git-remote-tendril`) | `contract/source.mjs`, `docs/SELF_HOSTED_SOURCE.md` |
-| Fork lineage (`parentLogId`, clean/state/follow) | `forkPage`, `followParent` | `session/forks.mjs`, `docs/PAGE_FORKS.md` |
+| Fork lineage (`parentLogId`, clean/state) | `captureForkSeed`, `seedForkLog` | `session/log-forks.mjs`, `docs/PAGE_FORKS.md` |
 | Attested build derivations & reusable outputs | `chronolog-drv/v2`, `$builders`, `chronolog-tree/v1` | `chronolog/docs/DERIVATIONS.md`, `/_tendril/cas/*` |
 | Reducer graph inspection & seal checks | `planReducerSync`, `dryRunReducerUpgrade`, `$seals` | `chronolog/docs/TEMPLATES.md` |
 | Private encrypted releases (in-browser Worker) | `preparePrivateRelease`, `publishPrivateRelease` | `session/private-publication.mjs` |

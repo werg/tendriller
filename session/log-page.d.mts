@@ -45,6 +45,10 @@ export interface OpenLogPageOptions {
   /** The app's definition, stated to the host for hosted MCP by the owner's device or a managing agent. */
   readonly definition?: unknown;
   readonly stateDefinition?: (body: { readonly definition: unknown }) => Promise<unknown>;
+  /** Declared key groups (`tendril.json` "groups"), fixed when the log is created. */
+  readonly groups?: Readonly<Record<string, unknown>>;
+  /** A copy of another page: its seed (session/log-forks.mjs), asked for once, before the log is created. */
+  readonly forkSeed?: (context: { readonly identity: { readonly publicKeyHex: string; readonly wrapPublicKey: Uint8Array; readonly wrapSecretKey: Uint8Array } }) => Promise<import('./log-forks.mjs').ForkSeed | null>;
 }
 
 export interface OpenedLogPage {

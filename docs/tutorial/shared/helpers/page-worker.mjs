@@ -8,6 +8,8 @@ import { isReducerWorkerScope } from '@chronolog/peer-session/worker';
 import { IndexedDbBytesStore, QuickJsSandbox, createSqliteCasDriver, perfCounters } from '@chronolog/peer-session/log-service';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
+import { forkExtensions } from '@tendriller/core/log-forks';
+import { receiveForkSeed } from '@tendriller/core/browser-forks';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
@@ -122,6 +124,8 @@ export function servePageWorker({
               privateLog: configuration.privateLog !== false,
               sandbox,
               ...(definition ? { definition } : {}),
+              // A copy of another page: its data arrives from the source page's tab
+              ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration, identity, signal: openSignal }) } : {}),
               signal: openSignal,
             }));
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });
@@ -131,7 +135,9 @@ export function servePageWorker({
             // The owner's device gives newly granted agents their role (and an agent that
             // prepared the page, the owner's account its own)
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
-            const owned = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
+            const forks = forkExtensions(opened.app, { configuration, sqliteDriver });
+            const owned = { ...page, methods: { ...page.methods, ...forks.methods }, access: { ...page.access, ...forks.access } };
             // A template's own owner methods (Home's recovery), beside the page's
             const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration }) : null;
             return {

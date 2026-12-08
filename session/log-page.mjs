@@ -16,6 +16,7 @@ import {
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
+import { seedForkLog } from './log-forks.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -233,7 +234,7 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail,
-  groups: givenGroups,
+  groups: givenGroups, forkSeed,
 } = {}) {
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
@@ -259,7 +260,7 @@ export async function openLogPage({
   const identity = givenIdentity
     ? (page.accountId && givenIdentity.accountId !== page.accountId ? { ...givenIdentity, accountId: page.accountId } : givenIdentity)
     : await deviceLogIdentity(store, { accountId: page.accountId ?? undefined });
-  let genesis, created = false, joined = false;
+  let genesis, created = false, joined = false, seed = null;
   if (offlineGenesis) {
     genesis = offlineGenesis;
   } else if (page.logId) {
@@ -271,6 +272,8 @@ export async function openLogPage({
     }
   } else {
     if (page.role !== 'owner' && page.mayCreate !== true) throw Object.assign(Error('This page has no log yet; its owner opens it first'), { code: 'PAGE_LOG_MISSING' });
+    // A copy of another page (session/log-forks.mjs): its data arrives before the log exists
+    seed = forkSeed ? await forkSeed({ identity }) : null;
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
     const groupIds = Object.fromEntries(Object.keys(groups).map(label => [label, bytesHex(crypto.getRandomValues(new Uint8Array(32)))]));
     const policies = Object.values(groups).map(decl => ({ relation: 'group_policy', group: groupIds[decl.label], policy: logGroupPolicy(decl) }));
@@ -323,7 +326,10 @@ export async function openLogPage({
       joined = app.isMember();
     }
     const bindTopics = async () => { if (app.can('bind')) await bindPageTopics(app, { cas: app.cas, imports, topics }); };
+    // Seed a copy (or finish seeding one) before the app's own programs are bound
+    const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports }) : null;
     await bindTopics();
+    await seeding?.finish?.();
     if (page.agents) await syncAgentRoles(app, page.agents, page.hosted);
     if (page.owner) await syncOwnerRole(app, page.owner);
     if (definition && (page.role === 'owner' || page.role === 'agent')) {

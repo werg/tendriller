@@ -1,7 +1,7 @@
-// Executors and heal check of the fork and merge actions (forks-actions.mjs), all through the agent
-// program's CLI: `page fork`, `forks enable|include`, `page merge [--dry-run]`, commands and queries.
+// Executors and heal check of the fork actions (forks-actions.mjs), all through the agent
+// program's CLI: `page fork` (an independent copy), commands and queries.
 import { EXECUTORS, poll, readAgentRows, sample } from './driver.mjs';
-import { checkDerivedRelease, checkForkBootstrap, checkMerge, requiredForkNotes } from './forks-actions.mjs';
+import { checkDerivedRelease, checkForkBootstrap, requiredForkNotes } from './forks-actions.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tokenOf } from './text.mjs';
@@ -12,27 +12,21 @@ const failure = error => String(error?.stderr || error?.message || error).slice(
 export const FORK_EXECUTORS = {
   async 'fork.create'(world, runtime, params) {
     runtime.forks ??= new Map();
-    // Forks enabled once on the parent (idempotent per operation ID).
-    await world.tendril(['--page', params.parent, 'forks', 'enable', '--operation', `chaos-forks-${params.parent}`, '--wait', 'materialized'], { timeoutMs: 60_000 })
-      .catch(error => { if (!/already|enabled/i.test(failure(error))) throw error; });
     const parentTokens = tokensOf(await readAgentRows(world, params.parent));
     const started = Date.now();
     let forked;
     try {
-      forked = await world.tendril(['page', 'fork', params.parent, params.slug, '--announce', '--no-publish', ...(params.mode === 'open' ? ['--follow-parent'] : [])], { timeoutMs: 180_000 });
+      forked = await world.tendril(['page', 'fork', params.parent, params.slug, '--no-publish'], { timeoutMs: 180_000 });
     } catch (error) {
       const message = failure(error);
-      return { error: message, violations: checkForkBootstrap({ fork: params.slug, error: /PAGE_FORK|history|excluded|dependency/i.test(message) ? message : null, forkTokens: [], parentTokens }) };
+      return { error: message, violations: checkForkBootstrap({ fork: params.slug, error: /PAGE_FORK|fork_/i.test(message) ? message : null, forkTokens: [], parentTokens }) };
     }
     sample(runtime, 'fork.create', Date.now() - started);
-    // The parent includes the announced fork so its operations may merge back.
-    const included = await world.tendril(['--page', params.parent, 'forks', 'include', forked.logId, '--operation', `chaos-include-${params.slug}`, '--wait', 'materialized'], { timeoutMs: 60_000 })
-      .then(reply => reply.materialized?.outcome ?? 'unknown', error => `error: ${failure(error).slice(-300)}`);
-    runtime.forks.set(params.slug, { logId: forked.logId, parent: params.parent });
-    // The running agent program opens the initialized fork by itself.
+    runtime.forks.set(params.slug, { parent: params.parent });
+    // The running agent program opens the copy, creating its log from the sealed copy
     const opened = await poll(() => readAgentRows(world, params.slug), rows => Array.isArray(rows), { timeoutMs: 90_000, intervalMs: 2_000 });
     const forkTokens = opened.ok ? tokensOf(opened.value) : [];
-    return { logId: forked.logId, notice: forked.notice?.status ?? null, included, opened: opened.ok, forkNotes: forkTokens.length, parentNotes: parentTokens.length,
+    return { slug: forked.slug, opened: opened.ok, forkNotes: forkTokens.length, parentNotes: parentTokens.length,
       violations: checkForkBootstrap({ fork: params.slug, error: opened.ok ? null : `the fork never answered a query: ${JSON.stringify(opened.value).slice(0, 300)}`, forkTokens, parentTokens }) };
   },
 
@@ -42,33 +36,6 @@ export const FORK_EXECUTORS = {
         '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });
       return { outcome: reply.materialized?.outcome ?? null, operationId: reply.operationId ?? params.operation };
     } catch (error) { return { uncertain: true, error: failure(error) }; }
-  },
-
-  async 'fork.merge'(world, runtime, params, model) {
-    const notes = requiredForkNotes(model, params.slug);
-    if (params.mode === 'closed') {
-      // A private fork's history must not enter the public parent.
-      const refused = await world.tendril(['page', 'merge', params.slug, params.parent, '--operation', `chaos-merge-${params.slug}-${params.seq}`], { timeoutMs: 120_000 })
-        .then(reply => ({ merged: reply }), error => ({ code: /"code":"([A-Z_a-z]+)"/.exec(failure(error))?.[1] ?? failure(error).slice(-200) }));
-      const parent = new Set(tokensOf(await readAgentRows(world, params.parent)));
-      const leaked = notes.map(note => note.token).filter(token => parent.has(token));
-      return { refused: refused.code ?? null, violations: refused.merged || leaked.length ? [{ invariant: 'merge-matches-model', fork: params.slug,
-        detail: 'a closed fork\'s history entered the public parent', leaked, result: refused.merged ? JSON.stringify(refused.merged).slice(0, 300) : null }] : [] };
-    }
-    const preview = await world.tendril(['page', 'merge', params.slug, params.parent, '--dry-run'], { timeoutMs: 120_000 });
-    // Fork bookkeeping operations (`fork-key-…`) are the branch's own, not application writes.
-    const previewed = (preview.operations ?? []).map(row => row.operationId).filter(id => !String(id).startsWith('fork-'));
-    if (!previewed.length) return { previewed: 0, violations: checkMerge({ fork: params.slug, expected: notes.map(note => note.operationId), previewed }) };
-    const started = Date.now();
-    const merged = await world.tendril(['page', 'merge', params.slug, params.parent, '--operation', `chaos-merge-${params.slug}-${params.seq}`], { timeoutMs: 180_000 });
-    const outcomes = Object.groupBy(merged.result ?? [], item => item.outcome ?? 'unknown');
-    const want = notes.map(note => note.token);
-    const shown = await poll(async () => new Set(tokensOf(await readAgentRows(world, params.parent))), have => want.every(token => have.has(token)), { timeoutMs: 60_000, intervalMs: 2_000 });
-    if (shown.ok) sample(runtime, 'fork.merge', Date.now() - started);
-    const missingAfter = shown.value instanceof Set ? want.filter(token => !shown.value.has(token)) : want;
-    return { previewed: previewed.length, simulation: preview.preview?.simulation?.ok ?? null, outcomes: Object.fromEntries(Object.entries(outcomes).map(([key, list]) => [key, list.length])),
-      mergedTokens: want.filter(token => !missingAfter.includes(token)),
-      violations: checkMerge({ fork: params.slug, expected: notes.map(note => note.operationId), previewed, missingAfter }) };
   },
 
   async 'source.publish'(world, runtime, params) {

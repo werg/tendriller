@@ -45,10 +45,8 @@ Workspace (one agent credential and signing key for many pages):
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
   workspace default [DIR] [--clear]                                                Get, set or clear the user-level default workspace used by per-repo tendril session commands
   page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME]  Create a page (granted to this agent) and its pages/<slug>/ folder
-  page fork <source> <new-slug> [--name TITLE] [--clean | --follow-parent [--keep-parent-writers]] [--announce] [--no-publish]
-      Fork current state and app code into a new page with its own keys and owner policy
-  page merge <source> <target> [--operations HASH,HASH] [--dry-run] --operation ID
-      Review or import a bounded set of original signed application operations
+  page fork <source> <new-slug> [--name TITLE] [--clean] [--no-publish]
+      Copy the app and the data the source page's owner can read (or none, --clean) into a new independent page
   page new [<slug>] --template NAME [--preset PRESET] [--param KEY=VALUE]... [--params JSON] [--agent-session ID] [--no-publish]
        [--authority …|--admission-schedule …|--seals …|--signal-policy …|--fuel …|--owner-grant …|--paranoid|--no-paranoid]
                                         Create, initialize, build and publish a page from templates/NAME in one call;
@@ -189,8 +187,6 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
                                                Inspect/audit $seals, irreversibly freeze reducers/paths, or install/tighten $seals.specs verification gates
   simulate <topic> <json> | simulate <updates-json-array>   Dry-run against the current state without signing
   blueprint export [out.json] [--title TEXT] [--no-schema]
-  forks [status|enable|include|close|select] [LOG_HASH] [--operations HASH,HASH] --operation ID
-      Inspect lineage, enable fork admission, or grant/revoke imports on --page
   definition | publication | publication-history | publication-operation <id> | publication-recover <rev|opId> [dir] | publication-rollback <rev|opId> --operation ID
   content put <file> [--visibility public|private] [--no-dedup] [--type mime] | content get <hash|ref-json> [out]
   publish <directory> [--operation ID] [--entry index.html]
@@ -586,27 +582,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       }
       return null;
     };
-    const resolveForkRemotes = async session => {
-      try {
-        const { describePageForks } = await import('@tendriller/core/forks');
-        const info = await describePageForks(session);
-        const byLogId = new Map();
-        for (const p of await workspace.pages()) {
-          const rec = await workspace.page(p.slug).catch(() => null);
-          if (rec?.page_url) byLogId.set(rec.id, { slug: p.slug, url: rec.page_url });
-          try {
-            const forkMeta = JSON.parse(await readFile(join(workspace.root, 'pages', p.slug, 'fork.json'), 'utf8'));
-            if (forkMeta?.logId && rec?.page_url) byLogId.set(forkMeta.logId, { slug: p.slug, url: rec.page_url });
-          } catch { /* optional */ }
-        }
-        const remotes = [];
-        for (const b of info?.forks ?? []) {
-          const match = byLogId.get(b.logId);
-          if (match && match.slug !== slug) remotes.push({ name: `fork-${match.slug}`, url: match.url });
-        }
-        return remotes;
-      } catch { return []; }
-    };
+    // Copies announced on their parent are not on the page log yet
+    const resolveForkRemotes = async () => [];
     const defaultCommitAuthor = () => {
       try {
         const name = execFileSync('git', ['config', '--get', 'user.name'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();

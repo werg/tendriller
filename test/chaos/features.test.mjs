@@ -9,7 +9,7 @@ import { INVARIANTS } from './invariants.mjs';
 import { checkCoveredDownloads, coveredSegments, summarizeManifest } from './history-actions.mjs';
 import { checkClosedExcluded, closedOpenNotes, compareTokenSets, requiredOpenNotes } from './open-actions.mjs';
 import { checkCpuBudgetReply, checkMcpRead } from './hosted-actions.mjs';
-import { checkDerivedRelease, checkForkBootstrap, checkMerge, requiredForkNotes } from './forks-actions.mjs';
+import { checkDerivedRelease, checkForkBootstrap, requiredForkNotes } from './forks-actions.mjs';
 
 /** Plan `steps` actions of a preset against a model, applying each with plausible results; asserts eligibility. */
 function plan(preset, seed, { steps = 150, open = [], browsers = 6, accounts = false } = {}) {
@@ -125,10 +125,10 @@ test('the hosted preset connects once, then writes and reads; MCP reads and CPU-
   for (const name of ['mcp-reads-consistent', 'mcp-converges', 'hosted-cpu-budget-clean', 'open-peers-agree', 'open-member-writes-kept', 'open-readiness-settles', 'closed-anon-excluded']) assert.ok(INVARIANTS[name], name);
 });
 
-test('the forks preset forks the open page at most twice, edits forks and merges them back', () => {
+test('the forks preset copies the open page at most twice and edits the copies', () => {
   const { model, out } = plan('forks', 3, { open: ['square'] });
   const kinds = new Set(out.map(entry => entry.name));
-  for (const name of ['fork.create', 'fork.edit', 'fork.merge']) assert.ok(kinds.has(name), name);
+  for (const name of ['fork.create', 'fork.edit']) assert.ok(kinds.has(name), name);
   assert.deepEqual(model.forks.map(fork => fork.slug), ['fork0', 'fork1']);
   assert.ok(requiredForkNotes(model, 'fork0').length > 0);
 
@@ -136,15 +136,6 @@ test('the forks preset forks the open page at most twice, edits forks and merges
   applyEntry(fresh, { name: 'fork.create', params: { parent: 'square', slug: 'fork0' } });
   assert.equal(paramsStillValid(fresh, { name: 'fork.create', params: { parent: 'square', slug: 'fork0' } }), false);
   applyEntry(fresh, { name: 'fork.edit', params: { slug: 'fork0', n: 0, token: 'chaos-f-0', text: 'chaos-f-0', operation: 'e0' } }, { outcome: 'accepted', operationId: 'e0' });
-  applyEntry(fresh, { name: 'fork.merge', params: { slug: 'fork0', parent: 'square', seq: 0 } }, { mergedTokens: ['chaos-f-0'] });
-  assert.deepEqual(requiredOpenNotes(fresh, 'square').map(note => [note.token, note.origin]), [['chaos-f-0', 'merge']]);
-  // Merging again adds nothing twice.
-  applyEntry(fresh, { name: 'fork.merge', params: { slug: 'fork0', parent: 'square', seq: 1 } }, { mergedTokens: ['chaos-f-0'] });
-  assert.equal(requiredOpenNotes(fresh, 'square').length, 1);
-
-  assert.deepEqual(checkMerge({ fork: 'fork0', expected: ['e0', 'e1'], previewed: ['e1', 'e0'] }), []);
-  assert.deepEqual(checkMerge({ fork: 'fork0', expected: ['e0'], previewed: ['e0', 'p9'], missingAfter: ['chaos-f-0'] }).map(item => item.detail),
-    ['preview selection differs from the fork\'s own writes', 'the parent lacks merged notes']);
   assert.deepEqual(checkForkBootstrap({ fork: 'fork0', forkTokens: ['a'], parentTokens: ['a', 'b'] }), []);
   assert.equal(checkForkBootstrap({ fork: 'fork0', forkTokens: ['c'], parentTokens: ['a'] })[0].detail, 'the fork holds notes its parent did not');
   assert.equal(checkForkBootstrap({ fork: 'fork0', error: 'PAGE_FORK_CONTROL_DEPENDENCY_UNKNOWN', forkTokens: [], parentTokens: [] })[0].invariant, 'fork-bootstrap');

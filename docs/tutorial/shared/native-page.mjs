@@ -11,6 +11,7 @@ import { createLogIdentity, createSqliteCasDriver, decodeLogWire, encodeLogWire,
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
 import { openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
+import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
 import { pageSession } from '@tendriller/core/page-session';
 import { createHash } from 'node:crypto';
 
@@ -25,7 +26,7 @@ function attachAccess(policy) {
 }
 
 /** The agent's log identity: its one shared signing key and wrap key, on every page. */
-async function agentLogIdentity(context) {
+export async function agentLogIdentity(context) {
   const signingSeed = await exportSigningPrivateKey(context.signer.privateKey);
   try {
     return createLogIdentity({ signingSeed, wrapSeed: Uint8Array.from(context.wrapKey.privateKey) });
@@ -116,9 +117,12 @@ export function publicationControl(context, definition) {
 export async function openNativePage(context, { definition, imports, topics, privateLog, groups } = {}) {
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
-  let opened;
+  let opened, sqliteDriver;
   try {
     const identity = await agentLogIdentity(context);
+    sqliteDriver = await createSqliteCasDriver();
+    // A copy of another page (`tendril page fork`): the source sealed its data to this agent
+    const kept = context.readPrivate ? await context.readPrivate('fork-seed.json', true).catch(() => null) : null;
     opened = await openLogPage({
       base: new URL(context.page.pageUrl.endsWith('/') ? context.page.pageUrl : `${context.page.pageUrl}/`).href,
       store,
@@ -127,7 +131,8 @@ export async function openNativePage(context, { definition, imports, topics, pri
       ...(groups ? { groups } : {}),
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
-      sqliteDriver: await createSqliteCasDriver(),
+      sqliteDriver,
+      ...(kept?.sealed ? { forkSeed: () => openForkSeed({ ...kept.sealed, ct: hexToBytes(kept.sealed.ct) }, identity, kept.context) } : {}),
       signal: context.signal,
       ...(definition ? { definition } : {}),
       ...agentPageRoutes(context),
@@ -142,7 +147,9 @@ export async function openNativePage(context, { definition, imports, topics, pri
   const stopRoles = watchAccountRoles(app, opened.refreshRoles, {
     onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
   });
-  const extensions = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
+  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
+  const forks = forkExtensions(app, { sqliteDriver });
+  const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods }, access: { ...owned.access, ...forks.access } };
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys
   const reported = new Set();
   const stopNotices = extensions.subscribe(({ state }) => {

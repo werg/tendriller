@@ -3,19 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { copyForkSource, selectedOperationIds } from '../lib/page-forks.mjs';
-import { runSessionCommand } from '../lib/session.mjs';
+import { copyForkSource, mergeWorkspacePages } from '../lib/page-forks.mjs';
 import { parseArgs } from '../lib/args.mjs';
 
-test('fork flags are boolean and exact merge selections are validated and deduplicated', () => {
-  const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--follow-parent', '--announce', '--no-publish']);
+test('fork flags are boolean; merges are not on the page log yet', async () => {
+  const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--clean', '--no-publish']);
   assert.deepEqual(parsed.args, ['fork', 'notes', 'experiment']);
-  assert.deepEqual(parsed.flags, { 'follow-parent': true, announce: true, 'no-publish': true });
-  assert.deepEqual(parseArgs(['page', 'fork', 'notes', 'fresh', '--clean']).flags, { clean: true });
-  const hash = 'ab'.repeat(32);
-  assert.deepEqual(selectedOperationIds(`${hash},${hash}`), [hash]);
-  assert.throws(() => selectedOperationIds(''), { code: 'invalid_branch_selection' });
-  assert.throws(() => selectedOperationIds('not-a-hash'), { code: 'invalid_branch_selection' });
+  assert.deepEqual(parsed.flags, { clean: true, 'no-publish': true });
+  await assert.rejects(mergeWorkspacePages({}, { source: 'a', target: 'b' }), { code: 'fork_merge_unported' });
 });
 
 test('source copying excludes private stores/builds, retries exact files and refuses to overwrite edited code', async () => {
@@ -49,55 +44,4 @@ test('source copying refuses symlinks instead of following them into another wor
     await symlink(join(root, 'private.json'), join(root, 'pages', 'notes', 'secrets.json'));
     await assert.rejects(copyForkSource({ root }, 'notes', 'experiment', {}), { code: 'fork_source_symlink' });
   } finally { await rm(root, { recursive: true, force: true }); }
-});
-
-test('merge previews the real atomic outcome and retries its retained selection without importing later source edits', async () => {
-  const { createApplicationSession, createLogGenesis, openApplicationDevice } = await import('@chronolog/peer-session');
-  const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
-  const { mergeWorkspacePages } = await import('../lib/page-forks.mjs');
-  const root = await mkdtemp(join(tmpdir(), 'tendril-merge-retained-'));
-  const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const genesis = await createLogGenesis({ creator: { publicKey: owner.identity.publicKey }, privateLog: false, enableForks: true,
-    imports: { '@test/counter': 'export default { reduce(s, tx) { return { ok: true, state: (s || 0) + tx.payload.add }; } };' },
-    topics: { counter: { module: '@test/counter', initialState: 0 } } });
-  const target = await createApplicationSession({ device: owner, genesis: genesis.genesisBytes, casNodes: genesis.casNodes });
-  let source;
-  try {
-    const branch = await target.fork();
-    const sourceDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true, managedSigner: owner.identity });
-    source = await createApplicationSession({ device: sourceDevice, genesis: branch.genesisBytes, casNodes: branch.casNodes });
-    const put = async (add, operationId) => (await source.submit({ operationId, updates: [{ topic: 'counter', input: { add } }], awaitMaterialized: true }));
-    const one = await put(1, 'one'), two = await put(2, 'two');
-    assert.equal((await (await target.registerFork({ genesisBytes: branch.genesisBytes })).materialized()).outcome, 'accepted');
-    const pages = { source: { id: 'source-page', slug: 'source' }, target: { id: 'target-page', slug: 'target' } };
-    const workspace = { paths: { secret: join(root, 'private') }, async page(ref) { return pages[ref]; } };
-    const attaches = [];
-    const attach = async slug => { attaches.push(slug); return { session: slug === 'source' ? source : target, async detach() {} }; };
-    const factsBefore = await target.exportFacts();
-    const denied = await mergeWorkspacePages(workspace, 'source', 'target', { dryRun: true, attach });
-    // A dry run writes no operation, envelope or retained intent.
-    const factsAfter = await target.exportFacts();
-    assert.equal(factsAfter.publicOps.length, factsBefore.publicOps.length);
-    assert.equal(factsAfter.encryptedEnvelopes.length, factsBefore.encryptedEnvelopes.length);
-    await assert.rejects(readFile(join(root, 'private', 'merge-intents')), { code: 'ENOENT' });
-    assert.equal(denied.preview.simulation.ok, false);
-    assert.equal(target.topic('counter'), 0);
-    assert.equal((await (await target.setForkStatus({ action: 'include', logId: source.logId })).materialized()).outcome, 'accepted');
-    const reviewed = await mergeWorkspacePages(workspace, 'source', 'target', { dryRun: true, attach });
-    assert.equal(reviewed.preview.simulation.ok, true, JSON.stringify(reviewed.preview.simulation));
-    assert(reviewed.preview.simulation.changedTopics.includes('counter'));
-    assert.equal(target.topic('counter'), 0);
-    const merged = await mergeWorkspacePages(workspace, 'source', 'target', { operationId: 'same-selection', attach });
-    assert.equal(merged.atomic, true);
-    assert.deepEqual(merged.result.map(row => row.sourceOpId).sort(), [one.id, two.id].sort());
-    assert.equal(new Set(merged.result.map(row => row.opId)).size, 1);
-    assert(merged.result.every(row => row.outcome === 'accepted'));
-    assert.equal(target.topic('counter'), 3);
-    await put(10, 'later-source-edit');
-    attaches.length = 0;
-    const retried = await mergeWorkspacePages(workspace, 'source', 'target', { operationId: 'same-selection', attach });
-    assert.deepEqual(retried.result, merged.result);
-    assert.deepEqual(attaches, ['target']);
-    assert.equal(target.topic('counter'), 3);
-  } finally { await source?.close(); await target.close(); await rm(root, { recursive: true, force: true }); }
 });

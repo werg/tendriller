@@ -220,7 +220,20 @@ Each lands green and committed; the exit test names what proves it.
   `link|unlink`), and hands it to that origin only, in a pop-up the page opened; the page's
   administrator enrolls the keyring, and a waiting device of the account unlocks with it ("Open
   via Home"). The receive bridges, evidence exchange, controller grants and the dashboard's
-  responders are replaced (their modules and the `tendril home link|rotate` CLI still to remove).
+  responders are removed, and `tendril home link|rotate` sends agents to the browser (agents never
+  hold Home's access group).
+- 2026-12-08, page forks on the log as independent copies (`session/log-forks.mjs`). The source
+  device captures each topic it can read (JSON state as is; a SQLite topic as its schema and rows;
+  topics of groups it does not hold start empty; attachments are refused), seals it to the target
+  device's ML-KEM key, and the target creates the copy's log: it binds each topic to the seed
+  program `tendriller/fork-seed`, writes one encrypted `seed` command (the data never enters the
+  public authority facts, unlike a binding's `initialState`), then binds the app's programs, which
+  keep the state. The browser panel (`browser-forks.mjs`, `forks-view.mjs`), the starter bar, the
+  host's allocation (`POST _tendril/forks`, now reading the page's log) and `tendril page fork`
+  (sealed to the agent; the agent seeds the copy when it first opens it) use it. Copies that follow
+  their parent (`mode: 'open'`, refused with `fork_follow_unported`), announcements on the parent,
+  and merges (`page merge`, `forks …`) are not on the log; the old `session/forks.mjs`, its fork
+  registry and its tests are removed.
 - 2026-12-08, declared groups on the log (Chronolog `63090a9`). `tendril.json` "groups" become
   genesis domains `g-<label>` under their own key groups, with a `group_policy` per group in the
   creator's first fact (`session/log-groups.mjs` maps member selectors). Members deliver a group
@@ -298,10 +311,10 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
 `app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
 Not yet on the log (each is a next step, none is dropped): `admission.quarantine`,
-home unlock/sharing and recovery, row-level private groups (`session.groups.seal`), branch read policies and per-participant
+row-level private groups (`session.groups.seal`), branch read policies and per-participant
 branch delivery (the host still resolves `P` and `~branch` from control state; the log has
 `release` and `route` registers but no branch read policy),
-forks (`forkInfo`, `enableForks`, merges), private publications, source publication (`tendril source
+copies that follow their parent, fork announcements and merges, private publications, source publication (`tendril source
 publish`: it reads `$keys`/`$reducers`/`$publications` and the owner's raw CAS), re-seeding a page
 whose host copy was deleted (`tendril page restore`),
 `connectedPeers` (always 0: the service is the only peer), private-label modules.
@@ -312,9 +325,8 @@ yet (`page_setting_unported`: groups, ownerGrant, authority, seals, consensus, p
 
 ## Next, in order
 
-1. Milestone 3 surface still to port: declared groups
-   (subset-private labels), forks/simulate/forkSql (`LogSession.fork`), publications, private-label
-   modules, the admission settings listed above.
+1. Milestone 3 surface still to port: copies that follow their parent and merges (cross-log
+   imports), `forkSql`, publications, private-label modules, `admission.quarantine`.
 2. Milestone 2: releases/routes/read rules, guardians and recovery, scopes and caveats, retention,
    path seals, fork notices, builder claims as Datalog relations with preset rules.
 3. Milestone 4 then 5: page DO serves its log/content/releases from `LogService` only; Tendriller's
