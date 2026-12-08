@@ -8,11 +8,11 @@ export async function configureHomeAuthority(configuration, {document: doc=globa
   if (setup.kind!=='organization') return;
   const base=new URL(configuration.page_url ?? globalThis.location.href);
   if (!base.pathname.endsWith('/')) base.pathname+='/';
-  const response=await fetcher(new URL('_tendril/application?bootstrap=1',base),{credentials:'same-origin',cache:'no-store'});
+  // The page log names its id once its first owner device opened it: setup is asked only before
+  const response=await fetcher(new URL('_tendril/log/page',base),{credentials:'same-origin',cache:'no-store'});
   if (!response.ok) throw new Error('Could not verify organization Home setup.');
-  const metadata=await response.json();
-  if (metadata.homeSetup?.scope!==setup.scope || metadata.homeSetup?.applicationId!==setup.applicationId) throw new Error('Organization Home setup scope changed.');
-  if (metadata.genesis!==null) return;
+  const page=await response.json();
+  if (page.logId!==null) return;
   const bootEl = doc.getElementById?.('boot');
   const prevBootDisplay = bootEl?.style?.display;
   if (bootEl?.style) bootEl.style.display = 'none';

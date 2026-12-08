@@ -10,7 +10,7 @@
  * - Every downloaded release asset is SHA-256 verified before signing or publishing.
  * - Paranoid pages NEVER register host watches or consume host hints (direct polling only).
  */
-import { replayUpstreamRelease, bindUpstreamDescriptor, assertUpstreamApplicable } from './upstream-proof.mjs';
+import { bindUpstreamDescriptor, assertUpstreamApplicable } from './upstream-proof.mjs';
 import { createCrossLogWatcher } from '@chronolog/peer-session/browser';
 import { preparePublication, publicationFileHash } from './publication.mjs';
 import { createSourceRepo, redactGitRemoteUrl } from '../contract/source.mjs';
@@ -114,9 +114,9 @@ export async function resolveConfiguredUpstream(session, { upstream = null, conf
 }
 
 /**
- * Fetch an upstream template's current release descriptor.
- * Supports both `openRead` Tendril upstreams (`_tendril/application?bootstrap=1`)
- * and host-seeded `tendriller-home-bundle/v1` manifests.
+ * Fetch an upstream template's current release descriptor: a host-seeded
+ * `tendriller-home-bundle/v1` manifest. A Tendril page upstream (`kind: 'tendril'`) is refused
+ * (`UPSTREAM_TENDRIL_UNPORTED`) until a page log can be read anonymously.
  */
 export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.fetch, signal } = {}) {
   if (!upstream) throw fail('UPSTREAM_REQUIRED', 'Upstream specification is required.');
@@ -159,35 +159,12 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
       changelog: Array.isArray(manifest.changelog) ? manifest.changelog.map(String) : [],
       verified: manifestVerified,
     };
-    return manifestVerified ? bindUpstreamDescriptor(descriptor, { source: upstream.logId, url: upstream.url, packets: [] }) : descriptor;
+    return manifestVerified ? bindUpstreamDescriptor(descriptor, { source: upstream.logId, url: upstream.url }) : descriptor;
   }
 
-  if (!upstream.logId) throw fail('UPSTREAM_SOURCE_PIN_REQUIRED', 'Pin the independently obtained source log ID before inspecting a Tendril release.');
-  const baseUrl = upstream.url.endsWith('/') ? upstream.url : `${upstream.url}/`;
-  const releaseUrl = new URL(`_tendril/upstream/release?branch=${encodeURIComponent(upstream.branch)}`, baseUrl).href;
-  const response = await fetcher(releaseUrl, { headers: { Accept: 'application/json' }, signal });
-  if (!response.ok) throw fail('UPSTREAM_HISTORY_REQUIRED', `The source did not provide replayable publication evidence (${response.status}).`);
-  const rel = JSON.parse(await boundedResponseText(response, 40 * 1024 * 1024));
-  if (rel.logId && rel.logId !== upstream.logId) throw fail('UPSTREAM_LOG_ID_MISMATCH', 'The source does not match the pinned log ID.');
-  if (rel.format !== 'tendriller-upstream-release/v1') throw fail('UPSTREAM_HISTORY_REQUIRED', 'A replayable publication descriptor is required.');
-  const replay = await replayUpstreamRelease(upstream, rel);
-  const { current, branch, topics } = replay;
-  const signer = current.author ?? current.claim?.signer ?? null;
-  if (upstream.trustedSigners.length > 0 && !upstream.trustedSigners.includes(signer)) throw fail('UPSTREAM_SIGNER_UNTRUSTED', 'The replayed publication does not match the target signer restriction.');
-  const distrusted = topics.$builders?.distrusted;
-  if (signer && (Array.isArray(distrusted) ? distrusted.includes(signer) : distrusted && Object.hasOwn(distrusted, signer))) throw fail('UPSTREAM_SIGNER_SANCTIONED', 'The publication signer is sanctioned by replayed source policy.');
-  const revision = branch.revision;
-  const assetVersion = Number.isSafeInteger(rel.servedVersion) && rel.servedVersion > 0 ? rel.servedVersion : revision;
-  const files = current.files.map(f => ({ path: f.path, type: f.type, size: f.size, hash: f.hash,
-    url: new URL(`_publications/${encodeURIComponent(String(assetVersion))}/${f.path}?raw=1`, baseUrl).href }));
-  return bindUpstreamDescriptor({ kind: 'tendril', logId: upstream.logId, branch: upstream.branch, revision,
-    version: current.version ?? null, sourceCommit: current.commitSha ?? null,
-    bundleHash: current.treeRoot ?? null, treeRoot: current.treeRoot ?? null,
-    derivation: current.derivation ?? null, signer, runtime: topics.$reducers?.runtime ?? null,
-    reducers: topics.$reducers, entry: current.entry, files,
-    changelog: Array.isArray(current.changelog) ? current.changelog.map(String) : (current.message ? [String(current.message)] : []),
-    verified: true,
-  }, { source: upstream.logId, url: upstream.url, packets: replay.packets });
+  // Another Tendril page's release is read from its own page log as an anonymous visitor, which
+  // the page log does not offer yet (anonymous public read)
+  throw fail('UPSTREAM_TENDRIL_UNPORTED', 'Following another Tendril page as an upstream reads its release from its page log, which is not available yet; use a pinned home-bundle manifest upstream.');
 }
 
 async function boundedResponseText(response, maximum) {
@@ -221,9 +198,7 @@ async function boundedResponseText(response, maximum) {
 export async function dryRunReducerUpgrade(session, remoteReducers, {
   localReducers = null,
   localSeals = null,
-  fetcher = globalThis.fetch,
   upstreamBaseUrl = null,
-  signal,
 } = {}) {
   const remoteTopics = remoteReducers?.topics && typeof remoteReducers.topics === 'object' ? remoteReducers.topics : null;
   const localTopics = localReducers?.topics && typeof localReducers.topics === 'object' ? localReducers.topics : null;
@@ -282,33 +257,8 @@ export async function dryRunReducerUpgrade(session, remoteReducers, {
     if (typeof ref === 'string' && ref.startsWith('cas:sha256-')) {
       const expectedHash = ref.slice('cas:sha256-'.length);
       if (upstreamBaseUrl) {
-        const casUrl = new URL(`_tendril/cas/${expectedHash}`, upstreamBaseUrl.endsWith('/') ? upstreamBaseUrl : `${upstreamBaseUrl}/`).href;
-        const res = await fetcher(casUrl, { signal });
-        if (!res.ok) {
-          return {
-            status: 'incompatible',
-            compatible: false,
-            changedTopics,
-            addedTopics,
-            blockedTopics: [],
-            verifiedPackages,
-            error: `Could not fetch hash-pinned reducer package ${mod} (${res.status}).`,
-          };
-        }
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        const actualHash = await publicationFileHash(bytes);
-        if (actualHash !== expectedHash) {
-          return {
-            status: 'incompatible',
-            compatible: false,
-            changedTopics,
-            addedTopics,
-            blockedTopics: [],
-            verifiedPackages,
-            error: `Hash mismatch for reducer package ${mod}: expected ${expectedHash}, got ${actualHash}.`,
-          };
-        }
-        verifiedPackages[mod] = { ref, hash: actualHash, bytes };
+        // An upstream page's content is read from its page log, which is not available anonymously yet
+        throw fail('UPSTREAM_CAS_UNPORTED', `Reducer package ${mod} would be read from the upstream page's content, which is not available yet.`);
       } else {
         verifiedPackages[mod] = { ref, hash: expectedHash };
       }
@@ -422,9 +372,6 @@ export async function inspectUpstream(session, { upstream = null, configuration 
     ? await dryRunReducerUpgrade(session, remote.reducers, {
         localReducers,
         localSeals,
-        fetcher,
-        upstreamBaseUrl: resolved.kind === 'tendril' ? resolved.url : null,
-        signal,
       })
     : { status: 'unchanged', compatible: true, changedTopics: [], addedTopics: [], blockedTopics: [], verifiedPackages: {}, error: null };
 
@@ -677,49 +624,67 @@ export async function applyFastForwardUpgrade(session, inspection, {
     });
   }
 
-  // Standard browser publisher path: sign `$publications` op on-log, then push op + assets to host mirror.
-  const pubOp = await session.publishRelease({
-    branch,
-    entry: remote.entry || 'index.html',
-    files: prepared.files,
-    treeRoot: prepared.treeRoot,
-    ...(remote.derivation ? { derivation: remote.derivation } : {}),
-  });
-  const outcome=await pubOp.materialized();
-  if(outcome.outcome!=='accepted')throw fail('UPSTREAM_PUBLICATION_REJECTED',outcome.rejectionDetail||outcome.rejectionCode||'The page did not accept the update.');
-
-  if (pageBaseUrl) {
-    const opBytes = pubOp?.id && session.extensions?.call
-      ? await session.extensions.call('publication.publicOp', [pubOp.id])
-      : null;
-    if(!opBytes)throw fail('UPSTREAM_PUBLICATION_BYTES_MISSING','The signed update is saved locally, but its upload bytes are unavailable. Retry after reconnecting.');
-    if (opBytes) {
-      const b64Op = typeof Buffer === 'function'
-        ? Buffer.from(opBytes).toString('base64')
-        : btoa(String.fromCharCode(...new Uint8Array(opBytes)));
-      const endpoint = new URL('_tendril/peers/publications', pageBaseUrl.endsWith('/') ? pageBaseUrl : `${pageBaseUrl}/`).href;
-      const upRes = await fetcher(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ action: 'publish', operation: b64Op, assets: prepared.assets }),
-        signal,
-      });
-      if (!upRes.ok) {
-        const errBody = await upRes.json().catch(() => ({}));
-        throw fail('UPSTREAM_HOST_PUBLISH_FAILED', errBody?.error?.message || `Host publication upload failed (${upRes.status}).`);
-      }
-    }
-  }
+  // The page log: the host stores the release's files, then the release is a fact on the log,
+  // which the host serves once it settles (a release on the log carries no provenance claim yet)
+  if (pageBaseUrl) await uploadLogAssets(pageBaseUrl, prepared.files, prepared.assets, { fetcher, signal });
+  await publishLogRelease(session, { branch, entry: remote.entry || 'index.html', treeRoot: prepared.treeRoot, files: prepared.files });
 
   return finishWithWatchdog({
     upgraded: true,
     mode: 'public',
-    revision: pubOp?.revision ?? null,
+    revision: null,
     treeRoot: prepared.treeRoot,
     bundleHash: remote.bundleHash,
     commitSha: remote.sourceCommit,
   });
+}
+
+/** Raw bytes per release-file upload request (base64 in JSON stays under the host's 8 MiB). */
+const UPLOAD_BYTES = 5 * 1024 * 1024;
+
+/** A release's files as the page log keeps them: keyed by path. */
+const logReleaseFiles = files => Array.isArray(files)
+  ? Object.fromEntries(files.map(({ path, hash, size, type }) => [path, { hash, size, type }]))
+  : (files ?? {});
+
+/** State a public release on the page log (`publishRelease`, needs `bind`). */
+async function publishLogRelease(session, { branch, entry, treeRoot, files }) {
+  try {
+    await session.publishRelease({ branch, entry, treeRoot, files: logReleaseFiles(files) });
+  } catch (error) {
+    throw fail('UPSTREAM_PUBLICATION_REJECTED', error?.message || 'The page did not accept the release.', { cause: error });
+  }
+}
+
+/** POST to the page owner's `_tendril/log/assets` route. */
+async function logAssetsRequest(pageBaseUrl, body, { fetcher, signal }) {
+  const endpoint = new URL('_tendril/log/assets', pageBaseUrl.endsWith('/') ? pageBaseUrl : `${pageBaseUrl}/`).href;
+  const res = await fetcher(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
+  });
+  const reply = await res.json().catch(() => ({}));
+  if (!res.ok) throw fail('UPSTREAM_HOST_PUBLISH_FAILED', reply?.error?.message || `Uploading the release files failed (${res.status}).`, { status: res.status });
+  return reply;
+}
+
+/** Store the release files (`assets`: `{ hash, bytes: base64 }`) the page's host does not hold yet. */
+async function uploadLogAssets(pageBaseUrl, files, assets, options) {
+  const types = new Map(files.map(f => [f.hash, f.type]));
+  const { missing = [] } = await logAssetsRequest(pageBaseUrl, { have: assets.map(a => a.hash) }, options);
+  const wanted = new Set(missing);
+  let batch = [], bytes = 0;
+  for (const asset of assets) {
+    if (!wanted.has(asset.hash)) continue;
+    const size = Math.floor(asset.bytes.length * 3 / 4);
+    if (batch.length && bytes + size > UPLOAD_BYTES) { await logAssetsRequest(pageBaseUrl, { assets: batch }, options); batch = []; bytes = 0; }
+    batch.push({ hash: asset.hash, bytes: asset.bytes, type: types.get(asset.hash) ?? 'application/octet-stream' });
+    bytes += size;
+  }
+  if (batch.length) await logAssetsRequest(pageBaseUrl, { assets: batch }, options);
 }
 
 // ============================================================================
@@ -862,34 +827,16 @@ export async function rollbackToRelease(session, target, {
     if (appId) clearUpgradeWatchdog(appId, storage);
     return { rolledBack: true, mode: 'public', branch, treeRoot: target.treeRoot, revision: receipt?.revision ?? null };
   }
-  const pubOp = await session.publishRelease({
-    branch,
-    entry: target.entry || 'index.html',
-    files: Array.isArray(target.files) ? target.files : [],
-    treeRoot: target.treeRoot,
-  });
-  const outcome=await pubOp.materialized();
-  if(outcome.outcome!=='accepted')throw fail('UPSTREAM_PUBLICATION_REJECTED',outcome.rejectionDetail||outcome.rejectionCode||'The page did not accept the restore.');
+  const files = logReleaseFiles(Array.isArray(target.files) ? target.files : target.files ?? []);
+  // The host serves a restored release only while it still holds its files
   if (pageBaseUrl) {
-    const opBytes = pubOp?.id&&session.extensions?.call?await session.extensions.call('publication.publicOp', [pubOp.id]):null;
-    if(!opBytes)throw fail('UPSTREAM_PUBLICATION_BYTES_MISSING','The restore is saved locally, but its upload bytes are unavailable. Retry after reconnecting.');
-    if (opBytes) {
-      const b64Op = typeof Buffer === 'function'
-        ? Buffer.from(opBytes).toString('base64')
-        : btoa(String.fromCharCode(...new Uint8Array(opBytes)));
-      const endpoint = new URL('_tendril/peers/publications', pageBaseUrl.endsWith('/') ? pageBaseUrl : `${pageBaseUrl}/`).href;
-      const response=await fetcher(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ action: 'publish', operation: b64Op, assets: {} }),
-        signal,
-      });
-      if(!response.ok)throw fail('UPSTREAM_HOST_PUBLISH_FAILED',`The page saved the restore locally, but uploading it failed (${response.status}). Retry when connected.`);
-    }
+    const hashes = [...new Set(Object.values(files).map(f => f.hash))];
+    const { missing = [] } = hashes.length ? await logAssetsRequest(pageBaseUrl, { have: hashes }, { fetcher, signal }) : {};
+    if (missing.length) throw fail('UPSTREAM_ROLLBACK_FILES_MISSING', 'The host no longer holds this release\'s files; publish it again from its source.', { missing });
   }
+  await publishLogRelease(session, { branch, entry: target.entry || 'index.html', treeRoot: target.treeRoot, files });
   if (appId) clearUpgradeWatchdog(appId, storage);
-  return { rolledBack: true, mode: 'public', branch, treeRoot: target.treeRoot, revision: pubOp?.revision ?? null };
+  return { rolledBack: true, mode: 'public', branch, treeRoot: target.treeRoot, revision: null };
 }
 
 // ============================================================================

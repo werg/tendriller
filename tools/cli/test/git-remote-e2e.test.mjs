@@ -2,20 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createHash } from 'node:crypto';
 const execFileAsync = promisify(execFile);
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  bytesToHex, createApplicationSession, createLogGenesis, encodeRecord, MemoryBytesStore, openApplicationDevice,
+  createApplicationSession, createLogGenesis, MemoryBytesStore, openApplicationDevice,
 } from '@chronolog/peer-session';
-import {
-  createCasMirrorHandler, createHttpSyncHandler, encodeHttpSyncPayload,
-} from '@chronolog/peer-session/mirror';
-import { authorityRecord } from '@tendriller/core/authority';
 import { createSourceRepo } from '@tendriller/core/source';
 import {
   checkoutSourceToDirectory, formatTendrilRemoteUrl, mirrorSourceWithGitRemote, parseTendrilRemoteUrl,
@@ -56,183 +50,6 @@ async function gitAsync(cwd, args, extraEnv = {}) {
 }
 
 const at = sec => ({ GIT_AUTHOR_DATE: `${sec} +0000`, GIT_COMMITTER_DATE: `${sec} +0000` });
-
-/**
- * In-process HTTP server exposing one Chronolog session's control + mailbox + CAS endpoints
- * (`_tendril/application?bootstrap=1`, `_tendril/sync/{control,mailbox}`, `_tendril/cas/*`),
- * AND a tiny `/api/merge` + `/api/export` endpoint so spawned `git-remote-tendril` helper
- * processes can drive real read/write `git` commands against the live session!
- */
-async function startSessionTestServer(session, created, { allowPublicSync = true, archiveExisting = false, segmentsMissing = false, snapshot = false } = {}) {
-  const casMap = new Map();
-  for (const n of created.casNodes) casMap.set(n.hash, new Uint8Array(n.bytes));
-  // Keep CAS map synced with session CAS whenever ops are written.
-  const indexSessionCas = async () => {
-    const facts = await session.exportFacts();
-    for (const node of facts.casNodes ?? []) {
-      casMap.set(node.hash, new Uint8Array(node.bytes));
-    }
-    return facts;
-  };
-  const startOps = (await indexSessionCas()).publicOps ?? [];
-  // `snapshot`: the host's state snapshot (`peers/snapshot`), sealed over the ops held at start.
-  const snapshotBytes = snapshot ? await session.exportMaterializedSnapshot({ includeReachableCas: true }) : null;
-  let snapshotsServed = 0, segmentsServed = 0;
-  // `archiveExisting`: like the host's HistoryArchive, the ops held at start move to one history
-  // segment the manifest lists; sync still lists their ids but serves them as unavailable.
-  const archivedOps = archiveExisting ? startOps : [];
-  const bootstrapOps = archiveExisting ? [] : startOps;
-  const { decodeSignedOperation, operationIdDigest } = await import('@chronolog/peer-session');
-  const opId = raw => bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes));
-  const archivedIds = new Set(archivedOps.map(opId));
-  const segmentBytes = encodeRecord({ format: 'tendril-history-segment/v1', logId: session.logId, kind: 'ops', ops: archivedOps });
-  const segmentHash = createHash('sha256').update(segmentBytes).digest('hex');
-  const manifest = { format: 'tendril-history-manifest/v1', logId: session.logId, revision: archiveExisting ? 'h1' : 'h0',
-    segments: archiveExisting ? [{ kind: 'ops', hash: segmentHash, bytes: segmentBytes.byteLength, count: archivedOps.length, lastSeq: archivedOps.length }] : [] };
-
-  const casStore = {
-    async hasNode(hash) {
-      if (!casMap.has(hash)) await indexSessionCas();
-      if (casMap.has(hash)) return true;
-      const got = await session.cas.get(hash).catch(() => null);
-      if (got) { casMap.set(hash, new Uint8Array(got.bytes)); return true; }
-      return false;
-    },
-    async getNode(hash) {
-      if (!casMap.has(hash)) await indexSessionCas();
-      if (casMap.has(hash)) return casMap.get(hash);
-      const got = await session.cas.get(hash).catch(() => null);
-      if (got) { casMap.set(hash, new Uint8Array(got.bytes)); return casMap.get(hash); }
-      return null;
-    },
-    async putNode(hash, bytes) {
-      casMap.set(hash, new Uint8Array(bytes));
-      await session.cas.put(new Uint8Array(bytes), 'public').catch(() => {});
-    },
-    async listAttestations() { return []; },
-    async putAttestation() {},
-    async listAudits() { return []; },
-    async putAudit() {},
-  };
-
-  // The host's sync-v3 store (`BlindSyncStore`): on a public log every signed operation, `source`
-  // included, is a public fact of the `control` scope; this log has no encrypted envelopes.
-  const controlFacts = async () => {
-    const facts = await indexSessionCas();
-    return (facts.publicOps ?? []).map(raw => ({ id: opId(raw), bytes: raw }));
-  };
-  const syncStore = {
-    async listIds(scope) {
-      return scope === 'control' ? (await controlFacts()).map(fact => fact.id) : [];
-    },
-    async getFacts(scope, ids) {
-      if (scope !== 'control') return [];
-      const want = new Set(ids);
-      return (await controlFacts()).filter(fact => want.has(fact.id) && !archivedIds.has(fact.id));
-    },
-    async getMeta(scope) { return scope === 'control' ? { historyRevision: manifest.revision } : undefined; },
-    async putFacts() { return { accepted: 0 }; },
-    async getCasNodes(_scope, hashes) {
-      const out = [];
-      for (const h of hashes) {
-        const bytes = await casStore.getNode(h);
-        if (bytes) out.push({ hash: h, bytes });
-      }
-      return out;
-    },
-  };
-
-  const casHandler = createCasMirrorHandler({
-    store: casStore,
-    resolveMediaType: () => 'application/octet-stream',
-    isServableTree: () => false,
-    authorizeWrite: () => false,
-  });
-  const syncHandler = createHttpSyncHandler({ store: syncStore });
-
-  const server = createServer(async (req, res) => {
-    try {
-      const url = new URL(req.url, 'http://127.0.0.1');
-      const chunks = [];
-      for await (const c of req) chunks.push(c);
-      const body = chunks.length ? Buffer.concat(chunks) : undefined;
-
-      if (url.pathname === '/_tendril/application' && req.method === 'GET') {
-        // Like the host, bootstrap carries control ops only (here: those that existed at start);
-        // application ops (`source` commits) reach a reader through sync-v3 alone.
-        const payload = {
-          id: 'testpage1234',
-          genesis: authorityRecord(created.genesisBytes),
-          controlOps: bootstrapOps.map(op => authorityRecord(op)),
-          controlCas: created.casNodes.map(node => ({ hash: node.hash, bytes: authorityRecord(new Uint8Array(node.bytes)) })),
-        };
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(payload));
-        return;
-      }
-
-      if (allowPublicSync && (url.pathname === '/_tendril/sync/control' || url.pathname === '/_tendril/sync/mailbox')) {
-        const sub = url.pathname.slice('/_tendril'.length);
-        const request = new Request(`http://127.0.0.1${sub}${url.search}`, {
-          method: req.method,
-          headers: req.headers,
-          ...(body ? { body } : {}),
-        });
-        const response = await syncHandler(request);
-        res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
-        res.end(Buffer.from(await response.arrayBuffer()));
-        return;
-      }
-
-      if (url.pathname === '/_tendril/peers/snapshot' && snapshotBytes) {
-        snapshotsServed++;
-        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
-        res.end(Buffer.from(snapshotBytes));
-        return;
-      }
-      if (url.pathname === '/_tendril/history/head' && allowPublicSync) {
-        const body = encodeHttpSyncPayload({ format: 'chronolog-http-sync/v3', ranges: [], push: [], want: [],
-          meta: { logId: session.logId, historyRevision: manifest.revision, controlTail: 0, manifest: encodeRecord(manifest) }, more: true });
-        res.writeHead(200, { 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor', ETag: `"${manifest.revision}"` });
-        res.end(Buffer.from(body));
-        return;
-      }
-      if (url.pathname === `/_tendril/history/segment/${segmentHash}` && archiveExisting && !segmentsMissing) {
-        segmentsServed++;
-        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
-        res.end(Buffer.from(segmentBytes));
-        return;
-      }
-
-      if (url.pathname.startsWith('/_tendril/cas/')) {
-        const sub = url.pathname.slice('/_tendril'.length);
-        const request = new Request(`http://127.0.0.1${sub}${url.search}`, {
-          method: req.method,
-          headers: req.headers,
-        });
-        const response = await casHandler(request);
-        res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
-        res.end(Buffer.from(await response.arrayBuffer()));
-        return;
-      }
-
-      res.writeHead(404);
-      res.end('not found');
-    } catch (err) {
-      console.error('test server error', req.url, err?.stack ?? err);
-      res.writeHead(500);
-      res.end(String(err));
-    }
-  });
-
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address();
-  return {
-    url: `http://127.0.0.1:${addr.port}`,
-    served: () => ({ snapshots: snapshotsServed, segments: segmentsServed }),
-    close: () => new Promise(resolve => server.close(resolve)),
-  };
-}
 
 /**
  * Create a real executable `git-remote-tendril` wrapper in `binDir` that runs
@@ -470,122 +287,19 @@ test('real git clone, push --dry-run, --force-with-lease, annotated tags, A->B->
   }
 });
 
-test('public openRead page supports zero-setup `git clone tendril::http://...` via real git-remote-tendril binary', async () => {
+test('a page URL outside every workspace fails clearly: anonymous public read is not on the page log', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tendril-public-clone-'));
   const binDir = join(root, 'bin');
   mkdirSync(binDir, { recursive: true });
   // Put the real `git-remote-tendril.mjs` on PATH as `git-remote-tendril`.
-  const wrapper = join(binDir, 'git-remote-tendril');
-  writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${BIN_HELPER}" "$@"\n`);
-  chmodSync(wrapper, 0o755);
-
-  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createLogGenesis({
-    creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-    privateLog: false,
-    topics: { source: { module: 'chronolog/source', export: 'sourceRepo' } },
-  });
-  const session = await createApplicationSession({
-    device,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-  });
-  const server = await startSessionTestServer(session, created);
-  try {
-    const repo = createSourceRepo(session);
-    const committed = await repo.commit({
-      files: {
-        'tendril.json': '{"format":"tendriller-page/v1","name":"public-starter"}\n',
-        'page.mjs': 'export const greeting = "hello public world";\n',
-      },
-      message: 'Public starter commit',
-      operationId: 'pub-init',
-    });
-
-    const dest = join(root, 'public-clone');
-    // Run with NO TENDRIL_WORKSPACE and from `/tmp` (outside any Tendriller workspace)!
-    const gitEnv = { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' };
-    await gitAsync(root, ['clone', '-q', `tendril::${server.url}/`, dest], gitEnv);
-    assert.equal(await gitAsync(dest, ['rev-parse', 'HEAD'], gitEnv), committed.commitSha);
-    assert.equal(readFileSync(join(dest, 'page.mjs'), 'utf8'), 'export const greeting = "hello public world";\n');
-
-    // Bootstrap carries no `source` op: the clone above came through sync-v3 and the CAS mirror.
-    // A host whose sync fails must fail the clone instead of listing an empty repository.
-    const noSync = await startSessionTestServer(session, created, { allowPublicSync: false });
-    try {
-      await assert.rejects(() => gitAsync(root, ['clone', '-q', `tendril::${noSync.url}/`, join(root, 'no-sync')], gitEnv), /Could not sync/u);
-    } finally { await noSync.close(); }
-
-    // Pushing to a read-only public clone fails cleanly with a clear error message.
-    writeFileSync(join(dest, 'page.mjs'), 'export const greeting = "cannot push";\n');
-    await gitAsync(dest, ['commit', '-q', '-am', 'Attempt write'], { ...gitEnv, ...at(1_700_000_500) });
-    await assert.rejects(
-      () => gitAsync(dest, ['push', 'origin', 'main'], gitEnv),
-      /read-only|fork|push/iu,
-    );
-  } finally {
-    await server.close();
-    await session.close();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('a public clone is complete when the host archived the source history into segments', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-archived-clone-'));
-  const binDir = join(root, 'bin');
-  mkdirSync(binDir, { recursive: true });
   writeFileSync(join(binDir, 'git-remote-tendril'), `#!/bin/sh\nexec "${process.execPath}" "${BIN_HELPER}" "$@"\n`);
   chmodSync(join(binDir, 'git-remote-tendril'), 0o755);
-  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createLogGenesis({
-    creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-    privateLog: false,
-    topics: { source: { module: 'chronolog/source', export: 'sourceRepo' } },
-  });
-  const session = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes });
+  // Nothing listens there: the helper refuses before any request
+  const gitEnv = { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' };
   try {
-    const repo = createSourceRepo(session);
-    const who = t => ({ name: 'A', email: 'a@example.com', timestampSec: t, tzOffset: '+0000' });
-    for (let i = 1; i <= 3; i++) await repo.commit({ files: { 'page.mjs': `export const n = ${i};\n` }, message: `Archived ${i}`, operationId: `old-${i}`, author: who(i * 100) });
-    // Everything so far is archived; one newer commit stays on the sync path.
-    const server = await startSessionTestServer(session, created, { archiveExisting: true });
-    try {
-      const last = await repo.commit({ files: { 'page.mjs': 'export const n = 4;\n' }, message: 'Fresh', operationId: 'new-4', author: who(400) });
-      const dest = join(root, 'clone');
-      const gitEnv = { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' };
-      await gitAsync(root, ['clone', '-q', `tendril::${server.url}/`, dest], gitEnv);
-      assert.equal(await gitAsync(dest, ['rev-parse', 'HEAD'], gitEnv), last.commitSha);
-      assert.equal(await gitAsync(dest, ['rev-list', '--count', 'HEAD'], gitEnv), '4');
-      assert.equal(readFileSync(join(dest, 'page.mjs'), 'utf8'), 'export const n = 4;\n');
-      await gitAsync(dest, ['fsck', '--strict', '--no-dangling'], gitEnv);
-    } finally { await server.close(); }
-    // A host whose segments cannot be read fails the clone instead of serving part of the history.
-    const broken = await startSessionTestServer(session, created, { archiveExisting: true, segmentsMissing: true });
-    try {
-      await assert.rejects(() => gitAsync(root, ['clone', '-q', `tendril::${broken.url}/`, join(root, 'partial')], { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' }),
-        /archived operation/u);
-    } finally { await broken.close(); }
-    // A snapshot candidate still requires every signed source operation from archived segments.
-    const candidate = await startSessionTestServer(session, created, { archiveExisting: true, snapshot: true });
-    try {
-      const dest = join(root, 'candidate-clone');
-      const gitEnv = { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' };
-      await gitAsync(root, ['clone', '-q', `tendril::${candidate.url}/`, dest], gitEnv);
-      assert.equal(await gitAsync(dest, ['rev-list', '--count', 'HEAD'], gitEnv), '4');
-      assert.equal(readFileSync(join(dest, 'page.mjs'), 'utf8'), 'export const n = 4;\n');
-      await gitAsync(dest, ['fsck', '--strict', '--no-dangling'], gitEnv);
-      assert.ok(candidate.served().snapshots > 0);
-      assert.ok(candidate.served().segments > 0);
-    } finally { await candidate.close(); }
-    // Candidate coverage cannot hide missing originals or make an empty clone report success.
-    const stateOnly = await startSessionTestServer(session, created, { archiveExisting: true, segmentsMissing: true, snapshot: true });
-    try {
-      await assert.rejects(() => gitAsync(root, ['clone', '-q', `tendril::${stateOnly.url}/`, join(root, 'state-only')],
-        { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' }), /archived operation/u);
-      assert.ok(stateOnly.served().snapshots > 0);
-    } finally { await stateOnly.close(); }
+    await assert.rejects(() => gitAsync(root, ['clone', '-q', 'tendril::http://127.0.0.1:9/t/abcdefgh2345/', join(root, 'clone')], gitEnv),
+      /reading a page anonymously is not on the page log yet/u);
   } finally {
-    await session.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

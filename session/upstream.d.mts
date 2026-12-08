@@ -78,7 +78,7 @@ export declare const UPGRADE_WATCHDOG_TTL_MS: number;
 export declare function normalizeUpstreamSpec(raw: unknown): UpstreamSpec | null;
 export declare function resolveConfiguredUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null; readonly serviceOrigin?: string | null }): Promise<UpstreamSpec | null>;
 export declare function fetchUpstreamDescriptor(upstream: UpstreamSpec, options?: { readonly fetcher?: typeof fetch; readonly signal?: AbortSignal }): Promise<UpstreamDescriptor>;
-export declare function dryRunReducerUpgrade(session: ApplicationSession | null, remoteReducers: Record<string, unknown> | null, options?: { readonly localReducers?: Record<string, unknown> | null; readonly localSeals?: Record<string, unknown> | null; readonly fetcher?: typeof fetch; readonly upstreamBaseUrl?: string | null; readonly signal?: AbortSignal }): Promise<ReducerMigrationReport>;
+export declare function dryRunReducerUpgrade(session: ApplicationSession | null, remoteReducers: Record<string, unknown> | null, options?: { readonly localReducers?: Record<string, unknown> | null; readonly localSeals?: Record<string, unknown> | null; readonly upstreamBaseUrl?: string | null }): Promise<ReducerMigrationReport>;
 export declare function inspectUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null; readonly serviceOrigin?: string | null; readonly fetcher?: typeof fetch; readonly signal?: AbortSignal }): Promise<UpstreamInspection>;
 export declare function applyFastForwardUpgrade(session: ApplicationSession, inspection: UpstreamInspection, options?: {
   readonly fetcher?: typeof fetch;
