@@ -227,3 +227,13 @@ export async function signKeyringAdmission({ logId, keys, keysState, getCas, att
   const signed = await signOperationCore(core, signer.privateKey);
   return { opBytes: encodeSignedOperation(signed), keys: opened };
 }
+
+/**
+ * A Home recovery enrollment's id: SHA-256 of the recovery keyring's public key. The page log
+ * names the keyring (a member `keyring:recovery`); account and passkey copies of its secret are
+ * kept under this id, so a new recovery code (a new keyring) leaves the old copies unusable.
+ */
+export async function recoveryEnrollmentId(publicKeyHex) {
+  if (typeof publicKeyHex !== 'string' || !/^[0-9a-f]+$/u.test(publicKeyHex) || publicKeyHex.length % 2) throw failure('KEYRING_PUBLIC_KEY_INVALID');
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', hexToBytes(publicKeyHex))));
+}

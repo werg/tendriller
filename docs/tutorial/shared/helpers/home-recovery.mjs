@@ -57,7 +57,6 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   }
   const recoverySeed = () => seed ??= Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
   const enable = (method, options) => save(method, async () => {
-    await session.extensions.call('groups.ensureDeclared', []);
     await call('enable', recoverySeed(), {...options, expectedEnrollment:methods.enrollment ?? null});
   });
   const back = callback => action('Back', callback, true);

@@ -10,8 +10,11 @@ import {
   createLogServiceHandler,
   createSqliteCasDriver,
 } from '@chronolog/peer-session/log-service';
+import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
 import { openLogPage, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
+import { homeExtensions } from '../../session/log-home.mjs';
+import { sealKeyBytes } from '../../contract/key-envelope.mjs';
 
 const BASE = 'https://page.test/';
 
@@ -329,6 +332,85 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   assert.deepEqual(removed.removed, [enrolled.keyring]);
   assert.deepEqual(removed.state.keyrings, []);
   await phone.app.close();
+});
+
+test('Home recovery: a code kept with the account opens Home and its owner-only group on a new device with nobody online', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const homeImports = { ...imports, 'app/vault': imports['app/notes'] };
+  const homeTopics = { ...topics, vault: { module: 'app/vault', initialState: [] } };
+  const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['vault'] } };
+  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: homeImports, topics: homeTopics, groups, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  // The account's copies, as the host keeps them: sealed to a device of the account on Home's log
+  const copies = new Map();
+  let devices = null;
+  const backup = async input => {
+    if (!input) return { accountStorage: true, passkeyStorage: true, hosted: copies.has('hosted'), passkey: copies.has('passkey') };
+    if (input.action === 'save-hosted') { copies.set('hosted', { enrollment: input.enrollment, seed: input.seed }); return { saved: true }; }
+    if (input.action === 'forget') { copies.clear(); return { removed: true }; }
+    if (input.action === 'open-hosted') {
+      const copy = copies.get('hosted');
+      assert.equal(copy?.enrollment, input.enrollment);
+      const wrapKey = devices.get(input.publicKey);
+      const box = await sealKeyBytes(wrapKey, hexToBytes(copy.seed), 'tendriller/home-recovery/v1', JSON.stringify([devices.logId, input.enrollment, input.publicKey]));
+      return { box };
+    }
+    throw Error(`unexpected ${input.action}`);
+  };
+  const first = await open();
+  const home = homeExtensions(first.app, { identity: first.identity, backup });
+  await (await first.app.write('vault', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
+  const code = 'ef'.repeat(32);
+  const { enrollment } = await home.methods['homeRecovery.enable'](code, { hosted: true });
+  assert.match(enrollment, /^[0-9a-f]{64}$/u);
+  assert.equal((await admissionExtensions(first.app).methods['admission.state']()).homeRecoveryEnabled, true);
+  // A second enable with the same code changes nothing; a different code replaces the keyring
+  assert.equal((await home.methods['homeRecovery.enable'](code, {})).enrollment, enrollment);
+  await first.app.close(); // nobody who holds a key is online
+
+  const phone = await open();
+  assert.equal(phone.joined, true);
+  devices = Object.assign(new Map([[phone.app.publicKeyHex, bytesToHex(phone.identity.wrapPublicKey)]]), { logId: phone.app.logId });
+  const mine = homeExtensions(phone.app, { identity: phone.identity, backup });
+  await assert.rejects(mine.methods['homeRecovery.open']('01'.repeat(32)), { code: 'HOME_RECOVERY_CODE_STALE' });
+  const recovered = await mine.methods['homeRecovery.openHosted']();
+  assert.equal(recovered.recovered, true);
+  assert.deepEqual(phone.app.topic('vault').map(n => n.text), ['bank login'], 'the owner-only group opens too');
+  await (await phone.app.write('vault', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
+  // Turning recovery off removes the keyring and forgets the account copy
+  await mine.methods['homeRecovery.disable']();
+  assert.equal((await admissionExtensions(phone.app).methods['admission.state']()).homeRecoveryEnabled, false);
+  assert.equal(copies.size, 0);
+  await phone.app.close();
+});
+
+test('the Home template on the log: the owner links a page and prepares its access entry; an agent reads the directory, never the access group', { timeout: 120_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const open = (fetchAs, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, sqliteDriver, syncIntervalMs: 0, ...fetchAs, ...extra });
+  const owner = await open({ fetch: host.fetchAs('acct:owner') });
+  assert.deepEqual(owner.app.genesis.domains.map(d => d.domain), ['app', 'g-access']);
+  const target = { id: 'notes', title: 'Notes', url: 'https://notes.example.test/', origin: 'https://notes.example.test', logId: 'ab'.repeat(32) };
+  await (await owner.app.write('home', 'connect_link', { command: 'connect_link', arguments: target })).finalized();
+  const directory = await owner.app.query('home', { query: 'directory', arguments: {} });
+  assert.deepEqual(directory.links.map(l => [l.id, l.logId ?? l.log_id]), [['notes', target.logId]]);
+  await (await owner.app.write('homeAccess', 'prepare', { command: 'prepare', arguments: { logId: target.logId, expected: null, bridgeId: 'cd'.repeat(32),
+    sourceGroup: 'recovery', origin: target.origin, pageId: 'notes' } })).finalized();
+  assert.equal((await owner.app.query('homeAccess', { query: 'entry', arguments: { logId: target.logId } })).pending, true);
+  // A granted agent (an admin) reads Home's directory but never holds its access group
+  host.agents.add('agent:helper');
+  const agent = await open({ fetch: host.fetchAs(null) }, { identity: createLogIdentity(), ...host.agentRoutes('helper') });
+  await owner.app.sync();
+  const roles = await open({ fetch: host.fetchAs('acct:owner') });
+  await roles.app.sync();
+  await owner.app.sync();
+  await agent.app.sync();
+  assert.equal(agent.app.holdsGroup(agent.app.groupOfTopic('homeAccess')), false);
+  assert.deepEqual((await agent.app.query('home', { query: 'directory', arguments: {} })).links.map(l => l.id), ['notes']);
+  await assert.rejects(agent.app.write('homeAccess', 'abort', { command: 'abort', arguments: { logId: target.logId, expected: null } }), { code: 'GROUP_NOT_HELD' });
+  for (const s of [agent, roles, owner]) await s.app.close();
 });
 
 test('paranoid mode: a signed-in device waits until an administrator approves it; the owner grant sets what owner devices get', { timeout: 120_000 }, async () => {

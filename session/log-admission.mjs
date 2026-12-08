@@ -147,6 +147,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     denied: false,
     notices: [],
     keyrings,
+    /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. */
+    homeRecoveryEnabled: keyrings.some(k => k.scope === 'recovery'),
     /** This member holds no key for some of the page yet: a passkey this page knows opens it now. */
     waitingForKeys,
     /** Where reading stopped for want of a key: each domain and the group epoch it waits for. */
