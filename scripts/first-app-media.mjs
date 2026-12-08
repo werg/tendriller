@@ -4,6 +4,9 @@
 import assert from 'node:assert/strict';
 export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicKey,sha256}) {
   const rows=async()=>(await peer.request('query')).value;
+  // The page was just reloaded: wait until it may write, as a person waits for Save
+  try { await expect(page.locator('#submit')).toBeEnabled({timeout:60000}); }
+  catch (error) { throw Object.assign(Error(`The page never became ready to save: ${await page.locator('#submission-status').textContent().catch(()=>'?')}`),{cause:error}); }
   const before=await rows(),calls=(await peer.request('inference-status')).calls;
   await page.goto(new URL('#/attach/photo',page.url()).href);await expect(page.locator('#media-file')).toBeAttached();
   await page.locator('#media-file').setInputFiles({name:'reviewed-fixture.png',mimeType:'image/png',buffer:evidencePng});
