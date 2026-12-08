@@ -1,4 +1,3 @@
-import {connectToHome} from './connect-to-home.mjs';
 import {observeAdmission} from '@tendriller/kit/connection';
 import {openHome} from './home-session.mjs';
 import {accountGet, accountPost, pageApiUrl} from './account-api.mjs';
@@ -6,13 +5,11 @@ import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { mountHomeAuthority } from '@tendriller/kit/helpers/home-authority';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
 import { mountTeamDeviceGrantHelper } from '@tendriller/kit/helpers/team-access';
-import { attachHomeSharingResponder } from '@tendriller/core/home-sharing';
 import { createSourceRepo } from '@tendriller/core/source';
 import { openHomeRecoveryDialog } from '@tendriller/kit/helpers/home-recovery';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountDiagnosticsPanel } from '@tendriller/kit/helpers/diagnostics-panel';
-import { attachHomeUnlockResponder } from '@tendriller/kit/helpers/home-unlock';
 import { mountRecoveryPanel } from '@tendriller/kit/ui/recovery-panel';
 import { mountBootRollbackPrompt, mountRollbackControl, mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
 import {
@@ -393,13 +390,13 @@ const pageSheet = mountSheet({
     );
     const candidateLogId = item.log_id || item.accountPage?.summary?.log_id || item.accountPage?.summary?.application?.id || '';
     if (!item.isCurrentHome) {
-      const canBrowserEnroll = Boolean(admissionState?.administrator) && /^[0-9a-f]{64}$/u.test(candidateLogId) && Boolean(responder?.enrollPage);
+      const canBrowserEnroll = Boolean(admissionState?.administrator) && /^[0-9a-f]{64}$/u.test(candidateLogId);
       if (canBrowserEnroll) {
         const enrollLabel = item.log_id ? 'Renew instant unlock' : 'Enable instant unlock';
         const enrollBtn = connectPageButton(item, candidateLogId, enrollLabel);
         stack.append(el('div.sheet-kv',
           el('small', 'Unlock from your devices'),
-          el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'Opens this page for administrator approval. It will share encrypted keys with Home and accept devices explicitly authorized by Home.'),
+          el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'Opens this page. Choose “Connect to Home” there; Home can then open it on your other devices.'),
           enrollBtn,
         ));
       }
@@ -1323,21 +1320,12 @@ async function refreshTrustedContacts() {
 }
 
 function connectPageButton(item, logId, label) {
-  const button = el('button.ds-btn.secondary.sm', {type:'button', dataset:{action:'enroll-home-unlock'}, onclick:async () => {
-    const child = window.open('about:blank', '_blank');
-    if (!child) return toast('Allow pop-ups to connect this Tendril.', {tone:'danger'});
-    child.document.title = item.title;
-    child.document.body.textContent = `Preparing to connect ${item.title}…`;
-    button.disabled = true;
-    try {
-      await connectToHome({session, responder, item, logId, child});
-      toast(`Instant unlock ready for “${item.title}”`);
-      pageSheet.close();
-      await renderDirectory();
-    } catch (error) {
-      try { if (child.location.href === 'about:blank') child.close(); } catch { /* The target is already open. */ }
-      toast(`Could not connect this Tendril: ${error.message || error}`, {tone:'danger'});
-    } finally { button.disabled = false; }
+  // A page connects itself: its administrator's tab offers "Connect to Home" and asks this Home
+  const button = el('button.ds-btn.secondary.sm', {type:'button', dataset:{action:'enroll-home-unlock'}, onclick:() => {
+    const page = window.open(item.url, '_blank');
+    if (!page) return toast('Allow pop-ups to open this Tendril.', {tone:'danger'});
+    toast(`Choose “Connect to Home” on ${item.title}.`);
+    pageSheet.close();
   }}, icon('key'), el('span', label));
   return button;
 }
@@ -2958,8 +2946,7 @@ try {
     pageUrl: configuration?.page_url || location.href,
     configuration,
     onHomeRecovery: async () => {
-      const policy = await session.authority.query({kind:'controllers'});
-      const manager = policy?.controllers.includes(admissionState?.publicKey);
+      const manager = admissionState?.administrator === true;
       if (!manager && !admissionState?.homeRecoveryEnabled) {
         toast('Set up recovery from another Home manager device first.');
         return;
@@ -2972,17 +2959,6 @@ try {
 
   observeAdmission(session, renderAdmissionRecoveryBanner);
 
-  attachHomeSharingResponder({
-    session,
-    getPageBridge,
-    unlockRecoveryInbox: () => manageHomeRecovery('inbox'),
-    requestDeviceAuthorization,
-    isAllowedOrigin: (origin, logId) => cachedLinks.some(item => item.origin === origin && item.log_id === logId),
-  });
-  responder = attachHomeUnlockResponder({
-    readNodes: hashes => session.observations.readNodes(hashes),
-    isAllowedOrigin: (origin, logId) => cachedLinks.some(item => item.origin === origin && item.log_id === logId),
-  });
 
   session.onChange?.(() => void renderDirectory());
   void renderDirectory();

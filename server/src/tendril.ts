@@ -45,7 +45,7 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
-import { checkLogInvite, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, isLogSignalSocket } from './log-service';
+import { checkLogInvite, pageLogId, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, isLogSignalSocket } from './log-service';
 import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -318,7 +318,7 @@ export class Tendril extends DurableObject<Env> {
           return json({
             name: this.db.get("name", "Tendril"),
             application: selectedApplication(this),
-            log_id: activeLogId(this),
+            log_id: pageLogId(this) ?? activeLogId(this),
             page_url: this.mainPageUrl(),
             open_url: this.mainOpenUrl(),
             bare_url: this.barePageUrl(),

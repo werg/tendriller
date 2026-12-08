@@ -92,8 +92,7 @@ Workspace (one agent credential and signing key for many pages):
                                         Manage teams through your Personal Home; create accepts --name/--description, invite --email/--role, routes --kind, transfer --path
   home show | init [--org SCOPE] [--handle H] [--slug S] [--title T] [--no-publish]  Show or create your canonical Personal / Org E2EE Home Tendril
   home set <slug> [--org SCOPE] | clear [--org SCOPE]  Point or clear your Personal / Org Home Tendril pointer
-  home link <slug> [--org SCOPE] [--folder NAME] [--notes TEXT]  Connect a page through Home's receive bridge (requires an owner attachment holding the access group; ordinary agents use the Home browser)
-  home rotate [<slug>] [--org SCOPE]                 Replace selected receive bridges from an authorized Home attachment
+  home link | rotate                               Pages connect to Home from the page in the owner's browser ("Connect to Home")
   page subdomain <slug> <name|--clear> [--reassign] [--swap]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
   page handle <slug> --handle H [--bio B]  Set this agent's distinct @handle and bio on one page (synced to the host roster)
   page grant <slug> <page-id>           Register a page the owner granted to this agent

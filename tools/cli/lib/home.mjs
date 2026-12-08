@@ -1,6 +1,4 @@
 // Canonical Personal & Org Home Tendril CLI commands + Tendril-backed template library adapter.
-import { prepareHomeBridge } from '@tendriller/core/home-sharing';
-import { hydrateObservation } from '@tendriller/core/evidence-exchange';
 import { attachPage } from './agent.mjs';
 import { createPageFromTemplate, detectRepoRoot } from './templates.mjs';
 import {
@@ -223,85 +221,11 @@ export async function homeCommand(workspace, args, flags, { signal, attach = att
     return client.home.clear({ ...(flags.org ? { org: flags.org } : {}) }, { signal });
   }
   if (action === 'link' || action === 'rotate') {
-    const homeInfo = await resolveWorkspaceHomes(workspace, { signal });
-    const spec = flags.org ? `org:${flags.org}` : 'account';
-    const { target } = resolveTendrilTargetFromSpecifier(spec, homeInfo);
-    const homeSlug = await resolveLibrarySlug(workspace, target);
-    return withAttached(workspace, target.id, async ({ session: home }) => {
-      await accessTopic(home, target.url);
-      if (action === 'rotate' && !targetArg) {
-        const topic = await accessTopic(home);
-        const { value: children } = await home.query(topic, { list: true });
-        const rotated = [], pending = [];
-        for (const row of children) {
-          try {
-            const slug = await resolveLibrarySlug(workspace, { id: row.pageId });
-            await linkChild(workspace, home, slug, { rotate: true, signal, attach, expectedLogId: row.logId });
-            rotated.push(row.pageId);
-          } catch (error) {
-            pending.push({ pageId: row.pageId, reason: error.message });
-          }
-        }
-        if (pending.length) throw failure('home_rotation_incomplete', JSON.stringify({ rotated, pending }), 1);
-        return { rotated, pending };
-      }
-      if (!targetArg) throw failure('home_link_required', 'Provide a child page slug.');
-      const result = await linkChild(workspace, home, targetArg, { ...flags, rotate: action === 'rotate', signal, attach });
-      return { home: homeSlug, ...result };
-    }, signal, attach);
+    // Home's access group holds the owner's devices and recovery code, never an agent: a page
+    // links itself from its administrator's browser tab ("Connect to Home")
+    throw failure('home_link_in_browser', 'Connect a page to Home from the page itself: open it in the owner\'s browser and choose “Connect to Home”. Agents never hold Home\'s access keys.');
   }
-  throw failure('home_action_unknown', 'Use `tendril home show | init [--org SCOPE] [--handle H] | set <slug> [--org SCOPE] | clear [--org SCOPE] | link <page-slug> [--org SCOPE]`.');
-}
-
-async function accepted(operation, signal) {
-  const result = await (await operation).materialized({ signal });
-  if (result.outcome !== 'accepted') throw failure('home_write_rejected', result.rejectionCode ?? result.outcome, 1);
-}
-
-async function accessTopic(home, homeUrl) {
-  const visibility = await home.groups.visibility('homeAccess');
-  const selector=visibility.policy?.members?.join(),roster=(await home.query('$admission',{kind:'roster'})).value;
-  const administrators=new Set((roster?.members ?? []).filter(member=>member.administrator).map(member=>member.publicKey));
-  if (!visibility.canRead || !/^[0-9a-f]{64}$/u.test(visibility.group) ||
-      !['owner','role:admin'].includes(selector) || visibility.policy?.agents!==false ||
-      visibility.members.some(member=>member.agent || (selector==='owner'?!member.owner:!administrators.has(member.publicKey)))) {
-    throw failure(
-      'home_access_unavailable',
-      `Home access requires an owner or organization-administrator attachment holding the private access group; ordinary workspace agents are excluded. Open ${homeUrl || 'Home'} in an authorized browser and choose “Connect Home access”.`,
-    );
-  }
-  return `g.${visibility.group}.homeAccess`;
-}
-
-async function linkChild(workspace, home, slug, { rotate, signal, org, folder, notes, expectedLogId, attach }) {
-  const page = await workspace.page(slug);
-  const url = page.bare_url || page.page_url;
-  const origin = new URL(url).origin;
-  return withAttached(workspace, page.id, async ({ session: child }) => {
-    const { logId } = await child.extensions.call('admission.state', []);
-    if (expectedLogId && expectedLogId !== logId) throw failure('home_child_changed', 'The child application ID changed.');
-    const topic = await accessTopic(home);
-    const query = async () => (await home.query(topic, {query:'entry',arguments:{logId}})).value;
-    const write = (command,args) => accepted(home.submit({ updates: [{ topic, input:{command,arguments:{...args,logId}} }] }), signal);
-    let entry = await query();
-    if (rotate && !entry) throw failure('home_link_required', 'Link this child before rotating it.');
-    if (entry?.pending && entry.origin !== origin) throw failure('home_origin_changed', 'Finish the pending child rotation at its recorded origin first.');
-    const bridge=await prepareHomeBridge(home,logId);
-    try {
-    if(!entry?.pending || entry.sourceGroup!==bridge.sourceGroup) {
-      const {randomBytes}=await import('node:crypto');
-      await write('prepare',{expected:entry?.version??null,bridgeId:randomBytes(32).toString('hex'),sourceGroup:bridge.sourceGroup,origin,pageId:page.id});
-      entry=await query();
-    }
-    if(!entry?.pending)throw failure('home_access_changed','The Home connection changed. Retry the link.');
-    const {bridgeId}=await hydrateObservation(bridge.packet,{step:(packet,options)=>child.extensions.call('admission.sharing.verifyStep',[packet,options]),cancelVerification:token=>child.extensions.call('admission.sharing.cancelVerification',[token]),requestNodes:hashes=>home.observations.readNodes(hashes),closed:()=>signal?.aborted===true},()=>child.extensions.call('admission.sharing.enroll',[{id:entry.bridgeId,...bridge}]));
-    if(bridgeId!==entry.bridgeId)throw failure('home_access_changed','The target returned a different receive bridge.');
-    await write('activate',{expected:entry.version,bridgeId});
-    if (!rotate) await accepted(home.command('upsertLink', { id: page.id, slug, title: page.name || slug, url, origin, logId,
-      folder: folder || 'General', notes: notes || '' }), signal);
-    return { linked: slug, logId, url, enrolled: true, bridgeReady: true };
-    } finally { if(bridge.packet.transfer)await home.observations.releasePrepared(bridge.packet.transfer); }
-  }, signal, attach);
+  throw failure('home_action_unknown', 'Use `tendril home show | init [--org SCOPE] [--handle H] | set <slug> [--org SCOPE] | clear [--org SCOPE] `. Pages connect to Home from the page in the owner\'s browser.');
 }
 
 /** First-class Teams CLI (`tendril team list|show|create|invite|mount|unmount|transfer`) via Personal Home agent grant. */

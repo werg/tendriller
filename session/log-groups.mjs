@@ -57,7 +57,7 @@ export const groupLabelOfDomain = domain => (typeof domain === 'string' && domai
 
 const ROLES_AT_LEAST = { 'role:admin': ['owner', 'admin'], 'role:writer': ['owner', 'admin', 'writer'], 'role:reader': ['owner', 'admin', 'writer', 'reader'] };
 // Passkey keyrings unlock the owner's own devices: they hold what the owner holds
-const OWNER_KEYRINGS = ['keyring:account', 'keyring:page'];
+const OWNER_KEYRINGS = ['keyring:account', 'keyring:page', 'keyring:home'];
 
 /**
  * The log's `group_policy` for a declaration: `owner` (the owner accounts, their passkey

@@ -29,6 +29,7 @@ import { HttpError, json, readJson } from './http';
 import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
+import { deriveKeyringSeeds } from '../../contract/keyring.mjs';
 import type { Tendril } from './tendril';
 import { admitPageTraffic } from './traffic-budget';
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
@@ -225,6 +226,15 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
   } finally {
     opening.delete(tendril);
   }
+}
+
+/** The public key of the keyring a 32-byte secret derives on a log (contract/keyring.mjs): Home's recovery code. */
+export async function keyringPublicKey(secret: Uint8Array, logId: string): Promise<string> {
+  const { signingSeed, wrapSeed } = await deriveKeyringSeeds(secret, logId);
+  try {
+    const identity = createLogIdentity({ signingSeed, wrapSeed });
+    try { return identity.publicKeyHex; } finally { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); }
+  } finally { signingSeed.fill(0); wrapSeed.fill(0); }
 }
 
 /** The page's log, once it has one. */

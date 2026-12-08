@@ -22,7 +22,7 @@ const css = html.match(/<style>([\s\S]*?)<\/style>/u)[1];
 const wasm = await readFile(fileURLToPath(import.meta.resolve('@jitl/quickjs-ng-wasmfile-release-sync/wasm')));
 const sqliteWasm = await readFile(fileURLToPath(import.meta.resolve('@chronolog/peer-session/sqlite-cas.wasm')));
 const plugin = { name: 'public-branch-sdk', setup(builder) {
-  builder.onResolve({ filter: /^@tendriller\/core\/(forks|browser-forks|home-unlock|home-sharing)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
+  builder.onResolve({ filter: /^@tendriller\/core\/(forks|browser-forks|home-link)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
 } };
 const bundle = async (contents, sourcefile) => (await build({ stdin: { contents, sourcefile, resolveDir: root },
   bundle: true, format: 'esm', platform: 'browser', target: 'es2022', write: false, plugins: [plugin] })).outputFiles[0].text;

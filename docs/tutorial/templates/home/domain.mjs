@@ -167,68 +167,38 @@ const applicationProgram = {
 };
 `;
 
-// Home stores target receive-bridge descriptors, never bearer secrets or shared
-// signing identities. The actual receive permission lives in the target's $keys.
-// Personal Homes select owner devices; organization Homes select administrators.
-// Both private access groups exclude agents.
+// Home's links to pages, in its access group (the owner's devices and its recovery code; no
+// agents): per page log, its origin and the secret of the keyring `keyring:home` its
+// administrator enrolled there. Home hands a secret only to its page's origin.
 const homeAccessProgramSource = `
 const hex = /^[0-9a-f]{64}$/;
 const pageIdRe = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const originRe = /^(?:https:\\/\\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:localhost|127\\.0\\.0\\.1):\\d{1,5})$/i;
+const MAX_LINKS = 2000;
 
 const applicationProgram = {
   reduce(state, tx, ctx) {
-    if (!ctx.can('administrator')) return { ok: false, code: 'admin_required' };
-    if (ctx.can('agent')) return { ok: false, code: 'agent_forbidden' };
+    if (!ctx.can('administrator') || ctx.can('agent')) return { ok: false, code: 'admin_required' };
     const {command, arguments:input} = tx.payload;
-    if (!input || !hex.test(input.logId)) return { ok: false, code: 'invalid_child' };
-    const current = state?.[input.logId] ?? null;
-    if ((current?.version ?? null) !== input.expected) return { ok: false, code: 'home_access_changed' };
-    if (command === 'prepare' && hex.test(input.bridgeId) && (input.sourceGroup === 'recovery' || hex.test(input.sourceGroup)) &&
-        typeof input.origin === 'string' && originRe.test(input.origin) &&
+    if (!input || !hex.test(input.logId)) return { ok: false, code: 'invalid_page' };
+    const next = { ...(state ?? {}) };
+    if (command === 'link' && hex.test(input.secret) && typeof input.origin === 'string' && originRe.test(input.origin) &&
         typeof input.pageId === 'string' && pageIdRe.test(input.pageId)) {
-      const next = {
-        origin: input.origin,
-        pageId: input.pageId,
-        bridgeId: input.bridgeId,
-        sourceGroup: input.sourceGroup,
-        version: ctx.effectId('home-access/' + input.logId),
-        previous: current?.pending ? current.previous : current,
-        pending: true,
-      };
-      return { ok: true, state: { ...state, [input.logId]: next } };
+      if (!next[input.logId] && Object.keys(next).length >= MAX_LINKS) return { ok: false, code: 'too_many_links' };
+      next[input.logId] = { origin: input.origin, pageId: input.pageId, secret: input.secret, linkedAtMs: Number(tx.authorTimestampMs) };
+      return { ok: true, state: next };
     }
-    if (command === 'activate' && current?.pending && input.bridgeId === current.bridgeId) {
-      const next = {
-        origin: current.origin,
-        pageId: current.pageId,
-        bridgeId: current.bridgeId,
-        sourceGroup: current.sourceGroup,
-        version: ctx.effectId('home-access/' + input.logId),
-        previous: null,
-        pending: false,
-      };
-      return { ok: true, state: { ...state, [input.logId]: next } };
-    }
-    if (command === 'abort' && current?.pending) {
-      const nextState = { ...state };
-      if (current.previous) {
-        nextState[input.logId] = { ...current.previous, version: ctx.effectId('home-access/' + input.logId) };
-      } else {
-        delete nextState[input.logId];
-      }
-      return { ok: true, state: nextState };
-    }
-    return { ok: false, code: 'invalid_home_access_transition' };
+    if (command === 'unlink') { delete next[input.logId]; return { ok: true, state: next }; }
+    return { ok: false, code: 'invalid_home_access' };
   },
   query(state, request, ctx) {
-    const args = request.arguments;
-    if (request.query === 'list') return Object.entries(state ?? {}).map(([logId, row]) =>
-      ({ logId, pageId: row.pageId, pending: row.pending, origin: row.origin, bridgeId: row.bridgeId, sourceGroup: row.sourceGroup }));
+    const args = request.arguments ?? {};
+    const view = (logId, row) => ({ logId, pageId: row.pageId, origin: row.origin, linkedAtMs: row.linkedAtMs });
+    if (request.query === 'list') return Object.entries(state ?? {}).map(([logId, row]) => view(logId, row));
     if (request.query !== 'entry') return ctx.reject('UNKNOWN_QUERY');
     const row = state?.[args.logId];
     if (!row || (args.origin !== undefined && row.origin !== args.origin)) return null;
-    return row;
+    return view(args.logId, row);
   },
 };
 `;
@@ -242,30 +212,21 @@ export const topics = {
 export const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['homeAccess'] } };
 
 const homeAccessId = {type:'string',pattern:'^[0-9a-f]{64}$',minLength:64,maxLength:64};
-const homeAccessExpected = {anyOf:[{type:'null'},homeAccessId]};
-const homeAccessIdentity = {logId:homeAccessId,expected:homeAccessExpected};
 
 export const definition = defineApplication({
   id: 'home',
   version: '1',
   commands: {
-    prepareHomeAccess: defineCommand({
-      description:'Prepare a private receive bridge for a linked page.',
-      topic:'homeAccess',command:'prepare',
-      input:{type:'object',properties:{...homeAccessIdentity,bridgeId:homeAccessId,
-        sourceGroup:{anyOf:[{type:'string',enum:['recovery']},homeAccessId]},
-        origin:{type:'string',maxLength:256},pageId:{type:'string',pattern:'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$',maxLength:64}},
-        required:['logId','expected','bridgeId','sourceGroup','origin','pageId']},
+    linkHomeAccess: defineCommand({
+      description:'Keep the secret of the Home keyring a page enrolled (the page log, its origin and Home page id).',
+      topic:'homeAccess',command:'link',
+      input:{type:'object',properties:{logId:homeAccessId,secret:homeAccessId,origin:{type:'string',maxLength:256},
+        pageId:{type:'string',pattern:'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$',maxLength:64}},required:['logId','secret','origin','pageId']},
     }),
-    activateHomeAccess: defineCommand({
-      description:'Activate the exact prepared bridge after its page confirms enrollment.',
-      topic:'homeAccess',command:'activate',
-      input:{type:'object',properties:{...homeAccessIdentity,bridgeId:homeAccessId},required:['logId','expected','bridgeId']},
-    }),
-    abortHomeAccess: defineCommand({
-      description:'Cancel a prepared bridge and restore its previous active descriptor.',
-      topic:'homeAccess',command:'abort',
-      input:{type:'object',properties:homeAccessIdentity,required:['logId','expected']},
+    unlinkHomeAccess: defineCommand({
+      description:'Forget a page\'s Home link (its keyring stays on the page until its administrator removes it).',
+      topic:'homeAccess',command:'unlink',
+      input:{type:'object',properties:{logId:homeAccessId},required:['logId']},
     }),
     upsertLink: defineCommand({
       description: 'Upsert link in the home page.',
@@ -287,12 +248,12 @@ export const definition = defineApplication({
   },
   queries: {
     homeAccessEntry: defineQuery({
-      description:'Read one private page bridge, optionally matching its browser origin.',
+      description:'Read one linked page (never its secret), optionally matching its browser origin.',
       topic:'homeAccess',query:'entry',
       input:{type:'object',properties:{logId:homeAccessId,origin:{type:'string',maxLength:256}},required:['logId']},
     }),
     homeAccessEntries: defineQuery({
-      description:'List private receive-bridge descriptors without exposing any key material.',
+      description:'List linked pages without their secrets.',
       topic:'homeAccess',query:'list',input:{type:'object',properties:{}},
     }),
     directory: defineQuery({

@@ -9,7 +9,7 @@ import { accessFeedback } from './access-feedback.mjs';
 // passkey lets the owner's new devices open the page with no other device online). All actions run in the owner
 // (its signer and keys); this page only calls them and re-renders the next coherent state.
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
-import { requestHomeSharing } from '@tendriller/core/home-sharing';
+import { requestHomeUnlock } from '@tendriller/core/home-link';
 import { adoptDesign, icon, avatar, toast, copyButton, badge } from '../ui/design.mjs';
 const short = key => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const roleOf = member => member.administrator ? 'Administrator' : member.writer ? 'Can edit' : 'Can read';
@@ -395,7 +395,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   }
   function renderHomeUnlock(value) {
     const hasHome = value.homeSharing === true;
-    const waiting = ['waiting-admission', 'removed'].includes(value.phase) && hasHome;
+    // A device of the account that joined but holds no key yet: Home can open the page for it
+    const waiting = (value.waitingForKeys === true || ['waiting-admission', 'removed'].includes(value.phase)) && hasHome;
     const savedHome = readSavedHomeUrl();
     const kind = waiting ? `unlock:${savedHome && !homeUnlockEditing ? 'saved' : 'input'}`
       : value.phase === 'admitted' && hasHome ? 'on' : 'none';
@@ -415,7 +416,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         let parsed;
         try { parsed=new URL(rawUrl.trim()); } catch { note.textContent='Enter the address of your Home, starting with https://.';return; }
         try {
-          const connection=requestHomeSharing(session,parsed.href,{onState:phase=>{
+          const connection=requestHomeUnlock(session,parsed.href,{onState:phase=>{
             const messages={opening:'Opening Home…', 'waiting-approval':'Approve this request in the Home window. This page will open automatically.',checking:'Checking your access…'};
             if(messages[phase])note.textContent=messages[phase];
           }});

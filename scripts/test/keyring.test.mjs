@@ -178,41 +178,6 @@ test('Home observation policy keeps host-attested devices pending for verified a
   } finally { await w.close(); }
 });
 
-test('Home bridge admission preserves independent device authorization and rejects a revoked administrator', {timeout:60_000}, async()=>{
-  const {createPhysicalSession}=await import('../../collaboration/test/physical-fixture.mjs');
-  const {prepareHomeBridge}=await import('../../session/home-sharing.mjs');
-  const domain=await import('../../docs/tutorial/templates/home/domain.mjs');
-  const home=await createPhysicalSession({authorityPolicy:true,definition:domain.definition,imports:{'app/home':domain.imports['app/home']},topics:{home:domain.topics.home}});
-  const w=await keyringWorld();
-  try {
-    await home.groups.create({topics:{homeAccess:domain.topics.homeAccess},imports:{'app/home-access':domain.imports['app/home-access']},memberPolicy:{members:['owner'],agents:false},members:[home.identity.publicKey]});
-    const owner=await w.participant(),identity=await owner.admission.call('admission.sharing.identity');
-    const grant=await authorizeHomeDevice(home,{target:owner.session.logId,...identity});
-    const bridge=await prepareHomeBridge(home,owner.session.logId),id='ab'.repeat(32);
-    await owner.admission.call('admission.sharing.enroll',{id,...bridge});
-    const capsule=await home.openReceiveBridge({target:owner.session.logId,capsule:await owner.admission.call('admission.sharing.bridge',{id}),device:{publicKey:identity.publicKey,wrapKey:identity.wrapKey,generation:grant.generation}});
-    assert.equal((await owner.admission.call('admission.sharing.unlock',{capsule,sourcePacket:bridge.packet})).phase,'admitted');
-    assert.equal(owner.session.member(identity.publicKey).observation.projection.query.generation,grant.generation);
-    const label=bridge.packet.certificate.result.value.mailboxVerifyKey;
-    assert.equal(owner.session.isMember(label),false,'receive principal never has membership');
-    const enrolled=await owner.admission.call('admission.keyring.enroll',secret(),{scope:'page'});
-    assert.equal(enrolled.created,true,'ordinary standards passkeys remain available to an administrator');
-    await home.rotateEpoch({group:bridge.sourceGroup});
-    const changed=await prepareHomeBridge(home,owner.session.logId);
-    await owner.admission.call('admission.sharing.receive',await exportHomeGrant(home,{generation:grant.generation,target:owner.session.logId,...identity}),changed.packet);
-    assert.equal(owner.session.isAdministrator(identity.publicKey),true,'bridge rotation does not revoke the device grant');
-    assert.ok((await owner.session.keysNeedsRotation()).staleMembers.includes(label));
-    await revokeHomeDevice(home,grant.generation);
-    await owner.admission.call('admission.sharing.receive',await exportHomeGrant(home,{generation:grant.generation,target:owner.session.logId,...identity}),(await prepareHomeBridge(home,owner.session.logId)).packet);
-    const rejectedSecret=secret(),rejected=await deriveKeyringKeys(rejectedSecret,owner.session.logId);
-    try {
-      await assert.rejects(owner.admission.call('admission.keyring.enroll',rejectedSecret,{scope:'page'}),{code:'ADMINISTRATOR_REQUIRED'});
-      assert.equal(owner.session.isAdministrator(identity.publicKey),false);
-      assert.equal(owner.session.isMember(rejected.publicKey),false);
-    } finally {rejected.wipe();rejectedSecret.fill(0);}
-  } finally {await w.close();await home.close();}
-});
-
 test('public read access cannot turn a revoked observed member into a successful Home unlock', {timeout:60_000}, async()=>{
   const {createPhysicalSession}=await import('../../collaboration/test/physical-fixture.mjs');
   const domain=await import('../../docs/tutorial/templates/home/domain.mjs');

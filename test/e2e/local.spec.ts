@@ -439,8 +439,7 @@ test('a publication whose app cannot initialize this browser\'s page data gets a
       '@tendriller/core/forks': join(process.cwd(), 'dist/sdk/session/forks.mjs'),
       '@tendriller/core/browser-forks': join(process.cwd(), 'dist/sdk/session/browser-forks.mjs'),
       '@tendriller/core/groups': join(process.cwd(), 'dist/sdk/session/groups.mjs'),
-      '@tendriller/core/home-sharing': join(process.cwd(), 'dist/sdk/session/home-sharing.mjs'),
-      '@tendriller/core/home-unlock': join(process.cwd(), 'dist/sdk/session/home-unlock.mjs'),
+      '@tendriller/core/home-link': join(process.cwd(), 'dist/sdk/session/home-link.mjs'),
       '@tendriller/core/publication': join(process.cwd(), 'dist/sdk/session/publication.mjs'),
       '@tendriller/core/admission': join(process.cwd(), 'dist/sdk/session/admission.mjs') }, bundle: true,
       format: 'esm', platform: 'browser', write: false });

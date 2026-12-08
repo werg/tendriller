@@ -154,8 +154,7 @@ test('website signup opens Home after private recovery setup and remembers the c
   expect(methods.passkey).toBe(false);
 });
 
-// Personal Home is not on the page log yet (docs/design/CUTOVER.md)
-test.fixme('an admitted owner connects the requested private Tendril to Home from its original tab', async ({page}) => {
+test('an admitted owner connects the requested private Tendril to Home from its original tab', async ({page}) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-home-arrival-');
   const ids: string[] = [];

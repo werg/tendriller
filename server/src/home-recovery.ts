@@ -3,10 +3,9 @@
 // `keyring:recovery`); every account or passkey copy of it is kept under its enrollment (the
 // keyring key's hash), so a new code leaves earlier copies unusable.
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
-import { deriveKeyringSeeds, recoveryEnrollmentId } from '../../contract/keyring.mjs';
-import { createLogIdentity } from '@chronolog/peer-session/log-service';
+import { recoveryEnrollmentId } from '../../contract/keyring.mjs';
 import { HttpError, json, readJson } from './http';
-import { logServiceHost, pageLogId } from './log-service';
+import { keyringPublicKey, logServiceHost, pageLogId } from './log-service';
 import { sealHostConfigSecret, unsealHostConfigSecret } from './oauth-outbound/crypto';
 import type { Tendril } from './tendril';
 
@@ -40,15 +39,6 @@ async function homeLog(t: Tendril): Promise<HomeLog | null> {
     deviceAccount: publicKey => regs.revoked.has(publicKey) ? null : regs.settledJoins.get(publicKey) ?? regs.accounts.get(publicKey) ?? null,
     wrapKey: publicKey => regs.wrapKeys?.get(publicKey) ?? null,
   };
-}
-
-/** Whether a recovery code derives the given keyring on this log. */
-async function derivesKeyring(seed: Uint8Array, logId: string, key: string): Promise<boolean> {
-  const { signingSeed, wrapSeed } = await deriveKeyringSeeds(seed, logId);
-  try {
-    const identity = createLogIdentity({ signingSeed, wrapSeed });
-    try { return identity.publicKeyHex === key; } finally { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); }
-  } finally { signingSeed.fill(0); wrapSeed.fill(0); }
 }
 
 export async function completeHomeAccess(t: Tendril, account: string, method: unknown): Promise<Response> {
@@ -97,7 +87,7 @@ export async function homeRecoveryBackup(t: Tendril, req: Request, account: stri
     if (typeof input.seed !== 'string' || !/^[0-9a-f]{64}$/u.test(input.seed)) throw new HttpError(400, 'recovery_seed_invalid');
     const seed = seedBytes(input.seed);
     try {
-      if (!await derivesKeyring(seed, log.logId, active.key)) throw new HttpError(409, 'recovery_code_mismatch');
+      if (await keyringPublicKey(seed, log.logId) !== active.key) throw new HttpError(409, 'recovery_code_mismatch');
       const hosted = await sealHostConfigSecret(t.env, input.seed, 'home-recovery:' + context);
       if (!hosted.startsWith('enc:v1:')) throw new HttpError(503, 'recovery_storage_unconfigured');
       t.db.set(HOME_RECOVERY_SLOT, { ...next, hosted });

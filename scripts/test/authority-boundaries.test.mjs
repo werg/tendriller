@@ -15,9 +15,8 @@ function fixture(t) {
   for (const name of ['scripts', 'server/src', 'runtime/src', 'contract', 'dist/sdk']) mkdirSync(join(root, name), { recursive: true });
   copyFileSync(resolve(import.meta.dirname, '../check-boundaries.mjs'), join(root, 'scripts/check-boundaries.mjs'));
   write('server/src/control/engine.ts', "import {evaluateAdmission} from '@chronolog/authority';\n");
-  write('session/home-sharing.mjs', "export { bridge } from './evidence-exchange.mjs';\n");
-  write('session/home-unlock.mjs', 'export const unlock = true;\n');
-  write('session/evidence-exchange.mjs', "export { bridge } from '@chronolog/peer-session/browser';\n");
+  write('session/home-link.mjs', "export { link } from './home-link-helper.mjs';\n");
+  write('session/home-link-helper.mjs', "export { link } from '@chronolog/peer-session/browser';\n");
   write('dist/engine/inputs.json', ['server/src/index.ts', 'node_modules/@chronolog/authority/index.mjs']);
   write('dist/engine/worker.mjs', 'export default {};\n');
   write('dist/sdk/client.mjs', 'export const client = true;\n');
@@ -105,8 +104,8 @@ test('SDK cannot accidentally publish private source trees', t => {
 for (const specifier of ['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/native'])
   test(`main-window sharing dependencies cannot load the owner: ${specifier}`, t => {
     const f = fixture(t);
-    f.write('session/evidence-exchange.mjs', `export { bridge } from '${specifier}';\n`);
+    f.write('session/home-link-helper.mjs', `export { link } from '${specifier}';\n`);
     const result = f.run();
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /session\/evidence-exchange\.mjs loads an owner implementation in a main-window helper/);
+    assert.match(result.stderr, /session\/home-link-helper\.mjs loads an owner implementation in a main-window helper/);
   });

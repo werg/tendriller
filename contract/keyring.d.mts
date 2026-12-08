@@ -1,7 +1,7 @@
 import type { SigningIdentity } from '@chronolog/peer-session';
 
 /** `account`: service passkey broker; `page`: page-origin passkey. */
-export type KeyringScope = 'account' | 'page' | 'recovery';
+export type KeyringScope = 'account' | 'page' | 'recovery' | 'home';
 export declare const KEYRING_SCOPES: readonly KeyringScope[];
 export declare const KEYRING_SUBJECT: 'keyring';
 export declare const KEYRING_LABEL: string;

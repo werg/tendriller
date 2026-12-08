@@ -89,7 +89,7 @@ for (const [directory, higher] of lowerLayers) for (const path of walk(join(root
 }
 // Main-window sharing helpers receive an owned session interface. Their local
 // dependency closure may use the portable browser API, never initialize an owner.
-const sharingHelpers = ['session/home-sharing.mjs', 'session/home-unlock.mjs'];
+const sharingHelpers = ['session/home-link.mjs'];
 const inspectedSharing = new Set();
 while (sharingHelpers.length) {
   const path = resolve(root, sharingHelpers.pop());

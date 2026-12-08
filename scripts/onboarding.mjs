@@ -33,7 +33,6 @@ export const TUTORIAL_FILES = Object.freeze([
   'consumers/signed-webhook.mjs',
   'templates/home/account-api.mjs',
   'templates/home/connect-arrival.mjs',
-  'templates/home/connect-to-home.mjs',
   'templates/home/dashboard.mjs',
   'templates/home/domain.mjs',
   'templates/home/first-run.mjs',

@@ -396,9 +396,13 @@ test('the Home template on the log: the owner links a page and prepares its acce
   await (await owner.app.write('home', 'connect_link', { command: 'connect_link', arguments: target })).finalized();
   const directory = await owner.app.query('home', { query: 'directory', arguments: {} });
   assert.deepEqual(directory.links.map(l => [l.id, l.logId ?? l.log_id]), [['notes', target.logId]]);
-  await (await owner.app.write('homeAccess', 'prepare', { command: 'prepare', arguments: { logId: target.logId, expected: null, bridgeId: 'cd'.repeat(32),
-    sourceGroup: 'recovery', origin: target.origin, pageId: 'notes' } })).finalized();
-  assert.equal((await owner.app.query('homeAccess', { query: 'entry', arguments: { logId: target.logId } })).pending, true);
+  const homeOwner = homeExtensions(owner.app, { identity: owner.identity, backup: async () => ({}) }).methods;
+  const { secret } = await homeOwner['homeLink.prepare']({ logId: target.logId, origin: target.origin, pageId: 'notes' });
+  assert.match(secret, /^[0-9a-f]{64}$/u);
+  assert.equal((await homeOwner['homeLink.prepare']({ logId: target.logId, origin: target.origin, pageId: 'notes' })).secret, secret, 'linking again keeps the secret');
+  assert.deepEqual(await owner.app.query('homeAccess', { query: 'entry', arguments: { logId: target.logId } }), { logId: target.logId, pageId: 'notes', origin: target.origin, linkedAtMs: owner.app.topic('homeAccess')[target.logId].linkedAtMs });
+  assert.equal((await homeOwner['homeLink.secret']({ logId: target.logId, origin: target.origin })).secret, secret);
+  await assert.rejects(homeOwner['homeLink.secret']({ logId: target.logId, origin: 'https://evil.example.test' }), { code: 'HOME_LINK_UNKNOWN' });
   // A granted agent (an admin) reads Home's directory but never holds its access group
   host.agents.add('agent:helper');
   const agent = await open({ fetch: host.fetchAs(null) }, { identity: createLogIdentity(), ...host.agentRoutes('helper') });
@@ -409,8 +413,39 @@ test('the Home template on the log: the owner links a page and prepares its acce
   await agent.app.sync();
   assert.equal(agent.app.holdsGroup(agent.app.groupOfTopic('homeAccess')), false);
   assert.deepEqual((await agent.app.query('home', { query: 'directory', arguments: {} })).links.map(l => l.id), ['notes']);
-  await assert.rejects(agent.app.write('homeAccess', 'abort', { command: 'abort', arguments: { logId: target.logId, expected: null } }), { code: 'GROUP_NOT_HELD' });
+  await assert.rejects(agent.app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId: target.logId } }), { code: 'GROUP_NOT_HELD' });
   for (const s of [agent, roles, owner]) await s.app.close();
+});
+
+test('a page linked to Home: Home\'s secret enrolls keyring:home, and opens the page on a new device of the account with nobody online', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const open = () => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: { ...imports, 'app/journal': imports['app/notes'] },
+    topics: { ...topics, journal: { module: 'app/journal', initialState: [] } }, groups, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const first = await open();
+  const page = admissionExtensions(first.app).methods;
+  await (await first.app.write('journal', 'add', { command: 'add', arguments: { text: 'owner only' } })).finalized();
+  const before = await page['admission.state']();
+  assert.equal(before.canConnectHome, true);
+  assert.equal(before.homeSharing, false);
+  const secret = '5a'.repeat(32); // Home's secret for this page log
+  assert.equal((await page['admission.keyring.enroll'](secret, { scope: 'home' })).created, true);
+  const linked = await page['admission.state']();
+  assert.equal(linked.homeSharing, true);
+  assert.equal(linked.members.find(m => m.subject === 'keyring')?.label, 'Personal Home');
+  await first.app.close();
+
+  const phone = await open();
+  const mine = admissionExtensions(phone.app).methods;
+  const waiting = await mine['admission.state']();
+  assert.equal(waiting.waitingForKeys, true);
+  assert.equal(waiting.homeSharing, true, 'the devices view offers to open the page with Home');
+  assert.equal(waiting.passkeyUnlock, false, 'a Home link is not a passkey');
+  const unlocked = await mine['admission.keyring.unlock'](secret);
+  assert.equal(unlocked.state.waitingForKeys, false);
+  assert.deepEqual(phone.app.topic('journal').map(n => n.text), ['owner only'], 'the owner-only group opens too');
+  await phone.app.close();
 });
 
 test('paranoid mode: a signed-in device waits until an administrator approves it; the owner grant sets what owner devices get', { timeout: 120_000 }, async () => {

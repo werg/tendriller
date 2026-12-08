@@ -31,7 +31,7 @@ function ownerGrantRole(input) {
 
 // A passkey keyring is a reader member admitted under the account id `keyring:<scope>`
 // (contract/keyring.mjs derives its keys from the passkey's per-page secret)
-const KEYRING_ACCOUNT = /^keyring:(account|page|recovery)$/u;
+const KEYRING_ACCOUNT = /^keyring:(account|page|recovery|home)$/u;
 const keyringScopeOfAccount = accountId => KEYRING_ACCOUNT.exec(accountId ?? '')?.[1] ?? null;
 const HEX64 = /^[0-9a-f]{64}$/u;
 
@@ -108,7 +108,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       publicKey: m.principalHex,
       self: m.principalHex === self,
       subject: keyringScopeOfAccount(m.accountId) ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
-      label: keyringScopeOfAccount(m.accountId) === 'recovery' ? 'Home recovery kit' : keyringScopeOfAccount(m.accountId) ? KEYRING_LABEL : m.accountId ?? null,
+      label: keyringScopeOfAccount(m.accountId) === 'recovery' ? 'Home recovery kit' : keyringScopeOfAccount(m.accountId) === 'home' ? 'Personal Home' : keyringScopeOfAccount(m.accountId) ? KEYRING_LABEL : m.accountId ?? null,
       accountId: m.accountId ?? null,
       role: VIEW_ROLE[m.role] ?? null,
       // The devices view's administrators let devices in (the log's `admin` role); the owner also holds `admin`
@@ -149,6 +149,10 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     keyrings,
     /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. */
     homeRecoveryEnabled: keyrings.some(k => k.scope === 'recovery'),
+    /** The page is linked to the owner's Personal Home: Home can open it on a device of the account. */
+    homeSharing: keyrings.some(k => k.scope === 'home'),
+    /** An administrator may link this private page to the owner's Home (not in paranoid mode: no keyrings there). */
+    canConnectHome: privateLog && administrator && !paranoid,
     /** This member holds no key for some of the page yet: a passkey this page knows opens it now. */
     waitingForKeys,
     /** Where reading stopped for want of a key: each domain and the group epoch it waits for. */
@@ -161,7 +165,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     // Paranoid mode has no passkey keyrings: every key holder was approved by an administrator
     keyringEnroll: privateLog && administrator && !paranoid,
     keyringUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope !== 'recovery'),
-    passkeyUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope !== 'recovery'),
+    passkeyUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope === 'account' || k.scope === 'page'),
     error: app.status.syncError,
   };
 }
