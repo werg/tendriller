@@ -399,6 +399,17 @@ Each lands green and committed; the exit test names what proves it.
   `content.status|retry|release` extensions (`contentExtensions`) replace the blind mirror's
   per-attachment leases (`attachments.*`).
 
+- 2026-12-08, Home's control over access on the page logs (`docs/design/HOME_KEYRING.md`): central
+  access (the Cloud Steward successor; the host's `keyring:central` key courier, on by default for
+  non-paranoid pages, removable and re-attachable from Home, delivering keys to members including
+  open-role joins); Home's keyring is an owner of each linked page, so Home's **Access to connected
+  pages** sheet lists members, join requests, invites and central access and approves, declines,
+  removes and invites (log invites that carry the keys, email-bound) with the page closed;
+  `approveHomeDevice` approves a log join request; `admission.removeHomeDevice` makes Home's list the
+  source of truth (`homeRoster`, the view cross-log delegation will export); organization Homes may
+  require N of M approvers (`session/log-governance.mjs`). Not restored: **Import app template**
+  (from a v2 `PageBlueprint`): the log has `blueprint export` but no import into a new log yet.
+
 ### Old session members on the log session
 
 Kept or translated: `applicationId`, `identity.publicKey`, `submit`, `command` (definition
