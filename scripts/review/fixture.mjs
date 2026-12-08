@@ -23,7 +23,7 @@ export const REVIEW_FIXTURE_FILES = [
   ['support/prepare-host.mjs', 'docs/tutorial/shared/helpers/prepare-host.mjs'],
   ['support/publish.mjs', 'docs/tutorial/shared/publish.mjs'],
   ['support/page-data.mjs', 'docs/tutorial/shared/helpers/page-data.mjs'],
-  ['support/browser-bootstrap.mjs', 'docs/tutorial/shared/helpers/browser-bootstrap.mjs'],
+  ['support/page-api.mjs', 'docs/tutorial/shared/helpers/page-api.mjs'],
   ['support/browser-profile.mjs', 'docs/tutorial/shared/helpers/browser-profile.mjs'],
   ['connection.mjs', 'docs/tutorial/shared/connection.mjs'],
   ['support/devices-view.mjs', 'docs/tutorial/shared/helpers/devices-view.mjs'],

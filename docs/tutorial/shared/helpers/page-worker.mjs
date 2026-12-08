@@ -15,7 +15,7 @@ import { receiveForkSeed } from '@tendriller/core/browser-forks';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
-import { pageApiBase } from './browser-bootstrap.mjs';
+import { pageApiBase } from './page-api.mjs';
 import { fetchBootJsonOnce, fetchBootResponse } from './boot-fetch.mjs';
 
 // A Worker the page runtime started from the document (runtime/src/prestart.ts) gets the WASM

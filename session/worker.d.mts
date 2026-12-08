@@ -1,6 +1,11 @@
 import type { ApplicationSession, ApplicationSessionOwner, ApplicationOwnerOptions, ApplicationOwnerExtensions } from '@chronolog/peer-session';
 import type { WebRtcOptions, WorkerWebRtcConnection } from '@chronolog/peer-session/webrtc';
-import type { HistoryTracker } from './history.mjs';
+
+/** A status value the owner publishes as the session's `history` status extension. */
+export interface HistoryTracker {
+  readonly value: unknown;
+  subscribe?(listener: (value: unknown) => void): () => void;
+}
 
 export interface BrowserOwnerConfiguration {
   profileId: string;
@@ -16,7 +21,7 @@ export interface BrowserOwnerConfiguration {
     setNetworkActive?: (active: boolean) => void;
     /** Runs after the Worker wakes (network change, tab resume), after a store resync started. */
     onWake?: () => void | Promise<void>;
-    /** `trackHistory(...)`: published as the `history` status extension (`session.status.extensions.history` in the tab); a change is a status notice. */
+    /** Published as the `history` status extension (`session.status.extensions.history` in the tab); a change is a status notice. */
     history?: HistoryTracker;
   }>;
   createIdentity?: (options: { signal: AbortSignal }) => Promise<string>;

@@ -15,7 +15,7 @@ const NAMESPACE = 'tendriller';
  *   `participation.reconsiderConnections()`.
  * - the Worker's boot/admission timeline is posted to the tab in microtask batches
  *   (`{ type: 'timeline', entries }`).
- * - `openSession` may return `history` (a `trackHistory` tracker): the owner publishes it as
+ * - `openSession` may return `history` (`{ value, subscribe }`): the owner publishes it as
  *   the status extension `history` (`session.status.extensions.history` in the tab), so every
  *   change is a status notice.
  * - whether the application state rests on an adopted snapshot bundle is Chronolog's own

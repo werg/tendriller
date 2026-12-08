@@ -56,7 +56,7 @@ test('Home checks grants in bounded batches without exposing unchecked removal c
 });
 
 test('Home native authority reviews revoke and rotation, rejects another root, and retains exact retry IDs on desktop and phone',async()=>{
-  const bundled=await build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/home-authority.mjs',import.meta.url).pathname],bundle:true,format:'esm',platform:'browser',write:false,external:['@tendriller/core/authority','@tendriller/core/admission']});
+  const bundled=await build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/home-authority.mjs',import.meta.url).pathname],bundle:true,format:'esm',platform:'browser',write:false,external:['@tendriller/core/authority']});
   const server=createServer((req,res)=>{res.setHeader('content-type',req.url==='/authority.mjs'?'text/javascript':'text/html');res.end(req.url==='/authority.mjs'?bundled.outputFiles[0].text:'<!doctype html><meta name="viewport" content="width=device-width"><title>Home authority</title>');});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const browser=await chromium.launch({headless:true});
