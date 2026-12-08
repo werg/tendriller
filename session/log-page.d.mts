@@ -53,6 +53,8 @@ export interface OpenedLogPage {
   readonly joined: boolean;
   readonly identity: LogPrincipalIdentity;
   readonly page: PageLogInfo;
+  /** Opened from what the device kept, because the host was unreachable; syncs once it is back. */
+  readonly offline?: boolean;
   bindTopics(): Promise<void>;
   refreshRoles(): Promise<void>;
 }
