@@ -159,3 +159,36 @@ test('a page\'s administrator device keeps the host\'s central-access keyring in
   assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: host.central.publicKeyHex, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: false, removed: [] });
   await laptop.app.close();
 });
+
+test('governance by roles, or by an M-of-N quorum: a gated change becomes a proposal another approver endorses', { timeout: 180_000 }, async () => {
+  const sqliteDriver = await createSqliteCasDriver();
+  const host = pageHost();
+  const open = account => openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+  const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
+  const owner = await open('acct:owner');
+  const res = await owner.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:partner', role: 'owner' }]);
+  assert.equal(res.ok, true);
+  const partner = await open('acct:partner');
+  assert.equal(partner.app.isAdministrator(), true);
+  const mine = pageOwnerExtensions(owner.app).methods, theirs = pageOwnerExtensions(partner.app).methods;
+  // Roles by default: an owner's device changes the owner grant alone
+  assert.equal((await mine['governance.state']()).quorum, null);
+  assert.equal((await mine['admission.ownerGrant']('writer')).proposed, undefined);
+  assert.equal((await mine['admission.ownerGrant']('admin')).proposed, undefined);
+  // Two of the two owner accounts
+  await mine['governance.setQuorum']({ threshold: 2, roles: [], accounts: ['acct:owner', 'acct:partner'] });
+  await partner.app.sync();
+  const state = await theirs['governance.state']();
+  assert.equal(state.quorum.threshold, 2);
+  assert.equal(state.approver, true);
+  const changed = await mine['admission.ownerGrant']('writer');
+  assert.ok(changed.proposed?.proposalId, 'the change waits for a second approver');
+  assert.equal(owner.app.ownerGrant, 'owner');
+  await partner.app.sync();
+  const [pending] = (await theirs['governance.state']()).proposals;
+  assert.deepEqual(pending.summary, ["Give the owner's new devices the writer role"]);
+  assert.equal((await theirs['governance.endorse'](pending.proposalId)).result.applied, true);
+  await owner.app.sync();
+  assert.equal(owner.app.ownerGrant, 'writer');
+  for (const s of [owner, partner]) await s.app.close();
+});

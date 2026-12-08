@@ -12,6 +12,7 @@ import { LogApplicationSession, MemoryBytesStore, connectLogService } from '@chr
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { deriveKeyringSeeds, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions } from './log-admission.mjs';
+import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
 import { HOME_KEYRING_ROLE, homeKeyringIdentity, openHomeSeal } from './log-home-keyring.mjs';
@@ -214,14 +215,16 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     return open;
   }
   /**
-   * Governance seam. An access change on a page is one fact signed by an owner of its log (Home's
-   * keyring): Home governance is roles. A log that will require several owners' approval (an M-of-N
-   * quorum) answers here, and this is where such a change becomes a proposal its other managers endorse.
+   * Governance: an access change on a page is one fact signed by an owner of its log (Home's
+   * keyring) while the page governs by roles (the default). On a page under an M-of-N quorum the
+   * change becomes a proposal (session/log-governance.mjs) that its approvers endorse; the admission
+   * methods already propose, and the rest go through `governed` here.
    */
-  const governed = async (pageId, change) => {
+  const actOn = async (pageId, change) => {
     const { page, adm, route } = await pageSession(pageId);
     await page.sync().catch(() => {});
-    return change({ page, adm, route });
+    const outcome = await governed(page, () => change({ page, adm, route }));
+    return outcome.applied ? outcome.value : { proposed: outcome.proposed };
   };
   const pageMethods = {
     /** Who holds access to an account's page (members, join requests, invites, central access), and whether Home manages it. */
@@ -231,18 +234,18 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       return { ...summary, managedByHome: Boolean(summary.homeLinked && summary.admissionMode !== 'approval') };
     },
     /** Let a device that asked to join in (with its account's role, or `role`). */
-    'homePages.approve': (pageId, publicKey, role) => governed(pageId, ({ adm }) => adm['admission.approve'](publicKey, role)).then(() => true),
-    'homePages.decline': (pageId, publicKey) => governed(pageId, ({ page }) => page.declineJoin(publicKey)).then(() => true),
+    'homePages.approve': (pageId, publicKey, role) => actOn(pageId, ({ adm }) => adm['admission.approve'](publicKey, role)).then(r => (r?.proposed ? { proposed: r.proposed } : true)),
+    'homePages.decline': (pageId, publicKey) => actOn(pageId, ({ page }) => page.declineJoin(publicKey)).then(() => true),
     /** Remove a device (or decline its request); the page's keys rotate. */
-    'homePages.remove': (pageId, publicKey) => governed(pageId, ({ adm }) => adm['admission.remove'](publicKey)).then(() => true),
+    'homePages.remove': (pageId, publicKey) => actOn(pageId, ({ adm }) => adm['admission.remove'](publicKey)).then(r => (r?.proposed ? { proposed: r.proposed } : true)),
     /** An invite on the page's log that carries its keys (email-bound when an address is given). */
-    'homePages.invite': (pageId, { role = 'writer', email = null, expiresInMs } = {}) => governed(pageId, async ({ adm }) => {
+    'homePages.invite': (pageId, { role = 'writer', email = null, expiresInMs } = {}) => actOn(pageId, async ({ adm }) => {
       const invite = await adm['admission.invite']({ role, ...(expiresInMs ? { expiresInMs } : {}), binding: email ? { kind: 'email', email } : { kind: 'open' } });
       return { inviteId: invite.inviteId, role: invite.role, expiresAtMs: invite.expiresAtMs, fragment: invite.fragment, carriesKeys: invite.carriesKeys, binding: invite.binding, ...(invite.link ? { link: invite.link } : {}) };
     }),
-    'homePages.revokeInvite': (pageId, inviteId) => governed(pageId, ({ adm }) => adm['admission.revokeInvite'](inviteId)).then(() => true),
+    'homePages.revokeInvite': (pageId, inviteId) => actOn(pageId, ({ adm }) => adm['admission.revokeInvite'](inviteId)).then(() => true),
     /** Turn the page's central access on or off (removing it rotates the page keys). */
-    'homePages.central': (pageId, on) => governed(pageId, ({ page, route }) => setCentralAccess(page, route, on === true)),
+    'homePages.central': (pageId, on) => actOn(pageId, ({ page, route }) => setCentralAccess(page, route, on === true)),
   };
   const removeRecoveryKeyrings = async (except = null) => {
     for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) await app.removeMember(m.principalHex);

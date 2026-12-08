@@ -9,6 +9,7 @@ import { bindingExtensions } from './log-bindings.mjs';
 import { groupLabelOfDomain, logGroupPolicy, normalizeGroupDeclaration } from './log-groups.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { attachInviteKeys, inviteKeyrings, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
+import { governanceExtensions, governed } from './log-governance.mjs';
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
@@ -350,6 +351,14 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       return { removed, state: await state() };
     },
   };
+  // A log with a quorum (session/log-governance.mjs) turns these into proposals its approvers endorse
+  for (const name of ['admission.approve', 'admission.remove', 'admission.removeAccount', 'admission.paranoid', 'admission.ownerGrant']) {
+    const direct = methods[name];
+    methods[name] = async (...args) => {
+      const outcome = await governed(app, () => direct(...args));
+      return outcome.applied ? outcome.value : { proposed: outcome.proposed, state: await state() };
+    };
+  }
   const access = {
     'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
     'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write',
@@ -387,14 +396,15 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  */
 export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail } = {}) {
   const admission = admissionExtensions(app, { onJoined, inviteEmail });
+  const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);
   const groups = groupExtensions(app);
   const source = sourceExtensions(app);
   const content = contentExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   return {
-    methods: { ...admission.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, 'app.definition': () => plain },
-    access: { ...admission.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, 'app.definition': 'read' },
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, 'app.definition': () => plain },
+    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, 'app.definition': 'read' },
     subscribe: admission.subscribe,
   };
 }
