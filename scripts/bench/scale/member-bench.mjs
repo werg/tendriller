@@ -3,7 +3,7 @@
 // (createPageGenesis) admits synthetic members (ML-DSA-65 + ML-KEM-768 keys) up to each count
 // of the ladder and removes one member (a key rotation) at each step. Reports, per step, the
 // admitMember op size/time, the rotation op size/time, and the session's control state size.
-// The host refuses public control ops over 256 KiB (server/src/control/engine.ts) and more than 2,048
+// The host refuses public control ops over 256 KiB (the retired v2 control engine) and more than 2,048
 // control ops per page.
 //   node scripts/bench/scale/member-bench.mjs --app WORKSPACE_APP [--members 50,100,200,500,1000] [--mode flat|tree]
 import { join } from 'node:path';

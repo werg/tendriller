@@ -1,6 +1,6 @@
 import { DAY } from './limits';
 import { HttpError } from './http';
-import { applicationPrepared } from './control/engine';
+import { pageLogId } from './log-service';
 import { activeLimitError } from './page-lifecycle';
 import { addActivity } from './activity';
 import { accountActive } from './access';
@@ -37,8 +37,8 @@ export function ephemeralExpiry(t: Pick<Tendril, 'db'>): number | null {
 
 function validate(t: Tendril, target: Settled): void {
   if (target === 'ad_hoc') {
-    if (applicationPrepared(t))
-      throw new HttpError(409, 'application_requires_resident', 'A prepared application keeps its signed authority and publication retained until explicitly deleted');
+    if (pageLogId(t) !== null)
+      throw new HttpError(409, 'application_requires_resident', 'A page with a log keeps its signed authority and releases retained until explicitly deleted');
   } else if (!t.db.get('owner_account', null)) {
     throw new HttpError(403, 'account_required', 'Open the page as its owner before making it resident');
   }

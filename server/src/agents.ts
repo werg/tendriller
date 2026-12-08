@@ -15,8 +15,6 @@ import { routeAgentConnectionsApi } from './oauth-outbound/routes';
 import { checkSubdomainAvailability, semanticPageSubdomain, setPageSubdomain, validateSubdomainForNewPage } from './subdomains';
 import { clearHomeTendril, getAccountHomes, setHomeTendril } from './home-tendrils';
 import { isEmojiIcon } from './pwa';
-import { warmAcceptedPublication } from './files';
-import type { CacheContext } from './immutable-cache';
 
 export const HUB_PROTOCOL = 'tendriller.hub.v1';
 export { AGENT_HANDLE_RE };
@@ -121,7 +119,7 @@ function safeDecode(value: string): string {
 }
 
 /** `/api/agents*` and `/api/agent*`. Returns null for other paths. */
-export async function routeAgentApi(req: Request, env: Env, url: URL, context?: CacheContext): Promise<Response | null> {
+export async function routeAgentApi(req: Request, env: Env, url: URL): Promise<Response | null> {
   const path = url.pathname;
   if (path === '/api/agents') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST');
@@ -204,10 +202,7 @@ export async function routeAgentApi(req: Request, env: Env, url: URL, context?: 
     if (!agent.scopes) throw new HttpError(404, 'not_found', 'No such granted page');
     const lifecycle = await agentPageLifecycle(env, req, page[1], page[2] ?? '', agent);
     if (lifecycle) return lifecycle;
-    const response = await forwardToPage(env, req, url, page[1], safeDecode(page[2] ?? ''), agent);
-    // An accepted `tendril page publish`: warm the release's pinned assets in this data center.
-    warmAcceptedPublication(env, page[1], response, context);
-    return response;
+    return forwardToPage(env, req, url, page[1], safeDecode(page[2] ?? ''), agent);
   }
   return null;
 }

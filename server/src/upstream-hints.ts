@@ -5,17 +5,14 @@
  * cryptographic verification against the upstream Tendril or signed release manifest.
  *
  * Paranoid Mode invariant:
- * When `isParanoid(control)` is true, watch registration is rejected (403) and zero host
+ * When the page log is paranoid, watch registration is rejected (403) and zero host
  * hints or outbound upstream queries are ever performed.
  */
 import { allows, hasAgentScope, type Principal } from './access';
-import { authorityRecord, type AuthorityRecord } from '../../contract/authority.mjs';
-import { readControlState } from './control/replay';
-import { loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
-import { activeLogId, GENESIS_KEY, isParanoid, publicationsBranches, type ControlState } from './control/state';
+import { pageLogId, pageLogParanoid, pageLogRegisters } from './log-service';
 import { broadcastUpstreamHint } from './discovery';
 import type { Env } from './env';
-import { servedVersion, versionFiles } from './files';
+import { servedVersion } from './files';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { TENDRIL_ID_RE } from './ids';
 import { versionTreeRoot } from './release-tree';
@@ -209,8 +206,7 @@ async function resolveOneHint(t: Tendril, watch: UpstreamWatchRecord): Promise<U
 
 /** Collect untrusted wake-up hints for a non-Paranoid Tendril (returns [] immediately if Paranoid). */
 export async function collectUpstreamHints(t: Tendril): Promise<{ paranoid: boolean; hints: UpstreamHintRecord[] }> {
-  const control = await readControlState(t).catch(() => null);
-  if (control && isParanoid(control)) {
+  if (await pageLogParanoid(t).catch(() => false)) {
     return { paranoid: true, hints: [] };
   }
   const watches = listUpstreamWatches(t);
@@ -222,137 +218,22 @@ export async function collectUpstreamHints(t: Tendril): Promise<{ paranoid: bool
   };
 }
 
-/** Internal read-only public head summary for `openRead` Tendrils watched by same-host children. */
+/** Internal read-only public head summary for `openRead` Tendrils watched by same-host children: the page log's release of `branch`. */
 export async function readPublicUpstreamHead(t: Tendril, branch = 'main'): Promise<Response> {
   if (!t.db.get<boolean>('open_readers', false)) {
     return json({ error: 'not_public' }, 403, HEADERS);
   }
-  const control = await readControlState(t).catch(() => null);
-  const pubs = control ? publicationsBranches(control) : null;
-  const branchData = pubs?.branches?.[branch] ?? (pubs ? pubs.branches[pubs.defaultBranch] : null);
-  const current = branchData?.current ?? null;
+  const regs = await pageLogRegisters(t).catch(() => null);
+  const release = regs?.releases?.get(branch) ?? null;
+  const version = servedVersion(t, branch);
   return json({
-    logId: activeLogId(t),
+    logId: pageLogId(t),
     branch,
-    revision: typeof branchData?.revision === 'number' ? branchData.revision : (t.db.get<number>('current', 0) || null),
-    treeRoot: typeof current?.treeRoot === 'string' ? current.treeRoot : null,
-    commitSha: typeof (current as unknown as Record<string, unknown> | null)?.commitSha === 'string'
-      ? String((current as unknown as Record<string, unknown>).commitSha)
-      : null,
-    version: t.db.get<number>('current', 0) ? `v${t.db.get<number>('current', 0)}` : null,
+    revision: version || null,
+    treeRoot: release?.treeRoot ?? (version > 0 ? versionTreeRoot(t, version) : null),
+    commitSha: null,
+    version: version ? `v${version}` : null,
   }, 200, HEADERS);
-}
-
-/** Original facts only. A descriptor without this complete held witness cannot be applied. */
-async function publicationWitness(t: Tendril, state: ControlState) {
-  const maximum = 16 * 1024 * 1024;
-  let bytes = state.genesisBytes.byteLength;
-  const account = (raw: Uint8Array): AuthorityRecord => {
-    bytes += raw.byteLength;
-    if (bytes > maximum) throw new HttpError(413, 'upstream_witness_limit', 'Publication replay evidence exceeds the bounded transfer; use ordinary source synchronization.');
-    return authorityRecord(raw);
-  };
-  const operations = new Map<string, Uint8Array>();
-  for (const row of await loadControlOpRows(t)) operations.set(row.op_id, row.raw);
-  for await (const row of publicHistory(t, state.logId)) {
-    operations.set(row.op_id, row.raw);
-    if (operations.size > 4096) throw new HttpError(413, 'upstream_witness_limit', 'Publication replay history requires ordinary source synchronization.');
-  }
-  if (operations.size > 4096) throw new HttpError(413, 'upstream_witness_limit', 'Publication replay history requires ordinary source synchronization.');
-  const signed = [...operations.values()].map(account);
-  const cas = new Map((await loadControlCasRows(t)).map(row => [row.hash, row.bytes]));
-  for (const row of t.db.all<{ hash: string; bytes: ArrayBuffer | Uint8Array }>('SELECT hash, bytes FROM mailbox_cas ORDER BY hash')) {
-    cas.set(row.hash, row.bytes instanceof Uint8Array ? row.bytes : new Uint8Array(row.bytes));
-  }
-  if (cas.size > 8192) throw new HttpError(413, 'upstream_witness_limit', 'Publication replay dependencies require ordinary source synchronization.');
-  const observationRefs = state.control.verifiedFactEvidence.flatMap(evidence => {
-    const payload = evidence.payload as { logId?: unknown; certificate?: unknown };
-    return evidence.kind === 'observation' && payload.logId === state.logId && typeof payload.certificate === 'string' ? [payload.certificate] : [];
-  });
-  if (observationRefs.length > 128) throw new HttpError(413, 'upstream_witness_limit', 'Publication replay has too many external dependencies.');
-  return { format: 'tendriller-publication-witness/v1', genesis: authorityRecord(state.genesisBytes),
-    operations: signed, casNodes: [...cas].map(([hash, raw]) => ({ hash, bytes: account(raw) })), observationRefs: [...new Set(observationRefs)].sort() };
-}
-
-/**
- * Public CORS-enabled signed release descriptor (`GET _tendril/upstream/release?branch=main`)
- * for `openRead` Template Tendrils. Includes the stored canonical `genesis` and signed `$publications`
- * `publicationOp` record so cross-origin downstream browsers cryptographically verify `logId` and
- * signature before accepting a single release asset.
- */
-export async function readPublicUpstreamRelease(t: Tendril, branch = 'main'): Promise<Response> {
-  if (!t.db.get<boolean>('open_readers', false)) {
-    return json({ error: 'not_public' }, 403, HEADERS);
-  }
-  const cleanBranch = /^[a-zA-Z0-9._/-]{1,80}$/u.test(branch.trim()) ? branch.trim() : 'main';
-  const control = await readControlState(t).catch(() => null);
-  if (!control || control.genesis.privateLog) return json({ error: 'upstream_public_history_required' }, 409, PUBLIC_CORS_HEADERS);
-  const pubs = control ? publicationsBranches(control) : null;
-  const effectiveBranch = cleanBranch;
-  const branchData = pubs?.branches?.[effectiveBranch] ?? null;
-  const current = branchData?.current as Record<string, unknown> | null | undefined;
-  if (!current) return json({ error: 'upstream_release_missing' }, 404, PUBLIC_CORS_HEADERS);
-  const v = servedVersion(t, effectiveBranch) || t.db.get<number>('current', 0);
-  const diskFiles = v > 0
-    ? versionFiles(t, v).map(f => ({ path: f.path, type: f.type, size: f.size, hash: f.hash }))
-    : [];
-  const files = Array.isArray(current?.files) && (current.files as unknown[]).length > 0
-    ? current.files
-    : diskFiles;
-  const verRow = v > 0 ? t.db.one<{ entry: string | null }>('SELECT entry FROM versions WHERE version = ?', v) : null;
-  const entry = typeof current?.entry === 'string' && current.entry ? current.entry : (verRow?.entry || 'index.html');
-  const treeRoot = typeof current?.treeRoot === 'string' ? current.treeRoot : (v > 0 ? versionTreeRoot(t, v) : null);
-  const revision = typeof branchData?.revision === 'number' ? branchData.revision : (v > 0 ? v : 0);
-  const genesis = t.db.get<AuthorityRecord | null>(GENESIS_KEY, null);
-  let publicationOp: AuthorityRecord | null = null;
-  const opId = typeof current?.opId === 'string' ? current.opId : null;
-  if (opId) {
-    const opRow = t.db.one<{ raw: ArrayBuffer | Uint8Array }>('SELECT raw FROM control_ops WHERE op_id = ? LIMIT 1', opId);
-    if (opRow?.raw) {
-      publicationOp = authorityRecord(opRow.raw instanceof Uint8Array ? opRow.raw : new Uint8Array(opRow.raw));
-    }
-  }
-  const controlTopics = (control as unknown as { control?: { topics?: Record<string, unknown> } } | null)?.control?.topics ?? {};
-  const buildersTopic = controlTopics.$builders as { distrusted?: unknown } | undefined;
-  const reducersTopic = controlTopics.$reducers as { runtime?: unknown; imports?: unknown; topics?: unknown } | undefined;
-
-  const witness = await publicationWitness(t, control);
-
-  return json({
-    format: 'tendriller-upstream-release/v1',
-    witness,
-    logId: activeLogId(t),
-    branch: effectiveBranch,
-    revision,
-    servedVersion: v,
-    version: typeof current?.version === 'string' ? current.version : (v > 0 ? `v${v}` : (revision ? `v${revision}` : null)),
-    treeRoot,
-    commitSha: typeof current?.commitSha === 'string' ? current.commitSha : null,
-    derivation: typeof current?.derivation === 'string' ? current.derivation : null,
-    entry,
-    signer: typeof (current?.claim as { signer?: unknown } | undefined)?.signer === 'string'
-      ? String((current?.claim as { signer?: unknown }).signer)
-      : (typeof current?.author === 'string' ? current.author : null),
-    files,
-    reducers: reducersTopic
-      ? {
-          runtime: reducersTopic.runtime ?? null,
-          imports: reducersTopic.imports ?? {},
-          topics: reducersTopic.topics ?? {},
-        }
-      : null,
-    builders: {
-      distrusted: Array.isArray(buildersTopic?.distrusted) ? buildersTopic.distrusted : [],
-    },
-    changelog: Array.isArray(current?.changelog)
-      ? (current.changelog as unknown[]).map(String)
-      : (typeof current?.message === 'string' ? [current.message] : []),
-    ...(genesis ? { genesis } : {}),
-    ...(publicationOp ? { publicationOp } : {}),
-  }, 200, {
-    ...PUBLIC_CORS_HEADERS,
-    'Cache-Control': 'public, max-age=15',
-  });
 }
 
 /** Handle `_tendril/upstream/*` endpoints on a Tendril page. */
@@ -374,8 +255,7 @@ export async function handleUpstreamRequest(
   }
 
   if (sub === 'upstream/watches' && m === 'GET') {
-    const control = await readControlState(t).catch(() => null);
-    if (control && isParanoid(control)) {
+    if (await pageLogParanoid(t).catch(() => false)) {
       return json({ paranoid: true, watches: [] }, 200, HEADERS);
     }
     return json({ paranoid: false, watches: listUpstreamWatches(t) }, 200, HEADERS);
@@ -386,8 +266,7 @@ export async function handleUpstreamRequest(
       || (principal.kind === 'agent' && hasAgentScope(principal, 'host:manage'));
     if (!canManage) throw new HttpError(403, 'owner_required', 'Only the page owner or a managing agent can update upstream watches.');
 
-    const control = await readControlState(t).catch(() => null);
-    if (m === 'POST' && control && isParanoid(control)) {
+    if (m === 'POST' && await pageLogParanoid(t).catch(() => false)) {
       throw new HttpError(
         403,
         'paranoid_mode_no_host_watches',
@@ -481,8 +360,7 @@ export async function registerDefaultUpstreamWatch(
   options: { paranoid?: boolean } = {},
 ): Promise<boolean> {
   if (options.paranoid) return false;
-  const control = await readControlState(t).catch(() => null);
-  if (control && isParanoid(control)) return false;
+  if (await pageLogParanoid(t).catch(() => false)) return false;
   let watchUrl: string;
   try { watchUrl = normalizeWatchUrl(watch.url, t.env); } catch { return false; }
   const id = typeof watch.id === 'string' && /^[a-z0-9._-]{1,64}$/iu.test(watch.id.trim()) ? watch.id.trim() : 'upstream';
@@ -533,56 +411,12 @@ export async function handleUpstreamSubscribe(t: Tendril, req: Request): Promise
 }
 
 /**
- * Fan out lightweight untrusted wake-up hints to all subscribed same-host watcher DOs
- * after a public `openRead` template commits a new `$publications` release.
- */
-export async function notifyUpstreamSubscribers(t: Tendril, state: ControlState): Promise<void> {
-  if (!state.control.roster.openRead) return;
-  const now = t.now();
-  const raw = t.db.get<unknown>(SUBSCRIBERS_KEY, []);
-  const active = (Array.isArray(raw) ? raw as UpstreamSubscriberRecord[] : [])
-    .filter(s => s && typeof s.watcherId === 'string' && TENDRIL_ID_RE.test(s.watcherId) && now - (s.updatedAt ?? 0) <= SUBSCRIBER_TTL_MS);
-  if (!active.length) return;
-  const pubs = publicationsBranches(state);
-  const logId = activeLogId(t);
-  const currentVer = t.db.get<number>('current', 0);
-
-  await Promise.allSettled(active.map(async sub => {
-    const branchData = pubs?.branches?.[sub.branch] ?? (pubs ? pubs.branches[pubs.defaultBranch] : null);
-    const current = branchData?.current ?? null;
-    const payload = {
-      sourceTendrilId: t.tid,
-      logId,
-      branch: sub.branch,
-      latestRev: typeof branchData?.revision === 'number' ? branchData.revision : (currentVer || null),
-      treeRoot: typeof current?.treeRoot === 'string' ? current.treeRoot : null,
-      commitSha: typeof (current as unknown as Record<string, unknown> | null)?.commitSha === 'string'
-        ? String((current as unknown as Record<string, unknown>).commitSha)
-        : null,
-      version: currentVer ? `v${currentVer}` : null,
-      observedAtMs: now,
-    };
-    try {
-      const stub = t.env.TENDRIL.get(t.env.TENDRIL.idFromName(sub.watcherId));
-      const res = await stub.fetch(new Request('https://tendril.internal/upstream/notify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(1500),
-      }));
-      await res.body?.cancel();
-    } catch { /* best-effort fanout */ }
-  }));
-}
-
-/**
  * Internal: receive a pushed untrusted wake-up hint from a watched same-host upstream DO,
  * cache it for Home overview summaries, and broadcast to open discovery sockets.
  * Strictly rejected & dropped if this watcher is in Paranoid Mode.
  */
 export async function handleUpstreamNotify(t: Tendril, req: Request): Promise<Response> {
-  const control = await readControlState(t).catch(() => null);
-  if (control && isParanoid(control)) {
+  if (await pageLogParanoid(t).catch(() => false)) {
     return json({ error: 'paranoid_mode_no_host_watches' }, 403, HEADERS);
   }
   const body = await readJson(req, 4096);
@@ -645,8 +479,7 @@ export async function readCachedUpstreamSummary(t: Tendril): Promise<{
   latestRev: number | null;
   upstreamUrl: string | null;
 }> {
-  const control = await readControlState(t).catch(() => null);
-  if (control && isParanoid(control)) {
+  if (await pageLogParanoid(t).catch(() => false)) {
     return { paranoid: true, watchCount: 0, hasUpdate: false, latestVersion: null, latestRev: null, upstreamUrl: null };
   }
   const watches = listUpstreamWatches(t);

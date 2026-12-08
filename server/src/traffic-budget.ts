@@ -5,13 +5,10 @@ import { HttpError } from './http';
 export const TRAFFIC_RETRY_AFTER_SECONDS = 5;
 
 /**
- * The control lane: host control syncs (`POST _tendril/sync/control`) that the shared page or
- * owner budget refused. Admission, removal and readmission travel only on the control scope, so
- * a device's own directory reads, mailbox rounds and watches (or every other device on a busy
- * page) must never starve them. The lane is a second, small allowance used only after the
- * generic budget refuses: each principal (account, or the shared open-public link) holds at most
- * `perPrincipal`, and all principals on one page together at most `page`, so minting principals
- * cannot turn it into an unbounded bypass. Token buckets refill one token per `refillMs`.
+ * A lane: a second, small allowance a request may use after the generic budget refuses it. Each
+ * principal (account, or the shared open-public link) holds at most `perPrincipal`, and all
+ * principals on one page together at most `page`, so minting principals cannot turn it into an
+ * unbounded bypass. Token buckets refill one token per `refillMs`.
  */
 export const CONTROL_LANE = Object.freeze({
   perPrincipal: Object.freeze({ burst: 6, refillMs: 3_000 }),
@@ -51,14 +48,6 @@ export function createControlLane(limits: { perPrincipal: BucketLimits; page: Bu
   };
 }
 
-const lanes = new WeakMap<object, ControlLane>();
-/** The control lane of one page host (one per Durable Object instance). */
-export function controlLaneOf(host: object): ControlLane {
-  let lane = lanes.get(host);
-  if (!lane) lanes.set(host, lane = createControlLane());
-  return lane;
-}
-
 /**
  * Pinned publication assets (`GET _publications/<n>/<path>`) are immutable bytes served by the
  * Worker after one page authorization check; they never charge the page or owner budgets (a cold
@@ -78,15 +67,15 @@ export function assetLaneOf(host: object): ControlLane {
   return lane;
 }
 
-/** A control sync's claim on the control lane, by the principal that sends it. */
+/** A request's claim on a lane, by the principal that sends it. */
 export interface ControlClaim { lane: ControlLane; principal: string; now?: number }
 
 const limited = (code: string, message: string, retryAfterSeconds = TRAFFIC_RETRY_AFTER_SECONDS) =>
   new HttpError(429, code, message, undefined, { 'Retry-After': String(retryAfterSeconds) });
 
 /**
- * Approximate regional request budgets; no Durable Object storage reads or writes. A control
- * sync (`control`) the page or owner budget refuses may still pass on the control lane.
+ * Approximate regional request budgets; no Durable Object storage reads or writes. A request
+ * with a lane claim (`control`) the page or owner budget refuses may still pass on that lane.
  */
 export async function admitPageTraffic(
   env: Pick<Env, 'PAGE_RATE' | 'ACCOUNT_RATE'>,

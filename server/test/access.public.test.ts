@@ -31,7 +31,7 @@ it.each(['session revoked', 'session expired', 'link revoked', 'owner deleting']
       const owner = await inDO(h.id, t => t.db.get('owner_account', ''));
       await env.ACCOUNTS.prepare('UPDATE accounts SET deleting_at=? WHERE id=?').bind(Date.now(), owner).run();
     }
-    const response = await req(h.page_url + '_tendril/application', { redirect: 'manual' });
+    const response = await req(h.page_url + '_tendril/service', { redirect: 'manual' });
     expect([302, 403, 404]).toContain(response.status);
     expect(await response.text()).not.toContain(h.application.id);
   });

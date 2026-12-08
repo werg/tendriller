@@ -27,6 +27,15 @@ describe("public routes", () => {
     expect(invalidPage.status).toBe(404);
   });
 
+  it("redirects the bare pages-domain apex and www to the service origin", async () => {
+    const prod = { ...env, PUBLIC_BASE: "https://tendriller.dev", PAGE_BASE_DOMAIN: "tendriller.site" };
+    for (const host of ["tendriller.site", "www.tendriller.site"]) {
+      const res = await route(new Request(`https://${host}/templates?x=1`), prod);
+      expect(res.status).toBe(308);
+      expect(res.headers.get("Location")).toBe("https://tendriller.dev/templates?x=1");
+    }
+  });
+
   it("serves the runtime bundle as a static asset", async () => {
     const res = await req(`/_tendril/runtime/${runtimeRelease.id}/tendril.js`);
     expect(res.status).toBe(200);

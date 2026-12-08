@@ -29,7 +29,7 @@ describe('page request cost and admission', () => {
   it('serves page documents and APIs with one object request and preserves endpoint errors', async () => {
     const h = await create();
     const router = countedRouter();
-    for (const [path, status] of [['', 200], ['_tendril/application', 200], ['missing.js', 404], ['_tendril/missing', 404]] as const) {
+    for (const [path, status] of [['', 200], ['_tendril/service', 200], ['missing.js', 404], ['_tendril/missing', 404]] as const) {
       router.calls.length = 0;
       const response = await router.fetch(h.page_url + path, { headers: ownerHeaders(h.page_url) });
       expect(response.status, path).toBe(status);
@@ -74,7 +74,7 @@ describe('page request cost and admission', () => {
     const forged = { [PAGE_ACCESS_HEADER]: 'allowed', 'x-tendril-key': 'a'.repeat(26), Origin: new URL(h.page_url).origin };
     for (const method of ['GET', 'HEAD', 'POST']) {
       router.calls.length = 0;
-      const response = await router.fetch(h.page_url + '_tendril/application', { method, headers: forged });
+      const response = await router.fetch(h.page_url + '_tendril/service', { method, headers: forged });
       expect(response.status).toBe(method === 'POST' ? 401 : 302);
       expect(response.headers.has(PAGE_ACCESS_HEADER)).toBe(false);
       if (method !== 'POST') expect(response.headers.get('Location')).toContain('/auth/page?tendril=' + h.id);
@@ -163,14 +163,14 @@ describe('page request cost and admission', () => {
     try {
       for (const [url, requestHeaders] of [[h.page_url, ownerHeaders(h.page_url)], [guest.url, headers]] as const) {
         reads.length = 0;
-        const allowed = await router.fetch(url + '_tendril/application', { headers: requestHeaders });
+        const allowed = await router.fetch(url + '_tendril/service', { headers: requestHeaders });
         expect(allowed.status).toBe(200); await allowed.text();
         expect(reads).toHaveLength(url === h.page_url ? 1 : 2);
         expect(reads[0]).toContain('visitor_active');
       }
       await env.ACCOUNTS.prepare('UPDATE accounts SET suspended_at=? WHERE id=?').bind(Date.now(), account).run();
       const beforeDenial = admitted;
-      const denied = await router.fetch(guest.url + '_tendril/application', { headers });
+      const denied = await router.fetch(guest.url + '_tendril/service', { headers });
       expect(denied.status).toBe(302);
       expect(admitted).toBe(beforeDenial);
       // A suspended guest does not put the owner's page on hold.
@@ -181,7 +181,7 @@ describe('page request cost and admission', () => {
     expect(forbidden.status).toBe(403);
     expect(await forbidden.json()).toMatchObject({ error: { code: 'forbidden' } });
     await inDO(h.id, t => t.db.run('UPDATE guest_accounts SET approved=0 WHERE account_id=?', account));
-    const revoked = await router.fetch(guest.url + '_tendril/application', { headers });
+    const revoked = await router.fetch(guest.url + '_tendril/service', { headers });
     expect(revoked.status).toBe(302);
     expect(router.calls).toHaveLength(6);
   });
@@ -249,7 +249,7 @@ describe('page request cost and admission', () => {
       { method: 'POST', headers: { Origin: 'https://sibling.tendriller.site' } },
       { headers: { Origin: 'https://sibling.tendriller.site', Upgrade: 'websocket' } },
     ];
-    for (const path of ['_tendril/application', runtimePath, '_tendril/sw.js']) {
+    for (const path of ['_tendril/service', runtimePath, '_tendril/sw.js']) {
       for (const init of attempts) {
         const response = await router.fetch(h.page_url + path, init);
         expect(response.status).toBe(403);
@@ -262,7 +262,7 @@ describe('page request cost and admission', () => {
   it.each([[429, 'page_rate_limited'], [503, 'unavailable'], [500, 'internal']] as const)(
     'preserves HTTP %s failures instead of turning them into sign-in redirects', async (status, code) => {
       const router = countedRouter(() => errorResponse(status, code));
-      for (const path of ['_tendril/application', '_tendril/sw.js']) {
+      for (const path of ['_tendril/service', '_tendril/sw.js']) {
         const response = await router.fetch(unknownPage + path);
         expect(response.status).toBe(status);
         expect(response.headers.has('Location')).toBe(false);

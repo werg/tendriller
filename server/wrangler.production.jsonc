@@ -130,6 +130,14 @@
     {
       "pattern": "*.tendriller.site/*",
       "zone_name": "tendriller.site"
+    },
+    {
+      "pattern": "tendriller.site/*",
+      "zone_name": "tendriller.site"
+    },
+    {
+      "pattern": "www.tendriller.site/*",
+      "zone_name": "tendriller.site"
     }
   ],
   "observability": {

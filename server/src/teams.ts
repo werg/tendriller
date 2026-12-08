@@ -746,9 +746,7 @@ async function proxyPublicDirectorySubpath(env: Env, req: Request, url: URL, ten
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     throw new HttpError(405, 'method_not_allowed', 'Directory proxy endpoints are read-only.');
   }
-  const isJsonSub = subPath === '_tendril/upstream/release' || subPath === '_tendril/application';
-  const isByteSub = subPath.startsWith('_publications/') || subPath.startsWith('_tendril/cas/');
-  if (!isJsonSub && !isByteSub) throw new HttpError(404, 'not_found');
+  if (!subPath.startsWith('_publications/')) throw new HttpError(404, 'not_found');
   if (!(await checkRate(env.PAGE_RATE, tendrilId))) {
     throw new HttpError(429, 'rate_limited', 'Too many requests for this page.');
   }
@@ -765,21 +763,14 @@ async function proxyPublicDirectorySubpath(env: Env, req: Request, url: URL, ten
       'x-tendril-rest': encodeURIComponent(subPath),
       'x-tendril-id': tendrilId,
       'x-tendril-kind': 'page',
-      ...(subPath.startsWith('_publications/') ? { 'x-tendril-raw-asset': '1' } : {}),
+      'x-tendril-raw-asset': '1',
     },
   }));
   if (res.headers.get(PAGE_ACCESS_HEADER_NAME) || res.status === 401 || res.status === 403 || (res.status >= 300 && res.status < 400)) {
     await res.body?.cancel();
     return json({ error: { code: 'not_found', message: 'Not found' } }, 404, { 'Cache-Control': 'no-store' });
   }
-  if (isJsonSub && res.ok) {
-    const ct = (res.headers.get('Content-Type') || '').toLowerCase();
-    if (!ct.startsWith('application/json')) {
-      await res.body?.cancel();
-      return json({ error: { code: 'not_found', message: 'Not found' } }, 404, { 'Cache-Control': 'no-store' });
-    }
-  }
-  return hardenDirectoryProxyResponse(res, { jsonOnly: isJsonSub });
+  return hardenDirectoryProxyResponse(res, { jsonOnly: false });
 }
 
 /**
@@ -811,7 +802,6 @@ export async function routeDirectoryUrl(req: Request, env: Env, url: URL): Promi
       tendril_id: r.tendril_id,
       log_id: r.log_id,
       directory_url: `${origin}/templates/${r.name}`,
-      release_url: `${origin}/templates/${r.name}/_tendril/upstream/release`,
       origin_url: await resolveTendrilBareOrigin(env, r.tendril_id),
       updated_at: r.updated_at,
     })));
@@ -877,7 +867,7 @@ export async function routeDirectoryUrl(req: Request, env: Env, url: URL): Promi
     });
   }
 
-  // Check if rest ends with a public proxy subpath (`<routePath>/_tendril/upstream/release`, etc.)
+  // Check if rest ends with a public proxy subpath (`<routePath>/_publications/...`)
   const proxyIdx = rest.search(/(?:^|\/)(?:_tendril\/|_publications\/)/u);
   const routeKey = (proxyIdx >= 0 ? rest.slice(0, proxyIdx) : rest).replace(/^\/+|\/+$/gu, '').toLowerCase();
   const subPath = proxyIdx >= 0 ? rest.slice(proxyIdx).replace(/^\/+/u, '') : '';

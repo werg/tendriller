@@ -13,13 +13,9 @@ import { readSocketAttachment, writeSocketAttachment, deleteSocketAttachment } f
 import { handleDiscoveryWatch, exchangeDiscovery } from './discovery';
 import { handleInvitations, sendPeerInvitation } from './peer-invitations';
 import { handleRelay } from './peer-relay';
-import { handleEnrollment } from './control/engine';
-import { handleSnapshot } from './app-snapshot';
-import { handleControlSnapshot } from './control/snapshot';
-import { exchangePeerPublication } from './peer-publications';
 import { handleRealtimeIce, handleRealtimeSfu } from './realtime';
 
-export const PEER_ROUTE = /^peers\/(?:bootstrap|rendezvous|invitations|relay|enrollment|capability|publication|snapshot(?:\/[0-9a-f]{64})?|control-snapshot|invite|discovery|discovery\/watch|ice|sfu\/(?:sessions|tracks|renegotiate|close|usage|room))$/;
+export const PEER_ROUTE = /^peers\/(?:bootstrap|rendezvous|invitations|relay|capability|invite|discovery|discovery\/watch|ice|sfu\/(?:sessions|tracks|renegotiate|close|usage|room))$/;
 /** Public connection configuration is read while serving the page, without a second discovery request. */
 export function peerBootstrap(t: Tendril) {
   return validatePeerBootstrap(t.db.get('peer_bootstrap', { version: 2, endpoints: [] }));
@@ -116,25 +112,9 @@ function closeEndpoint(t: Tendril, ep: PeerEndpoint, code: number, reason: strin
   }
 }
 
-/** Response header the page object sets on a publish it accepted, so the Worker warms its pinned assets (`warmAcceptedPublication`). */
-export const PUBLICATION_ACCEPTED_HEADER = 'X-Tendril-Publication-Accepted';
-
 export async function handlePeers(t: Tendril, req: Request, url: URL, path: string, principal: Principal): Promise<Response> {
   if (!authorized(t, principal) || !await freshPrincipal(t, principal)) throw new HttpError(403, 'forbidden', 'Rendezvous requires an authorized page or agent identity');
   if (path === 'peers/discovery/watch') return handleDiscoveryWatch(t, req, url, principal);
-  if (path === 'peers/enrollment') return handleEnrollment(t, req, principal);
-  if (path === 'peers/snapshot') return handleSnapshot(t, req, principal);
-  if (path.startsWith('peers/snapshot/')) return handleSnapshot(t, req, principal, path.slice('peers/snapshot/'.length));
-  if (path === 'peers/control-snapshot') return handleControlSnapshot(t, req, principal);
-  if (path === 'peers/publication') {
-    if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-    const input = await readJson(req, 12 * 1024 * 1024) as Record<string, unknown>;
-    if (!input || !['read', 'publish', 'stage'].includes(String(input.action))) throw new HttpError(400, 'publication_action_invalid');
-    const { action, ...payload } = input;
-    const receipt = await exchangePeerPublication(t, principal, action as 'read' | 'publish' | 'stage', payload);
-    // The Worker that forwarded this publish warms the new release's pinned assets (warmAcceptedPublication).
-    return json(receipt, 200, action === 'publish' ? { [PUBLICATION_ACCEPTED_HEADER]: '1' } : undefined);
-  }
   if (path === 'peers/discovery' || path === 'peers/invite') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     const input = await readJson(req, 256 * 1024) as Record<string, unknown>;

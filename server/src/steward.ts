@@ -1,37 +1,20 @@
 import { HOME_SETUP_FORMAT, HOME_SETUP_KEY, type HomeSetup } from '../../contract/home-setup.mjs';
 /**
- * Optional Cloud Steward adapter registered on the generalized
- * Cloudflare-hosted Chronolog v2 Participant Runtime (`cloud-participants.ts`).
- *
- * Responsibilities:
- * - Reserve Personal or Organization Home setup shells with zero local CLI (`provisionHomeWithSteward`).
- *   Only the owner browser creates genesis. Reservation never attaches this optional participant.
- * - When explicitly attached and granted membership, admit attested owner / org devices over HTTP (zero WebSockets) via
- *   `onDeviceAttested` (triggered during `POST _tendril/application` `enroll`) or explicit
- *   `POST _tendril/participants/steward/admit`.
- * - Support both `stay` (ongoing multi-device admittance) and `exit-after-first` (admit first
- *   device, then user removes Steward from `$admission` in-browser and wipes host keys).
+ * Home provisioning: reserve Personal or Organization Home setup shells with zero local CLI
+ * (`provisionHomeWithSteward`). Only the owner's browser opens Home's page log; the host never
+ * holds its keys.
  */
-import { decodeRecord, type JsonValue } from '@chronolog/peer-session';
-import { authorityRecordBytes } from '../../contract/authority.mjs';
+import type { JsonValue } from '@chronolog/peer-session';
 import { addActivity } from './activity';
-import { admissionAccounts, pendingAdmissions, prunePendingAdmissions, type SignedHostAttestationV2 } from './attestation-issuer';
 import { selectedApplication } from './application';
-import { withControlMutation } from './control/engine';
 import { getAccountEntitlements } from './billing/entitlements';
-import {
-  registerCloudParticipantRole, runCloudParticipantSession,
-  updateCloudParticipantConfig, type CloudParticipantRole, type StoredCloudParticipant,
-} from './cloud-participants';
-import { readControlState } from './control/replay';
-import { admissionPolicy, isParanoid, readStoredGenesisBytes, rosterMembers } from './control/state';
-import { notifyDiscoveryWatchers } from './discovery';
+import { pageLogId } from './log-service';
 import type { Env } from './env';
 import { createVersion, storeContent, type VersionFile } from './files';
 import { GROUP_ID_RE } from './groups/org-groups';
 import { getAccountHomes, setHomeTendril, type AccountHomes } from './home-tendrils';
 import { hostAttestationKey, requireHostAttestationIdentity } from './host-attestation';
-import { HttpError, isPlainObject, json, readJson } from './http';
+import { HttpError, json, readJson } from './http';
 import { createOwnerPage } from './owner-pages';
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot } from './release-tree';
 import { semanticPageSubdomain, setPageSubdomain } from './subdomains';
@@ -40,12 +23,6 @@ import { registerDefaultUpstreamWatch } from './upstream-hints';
 import { publicBase } from './urls';
 
 export type StewardMode = 'stay' | 'exit-after-first';
-export interface StewardConfig {
-  readonly mode: StewardMode;
-}
-
-export const STEWARD_PARTICIPANT_ID = 'steward';
-export const STEWARD_LABEL = 'Tendriller Cloud Steward';
 
 interface HomeBundleManifest {
   readonly format: string;
@@ -78,131 +55,6 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-const ROLE_GRANTS: Record<string, { reader: boolean; writer: boolean; administrator: boolean; publisher: boolean }> = {
-  admin: { reader: true, writer: true, administrator: true, publisher: true },
-  writer: { reader: true, writer: true, administrator: false, publisher: false },
-  reader: { reader: true, writer: false, administrator: false, publisher: false },
-};
-
-function determineStewardRoleGrant(
-  t: Tendril,
-  state: NonNullable<Awaited<ReturnType<typeof readControlState>>>,
-  attestation: SignedHostAttestationV2,
-): { reader: boolean; writer: boolean; administrator: boolean; publisher: boolean } | null {
-  const policy = admissionPolicy(state);
-  if (!policy) return null;
-  const owner = t.db.get<string | null>('owner_account', null);
-  const p = attestation.payload;
-  if (owner && p.accountId === owner && p.subject === 'device') {
-    const g = policy.grant;
-    return {
-      reader: g?.reader ?? true,
-      writer: g?.writer ?? true,
-      administrator: g?.administrator ?? true,
-      publisher: (g as { publisher?: boolean } | undefined)?.publisher ?? true,
-    };
-  }
-  const rules = policy.groupPolicy?.rules ?? [];
-  const attestedGroups = Array.isArray(p.groups) ? p.groups.map(g => g.toLowerCase()) : [];
-  if (rules.length > 0 && attestedGroups.length > 0 && p.subject === 'device') {
-    const rank = { reader: 1, writer: 2, admin: 3 } as const;
-    let best: 'reader' | 'writer' | 'admin' | null = null;
-    for (const rule of rules) {
-      if (typeof rule?.group === 'string' && attestedGroups.includes(rule.group.toLowerCase())) {
-        const role = rule.role === 'admin' || rule.role === 'writer' || rule.role === 'reader' ? rule.role : 'reader';
-        if (!best || rank[role] > rank[best]) best = role;
-      }
-    }
-    if (best) return ROLE_GRANTS[best];
-  }
-  return null;
-}
-
-/**
- * Admit a freshly attested browser device using an active Steward cloud participant.
- * Must be called inside `withControlMutation(t)`.
- */
-export async function admitAttestedDeviceViaSteward(
-  t: Tendril,
-  participant: StoredCloudParticipant<StewardConfig>,
-  attestation: SignedHostAttestationV2,
-): Promise<{ admitted: boolean; already?: boolean; reason?: string; mode?: StewardMode; stewardPublicKey?: string }> {
-  const state = await readControlState(t);
-  if (!state) return { admitted: false, reason: 'uninitialized' };
-  if (isParanoid(state)) return { admitted: false, reason: 'paranoid_mode' };
-  const p = attestation.payload;
-  if (rosterMembers(state).some(m => m.publicKey === p.publicKey)) {
-    return { admitted: true, already: true, mode: participant.config.mode, stewardPublicKey: participant.publicKey };
-  }
-  const roleGrant = determineStewardRoleGrant(t, state, attestation);
-  if (!roleGrant) return { admitted: false, reason: 'not_authorized_for_auto_admit' };
-
-  await runCloudParticipantSession(t, participant.id, async session => {
-    if (session.isMember(p.publicKey)) return;
-    await session.admitMember({
-      publicKey: p.publicKey,
-      wrapKey: p.wrapKey,
-      label: p.label || 'Browser device',
-      subject: p.subject,
-      ...roleGrant,
-      attestation,
-    });
-  }, { includeAppHistory: false });
-
-  return { admitted: true, mode: participant.config.mode, stewardPublicKey: participant.publicKey };
-}
-
-export const STEWARD_ROLE: CloudParticipantRole<StewardConfig> = {
-  kind: 'steward',
-  defaultLabel: STEWARD_LABEL,
-  description: 'Admits your signed-in browsers over pure HTTP (no WebSockets) and bootstraps Home Tendrils.',
-  requiredRole: 'reader',
-  needsAppHistory: false,
-  defaultConfig: { mode: 'stay' },
-  validateConfig(raw, previous = { mode: 'stay' }) {
-    if (!isPlainObject(raw)) return previous;
-    const mode: StewardMode = raw.mode === 'exit-after-first' ? 'exit-after-first' : raw.mode === 'stay' ? 'stay' : previous.mode;
-    return { mode };
-  },
-  async onDeviceAttested(t, participant, attestation) {
-    return admitAttestedDeviceViaSteward(t, participant, attestation);
-  },
-  async handleAction({ t, req, principal, participant, action, isOwner }) {
-    if (action === 'admit') {
-      return withControlMutation(t, async () => {
-        if (!participant) return json({ admitted: false, reason: 'not_attached' }, 200, HEADERS);
-        const state = await readControlState(t);
-        if (!state) throw new HttpError(409, 'application_uninitialized');
-        const callerAccount = principal.kind === 'page' ? principal.accountId : null;
-        if (!callerAccount) return json({ admitted: false, reason: 'browser_account_required' }, 200, HEADERS);
-        const pending = pendingAdmissions(t, state);
-        let match: SignedHostAttestationV2 | null = null;
-        for (const rec of pending) {
-          try {
-            const decoded = decodeRecord<SignedHostAttestationV2>(authorityRecordBytes(rec, 16 * 1024));
-            if (decoded?.payload?.accountId === callerAccount) { match = decoded; break; }
-          } catch { /* skip malformed */ }
-        }
-        if (!match) return json({ admitted: false, reason: 'no_pending_enrollment' }, 200, HEADERS);
-        return json(await admitAttestedDeviceViaSteward(t, participant, match), 200, HEADERS);
-      });
-    }
-    if (action === 'mode') {
-      if (!isOwner) throw new HttpError(403, 'owner_required', 'Only the page owner may configure Cloud Steward.');
-      const body = await readJson(req, 4096);
-      if (!isPlainObject(body) || (body.mode !== 'stay' && body.mode !== 'exit-after-first')) {
-        throw new HttpError(400, 'invalid_mode', 'Expected { mode: "stay" | "exit-after-first" }.');
-      }
-      const id = participant?.id ?? STEWARD_PARTICIPANT_ID;
-      const updated = updateCloudParticipantConfig<StewardConfig>(t, id, { mode: body.mode });
-      return json({ ok: true, mode: updated.config.mode, publicKey: updated.publicKey }, 200, HEADERS);
-    }
-    throw new HttpError(404, 'participant_action_not_found');
-  },
-};
-
-// Register the built-in Steward role on module load.
-registerCloudParticipantRole(STEWARD_ROLE);
 
 /**
  * Internal DO bootstrap (`POST https://tendril.internal/steward/bootstrap`):
@@ -222,7 +74,7 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   };
   const accountId = typeof body.accountId === 'string' ? body.accountId : t.db.get<string | null>('owner_account', null);
   if (!accountId || accountId !== t.db.get<string | null>('owner_account', null)) throw new HttpError(400, 'missing_owner');
-  if (readStoredGenesisBytes(t) !== null) throw new HttpError(409, 'application_initialized');
+  if (pageLogId(t) !== null) throw new HttpError(409, 'application_initialized');
 
   const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'My Home';
   const scope = typeof body.scope === 'string' && body.scope.trim() ? body.scope.trim() : 'account';
@@ -312,21 +164,18 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
 
   const computedTreeRoot = releaseTreeRoot(entries);
   let version = 0;
-  await withControlMutation(t, async () => {
-    if (readStoredGenesisBytes(t) !== null) throw new HttpError(409, 'application_initialized');
-    const reserved = t.db.get<HomeSetup | null>(HOME_SETUP_KEY, null);
-    if (reserved && JSON.stringify(reserved) !== JSON.stringify(homeSetup)) throw new HttpError(409, 'home_setup_conflict');
-    if (reserved && t.db.get<number>('current', 0) > 0) { version = t.db.get<number>('current', 0); return; }
-    await createVersion(t, versionMap, null, `owner:${accountId}`, {
-      entry: 'index.html', beforeCommit: async () => {},
-      commit: v => {
-        version = v;
-        setVersionTreeRoot(t, v, computedTreeRoot);
-        t.db.set(HOME_SETUP_KEY, homeSetup);
-        t.db.set('application_configuration', { executionProfile: 'home-owner-v1' });
-        addActivity(t, { kind: 'home_setup_reserved', summary: 'Home setup reserved; waiting for its owner device to establish controller authority', by: `owner:${accountId}` });
-      },
-    });
+  if (pageLogId(t) !== null) throw new HttpError(409, 'application_initialized');
+  const reserved = t.db.get<HomeSetup | null>(HOME_SETUP_KEY, null);
+  if (reserved && JSON.stringify(reserved) !== JSON.stringify(homeSetup)) throw new HttpError(409, 'home_setup_conflict');
+  if (reserved && t.db.get<number>('current', 0) > 0) version = t.db.get<number>('current', 0);
+  else await createVersion(t, versionMap, null, `owner:${accountId}`, {
+    entry: 'index.html', beforeCommit: async () => {},
+    commit: v => {
+      version = v;
+      setVersionTreeRoot(t, v, computedTreeRoot);
+      t.db.set(HOME_SETUP_KEY, homeSetup);
+      addActivity(t, { kind: 'home_setup_reserved', summary: "Home setup reserved; waiting for its owner device to open the page log", by: `owner:${accountId}` });
+    },
   });
 
   // Upstream watches are hints; never register them when the account defaults to Paranoid Mode.

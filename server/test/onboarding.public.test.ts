@@ -4,7 +4,6 @@ import { assertValid, CONTRACT_VERSION, CORE_RELEASE } from '../../contract/inde
 import type { Env } from '../src/env';
 import { route } from '../src/router';
 import { apiJson, BASE, create, req, signInAsOwner } from './helpers';
-import { peerApi } from './peer-exchange';
 
 const guidePath = '/docs/BUILD_AN_APP.md';
 const descriptorPath = '/.well-known/tendriller.json';
@@ -407,19 +406,6 @@ describe('onboarding after page creation', () => {
     expectDescriptor(navigation);
     expect(JSON.stringify(navigation)).not.toContain(account);
     expect(JSON.stringify(navigation)).not.toContain(h.token);
-  });
-
-  it('points uninitialized publication reads at Chronolog v2 genesis initialization', async () => {
-    const h = await create();
-    const response = await peerApi(h, 'publication/read');
-    expect(response.status).toBe(409);
-    const result = await response.json<{ error: { code: string; message: string } }>();
-    expect(result.error.code).toBe('application_uninitialized');
-    expect(await apiJson(h, 'GET', 'application')).toEqual({
-      selection: h.application, configuration: null, genesis: null, stateRoot: null, historyDigest: null,
-      currentEpoch: -1, closedThroughMs: null,
-      hostAttestationKey: expect.stringMatching(/^[0-9a-f]{3904}$/), admissionAccounts: [h.account, expect.stringMatching(/^email:h1:[0-9a-f]{64}$/)], inviteBase: expect.stringMatching(/\/invite\/[a-z2-7]{12}\/$/),
-    });
   });
 
   it('does not expose a per-page MCP route on the tendril API', async () => {

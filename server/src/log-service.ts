@@ -31,9 +31,8 @@ import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
 import { deriveKeyringSeeds } from '../../contract/keyring.mjs';
 import type { Tendril } from './tendril';
-import type { BranchSource, LogBranchState } from './control/state';
+import type { LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
-import { readControlState } from './control/replay';
 import { admitPageTraffic } from './traffic-budget';
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
 import { agentLogAccounts, hostedLogAccounts } from './agent-grants';
@@ -141,6 +140,8 @@ async function readBoundedText(req: Request, maxBytes: number): Promise<string |
 const SIGNAL_TAG = 'log-signals';
 /** Signal listeners one page holds at most. */
 const MAX_SIGNAL_SOCKETS = 256;
+/** How long a signal socket may stay open without its signed request before it gives way to others. */
+const SIGNAL_AUTH_GRACE_MS = 10_000;
 interface SignalSocketState { kind: typeof SIGNAL_TAG; logId: string; signerHex: string; ring: string }
 
 export const isLogSignalSocket = (ws: WebSocket): boolean => ws.deserializeAttachment()?.kind === SIGNAL_TAG;
@@ -186,11 +187,22 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
     throw new HttpError(400, 'bad_request', 'Signal sockets require their versioned WebSocket protocol');
   }
   await admitPageTraffic(tendril.env, tendril.tid, null);
-  if (tendril.ctx.getWebSockets(SIGNAL_TAG).length >= MAX_SIGNAL_SOCKETS) throw new HttpError(429, 'rate_limited', 'Too many signal listeners on this page');
+  let sockets = tendril.ctx.getWebSockets(SIGNAL_TAG);
+  if (sockets.length >= MAX_SIGNAL_SOCKETS) {
+    // Sockets that never sent their signed request hold no listener: close those past their
+    // grace, so anyone with the page URL cannot fill the page's sockets and push every tab to polling
+    const cutoff = tendril.now() - SIGNAL_AUTH_GRACE_MS;
+    for (const ws of sockets) {
+      const opened = (ws.deserializeAttachment() as { acceptedAtMs?: unknown } | null)?.acceptedAtMs;
+      if (signalSocketState(tendril, ws) === null && (typeof opened !== 'number' || opened < cutoff)) closeLogSignalSocket(tendril, ws, 1008, 'Signal watch never authorized');
+    }
+    sockets = tendril.ctx.getWebSockets(SIGNAL_TAG).filter(ws => ws.readyState === WebSocket.READY_STATE_OPEN || ws.readyState === WebSocket.READY_STATE_CONNECTING);
+    if (sockets.length >= MAX_SIGNAL_SOCKETS) throw new HttpError(429, 'rate_limited', 'Too many signal listeners on this page');
+  }
   const [client, server] = Object.values(new WebSocketPair());
   tendril.ctx.acceptWebSocket(server, [SIGNAL_TAG]);
   // Until its signed request arrives the socket is nobody's
-  server.serializeAttachment({ kind: SIGNAL_TAG });
+  server.serializeAttachment({ kind: SIGNAL_TAG, acceptedAtMs: tendril.now() });
   return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
 }
 
@@ -198,6 +210,34 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
  * Open or adopt the page's log as `accountId` (the signed-in owner, or the granted agent that
  * prepares a page before anyone claims it): one log per page, opened once.
  */
+/** Authority relations an agent may state in a new page log's first facts: keying its groups and their policies. */
+const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'group_policy', 'admission_mode', 'owner_grant']);
+/** The longest sign-in attestation a page log may accept (a day). */
+const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Why a page may not open this log, or null. The page's log trusts sign-ins this page's service
+ * attests and no one else's (another issuer could attest anyone as the owner's account), and a
+ * log an agent opens starts with nothing but its key groups and their policies.
+ */
+function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string): string | null {
+  const p = param as { readonly genesis?: Record<string, unknown>; readonly facts?: readonly { readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown }[] }[] } | null;
+  const genesis = p?.genesis;
+  if (genesis === undefined || genesis === null) return null; // openLog refuses it itself
+  if (genesis.creatorAccountId !== undefined && genesis.creatorAccountId !== accountId) return 'genesis.creatorAccountId must match the account opening the log';
+  const issuers = genesis.trustedIssuers;
+  if (!Array.isArray(issuers) || issuers.some(k => k !== serviceKeyHex)) return "a page log trusts sign-ins from this page's service only";
+  if (typeof genesis.maxAttestationSkewMs === 'number' && genesis.maxAttestationSkewMs > MAX_PAGE_ATTESTATION_SKEW_MS) return 'sign-in attestations may last a day at most';
+  if (accountId.startsWith(AGENT_ACCOUNT_PREFIX)) {
+    for (const fact of p?.facts ?? []) {
+      for (const part of fact.parts ?? []) {
+        if (part.kind === 'assertion' && !AGENT_GENESIS_RELATIONS.has(String(part.relation))) return `an agent opening a page log may not state ${String(part.relation)}`;
+      }
+    }
+  }
+  return null;
+}
+
 async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMethod, accountId: string): Promise<Response> {
   await requireWritesOpen(tendril.env);
   checkLogStorageBudget(tendril);
@@ -213,11 +253,8 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
     if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
     if (method === 'openLog') {
-      const param = args[0] as { readonly genesis?: { readonly creatorAccountId?: unknown } } | null;
-      const claimedAccount = param?.genesis?.creatorAccountId;
-      if (claimedAccount !== undefined && claimedAccount !== accountId) {
-        return wire(403, { error: 'FORBIDDEN: genesis.creatorAccountId must match the account opening the log' });
-      }
+      const refused = refuseOpenLog(args[0], accountId, serviceIdentity(tendril.db).publicKeyHex);
+      if (refused !== null) return wire(403, { error: `FORBIDDEN: ${refused}` });
     }
     const host = logServiceHost(tendril);
     const result = await host.call(method, args);
@@ -253,9 +290,8 @@ export function pageLogId(tendril: Tendril): string | null {
  * has a log.
  */
 export async function logBranchState(tendril: Tendril): Promise<LogBranchState | null> {
-  const logId = pageLogId(tendril);
-  if (logId === null) return null;
-  const regs = await logServiceHost(tendril).service.authorityRegisters(logId);
+  const regs = await pageLogRegisters(tendril);
+  if (regs === null) return null;
   const policies: ReadonlyMap<string, BranchPolicyLike> = (regs as { branchPolicies?: ReadonlyMap<string, BranchPolicyLike> }).branchPolicies ?? new Map();
   const branches: Record<string, { policy?: BranchPolicyLike }> = {};
   // Every branch the log released or set a policy for, and those the host serves (a bootstrap release)
@@ -290,9 +326,39 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
   };
 }
 
-/** A page's branch rules: the old control state's, else its log's (null before either exists). */
-export async function readBranchSource(tendril: Tendril): Promise<BranchSource | null> {
-  return (await readControlState(tendril)) ?? await logBranchState(tendril);
+interface MemberRegisters {
+  readonly roles: ReadonlyMap<string, unknown>;
+  readonly accounts: ReadonlyMap<string, string>;
+  readonly settledJoins: ReadonlyMap<string, string>;
+  readonly openJoins: ReadonlyMap<string, unknown>;
+  readonly revoked: ReadonlySet<string>;
+}
+
+/**
+ * Keep `member_account_ids` (read by `accountIsPageMember`) equal to the signed-in accounts that
+ * hold a current device on the page log: the account's host access by the page's plain URL.
+ */
+function noteMemberAccounts(tendril: Tendril, regs: MemberRegisters): void {
+  const accounts = new Set<string>();
+  for (const key of new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys()])) {
+    if (regs.revoked.has(key)) continue;
+    const account = regs.accounts.get(key) ?? regs.settledJoins.get(key);
+    // Agents, hosted connections and keyrings are not browser accounts
+    if (account !== undefined && !account.includes(':')) accounts.add(account);
+  }
+  const next = [...accounts].sort();
+  if (JSON.stringify(next) !== JSON.stringify(tendril.db.get<string[]>('member_account_ids', []))) tendril.db.set('member_account_ids', next);
+}
+
+/** The page log's authority registers (members, roles, releases, routes, admission mode), or null before the page has a log. */
+export async function pageLogRegisters(tendril: Tendril) {
+  const logId = pageLogId(tendril);
+  return logId === null ? null : logServiceHost(tendril).service.authorityRegisters(logId);
+}
+
+/** Paranoid mode on the page log: signed-in devices wait for approval (`admission_mode` `approval`). */
+export async function pageLogParanoid(tendril: Tendril): Promise<boolean> {
+  return (await pageLogRegisters(tendril))?.admissionMode === 'approval';
 }
 
 /** A granted agent's account on the page log: its devices join attested as it. */
@@ -428,6 +494,17 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
   throw new HttpError(404, 'not_found');
 }
 
+/** Whether `accountId` is a page agent (`agent:<id>`) or hosted connection (`mcp:<grant>`) the page no longer grants. */
+export function isUngrantedAccount(tendril: Tendril, accountId: string): boolean {
+  if (accountId.startsWith(AGENT_ACCOUNT_PREFIX)) {
+    return tendril.db.all<{ one: number }>('SELECT 1 AS one FROM agent_grants WHERE agent_id=? LIMIT 1', accountId.slice(AGENT_ACCOUNT_PREFIX.length)).length === 0;
+  }
+  if (accountId.startsWith('mcp:')) {
+    return tendril.db.all<{ one: number }>('SELECT 1 AS one FROM mcp_connections WHERE grant_id=? LIMIT 1', accountId.slice('mcp:'.length)).length === 0;
+  }
+  return false;
+}
+
 /** The page's hosted service over its store; the log's head records load on first use after a wake. */
 export function logServiceHost(tendril: Tendril): LogServiceHost {
   let host = hosts.get(tendril);
@@ -436,13 +513,18 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       identity: serviceIdentity(tendril.db),
       now: () => tendril.now(),
       store: createSqlLogStorage(doLogSqlRunner(tendril.db)),
+      // An agent or hosted connection whose grant is gone (revoked, or removed from the page) is
+      // refused at once, before an owner device removes its keys on the log
+      suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId),
     });
     // Relayed signals go straight to the page's hibernating signal sockets
     const pushTo = host;
     host.service.signalListener = (logId, signal) => { void pushSignal(tendril, pushTo, logId, signal); };
     // A settled authority fact that changes a branch's release: served before the call returns
     host.service.authorityListener = (logId, change) => {
-      if (logId === tendril.db.get<string | null>(LOG_KEY, null)) noteLogAuthorityChange(tendril, change.before.releases, change.after.releases);
+      if (logId !== tendril.db.get<string | null>(LOG_KEY, null)) return;
+      noteLogAuthorityChange(tendril, change.before.releases, change.after.releases);
+      noteMemberAccounts(tendril, change.after);
     };
     hosts.set(tendril, host);
   }

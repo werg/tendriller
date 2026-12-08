@@ -5,7 +5,6 @@ import { addActivity } from './activity';
 import { HttpError, json, readJson } from './http';
 import { AGENT_ID_RE } from './ids';
 import { notifyAgentsWatchers } from './publication-watch';
-import { agentKeyHex, attestGrantedAgent, dropPendingAdmission } from './attestation-issuer';
 import { closeAgentHubSubscribers, type HubSubscriber } from './hub-streams';
 import { closeDiscoveryHubStream, type DiscoveryState } from './discovery';
 import { closePeerHubStream, type PeerState } from './peers';
@@ -319,8 +318,6 @@ export async function putAgentGrant(
     throw error;
   }
   closeAgentSockets(t, agentId, 'Agent grant changed', grant.revision);
-  // Every new or changed grant carries fresh host evidence for the agent's keys.
-  await attestGrantedAgent(t, agentId);
   void notifyAgentHub(t, agentId, 'grant', { scopes: grant.scopes });
   notifyRosterChanged(t);
   return grant;
@@ -377,7 +374,6 @@ export async function deleteAgentGrant(t: Tendril, agentId: string, by: string):
     if (!existing) return false;
     t.db.run('DELETE FROM agent_grants WHERE agent_id=?', agentId);
     markCustomAgentProfile(t, agentId, false);
-    dropPendingAdmission(t, agentKeyHex(existing.public_key));
     reconcilePrimaryAgent(t);
     addActivity(t, { kind: 'agent_grant', summary: `Agent @${existing.handle} lost access`, by });
     return true;

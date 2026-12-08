@@ -1,7 +1,6 @@
 import { watchPublication } from "./publication-watch";
 import { PEER_ROUTE, handlePeers } from "./peers";
-import { CAS_MIRROR_ROUTE, handleCasMirror } from "./cas-mirror";
-import { handleApplication, selectedApplication } from "./application";
+import { selectedApplication } from "./application";
 // Page routes under P (PROTOCOL section 2.1), executed inside the Tendril Durable Object.
 import type { Tendril } from "./tendril";
 import { validOptionalEmail } from "./tendril";
@@ -11,22 +10,18 @@ import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
 import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal, type Principal } from "./access";
-import { branchesOf, canReadBranch, isAdministrator, principalKeys, publicationsBranches, resolveBranchDelivery } from "./control/state";
-import { readBranchSource } from "./log-service";
-import { readControlState } from "./control/replay";
+import { branchesOf, canReadBranch, isLogAdministrator, resolveBranchDelivery } from "./branch-delivery";
+import { logBranchState } from "./log-service";
 import { handleManagement } from "./management";
 import { handlePageForks } from './page-forks';
-import { handleHistoryHead, handleHistorySegment } from './history-archive';
 import { currentIconRaster, iconRasterResponse, iconRasterTag, resolvedIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, pageIconUrl, resolvePageIcon, resolvedSvgResponse } from "./page-icon";
 import { addActivity } from "./activity";
 import { deleteAgentGrant, mirroredAgents, pageAgents, putAgentGrant, setPrimaryAgent } from "./agent-grants";
 import { createJoinCode, listAccountAgents } from "./agents";
 import { handlePageMcp } from "./mcp-participant";
-import { handleCloudParticipantsRequest } from "./cloud-participants";
-import "./steward";
 import { handleHomeAccountRequest } from "./home-account-api";
-import { handleUpstreamRequest, PUBLIC_CORS_HEADERS, readPublicUpstreamRelease, withPublicCors } from "./upstream-hints";
+import { handleUpstreamRequest, PUBLIC_CORS_HEADERS, withPublicCors } from "./upstream-hints";
 import { accountCanManageTeamPage, handleTeamHomeRequest } from "./teams";
 import { handlePageConnections } from "./oauth-outbound/routes";
 import { handlePageGroups } from "./groups/org-groups";
@@ -35,7 +30,7 @@ import { brandMark } from "./brand";
 import { renderShell } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { requireWritesOpen } from "./service-state";
-import { admitPageTraffic, controlLaneOf } from "./traffic-budget";
+import { admitPageTraffic } from "./traffic-budget";
 import { chargesOwner } from "./capacity";
 import { DEFAULT_THEME_COLOR, isEmojiIcon, pageIcons, resolveShortcuts } from "./pwa";
 import { deletePushSubscription, savePushSubscription, validatePushSubscriptionInput, vapidConfig } from "./push";
@@ -48,20 +43,18 @@ import { ephemeralExpiry, keepLocal } from "./lifetime";
 
 /**
  * Page management (links, guests, agent grants, primary agent) is open to the owner account
- * and to any signed-in account whose device keys are administrators in the on-log `$admission`.
+ * and to any signed-in account whose devices administer the page log.
  */
 async function canManagePage(t: Tendril, principal: Principal): Promise<boolean> {
   if (allows(principal, "page.owner")) return true;
   if (principal.kind !== "page" || !principal.accountId || principal.openPublic === true || principal.role === "display") return false;
   if (await accountCanManageTeamPage(t.env, principal.accountId, t.tid)) return true;
-  const state = await readControlState(t);
-  return state !== null && principalKeys(t, principal).some(key => isAdministrator(state, key, t.now()));
+  return isLogAdministrator(t, await logBranchState(t), principal);
 }
 
 /** Internal admission result; the Worker consumes it before returning a page response. */
 export const PAGE_ACCESS_HEADER = "x-tendril-page-access";
 function restoresArchivedPage(rest: string, req: Request): boolean {
-  if (rest.startsWith("_tendril/sync/")) return req.method === "POST";
   return req.method === "GET" && !rest.startsWith("_tendril/") && req.headers.get("Sec-Fetch-Dest") !== "empty"
     && (req.headers.get("Sec-Fetch-Mode") ?? "navigate") === "navigate";
 }
@@ -97,12 +90,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   // cannot distinguish a hostile sibling origin.
   const upgrade = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
   const shareTargetFallback = rest === "_tendril/share-target" && req.method === "POST";
-  const isPublicCorsReadPath = (
-    rest.startsWith("_publications/")
-    || rest === "_tendril/upstream/release"
-    || rest === "_tendril/application"
-    || rest.startsWith("_tendril/cas/")
-  );
+  const isPublicCorsReadPath = rest.startsWith("_publications/");
   const publicCorsPreflight = req.method === "OPTIONS" && isPublicCorsReadPath;
   const writes = (req.method !== "GET" && req.method !== "HEAD" && !shareTargetFallback && !publicCorsPreflight) || upgrade;
   if (writes) {
@@ -130,17 +118,13 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   const policy = await t.checkPagePolicy(principal.accountId);
   if (policy === "page") return pageAccessDenied(403);
   if (policy === "visitor" || !currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(401);
-  // Only an active account may charge the shared page and owner budgets. A control sync the
-  // generic budget refuses may still pass on the page's control lane (strict per principal),
-  // so admission and removal are never starved by other traffic on a busy page.
-  const controlSync = rest === "_tendril/sync/control" && req.method === "POST";
+  // Only an active account may charge the shared page and owner budgets.
   // Anonymous visitors' traffic is charged to the page's public budget, never the owner's account.
   const budget = principal.openPublic ? `public:${t.tid}` : principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}`;
   await admitPageTraffic(
     t.env,
     t.tid,
     chargesOwner(budget) ? t.db.get<string | null>("owner_account", null) : null,
-    controlSync ? { lane: controlLaneOf(t), principal: budget } : undefined,
   );
   const signOut = rest === "_tendril/auth/logout" && req.method === "POST";
   if (writes && !signOut && !(upgrade && rest === "_tendril/publication-ready")) await requireWritesOpen(t.env);
@@ -158,7 +142,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   // An admitted participant opening an archived page restores it when the account has
   // active headroom; otherwise the page explains how to restore it.
-  // Only a navigation or real participation (sync) restores it, never a passive reconnect.
+  // Only a navigation restores it, never a passive reconnect.
   if (isArchived(t) && !signOut && !(restoresArchivedPage(rest, req)
     && await autoRestore(t, principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}`)))
     return archivedPageResponse(t, rest, req);
@@ -197,16 +181,6 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
       "Content-Type": "application/json", "Cache-Control": "no-store", "Set-Cookie": clearPageSessionCookieHeader(t.env) } });
   }
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
-  if (CAS_MIRROR_ROUTE.test(sub)) {
-    const res = await handleCasMirror(t, req, sub, principal);
-    return principal.openPublic && (m === "GET" || m === "HEAD") ? withPublicCors(res) : res;
-  }
-  if (sub === 'history/head') return handleHistoryHead(t, req, principal);
-  if (/^history\/segment\/[0-9a-f]{64}$/.test(sub)) return handleHistorySegment(t, req, principal, sub.slice('history/segment/'.length));
-  if (sub === "application") {
-    const res = await handleApplication(t, req, principal);
-    return principal.openPublic && (m === "GET" || m === "HEAD") ? withPublicCors(res) : res;
-  }
   if (sub === 'forks') return handlePageForks(t, req, principal);
   // The page-origin form of the owner's lifecycle actions (page-lifecycle.ts): its lifetime, and `keep`.
   if ((sub === 'lifecycle' && m === 'GET') || (sub === 'lifecycle/keep' && m === 'POST')) {
@@ -221,10 +195,6 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === 'mcp/grants' || sub === 'mcp/connect' || /^mcp\/[A-Za-z0-9_-]{1,128}$/.test(sub)) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handlePageMcp(t, req, sub, principal);
-  }
-  if (sub === 'participants' || sub.startsWith('participants/')) {
-    if (principal.openPublic) throw new HttpError(403, 'forbidden');
-    return handleCloudParticipantsRequest(t, req, sub, principal);
   }
   if (sub.startsWith('account/')) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
@@ -241,10 +211,6 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === 'groups' || sub.startsWith('groups/')) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handlePageGroups(t, req, sub, principal);
-  }
-  if (sub === 'upstream/release' && (m === 'GET' || m === 'HEAD')) {
-    const res = await readPublicUpstreamRelease(t, url.searchParams.get('branch') || 'main');
-    return m === 'HEAD' ? new Response(null, res) : res;
   }
   if (sub === 'upstream' || sub.startsWith('upstream/')) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
@@ -532,7 +498,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (requestedBranch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
       throw new HttpError(400, "bad_request", "Invalid branch name");
     }
-    const decision = resolveBranchDelivery(t, await readBranchSource(t), principal, requestedBranch);
+    const decision = resolveBranchDelivery(t, await logBranchState(t), principal, requestedBranch);
     if (!decision.allowed) {
       throw new HttpError(decision.status, decision.code, decision.message);
     }
@@ -541,7 +507,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
 
   if (sub === "info" && m === "GET") {
-    const control = await readBranchSource(t);
+    const control = await logBranchState(t);
     const requestedBranch = url.searchParams.get("branch")?.trim() || null;
     if (requestedBranch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
       throw new HttpError(400, "bad_request", "Invalid branch name");

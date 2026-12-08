@@ -1,5 +1,5 @@
 /**
- * Byte and hex helpers shared by the blind control host, mailbox and CAS mirror.
+ * Byte and hex helpers.
  */
 import { computeCasHash, decodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
 import { HttpError } from './http';

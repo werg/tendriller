@@ -3,31 +3,27 @@
 // (docs/design/PARANOID_MODE.md).
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { bytesToHex, openApplicationDevice } from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
-import { authorityRecord } from '../../contract/authority.mjs';
-import { createPageGenesis } from '../../session/admission.mjs';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import {
+  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+} from '@chronolog/peer-session/log-service';
 import { createVersion, storeContent } from '../src/files';
 import { create, inDO, req, type Handle } from './helpers';
 
-const origin = (h: Handle) => new URL(h.page_url).origin;
 const config = (html: string) => JSON.parse(/window\.__TENDRIL__=(.*?);<\/script>/.exec(html)![1]);
 const navigation = { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
 
-/** A claimed page with a genesis (paranoid or not), one published HTML document, and the owner's preference. */
+/** A claimed page with a page log (paranoid or not), one published HTML document, and the owner's preference. */
 async function page(paranoid: boolean, preference: boolean): Promise<Handle> {
   const h = await create();
-  const dev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createPageGenesis({
-    identity: dev.identity, wrapKey: dev.wrapKey.publicKey,
-    authority: { mode: 'multisig', signers: [dev.identity.publicKey], threshold: 1 }, privateLog: true, paranoid,
-  } as any);
-  const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin(h) },
-    body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes),
-      casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),
-  });
-  expect(init.status).toBe(200);
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
+  const owner = createLogIdentity({ accountId: h.account! });
+  const genesis = await createLog(host, { creator: owner });
+  if (paranoid) {
+    const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
+      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+    try { await app.setAdmissionMode('approval'); } finally { await app.close(); }
+  }
   await inDO(h.id, async t => {
     const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>hi</body></html>';
     const stored = await storeContent(t, new TextEncoder().encode(html).buffer as ArrayBuffer, 'text/html; charset=utf-8');
@@ -44,9 +40,8 @@ describe('the paranoid notice in the page document', () => {
     for (let i = 0; i < 2; i++) {
       const response = await req(h.page_url, { headers: navigation });
       expect(response.status).toBe(200);
-      // This multisig page has no optional host capabilities. Snapshot correctness
-      // is independently verified in every mode, so it is never a notice trade.
-      expect(config(await response.text()).paranoia).toEqual({ notice: [] });
+      // A page log that is not paranoid admits its owner's signed-in devices automatically.
+      expect(config(await response.text()).paranoia).toEqual({ notice: ['auto-admits-devices'] });
       expect(response.headers.get('Cache-Control')).toBe('private, no-store');
       expect(response.headers.get('ETag')).toBeNull();
       expect(response.headers.get('Vary')).toMatch(/Cookie/u);

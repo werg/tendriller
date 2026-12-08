@@ -1,10 +1,9 @@
-import { CONNECTIONS_PER_DEVICE, PEER_DIRECTORY_LIMITS } from '../../contract/discovery.mjs';
+import { PEER_DIRECTORY_LIMITS } from '../../contract/discovery.mjs';
 import { PEER_INVITATION_LIMITS } from '../../contract/invitations.mjs';
 import { PEER_RENDEZVOUS_LIMITS } from '../../contract/peers.mjs';
 import { PEER_RELAY_LIMITS } from '../../contract/relay.mjs';
 import { participantIdentity, type Principal } from './access';
-import { readControlState } from './control/replay';
-import { isReader } from './control/state';
+import { AGENT_ACCOUNT_PREFIX, logBranchState } from './log-service';
 import { HttpError } from './http';
 import { listHubSubscribers } from './hub-streams';
 import type { Tendril } from './tendril';
@@ -12,11 +11,11 @@ import type { Tendril } from './tendril';
 /**
  * Participation capacity: the one admission rule for every peer-host resource a participant holds.
  *
- * A resource (`sync` rounds in flight, discovery `presence`, invitation `listener`s, `relay`
+ * A resource (discovery `presence`, invitation `listener`s, `relay`
  * sessions, pending `rendezvous`) is charged to a budget key (`participantIdentity(...).budget`:
  * the human account, an unclaimed page's creating agent, or `public:<page>` for the page's
  * anonymous visitors). A budget may hold `perBudget` units plus `perDevice` for each of its
- * devices the page's verified control state admits as a reader, so an account with 30 admitted
+ * devices the page log admits, so an account with 30 admitted
  * devices keeps all 30 online while an unadmitted account or a freshly minted one stays at
  * `perBudget`. `public:<page>` is an ordinary budget with `perDevice = 0` and its own pool
  * (`publicPool`): anonymous visitors never consume the page pool the participants share, and
@@ -26,10 +25,9 @@ import type { Tendril } from './tendril';
  *
  * The device count is read only when a budget already holds `perBudget` units, so ordinary
  * requests pay nothing for it. Account request-rate charging derives from the same key
- * (`chargesOwner`, `traffic-budget.ts`). Mailbox storage shares follow the same split
- * (`MAILBOX_SHARES`, `mailbox.ts`).
+ * (`chargesOwner`, `traffic-budget.ts`).
  */
-export type Resource = 'sync' | 'presence' | 'listener' | 'relay' | 'rendezvous';
+export type Resource = 'presence' | 'listener' | 'relay' | 'rendezvous';
 
 export interface Allowance {
   readonly perBudget: number;
@@ -42,8 +40,6 @@ export interface Allowance {
 
 /** Every resource's allowance. Not frozen so tests can exercise refusals with small numbers. */
 export const ALLOWANCES: Record<Resource, Allowance> = {
-  // Every tab holds its own sync link: `perDevice` covers CONNECTIONS_PER_DEVICE tabs of a device.
-  sync: { perBudget: 8, perDevice: CONNECTIONS_PER_DEVICE, publicPool: 64, page: 64, pagePerParticipant: 2, pageMax: 512 },
   presence: {
     perBudget: PEER_DIRECTORY_LIMITS.peersPerPrincipal, perDevice: PEER_DIRECTORY_LIMITS.peersPerDevice,
     publicPool: PEER_DIRECTORY_LIMITS.peersPerPrincipal, page: PEER_DIRECTORY_LIMITS.peers, pagePerParticipant: 0, pageMax: PEER_DIRECTORY_LIMITS.peers,
@@ -66,7 +62,7 @@ export const ALLOWANCES: Record<Resource, Allowance> = {
 
 /** Seconds a participant refused for capacity waits (`Retry-After`). */
 export const PARTICIPANT_RETRY_AFTER_SECONDS = 2;
-export const RETRY_AFTER: Readonly<Record<Resource, number>> = { sync: 1, presence: 2, listener: 2, relay: 2, rendezvous: 2 };
+export const RETRY_AFTER: Readonly<Record<Resource, number>> = { presence: 2, listener: 2, relay: 2, rendezvous: 2 };
 
 /** Whether a budget key is the page's anonymous visitors' (no owner charge, no devices, own pool). */
 export const isPublicBudget = (budget: string): boolean => budget.startsWith('public:');
@@ -75,35 +71,23 @@ export const chargesOwner = (budget: string | null): boolean => budget !== null 
 
 /** Device keys whose admission counts toward `budget`, at most this many (bounds the scan). */
 const MAX_COUNTED_DEVICES = 1024;
-const hexOfBase64Url = (value: string): string | null => {
-  try {
-    const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
-    return binary.length === 1952 ? Array.from(binary, char => char.charCodeAt(0).toString(16).padStart(2, '0')).join('') : null;
-  } catch { return null; }
-};
-
-/** The budget's devices that the current control state admits as readers. */
+/** The budget's devices that are members of the page log. */
 export async function admittedDevices(t: Tendril, budget: string): Promise<number> {
-  const state = await readControlState(t).catch(() => null);
+  const state = await logBranchState(t).catch(() => null);
   if (!state) return 0;
   const keys: string[] = [];
   const owner = t.db.get<string | null>('owner_account', null);
+  const agentKeys = (agentId: string) => state.accountKeys(`${AGENT_ACCOUNT_PREFIX}${agentId}`);
   if (budget.startsWith('account:')) {
     const accountId = budget.slice('account:'.length);
-    for (const row of t.db.all<{ public_key: string }>('SELECT public_key FROM member_accounts WHERE account_id = ? LIMIT ?', accountId, MAX_COUNTED_DEVICES))
-      keys.push(row.public_key);
+    keys.push(...state.accountKeys(accountId));
     // The owner account's budget also carries its agents (`participantIdentity`).
-    if (accountId === owner) for (const row of t.db.all<{ public_key: string }>('SELECT public_key FROM agent_grants LIMIT ?', MAX_COUNTED_DEVICES)) {
-      const hex = hexOfBase64Url(row.public_key);
-      if (hex) keys.push(hex);
-    }
+    if (accountId === owner) for (const row of t.db.all<{ agent_id: string }>('SELECT agent_id FROM agent_grants LIMIT ?', MAX_COUNTED_DEVICES)) keys.push(...agentKeys(row.agent_id));
   } else if (budget.startsWith('agent:')) {
-    const row = t.db.one<{ public_key: string }>('SELECT public_key FROM agent_grants WHERE agent_id = ?', budget.slice('agent:'.length));
-    const hex = row ? hexOfBase64Url(row.public_key) : null;
-    if (hex) keys.push(hex);
+    keys.push(...agentKeys(budget.slice('agent:'.length)));
   }
   // `public:<page>` (anonymous visitors) has no attributable devices.
-  return new Set(keys.filter(key => isReader(state, key, t.now()))).size;
+  return Math.min(new Set(keys.filter(key => state.admission.member(key) !== undefined)).size, MAX_COUNTED_DEVICES);
 }
 
 /** Participants online on this page: open discovery subscriptions (sockets and hub streams). */
@@ -228,11 +212,3 @@ export async function requireLease(
   if (!result.ok) throw new HttpError(429, code, message, undefined, { 'Retry-After': String(result.retryAfterSeconds) });
   return result;
 }
-
-/**
- * Mailbox storage shares (`mailbox.ts`), as fractions of the mailbox: a member-uploader holds at
- * most `member` of it; anonymous `openWrite` contributors share one `publicPool` (minting keys
- * never buys more), within which each signed author holds at most `publicAuthor`. Anonymous
- * writes evict only inside the public pool, so they can never evict member ops.
- */
-export const MAILBOX_SHARES = Object.freeze({ member: 1 / 2, publicPool: 1 / 4, publicAuthor: 1 / 64 });

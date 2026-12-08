@@ -1,17 +1,9 @@
 // Page lifecycle (issue #168): active / archived / host-data-deleted / restored, the
-// active-page limit, auto-archive, auto-delete order, peer re-seed and the paginated index.
+// active-page limit, auto-archive, auto-delete order and the paginated index.
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
-import {
-  bytesToHex, createLogGenesis, createSigningIdentity, encodeLogGenesis, encodeSignedOperation,
-  genesisLogId, hexToBytes, signOperationCore,
-} from "@chronolog/peer-session";
-import { authorityRecord } from "../../contract/authority.mjs";
-import { testWrapKey, agentReq, api, apiJson, create, createPage, dashboard, inDO, joinAccountAgent, req, type Handle } from "./helpers";
-import { peerApiJson } from "./peer-exchange";
-import { syncRequest } from "./sync-v3";
+import { agentReq, api, apiJson, create, createPage, dashboard, inDO, joinAccountAgent, req, type Handle } from "./helpers";
 import { ARCHIVE_IDLE, HEADROOM_IDLE, runQuotaCheck, runScheduledQuotaChecks } from "../src/page-lifecycle";
-import { loadControlOpRows } from "../src/history-archive";
 
 const DAY = 86_400_000;
 const row = (id: string) => env.ACCOUNTS.prepare("SELECT state, archived_at, archive_reason, host_data_deleted_at, pinned, reserved, name, slug, last_active_at FROM tendrils WHERE id = ?")
@@ -158,66 +150,6 @@ describe("page lifecycle", () => {
     const off = await dashboard(owner, "/api/account/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoDeleteArchived: false }) });
     expect((await off.json() as any).usage.autoDeleteArchived).toBe(false);
     expect((await runQuotaCheck(env, owner.account!)).deleted).toEqual([]);
-  });
-
-  it("re-seeds a host-data-deleted page from a peer's copy of the log and serves it again", async () => {
-    const owner = await create({ name: "Notes" });
-    const author = await createSigningIdentity();
-    const appMeta = await apiJson(owner, "GET", "application");
-    const created = await createLogGenesis({
-      creator: { publicKey: author.publicKey, wrapKey: testWrapKey(), reader: true, writer: true, administrator: true, publisher: true },
-      privateLog: true, hostPublicKey: appMeta.hostAttestationKey,
-    });
-    const genesis = structuredClone(created.genesis) as any;
-    genesis.initialTopics.$admission = { ...(genesis.initialTopics.$admission as any), admission: {
-      hostKey: appMeta.hostAttestationKey, mode: "attested", accounts: appMeta.admissionAccounts,
-      grant: { reader: true, writer: true, administrator: true }, invites: [] } };
-    const genesisBytes = encodeLogGenesis(genesis);
-    const init = await req(`${owner.page_url}_tendril/peers/enrollment`, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "initialize", genesis: authorityRecord(genesisBytes), casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }) });
-    expect(init.status).toBe(200);
-    const html = new TextEncoder().encode("<main>Shopping list: eggs</main>");
-    const hash = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", html)));
-    const signed = await signOperationCore({ version: 1, logId: genesisLogId(genesisBytes), author: hexToBytes(author.publicKey), operationId: "pub-1",
-      authorTimestampMs: BigInt(Date.now()), nonce: crypto.getRandomValues(new Uint8Array(16)), visibility: "public",
-      updates: [{ topic: "$publications", input: { action: "publish", entry: "index.html", files: [{ path: "index.html", type: "text/html", hash, size: html.length }], treeRoot: `cas:sha256-${"7".repeat(64)}` } }] }, author.privateKey);
-    const publication = { op: authorityRecord(encodeSignedOperation(signed)), assets: [{ hash, bytes: btoa(String.fromCharCode(...html)) }] };
-    expect((await peerApiJson(owner, "publication/publish", publication)).version).toBe(1);
-    const served = await req(owner.page_url);
-    expect(await served.text()).toContain("Shopping list");
-
-    // The peer's local copy of the public control partition.
-    const localOps = await inDO(owner.id, async t => (await loadControlOpRows(t)).map(r => new Uint8Array(r.raw)));
-    expect(localOps.length).toBeGreaterThan(0);
-
-    await (await bulk(owner, "archive", [owner.id])).body?.cancel();
-    // A withdrawal recorded against the old numbering must not survive the purge.
-    await inDO(owner.id, t => t.db.set("withdrawn_versions", [1]));
-    const purged = await (await bulk(owner, "delete_host_data", [owner.id])).json() as any;
-    expect(purged.results[0]).toMatchObject({ ok: true, lifecycle: "host_data_deleted" });
-    const residue = await inDO(owner.id, async t => ({
-      ops: (await loadControlOpRows(t)).length, current: t.db.get("current", 0), genesis: t.db.get("genesis", null) !== null,
-      withdrawn: t.db.get("withdrawn_versions", null),
-      tombstone: t.db.get<any>("tombstone", null), files: (await t.env.FILES.list({ prefix: `t/${t.tid}/` })).objects.length,
-    }));
-    expect(residue).toMatchObject({ ops: 0, current: 0, genesis: true, files: 0, withdrawn: null,
-      tombstone: { log_id: bytesToHex(genesisLogId(genesisBytes)), publication: { version: 1 } } });
-    expect(await row(owner.id)).toMatchObject({ reserved: 0, state: "archived" });
-
-    // Restore takes an active slot and waits for a peer.
-    const restored = await (await bulk(owner, "restore", [owner.id])).json() as any;
-    expect(restored.results[0]).toMatchObject({ ok: true, lifecycle: "restoring" });
-
-    // The peer re-pushes its log (verified against the kept genesis) and re-sends the publication.
-    const send = (scope: "control" | "mailbox", body: Uint8Array) => api(owner, "POST", `sync/${scope}`, body, { "Content-Type": "application/vnd.chronolog.sync-v3+cbor" });
-    const pushed = await syncRequest(send, "control", localOps);
-    expect(pushed.status).toBe(200);
-    expect(pushed.rejected).toEqual([]);
-    expect((await peerApiJson(owner, "publication/publish", publication)).version).toBeGreaterThan(0);
-    expect(await row(owner.id)).toMatchObject({ state: "active", host_data_deleted_at: null });
-    expect(await inDO(owner.id, t => t.db.get("host_data_deleted_at", null))).toBeNull();
-    const again = await req(owner.page_url);
-    expect(await again.text()).toContain("Shopping list");
   });
 
   it("lists thousands of pages with keyset pagination, search, filters and sorting", async () => {

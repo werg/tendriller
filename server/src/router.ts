@@ -32,7 +32,7 @@ import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readP
 import { passkeyBroker } from "./passkey-broker";
 import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
-import { etagMatches, immutableObject } from "./immutable-cache";
+import { etagMatches } from "./immutable-cache";
 import { BROADCAST_ID_RE, TENDRIL_ID_RE } from "./ids";
 import { agentPlatformHtml, agentPlatformIndexHtml, agentPlatformIndexMd, agentPlatformMd } from "./agent-platforms";
 import { internalHeaders, routeAgentApi } from "./agents";
@@ -43,13 +43,12 @@ import { capabilityCatalog } from "./capability-catalog";
 import { isBranchPreview, parseBarePagePath, parseKeyedPagePath, parsePageHostLabel, publicBase, type PageRoute } from "./urls";
 import { serviceReadiness } from "./service-state";
 import { PAGE_ACCESS_HEADER } from "./page";
-import { pinnedAssetResponse, resolvePinnedFile, warmAcceptedPublication, type PinnedGrant } from "./files";
+import { pinnedAssetResponse, resolvePinnedFile, type PinnedGrant } from "./files";
 import { pinnedGrant, pinnedGrantKey } from "./pinned-grants";
 import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
 import { ServerTiming, withServerTiming } from "./server-timing";
 import { TtlCache } from "./isolate-cache";
-import { headListing, historySegmentKey, HISTORY_OBJECT_MAX_AGE_S } from "./history-archive";
 
 function stub(env: Env, id: string): DurableObjectStub {
   return env.TENDRIL.get(env.TENDRIL.idFromName(id));
@@ -105,7 +104,6 @@ async function sessionDocument(env: Env, req: Request, page: PageRoute, redeemed
     await response.body?.cancel();
     return null;
   }
-  warmAcceptedPublication(env, page.id, response, context);
   const html = await response.text();
   const head = /<head\b[^>]*>/i.exec(html);
   if (!head) return null;
@@ -147,76 +145,6 @@ async function isPublicReadablePage(env: Env, id: string): Promise<boolean> {
     ).bind(id).first<{ ok: number }>();
     return Boolean(row?.ok);
   }, env.ACCOUNTS).catch(() => false));
-}
-
-/**
- * A segment or snapshot the current manifest lists, from R2 through the immutable byte cache.
- * Short-lived (`HISTORY_OBJECT_MAX_AGE_S`), never `immutable`: membership can change (a block
- * rewrites a segment, a replaced snapshot, a page that stops being public).
- */
-async function edgeHistoryObject(env: Env, req: Request, r2Key: string, hash: string, context: CacheContext | undefined): Promise<Response | null> {
-  if (!env.FILES) return null;
-  const etag = `"${hash}"`;
-  const headers = new Headers({
-    "Content-Type": "application/octet-stream",
-    "Cache-Control": `public, max-age=${HISTORY_OBJECT_MAX_AGE_S}`,
-    "ETag": etag,
-    "X-Content-Type-Options": "nosniff",
-  });
-  const obj = await immutableObject(env, r2Key, { head: req.method === "HEAD", sha256: hash, context });
-  if (!obj) return null;
-  if (etagMatches(req.headers.get("If-None-Match"), etag)) {
-    await obj.body?.cancel();
-    return new Response(null, { status: 304, headers });
-  }
-  const len = obj.headers.get("Content-Length");
-  if (len) headers.set("Content-Length", len);
-  return new Response(req.method === "HEAD" ? null : obj.body, { status: 200, headers });
-}
-
-/** The edge cache key of a page's history head: its path alone (no query, no cursor). */
-function historyHeadKey(url: URL, page: PageRoute): Request {
-  return new Request(`${url.origin}${page.base}_tendril/history/head`, { method: "GET" });
-}
-
-/**
- * The page's history head for a public-read page: the edge-cached copy (2 s), or the page
- * object's answer, cached when it says `public`. Null without a Cache API.
- */
-async function edgeHistoryHead(env: Env, req: Request, url: URL, page: PageRoute, headers: Record<string, string>,
-  context: CacheContext | undefined, timing: ServerTiming): Promise<Response | null> {
-  const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
-  if (!cache) return null;
-  const key = historyHeadKey(url, page);
-  const cached = await cache.match(key).catch(() => undefined);
-  if (cached) {
-    const etag = cached.headers.get("ETag");
-    if (etag && etagMatches(req.headers.get("If-None-Match"), etag)) { await cached.body?.cancel(); return new Response(null, { status: 304, headers: cached.headers }); }
-    return cached;
-  }
-  const head = new Request(key.url, { method: "GET", headers: req.headers });
-  const fresh = await timing.time("do", () => forward(env, page.id, "page", head, new URL(key.url), { ...headers, "x-tendril-rest": encodeURIComponent("_tendril/history/head") }));
-  if (fresh.status === 200 && (fresh.headers.get("Cache-Control") ?? "").startsWith("public")) {
-    const put = cache.put(key, fresh.clone()).catch(() => undefined);
-    if (context?.waitUntil) context.waitUntil(put); else await put;
-  }
-  if (fresh.status === 200 && etagMatches(req.headers.get("If-None-Match"), fresh.headers.get("ETag") ?? "")) {
-    await fresh.body?.cancel();
-    return new Response(null, { status: 304, headers: fresh.headers });
-  }
-  return fresh;
-}
-
-/** Segment and snapshot hashes the current head lists, memoized per head ETag in this isolate. */
-const headListings = new TtlCache<{ readonly segments: ReadonlySet<string>; readonly snapshot: string | null } | null>(2_000, 2_000, 1024);
-async function edgeHistoryListing(env: Env, req: Request, url: URL, page: PageRoute, headers: Record<string, string>,
-  context: CacheContext | undefined, timing: ServerTiming) {
-  const conditionless = new Request(req.url, { method: "GET", headers: new Headers([...req.headers].filter(([name]) => name.toLowerCase() !== "if-none-match")) });
-  return headListings.get(historyHeadKey(url, page).url, async () => {
-    const head = await edgeHistoryHead(env, conditionless, url, page, headers, context, timing);
-    if (!head || head.status !== 200 || !(head.headers.get("Cache-Control") ?? "").startsWith("public")) { await head?.body?.cancel(); return null; }
-    return headListing(new Uint8Array(await head.arrayBuffer()));
-  }).catch(() => null);
 }
 
 /**
@@ -275,6 +203,10 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
   const host = reqUrl.hostname.toLowerCase();
   const pagesDomain = env.PAGE_BASE_DOMAIN?.toLowerCase();
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
+  // The bare pages-domain apex (and www) hosts no tendril of its own: send visitors to the service origin.
+  if (pagesDomain && pagesDomain !== serviceHost && (host === pagesDomain || host === `www.${pagesDomain}`)) {
+    return Response.redirect(new URL(reqUrl.pathname + reqUrl.search, publicBase(env)).toString(), 308);
+  }
   const onStandardPagesDomain = host !== serviceHost && !!pagesDomain && (host === pagesDomain || host.endsWith(`.${pagesDomain}`));
   const timing = new ServerTiming();
   const started = Date.now();
@@ -409,12 +341,7 @@ async function routeInner(
     );
     const shareTargetFallback = page.rest === "_tendril/share-target" && req.method === "POST";
     const logCorsPreflight = isLogRoute && req.method === "OPTIONS";
-    const publicCorsPreflight = req.method === "OPTIONS" && page.rest !== null && (
-      page.rest.startsWith("_publications/")
-      || page.rest === "_tendril/upstream/release"
-      || page.rest === "_tendril/application"
-      || page.rest.startsWith("_tendril/cas/")
-    );
+    const publicCorsPreflight = req.method === "OPTIONS" && page.rest !== null && page.rest.startsWith("_publications/");
     const originHeader = req.headers.get("Origin");
     const allowOriginlessLog = isLogRoute && !logCookieGated && (originHeader === null || (!req.headers.get("Cookie")));
     if (!shareTargetFallback && !publicCorsPreflight && !logCorsPreflight && !allowOriginlessLog
@@ -482,31 +409,6 @@ async function routeInner(
     if ((req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       if (runtime && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
       if (brand) return asset(env, url, `/${rest}`, undefined, req);
-      // History archive at the edge (docs/PROTOCOL.md "History archive"): the head (manifest +
-      // tail) is cached by path alone for 2 s, so thousands of passive viewers coalesce onto one
-      // page-object read; a segment or the snapshot is served from R2 only while the current
-      // head's manifest lists it. Anything else falls through to the page object, which checks
-      // the same membership and the reader's access itself.
-      const pageHeaders = {
-        "x-tendril-key": page.key,
-        ...(page.bare ? { "x-tendril-bare": "1" } : {}),
-        "x-tendril-origin": url.origin,
-        "x-tendril-base": page.base,
-        "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
-      };
-      if (rest === "_tendril/history/head" && req.method === "GET" && await isPublicReadablePage(env, page.id)) {
-        const head = await edgeHistoryHead(env, req, url, page, pageHeaders, context, timing);
-        if (head) return head;
-      }
-      const historyObject = /^_tendril\/(?:history\/segment|peers\/snapshot)\/([0-9a-f]{64})$/.exec(rest);
-      if (historyObject && await isPublicReadablePage(env, page.id)) {
-        const hash = historyObject[1]!, snapshot = rest.startsWith("_tendril/peers/");
-        const listing = await edgeHistoryListing(env, req, url, page, pageHeaders, context, timing);
-        if (listing && (snapshot ? listing.snapshot === hash : listing.segments.has(hash))) {
-          const hit = await edgeHistoryObject(env, req, snapshot ? `t/${page.id}/snapshots/${hash}` : historySegmentKey(page.id, hash), hash, context);
-          if (hit) return hit;
-        }
-      }
     }
     const resource = /^_tendril\/assets\/([a-f0-9]{64})\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,199})$/.exec(rest);
     // Optional resources and the scoped service worker keep their existing
@@ -584,13 +486,9 @@ async function routeInner(
       "x-tendril-rest": encodeURIComponent(rest),
       "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
     }));
-    warmAcceptedPublication(env, page.id, response, context);
     const denied = response.headers.get(PAGE_ACCESS_HEADER);
     if (denied === "signin" || denied === "unavailable") {
       await response.body?.cancel();
-      if (rest === "_tendril/upstream/release") {
-        return errorResponse(denied === "unavailable" ? 403 : 401, denied === "unavailable" ? "forbidden" : "unauthorized", "Public read access required");
-      }
       return pageAdmissionFailure(req, env, page, denied === "unavailable", customHost);
     }
     return response;
@@ -1006,7 +904,7 @@ async function api(req: Request, env: Env, url: URL, context?: CacheContext): Pr
     if (outboundResponse) return outboundResponse;
     const groupsResponse = await routeGroupsApi(req, env, url);
     if (groupsResponse) return groupsResponse;
-    const agentResponse = await routeAgentApi(req, env, url, context);
+    const agentResponse = await routeAgentApi(req, env, url);
     if (agentResponse) return agentResponse;
     return errorResponse(404, "not_found", "No such API route");
   } catch (err) {
