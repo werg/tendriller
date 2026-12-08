@@ -42,13 +42,62 @@ mode keeps none of what follows.
    whoever holds the link reads what is sealed to it: the link is the key. An invite made by a device
    without the keys (hosted MCP) carries none (`carriesKeys: false`).
 
+6. **Home manages its pages.** Home's keyring on a linked page is an **owner** of the page log
+   (`HOME_KEYRING_ROLE`; an older reader link is renewed when an administrator device opens the
+   page). Home's Worker opens a page's log as that keyring, through Home's account route
+   (`_tendril/account/t/<page>/log/<sub>`, owner only; the host's `access` summary, the page's Home
+   seal, email binding, central access, and the signed log methods), with the page closed
+   (`homePages.*` in `session/log-home.mjs`): who holds access, approve or decline join requests,
+   remove a device, **Create invite link** (an invite on the page's log whose link carries the page
+   keys, email-bound through the host when an address is given), and central access. A paranoid page
+   has no keyring: Home lists its requests and sends the owner to the page.
+7. **Home's list is the source of truth.** `homeRoster` (`homeDevices.roster`) lists the people's
+   accounts on Home, their Home role, the role it maps to on pages and their Home devices, and the
+   pages Home links. A device's key is its own on each page (each page keeps its identity in its own
+   store), so the page side is by account. Removing a device in Home (`admission.removeHomeDevice`)
+   removes it from Home and, on every page Home manages, the same key and, once its account has no
+   device left on Home, every device of that account; the page access sheet leaves those accounts to
+   Home. Cross-log delegation will make this an import: `linkPageToHome` is where a page will declare
+   its import of Home's exported roster and the `delegate` cap. Delegation grants roles; the keyring
+   and central access carry the keys.
+
+## Central access
+
+The successor to Cloud Steward: the host keeps a keyring per private page log (Home included) and
+delivers keys to new devices with nobody else online. On by default for non-paranoid pages, never on
+paranoid ones (`server/src/central-access.ts`).
+
+- The host makes a 32-byte secret per log lazily (DO key `central_access`) and offers the public
+  keys the secret derives (`contract/keyring.mjs`, account `keyring:central`) to an owner's device
+  in `log/page` (`centralAccess`). An administrator device admits it as a **key courier** with its
+  wrap key (`session/log-central-access.mjs` `syncCentralAccess`, run by `openLogPage`), so members
+  seal it every epoch's keys; owner-only groups include it like the owner's other keyrings.
+- After each authority change the host, as that keyring, seals the current keys to every member the
+  group's policy admits that lacks them (`deliverKeyringKeys`): owner devices, invitees, and devices
+  that joined with an open role.
+- Turning it off (the owner: Home's card, a page's row in **Access to connected pages**, or
+  `DELETE _tendril/log/central-access`) removes the keyring (rotating the keys) and the host forgets
+  the secret; removing the keyring on the log does the same. Turning it on makes a new secret.
+- The copy says the trade-off: with it on the host could read the page.
+
+## Governance
+
+Home and its pages govern by roles: an owner's device acts alone. An organization can require M of
+N approver accounts (`session/log-governance.mjs`, Chronolog's quorum): Home offers it once after an
+organization Home's setup and in **Approvals for access changes**, where pending proposals are
+approved or withdrawn. While a quorum is set, a gated change (from a page, or from Home on a page)
+becomes a proposal (`governed`).
+
 ## Trust
 
 The host could name a key of its own as the inbox key. In the default mode it already vouches for
-the account's devices (host-attested admission), so this adds no trust. Paranoid pages and Homes
-have no keyrings and no inbox.
+the account's devices (host-attested admission), so this adds no trust; nor does Home's keyring
+being an owner, since the host can already attest an owner device. Central access is the one
+addition: the host holds key material and could read the page, which is why it can be turned off.
+Paranoid pages and Homes have no keyrings, no inbox and no central access.
 
 ## Removal
 
 Removing `keyring:home` (Devices and access: **Disconnect from Home**) rotates the page's keys and
-ends the link; switching a page to paranoid mode removes every keyring.
+ends the link; removing `keyring:central` turns central access off; switching a page to paranoid
+mode removes every keyring.
