@@ -365,7 +365,7 @@ try {
     if(values['ux-second-pass']){await page.keyboard.press('Home');await page.keyboard.press('ArrowRight');}
     const selectedCaret=values['ux-second-pass']?await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]):null;
     await page.evaluate(async () => {
-      const operation = await window.tendril.application.backend.submit({ operationId: 'late-earlier-note', authorTimestampMs: 0n,
+      const operation = await window.tendril.application.backend.submit({ operationId: 'late-earlier-note', authorTimeMs: 1,
         updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'earlier-stable-id', text: 'late earlier note'  } } }] });
       await operation.materialized();
     });
@@ -538,9 +538,9 @@ try {
   const selectedOperation = await page.evaluate(async id => { const operation = await window.tendril.application.backend.operations.get(id); return operation ? operation.inspect() : null; }, originalOperation);
   assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, retained: selectedOperation.retained.length, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };
   if (!values['history-admission']) {
-    assert.equal(selectedOperation.finalized, false);
-    const code = await page.evaluate(async id => { try { await (await window.tendril.application.backend.operations.get(id)).finalized({ timeoutMs: 100 }); return 'unexpected-success'; } catch (error) { return error.message; } }, originalOperation);
-    assert.match(code, /FINALITY_UNSUPPORTED/); passed('open-admission final wait explicitly unsupported, not fake success');
+    // The page's log service settles every write: the final wait resolves with the settled outcome
+    const settled = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).finalized()).outcome, originalOperation);
+    assert.equal(settled, 'accepted'); passed('the page log settles the browser\'s write: its final wait resolves with the settled outcome');
   } else {
     checkpoint('exercise optional member-quorum history admission from the browser, with no native process');
     // History checks live in ⋯ → History checks (#/system/history); the exact milliseconds sit in a collapsed field.
@@ -553,7 +553,7 @@ try {
     await expect(page.locator('[data-finality=status]')).toContainText(`Created checkpoint through ${through}.`, { timeout: 30_000 });
     await expect.poll(() => page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()).finalized, originalOperation), { timeout: 30_000 }).toBe(true);
     const excluded = await page.evaluate(async timestamp => {
-      const operation = await window.tendril.application.backend.submit({ operationId: 'explicit-late-behind-frontier', authorTimestampMs: BigInt(timestamp),
+      const operation = await window.tendril.application.backend.submit({ operationId: 'explicit-late-behind-frontier', authorTimeMs: Number(timestamp),
         updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'late-excluded', text: 'keep this original signed intent'  } } }] });
       return { opId: operation.id, operationId: operation.operationId };
     }, through);
