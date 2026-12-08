@@ -861,12 +861,13 @@ Object.assign(EXECUTORS, {
   async 'agent.resume'(world) { world.signalAgent('SIGCONT'); return {}; },
 
   async 'publish'(world, runtime, params) {
-    const built = join(world.app, world.golden.pages[params.slug].built);
-    await markUiVersion(built, params.version);
+    // The page source carries the version marker: `tendril page publish` rebuilds from it
+    await markUiVersion(join(world.app, 'pages', params.slug), params.version);
     try {
-      const reply = await world.tendril(['--page', params.slug, 'publish', built, '--operation', `chaos-${params.slug}-publication-${params.version}`], { timeoutMs: 120_000 });
-      // The reply names the publication operation (`opId`; older replies: receipt.publicationId, publication.id).
-      const id = reply.opId ?? reply.receipt?.publicationId ?? reply.publicationId ?? reply.publication?.publicationId ?? reply.publication?.id ?? null;
+      // A release is a fact on the page log: `tendril page publish` stores the built files with the
+      // host and publishes through the running agent program. The reply names the release tree.
+      const reply = await world.tendril(['page', 'publish', params.slug], { timeoutMs: 120_000 });
+      const id = reply.treeRoot ?? null;
       return { published: Boolean(id), id, marker: uiMarker(params.version), ...(id ? {} : { reply: JSON.stringify(reply).slice(0, 600) }) };
     } catch (error) { return { published: false, error: String(error.stderr || error.message).slice(-800) }; }
   },
@@ -916,22 +917,18 @@ export async function readTabRows(page) {
     }
     // Notes render as cards (title, preview, author); each card names its note by stable ID.
     const dom = [...document.querySelectorAll('#notes a.ds-item[data-ds-item]')].map(link => link.dataset.dsItem);
-    const view = await backend.readView();
-    const notes = new Map(); let cursor;
-    try {
-      for (;;) {
-        const batch = await view.readEvents({ topics: ['note.put', 'note.deleted'], limit: 128, ...(cursor ? { cursor } : {}) });
-        for (const event of batch.events) {
-          if (event.topic === 'note.deleted') notes.delete(event.payload.noteId);
-          else notes.set(event.payload.noteId, { noteId: event.payload.noteId, text: event.payload.text, author: event.author, operationId: event.operationId });
-        }
-        if (!batch.hasMore || cursor === batch.cursor) break;
-        cursor = batch.cursor;
-      }
-    } finally { await view.release(); }
+    // The app's notes query, page by page by its keyset cursor (as the agent reads them)
+    const notes = [];
+    let before = null;
+    for (;;) {
+      const page = (await backend.query('notes', { limit: 500, ...(before ? { before } : {}) })) ?? [];
+      notes.unshift(...page.map(note => ({ noteId: note.id, text: note.text, author: note.author, operationId: note.operationId })));
+      if (page.length < 500) break;
+      before = { authorTimestampMs: String(page[0].authorTimestampMs), id: String(page[0].id) };
+    }
     // The list shows the newest page; "Show older notes" (#older) reveals the rest on demand.
     const older = document.getElementById('older');
-    return { isSql: false, dom, notes: [...notes.values()], capped: Boolean(older && !older.hidden) };
+    return { isSql: false, dom, notes, capped: Boolean(older && !older.hidden) };
   });
   if (result.isSql) {
     const rendered = new Set(result.dom);
