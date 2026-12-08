@@ -524,9 +524,12 @@ export async function runAgent(workspace, {
         : owner;
       const profile = await supervisor.addPage(id, supervisorOwner);
       entry.state = 'running'; entry.failures = 0;
-      // The host copy was deleted and the page restored: the session's sync pushes the log;
-      // re-send the current publication from this workspace's build output or retained blobs.
-      if (reseeding.has(id)) {
+      // The host copy was deleted and the page restored: opening the page gave the host its log
+      // back from this workspace's copy (`openLogPage` restores it as an administrator holding the
+      // whole history); re-send the current release's files from the build output or retained blobs.
+      if (reseeding.has(id) && owner.awaitingRestore) {
+        report({ page: id, slug: entry.slug, state: 'reseed_waiting', next: 'This workspace cannot restore the page log (it lacks the whole history or the administrator role); open the page on a device that holds it.' });
+      } else if (reseeding.has(id)) {
         void reseedPublication(owner, { output: join(workspace.root, 'pages', entry.slug, 'dist'), signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) })
           .then(result => { reseeding.delete(id); report({ page: id, slug: entry.slug, state: 'reseeded', republished: result.republished }); },
             error => report({ page: id, slug: entry.slug, state: 'reseed_failed', code: safeCode(error), message: String(error?.message ?? error).slice(0, 300) }));

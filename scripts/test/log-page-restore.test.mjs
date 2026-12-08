@@ -1,0 +1,154 @@
+// Host loss (`session/log-page.mjs`): the page's host keeps its sequencer key but loses its copy
+// of the page log (its host copy deleted, or its store lost). A device that kept the whole
+// verified history and administers the log gives it back as it opens the page; other devices
+// wait for one, and none starts a new log over the lost one.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  LogService,
+  MemoryBytesStore,
+  createLogIdentity,
+  createLogServiceHandler,
+  createSqliteCasDriver,
+} from '@chronolog/peer-session/log-service';
+import { openLogPage } from '../../session/log-page.mjs';
+
+const BASE = 'https://page.test/';
+
+const imports = {
+  'app/notes': `export default {
+    reduce(state, tx, ctx) {
+      if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+      const notes = Array.isArray(state) ? state : [];
+      if (tx.payload?.command !== 'add') return { ok: false, code: 'unknown_command' };
+      return { ok: true, state: [...notes, { text: String(tx.payload.arguments.text) }] };
+    },
+    query(state) { return state; },
+  };`,
+};
+const topics = { notes: { module: 'app/notes', initialState: [] } };
+
+/**
+ * A page host whose log service can lose the page's log: `loseLog({ forget })` swaps in a service
+ * with the same sequencer key over an empty store (`forget`: the page record drops its log id and
+ * names it as the log to restore, as a deleted host copy's tombstone does).
+ */
+function pageHost({ owner = 'acct:owner' } = {}) {
+  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  let service = new LogService({ identity, store: new MemoryBytesStore() });
+  const handler = createLogServiceHandler({ call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  let logId = null, restoreLogId = null;
+  const calls = [];
+  const fetchAs = account => async (input, init = {}) => {
+    const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
+    const request = new Request(url, init);
+    const method = url.pathname.slice('/_tendril/log/'.length);
+    calls.push(method);
+    if (method === 'page') {
+      return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), sequencerPublicKeyHex: identity.publicKeyHex, accountId: account,
+        role: account === owner ? 'owner' : account ? 'guest' : null });
+    }
+    if (method === 'attest') {
+      const { deviceHex } = await request.json();
+      return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }));
+    }
+    if (method === 'openLog' && (account !== owner || restoreLogId)) return Response.json({ error: 'FORBIDDEN' }, { status: 403 });
+    const res = await handler(request);
+    if (method === 'openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    // The page's log is its own again once a restore completes
+    if (method === 'completeRestore' && res.ok) { logId = restoreLogId ?? logId; restoreLogId = null; }
+    return res;
+  };
+  return {
+    fetchAs, calls,
+    get logId() { return logId; },
+    get service() { return service; },
+    loseLog({ forget = false } = {}) {
+      service = new LogService({ identity, store: new MemoryBytesStore() });
+      if (forget) { restoreLogId = logId; logId = null; }
+    },
+  };
+}
+
+const notesOf = app => app.topic('notes').map(n => n.text);
+
+test('a page whose host copy was deleted is restored by the owner\'s device that kept it; others wait, none starts a new log', { timeout: 180_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const ownerStore = new MemoryBytesStore(), guestStore = new MemoryBytesStore();
+  const first = await open('acct:owner', ownerStore);
+  assert.equal(first.created, true);
+  const logId = host.logId;
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
+  // A writer of another account joins and writes too
+  const guest = await open('acct:guest', guestStore);
+  assert.ok(guest.app.isWriter() && !guest.app.isAdministrator());
+  await first.app.sync();
+  await guest.app.sync();
+  await (await guest.app.write('notes', 'add', { command: 'add', arguments: { text: 'by guest' } })).finalized();
+  await first.app.sync();
+  assert.deepEqual(notesOf(first.app), ['kept', 'by guest']);
+  assert.equal(first.app.status.canRestoreHost, true);
+  await first.app.close();
+  await guest.app.close();
+
+  // The host copy is deleted: the page record names the lost log, the service holds nothing
+  host.loseLog({ forget: true });
+  // A new device holds nothing of the log: it waits for one that does, and opens no new log
+  await assert.rejects(open('acct:owner', new MemoryBytesStore()), error => error.code === 'PAGE_LOG_AWAITING_RESTORE');
+  // The writer kept the log but is no administrator: it opens from its store and waits
+  const waiting = await open('acct:guest', guestStore);
+  assert.equal(waiting.awaitingRestore, true);
+  assert.equal(waiting.offline, true);
+  assert.deepEqual(notesOf(waiting.app), ['kept', 'by guest']);
+  await waiting.app.close();
+  assert.equal(host.calls.includes('openLog'), true, 'only the first open created the log');
+  assert.equal(host.calls.filter(m => m === 'openLog').length, 1);
+  assert.equal(host.logId, null);
+
+  // The owner's device that kept the whole history gives the host the log back as it opens
+  const restored = await open('acct:owner', ownerStore);
+  assert.equal(restored.created, false);
+  assert.ok(restored.restored?.restored, 'the host got the log back');
+  assert.equal(restored.page.logId, logId);
+  assert.equal(host.logId, logId);
+  assert.equal(host.calls.filter(m => m === 'openLog').length, 1, 'no new log');
+  assert.deepEqual(notesOf(restored.app), ['kept', 'by guest']);
+  // It goes on from the restored log, and the writer syncs on from where it was
+  await (await restored.app.write('notes', 'add', { command: 'add', arguments: { text: 'after restore' } })).finalized();
+  const back = await open('acct:guest', guestStore);
+  assert.equal(back.awaitingRestore, undefined);
+  await restored.app.sync();
+  await back.app.sync();
+  assert.deepEqual(notesOf(back.app), ['kept', 'by guest', 'after restore']);
+  await (await back.app.write('notes', 'add', { command: 'add', arguments: { text: 'guest again' } })).finalized();
+  // A new device of the owner's account joins the restored log and reads it all
+  const fresh = await open('acct:owner', new MemoryBytesStore());
+  assert.equal(fresh.joined, true);
+  await restored.app.sync();
+  await fresh.app.sync();
+  assert.deepEqual(notesOf(fresh.app), ['kept', 'by guest', 'after restore', 'guest again']);
+  for (const s of [restored, back, fresh]) await s.app.close();
+});
+
+test('a host whose store lost the page log while its record kept the log id is restored the same way', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const ownerStore = new MemoryBytesStore();
+  const first = await open('acct:owner', ownerStore);
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'one' } })).finalized();
+  await first.app.close();
+  const logId = host.logId;
+
+  host.loseLog();
+  await assert.rejects(open('acct:owner', new MemoryBytesStore()), error => error.code === 'PAGE_LOG_AWAITING_RESTORE');
+  const again = await open('acct:owner', ownerStore);
+  assert.ok(again.restored?.restored);
+  assert.equal(host.logId, logId);
+  assert.equal((await host.service.genesisOf(logId)).logId, logId);
+  await (await again.app.write('notes', 'add', { command: 'add', arguments: { text: 'two' } })).finalized();
+  assert.deepEqual(notesOf(again.app), ['one', 'two']);
+  await again.app.close();
+});

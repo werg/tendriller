@@ -88,6 +88,67 @@ const OWNER_METHODS: ReadonlySet<string> = new Set<LogServiceMethod>([
   'abortAdoption',
 ]);
 const LOG_KEY = 'log_service_log';
+/** A log an administrator deleted from the page (`deleteLog`): no device restores it. */
+const DELETED_LOG_KEY = (logId: string) => `log_deleted:${logId}`;
+const LAST_DELETED_LOG_KEY = 'log_deleted_last';
+/** Calls that give the page back a log its host lost, from a device holding its history (Chronolog `restoreLog`). */
+const RESTORE_METHODS: ReadonlySet<string> = new Set<LogServiceMethod>(['beginRestore', 'restoreRecords', 'completeRestore', 'abortRestore']);
+const LOG_ID_RE = /^[0-9a-f]{64}$/u;
+
+/**
+ * The page log its host lost, which a device that kept its whole history restores
+ * (`LogApplicationSession.restoreHost`): the log the page's tombstone names after its host copy
+ * was deleted (page-archive.ts), while the page has no log. Null when there is none to restore.
+ */
+export function pageLogToRestore(tendril: Tendril): string | null {
+  if (tendril.db.get<string | null>(LOG_KEY, null) !== null) return null;
+  const lost = tendril.db.get<{ log_id?: string | null } | null>('tombstone', null)?.log_id ?? null;
+  return lost !== null && !tendril.db.get<boolean>(DELETED_LOG_KEY(lost), false) ? lost : null;
+}
+
+/**
+ * Why restoring `logId` onto this page is refused, or null. A page has one log: a restore brings
+ * back the one it lost (its tombstone's, or the log it still names when its store lost the log),
+ * never a log its administrators deleted, and never a second log beside the page's own. Chronolog
+ * checks the rest: the history is the log's own (every statement signed by this page's sequencer
+ * key, which the page keeps through a host-copy deletion), and only an administrator of the
+ * restored log opens it (`completeRestore`).
+ */
+function refuseRestore(tendril: Tendril, logId: string): string | null {
+  const current = tendril.db.get<string | null>(LOG_KEY, null);
+  if (current !== null && current !== logId) return 'this page has another log';
+  if (tendril.db.get<boolean>(DELETED_LOG_KEY(logId), false)) return "the page's administrators deleted this log";
+  const lost = pageLogToRestore(tendril);
+  if (current === null && lost !== null && lost !== logId) return 'this page lost another log';
+  if (current === null && opening.has(tendril)) return 'the page log is busy; retry';
+  return null;
+}
+
+/** A restore call's request, once the log it restores may come back to this page (`refuseRestore`). */
+async function checkRestoreCall(tendril: Tendril, req: Request, method: LogServiceMethod): Promise<{ request: Request; logId: string } | Response> {
+  const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
+  if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
+  let args: unknown;
+  try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
+  if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
+  const logId = method === 'beginRestore' ? (args[0] as { genesis?: { logId?: unknown } } | null)?.genesis?.logId : args[0];
+  if (typeof logId !== 'string' || !LOG_ID_RE.test(logId)) return wire(400, { error: 'LOG_WIRE_MALFORMED: a restore names its log' });
+  const refused = refuseRestore(tendril, logId);
+  if (refused !== null) return wire(409, { error: `RESTORE_REFUSED: ${refused}` });
+  return { request: new Request(req.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: text }), logId };
+}
+
+/** A restored log is the page's again: its releases are served once their files are stored, and its members mirrored. */
+async function noteRestoredLog(tendril: Tendril, logId: string): Promise<void> {
+  tendril.db.set(LOG_KEY, logId);
+  const regs = await logServiceHost(tendril).service.authorityRegisters(logId);
+  noteLogAuthorityChange(tendril, new Map(), regs.releases);
+  noteMemberAccounts(tendril, regs);
+  noteOpenRoles(tendril, regs.openRoles);
+  noteOrgGroupRules(tendril, regs.orgGroupRoles);
+  noteCentralAuthority(tendril, regs);
+  await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), logId);
+}
 
 /** The page's sequencer key: made once, kept in the object's metadata. */
 function serviceIdentity(db: Db): LogPrincipalIdentity {
@@ -253,6 +314,10 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
   checkLogStorageBudget(tendril);
   if (tendril.db.get<string | null>(LOG_KEY, null) !== null || opening.has(tendril)) {
     throw new HttpError(409, 'conflict', opening.has(tendril) ? 'The page log is busy; retry' : 'This page already has a log');
+  }
+  // The host lost the page's log: a device holding its history restores it, rather than a new log replacing it
+  if ((method === 'openLog' || method === 'beginAdoption') && pageLogToRestore(tendril) !== null) {
+    return wire(409, { error: "PAGE_LOG_RESTORING: this page's log is waiting to be restored from a device that holds its history" });
   }
   // Claim the per-page lock synchronously before any await, so two owner calls never interleave.
   opening.add(tendril);
@@ -548,9 +613,13 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
   if (rest === 'log/page') {
     if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
     const owner = tendril.db.get<string | null>('owner_account', null);
+    const toRestore = pageLogToRestore(tendril);
     return json({
       logId, sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex, accountId, role: 'agent',
-      mayCreate: logId === null && agent.manage,
+      // A lost log is restored from a device that holds it, never replaced by a new one
+      mayCreate: logId === null && agent.manage && toRestore === null,
+      ...(toRestore !== null ? { restoreLogId: toRestore } : {}),
+      ...(logId === null && tendril.db.get<string | null>(LAST_DELETED_LOG_KEY, null) ? { deletedLogId: tendril.db.get<string>(LAST_DELETED_LOG_KEY, '') } : {}),
       ...(owner ? { owner } : {}),
       agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX),
       hosted: hostedLogAccounts(tendril),
@@ -577,7 +646,10 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
   if (rest === 'log/assets') {
     if (!agent.publish) throw new HttpError(403, 'forbidden', 'Uploading release files needs the publication:write scope');
     await requireWritesOpen(tendril.env);
-    return handleLogAssets(tendril, req);
+    const res = await handleLogAssets(tendril, req);
+    // A release waiting for these files (a restored log's, say) is served now
+    await serveSettledReleases(tendril);
+    return res;
   }
   if (rest === 'log/bootstrap-release') {
     if (!agent.publish) throw new HttpError(403, 'forbidden', 'Publishing needs the publication:write scope');
@@ -738,8 +810,13 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     let principal: Awaited<ReturnType<typeof pagePrincipal>> | null = null;
     try { principal = await pagePrincipal(tendril, req); } catch (err) { if (!(err instanceof HttpError) || (err.status !== 401 && err.status !== 403)) throw err; }
     const logId = tendril.db.get<string | null>(LOG_KEY, null);
+    const toRestore = pageLogToRestore(tendril);
     return json({
       logId,
+      // The log the host lost: a device that holds its history restores it (session/log-page.mjs)
+      ...(toRestore !== null ? { restoreLogId: toRestore } : {}),
+      // The log its administrators deleted last: a device that kept it does not bring it back
+      ...(logId === null && tendril.db.get<string | null>(LAST_DELETED_LOG_KEY, null) ? { deletedLogId: tendril.db.get<string>(LAST_DELETED_LOG_KEY, '') } : {}),
       sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex,
       accountId: principal?.accountId ?? null,
       role: principal?.role ?? null,
@@ -787,7 +864,9 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const principal = await pagePrincipal(tendril, req);
     if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner uploads release files here');
     await requireWritesOpen(tendril.env);
-    return handleLogAssets(tendril, req);
+    const res = await handleLogAssets(tendril, req);
+    await serveSettledReleases(tendril);
+    return res;
   }
   if (subPath === '/invite-email') {
     const principal = await pagePrincipal(tendril, req);
@@ -850,9 +929,17 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     prefix: '/log',
     methods: LOG_SERVICE_METHODS.filter(m => !OWNER_METHODS.has(m)),
   });
-  const res = await handler(req);
+  let request = req, restoring: string | null = null;
+  if (RESTORE_METHODS.has(method)) {
+    const checked = await checkRestoreCall(tendril, req, method);
+    if (checked instanceof Response) return checked;
+    ({ request, logId: restoring } = checked);
+  }
+  const res = await handler(request);
   if (res === null) throw new HttpError(404, 'not_found');
   if (method === 'deleteLog' && res.ok) {
+    const deleted = (decodeLogWire(await res.clone().text()) as { result?: { deletedLogId?: unknown } }).result?.deletedLogId;
+    if (typeof deleted === 'string') { tendril.db.set(DELETED_LOG_KEY(deleted), true); tendril.db.set(LAST_DELETED_LOG_KEY, deleted); }
     tendril.db.set(LOG_KEY, null);
     await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), null);
   }
@@ -904,8 +991,8 @@ export async function pageAccessSummary(tendril: Tendril) {
 /** The largest body Home forwards to a page's log service. */
 export const HOME_PROXY_MAX_BODY_BYTES = LOG_SERVICE_MAX_BODY_BYTES;
 
-/** Log service methods the owner's Home may call on a page's log: its signed calls, never those that put or delete a log. */
-const HOME_PROXY_METHODS = LOG_SERVICE_METHODS.filter(m => !OWNER_METHODS.has(m) && m !== 'deleteLog');
+/** Log service methods the owner's Home may call on a page's log: its signed calls, never those that put, restore or delete a log. */
+const HOME_PROXY_METHODS = LOG_SERVICE_METHODS.filter(m => !OWNER_METHODS.has(m) && m !== 'deleteLog' && !RESTORE_METHODS.has(m));
 
 /**
  * The page log as its owner's Personal Home reaches it (`/_tendril/account/t/<page>/log/<sub>` on

@@ -200,8 +200,8 @@ Each lands green and committed; the exit test names what proves it.
   method table, CLI watch over projections, and native wire types (bigint/bytes query values).
   Marked `fixme`/skipped until their feature is on the log (each listed below): restricted
   branch invites (`agentic-and-multiuser-live`), Personal Home and recovery
-  (`dashboard-pages`), encrypted publications (`declared-groups-and-privacy`), re-seeding a deleted host copy
-  (`page-restore`). Passkey keyrings (`passkey-unlock`), source publication and published branch
+  (`dashboard-pages`), encrypted publications (`declared-groups-and-privacy`). Re-seeding a
+  deleted host copy (`page-restore`) is back on the log (below). Passkey keyrings (`passkey-unlock`), source publication and published branch
   views (`git-dx-and-branches`, `offline-branches-and-removal`) are back on the log (below).
 - 2026-12-08, Personal Home and its recovery on the log. Home's log is created by the owner's
   first browser with its declared `access` group (owner and `home-recovery`, no agents); the old
@@ -409,6 +409,23 @@ Each lands green and committed; the exit test names what proves it.
   source of truth (`homeRoster`, the view cross-log delegation will export); organization Homes may
   require N of M approvers (`session/log-governance.mjs`). Not restored: **Import app template**
   (from a v2 `PageBlueprint`): the log has `blueprint export` but no import into a new log yet.
+- 2026-12-08, host-loss restore on the log (Chronolog `LogApplicationSession.restoreHost`). Deleting a
+  page's host copy keeps its tombstone (naming the log) and the page's sequencer key, and frees
+  its log store, releases (`log_release:*`, `branch_versions`) and files. `log/page` names the lost
+  log as `restoreLogId` (and a log its administrators deleted with `deleteLog` as `deletedLogId`,
+  which nobody restores); `openLog`/`beginAdoption` answer `PAGE_LOG_RESTORING` while it waits.
+  `openLogPage` never starts a new log over a lost one: a device that kept it (its `lsh/<logId>/`
+  history and the retained genesis) opens it from its store, and an administrator's device or the
+  agent holding the whole verified history (`status.canRestoreHost`) gives the host its log back
+  (`app.restoreHost()`); other devices open offline with `awaitingRestore`, and devices without
+  it get `PAGE_LOG_AWAITING_RESTORE`. The page routes `beginRestore`/`restoreRecords`/
+  `completeRestore`/`abortRestore` only for the log it lost (never a second log, never through
+  Home's proxy); Chronolog checks every statement against the page's sequencer signatures and
+  lets only an administrator open it. A completed restore names the log again, mirrors its
+  members, and serves its release once a publisher re-sends the files (`tendril page restore`
+  with `tendril agent run`), which ends the re-seed. Not restored (Chronolog keeps them off the
+  history): other members' lockboxes (an admitter seals them again), notice subscriptions,
+  exported views, checkpoint claims and content not re-sent.
 
 ### Old session members on the log session
 
@@ -419,8 +436,7 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
 Not yet on the log (each is a next step, none is dropped):
 row-level private groups (`session.groups.seal`),
-copies that follow their parent, fork announcements and merges, re-seeding a page
-whose host copy was deleted (`tendril page restore`),
+copies that follow their parent, fork announcements and merges,
 `connectedPeers` (always 0: the service is the only peer), private-label modules.
 The agent program on the log does not yet run release retention (`attachReleaseRetainer`,
 `attachPrivateReleaseKeeper`) or close signed frontiers (`attachFrontierCloser`): they come back

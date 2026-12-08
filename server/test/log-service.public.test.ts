@@ -26,7 +26,7 @@ import {
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, signHostRequest } from '@chronolog/peer-session';
 import { doLogSqlRunner, isUngrantedAccount } from '../src/log-service';
-import { api, create, inDO, req, type Handle } from './helpers';
+import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
 
 const notes = {
   hash: 'n'.repeat(64),
@@ -411,5 +411,73 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     });
     await moved.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'moved' }, authorTimeMs: Date.now() });
     expect((await moved.syncWithHost()).pushedCount).toBe(1);
+  });
+  it('gives a page whose host copy was deleted its own log back from an administrator\'s full replica, and nothing else', async () => {
+    const h = await create();
+    const owner = createLogIdentity({ accountId: h.account! });
+    const genesis = await createLog(client(h), {
+      creator: owner,
+      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' }],
+    });
+    const logId = genesis.logId;
+    const replica = (identity: LogPrincipalIdentity, store: MemoryBytesStore) => LogSession.open({
+      logId, identity, host: client(h, true), domains: genesis.domains, programs: [notes], store,
+      initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
+    });
+    const ownerStore = new MemoryBytesStore(), strangerStore = new MemoryBytesStore();
+    const writer = await replica(owner, ownerStore);
+    for (const text of ['one', 'two']) await writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text }, authorTimeMs: Date.now() });
+    expect((await writer.syncWithHost()).pushedCount).toBe(2);
+    await writer.flush();
+    // A stranger reads the public log whole: it holds the history, but administers nothing
+    const stranger = createLogIdentity();
+    const reader = await replica(stranger, strangerStore);
+    await reader.syncWithHost();
+    await reader.flush();
+
+    // Archive, delete the host copy, restore the page: it waits for its log
+    await apiJson(h, 'POST', 'archive', undefined, 200);
+    const bulk = (action: string) => dashboard(h, '/api/account/pages/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ids: [h.id] }) });
+    expect((await (await bulk('delete_host_data')).json() as any).results[0]).toMatchObject({ ok: true, lifecycle: 'host_data_deleted' });
+    expect((await (await bulk('restore')).json() as any).results[0]).toMatchObject({ ok: true });
+    const pageInfo = async () => (await req(`${logBase(h)}/page`)).json() as Promise<{ logId: string | null; restoreLogId?: string }>;
+    expect(await pageInfo()).toMatchObject({ logId: null, restoreLogId: logId });
+    await expect(client(h, true).genesisOf(logId)).rejects.toThrow(/LOG_NOT_FOUND/u);
+    // Nobody opens a new log over the lost one
+    await expect(createLog(client(h), { creator: owner })).rejects.toThrow(/PAGE_LOG_RESTORING/u);
+    // Another log is never restored onto the page; Home's proxy restores nothing
+    const restoreRequest = (id: string, step: 'begin' | 'complete') => signHostRequest({ action: 'restore_log', logId: id, body: { step }, issuedAtMs: Date.now(), signer: owner });
+    const other = 'f'.repeat(64);
+    await expect(client(h, true).beginRestore({ genesis: { ...genesis, logId: other }, takeovers: [], request: restoreRequest(other, 'begin') }))
+      .rejects.toThrow(/RESTORE_REFUSED: this page lost another log/u);
+    await expect(inDO(h.id, async t => (await (await import('../src/log-service')).handleOwnerLogProxy(t,
+      new Request('https://tendril.internal/account/log/completeRestore', { method: 'POST', body: encodeLogWire([logId, restoreRequest(logId, 'complete')]) }), 'completeRestore', h.account!)).status))
+      .resolves.toBe(404);
+
+    // The stranger's replica stages the history, but only an administrator opens it
+    const strangerAgain = await replica(stranger, strangerStore);
+    expect(strangerAgain.canRestoreHost).toBe(true);
+    await expect(strangerAgain.restoreHost()).rejects.toThrow(/RESTORE_UNAUTHORIZED/u);
+    expect((await pageInfo()).logId).toBeNull();
+    // The owner's replica resumes it and opens it: the page names its log again
+    const restored = await (await replica(owner, ownerStore)).restoreHost();
+    expect(restored.restored).toBe(true);
+    expect(await pageInfo()).toEqual(expect.objectContaining({ logId }));
+    expect((await pageInfo()).restoreLogId).toBeUndefined();
+    expect((await client(h, true).pullAfter(logId, 'feed', 0)).entries).toHaveLength(2);
+    // It goes on from there
+    const after = await replica(owner, ownerStore);
+    await after.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'three' }, authorTimeMs: Date.now() });
+    expect((await after.syncWithHost()).pushedCount).toBe(1);
+    expect((await client(h, true).pullAfter(logId, 'feed', 0)).entries).toHaveLength(3);
+    // Restoring it again is refused by the page: it holds its log
+    await expect(client(h, true).beginRestore({ genesis: { ...genesis, logId: other }, takeovers: [], request: restoreRequest(other, 'begin') }))
+      .rejects.toThrow(/RESTORE_REFUSED: this page has another log/u);
+
+    // A log its administrators delete is not brought back by a device that kept it
+    const deleted = await client(h, true).deleteLog(signHostRequest({ action: 'delete_log', logId, body: {}, issuedAtMs: Date.now(), signer: owner }));
+    expect(deleted.deletedLogId).toBe(logId);
+    expect(await pageInfo()).toMatchObject({ logId: null, deletedLogId: logId });
+    await expect((await replica(owner, ownerStore)).restoreHost()).rejects.toThrow(/RESTORE_REFUSED/u);
   });
 });
