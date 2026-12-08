@@ -355,7 +355,11 @@ test('a note’s receipt shows stored, reached others, settled and excluded inde
   assert.match(await step('shared', true).textContent(), /Reached 1 other device/);
   await page.evaluate(id => fixture.fact(id, { finalized: true }), id);
   await step('final', true).waitFor();
-  assert.equal(await step('shared', true).count(), 1, 'settling does not erase or imply reaching others');
+  assert.equal(await step('shared', true).count(), 1, 'settling keeps the reached-others step');
+  // On a page log nothing reports peer retention: the server settling a note shares it with every device
+  await page.evaluate(id => fixture.fact(id, { retained: [], finalized: true }), id);
+  await step('shared', true).waitFor();
+  assert.match(await step('shared', true).textContent(), /Shared with everyone on this page/);
   await page.evaluate(id => fixture.fact(id, { finalized: false, excluded: true, materialized: null }), id);
   await page.locator('#receipt [data-step="excluded"]').waitFor();
   await page.locator(`#outbox li[data-operation-id="${id}"][data-state="late"]`).waitFor();
