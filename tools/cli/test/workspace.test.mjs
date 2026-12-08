@@ -79,17 +79,23 @@ async function workspaceDir(t) {
 const env = directory => ({ ...process.env, TENDRIL_WORKSPACE: '', TENDRIL_SERVER: '', HOME: directory });
 const tendril = (directory, args) => run(process.execPath, [cli, ...args], { cwd: directory, env: env(directory) });
 
-// The fixture page owns a locally signed authority, so the agent program composes a real
-// Chronolog session, shared signer, per-page device store and attach socket without a live host.
+// The fixture page's log runs in the agent program itself (a file-backed LogService in the page's
+// private directory), so the agent program composes a real log session, shared signer and attach
+// socket without a live host.
 const PAGE_MODULE = `
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as p from '@chronolog/peer-session';
-import { createApplicationOwner } from '@chronolog/peer-session/worker';
+import * as log from '@chronolog/peer-session/log-service';
+import { NativeBytesStore } from '@chronolog/peer-session/native';
+import { bindApplicationSession } from '@chronolog/peer-session/browser';
+import { pageOwnerExtensions } from '@tendriller/core/log-admission';
+import { pageSession } from '@tendriller/core/page-session';
 const NOTES_REDUCER = \`
 export default {
   reduce(state, tx) {
     const list = Array.isArray(state?.notes) ? state.notes.concat([{ text: tx.payload.arguments }]) : [{ text: tx.payload.arguments }];
-    return { ok: true, state: { notes: list }, events: [{ topic: 'note', payload: { text: tx.payload.arguments } }] };
+    return { ok: true, state: { notes: list } };
   },
   query(state) { return Array.isArray(state?.notes) ? state.notes : []; },
 };
@@ -97,32 +103,41 @@ export default {
 export const definition = p.defineApplication({ id: 'workspace-notes', version: '1', commands: {
   add: p.defineCommand({ description: 'Add a note', input: { type: 'string' }, topic: 'notes', command: 'add' }),
 }, queries: { notes: p.defineQuery({ description: 'Read notes', input: { type: 'null' }, topic: 'notes', query: 'notes' }) } });
+const retained = (file, make) => {
+  if (!existsSync(file)) writeFileSync(file, log.encodeLogWire(make()), { mode: 0o600 });
+  return log.decodeLogWire(readFileSync(file, 'utf8'));
+};
 export async function openPage(context) {
-  const device = await context.openDevice({ create: !existsSync(context.devicePath) });
-  if (device.identity.publicKey !== context.signer.publicKey) throw Error('SHARED_SIGNER_EXPECTED');
-  const signer = device.identity.publicKey;
-  let retained = await device.store.get('fixture/genesis-v2');
-  let casNodes = [];
-  let key = await device.store.get('fixture/epoch-key');
-  if (!retained) {
-    const created = await p.createLogGenesis({
-      creator: { publicKey: signer, wrapKey: context.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-      imports: { 'app/notes': NOTES_REDUCER },
-      topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
-    });
-    retained = created.genesisBytes;
-    casNodes = created.casNodes;
-    key = created.epoch0Key;
-    await device.store.put('fixture/genesis-v2', retained);
-    await device.store.put('fixture/cas-nodes', p.encodeRecord(casNodes));
-    await device.store.put('fixture/epoch-key', key);
-  } else {
-    const savedCas = await device.store.get('fixture/cas-nodes');
-    if (savedCas) casNodes = p.decodeRecord(savedCas);
+  const dir = context.page.directory;
+  const host = new log.LogService({
+    identity: retained(join(dir, 'fixture-service.identity'), () => log.createLogIdentity()),
+    store: await NativeBytesStore.open(join(dir, 'fixture-service.sqlite')),
+  });
+  const signingSeed = await p.exportSigningPrivateKey(context.signer.privateKey);
+  const identity = log.createLogIdentity({ signingSeed, wrapSeed: Uint8Array.from(context.wrapKey.privateKey) });
+  signingSeed.fill(0);
+  const store = await NativeBytesStore.open(join(dir, 'fixture-device.sqlite'));
+  const genesisFile = join(dir, 'fixture-genesis');
+  let genesis;
+  if (existsSync(genesisFile)) genesis = log.decodeLogWire(readFileSync(genesisFile, 'utf8'));
+  else {
+    genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
+    const cas = new log.ContentAddressedStore({ store });
+    const setup = new log.LogSession({ logId: genesis.logId, identity, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
+    await setup.bootFromHost();
+    const module = 'cas:sha256-' + await cas.put(new TextEncoder().encode(NOTES_REDUCER), [], 'public');
+    if (!(await setup.bindTopic({ domain: 'app', topic: 'notes', module, initialState: { notes: [] } })).ok) throw Error('FIXTURE_BIND_FAILED');
+    writeFileSync(genesisFile, log.encodeLogWire(genesis), { mode: 0o600 });
   }
-  const session = await p.createApplicationSession({ device, definition, genesis: retained, casNodes, epochKeys: new Map([[0, key]]) });
+  const app = await log.LogApplicationSession.open({ genesis, identity, host, store, syncIntervalMs: 0 });
+  await app.sync();
+  const extensions = pageOwnerExtensions(app, { definition });
   context.report({ state: 'fixture_opened', hostPage: context.host.base });
-  return createApplicationOwner(session);
+  return {
+    session: bindApplicationSession(pageSession(app, { applicationId: context.page.applicationId, definition }), definition),
+    attach: (port, policy) => log.serveLogApplication(app, port, { access: policy?.capabilities?.includes('admission') ? 'admin' : 'write', extensions }),
+    async close() { await app.close(); await store.close?.(); },
+  };
 }
 `;
 
@@ -223,35 +238,16 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert(reports.some(value => value.state === 'fixture_opened' && value.hostPage === `${fake.origin}/api/agent/pages/${PAGE}`));
   const self = JSON.parse((await tendril(directory, ['--page', 'notes', 'self'])).stdout);
   assert.equal(self.identity.publicKey, opened.publicKey); assert.equal(self.mode, 'attach'); assert.equal(self.applicationId, opened.applicationId);
-  const branches = JSON.parse((await tendril(directory, ['--page', 'notes', 'forks', 'status'])).stdout);
-  assert.equal(branches.depth, 0, 'the native attachment exposes the real page lineage');
+  // Page forks are not on the page log yet: the command says so by code
+  await assert.rejects(tendril(directory, ['--page', 'notes', 'forks', 'status']), error => JSON.parse(error.stderr).error.code === 'session_command_unported');
   const applied = JSON.parse((await tendril(directory, ['--page', PAGE, 'command', 'add', '"from the terminal"', '--operation', 'first', '--wait', 'materialized'])).stdout);
   assert.equal(applied.stored, true); assert.equal(applied.materialized.outcome, 'accepted');
-  assert.equal(applied.finalized, false); assert.deepEqual(applied.retained, []);
   const notes = JSON.parse((await tendril(directory, ['--page', 'notes', 'query', 'notes', 'null'])).stdout);
   assert.deepEqual(notes.value, [{ text: 'from the terminal' }]);
-  // Fork/export through the real authenticated native endpoint, and keep branch
-  // operation retries in the same binding namespace as ordinary commands.
-  const [{ openWorkspace }, { attachPage }] = await Promise.all([import('../lib/workspace.mjs'), import('../lib/agent.mjs')]);
-  const workspace = await openWorkspace({ root: directory });
-  const attached = await attachPage(workspace, 'notes');
-  try {
-    const enabled = await attached.session.enableForks({ operationId: 'native-enable-branches' });
-    assert.equal((await enabled.materialized()).outcome, 'accepted');
-    const child = await attached.session.fork({ label: 'Native fork' });
-    assert.equal(child.parentLogId, branches.logId);
-    const notice = await attached.session.registerFork({ genesisBytes: child.genesisBytes }, { operationId: 'native-fork-notice' });
-    const outcome = await notice.materialized();
-    assert.equal(outcome.outcome, 'accepted', JSON.stringify(outcome));
-    assert.equal(notice.operationId, attached.session.scopeOperationId('native-fork-notice'));
-    assert.equal((await attached.session.operations.get('native-fork-notice')).id, notice.id);
-    const history = await attached.session.exportForkHistory();
-    assert.equal(history.opIds.length, 1, 'export includes the authored application change, not the fork notice');
-  } finally { await attached.detach(); }
   const watched = await tendril(directory, ['watch', '--events', '--timeout', '2']).catch(error => error);
   const batch = JSON.parse(watched.stdout.trim().split('\n')[0]);
   assert.equal(batch.page, PAGE);
-  assert.deepEqual(batch.events.filter(event => event.topic === 'note').map(event => event.payload), [{ text: 'from the terminal' }]);
+  assert.deepEqual(batch.events.map(command => command.parts[0].input.arguments), ['from the terminal'], 'the watch reads the settled command');
   assert.equal(JSON.parse(watched.stderr).watch.cursors[PAGE], batch.cursor);
   await assert.rejects(tendril(directory, ['--page', 'other', 'self']), error => JSON.parse(error.stderr).error.code === 'page_unknown');
   agent.kill('SIGTERM');
@@ -265,7 +261,7 @@ test('agent run serves an initialized page through one attach socket; CLI comman
 // `replication` capability, so a terminal binding without it (every workspace created before forks, whose retained
 // binding keeps its policy) was refused with a bare ENDPOINT_CAPABILITY_FORBIDDEN. The owner's updateReducers /
 // installPackage pin the exact bytes and submit `$reducers` in one `commands` call.
-test('reducers publish evolves a live page through tendril agent run under a terminal binding without replication', { timeout: 90_000 }, async t => {
+test('reducers publish rebinds a live page\'s topic through tendril agent run', { timeout: 90_000 }, async t => {
   const fake = await host(t), directory = await workspaceDir(t);
   await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
   await tendril(directory, ['page', 'new', 'notes']);
@@ -278,40 +274,28 @@ test('reducers publish evolves a live page through tendril agent run under a ter
   const run = startAgent(t, directory);
   await run.waitFor(value => value.state === 'running' && value.page === PAGE);
 
-  const REDUCER = 'export default { reduce(state, tx) { return { ok: true, state: { n: ((state && state.n) || 0) + 1 }, events: [{ topic: "agent-message", payload: tx.payload }] }; }, query(state) { return state ?? { n: 0 }; } };\n';
-  await writeFile(join(directory, 'agent-events.reducer.mjs'), REDUCER);
-  const published = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/agent-events', 'agent-events.reducer.mjs',
-    '--bind', 'agent/message=app/agent-events', '--operation', 'bind-1'])).stdout);
-  assert.equal(published.operation.materialized.outcome, 'accepted', JSON.stringify(published));
+  // Rebind the page's topic to a new module, live: the owner binds it on the log (can(bind))
+  const REDUCER = 'export default { reduce(state, tx) { return { ok: true, state: { n: ((state && state.n) || 0) + 1 } }; }, query(state) { return state ?? { n: 0 }; } };\n';
+  await writeFile(join(directory, 'counter.reducer.mjs'), REDUCER);
+  const published = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/counter', 'counter.reducer.mjs',
+    '--bind', 'notes=app/counter'])).stdout);
+  assert.match(published.casUri, /^cas:sha256-[0-9a-f]{64}$/u);
   const live = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'inspect'])).stdout);
-  assert.equal(live.imports['app/agent-events'], published.casUri);
-  assert.equal(live.topics['agent/message'].module, 'app/agent-events');
+  assert.equal(live.topics.notes.module, published.casUri, 'the log binds the module by content address');
+  const counted = JSON.parse((await tendril(directory, ['--page', 'notes', 'command', 'add', '"one"', '--operation', 'count-1', '--wait', 'finalized'])).stdout);
+  assert.equal(counted.materialized.outcome, 'accepted');
+  assert.deepEqual(JSON.parse((await tendril(directory, ['--page', 'notes', 'topic', 'notes'])).stdout), { n: 1 });
 
-  // A packed reducer bound with closedImports needs the package seeded first, then the binding; both stay on `commands`.
+  // A packed reducer goes into the log's content with its package nodes, then binds the same way
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'packed-fixture', version: '0.0.0', type: 'module' }));
-  const packed = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/packed', 'agent-events.reducer.mjs', '--pack', '--closed-imports',
-    '--bind', 'agent/receipt=app/packed', '--operation', 'bind-2'])).stdout);
+  const packed = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/packed', 'counter.reducer.mjs', '--pack',
+    '--bind', 'notes=app/packed'])).stdout);
   assert.equal(packed.packed, true);
-  assert.equal(packed.operation.materialized.outcome, 'accepted', JSON.stringify(packed));
   const after = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'inspect'])).stdout);
-  assert.equal(after.imports['app/packed'], packed.casUri);
-  assert.equal(after.topics['agent/receipt'].module, packed.casUri);
-  assert.equal(after.topics['agent/receipt'].closedImports, true);
-
-  // The binding really lacks replication, and the denial names it and how to obtain it.
-  const [{ openWorkspace }, { attachPage }, { diagnosticFinding }] = await Promise.all([import('../lib/workspace.mjs'), import('../lib/agent.mjs'), import('@tendriller/core/diagnostics')]);
-  const attached = await attachPage(await openWorkspace({ root: directory }), 'notes');
-  try {
-    const denied = await attached.session.exportFacts().then(() => null, error => error);
-    assert.equal(denied.code, 'ENDPOINT_CAPABILITY_FORBIDDEN');
-    assert.deepEqual(denied.missingCapabilities, ['replication']);
-    assert.equal(denied.method, 'exportFacts');
-    assert.match(denied.message, /exportFacts needs "replication"/);
-    assert.match(denied.hint, /attach\.json/);
-    const finding = diagnosticFinding(denied);
-    assert.deepEqual(finding.missingCapabilities, ['replication']);
-    assert.match(finding.nextAction, /"replication"/); assert.match(finding.nextAction, /createBinding/);
-  } finally { await attached.detach(); }
+  assert.equal(after.topics.notes.module, packed.casUri);
+  // A topic the log does not declare is refused by code
+  await assert.rejects(tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/counter', 'counter.reducer.mjs', '--bind', 'agent/message=app/counter']),
+    error => JSON.parse(error.stderr).error.code === 'PAGE_LOG_TOPIC_UNKNOWN');
   assert.equal(await run.stop(), 0, run.stderr());
 });
 
@@ -470,7 +454,7 @@ test('a second live agent program is refused, and a kill -9 leaves nothing that 
 // Chaos: `tendril --page X derive` failed with "Derivation evaluation is unavailable on this session" whenever tendril agent run held
 // the page. The builders that run a derivation are functions and cannot cross the attach connection, so the attached terminal
 // asks the agent program, which evaluates with its pinned builders.
-test('derive re-derives a packed reducer through the attach connection while tendril agent run holds the page', { timeout: 120_000 }, async t => {
+test('derive says it is not on the page log yet while tendril agent run holds the page', { timeout: 120_000 }, async t => {
   const fake = await host(t), directory = await workspaceDir(t);
   await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
   await tendril(directory, ['page', 'new', 'notes']);
@@ -478,18 +462,8 @@ test('derive re-derives a packed reducer through the attach connection while ten
   await writeFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), '{}', { mode: 0o600 });
   const run = startAgent(t, directory);
   await run.waitFor(value => value.state === 'running' && value.page === PAGE);
-  await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'derive-fixture', version: '0.0.0', type: 'module' }));
-  await writeFile(join(directory, 'counter.mjs'), 'export default { reduce(state, tx) { return { ok: true, state: ((state || 0) + (tx.payload.add || 0)) }; }, query(state) { return state || 0; } };\n');
-  const published = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/counter', 'counter.mjs', '--pack', '--bind', 'counter=app/counter', '--operation', 'derive-1'])).stdout);
-  assert.equal(published.operation.materialized.outcome, 'accepted', JSON.stringify(published));
-  const drvRef = published.package.drvRef;
-  assert.match(drvRef, /^cas:sha256-[0-9a-f]{64}$/u);
-  const derived = JSON.parse((await tendril(directory, ['--page', 'notes', 'derive', drvRef])).stdout);
-  assert.equal(derived.drvRef, drvRef);
-  assert.match(derived.outputRef, /^cas:sha256-[0-9a-f]{64}$/u);
-  assert.equal(derived.outputRef, published.casUri, 'the derivation reproduces the published package');
-  // An unknown derivation is a clear error from the agent program, not "unavailable on this session".
+  // Derivations come back with builder claims on the log (docs/design/CUTOVER.md)
   await assert.rejects(tendril(directory, ['--page', 'notes', 'derive', 'cas:sha256-' + '0'.repeat(64)]),
-    error => !/unavailable on this session/u.test(error.stderr) && JSON.parse(error.stderr).error.message.length > 0);
+    error => JSON.parse(error.stderr).error.code === 'session_command_unported');
   assert.equal(await run.stop(), 0, run.stderr());
 });

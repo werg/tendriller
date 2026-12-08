@@ -737,7 +737,7 @@ export async function publishWorkspacePage(workspace, slug, { context, plan, sou
     : await importSharedKitModule(workspace.root, 'publish.mjs');
   // A page with a log takes its release as a fact on the log: through the running agent program
   // when there is one, else through the page's log opened here.
-  const hasLog = !session && (await page.host.request('/log/page', { signal }))?.logId;
+  const hasLog = !session && typeof page.host?.request === 'function' && typeof (await page.host.request('/log/page', { signal }))?.logId === 'string';
   const published = !hasLog ? await publishPage(page, options) : await (async () => {
     const { attachPage } = await import('./agent.mjs');
     let owned;

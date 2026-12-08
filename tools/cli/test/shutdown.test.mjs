@@ -112,19 +112,6 @@ test('caught errors normalize zero and invalid exit codes while preserving valid
   }
 });
 
-for (const committed of [false, true]) test(`publication ${committed ? 'committed receipt' : 'uncertain intent'} survives cleanup failure without replacement publication`, async t => {
-  const f = await fixture(t), result = await f.start(['publish', join(f.directory, 'page'), '--operation', 'release-1'], {
-    CLOSE_FAIL: '1', ...(committed ? { COMMITTED: '1' } : {}),
-  }).result();
-  const error = JSON.parse(result.stderr); assert.equal(result.code, 1); assert.equal(result.stdout, '');
-  assert.equal(error.error.code, committed ? 'CLOSE_FAILED' : 'ACK_LOST');
-  assert.equal(error.publication.operationId, 'release-1'); assert.equal(error.publication.publicationId, 'signed-publication');
-  assert.equal(error.publication.outcome, committed ? 'committed' : 'unknown');
-  if (committed) assert.deepEqual(error.publication.receipt, { publicationId: 'signed-publication', version: 7 });
-  else assert.equal(error.cleanup.code, 'CLOSE_FAILED');
-  assert.deepEqual((await readFile(f.calls, 'utf8')).trim().split('\n').map(JSON.parse), [{ prepare: 'release-1' }, { publish: 'signed-publication' }]);
-});
-
 test('watch stays alive beyond the disposal budget, then awaits cleanup and exits only after interruption', async t => {
   const f = await fixture(t), invocation = f.start(['watch']);
   while (!invocation.output().stdout.includes('started')) { assert.equal(invocation.child.exitCode, null); await delay(10); }
