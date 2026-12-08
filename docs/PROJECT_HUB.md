@@ -224,12 +224,12 @@ schema explorers, benchmark dashboards, or QA checklists — that slot directly 
 ```
 
 How a Repo Tool integrates end-to-end:
-- **Zero-fork dynamic state:** `tendril hub tool sync [id]` binds `reducer.mjs` onto `tool/<id>`
-  on the page log, bundles `view.mjs` into content on the log, and registers the tool in the Hub's
+- **Dynamic state:** `tendril hub tool sync [id]` binds `reducer.mjs` onto `tool/<id>`
+  on the page log (the owner's `log.bind`), bundles `view.mjs` into content on the log, and registers the tool in the Hub's
   FTS5-indexed `tools` catalog (`#/tools/<id>`). The reducer module is public content on the log:
-  private-label modules are not on the page log yet. The sync still publishes the reducer through
-  the pre-page-log path in `tools/cli/lib/reducer-publish.mjs` and is not confirmed on the page
-  log; to bind a topic by hand, use `tendril --page <slug> reducers publish <specifier> <file> --bind tool/<id>=<specifier>`.
+  private-label modules are not on the page log yet. A page log's topics are fixed when it is
+  created, so the reducer binds only when the Hub's log already has `tool/<id>`; otherwise the
+  tool registers with its view and reports `reducerSkipped: "topic_not_on_log"`.
   An executable view needs a page publisher (a device with the log's `bind` capability) to run the
   sync. Existing tool code can be approved by syncing it again with a publisher. Approve only
   browser code you trust to run as part of the Hub.

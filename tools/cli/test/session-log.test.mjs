@@ -177,3 +177,22 @@ test('a removed device reads its removal from the log authority, so the runtime 
   assert.equal(removed.phase, 'removed');
   assert.equal(removed.selfRemoved, true);
 });
+
+test('publishReducers binds through the owner on a real page log; a re-plan from log.bindings is current; unknown topics are refused', async t => {
+  const { publishReducers, logBindings, liveReducerState, logTopics } = await import('../lib/reducer-publish.mjs');
+  const { planReducerSync } = await import('@chronolog/peer-session/kernel');
+  const { owned } = await page(t);
+  const sources = { 'app/count': COUNTER };
+  const topics = { counter: { module: 'app/count' } };
+  const result = await publishReducers(owned.session, { sources, topics });
+  assert.equal(result.bound, 1);
+  const bindings = await logBindings(owned.session);
+  assert.deepEqual([...logTopics(bindings)].sort(), ['counter', 'notes']);
+  const live = liveReducerState(bindings);
+  assert.equal(live.topics.counter.module, 'app/count');
+  // Planning the same sources and bindings against the log finds nothing to change
+  const plan = await planReducerSync({ current: live, imports: sources, topics, seals: { reducers: {} } });
+  assert.equal(plan.input, null);
+  // A page log's topics are fixed at creation
+  await assert.rejects(publishReducers(owned.session, { sources, topics: { 'tool/new': { module: 'app/count' } } }), { code: 'PAGE_LOG_TOPIC_UNKNOWN' });
+});
