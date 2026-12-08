@@ -22,6 +22,10 @@
 //   the host keeps no list of its own and refuses nothing the log would grant.
 // - Team pages: a page a team owns follows the team's (organization) Home, as a personal page
 //   follows its owner's Personal Home (`homeOfPage`).
+// - An organization Home's roster (`_tendril/log/roster` on its origin, `teamRoster`): the team's
+//   active members and their roster roles, which an administrator's Home device sets as account
+//   roles on Home's log and takes away when a member leaves. The host's roster thereby drives page
+//   roles through Home, capped by each page's delegation `maxRole`.
 
 import type { Tendril } from './tendril';
 import { HttpError, json, readJson } from './http';
@@ -241,4 +245,35 @@ export async function advanceFromHome(t: Tendril, homeLogId: unknown): Promise<{
   if (!secret || !home || home.logId !== homeLogId) return { following: true };
   const height = await advanceDelegationAsKeyring(t, secret, 'home', homeSource(t, home));
   return { following: true, ...(height !== null ? { height } : {}) };
+}
+
+/** An organization member's role on the host's roster (`team_members.role`). */
+export type RosterRole = 'owner' | 'admin' | 'member' | 'billing';
+
+/**
+ * The roster of the organization whose Home this page is: the team's active members (not expired)
+ * with their roster roles, sorted by account. Null for any other page (a Personal Home, any page).
+ */
+export async function teamRoster(t: Tendril): Promise<{ team: string; members: { accountId: string; role: RosterRole }[] } | null> {
+  if (!t.env.ACCOUNTS) return null;
+  const team = await t.env.ACCOUNTS.prepare('SELECT id, slug FROM teams WHERE home_tendril_id = ?').bind(t.tid).first<{ id: string; slug: string }>();
+  if (!team) return null;
+  const rows = await t.env.ACCOUNTS.prepare(
+    'SELECT account_id, role FROM team_members WHERE team_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY account_id',
+  ).bind(team.id, t.now()).all<{ account_id: string; role: RosterRole }>();
+  return { team: team.slug, members: (rows.results ?? []).map(r => ({ accountId: r.account_id, role: r.role })) };
+}
+
+/**
+ * `GET _tendril/log/roster`: an organization Home's roster, for its devices (any active member of
+ * the organization, who may list its members anyway) and an agent that manages Home. `{ roster:
+ * null }` on every other page, so a Personal Home's devices learn they follow no roster.
+ */
+export async function handleTeamRoster(t: Tendril, req: Request, principal: { accountId: string | null; manage?: boolean }): Promise<Response> {
+  if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
+  const roster = await teamRoster(t);
+  if (roster === null) return json({ roster: null }, 200, { 'Cache-Control': 'no-store' });
+  const member = principal.accountId !== null && roster.members.some(m => m.accountId === principal.accountId);
+  if (!member && !principal.manage) throw new HttpError(403, 'forbidden', "Only the organization's members read its roster");
+  return json({ roster }, 200, { 'Cache-Control': 'no-store' });
 }

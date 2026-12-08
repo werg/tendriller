@@ -239,44 +239,96 @@ test('a paranoid page follows Home\'s list through its members, with no host mov
   for (const s of [friendPage, reopened, friendHome, homeDevice]) await s.app.close();
 });
 
-test('an organization Home\'s list: a team page follows it, and an owner account with no Home device is on it', { timeout: 300_000 }, async () => {
+test('an organization Home follows the host\'s roster: members hold page roles through it, and lose them when the roster drops them; a team page follows it', { timeout: 300_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const { homeRoster } = await import('../../session/log-home.mjs');
   const sqliteDriver = await createSqliteCasDriver();
-  // The team's Home: its steward's device opened it; a co-owner is named on Home's log, with no Home device
+  // The team's Home, opened by its steward's device; the host's roster of the organization
+  // (server/src/home-delegation.ts teamRoster): only the co-owner and the member hold a Home device
+  // later, the others are on the roster only
   const homeHost = host({ owner: 'acct:steward' });
   const openHome = account => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
     definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:steward');
-  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
-  for (const [accountId, role] of [['acct:coowner', 'owner'], ['acct:member', 'writer']]) {
-    assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId, role }])).ok, true);
-  }
-  const memberHome = await openHome('acct:member');
-  await homeDevice.app.sync();
-  await homeMethods['homeDelegation.publish']();
-  const { homeRoster } = await import('../../session/log-home.mjs');
-  const roster = homeRoster(homeDevice.app);
+  let members = [['acct:steward', 'owner'], ['acct:coowner', 'owner'], ['acct:lead', 'admin'], ['acct:member', 'member'], ['acct:payer', 'billing']];
+  const rosterReads = [];
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}),
+    roster: async () => { rosterReads.push(Date.now()); return { team: 'acme', members: members.map(([accountId, role]) => ({ accountId, role })) }; } }).methods;
+  // The administrator's device follows the roster as Home opens (and every few minutes)
+  const synced = await homeMethods['homeRoster.sync']();
+  assert.equal(rosterReads.length, 2);
+  assert.equal(synced.organization, true);
+  // Roster roles map to Home roles (owners and administrators administer, members write; billing
+  // gets none); the steward's own owner role on Home stays Home's decision
+  assert.deepEqual([...homeDevice.app.session.authority.latest().registers.accountRoles].filter(([a]) => a !== 'acct:steward').sort(),
+    [['acct:coowner', 'admin'], ['acct:lead', 'admin'], ['acct:member', 'writer']]);
+  assert.equal(homeDevice.app.session.authority.latest().registers.accountRoles.get('acct:steward'), 'owner');
   const status = await homeMethods['homeDelegation.status']();
-  // Home's own log names the co-owner (an owner account role its administrators signed): it is on
-  // the list with no device, as an administrator of the pages; nothing the host says adds anyone
-  assert.deepEqual(status.grants.map(g => [g.accountId, g.role]), [['acct:coowner', 'admin'], ['acct:member', 'writer'], ['acct:steward', 'admin']]);
-  assert.deepEqual(roster.accounts.find(a => a.accountId === 'acct:coowner')?.devices, []);
+  // Members on the roster are listed with no Home device: the host's roster drives page roles
+  assert.deepEqual(status.grants.map(g => [g.accountId, g.role]), [['acct:coowner', 'admin'], ['acct:lead', 'admin'], ['acct:member', 'writer'], ['acct:steward', 'admin']]);
+  assert.deepEqual(homeRoster(homeDevice.app, {}, { organization: true }).accounts.find(a => a.accountId === 'acct:lead')?.devices, []);
+  // Nothing changed: following again signs nothing
+  assert.deepEqual((await homeMethods['homeRoster.sync']()).set, []);
+  const memberHome = await openHome('acct:member');
+  assert.equal(memberHome.app.isWriter(), true);
 
   // A team page: the host names the team's Home to its owner (server/src/home-delegation.ts homeOfPage)
-  const pageHost = host({ owner: 'acct:member', home: homeHost });
+  const pageHost = host({ owner: 'acct:lead', home: homeHost });
   const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
-  const creator = await openPage('acct:member');
+  const creator = await openPage('acct:lead');
   assert.equal(homeFollowing(creator.app).homeLogId, homeDevice.app.logId);
   assert.equal(creator.app.defaultJoinRole, null);
-  // The co-owner signs in on the team page for the first time: Home's list makes it an administrator
+  // Roster members sign in on the team page for the first time and hold Home's role at once
   const coowner = await openPage('acct:coowner');
   assert.equal(await pageHost.role(coowner.app.publicKeyHex), 'admin');
-  // Someone the team's Home does not list asks to join
-  const visitor = await openPage('acct:visitor');
-  assert.equal(visitor.app.isMember(), false);
+  const memberPage = await openPage('acct:member');
+  assert.equal(await pageHost.role(memberPage.app.publicKeyHex), 'writer');
+  // A billing member and someone off the roster ask to join
+  const payer = await openPage('acct:payer');
+  assert.equal(payer.app.isMember(), false);
   await creator.app.sync();
-  assert.deepEqual(creator.app.joinRequests().map(r => [r.accountId, r.role]), [['acct:visitor', null]]);
-  for (const x of [visitor, coowner, creator, memberHome, homeDevice]) await x.app.close();
+  assert.deepEqual(creator.app.joinRequests().map(r => [r.accountId, r.role]), [['acct:payer', null]]);
+
+  // The roster drops the member and promotes nobody else: Home takes the account role away,
+  // removes its Home device and publishes; the page drops it with the next cut
+  members = members.filter(([accountId]) => accountId !== 'acct:member');
+  const before = (await homeMethods['homeDelegation.status']()).height;
+  const dropped = await homeMethods['homeRoster.sync']();
+  assert.deepEqual(dropped.dropped, ['acct:member']);
+  assert.deepEqual(dropped.removedDevices, [memberHome.app.publicKeyHex]);
+  assert.equal(homeDevice.app.session.authority.latest().registers.accountRoles.has('acct:member'), false);
+  const after = await homeMethods['homeDelegation.status']();
+  assert.ok(after.height > before);
+  assert.deepEqual(after.grants.map(g => g.accountId), ['acct:coowner', 'acct:lead', 'acct:steward']);
+  // (a member device moves the page as it opens; with central access on, the host does at once)
+  const { followHomeDelegation } = await import('../../session/log-home-delegation.mjs');
+  await creator.app.sync();
+  assert.equal((await followHomeDelegation(creator.app, homeHost.service)).moved, true);
+  assert.equal(await pageHost.role(memberPage.app.publicKeyHex), null);
+  assert.equal(await pageHost.role(coowner.app.publicKeyHex), 'admin');
+
+  // A page caps what the roster may give: following up to writer, the co-owner writes there
+  await creator.app.sync();
+  const { delegateToHome } = await import('../../session/log-home-delegation.mjs');
+  await delegateToHome(creator.app, { homeLogId: homeDevice.app.logId, source: homeHost.service, maxRole: 'writer', force: true });
+  assert.equal(await pageHost.role(coowner.app.publicKeyHex), 'writer');
+  for (const x of [payer, memberPage, coowner, creator, memberHome, homeDevice]) await x.app.close();
+});
+
+test('a Personal Home follows no roster: it lists its people as before, and an account role with no device stays off its list', { timeout: 300_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const sqliteDriver = await createSqliteCasDriver();
+  const homeHost = host();
+  const homeDevice = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}), roster: async () => null }).methods;
+  assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:friend', role: 'writer' }])).ok, true);
+  assert.deepEqual(await homeMethods['homeRoster.sync'](), { organization: false });
+  await homeMethods['homeDelegation.publish']();
+  assert.deepEqual((await homeMethods['homeDelegation.status']()).grants.map(g => g.accountId), ['acct:owner']);
+  // Nothing takes the friend's account role away on a Personal Home
+  assert.equal(homeDevice.app.session.authority.latest().registers.accountRoles.get('acct:friend'), 'writer');
+  await homeDevice.app.close();
 });
 
 test('a page an agent opens follows Home before the owner\'s browser opens it', { timeout: 300_000 }, async () => {

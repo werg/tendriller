@@ -52,7 +52,7 @@ import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentralAuthority } from './central-access';
-import { delegatedAccounts, handlePageHomeLog, homeDelegationSummary, homeOfPage, noteHomeDelegation, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
+import { delegatedAccounts, handlePageHomeLog, handleTeamRoster, homeDelegationSummary, homeOfPage, noteHomeDelegation, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -738,6 +738,10 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     await admitPageTraffic(tendril.env, tendril.tid, null);
     return handlePageHomeLog(tendril, req, rest.slice('log/home/'.length), { role: 'agent', accountId, manage: agent.manage });
   }
+  if (rest === 'log/roster') {
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    return handleTeamRoster(tendril, req, { accountId, manage: agent.manage });
+  }
   if (rest === 'log/home-seal') {
     if (req.method === 'GET') return json({ seal: tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null) });
     if (req.method !== 'PUT') throw new HttpError(405, 'method_not_allowed');
@@ -944,6 +948,13 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       // The host's central-access keyring (null: off, paranoid or a public page), which the owner's device admits
       ...(principal?.role === 'owner' ? { centralAccess: await centralAccessOffer(tendril) } : {}),
     });
+  }
+
+  // An organization Home's roster (home-delegation.ts), which its administrators' devices follow
+  if (subPath === '/roster') {
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    const principal = await pagePrincipal(tendril, req);
+    return handleTeamRoster(tendril, req, { accountId: principal.accountId ?? null });
   }
 
   // Central access (central-access.ts): its status, and the owner turning it off or on again

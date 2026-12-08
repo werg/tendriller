@@ -195,4 +195,41 @@ describe("Home's list of people, followed by the account's pages", () => {
       for (const a of apps) await a.close().catch(() => {});
     }
   });
+  it("serves an organization Home its team's roster, and every other page none", async () => {
+    const homeHandle = await create();
+    const account = homeHandle.account!;
+    const other = await create();
+    const cookie = await ownerCookie(homeHandle, account);
+    const teamId = `team${crypto.randomUUID().replace(/-/gu, '').slice(0, 12)}`;
+    const slug = `r-${teamId.slice(4, 12)}`;
+    const now = Date.now();
+    const db = env.ACCOUNTS!;
+    const lead = crypto.randomUUID(), gone = crypto.randomUUID(), payer = crypto.randomUUID();
+    for (const id of [lead, gone, payer]) await db.prepare('INSERT INTO accounts (id, created_at, email) VALUES (?, ?, ?)').bind(id, now, `${id}@example.com`).run();
+    await db.prepare("INSERT INTO teams (id, slug, name, home_tendril_id, created_by_account, created_at, updated_at) VALUES (?, ?, 'Team', ?, ?, ?, ?)")
+      .bind(teamId, slug, homeHandle.id, account, now, now).run();
+    for (const [id, role, expires] of [[account, 'owner', null], [lead, 'admin', null], [payer, 'billing', null], [gone, 'member', now - 1]] as const) {
+      await db.prepare('INSERT INTO team_members (team_id, account_id, role, joined_at, expires_at) VALUES (?, ?, ?, ?, ?)').bind(teamId, id, role, now, expires).run();
+    }
+    const expected = [{ accountId: account, role: 'owner' }, { accountId: lead, role: 'admin' }, { accountId: payer, role: 'billing' }]
+      .sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
+    // A member's device on the team's Home reads the roster (an expired membership is not on it)
+    const homeSide = as(homeHandle, cookie);
+    const read = await homeSide.json('roster');
+    expect(read.status).toBe(200);
+    expect(read.body).toEqual({ roster: { team: slug, members: expected } });
+    // So does an agent that manages Home, through its page API
+    const agentRead = await agentReq(homeHandle.token, 'GET', `/api/agent/pages/${homeHandle.id}/log/roster`);
+    expect(agentRead.status).toBe(200);
+    expect(await agentRead.json()).toEqual({ roster: { team: slug, members: expected } });
+    // Without a session on the team's Home (another page's session does not carry over): refused
+    const outsider = await as(homeHandle, await ownerCookie(other, other.account!)).json('roster');
+    expect([401, 403]).toContain(outsider.status);
+    // Any other page (a Personal Home, a page) has no roster
+    const personal = await as(other, await ownerCookie(other, other.account!)).json('roster');
+    expect(personal).toEqual({ status: 200, body: { roster: null } });
+    // Leaving the team takes the account off the roster the Home follows
+    await db.prepare('DELETE FROM team_members WHERE team_id = ? AND account_id = ?').bind(teamId, lead).run();
+    expect((await homeSide.json('roster')).body.roster.members.map((m: { accountId: string }) => m.accountId)).not.toContain(lead);
+  });
 });

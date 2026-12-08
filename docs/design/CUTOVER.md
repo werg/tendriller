@@ -432,6 +432,14 @@ Each lands green and committed; the exit test names what proves it.
   team's Home; a managing agent learns Home's log (`homeLogId`, `log/home/*` on its page API) and
   sets following up itself; Home lists its owner accounts with no Home device (never accounts only
   the host's roster names).
+- 2026-12-08, an organization Home follows the host's roster (Chronolog 0d2d6bd: `account_role`
+  with `role: null`): a team's Home reads the team's roster (`_tendril/log/roster`, also
+  `log/roster` on a managing agent's page API), and an administrator's open Home device sets
+  members' account roles from it (owner/admin → admin, member → writer, billing → none), takes a
+  departed member's away, removes its Home devices and republishes (`syncHomeRoster`, on open,
+  every five minutes, `homeRoster.sync`). Every account role on an organization Home is on its list,
+  device or not; Personal Homes are unchanged. The host's roster now drives page roles for team
+  pages that follow the team's Home, capped by each page's `maxRole` (`HOME_KEYRING.md`).
 - 2026-12-08, starting over after host loss: when no device holds the log the host lost, the owner
   chooses **Start over with a new log** (Home's page sheet, `start_over` in
   `/_tendril/account/pages/bulk`, `POST /api/agent/pages/<id>/restore` with `{ start_over: true }`,

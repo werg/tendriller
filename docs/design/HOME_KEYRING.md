@@ -53,9 +53,9 @@ mode keeps none of what follows.
    has no keyring: Home lists its requests and sends the owner to the page.
 7. **Home's list is the source of truth.** `homeRoster` (`homeDevices.roster`) lists the people's
    accounts on Home that hold a Home device (and Home's owner accounts, which its log names, with
-   none), their Home role, the role it maps to on pages and their Home devices, and the pages Home
-   links. A device's key is its own on each page (each page keeps
-   its identity in its own store), so the page side is by account. Home publishes that list as a
+   none; on an organization Home every account its roster gives a role), their Home role, the role
+   it maps to on pages and their Home devices, and the pages Home links. A device's key is its own
+   on each page (each page keeps its identity in its own store), so the page side is by account. Home publishes that list as a
    Chronolog delegation view and each linked page follows it (**Access through Home**, below).
    Removing a device in Home (`admission.removeHomeDevice`) removes it from Home; once its account has
    no device left on Home, Home publishes its list without the account at once, and pages that follow
@@ -79,13 +79,31 @@ mode keeps none of what follows.
   through Home, and the device that created a page stays its owner. Keyrings, agents and devices
   without an account are not listed. The per-page override is the cap: a page follows Home up to
   `admin` by default, or lower (`homePages.follow(page, true, { maxRole })`).
-- **Who is on the list.** Every person's account holding a Home device, and Home's owner accounts
-  with no Home device (an `owner` account role on Home's own log, which Home's administrators signed;
-  for a Personal Home that is its owner). Nothing the host says adds anyone: an organization Home's
-  members by the host's team roster are not listed until they hold a Home device (or Home's log names
-  them), because the host's roster would then grant page roles that only attested identity, not an
-  on-log decision, backs; and Chronolog has no way to take an account role away again, so a roster
-  entry Home signed could never be dropped (needs a Chronolog `account_role` removal).
+- **Who is on the list.** On a Personal Home: every person's account holding a Home device, and
+  Home's owner accounts with no Home device (an `owner` account role on Home's own log, which Home's
+  administrators signed; that is its owner). Another account role with no device stays off the list.
+- **An organization Home follows the host's roster.** A team's Home reads the host's roster of the
+  team (`_tendril/log/roster`, `teamRoster` in `server/src/home-delegation.ts`: active members and
+  their roster roles; any member of the team, or an agent that manages Home, may read it). An
+  administrator's open Home device (`syncHomeRoster`, run as Home opens, every five minutes and on
+  `homeRoster.sync`) sets each member's account role on Home's log from it (`ROSTER_HOME_ROLE`:
+  owner or admin → `admin`, member → `writer`, billing → none; `PAGE_ROLE_OF` then maps them on to
+  pages as for any Home role), and when the roster drops a member it takes the account role away
+  (`account_role` with `role: null`), removes the member's Home devices as `removeHomeDevice` does,
+  and publishes the list. Every account role on an organization Home is listed, device or not, so
+  pages that follow Home give roster members their roles at first sign-in and drop a departed member
+  with the next cut. Home's owner account roles stay Home's own decision. Until the host answers,
+  Home publishes nothing (it cannot tell an organization Home from a Personal one), so an offline
+  device never drops device-less members. A departure takes effect once an administrator's Home
+  device is open (within five minutes while one is); until then the host already refuses the
+  departed account's new sign-ins on team pages.
+- **The trust this adds.** On an organization Home the host's roster, not only an on-log decision,
+  drives page roles: whoever controls the host's team records (the host, or a team owner or
+  administrator through it) can give any account up to administrator on every page that follows the
+  team's Home, at most up to each page's delegation `maxRole`. A page that should not trust that
+  lowers the cap (`homePages.follow(page, true, { maxRole: 'writer' })`) or stops following; a
+  Paranoid page can do either, and its approvals still decide which devices join. Personal Homes add
+  no such trust: nothing the host says lists anyone there.
 - **Pages follow.** `linkPageToHome` (run by `openLogPage` on an administrator's device, given
   `homeLogId` in `log/page`) imports Home's view under `home` through the page's own host
   (`_tendril/log/home/*`, which forwards `genesisOf`, `readExportedView` and `takeoversOf` to Home's
