@@ -67,7 +67,7 @@ export async function qualifyFirstAppPublication({ page, pageUrl, peer, expect, 
   const proof = Buffer.from('attached-publication-proof\n' + 'p'.repeat(900_000));
   const proofHash = createHash('sha256').update(proof).digest('hex');
   const child = spawn(process.execPath, ['--import', preload, cli, ...args,
-    'watch', '--events', '--topics', '["note.put","note.deleted"]'], { cwd: workspace, stdio: ['ignore', 'pipe', 'pipe'] });
+    'watch', '--events', '--topics', '["notes"]'], { cwd: workspace, stdio: ['ignore', 'pipe', 'pipe'] });
   const consumer = createWatchConsumerView(), batches = consumer.batches;
   let stderr = '', consumerFailure, consumerExit;
   const closed = new Promise(resolve => {
