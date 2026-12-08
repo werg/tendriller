@@ -13,7 +13,6 @@ import { createSubmissionState } from '@tendriller/kit/helpers/submission-state'
 import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
-import { mountHistoryAdmission } from '@tendriller/kit/helpers/admission-view';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import {
@@ -45,7 +44,7 @@ const save = (key, value) => { try { local.writeDraft(value, key); } catch { per
 let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = read('drafts', {}), intents = read('intents', {});
 // Saves sent from the composer whose exact draft clears once the save is stored (and only then, and only once).
 let clearOnStore = new Set(read('clear-on-store', []));
-let attachment, session, live, devices, pageForks, historyAdmission, stopAdmission, agent, media, mediaUrls, me = null;
+let attachment, session, live, devices, pageForks, stopAdmission, agent, media, mediaUrls, me = null;
 let notes = [], more = false, stale = false, hasSnapshot = false, lastSnapshot = null, admissionState = null, lastStatus = null, openError = null, retryNotice = '';
 // `session.status.extensions.history`: only `current` may show the empty state (joining, syncing, unknown say why it is empty).
 // Keep showing syncing until a non-stale snapshot has rendered after `history` reached `current`.
@@ -66,7 +65,6 @@ const shell = mountAppShell(document.body, {
     { label: 'Versions & forks', hint: 'Make your own copy', icon: 'branch', run: () => system.open('forks') },
     { label: 'Use it offline', hint: 'Keep the whole app on this device', icon: 'download', run: () => void saveOffline() },
     '-', { section: 'Behind the scenes' },
-    { label: 'History checks', hint: 'Rules for older edits', icon: 'shield', run: () => system.open('history') },
     { label: 'Diagnostics', hint: 'For when something feels off', icon: 'pulse', run: () => system.open('diagnostics') },
   ],
 });
@@ -251,11 +249,10 @@ const detail = mountSheet({
 });
 
 // ───────────────────────────────────────── system tools and attachments (parked parts in sheets)
-const parked = id => ({ devices: $('#devices'), forks: $('#forks'), history: $('#history-admission'), diagnostics: $('#diagnostics-slot') })[id];
+const parked = id => ({ devices: $('#devices'), forks: $('#forks'), diagnostics: $('#diagnostics-slot') })[id];
 const SYSTEM = {
   devices: ['Devices & access', 'Who can open this notebook, and on which devices.'],
   forks: ['Versions & forks', 'Make your own copy of this page.'],
-  history: ['History checks', 'Optional rules for accepting older edits. Most notebooks never need them.'],
   diagnostics: ['Diagnostics', 'A snapshot of how this device is doing. Share it when asking for help.'],
 };
 const system = mountSheet({
@@ -582,7 +579,6 @@ async function connect() {
       onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
     });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });
-    historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
     mediaUrls = createMediaUrlCache(session);
     agent = createAgentSuggestions(session);
     agent.subscribe(() => { for (const fn of agentListeners) fn(); });
@@ -608,7 +604,7 @@ function shutdown() {
   if (shutDown) return; shutDown = true;
   for (const watch of watchers.values()) watch.view.close();
   telemetry?.close(); unregisterFlush?.(); media?.close(); mediaUrls?.close?.(); agent?.destroy(); window.appRequests?.close(); live?.close(); stopAdmission?.();
-  devices?.close(); pageForks?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {});
+  devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {});
 }
 window.addEventListener('pagehide', event => { retainEditor(); if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
 // A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.

@@ -1,5 +1,7 @@
 # WebRTC video, audio, custom streams & agent call following
 
+> **Status:** Peer links between page sessions are not on the page log yet, so the calls, media and `app:*` streams below describe the previous participation controller and do not run on a page log. Page data syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)).
+
 Tendriller applications share one authenticated Chronolog WebRTC connection per peer (up to 16 peers per page). Beyond durable CRDT replication and ephemeral signals, every direct WebRTC link supports mid-session **RTP audio/video tracks** and custom **`app:*` binary/text DataChannels**, negotiated in-band over Chronolog's encrypted `ApplicationSecureChannel` via W3C Perfect Negotiation.
 
 Start with [Build an app](BUILD_AN_APP.md), [Peer connections](PEER_CONNECTIONS.md), and [Session bootstrap](SESSION_BOOTSTRAP.md).
@@ -231,7 +233,7 @@ session.onPeerLink(link => {
 
 ## Guardrails & limits
 
-- **Peer cap**: A session links at most **16** peers (`SESSION_PEER_LIMIT = 16`); participation keeps at most 12 and, past 9 online, links only its overlay neighbours plus `participation.preferPeers(ids)` (a call's members) — see [Many participants online](PEER_CONNECTIONS.md#many-participants-online). Full-mesh A/V video works comfortably for small-group calls; larger rooms can disable video or keep text/transcript sync active over Chronolog.
+- **Peer cap**: A session links at most **16** peers (`SESSION_PEER_LIMIT = 16`); participation keeps at most 12 and, past 9 online, links only its overlay neighbours plus `participation.preferPeers(ids)` (a call's members). Full-mesh A/V video works comfortably for small-group calls; larger rooms can disable video or keep text/transcript sync active over Chronolog.
 - **Channel namespace**: Custom DataChannel labels must start with `app:` (e.g. `app:audio-meta`, `app:canvas`, `app:file-transfer`). Stream 0 (reliable Chronolog sync) and stream 1 (disposable signals) remain reserved.
 - **No durable writes for media**: Never write raw video frames, PCM audio, or cursor ticks into Chronolog commands. Carry live streams over RTP tracks or `app:*` DataChannels, and commit only reviewed artifacts, notes, or explicitly saved transcript utterances to Chronolog.
 - **Lifecycle cleanup**: Stop local `MediaStreamTrack`s on `pagehide`, leave, or `onOwnerReplaced`, and always verify camera/mic/screen capture in a real browser at desktop and 320px phone widths (see [Sensors](SENSORS.md) and [Delivery](AGENT_DELIVERY.md)).

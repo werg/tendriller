@@ -404,7 +404,7 @@ A Home Screen app may need sign-in or device connection again. On iOS/iPadOS, in
 
 ## Connection lifecycle
 
-Install `participateApplication(session, ...)` with the [host introduction adapter](PEER_CONNECTIONS.md). For browser RTC, `openWorkerWebRtcConnection` and the page's `serveWorkerWebRtcConnections` bridge keep the connection's authentication and replication inside the owned Worker. The runtime remains a view and utility binding; it starts no second controller. Show participation status instead of implementing local polling or elections. Connection loss never blocks local Save.
+The page's Worker session (`openLogPage` under `servePageWorker`) owns its connection to the page's log service: it syncs on each notice pushed over `_tendril/log/signals` and on reconnect, polling only while no watch is up ([Peer connections](PEER_CONNECTIONS.md)). The runtime remains a view and utility binding; it starts no second sync loop. Show the session's status instead of implementing local polling or elections. Connection loss never blocks local Save.
 
 ## Materialized views and operation state
 

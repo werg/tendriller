@@ -1,5 +1,7 @@
 # Inspect application connections
 
+> **Status:** Peer links between page sessions are not on the page log yet. The route and counter rows below come from the previous participation controller (`participateApplication`); on a page log `diagnostics.peers` reports no direct or relayed links. Page data syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)).
+
 Open **Page options → Application connections** to see who this page is syncing
 with. The panel leads with a plain-language summary (announced politely to
 screen readers), for example *Connected to 1 device.* or *Not connected. Your
