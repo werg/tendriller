@@ -17,6 +17,8 @@ import {
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
+/** What the last open learned (the host's page info and the log's genesis), to open offline. */
+const PAGE_OPENED_KEY = 'tendriller/log-page-opened';
 const textEncoder = new TextEncoder();
 
 /** The device's log identity in its store: made once, kept with the device's other state. */
@@ -30,6 +32,11 @@ export async function deviceLogIdentity(store, { accountId } = {}) {
   await store.put(IDENTITY_KEY, textEncoder.encode(encodeLogWire(identity)));
   return identity;
 }
+
+/** A fetch that never reached the host (offline, DNS, reset), as opposed to a host's refusal. */
+const unreachable = error => error?.name === 'TypeError' || error?.name === 'NetworkError'
+  || /^LOG_SERVICE_UNREACHABLE/u.test(String(error?.message ?? '')) || [502, 503, 504].includes(error?.status)
+  || (typeof navigator !== 'undefined' && navigator.onLine === false);
 
 async function readJson(response) {
   const text = await response.text();
@@ -201,13 +208,32 @@ export async function openLogPage({
 } = {}) {
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
   const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(webSocket !== undefined ? { webSocket } : {}) });
-  const page = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
+  // Offline, the page opens from what its last open kept, and syncs once the host is back
+  const retained = async () => {
+    const kept = await store.get(PAGE_OPENED_KEY);
+    return kept ? decodeLogWire(new TextDecoder().decode(kept)) : null;
+  };
+  let page, offlineGenesis = null;
+  try {
+    page = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
+  } catch (error) {
+    const kept = unreachable(error) ? await retained() : null;
+    if (!kept) throw error;
+    ({ page, genesis: offlineGenesis } = kept);
+  }
   const identity = givenIdentity
     ? (page.accountId && givenIdentity.accountId !== page.accountId ? { ...givenIdentity, accountId: page.accountId } : givenIdentity)
     : await deviceLogIdentity(store, { accountId: page.accountId ?? undefined });
   let genesis, created = false, joined = false;
-  if (page.logId) {
-    genesis = await host.genesisOf(page.logId);
+  if (offlineGenesis) {
+    genesis = offlineGenesis;
+  } else if (page.logId) {
+    try { genesis = await host.genesisOf(page.logId); } catch (error) {
+      const kept = unreachable(error) ? await retained() : null;
+      if (kept?.genesis?.logId !== page.logId) throw error;
+      genesis = kept.genesis;
+      offlineGenesis = genesis;
+    }
   } else {
     if (page.role !== 'owner' && page.mayCreate !== true) throw Object.assign(Error('This page has no log yet; its owner opens it first'), { code: 'PAGE_LOG_MISSING' });
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
@@ -235,7 +261,14 @@ export async function openLogPage({
       const kept = await store.get(`${PAGE_GROUP_KEY}/${genesis.logId}`);
       if (kept) { const { group, key } = decodeLogWire(new TextDecoder().decode(kept)); app.session.setGroupKey(group, 1, key); }
     }
+    if (offlineGenesis) {
+      // Opened from the device: its state is here; the background sync catches up once online
+      await app.sync().catch(() => {});
+      const noop = async () => {};
+      return { app, created, joined, identity, page, offline: true, bindTopics: noop, refreshRoles: noop };
+    }
     await app.sync();
+    await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
     if (!app.isMember() && page.accountId) {
       const attestation = attest ? await attest(identity.publicKeyHex) : await readJson(await pageFetch(new URL('_tendril/log/attest', base), {
