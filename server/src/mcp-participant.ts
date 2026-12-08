@@ -14,6 +14,8 @@
 import { bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
+import { dryRunReducerUpgrade } from '@chronolog/peer-session/kernel';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
@@ -22,7 +24,8 @@ import { selectedApplication } from './application';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { unbase64url } from './mcp-crypto';
 import { deleteHostedDevice, withHostedLogSession } from './mcp-log-session';
-import { sourceTool } from '../../contract/source-tools.mjs';
+import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
+import { createSourceRepo } from '../../contract/source.mjs';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
 import { pageLogId } from './log-service';
 import { pageDefinition } from './log-definition';
@@ -129,6 +132,54 @@ function boundTopics(app: LogApplicationSession): Record<string, { programHash: 
   const out: Record<string, { programHash: string; domain: string }> = {};
   for (const [topic, b] of [...bindings].sort(([a], [c]) => (a < c ? -1 : a > c ? 1 : 0))) out[topic] = { programHash: b.programHash, domain: b.domain };
   return out;
+}
+
+/**
+ * The page's Git source repository as this hosted connection sees it on the page log
+ * (`createSourceRepo` over the connection's log session): what the page owner's `source.*` and
+ * `branches.list` extensions answer on a device, from the log's registers. A hosted connection never
+ * binds the source topic, and pushes only where the log lets it publish (`bind`).
+ */
+function hostedSourceSession(app: LogApplicationSession) {
+  const registers = () => app.session.authority?.latest().registers;
+  const meta = () => {
+    const binding = registers()?.bindings?.get('source');
+    return {
+      log: true,
+      available: app.genesis.domains.some(d => d.topics.includes('source')),
+      bound: Boolean(binding && binding.exportName === 'sourceRepo'),
+      privateLog: app.genesis.domains.some(d => d.label !== 'public'),
+      paranoid: app.admissionMode === 'approval',
+      canPush: app.can('bind'),
+    };
+  };
+  const branches = () => {
+    const routes = app.routes();
+    const releases = app.releases();
+    const policies = app.branchPolicies?.() ?? {};
+    const names = [...new Set([...Object.keys(releases), ...Object.keys(policies)])].sort();
+    return {
+      defaultBranch: routes.default ?? 'main',
+      branches: names.map(name => ({ name, ...(releases[name] ? { treeRoot: releases[name].treeRoot } : {}), policy: policies[name] ?? { read: { mode: 'all' } } })),
+      routes: Object.fromEntries(Object.entries(routes).filter(([key]) => key !== 'default')),
+    };
+  };
+  return {
+    identity: { publicKey: app.publicKeyHex },
+    content: app.content,
+    query: (topic: string, input: unknown) => app.query(topic, input),
+    submit: (params: Parameters<LogApplicationSession['submit']>[0]) => app.submit(params),
+    extensions: {
+      call: async (name: string) => {
+        if (name === 'source.meta') return meta();
+        if (name === 'branches.list') return branches();
+        if (name === 'source.init') {
+          throw new HttpError(409, 'source_uninitialized', 'This page has no source repository yet: its owner or agent program pushes first (tendril source push, git push).');
+        }
+        throw new HttpError(409, 'source_method_unavailable', `${name} is not available to a hosted connection.`);
+      },
+    },
+  };
 }
 
 /** A topic's SQL schema, when its program is SQL (`chronolog/sql`); null otherwise. */
@@ -453,8 +504,30 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
 
   const unported = UNPORTED_TOOLS[method];
   if (unported) throw new HttpError(409, 'mcp_tool_unported', `${unported} is not available on the page log yet; run it on a local peer (tendril mcp-stdio).`);
-  if (sourceTool(method)) {
-    throw new HttpError(409, 'source_unported', 'A page\'s source is read and written by its devices and agent program (tendril source, git-remote-tendril), not hosted MCP, until the source topic is on the page log.');
+  const source = sourceTool(method);
+  if (source) {
+    const write = source.scope === 'write';
+    await checkGrant(write ? 'applications:write' : 'applications:read');
+    if (write) await requireWritesOpen(t.env);
+    if (!(write ? caps.write : caps.read)) throw new HttpError(403, write ? 'write_not_permitted' : 'read_not_permitted');
+    meterCall();
+    const { applicationId: _applicationId, ...args } = params;
+    const handle = conn.handle || 'mcp';
+    return t.serializeMcp(() => hosted(async ({ app }) => {
+      try {
+        return json({ value: await runSourceTool(method, createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]), args, {
+          author: { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
+          dryRunReducer: async (path: string, code: string) => {
+            const dry = await dryRunReducerUpgrade({ specifier: `@app/${path}`, source: code, wasmModule: quickJsWasm });
+            if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
+          },
+        }) });
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        const code = (error as { code?: unknown }).code;
+        throw new HttpError(409, typeof code === 'string' && /^[a-z][a-z0-9_:]{0,63}$/u.test(code) ? code : 'source_failed', error instanceof Error ? error.message : String(error));
+      }
+    }));
   }
 
   return t.serializeMcp(async () => {

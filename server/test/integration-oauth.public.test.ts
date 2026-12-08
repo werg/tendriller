@@ -14,6 +14,9 @@ import {
 } from '@chronolog/peer-session';
 import { MemoryBytesStore as LogMemoryStore, QuickJsSandbox, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
+import { pageOwnerExtensions } from '../../session/log-admission.mjs';
+import { branchExtensions } from '../../session/publication.mjs';
+import { createSourceRepo } from '../../contract/source.mjs';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { sealHostedKeys } from '../src/mcp-crypto';
 import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
@@ -630,7 +633,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(names).toContain('call_application_command');
   expect(names).toContain('read_application_events');
   expect(names).not.toContain('query_as_of');
-  expect(names.some(name => name.startsWith('source_'))).toBe(false);
+  expect(names).toContain('source_read');
 
   // The owner's device gives the account its role and seals it the page key
   await hosted.keyHosted();
@@ -681,6 +684,50 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   await hosted.owner.refreshRoles();
   await hosted.owner.app.sync();
   expect(hosted.owner.app.members().some(m => m.principalHex === hosted.publicKey)).toBe(false);
+});
+
+it('hosted MCP reads the page source on the page log and pushes only where the log lets it publish', async t => {
+  const f = await hostFixture(), issued = await tokens(f);
+  const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));
+  await inDO(f.page.id, d => { d.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; d.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
+  t.onTestFinished(() => inDO(f.page.id, d => { Object.assign(d.env, restore); }));
+  const applicationId = f.page.application.id;
+  const hosted = await hostedOnLog(f, issued, {
+    imports: { 'app/notes': 'export default { reduce(state) { return { ok: true, state }; }, query(state) { return state; } };' },
+    topics: { notes: { module: 'app/notes', initialState: {} } },
+    definition: null,
+  });
+  t.onTestFinished(() => hosted.close());
+  const call = (name: string, args: Record<string, unknown> = {}) => mcpCall(f.settings, issued.access_token, name, { applicationId, ...args });
+  const failure = (r: Awaited<ReturnType<typeof mcpCall>>) => JSON.stringify(r.body);
+
+  // The owner's device pushes the source (as `tendril source push` does through the page's owner)
+  const app = hosted.owner.app;
+  const owned = pageOwnerExtensions(app), branches = branchExtensions(app);
+  const methods: Record<string, (...args: unknown[]) => unknown> = { ...owned.methods, ...branches.methods } as never;
+  const repo = createSourceRepo({
+    identity: { publicKey: app.publicKeyHex }, content: app.content,
+    query: (topic: string, input: unknown) => app.query(topic, input), submit: (params: never) => app.submit(params),
+    extensions: { call: async (name: string, args: unknown[] = []) => methods[name]!(...args) },
+  } as never) as ReturnType<typeof createSourceRepo>;
+  const pushed = await repo.commit({ files: { 'index.html': '<h1>Hosted source</h1>\n' }, message: 'First', ref: 'refs/heads/main' });
+
+  // Hosted MCP joins and is keyed; it reads the private source through the log
+  expect((await call('describe_application')).result.isError).not.toBe(true);
+  await hosted.keyHosted();
+  const refs = await call('source_refs');
+  expect(refs.result.isError, failure(refs)).not.toBe(true);
+  expect(refs.value.refs).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'refs/heads/main', sha: pushed.commitSha })]));
+  const read = await call('source_read', { path: 'index.html', ref: 'main' });
+  expect(read.result.isError, failure(read)).not.toBe(true);
+  expect(read.value).toMatchObject({ encoding: 'utf-8', content: '<h1>Hosted source</h1>\n' });
+  const log = await call('source_log', { ref: 'main' });
+  expect(log.value.commits.map((c: { sha: string }) => c.sha)).toEqual([pushed.commitSha]);
+
+  // A writer account may not push: the source module's publisher is whoever may bind
+  const refused = await call('source_commit', { ref: 'refs/heads/main', message: 'Nope', patch: { 'index.html': 'changed' }, operationId: 'hosted-push-1' });
+  expect(refused.result.isError).toBe(true);
+  expect(failure(refused)).toContain('publisher_required');
 });
 
 it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP App with plain-text fallback', async () => {

@@ -1,0 +1,12 @@
+import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
+
+/** Owner extensions a page Worker or the agent program serves beside its session. */
+export interface OwnerExtensions {
+  readonly methods: Readonly<Record<string, (...args: any[]) => unknown>>;
+  readonly access: Readonly<Record<string, 'read' | 'write' | 'admin'>>;
+  readonly subscribe?: unknown;
+}
+export declare function admissionState(app: LogApplicationSession, options?: { readonly now?: number }): Promise<Record<string, unknown>>;
+export declare function admissionExtensions(app: LogApplicationSession, options?: { readonly onJoined?: () => Promise<void>; readonly inviteEmail?: unknown }): OwnerExtensions;
+export declare function pageOwnerExtensions(app: LogApplicationSession, options?: { readonly definition?: unknown; readonly onJoined?: () => Promise<void>; readonly inviteEmail?: unknown }): OwnerExtensions;
+export declare function groupExtensions(app: LogApplicationSession): OwnerExtensions;

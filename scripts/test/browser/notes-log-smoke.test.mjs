@@ -178,7 +178,9 @@ test('the agent program joins the page log as its agent account and its note rea
     const deployed = await w.node([join(w.app, 'setup.mjs'), 'deploy', 'notes']);
     assert.match(deployed.treeRoot ?? '', /^cas:sha256-[0-9a-f]{64}$/u, JSON.stringify(deployed));
     assert.equal(deployed.bootstrap, undefined, 'published on the log, not as a bootstrap release');
-    await tab.reload();
+    // The page may already be reloading into the new release itself (runtime/src/updates.ts)
+    await tab.reload().catch(error => { if (!/ERR_ABORTED|frame was detached/u.test(String(error?.message))) throw error; });
+    await tab.waitForLoadState('load');
     await tab.locator('#notes li', { hasText: 'From the agent program' }).waitFor({ timeout: 90_000 });
   } catch (error) {
     console.error(JSON.stringify(await state(tab).catch(e => String(e)), null, 1));
