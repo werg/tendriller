@@ -55,8 +55,10 @@ export async function qualifyFirstAppPublication({ page, pageUrl, peer, expect, 
   const browserDevice = await page.locator('#public-key').inputValue();
   // The preceding scenario reloads the browser and restarts the agent: both sync with the log service again
   await peer.request('sync-wait');
+  // A browser-first page's first code was the host's bootstrap release, from before its log existed:
+  // its log may hold no release yet, and the first one published here takes over
   const releaseBefore = await release();
-  assert.match(releaseBefore?.treeRoot ?? '', /^cas:sha256-[0-9a-f]{64}$/u);
+  assert.ok(releaseBefore === undefined || /^cas:sha256-[0-9a-f]{64}$/u.test(releaseBefore.treeRoot));
   const indexPath = join(pageDirectory, 'index.html');
   const proofPath = join(pageDirectory, 'resident-publication-proof.txt');
   const original = await readFile(indexPath, 'utf8');
@@ -114,7 +116,7 @@ export async function qualifyFirstAppPublication({ page, pageUrl, peer, expect, 
     })()]);
     await expect.poll(() => { alive(); return observed(browserText); }, { timeout: 30_000 }).toBe(true);
     assert.match(first.treeRoot, /^cas:sha256-[0-9a-f]{64}$/u);
-    assert.notEqual(first.treeRoot, releaseBefore.treeRoot);
+    assert.notEqual(first.treeRoot, releaseBefore?.treeRoot);
     const firstRelease = await release();
     assert.equal(firstRelease.treeRoot, first.treeRoot, 'The release settled on the page log before publish returned');
     assert.equal(firstRelease.author, ownerBefore.identity.publicKey, 'The agent signed the release');
