@@ -80,7 +80,7 @@ async function openHoldingPage(page: Page, handle: Handle) {
 }
 
 function publish(handle: Handle, name: string) {
-  return publishAssetGraph(client(handle).peers, handle.signer, {
+  return publishAssetGraph(client(handle), {
     'index.html': { type: 'text/html', body: `<!doctype html><html lang="en"><meta charset="utf-8"><title>Staging test</title><main><h1>${name}</h1></main></html>` },
   });
 }
@@ -165,7 +165,7 @@ test('owner claim, reconnect for pushed first publication and live invitations',
   expect(messages.map(value => JSON.parse(String(value)).current)).toContain(1);
   expect(messages.every(value => JSON.parse(String(value)).type === 'publication')).toBe(true);
   expect(checks).toBe(1);
-  expect(await peers.publication()).toEqual(release);
+  expect((await client(handle).info() as { version?: { current?: number } }).version?.current).toBe(release.version);
 
   // Each connection of a device has its own instance (docs/MULTI_TAB.md).
   const agentInstance = 'tab-agentaaaa', browserInstance = 'tab-browserbb';
@@ -239,7 +239,7 @@ test('field inspection keeps a photo and notes through offline reload and reconn
   });
   const handle = await createPage('Field inspection');
   await openHoldingPage(page, handle);
-  await publishAssetGraph(client(handle).peers, handle.signer, {
+  await publishAssetGraph(client(handle), {
     'index.html': { type: 'text/html', body: await readFile('test/e2e/specimens/inspection.html', 'utf8') },
     'inspection.mjs': { type: 'text/javascript', body: await readFile('test/e2e/specimens/inspection.mjs', 'utf8') },
   });
@@ -317,7 +317,7 @@ test('mobile inspection keeps drafts across connectivity loss and offers camera 
       }
       const pages = await Promise.all([android.newPage(), iphone.newPage()]);
       await Promise.all(pages.map(page => openHoldingPage(page, handle)));
-      await publishAssetGraph(client(handle).peers, handle.signer, {
+      await publishAssetGraph(client(handle), {
         'index.html': { type: 'text/html', body: await readFile('test/e2e/specimens/inspection.html', 'utf8') },
         'inspection.mjs': { type: 'text/javascript', body: await readFile('test/e2e/specimens/inspection.mjs', 'utf8') },
       });

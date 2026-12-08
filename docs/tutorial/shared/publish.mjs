@@ -1,31 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { preparePublication } from '@tendriller/core/publication';
-
-/** Raw bytes per asset upload request (base64 in JSON stays under the host's 8 MiB). */
-const UPLOAD_BYTES = 5 * 1024 * 1024;
-
-/** Store the release's files the host does not hold yet (`log/assets`). */
-export async function uploadReleaseAssets(host, files, assets) {
-  const types = new Map(files.map(f => [f.hash, f.type]));
-  const { missing } = await host.request('/log/assets', { method: 'POST', body: { have: assets.map(a => a.hash) } });
-  const wanted = new Set(missing);
-  let batch = [], bytes = 0, uploaded = 0;
-  const flush = async () => {
-    if (batch.length === 0) return;
-    await host.request('/log/assets', { method: 'POST', body: { assets: batch } });
-    uploaded += batch.length;
-    batch = []; bytes = 0;
-  };
-  for (const asset of assets) {
-    if (!wanted.has(asset.hash)) continue;
-    const size = Math.floor(asset.bytes.length * 3 / 4);
-    if (bytes + size > UPLOAD_BYTES) await flush();
-    batch.push({ hash: asset.hash, bytes: asset.bytes, type: types.get(asset.hash) ?? 'application/octet-stream' });
-    bytes += size;
-  }
-  await flush();
-  return uploaded;
-}
+import { preparePublication, publishPageRelease } from '@tendriller/core/publication';
 
 /**
  * Publish the built files under `root` as the page's release on `branch` (default `main`): the
@@ -49,23 +23,9 @@ export async function publishPage(context, { root, session, derivation, branch }
   }
   await visit(root);
   const { files, assets, treeRoot } = await preparePublication(entries);
-  const entry = 'index.html';
-  const uploaded = await uploadReleaseAssets(context.host, files, assets);
-  const page = await context.host.request('/log/page');
-  let version = null;
-  if (page.logId === null) {
-    ({ version } = await context.host.request('/log/bootstrap-release', {
-      method: 'POST', body: { ...(branch ? { branch } : {}), entry, files, treeRoot },
-    }));
-  } else {
-    if (!session?.publishRelease) {
-      throw Object.assign(Error('This page has a log: publish through its session (start tendril agent run, or publish from the attached CLI).'), { code: 'OWNER_UNREACHABLE' });
-    }
-    await session.publishRelease({
-      branch: branch ?? 'main', treeRoot, entry,
-      files: Object.fromEntries(files.map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }])),
-    });
-  }
+  const { uploaded, version = null } = await publishPageRelease({
+    request: (path, init) => context.host.request(path, init), session, files, assets, treeRoot, ...(branch ? { branch } : {}),
+  });
   const pageUrl = context.page.pageUrl;
   const branchUrl = branch && pageUrl ? `${pageUrl.replace(/\/+$/u, '')}/~${branch}/` : pageUrl;
   return {

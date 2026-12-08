@@ -63,6 +63,65 @@ export async function preparePublication(entries) {
   };
 }
 
+/** Raw bytes per release-file upload request (base64 in JSON stays under the host's 8 MiB). */
+export const RELEASE_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+/** A release's files as the page log keeps them: keyed by path. */
+export const releaseFileRecord = files => Array.isArray(files)
+  ? Object.fromEntries(files.map(({ path, hash, size, type }) => [path, { hash, size, type }]))
+  : (files ?? {});
+
+/**
+ * Store the release files the page's host does not hold yet (`log/assets`). `request(path, init)`
+ * is the page's host route (an agent's page API, or the page origin's `_tendril/` routes) taking
+ * `'/log/assets'` and `{ method, body }` and answering parsed JSON; `files` and `assets` are
+ * `preparePublication`'s. Returns how many files were uploaded.
+ */
+export async function uploadReleaseAssets(request, files, assets) {
+  const types = new Map(files.map(f => [f.hash, f.type]));
+  const { missing = [] } = await request('/log/assets', { method: 'POST', body: { have: assets.map(a => a.hash) } });
+  const wanted = new Set(missing);
+  let batch = [], bytes = 0, uploaded = 0;
+  const flush = async () => {
+    if (batch.length === 0) return;
+    await request('/log/assets', { method: 'POST', body: { assets: batch } });
+    uploaded += batch.length; batch = []; bytes = 0;
+  };
+  for (const asset of assets) {
+    if (!wanted.has(asset.hash)) continue;
+    const size = Math.floor(asset.bytes.length * 3 / 4);
+    if (bytes + size > RELEASE_UPLOAD_BYTES) await flush();
+    batch.push({ hash: asset.hash, bytes: asset.bytes, type: types.get(asset.hash) ?? 'application/octet-stream' });
+    bytes += size;
+  }
+  await flush();
+  return uploaded;
+}
+
+/**
+ * Publish a prepared release (`preparePublication`'s `{ files, assets, treeRoot }`) on a page:
+ * the host stores the files it does not hold yet, then the release is a `release` fact on the
+ * page's log through `session` (the page's log session; needs `bind`), which the host serves once
+ * it settles. Before the page has a log, a granted agent's release is the page's bootstrap release
+ * (`log/bootstrap-release`), served until the log names one. `request` is as for
+ * `uploadReleaseAssets`. Returns `{ branch, treeRoot, uploaded, version?, bootstrap? }`.
+ */
+export async function publishPageRelease({ request, session, files, assets, treeRoot, entry = 'index.html', branch }) {
+  const uploaded = await uploadReleaseAssets(request, files, assets);
+  const page = await request('/log/page');
+  if (page?.logId === null || page?.logId === undefined) {
+    const { version } = await request('/log/bootstrap-release', {
+      method: 'POST', body: { ...(branch ? { branch } : {}), entry, files: files.map(({ path, hash, size, type }) => ({ path, hash, size, type })), treeRoot },
+    });
+    return { branch: branch ?? 'main', treeRoot, uploaded, version, bootstrap: true };
+  }
+  if (typeof session?.publishRelease !== 'function') {
+    throw Object.assign(Error('This page has a log: publish through its session (start tendril agent run, or publish from the attached CLI).'), { code: 'OWNER_UNREACHABLE' });
+  }
+  await session.publishRelease({ branch: branch ?? 'main', treeRoot, entry, files: releaseFileRecord(files) });
+  return { branch: branch ?? 'main', treeRoot, uploaded };
+}
+
 /**
  * Sign a host-seeded version (a browser-first page's deploy, a fork's copied app) on-log as a
  * `$publications` release. Every release names its treeRoot; the host keeps a seeded version's

@@ -1,14 +1,16 @@
-import { createHash } from 'node:crypto';
-import { bytesToHex, createSigningIdentity, hexToBytes, type SigningIdentity } from '@chronolog/authority';
+import { createSigningIdentity, type SigningIdentity } from '@chronolog/authority';
 import { generateMlKemKeyPair } from '@chronolog/peer-session';
-import { encodeSignedOperation, genesisLogId, signOperationCore, verifySignedOperation } from '@chronolog/peer-session/kernel';
-import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
-import type { PeersClient } from '../../dist/sdk/peers.mjs';
+import { preparePublication, publishPageRelease } from '../../dist/sdk/session/publication.mjs';
 
-/** The agent's one shared signing key. It signs publications for every page the agent created. */
+/** The agent's one shared signing key, registered with the host for every page the agent created. */
 export type AgentSigner = SigningIdentity;
-export type PublicationReceipt = { opId: string; revision: number; version: number; release?: unknown; finalized?: boolean };
+/** What publishing a release answered: the served `version` (a bootstrap release before the page has a log). */
+export type PublicationReceipt = { branch: string; treeRoot: string; uploaded: number; version?: number; bootstrap?: true };
 export type PublishedAssets = Record<string, { body: string | Uint8Array; type: string }>;
+/** An agent's page API (`createAgentClient(...).page(id)`): its `request` reaches `/api/agent/pages/<id>/…`. */
+export type AgentPage = { request(path: string, init?: { method?: string; body?: unknown }): Promise<any> };
+/** A page log session that may publish (`bind`): the agent program's, for a page whose log exists. */
+export type ReleaseSession = { publishRelease(release: { branch: string; treeRoot: string; entry: string; files: Record<string, { hash: string; size: number; type: string }> }): unknown };
 
 export const newAgentSigner = (): Promise<AgentSigner> => createSigningIdentity();
 /** Chronolog ML-DSA-65 public keys are hex; the host registers an agent's key as base64url. */
@@ -16,67 +18,17 @@ export const registrationKey = (signer: AgentSigner): string => Buffer.from(sign
 /** A fresh ML-KEM-768 public key for agent registration; these fixtures never receive wrapped page keys. */
 export const registrationWrapKey = (): string => Buffer.from(generateMlKemKeyPair().publicKey).toString('hex');
 
-const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-
-/** Prepare the independent publication grant for this agent's key. Idempotent for the same signer. */
-async function publicationScope(peers: PeersClient, signer: AgentSigner) {
-  let metadata = await peers.application();
-  if (!metadata.configuration?.publisherKeys?.length) {
-    metadata = await peers.prepare({ publisherKeys: [signer.publicKey] });
-  }
-  const publisherKeys = metadata.configuration?.publisherKeys ?? [];
-  if (!publisherKeys.includes(signer.publicKey)) {
-    throw new Error('The host publication configuration does not name this agent signer');
-  }
-  const logId = metadata.genesis
-    ? bytesToHex(genesisLogId(authorityRecordBytes(metadata.genesis, 1024 * 1024)))
-    : metadata.selection.id;
-  return { logId, publisherKeys };
-}
-
 /**
- * Sign a Chronolog v2 `$publications` SignedOperation with the agent's shared key and deliver it
- * through the public authority client.
+ * Publish `assets` as the page's release, the way the agent program does (`@tendriller/core/publication`
+ * `publishPageRelease`): the host stores the files it does not hold yet (`log/assets`), then the
+ * release is the page's bootstrap release before the page has a log, or a release on the log through
+ * `session` once it has one.
  */
-export async function publishAssetGraph(
-  peers: PeersClient,
-  signer: AgentSigner,
-  assets: PublishedAssets,
-  entry = 'index.html',
-): Promise<PublicationReceipt> {
-  const scope = await publicationScope(peers, signer);
-  const previous = await peers.publication() as PublicationReceipt | null;
-  const files: { path: string; hash: string; size: number; type: string }[] = [];
-  const chunks = new Map<string, { hash: string; bytes: string }>();
-  for (const path of Object.keys(assets).sort()) {
+export async function publishAssetGraph(page: AgentPage, assets: PublishedAssets, { entry = 'index.html', session }: { entry?: string; session?: ReleaseSession } = {}): Promise<PublicationReceipt> {
+  const entries = Object.keys(assets).sort().map(path => {
     const asset = assets[path];
-    const bytes = typeof asset.body === 'string' ? new TextEncoder().encode(asset.body) : asset.body;
-    const hash = sha256(bytes);
-    files.push({ path, hash, size: bytes.byteLength, type: asset.type });
-    chunks.set(hash, { hash, bytes: Buffer.from(bytes).toString('base64') });
-  }
-  const signed = await signOperationCore({
-    version: 1,
-    logId: hexToBytes(scope.logId),
-    author: hexToBytes(signer.publicKey),
-    authorTimestampMs: BigInt(Date.now()),
-    operationId: crypto.randomUUID(),
-    nonce: crypto.getRandomValues(new Uint8Array(16)),
-    visibility: 'public',
-    updates: [{
-      topic: '$publications',
-      input: {
-        action: 'publish',
-        entry,
-        files,
-        treeRoot: `cas:sha256-${'7'.repeat(64)}`,
-        ...(previous ? { expectedRevision: previous.revision } : {}),
-      },
-    }],
-  }, signer.privateKey);
-  const { opId } = await verifySignedOperation(signed);
-  const id = bytesToHex(opId);
-  const receipt = await peers.publish(authorityRecord(encodeSignedOperation(signed)), [...chunks.values()]) as PublicationReceipt;
-  if (receipt.opId !== id) throw new Error('Publication response changed the signed release');
-  return receipt;
+    return { path, type: asset.type, bytes: typeof asset.body === 'string' ? new TextEncoder().encode(asset.body) : asset.body };
+  });
+  const { files, assets: blobs, treeRoot } = await preparePublication(entries);
+  return await publishPageRelease({ request: (path, init) => page.request(path, init), session, files, assets: blobs, treeRoot, entry }) as PublicationReceipt;
 }

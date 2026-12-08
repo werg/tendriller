@@ -60,14 +60,12 @@ try {
   phase = 'prepare and publish before browser key';
   run(['init']); run(['build'], { REVIEW_ESBUILD_MODULE: pathToFileURL(createRequire(import.meta.url).resolve('esbuild')).href }); run(['publish']);
   const host = createAgentClient({ service: access.origin, token: handle.token }).page(handle.id, { applicationId: handle.application.id });
-  const publication = await readWithAdmissionRetry(() => host.peers.publication());
-  assert(publication, 'Verify the committed publication on the actual host');
-  const prepared = await readWithAdmissionRetry(() => host.peers.application());
-  assert.equal(prepared.genesis, null, 'No browser root or data genesis may exist before the signed page is published');
-  assert(prepared.configuration?.publisherKeys, 'The publication configuration must exist');
-  assert(prepared.configuration.publisherKeys.includes(handle.signerPublicKey), 'Publication is signed by the workspace\'s one shared agent key; no separate page publisher exists');
+  // Before any browser, the agent's release is the page's bootstrap release: served, with no page log yet.
+  const served = async () => (await readWithAdmissionRetry(() => host.info())).version?.current ?? null;
+  const publication = await served();
+  assert(publication, 'Verify the published release on the actual host');
+  assert.equal((await readWithAdmissionRetry(() => host.request('/log/page'))).logId, null, 'No page log may exist before the published page is opened');
   assert.notEqual((await host.info()).owner_account_id, null, 'An account-linked agent creates a page already owned by that account');
-  assert(publication.release?.files?.some(file => file.path === 'index.html'), 'Signed Chronolog v2 publication retains index.html; reducers execute from in-chain $reducers');
   diagnostics = createReviewDiagnostics({ origin: access.origin, pageUrl: handle.page_url, apiUrl: host.base });
   diagnostics.attach(context, page);
   phase = 'initialize browser';
@@ -79,8 +77,8 @@ try {
     // The browser creates its own identity, root and data key locally; no native process exists yet.
     await page.locator('#connection-status[data-ready="author"]').waitFor({ state: 'attached', timeout: 60000 });
     diagnostics.step('verify-publication');
-    assert.equal((await readWithAdmissionRetry(() => host.peers.publication())).opId, publication.opId);
-    assert.notEqual((await readWithAdmissionRetry(() => host.peers.application())).genesis, null, 'The signed-in browser initialized Chronolog v2 genesis');
+    assert.equal(await served(), publication, 'Opening the page serves the same release');
+    assert.equal(typeof (await readWithAdmissionRetry(() => host.request('/log/page'))).logId, 'string', 'The signed-in browser created the page log');
     phase = 'start optional participant';
     diagnostics.step('start-participant');
     const state = openSync(join(project, 'participant-state-private.log'), 'w', 0o600), diagnostic = openSync(join(project, 'participant-private.log'), 'w', 0o600);
