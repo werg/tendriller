@@ -68,7 +68,7 @@ p{margin:0;color:#4f5954;font-size:17px}
     plugins: [{
       name: 'project-hub-fixture',
       setup(builder) {
-        builder.onResolve({ filter: /^@tendriller\/core\/(forks|browser-forks|tunnel|home-link|upstream)$/ }, args => ({
+        builder.onResolve({ filter: /^@tendriller\/core\/(log-forks|browser-forks|tunnel|home-link|upstream)$/ }, args => ({
           path: root + (args.path.endsWith('/tunnel') || args.path.endsWith('/upstream') ? `session/${args.path.split('/').at(-1)}.mjs` : 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs'),
         }));
         builder.onResolve({ filter: /^@tendriller\/kit(\/.*)?$/ }, args => {

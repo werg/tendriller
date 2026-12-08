@@ -24,7 +24,7 @@ function formatRemaining(expiresAt) {
  * - On an ephemeral hosted fork (`configuration.expiresAt`): shows countdown + "Keep this Tendril" button
  *   (the page lifecycle's `keep` action: the page becomes resident in the slot it already holds).
  * - On a public read-only starter (`openRead && !openWrite`): offers instant "Try locally" (real local in-memory fork),
- *   "Try with my agent (24h)" (real hosted ephemeral fork), "Fork to my Tendriller" (starter: state / clean / follow),
+ *   "Try with my agent (24h)" (real hosted ephemeral fork), "Fork to my Tendriller" (starter: state / clean),
  *   and "Inspect source" (in-browser viewer over the page's verified Git source repository).
  * - On a public open-write page: offers a clean "Fork my own copy" + "Inspect source" action.
  */
@@ -137,7 +137,7 @@ export function mountPublicStarterBar({
     }
     if (forkPage) {
       return forkPage({ requestId: crypto.randomUUID(), name: name || 'My Tendril',
-        mode: starter === 'follow' ? 'open' : 'closed', announce: false, keepParentWriters: false, starter, lifetime });
+        mode: 'closed', announce: false, keepParentWriters: false, starter, lifetime });
     }
     const base = serviceOrigin || window.location.origin;
     const url = new URL('/fork', base);
@@ -173,7 +173,6 @@ export function mountPublicStarterBar({
           <legend style="padding:0 6px;color:#94a3b8">Starting state</legend>
           <label><input type="radio" name="starter" value="state" checked> <strong>Start with sample data</strong> — copy current starter data &amp; source</label>
           <label><input type="radio" name="starter" value="clean"> <strong>Clean start</strong> — keep the source and reducer bindings, reset application state</label>
-          ${ephemeralDefault ? '' : '<label><input type="radio" name="starter" value="follow"> <strong>Follow upstream updates</strong> — keep linked to future public starter updates (unencrypted)</label>'}
         </fieldset>` : ''}
         <p data-error role="status" hidden></p>
         <label data-ephemeral-wrap style="font-size:13px"><input type="checkbox" name="ephemeral" ${ephemeralDefault ? 'checked' : ''}> Temporary 24h tryout (auto-expires unless you click Keep) <span data-ephemeral-note style="color:#94a3b8"></span></label>
@@ -184,18 +183,6 @@ export function mountPublicStarterBar({
         </div>
       </form>
     `;
-    const ephBox = dialog.querySelector('input[name="ephemeral"]');
-    const ephNote = dialog.querySelector('[data-ephemeral-note]');
-    const syncEphemeral = () => {
-      const follow = dialog.querySelector('input[name="starter"][value="follow"]')?.checked;
-      if (ephBox) {
-        ephBox.disabled = Boolean(follow);
-        if (follow) ephBox.checked = false;
-      }
-      if (ephNote) ephNote.textContent = follow ? '(not available with Follow upstream)' : '';
-    };
-    dialog.querySelectorAll('input[name="starter"]').forEach(r => r.addEventListener('change', syncEphemeral));
-    syncEphemeral();
     dialog.querySelector('[data-cancel]').addEventListener('click', closeOverlays);
     dialog.querySelector('form').addEventListener('submit', async event => {
       event.preventDefault();
@@ -208,7 +195,7 @@ export function mountPublicStarterBar({
         await dispatchPublicFork({
           name: String(fd.get('name') ?? '').trim(),
           starter,
-          lifetime: starter !== 'follow' && fd.get('ephemeral') !== null ? 'ephemeral' : 'ad_hoc',
+          lifetime: fd.get('ephemeral') !== null ? 'ephemeral' : 'ad_hoc',
           keepLocalEdits: fd.get('keepLocalEdits') !== null,
         });
         closeOverlays();

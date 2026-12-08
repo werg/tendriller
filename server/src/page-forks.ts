@@ -10,7 +10,7 @@ import type { Tendril } from './tendril';
 import type { Principal } from './access';
 import { allows, currentPrincipal } from './access';
 import { isPageOrigin, withControlMutation } from './control/engine';
-import { readControlState } from './control/replay';
+import { pageLogId } from './log-service';
 import { HttpError, json, readJson } from './http';
 import { HOUR } from './limits';
 import { allocateFork, findAllocatedPage, type AllocatedOwnerPage, type ForkLifetime } from './owner-pages';
@@ -56,6 +56,8 @@ function parseRequest(input: Record<string, unknown>): ForkRequest {
   // One policy: following the parent is `open`; a tryout or clean start is a closed copy.
   if ((starter === 'follow') !== (mode === 'open') || (lifetime === 'ephemeral' && mode !== 'closed') ||
       (input.keepParentWriters === true && mode !== 'open')) throw new HttpError(400, 'fork_request_invalid');
+  // A copy that follows its parent is not on the page log yet (docs/design/CUTOVER.md)
+  if (mode === 'open') throw new HttpError(409, 'fork_follow_unported', 'A copy that follows this page’s later changes is not available yet. Make an independent copy.');
   return { requestId: input.requestId as string, name: input.name.trim(), mode, announce: input.announce as boolean,
     keepParentWriters: input.keepParentWriters as boolean, lifetime, starter };
 }
@@ -103,16 +105,16 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
   const step = await withControlMutation(t, async () => {
     authorize();
     await requireWritesOpen(t.env);
-    const state = await readControlState(t);
-    if (!state) throw new HttpError(409, 'application_uninitialized', 'Open this page’s data before forking it.');
-    if (!isOwner && (state.genesis.privateLog || !state.control.roster.openRead)) throw new HttpError(403, 'owner_required');
+    const logId = pageLogId(t);
+    if (!logId) throw new HttpError(409, 'application_uninitialized', 'Open this page’s data before forking it.');
+    if (!isOwner && !t.db.get<boolean>('open_readers', false)) throw new HttpError(403, 'owner_required');
     let intent = t.db.get<ForkIntent | null>(key, null);
     if (intent && intent.createdAt + FORK_INTENT_TTL <= t.now()) { t.db.del(key); intent = null; }
     if (intent && (intent.accountId !== accountId || JSON.stringify(intent.request) !== JSON.stringify(request))) throw new HttpError(409, 'fork_intent_mismatch', 'Retry the original name, mode and announcement choice.');
     if (!intent) {
       admitIntent(t, accountId);
       intent = { accountId, request, createdAt: t.now(), applicationId: Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join(''),
-        handoff: { requestId: request.requestId, sourceOrigin, parentLogId: state.logId, mode: request.mode, label: request.name,
+        handoff: { requestId: request.requestId, sourceOrigin, parentLogId: logId, mode: request.mode, label: request.name,
           keepParentWriters: request.keepParentWriters, lifetime: request.lifetime, starter: request.starter } };
     }
     const wasDispatched = intent.dispatched === true;

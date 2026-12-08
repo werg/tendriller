@@ -18,6 +18,7 @@ export default defineConfig({
     "project-hub-launch.spec.ts",
     "declared-groups-and-privacy.spec.ts",
     "offline-branches-and-removal.spec.ts",
+    "page-forks.spec.ts",
     "page-restore.spec.ts",
     "log-service-and-fallback.spec.ts",
     "unified-runtime-browser.spec.ts",

@@ -303,7 +303,7 @@ export const EXERCISED = Object.freeze({
   'mcp.write': result => Boolean(result?.operationId) && !result?.error,
   'mcp.read': result => !result?.error,
   'source.publish': result => typeof result?.treeRoot === 'string',
-  'fork.create': result => typeof result?.logId === 'string',
+  'fork.create': result => typeof result?.slug === 'string',
   'log.reconcile': result => result?.status === 200 && result?.tier === 'worker',
   'log.epochRewrap': result => result?.rewrapped >= 1 && result?.converged === true,
   'branch.encryptedSwitch': result => result?.restoredHash === true,

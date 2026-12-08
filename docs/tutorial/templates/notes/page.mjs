@@ -63,7 +63,7 @@ const shell = mountAppShell(document.body, {
   menu: [
     { section: 'This notebook' },
     { label: 'Devices & access', hint: 'Invite people, add your phone', icon: 'devices', run: () => system.open('devices') },
-    { label: 'Versions & forks', hint: 'Try changes on a copy', icon: 'branch', run: () => system.open('forks') },
+    { label: 'Versions & forks', hint: 'Make your own copy', icon: 'branch', run: () => system.open('forks') },
     { label: 'Use it offline', hint: 'Keep the whole app on this device', icon: 'download', run: () => void saveOffline() },
     '-', { section: 'Behind the scenes' },
     { label: 'History checks', hint: 'Rules for older edits', icon: 'shield', run: () => system.open('history') },
@@ -254,7 +254,7 @@ const detail = mountSheet({
 const parked = id => ({ devices: $('#devices'), forks: $('#forks'), history: $('#history-admission'), diagnostics: $('#diagnostics-slot') })[id];
 const SYSTEM = {
   devices: ['Devices & access', 'Who can open this notebook, and on which devices.'],
-  forks: ['Versions & forks', 'Try changes on a copy, then bring them back.'],
+  forks: ['Versions & forks', 'Make your own copy of this page.'],
   history: ['History checks', 'Optional rules for accepting older edits. Most notebooks never need them.'],
   diagnostics: ['Diagnostics', 'A snapshot of how this device is doing. Share it when asking for help.'],
 };

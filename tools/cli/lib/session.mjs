@@ -211,7 +211,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       ? { topic: route.topic, command: route.command, input: { command: route.command, arguments: input } }
       : { topic: target, input }] });
   }
-  if (command === 'forks') throw unported(`forks ${args[0] ?? 'status'}`, 'Page forks come back on the log.');
+  if (command === 'forks') throw unported(`forks ${args[0] ?? 'status'}`, 'Copies that follow their parent, announcements and merges are not on the log yet; tendril page fork makes an independent copy.');
   if (command === 'blueprint') {
     const sub = required(args[0], 'blueprint subcommand: export');
     if (sub !== 'export') throw Error('Use blueprint export [out.json] [--title TEXT]');

@@ -11,7 +11,8 @@ import {
   createSqliteCasDriver,
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
-import { openLogPage, watchAccountRoles } from '../../session/log-page.mjs';
+import { deviceLogIdentity, openLogPage, watchAccountRoles } from '../../session/log-page.mjs';
+import { forkExtensions, openForkSeed } from '../../session/log-forks.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions } from '../../session/log-home.mjs';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
@@ -446,6 +447,60 @@ test('a page linked to Home: Home\'s secret enrolls keyring:home, and opens the 
   assert.equal(unlocked.state.waitingForKeys, false);
   assert.deepEqual(phone.app.topic('journal').map(n => n.text), ['owner only'], 'the owner-only group opens too');
   await phone.app.close();
+});
+
+test('a copy of a page starts its own log with the parent\'s data: JSON and SQLite topics, sealed to the target device, replayed alike on another device', { timeout: 180_000 }, async () => {
+  const sqliteDriver = await createSqliteCasDriver();
+  const forkImports = { ...imports, 'app/table': `import { withDb } from 'chronolog/sqlite-helpers';
+export default {
+  reduce(state, tx, ctx) {
+    const cur = state && typeof state === 'object' ? state : {};
+    const dbRoot = withDb(cur.dbRoot ?? null, db => {
+      if (!cur.dbRoot) db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)', [], { mode: 'admin' });
+      db.exec('INSERT INTO items (name) VALUES (?)', [String(tx.payload.arguments.name)], { mode: 'admin' });
+      return db.commit();
+    });
+    return { ok: true, state: { dbRoot, label: 'items' } };
+  },
+  query(state) { return state && state.dbRoot ? withDb(state.dbRoot, db => db.query('SELECT name FROM items ORDER BY id', []).rows.map(r => r[0])) : []; },
+};` };
+  const forkTopics = { ...topics, table: { module: 'app/table', initialState: {} } };
+  const open = (host, store, extra = {}) => openLogPage({ base: BASE, store, imports: forkImports, topics: forkTopics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0, ...extra });
+  const parentHost = pageHost(), childHost = pageHost();
+  const parent = await open(parentHost, new MemoryBytesStore());
+  await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept in the copy' } })).finalized();
+  for (const name of ['first', 'second']) await (await parent.app.write('table', 'add', { command: 'add', arguments: { name } })).finalized();
+  const forks = forkExtensions(parent.app, { sqliteDriver }).methods;
+
+  const childStore = new MemoryBytesStore();
+  const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+  const request = { requestId: 'page-fork-test-1', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'closed' };
+  await assert.rejects(forks['page.branch.prepare']({ ...request, mode: 'open', starter: 'follow' }), { code: 'PAGE_FORK_FOLLOW_UNPORTED' });
+  const { sealed } = await forks['page.branch.prepare'](request);
+  const other = createLogIdentity();
+  await assert.rejects(openForkSeed(sealed, other, `${request.requestId}/${target.publicKeyHex}`), 'only the target device opens the copy');
+
+  const child = await open(childHost, childStore, { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
+  assert.equal(child.created, true);
+  assert.notEqual(child.app.logId, parent.app.logId);
+  assert.deepEqual(child.app.topic('notes').map(n => n.text), ['kept in the copy']);
+  assert.deepEqual(await child.app.query('table', {}), ['first', 'second']);
+  assert.equal(child.app.topic('table').label, 'items');
+  // The app's own programs run on: the copy goes on independently of its parent
+  await (await child.app.write('table', 'add', { command: 'add', arguments: { name: 'only in the copy' } })).finalized();
+  assert.deepEqual(await child.app.query('table', {}), ['first', 'second', 'only in the copy']);
+  assert.deepEqual(await parent.app.query('table', {}), ['first', 'second']);
+
+  // Another device of the account replays the copy's log to the same data
+  const phone = await open(childHost, new MemoryBytesStore());
+  assert.equal(phone.joined, true);
+  await child.app.sync(); // seals the copy's keys to the new device
+  await phone.app.sync();
+  assert.deepEqual(await phone.app.query('table', {}), ['first', 'second', 'only in the copy']);
+  assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['kept in the copy']);
+  await phone.app.close();
+  await child.app.close();
+  await parent.app.close();
 });
 
 test('paranoid mode: a signed-in device waits until an administrator approves it; the owner grant sets what owner devices get', { timeout: 120_000 }, async () => {

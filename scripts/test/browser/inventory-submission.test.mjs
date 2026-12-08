@@ -27,7 +27,7 @@ async function bundles() {
     } }] });
   const page = await build({ entryPoints: [root + 'test/fixtures/templates/inventory/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
     plugins: [{ name: 'current-contract-fixture', setup(builder) {
-      builder.onResolve({ filter: /^@tendriller\/core\/(forks|browser-forks|home-link)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/core\/(log-forks|browser-forks|home-link)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/kit(\/.*)?$/ }, args => {
         const sub = args.path.slice('@tendriller/kit'.length);
         const mapped = !sub ? 'index.mjs' : sub === '/starter-bar' ? 'ui/public-starter-bar.mjs' : `${sub.slice(1)}.mjs`;

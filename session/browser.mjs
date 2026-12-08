@@ -68,7 +68,7 @@ export async function openBrowserOwner(options) {
       try {
         const opened = await openOwnerOnce(configured);
         offerHomeConnection(opened.session, options.configuration);
-        if (handoff && typeof opened.session.forkInfo === 'function') handoff.complete(await opened.session.forkInfo());
+        if (handoff) handoff.complete(await opened.session.extensions.call('forks.describe', []));
         // The page's own definition, else the one its Worker serves (`app.definition`)
         const def = options.definition ?? priv?.definition ?? await opened.session.extensions?.call?.('app.definition').catch(() => null) ?? null;
         return def ? Object.freeze({ ...opened, session: bindApplicationSession(opened.session, def) }) : opened;
