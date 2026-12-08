@@ -3,7 +3,7 @@ export const PEER_RELAY_PROTOCOL = 'tendriller.relay.v1';
 export const PEER_RELAY_LIMITS = Object.freeze({ controlBytes: 8192, packetBytes: 64 * 1024, pendingPackets: 32,
   pendingBytes: 512 * 1024, liveBufferedBytes: 64 * 1024, livePendingPackets: 8, liveQueueBytes: 1024 * 1024, liveQueuePackets: 64,
   // Page sessions: `sessions`, plus `sessionsPerParticipant` per participant online (discovery
-  // presence), at most `maxSessions`: a peer links at most 8 neighbours (session/overlay.mjs), so
+  // presence), at most `maxSessions`: a peer links at most 8 neighbours, so
   // N online need about 4N sessions, not N². An account holds `sessionsPerPrincipal` plus
   // `sessionsPerDevice` per device admitted as a reader (its tabs each link for themselves,
   // docs/MULTI_TAB.md; presences, and so the page pool, already count per tab).

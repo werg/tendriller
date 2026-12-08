@@ -151,7 +151,6 @@ test('the actual host SDK suppresses cancelled discovery and invitation exchange
   assert.equal(requests, 0);
 });
 
-
 test('advertising waits for the owned invitation listener acknowledgement and respects cancellation', async () => {
   const ready = Promise.withResolvers(), stopped = Promise.withResolvers();
   const controller = new AbortController(), selected = { signal: controller.signal };
@@ -233,7 +232,6 @@ test('owner cancellation never opens a relay and failed relay framing closes bot
   await assert.rejects(failed.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) } }, options()), /relay framing failed/);
   assert.deepEqual(failed.calls.map(call => call[0]), ['rendezvous', 'invite', 'closeSignaling', 'relay', 'closeRelay']);
 });
-
 
 test('discovery notifications are required, initial watch readiness gates advertise, and iterator return releases the watch', async () => {
   assert.throws(()=>fixture({watchDiscovery:undefined}), {code:'invalid_introduction'});
@@ -367,7 +365,6 @@ test('transport selection reports bounded metadata once, and observers cannot ca
   assert.throws(()=>fixture({},undefined,{onTransport:null}),{code:'invalid_introduction'});
 });
 
-
 test('rejecting asynchronous transport diagnostics cannot become an unhandled rejection', async () => {
   const direct = fixture({}, undefined, { onTransport: async () => { throw Error('asynchronous observer failed'); } });
   const connection = await direct.transport.open({peer:{identity:remote,instance:remoteTab,route:route(remote)}},options());
@@ -409,34 +406,4 @@ test('diagnostics distinguish relay selection and never describe an unselected c
   const connection = await f.transport.open({peer:{identity:remote,instance:remoteTab,route:route(remote)}},options());
   assert.deepEqual(f.transport.describe(connection),{kind:'relay',reason:'direct_failed'});
   assert.equal(Object.isFrozen(f.transport.describe(connection)),true);
-});
-
-test('native RTC stays direct-first on capable hosts, but restricted hosts reach the Tendriller relay', async () => {
-  const { nativeDirectConnectionOpener } = await import('../../session/native-rtc.mjs');
-  const peer = { identity: remote, instance: remoteTab, route: route(remote) };
-  let opens = 0;
-  let direct;
-  direct = fixture({}, nativeDirectConnectionOpener(undefined, {
-    inspectInterfaces: () => ({ eth0: [] }),
-    openConnection: async () => { opens++; return direct.connection; },
-  }));
-  await direct.transport.open({ peer }, options());
-  assert.equal(opens, 1);
-  assert.equal(direct.relayOpenings.length, 0);
-  await direct.connection.close();
-
-  const denied = Object.assign(new Error('restricted'), { info: { syscall: 'uv_interface_addresses' } });
-  for (const mode of ['auto', 'relay']) {
-    let calls = 0;
-    const restricted = fixture({}, nativeDirectConnectionOpener(undefined, {
-      mode,
-      inspectInterfaces: () => { calls++; throw denied; },
-      openConnection: async () => { opens++; throw new Error('must not construct native RTC'); },
-    }));
-    await restricted.transport.open({ peer }, options());
-    assert.equal(calls, mode === 'relay' ? 0 : 1);
-    assert.equal(restricted.relayOpenings.length, 1);
-    assert.equal(opens, 1);
-    await restricted.connection.close();
-  }
 });

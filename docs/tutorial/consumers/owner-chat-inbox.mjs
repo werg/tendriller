@@ -137,7 +137,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       acknowledge(target.checkpoint, options.arg);
       console.log('Checkpoint advanced.');
     } else {
-      const { synchronizeHost } = await import('@tendriller/core/host-sync');
+      // The page log session syncs with its host; a completed sync is one converged round
+      const synchronizeHost = async session => {
+        await session.sync();
+        return { control: { converged: true }, mailbox: { converged: true } };
+      };
       const limit = Number(process.env.TENDRIL_LISTENER_DEADLINE_EPOCH) * 1000;
       console.log(JSON.stringify(await readOwnerInbox({ ...options, ...target, workspace, synchronizeHost,
         ...(limit > 0 ? { deadline: limit } : {}), signal: abort.signal, trace: phase })));

@@ -21,7 +21,7 @@ import type { Tendril } from './tendril';
  * (`publicPool`): anonymous visitors never consume the page pool the participants share, and
  * members never wait behind them. The page pool is `page + pagePerParticipant × participants
  * online`, at most `pageMax`, so relay and rendezvous cost grows with N online, not N² (a peer
- * links at most 8 neighbours, `session/overlay.mjs`).
+ * links at most 8 neighbours).
  *
  * The device count is read only when a budget already holds `perBudget` units, so ordinary
  * requests pay nothing for it. Account request-rate charging derives from the same key
