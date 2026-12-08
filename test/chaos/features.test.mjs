@@ -58,7 +58,9 @@ test('the open preset needs the open page; a history close puts unseen earlier a
   for (const name of ['open.visit', 'open.memberWrite', 'open.close', 'mcp.connect', 'open.fill']) assert.equal(ACTIONS[name].pre(plain), false, name);
   const { model, out } = plan('open', 11, { open: ['square'] });
   const kinds = new Set(out.map(entry => entry.name));
-  for (const name of ['open.visit', 'open.anonWrite', 'open.memberWrite', 'open.close']) assert.ok(kinds.has(name), name);
+  for (const name of ['open.visit', 'open.anonWrite', 'open.memberWrite']) assert.ok(kinds.has(name), name);
+  // Closing the history frontier is not on the page log yet: no preset plans it
+  assert.equal(kinds.has('open.close'), false);
   assert.ok(model.open.visitors.length <= 3);
 
   const fresh = createModel({ pages: ['notes'], open: ['square'] });

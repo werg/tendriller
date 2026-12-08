@@ -228,14 +228,15 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       pages[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey,
         built: join('pages', slug, 'dist') };
     }
-    // Open-write pages: the agent creates the genesis (openRead + openWrite, a public log) and signs its
-    // history frontier; the owner browser takes no part. Not notes pages of the model either.
+    // Open-write pages: the agent creates the page log with open reader and writer roles (a public
+    // log); the owner browser takes no part. Not notes pages of the model either. Closing signed
+    // history frontiers is not on the page log yet, so the page has no admission schedule.
     const open = {};
     if (withOpen) for (const slug of OPEN_PAGE_SLUGS) {
       log(`chaos setup: create, prepare and publish open-write page ${slug} v1 (${templateName}, agent-created genesis)`);
       const signer = Object.values(pages)[0].nativeDeviceId;
       const created = await setup(['new', slug, '--template', templateName, '--name', `Chaos ${slug}`, '--agent-handle', `chaos-${slug}`]);
-      await setup(['init', slug, '--authority', 'open', '--admission-schedule', JSON.stringify({ kind: 'signed-frontier', signer })]);
+      await setup(['init', slug, '--authority', 'open']);
       const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
       assert.equal(prepared.publisherKey, signer, 'The open page must use the shared workspace signer.');
       await markUiVersion(join(app, 'pages', slug), 1);
@@ -328,7 +329,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     }
     for (const page of Object.values(open)) {
       await agent.waitFor(value => value.page === page.id && value.state === 'running', `open page ${page.slug} running`, 90_000);
-      // The setup deploy is the open page's first release: a signed-frontier page serves it to an
+      // The setup deploy is the open page's first release: the host serves it to an
       // anonymous visitor (no account cookie) on the bare origin, who can then write.
       const visitor = await launchProfile(setupWorld, `anonymous-${page.slug}`, { account: 'anonymous' });
       try {
