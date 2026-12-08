@@ -185,9 +185,11 @@ and `--authority multisig`) are refused with `page_setting_unported`. An instanc
 `agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
 providing the standard defaults when shims are omitted).
 `sync-template` republishes instances whose template digest changed and, through
-the running agent program, publishes changed `$reducers` imports after a dry run
-(skipping topics and pinned imports locked by `$seals`, reporting them in `blockedBySeals`;
-pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard modules).
+the running agent program, binds the template's topics whose module or imports changed
+to the new modules on the page's log (`log.bind`, after a dry run). A page log's topics are
+fixed when it is created: template topics the log does not have are reported in `notOnLog`
+and not added. Pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard
+modules.
 `eject` copies the source into `pages/<slug>/` (recorded in `origin.json`).
 
 ```sh

@@ -36,7 +36,6 @@ import {
   projectHubQueries,
   projectHubTopics,
 } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
-import { publishReducers } from '../../tools/cli/lib/reducer-publish.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -473,8 +472,9 @@ test('Chaos Storm 4: 4-peer encrypted Composable Repo Tools (tool/copy-editor + 
 
   // Peer 0 binds `.tendriller/tools/copy-editor/reducer.mjs` privately and propagates to all peers.
   const reducerSource = await readFile(join(REPO_ROOT, '.tendriller/tools/copy-editor/reducer.mjs'), 'utf8');
-  await settle(await publishReducers(sessions[0], {
-    sources: { 'app/tool/copy-editor': reducerSource },
+  await settle(await sessions[0].updatePrivateReducers({
+    group: 'default',
+    imports: { 'app/tool/copy-editor': reducerSource },
     topics: { 'tool/copy-editor': { module: 'app/tool/copy-editor' } },
   }));
   for (let i = 1; i < 4; i++) await sync(sessions[0], sessions[i]);

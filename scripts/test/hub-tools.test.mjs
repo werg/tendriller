@@ -26,7 +26,6 @@ import {
   projectHubQueries,
   projectHubTopics,
 } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
-import { publishReducers } from '../../tools/cli/lib/reducer-publish.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const definition = p.defineApplication({
@@ -90,11 +89,13 @@ test('encrypted privateLog hub dynamically binds .tendriller/tools/copy-editor r
   });
   const hubA = createProjectHub(sessA);
 
-  // 1. Dynamically publish `.tendriller/tools/copy-editor/reducer.mjs` onto `tool/copy-editor`.
-  // On a private log, `publishReducers` MUST keep `tool/copy-editor` off public `$reducers`!
+  // 1. Dynamically bind `.tendriller/tools/copy-editor/reducer.mjs` onto `tool/copy-editor` in the
+  // encrypted reducer partition (a standalone Chronolog session: page logs fix their topics at
+  // creation). It must stay off public `$reducers`.
   const reducerSource = await readFile(join(REPO_ROOT, '.tendriller/tools/copy-editor/reducer.mjs'), 'utf8');
-  const pubOp = await publishReducers(sessA, {
-    sources: { 'app/tool/copy-editor': reducerSource },
+  const pubOp = await sessA.updatePrivateReducers({
+    group: 'default',
+    imports: { 'app/tool/copy-editor': reducerSource },
     topics: { 'tool/copy-editor': { module: 'app/tool/copy-editor' } },
   });
   await settle(pubOp);

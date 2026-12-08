@@ -173,15 +173,22 @@ export async function syncRepoTools(workspace, hub, session, { repoRoot, toolIds
 
   for (const tool of selected) {
     let reducerPublished = false;
+    let reducerSkipped = null;
     if (tool.reducerPath && existsSync(tool.reducerPath)) {
       const source = await readFile(tool.reducerPath, 'utf8');
       const moduleSpec = `app/tool/${tool.id}`;
-      const op = await publishReducers(session, {
-        sources: { [moduleSpec]: source },
-        topics: { [tool.topic]: { module: moduleSpec } },
-      });
-      await requireAccepted(op, `Publishing the ${tool.id} reducer`);
-      reducerPublished = true;
+      try {
+        await publishReducers(session, {
+          sources: { [moduleSpec]: source },
+          topics: { [tool.topic]: { module: moduleSpec } },
+        });
+        reducerPublished = true;
+      } catch (error) {
+        // A page log's topics are fixed when it is created: a tool topic the Hub's log does not
+        // have cannot be bound. The tool still registers, with its view.
+        if (error?.code !== 'PAGE_LOG_TOPIC_UNKNOWN') throw fail(error?.code ?? 'tool_sync_failed', `Publishing the ${tool.id} reducer failed: ${error?.message ?? error}`, 1);
+        reducerSkipped = 'topic_not_on_log';
+      }
     }
 
     let viewRef = null;
@@ -226,6 +233,7 @@ export async function syncRepoTools(workspace, hub, session, { repoRoot, toolIds
       title: tool.title,
       topic: tool.topic,
       reducerPublished,
+      ...(reducerSkipped ? { reducerSkipped } : {}),
       viewSha,
       deepLink: `#/tools/${tool.id}`,
       markdownLink: `[${tool.title}](#/tools/${tool.id})`,

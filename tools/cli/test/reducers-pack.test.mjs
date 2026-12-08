@@ -21,18 +21,20 @@ test('reducers publish --pack accepts an absolute reducer path and packs it repr
   assert.equal(first.entries['@app/fixture'].pkgRef, second.entries['@app/fixture'].pkgRef);
 });
 
-test('publishReducers: sources pin through updateReducers in one operation; a package with plain alias bindings installs in one operation', async () => {
-  const { publishReducers } = await import('../lib/reducer-publish.mjs');
+test('publishReducers: sources and a packed package bind through the owner\'s log.bind in one call', async () => {
+  const { publishReducers, liveReducerState, logTopics } = await import('../lib/reducer-publish.mjs');
   const calls = [];
-  const session = {
-    updateReducers: async options => { calls.push(['updateReducers', options]); return { op: 'update' }; },
-    installPackage: async (pkg, options) => { calls.push(['installPackage', pkg, options]); return { operation: { op: 'install' } }; },
-  };
-  assert.deepEqual(await publishReducers(session, { sources: { '@app/a': 'export default {};' }, topics: { a: { module: '@app/a' } }, operationId: 'one', authorTimestampMs: 5n }), { op: 'update' });
-  assert.deepEqual(calls[0], ['updateReducers', { imports: { '@app/a': 'export default {};' }, topics: { a: { module: '@app/a' } }, operationId: 'one', authorTimestampMs: 5n }]);
+  const session = { extensions: { call: async (name, args) => { calls.push([name, ...args]); return { bound: 1, topics: {} }; } } };
+  assert.deepEqual(await publishReducers(session, { sources: { '@app/a': 'export default {};' }, topics: { a: { module: '@app/a', config: { dropped: true } } } }), { bound: 1, topics: {} });
+  assert.deepEqual(calls[0], ['log.bind', { sources: { '@app/a': 'export default {};' }, packages: [], topics: { a: { module: '@app/a' } } }]);
   calls.length = 0;
-  const pkg = { specifier: '@app/p', ref: 'cas:sha256-' + 'a'.repeat(64), casNodes: [] };
-  assert.deepEqual(await publishReducers(session, { pkg, topics: { p: { module: '@app/p', export: 'reducer' } }, operationId: 'two' }), { op: 'install' });
-  assert.deepEqual(calls, [['installPackage', { ref: pkg.ref, casNodes: [] }, { alias: '@app/p', topics: { p: { export: 'reducer' } }, operationId: 'two' }]]);
-  await assert.rejects(publishReducers(session, { pkg, sources: { x: 'y' } }), /separate calls/);
+  const pkg = { specifier: '@app/p', ref: 'cas:sha256-' + 'a'.repeat(64), casNodes: [{ hash: 'b'.repeat(64), bytes: new Uint8Array([1]) }] };
+  await publishReducers(session, { pkg, topics: { p: { module: '@app/p', export: 'reducer' } } });
+  assert.deepEqual(calls[0], ['log.bind', { sources: {}, packages: [{ specifier: '@app/p', ref: pkg.ref, nodes: [{ hash: 'b'.repeat(64), bytes: new Uint8Array([1]) }] }], topics: { p: { module: '@app/p', export: 'reducer' } } }]);
+  // Without the page owner there is nothing to bind through
+  await assert.rejects(publishReducers({}, { sources: { x: 'y' } }), { code: 'OWNER_UNREACHABLE' });
+  // The log's bindings in the shape a sync plans against
+  const bindings = { domains: [{ topics: ['a', 'b'] }], topics: { a: { module: 'cas:sha256-1', export: 'default', imports: { '@app/a': 'cas:sha256-1' } } } };
+  assert.deepEqual(liveReducerState(bindings), { imports: { '@app/a': 'cas:sha256-1' }, topics: { a: { module: '@app/a' } } });
+  assert.deepEqual([...logTopics(bindings)], ['a', 'b']);
 });
