@@ -215,11 +215,14 @@ const detail = mountSheet({
           steps.dataset.outcome = inspection.materialized?.outcome ?? '';
           steps.dataset.stored = String(Boolean(inspection.stored));
           steps.dataset.retainedBy = inspection.retained.map(item => item.signer).filter(signer => signer !== session.identity.publicKey).join(' ');
+          steps.dataset.finalized = String(Boolean(inspection.finalized));
           const others = inspection.retained.filter(item => item.signer !== session.identity.publicKey).length;
+          // On a page log the server settles each note for everyone: settled is shared with every device
+          const shared = others > 0 || Boolean(inspection.finalized);
           const row = (key, done, text) => el('li', { dataset: { step: key, done: String(done) } }, el('span.dot', done ? '✓' : ''), el('span', text));
           steps.replaceChildren(
             row('stored', inspection.stored, inspection.stored ? 'Saved on this device' : 'Not saved on this device yet'),
-            row('shared', others > 0, others > 0 ? `Reached ${others} other ${others === 1 ? 'device' : 'devices'}` : 'Waiting to reach other devices'),
+            row('shared', shared, others > 0 ? `Reached ${others} other ${others === 1 ? 'device' : 'devices'}` : shared ? 'Shared with everyone on this page' : 'Waiting to reach other devices'),
             ...(inspection.finalized ? [row('final', true, 'Settled for good')] : []),
             ...(inspection.excluded ? [el('li', { dataset: { step: 'excluded', done: 'false' } }, icon('alert'), el('span', 'This edit arrived too late to count. Your words are kept in Needs attention.'))] : []),
             ...(inspection.materialized?.outcome === 'rejected' ? [el('li', { dataset: { step: 'rejected', done: 'false' } }, icon('alert'), el('span', 'Another edit landed first.'))] : []));
