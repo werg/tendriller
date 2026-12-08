@@ -1,0 +1,284 @@
+// Home's control over access, on the page logs (docs/design/HOME_KEYRING.md):
+// - `mountCentralAccess`: Home's own central access (the host as a key courier), on or off;
+// - `mountConnectedPageAccess`: who holds access to each of the account's pages, join requests,
+//   removing devices, central access per page, acting as each page's Home keyring (`homePages.*`);
+// - `mountGovernance`: roles by default, or "require N of M approvers", and the proposals waiting.
+// Every view calls the Home Worker's owner methods through `session.extensions.call`.
+import { accessFeedback } from './access-feedback.mjs';
+
+const ROLE_WORDS = { owner: 'Owner', admin: 'Administrator', 'key-courier': 'Key courier', writer: 'Can edit', reader: 'Can read' };
+const KEYRING_WORDS = { home: 'Your Home', central: 'Central access (host)', invite: 'Invite link', recovery: 'Home recovery code', account: 'Passkey', page: 'Passkey' };
+
+function dom(doc) {
+  return (tag, props = {}, ...children) => {
+    // `h(tag, child, …)`: no props
+    if (props === null || typeof props !== 'object' || Array.isArray(props) || typeof props.nodeType === 'number') { children.unshift(props); props = {}; }
+    const [name, ...classes] = tag.split('.');
+    const node = doc.createElement(name);
+    if (classes.length) node.className = classes.join(' ');
+    for (const [key, value] of Object.entries(props ?? {})) {
+      if (value === undefined || value === null || value === false) continue;
+      if (key === 'onclick') node.addEventListener('click', value);
+      else if (key === 'dataset') Object.assign(node.dataset, value);
+      else if (key === 'style') node.style.cssText = value;
+      else if (key in node && key !== 'role') node[key] = value;
+      else node.setAttribute(key, value === true ? '' : value);
+    }
+    for (const child of children.flat()) if (child !== null && child !== undefined && child !== false) node.append(child);
+    return node;
+  };
+}
+const button = (h, label, onclick, extra = '') => h(`button.ds-btn.sm${extra}`, { type: 'button', onclick }, label);
+const short = key => `${String(key).slice(0, 4).toUpperCase()}…${String(key).slice(-4).toUpperCase()}`;
+
+/** Ask once, in place: resolves whether the person confirmed. */
+function confirmHere(h, host, message, confirmLabel) {
+  return new Promise(resolve => {
+    const box = h('div.home-confirm', { role: 'alertdialog', style: 'display:grid;gap:.45rem;padding:.6rem;border:1px solid var(--ds-line,#ddd);border-radius:10px;margin:.4rem 0' },
+      h('p', { style: 'margin:0' }, message));
+    const done = value => { box.remove(); resolve(value); };
+    box.append(h('div', { style: 'display:flex;gap:.45rem;flex-wrap:wrap' }, button(h, confirmLabel, () => done(true), '.danger'), button(h, 'Cancel', () => done(false), '.secondary')));
+    host.append(box);
+    box.querySelector('button')?.focus?.();
+  });
+}
+
+/** The words for central access, the same on Home and on each page. */
+export const CENTRAL_ACCESS_COPY = Object.freeze({
+  title: 'Central access',
+  on: 'Tendriller keeps a key to this, so any new device you sign in on opens it right away, with nothing else online. The trade-off: the host could read it.',
+  off: 'Only your own devices hold the keys. A new device opens it with another device of yours online, a passkey, your Home or a recovery code.',
+  paranoid: 'This requires approval for every device (paranoid mode): the host keeps no key, and central access stays off.',
+  confirmOff: 'Turn central access off? The keys are replaced and the host forgets its copy. New devices will need another device of yours, a passkey, your Home or a recovery code.',
+  confirmOn: 'Turn central access on? Tendriller will keep a key so new devices you sign in on open it automatically. The host could then read it.',
+});
+
+/** Home's own central access: status and the on/off switch (`homeCentral.status|set`). */
+export function mountCentralAccess(session, { root, document: doc = globalThis.document } = {}) {
+  const h = dom(doc);
+  const section = h('section.ds-card', { 'aria-label': 'Central access', dataset: { panel: 'central-access' } });
+  const status = h('p.ds-muted', { role: 'status', style: 'margin:0' }, 'Checking central access…');
+  const actions = h('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' });
+  const badge = h('span.ds-badge');
+  section.append(h('div.ds-section-head', h('strong', `${CENTRAL_ACCESS_COPY.title} for Home`), badge), status, actions);
+  root.append(section);
+  let closed = false;
+  async function render() {
+    let state;
+    try { state = await session.extensions.call('homeCentral.status', []); } catch (error) { status.textContent = accessFeedback(error); return; }
+    if (closed) return;
+    actions.replaceChildren();
+    if (state.state === 'unavailable') {
+      badge.textContent = 'Off';
+      status.textContent = state.reason === 'paranoid' ? CENTRAL_ACCESS_COPY.paranoid : 'Central access is for private Homes.';
+      return;
+    }
+    const on = state.state === 'on';
+    badge.textContent = on ? (state.centralOnLog ? 'On' : 'Turning on…') : 'Off';
+    status.textContent = `${on ? CENTRAL_ACCESS_COPY.on : CENTRAL_ACCESS_COPY.off} It also lets this Home open your private pages on new devices.`;
+    const toggle = button(h, on ? 'Turn central access off' : 'Turn central access on', async () => {
+      if (!(await confirmHere(h, section, on ? CENTRAL_ACCESS_COPY.confirmOff : CENTRAL_ACCESS_COPY.confirmOn, on ? 'Turn off' : 'Turn on'))) return;
+      toggle.disabled = true;
+      try { await session.extensions.call('homeCentral.set', [!on]); } catch (error) { status.textContent = accessFeedback(error); }
+      await render();
+    }, on ? '.secondary' : '');
+    toggle.dataset.action = on ? 'central-off' : 'central-on';
+    actions.append(toggle);
+  }
+  void render();
+  return { refresh: render, close() { closed = true; section.remove(); } };
+}
+
+/**
+ * Who holds access to each of the account's pages, from Home. `pages()` lists
+ * `{ id, title, url }`; a page Home manages (linked, not paranoid) can be changed here: approve or
+ * decline join requests, remove devices, invite, turn central access on or off. Changes on a page
+ * under a quorum become proposals.
+ */
+export function mountConnectedPageAccess(session, { root, pages, document: doc = globalThis.document, onApprove } = {}) {
+  const h = dom(doc);
+  const section = h('section.ds-card', { 'aria-label': 'Connected page access', style: 'display:grid;gap:.75rem;overflow-wrap:anywhere' });
+  const list = h('div', { style: 'display:grid;gap:.6rem' });
+  section.append(
+    h('h2', { style: 'margin:0' }, 'Access to connected pages'),
+    h('p', { style: 'margin:0' }, 'Who can open each of your pages, devices waiting to join, and central access. Changes take effect on the page\'s log right away; content a removed device already downloaded cannot be recalled.'),
+    list,
+  );
+  root.append(section);
+  const call = (name, ...args) => session.extensions.call(name, args);
+  const outcome = (body, result, done) => {
+    body.textContent = result?.proposed ? 'Proposed. Other approvers can endorse it in Home settings.' : done;
+  };
+
+  function pageRow(page) {
+    const details = h('details', { dataset: { page: page.id } }, h('summary', h('strong', page.title || page.id)));
+    const body = h('div', { style: 'display:grid;gap:.5rem;margin-top:.5rem' });
+    const feedback = h('p', { role: 'status', style: 'margin:0;font-size:.88rem' });
+    details.append(body, feedback);
+    let loaded = false;
+    async function load() {
+      body.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, 'Loading…'));
+      let access;
+      // Accounts on Home are managed in Home (Devices & access): Home's list is their source of truth
+      const roster = await call('homeDevices.roster').catch(() => null);
+      const throughHome = new Set((roster?.accounts ?? []).map(a => a.accountId).filter(Boolean));
+      try { access = await call('homePages.access', page.id); } catch (error) { body.replaceChildren(h('p', { style: 'margin:0' }, accessFeedback(error))); return; }
+      const managed = access.managedByHome;
+      const paranoid = access.admissionMode === 'approval';
+      const nodes = [];
+      if (!access.logId) { body.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, 'This page has no log yet: open it once.')); return; }
+      if (!managed) {
+        nodes.push(h('p.ds-muted', { style: 'margin:0' }, paranoid
+          ? 'This page requires approval for every device (paranoid mode). Approve and remove devices from one of its approved devices.'
+          : 'This page is not linked to your Home yet. Open it once on a device that manages it; it links itself.'),
+        page.url ? h('a.ds-btn.secondary.sm', { href: page.url, target: '_blank', rel: 'noopener' }, 'Open the page') : null);
+      }
+      // Central access
+      const central = access.central ?? { state: 'unavailable' };
+      const centralOn = central.state === 'on';
+      const centralLine = h('div', { dataset: { section: 'central' }, style: 'display:grid;gap:.35rem' },
+        h('strong', `${CENTRAL_ACCESS_COPY.title}: ${central.state === 'unavailable' ? 'not available' : centralOn ? (central.onLog ? 'on' : 'on (waiting for a device of yours to admit it)') : 'off'}`),
+        h('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, central.state === 'unavailable' ? (central.reason === 'paranoid' ? CENTRAL_ACCESS_COPY.paranoid : 'Public pages have no keys to keep.') : centralOn ? CENTRAL_ACCESS_COPY.on : CENTRAL_ACCESS_COPY.off));
+      if (managed && central.state !== 'unavailable') {
+        const toggle = button(h, centralOn ? 'Turn off' : 'Turn on', async () => {
+          if (!(await confirmHere(h, centralLine, centralOn ? CENTRAL_ACCESS_COPY.confirmOff : CENTRAL_ACCESS_COPY.confirmOn, centralOn ? 'Turn off' : 'Turn on'))) return;
+          toggle.disabled = true;
+          try { outcome(feedback, await call('homePages.central', page.id, !centralOn), centralOn ? 'Central access is off.' : 'Central access is on.'); } catch (error) { feedback.textContent = accessFeedback(error); }
+          await load();
+        }, '.secondary');
+        toggle.dataset.action = centralOn ? 'page-central-off' : 'page-central-on';
+        centralLine.append(h('div', {}, toggle));
+      }
+      nodes.push(centralLine);
+      // Join requests
+      const requests = access.requests ?? [];
+      if (requests.length) {
+        nodes.push(h('strong', `Waiting to join (${requests.length})`));
+        for (const r of requests) {
+          const row = h('div', { dataset: { request: r.publicKey }, style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
+            h('span', `${r.accountId ?? 'A device'} · device ${short(r.publicKey)}`));
+          if (managed) {
+            row.append(button(h, 'Review', async () => {
+              try {
+                const approved = await (onApprove ?? (request => call('homePages.approve', page.id, request.publicKey)))({ ...r, pageId: page.id, pageTitle: page.title });
+                if (approved !== false) feedback.textContent = approved?.proposed ? 'Proposed. Other approvers can endorse it in Home settings.' : 'Let in.';
+              } catch (error) { feedback.textContent = accessFeedback(error); }
+              await load();
+            }), button(h, 'Decline', async () => {
+              try { await call('homePages.decline', page.id, r.publicKey); feedback.textContent = 'Declined.'; } catch (error) { feedback.textContent = accessFeedback(error); }
+              await load();
+            }, '.secondary'));
+          }
+          nodes.push(row);
+        }
+      }
+      // Who holds access, by account
+      const byAccount = new Map();
+      for (const m of access.members ?? []) {
+        const key = m.keyring ? `keyring:${m.keyring}` : m.accountId ?? `device:${m.publicKey}`;
+        if (!byAccount.has(key)) byAccount.set(key, []);
+        byAccount.get(key).push(m);
+      }
+      nodes.push(h('strong', 'Who can open it'));
+      for (const [key, members] of byAccount) {
+        const first = members[0];
+        const label = first.keyring ? KEYRING_WORDS[first.keyring] ?? 'Keyring' : first.accountId ?? 'Device without an account';
+        const group = h('div', { dataset: { account: key }, style: 'padding:.5rem;border:1px solid var(--ds-line,#ddd);border-radius:10px;display:grid;gap:.3rem' },
+          h('span', h('strong', label), ` · ${ROLE_WORDS[first.role] ?? first.role}`));
+        for (const m of members) {
+          const line = h('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;font-size:.86rem' },
+            h('span.ds-muted', `Device ${short(m.publicKey)}${m.creator ? ' · created the page' : ''}${m.keyReady ? '' : ' · no key yet'}${throughHome.has(m.accountId) ? ' · managed in Home' : ''}`));
+          // Home's own keyring and the page's creator stay; central access has its own switch; an
+          // account on Home is removed from Home (Devices & access), which removes it here too
+          if (managed && !m.creator && m.keyring !== 'home' && m.keyring !== 'central' && !throughHome.has(m.accountId)) {
+            const remove = button(h, 'Remove', async () => {
+              if (!(await confirmHere(h, group, `Remove this device from “${page.title || page.id}”? The page's keys are replaced so it reads nothing written after.`, 'Remove'))) return;
+              remove.disabled = true;
+              try { outcome(feedback, await call('homePages.remove', page.id, m.publicKey), 'Removed.'); } catch (error) { feedback.textContent = accessFeedback(error); }
+              await load();
+            }, '.ghost');
+            remove.dataset.action = 'remove-page-device';
+            line.append(remove);
+          }
+          group.append(line);
+        }
+        nodes.push(group);
+      }
+      body.replaceChildren(...nodes);
+    }
+    details.addEventListener('toggle', () => { if (details.open && !loaded) { loaded = true; void load(); } });
+    return details;
+  }
+  function render() {
+    const rows = (pages?.() ?? []).filter(p => p?.id);
+    list.replaceChildren(...(rows.length ? rows.map(pageRow) : [h('p.ds-muted', { style: 'margin:0' }, 'No pages yet.')]));
+  }
+  render();
+  return { refresh: render, close() { section.remove(); } };
+}
+
+/**
+ * Governance of Home (and of any page log whose owner extensions it calls): roles by default, or
+ * "require N of M approvers", and the proposals waiting for endorsement.
+ */
+export function mountGovernance(session, { root, organization = false, document: doc = globalThis.document } = {}) {
+  const h = dom(doc);
+  const section = h('section.ds-card', { 'aria-label': 'Approvals for access changes', dataset: { panel: 'governance' }, style: 'display:grid;gap:.6rem' });
+  const status = h('p', { role: 'status', style: 'margin:0' }, 'Checking…');
+  const proposals = h('div', { style: 'display:grid;gap:.5rem' });
+  const form = h('details', {}, h('summary', 'Require approval from several managers'));
+  const feedback = h('p', { role: 'alert', style: 'margin:0;font-size:.88rem' });
+  section.append(h('strong', 'Approvals for access changes'), status, proposals, form, feedback);
+  root.append(section);
+  const call = (name, ...args) => session.extensions.call(name, args);
+  let closed = false;
+  async function render() {
+    let state, admission;
+    try { [state, admission] = await Promise.all([call('governance.state'), call('admission.state')]); } catch (error) { status.textContent = accessFeedback(error); return; }
+    if (closed) return;
+    status.textContent = state.quorum
+      ? `${state.quorum.threshold} of ${state.approvers.length} approvers must agree to change owners, administrators, approval rules and other access settings.${state.approver ? ' You are an approver.' : ''}`
+      : organization
+        ? 'Each manager (owner) acts alone. For an organization you can require several managers to approve access changes.'
+        : 'Each of your owner devices changes access alone.';
+    proposals.replaceChildren(...state.proposals.map(p => {
+      const row = h('div', { dataset: { proposal: p.proposalId }, style: 'padding:.5rem;border:1px solid var(--ds-line,#ddd);border-radius:10px;display:grid;gap:.35rem' },
+        h('span', p.summary.join('; ')), h('small.ds-muted', `${p.endorsements} of ${p.threshold} approvals`));
+      const tech = h('details', {}, h('summary', 'Technical details'), h('pre', { style: 'white-space:pre-wrap;font-size:.75rem' }, JSON.stringify(p.assertions, null, 2)));
+      const acts = h('div', { style: 'display:flex;gap:.45rem;flex-wrap:wrap' });
+      if (state.approver && !p.endorsed) acts.append(button(h, 'Approve', async () => { try { await call('governance.endorse', p.proposalId); } catch (error) { feedback.textContent = accessFeedback(error); } await render(); }));
+      if (p.mine) acts.append(button(h, 'Withdraw', async () => { try { await call('governance.withdraw', p.proposalId); } catch (error) { feedback.textContent = accessFeedback(error); } await render(); }, '.secondary'));
+      row.append(acts, tech);
+      return row;
+    }));
+    // The form: N of the chosen accounts (people, not keyrings or agents)
+    const accounts = [...new Set((admission.members ?? []).filter(m => m.accountId && m.subject === 'device' && m.administrator).map(m => m.accountId))].sort();
+    const picks = accounts.map(id => {
+      const box = h('input', { type: 'checkbox', value: id, checked: state.quorum ? state.approvers.includes(`account:${id}`) : true });
+      return { id, box, label: h('label', { style: 'display:block' }, box, ` ${id}`) };
+    });
+    const count = h('input.ds-input', { type: 'number', min: '1', max: String(Math.max(1, accounts.length)), value: String(state.quorum?.threshold ?? Math.min(2, Math.max(1, accounts.length))), 'aria-label': 'Approvals needed' });
+    const apply = button(h, 'Require these approvals', async () => {
+      const chosen = picks.filter(p => p.box.checked).map(p => p.id);
+      try {
+        const result = await call('governance.setQuorum', { threshold: Number(count.value), roles: [], accounts: chosen });
+        feedback.textContent = result.proposed ? 'Proposed: other approvers can endorse the change here.' : 'Saved.';
+      } catch (error) { feedback.textContent = accessFeedback(error); }
+      await render();
+    });
+    const lift = state.quorum ? button(h, 'Let each manager act alone', async () => {
+      try {
+        const result = await call('governance.setQuorum', null);
+        feedback.textContent = result.proposed ? 'Proposed: other approvers can endorse the change here.' : 'Saved.';
+      } catch (error) { feedback.textContent = accessFeedback(error); }
+      await render();
+    }, '.secondary') : null;
+    form.replaceChildren(form.firstChild,
+      h('p.ds-muted', { style: 'margin:.4rem 0' }, 'Approvers are accounts. A change waits until enough of them approve it here; reading pages is not affected.'),
+      accounts.length ? h('fieldset', {}, h('legend', 'Approvers'), ...picks.map(p => p.label)) : h('p.ds-muted', 'Add your managers to Home first: each signs in on Home once.'),
+      h('label', { style: 'display:grid;gap:.3rem;margin:.4rem 0' }, 'Approvals needed', count),
+      h('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, state.canManage || state.approver ? apply : null, (state.canManage || state.approver) ? lift : null));
+  }
+  void render();
+  return { refresh: render, close() { closed = true; section.remove(); } };
+}
