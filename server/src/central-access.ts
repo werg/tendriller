@@ -13,18 +13,9 @@
 // turning paranoid mode on) rotates the page keys, and the host forgets the secret as soon as it
 // sees the removal. The secret never leaves this object: not in a response, a log line or telemetry.
 
-import { openGroupLockbox } from '@chronolog/peer-session';
-import {
-  createLogIdentity,
-  groupAdmits,
-  sealGroupLockbox,
-  signHostRequest,
-  type LogPrincipalIdentity,
-} from '@chronolog/peer-session/log-service';
-import { deriveKeyringSeeds } from '../../contract/keyring.mjs';
 import { HttpError, json, readJson } from './http';
 import { requireWritesOpen } from './service-state';
-import { logServiceHost, pageLogId } from './log-service';
+import { deliverKeyringKeys, keyringPublicKeys, logServiceHost, pageLogId } from './log-service';
 import type { Tendril } from './tendril';
 
 /** The account a central-access keyring is admitted under. */
@@ -34,9 +25,6 @@ export const CENTRAL_KEYRING_ROLE = 'key-courier';
 
 const RECORD_KEY = 'central_access';
 const HEX = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-const BYTES = (hex: string) => Uint8Array.from(hex.match(/../gu) ?? [], b => parseInt(b, 16));
-/** Lockboxes looked at in one delivery run at most: a run never holds the object for long. */
-const DELIVERY_CHECKS_MAX = 2048;
 
 interface CentralRecord {
   /** `off`: the owner turned it off (or removed its keyring); no record means on (the default). */
@@ -49,15 +37,6 @@ interface CentralRecord {
 }
 
 const record = (t: Tendril): CentralRecord | null => t.db.get<CentralRecord | null>(RECORD_KEY, null);
-
-async function keyringIdentity(secretHex: string, logId: string): Promise<LogPrincipalIdentity> {
-  const secret = BYTES(secretHex);
-  try {
-    const { signingSeed, wrapSeed } = await deriveKeyringSeeds(secret, logId);
-    try { return createLogIdentity({ signingSeed, wrapSeed, accountId: CENTRAL_KEYRING_ACCOUNT }); } finally { signingSeed.fill(0); wrapSeed.fill(0); }
-  } finally { secret.fill(0); }
-}
-const wipe = (identity: LogPrincipalIdentity) => { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
 
 /** Whether the page log can carry central access: it has key groups and trusts the host's sign-ins. */
 async function eligibility(t: Tendril): Promise<{ logId: string; private: boolean; paranoid: boolean } | null> {
@@ -77,12 +56,10 @@ export async function centralAccessOffer(t: Tendril): Promise<{ keyring: string;
   if (!at || !at.private || at.paranoid || current?.state === 'off') return null;
   if (current?.secret && current.logId === at.logId && current.keyring && current.wrapKey) return { keyring: current.keyring, wrapKey: current.wrapKey };
   const secret = HEX(crypto.getRandomValues(new Uint8Array(32)));
-  const identity = await keyringIdentity(secret, at.logId);
-  try {
-    const next: CentralRecord = { state: 'on', logId: at.logId, secret, keyring: identity.publicKeyHex, wrapKey: HEX(identity.wrapPublicKey) };
-    t.db.set(RECORD_KEY, next);
-    return { keyring: next.keyring!, wrapKey: next.wrapKey! };
-  } finally { wipe(identity); }
+  const keys = await keyringPublicKeys(secret, at.logId);
+  const next: CentralRecord = { state: 'on', logId: at.logId, secret, keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex };
+  t.db.set(RECORD_KEY, next);
+  return { keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex };
 }
 
 /** Central access as the owner sees it: on, off or unavailable (and why), and whether its keyring is on the log. */
@@ -140,67 +117,18 @@ export function scheduleCentralDelivery(t: Tendril): void {
 }
 
 /**
- * As the page's central keyring: seal each key group epoch it holds to every current member device
- * of a signed-in account (keyrings aside) that the group's policy admits and that has no lockbox for
- * it yet. A writer in a hidden-sender group's current epoch needs a pseudonym, which an
- * administrator's device lists with its lockbox: those wait for one. Returns the lockboxes stored.
+ * As the page's central keyring: seal the page keys to every member device that lacks them and
+ * that each group's policy admits (log-service.ts `deliverKeyringKeys`): devices of signed-in
+ * accounts, and devices that joined with an open role, so a private page open to anyone with its
+ * link reads without an owner online. Never on a paranoid page. Returns the lockboxes stored.
  */
 export async function deliverCentralKeys(t: Tendril): Promise<number> {
   const current = record(t);
   const logId = pageLogId(t);
   if (!current?.secret || current.state !== 'on' || logId === null || current.logId !== logId) return 0;
-  const service = logServiceHost(t).service;
-  const regs = await service.authorityRegisters(logId);
+  const regs = await logServiceHost(t).service.authorityRegisters(logId);
   if (regs.admissionMode === 'approval' || regs.roles.get(current.keyring!) !== CENTRAL_KEYRING_ROLE || regs.revoked.has(current.keyring!)) return 0;
-  const genesis = await service.genesisOf(logId);
-  const keyring = await keyringIdentity(current.secret, logId);
-  try {
-    const hardened = (genesis as { trustAxes?: { metadata?: string } }).trustAxes?.metadata === 'hardened';
-    const sign = <B>(action: 'fetch_lockbox' | 'store_lockboxes', body: B) =>
-      signHostRequest({ action, logId, body, issuedAtMs: t.now(), signer: keyring });
-    const fetchBox = (group: string, epoch: number, recipientHex: string) =>
-      service.fetchLockbox(logId, group, epoch, recipientHex, hardened ? { reader: sign('fetch_lockbox', { group, epoch, recipientHex }) } : undefined);
-    const devices = new Set<string>();
-    for (const pk of new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys()])) {
-      if (pk === keyring.publicKeyHex || regs.revoked.has(pk) || !regs.wrapKeys.has(pk)) continue;
-      const account = regs.accounts.get(pk) ?? regs.settledJoins.get(pk);
-      if (account === undefined || account.startsWith('keyring:')) continue;
-      devices.add(pk);
-    }
-    const lockboxes = [];
-    let checks = 0;
-    for (const [group, g] of regs.groups) {
-      const recipients = [...devices].filter(pk => groupAdmits(regs, genesis, group, pk));
-      if (!recipients.length) continue;
-      for (let epoch = 1; epoch <= g.currentEpoch; epoch++) {
-        const commitment = g.commitments.get(epoch);
-        const hidden = epoch === g.currentEpoch && (g.pseudonyms.get(epoch)?.size ?? 0) > 0;
-        const missing: string[] = [];
-        for (const pk of recipients) {
-          if (++checks > DELIVERY_CHECKS_MAX) break;
-          if (hidden && regs.roles.get(pk) !== 'reader') continue;
-          if ((await fetchBox(group, epoch, pk)) === null) missing.push(pk);
-        }
-        if (!missing.length || commitment === undefined) continue;
-        const own = await fetchBox(group, epoch, keyring.publicKeyHex);
-        if (own === null || own.keyCommitment !== commitment) continue;
-        let epochKey: Uint8Array;
-        try { ({ epochKey } = await openGroupLockbox({ logId, lockbox: own, identity: keyring })); } catch { continue; }
-        try {
-          for (const pk of missing) {
-            lockboxes.push(await sealGroupLockbox({
-              logId, group, epoch, epochKey, recipientPublicKeyHex: pk, recipientWrapPublicKey: BYTES(regs.wrapKeys.get(pk)!),
-            }));
-          }
-        } finally { epochKey.fill(0); }
-      }
-    }
-    for (let i = 0; i < lockboxes.length; i += 64) {
-      const res = await service.storeLockboxes(logId, sign('store_lockboxes', { lockboxes: lockboxes.slice(i, i + 64) }));
-      if (!res.ok) throw new Error(`central access delivery refused: ${res.reason}`);
-    }
-    return lockboxes.length;
-  } finally { wipe(keyring); }
+  return deliverKeyringKeys(t, current.secret, CENTRAL_KEYRING_ACCOUNT);
 }
 
 /**

@@ -36,7 +36,7 @@ import { checkSubdomainAvailability, isSemanticPageSubdomain, setPageSubdomain, 
 import type { Tendril } from './tendril';
 import { pageOriginForHost, publicBase } from './urls';
 import { isAllowedPageHost } from './hostnames';
-import { LOG_SERVICE_MAX_BODY_BYTES } from '@chronolog/peer-session/log-service';
+import { HOME_PROXY_MAX_BODY_BYTES } from './log-service';
 
 const HEADERS = { 'Cache-Control': 'private, no-store' };
 const TENDRIL_ID_RE = /^[a-z2-7]{12}$/u;
@@ -475,7 +475,7 @@ export async function handleHomeAccountRequest(
       .bind(logMatch[1], accountId).first();
     if (!owned) throw new HttpError(404, 'not_found', 'Page not found.');
     const body = m === 'GET' || m === 'HEAD' ? undefined : await req.arrayBuffer();
-    if (body && body.byteLength > LOG_SERVICE_MAX_BODY_BYTES) throw new HttpError(413, 'too_large', 'Request too large');
+    if (body && body.byteLength > HOME_PROXY_MAX_BODY_BYTES) throw new HttpError(413, 'too_large', 'Request too large');
     const res = await t.env.TENDRIL.get(t.env.TENDRIL.idFromName(logMatch[1])).fetch(new Request(`https://tendril.internal/account/log/${logMatch[2]}`, {
       method: m,
       headers: { 'Content-Type': req.headers.get('Content-Type') ?? 'application/json', 'x-account-id': accountId },
