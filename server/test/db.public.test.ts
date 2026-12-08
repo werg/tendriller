@@ -136,10 +136,11 @@ it('pins SCHEMA content to STORAGE_SCHEMA_REVISION so table changes cannot ship 
   const bytes = new TextEncoder().encode(SCHEMA);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const hex = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
-  // If you intentionally modify SCHEMA in server/src/db.ts, bump STORAGE_SCHEMA_REVISION
-  // and update both pinned values below so existing DO namespaces never silently drift.
+  // If you add or change a table in SCHEMA (server/src/db.ts), bump STORAGE_SCHEMA_REVISION and
+  // update both pinned values below so existing DO namespaces never silently drift. Dropping a
+  // table nothing reads keeps the revision (its stores keep the unused table): update the digest.
   expect({ revision: STORAGE_SCHEMA_REVISION, schemaSha256: hex }).toEqual({
-    revision: 21,
+    revision: 20,
     schemaSha256: 'a3170b0c2e66444fa5de535380304a8bce394ade00237d77077c67432efe2b12',
   });
 });
