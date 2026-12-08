@@ -129,6 +129,22 @@ export function mirroredAgents(t: Tendril): string[] {
 }
 
 /**
+ * The page's granted agents as page-log accounts (`agent:<id>`) with the role their scopes give
+ * them: an agent that may manage the page (`host:manage`) is an admin; any other is a key
+ * courier, which writes and delivers page keys to new members when no person's device is online,
+ * but cannot rebind topics, admit or remove members, or publish releases.
+ */
+export function agentLogAccounts(t: Tendril, prefix: string): { accountId: string; role: 'admin' | 'key-courier' }[] {
+  return t.db.all<{ agent_id: string; scopes: string }>('SELECT agent_id, scopes FROM agent_grants ORDER BY agent_id')
+    .map(row => {
+      let scopes: unknown = [];
+      try { scopes = JSON.parse(row.scopes); } catch { /* no scopes */ }
+      const manage = Array.isArray(scopes) && scopes.includes('host:manage');
+      return { accountId: `${prefix}${row.agent_id}`, role: manage ? 'admin' as const : 'key-courier' as const };
+    });
+}
+
+/**
  * The page's hosted MCP connections as page-log accounts (`mcp:<grant>`) with the role their
  * capabilities give them, for an admin device to keep their log roles in step.
  */

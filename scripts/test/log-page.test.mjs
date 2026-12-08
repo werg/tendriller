@@ -54,6 +54,8 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
   let logId = null;
   const agents = new Set();
+  // Agents granted `host:manage`: the host names them admins, every other agent a key courier
+  const managers = new Set();
   // Email bindings of invites, and the invite a guest account came through (the service's invite route)
   const emailBindings = new Map();
   const invitedGuests = new Map();
@@ -64,7 +66,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
       return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
-        ...(account === owner ? { agents: [...agents], homeInbox } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
+        ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'key-courier' })), homeInbox } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
     }
     if (url.pathname === '/_tendril/log/home-seal') {
       if (request.method === 'GET') return Response.json({ seal: homeSeal });
@@ -105,7 +107,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       return result;
     },
   });
-  return { fetchAs, agents, agentRoutes, emailBindings, invitedGuests, serviceStore, claim: account => { claimedBy = account; }, get logId() { return logId; },
+  return { fetchAs, agents, managers, agentRoutes, emailBindings, invitedGuests, serviceStore, claim: account => { claimedBy = account; }, get logId() { return logId; },
     setHomeInbox: key => { homeInbox = key; }, get homeSeal() { return homeSeal; } };
 }
 
@@ -269,10 +271,11 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   for (const s of [guest, owner, agent]) await s.app.close();
 });
 
-test('a granted agent is an admin on the log and delivers the page key while the owner is away', { timeout: 120_000 }, async () => {
+test('an agent granted host:manage is an admin on the log and delivers the page key while the owner is away', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const sqliteDriver = await createSqliteCasDriver();
   host.agents.add('agent:a1');
+  host.managers.add('agent:a1');
   const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
   await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the agent' } })).finalized();
   // The agent joins with its own identity, attested as its agent account
@@ -326,7 +329,15 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
   assert.ok(owner.app.isAdministrator(), 'the claiming account is the owner');
   assert.deepEqual(owner.app.topic('notes').map(n => n.text), ['prepared by the agent']);
   stopRoles();
-  for (const s of [agent, owner]) await s.app.close();
+  // Withdrawing the grant of the agent that created the log never keeps the owner's page from
+  // opening (only the creator may remove the creator)
+  host.agents.delete('agent:a1');
+  const reopened = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:claimer', { role: 'owner' }), sqliteDriver, syncIntervalMs: 0 });
+  // The owner's other device keys the new one
+  await owner.app.sync();
+  await reopened.app.sync();
+  assert.deepEqual(reopened.app.topic('notes').map(n => n.text), ['prepared by the agent']);
+  for (const s of [agent, owner, reopened]) await s.app.close();
 });
 
 test('passkey unlock: a keyring the owner set up opens the page on a new device of the account with nobody online', { timeout: 120_000 }, async () => {
@@ -779,4 +790,20 @@ test('paranoid mode: a signed-in device waits until an administrator approves it
   assert.equal(laptop.app.isWriter(), true);
   assert.equal(laptop.app.can('admit'), false);
   for (const s of [first, phone, guest, laptop]) await s.app.close();
+});
+
+test('an agent granted without host:manage is a key courier: it writes and delivers keys, never admits or binds', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  host.agents.add('agent:courier');
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), sqliteDriver, syncIntervalMs: 0,
+    identity: createLogIdentity(), ...host.agentRoutes('courier') });
+  const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  await roles.app.sync();
+  await agent.app.sync();
+  assert.equal(owner.app.session.authority?.latest().registers.accountRoles.get('agent:courier') ?? roles.app.session.authority?.latest().registers.accountRoles.get('agent:courier'), 'key-courier');
+  assert.ok(agent.app.can('write') && agent.app.can('deliver_keys'));
+  assert.ok(!agent.app.can('admit') && !agent.app.can('bind'));
+  for (const s of [agent, owner, roles]) await s.app.close();
 });
