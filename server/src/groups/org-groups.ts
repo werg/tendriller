@@ -2,9 +2,11 @@ import { readSocketAttachment } from '../socket-state';
 /**
  * GitHub Organization/Team & Google Workspace Domain identity tie-ins and org offboarding.
  *
- * A page's org-group admission rules are read from its `onlog_group_rules` meta and D1
- * `page_group_rules`. The page log keeps no org-group admission rules, so nothing writes them
- * now: on a page log these rules are empty and departures find no page to act on.
+ * A page's org-group rules are the page log's `org_group_role` rules (set by an administrator,
+ * `app.setOrgGroupRole`), mirrored into `onlog_group_rules` as the log settles them. An account's
+ * verified groups reach the log inside its join attestation (`/log/attest`), so a member of a
+ * ruled group joins with the rule's role; when the account leaves the group, signed departures ask
+ * administrators to remove its devices.
  */
 import { signRecord, type Signed } from '../host-attestation';
 import { requireHostAttestationIdentity } from '../host-attestation';
@@ -183,7 +185,7 @@ export async function accountVerifiedGroups(env: Env, accountId: string, now = D
   return rows.results.map(r => r.group_id);
 }
 
-/** The page's org-group admission rules (`onlog_group_rules`; empty on a page log). */
+/** The page's org-group rules, as the page log settled them (`onlog_group_rules`). */
 export function readPageGroupRules(t: Tendril): readonly PageGroupRule[] {
   return t.db.get<PageGroupRule[] | null>('onlog_group_rules', null) ?? [];
 }

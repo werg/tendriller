@@ -10,6 +10,7 @@ import {
   createLogServiceHandler,
   createSqlLogStorage,
   decodeLogWire,
+  effectiveRole,
   encodeLogWire,
   LOG_SERVICE_MAX_BODY_BYTES,
   LOG_SERVICE_METHODS,
@@ -34,6 +35,10 @@ import type { Tendril } from './tendril';
 import type { LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
 import { admitPageTraffic } from './traffic-budget';
+import { accountVerifiedGroups, GROUP_ID_RE, type GroupRole, type PageGroupRule } from './groups/org-groups';
+
+/** Organization groups one join attestation names at most (Chronolog's `MAX_ATTESTED_GROUPS`). */
+const ATTESTED_GROUPS_MAX = 64;
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
 import { agentLogAccounts, hostedLogAccounts } from './agent-grants';
 import { handleDefinition } from './log-definition';
@@ -303,16 +308,11 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
   for (const name of new Set([...regs.releases.keys(), ...policies.keys(), ...served])) branches[name] = policies.has(name) ? { policy: policies.get(name) } : {};
   const routes: Record<string, string> = {};
   for (const [key, branch] of regs.routes) if (key !== 'default') routes[key] = branch;
+  const genesis = await logServiceHost(tendril).service.genesisOf(pageLogId(tendril)!);
   const accountOf = (key: string): string | undefined => regs.accounts.get(key) ?? regs.settledJoins.get(key);
-  const roleOf = (key: string): string | undefined => {
-    if (regs.revoked.has(key)) return undefined;
-    const direct = regs.roles.get(key) ?? regs.openJoins.get(key);
-    if (direct !== undefined) return direct;
-    const account = regs.settledJoins.get(key);
-    const role = account === undefined ? undefined : regs.accountRoles.get(account);
-    return role === 'owner' ? (regs.ownerGrant ?? 'owner') : role;
-  };
-  const isMember = (key: string) => !regs.revoked.has(key) && (regs.roles.has(key) || regs.openJoins.has(key) || regs.settledJoins.has(key));
+  // The log's own role view: open joins only while their role is open, org group rules, the owner grant
+  const roleOf = (key: string): string | undefined => (regs.revoked.has(key) ? undefined : effectiveRole(regs, genesis, key) ?? undefined);
+  const isMember = (key: string) => roleOf(key) !== undefined;
   const record = (key: string) => {
     const role = roleOf(key), accountId = accountOf(key);
     return { publicKey: key, administrator: role === 'owner' || role === 'admin', ...(accountId ? { attested: { accountId } } : {}) };
@@ -342,6 +342,33 @@ interface MemberRegisters {
  * Keep `member_account_ids` (read by `accountIsPageMember`) equal to the signed-in accounts that
  * hold a current device on the page log: the account's host access by the page's plain URL.
  */
+/**
+ * Keep the page's `open_readers` / `open_writers` settings (and the account index's
+ * `open_readers`, which serves the page's public assets) equal to the log's open roles.
+ */
+function noteOpenRoles(tendril: Tendril, openRoles: readonly string[]): void {
+  const readers = openRoles.includes('reader'), writers = openRoles.includes('writer');
+  if (tendril.db.get<boolean>('open_writers', false) !== writers) tendril.db.set('open_writers', writers);
+  if (tendril.db.get<boolean>('open_readers', false) === readers) return;
+  tendril.db.set('open_readers', readers);
+  tendril.ctx.waitUntil(tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers = ? WHERE id = ?').bind(readers ? 1 : 0, tendril.tid).run()
+    .then(() => undefined, () => undefined));
+}
+
+/**
+ * Keep the page's org group rules (`onlog_group_rules`, read by host access and org departures)
+ * equal to the log's `org_group_role` rules.
+ */
+function noteOrgGroupRules(tendril: Tendril, rules: ReadonlyMap<string, string>): void {
+  const next: PageGroupRule[] = [...rules].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([group, role]) => ({
+    ruleId: group.replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+/u, '').slice(0, 64) || 'group',
+    group,
+    // A key courier is a writer that also delivers keys: the host serves it as a writer
+    role: (role === 'key-courier' ? 'writer' : role) as GroupRole,
+  }));
+  if (JSON.stringify(next) !== JSON.stringify(tendril.db.get<PageGroupRule[] | null>('onlog_group_rules', null) ?? [])) tendril.db.set('onlog_group_rules', next);
+}
+
 function noteMemberAccounts(tendril: Tendril, regs: MemberRegisters): void {
   const accounts = new Set<string>();
   for (const key of new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys()])) {
@@ -529,6 +556,8 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       if (logId !== tendril.db.get<string | null>(LOG_KEY, null)) return;
       noteLogAuthorityChange(tendril, change.before.releases, change.after.releases);
       noteMemberAccounts(tendril, change.after);
+      noteOpenRoles(tendril, change.after.openRoles);
+      noteOrgGroupRules(tendril, change.after.orgGroupRoles);
     };
     hosts.set(tendril, host);
   }
@@ -691,10 +720,14 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     }
     if (logId === null) throw new HttpError(404, 'not_found', 'This page has no log yet');
     const host = logServiceHost(tendril);
+    // The account's verified organization groups ride along: the log's org group rules read them
+    const groups = (await accountVerifiedGroups(tendril.env, principal.accountId).catch(() => [] as string[]))
+      .filter(group => GROUP_ID_RE.test(group)).sort().slice(0, ATTESTED_GROUPS_MAX);
     return json(host.service.issueJoinAttestation(logId, {
       deviceHex: body.deviceHex,
       accountId: principal.accountId,
       issuedAtMs: tendril.now(),
+      groups,
     }));
   }
 

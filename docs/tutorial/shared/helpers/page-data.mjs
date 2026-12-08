@@ -7,7 +7,7 @@ import { openNativePage } from '../native-page.mjs';
 
 // Genesis settings of the old page session that the page log does not take yet. A page that
 // names one is refused rather than created without it (see docs/design/CUTOVER.md).
-const UNPORTED = ['agentGrant', 'authority', 'homeGovernance', 'runtime', 'interpretation',
+const UNPORTED = ['agentGrant', 'homeGovernance', 'runtime', 'interpretation',
   'executionEnvironment', 'consensus', 'admissionSchedule', 'seals', 'signalPolicy', 'minClientVersion', 'fuel'];
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
 const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owner', writer: 'writer', reader: 'reader' };
@@ -17,12 +17,19 @@ export async function initializePageData(context, { imports, topics, browserFirs
   const groups = givenGroups?.declarations ?? givenGroups ?? null;
   const declaredLabels = Object.keys(groups ?? {});
   const named = UNPORTED.filter(name => settings[name] !== undefined && settings[name] !== null);
+  // `--authority open`: the log's open roles (anyone with the link reads, writes, or both). The
+  // page log has no multisig authority: its administrators are its owners and admins
+  const { authority } = settings;
+  if (authority !== undefined && authority !== null && authority.mode !== 'open') named.push('authority');
   if (named.length) {
     throw Object.assign(Error(`The page log does not take ${named.join(', ')} yet; initialize without ${named.length === 1 ? 'it' : 'them'}.`), { code: 'page_setting_unported', settings: named });
   }
   const grantRole = ownerGrant === undefined || ownerGrant === null ? null : OWNER_GRANT_ROLES[ownerGrant];
   if (grantRole === undefined) throw Object.assign(Error('--owner-grant takes admin, writer or reader.'), { code: 'page_setting_invalid' });
-  if (browserFirst && (paranoid || grantRole)) {
+  const openRoles = authority?.mode === 'open'
+    ? [...(authority.openRead !== false ? ['reader'] : []), ...(authority.openWrite !== false ? ['writer'] : [])]
+    : null;
+  if (browserFirst && (paranoid || grantRole || openRoles)) {
     // The owner's first browser creates a browser-first log: set these once it exists
     throw Object.assign(Error('A browser-first page takes paranoid mode and the owner grant after its first open: run `tendril page paranoid <slug> on` or `tendril page owner-grant <slug> <role>` then.'), { code: 'page_setting_browser_first' });
   }
@@ -48,6 +55,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
       // The agent created the log, so it holds the owner role these settings need
       if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
       if (grantRole && owner.app.ownerGrant !== grantRole) await owner.app.setOwnerGrant(grantRole);
+      if (openRoles && JSON.stringify([...owner.app.openRoles].sort()) !== JSON.stringify(openRoles.sort())) await owner.app.setOpenRoles(openRoles);
       dataInitialized = true;
     } finally {
       await owner.close();
