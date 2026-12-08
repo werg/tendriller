@@ -384,11 +384,40 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
   const bindings = bindingExtensions(app);
   const groups = groupExtensions(app);
   const source = sourceExtensions(app);
+  const content = contentExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   return {
-    methods: { ...admission.methods, ...bindings.methods, ...groups.methods, ...source.methods, 'app.definition': () => plain },
-    access: { ...admission.access, ...bindings.access, ...groups.access, ...source.access, 'app.definition': 'read' },
+    methods: { ...admission.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, 'app.definition': () => plain },
+    access: { ...admission.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, 'app.definition': 'read' },
     subscribe: admission.subscribe,
+  };
+}
+
+/**
+ * Where content this device put stands on the page log (`content.*`): a put stores it here and
+ * on the log service, retried on every sync (`app.content.unpublished` counts what has not
+ * arrived). `content.status(target)` answers `available` (held here, nothing waiting),
+ * `saved-locally` (held here, uploads still waiting), `storage-full` or `access-required` (the
+ * last sync was refused for that reason), or `unconfirmed` (this device does not hold it).
+ * `content.retry()` syncs now; `content.release(target)` unpins it here. The log service keeps
+ * the log's content for as long as the log keeps it; there is no per-item lease to give back.
+ */
+export function contentExtensions(app) {
+  const status = async target => {
+    if (!(await app.content.has(target).catch(() => false))) return 'unconfirmed';
+    if (app.content.unpublished === 0) return 'available';
+    const error = String(app.status?.syncError ?? '');
+    if (/quota|storage[_ -]?full|insufficient_storage|\b507\b/iu.test(error)) return 'storage-full';
+    if (!app.status?.canAuthor || /forbidden|not_member|\b403\b/iu.test(error)) return 'access-required';
+    return 'saved-locally';
+  };
+  return {
+    methods: {
+      'content.status': status,
+      'content.retry': async target => { await app.sync().catch(() => {}); return target === undefined ? null : status(target); },
+      'content.release': async target => { await app.content.unpin(target); return true; },
+    },
+    access: { 'content.status': 'read', 'content.retry': 'write', 'content.release': 'write' },
   };
 }
 

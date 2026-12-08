@@ -1,5 +1,7 @@
-// Unified lazy-pull P2P media & attachment helper over Chronolog `session.content`.
-// Private attachments retain ciphertext on the blind mirror. Bytes are pulled on demand.
+// Media and attachments on the page log, over the session's `content`. A put stores the bytes on
+// this device and on the page's log service (private content as ciphertext), retried on every
+// sync; reads come from this device first, then the log service. Where an item stands comes from
+// the page owner's `content.*` extensions (`contentExtensions` in `@tendriller/core/log-admission`).
 
 const HEX_SHA256 = /^[0-9a-f]{64}$/u;
 
@@ -20,8 +22,8 @@ async function normalizeInputBytes(input, fallbackType = 'application/octet-stre
 }
 
 /**
- * Store media bytes via Chronolog's unified lazy-pull content pipe (`session.content.put`).
- * Returns a compact JSON-serializable `MediaRef` safe to store in `chronolog-db` or CRDT state.
+ * Store media bytes on the page log (`session.content.put`): on this device now, on the log
+ * service at the next sync. Returns a compact JSON-serializable `MediaRef` safe to keep in app state.
  */
 export async function putMedia(session, input, {
   visibility,
@@ -30,94 +32,75 @@ export async function putMedia(session, input, {
   name,
   pin = false,
   group,
-  durability = 'mirrored',
   signal,
 } = {}) {
   if (typeof session?.content?.put !== 'function') {
-    throw Object.assign(new Error('Session does not expose unified session.content.put'), { code: 'CONTENT_UNSUPPORTED' });
+    throw Object.assign(new Error('Session does not expose session.content.put'), { code: 'CONTENT_UNSUPPORTED' });
   }
   const effectiveVisibility = visibility ?? (session?.genesis?.privateLog === false ? 'public' : 'private');
-  const attachmentId = effectiveVisibility === 'private' && durability === 'mirrored' && session.extensions
-    ? Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('')
-    : undefined;
-  const retention = attachmentId ? { durability, attachmentId } : { durability: 'peer-only' };
-  let ref, byteLength, effectiveType, effectiveName;
-  if (typeof Blob !== 'undefined' && input instanceof Blob && typeof input.stream === 'function' && effectiveVisibility === 'private' && !deduplicate) {
-    // Private, non-deduplicated content streams the Blob's chunks without holding the whole file
-    // (`totalBytes` is required; convergent `deduplicate` needs the whole bytes).
-    effectiveType = mediaType || input.type || 'application/octet-stream';
-    effectiveName = name ?? (typeof input.name === 'string' && input.name ? input.name : undefined);
-    byteLength = input.size;
-    ref = await session.content.put(input.stream(), {
-      ...retention, visibility: effectiveVisibility,
-      ...(group ? { group } : {}),
-      mediaType: effectiveType,
-      totalBytes: byteLength,
-      ...(signal ? { signal } : {}),
-    });
-  } else {
-    const normalized = await normalizeInputBytes(input, mediaType ?? 'application/octet-stream');
-    effectiveType = mediaType || normalized.mediaType || 'application/octet-stream';
-    effectiveName = name ?? normalized.name ?? undefined;
-    byteLength = normalized.bytes.byteLength;
-    ref = await session.content.put(normalized.bytes, {
-      ...retention, visibility: effectiveVisibility,
-      ...(group ? { group } : {}),
-      deduplicate,
-      mediaType: effectiveType,
-      ...(signal ? { signal } : {}),
-    });
-  }
+  const normalized = await normalizeInputBytes(input, mediaType ?? 'application/octet-stream');
+  const effectiveType = mediaType || normalized.mediaType || 'application/octet-stream';
+  const effectiveName = name ?? normalized.name ?? undefined;
+  const ref = await session.content.put(normalized.bytes, {
+    visibility: effectiveVisibility,
+    ...(group ? { group } : {}),
+    deduplicate,
+    mediaType: effectiveType,
+    ...(signal ? { signal } : {}),
+  });
   if (pin && typeof session.content.pin === 'function') {
     await session.content.pin(ref);
   }
   return Object.freeze({
-    ...(attachmentId ? { attachmentId } : {}),
     v: 1,
     visibility: effectiveVisibility,
     mediaType: effectiveType,
-    bytes: byteLength,
+    bytes: normalized.bytes.byteLength,
     ...(effectiveName ? { name: effectiveName } : {}),
     ref,
   });
 }
 
-/** Stream chunks of a `MediaRef`, `BlobReference`, or 64-hex SHA-256 hash without buffering the full payload in RAM. */
-export function readMediaStream(session, mediaRefOrTarget, options = {}) {
-  const target = mediaRefOrTarget && typeof mediaRefOrTarget === 'object' && mediaRefOrTarget.v === 1 && mediaRefOrTarget.ref
-    ? mediaRefOrTarget.ref
-    : mediaRefOrTarget;
-  return session.content.get(target, { ...options, stream: true });
+const targetOf = mediaRefOrTarget => (mediaRefOrTarget?.v === 1 && mediaRefOrTarget.ref ? mediaRefOrTarget.ref : mediaRefOrTarget);
+
+/**
+ * Where a `MediaRef` stands on the page log: `available`, `saved-locally` (upload waiting),
+ * `storage-full`, `access-required` or `unconfirmed` (the owner's `content.status`).
+ */
+export async function mediaStatus(session, mediaRefOrTarget) {
+  try { return await session.extensions.call('content.status', [targetOf(mediaRefOrTarget)]); }
+  catch { return 'unconfirmed'; }
+}
+
+/** Sync with the page log now, so waiting uploads go again; answers the item's new status. */
+export async function retryMedia(session, mediaRefOrTarget) {
+  return session.extensions.call('content.retry', [targetOf(mediaRefOrTarget)]);
+}
+
+/** Stop keeping a media item on this device (after the app removed its reference). */
+export async function releaseMedia(session, mediaRefOrTarget) {
+  return session.extensions.call('content.release', [targetOf(mediaRefOrTarget)]);
 }
 
 /** Pin a media reference in the local content cache so LRU pruning never evicts it (in-process sessions; attached owners keep their own cache policy). */
 export function pinMedia(session, mediaRefOrTarget) {
-  const target = mediaRefOrTarget?.v === 1 ? mediaRefOrTarget.ref : mediaRefOrTarget;
-  return session.content.pin(target);
+  return session.content.pin(targetOf(mediaRefOrTarget));
 }
 
 /** Unpin a previously pinned media reference. */
 export function unpinMedia(session, mediaRefOrTarget) {
-  const target = mediaRefOrTarget?.v === 1 ? mediaRefOrTarget.ref : mediaRefOrTarget;
-  return session.content.unpin(target);
-}
-
-/** Prune unpinned local content cache entries down to `maxBytes`. */
-export function pruneMediaCache(session, options) {
-  return session.content.pruneCache(options);
+  return session.content.unpin(targetOf(mediaRefOrTarget));
 }
 
 /**
  * Resolve a `MediaRef`, raw `BlobReference`, or 64-hex SHA-256 hash into verified bytes,
- * reading from local cache first and lazily pulling chunks from connected P2P peers on miss.
+ * from this device first and from the page's log service on a miss.
  */
 export async function getMediaBytes(session, mediaRefOrTarget, { signal, cache = true } = {}) {
   if (typeof session?.content?.get !== 'function') {
     throw Object.assign(new Error('Session does not expose unified session.content.get'), { code: 'CONTENT_UNSUPPORTED' });
   }
-  const target = mediaRefOrTarget && typeof mediaRefOrTarget === 'object' && mediaRefOrTarget.v === 1 && mediaRefOrTarget.ref
-    ? mediaRefOrTarget.ref
-    : mediaRefOrTarget;
+  const target = targetOf(mediaRefOrTarget);
   if (!target || (typeof target === 'string' && !HEX_SHA256.test(target))) {
     throw Object.assign(new Error('Invalid media reference or SHA-256 hash'), { code: 'MEDIA_REF_INVALID' });
   }
@@ -249,27 +232,25 @@ export function mountMediaGallery({
       const title = document.createElement('strong');
       title.textContent = ref.name || mediaCacheKey(ref).slice(0, 16);
       const meta = document.createElement('small');
-      meta.textContent = ` · ${ref.visibility === 'private' ? 'Encrypted P2P' : 'Public P2P'} · ${Math.ceil((ref.bytes ?? 0) / 1024)} KiB`;
-      if (ref.attachmentId) {
+      meta.textContent = ` · ${ref.visibility === 'private' ? 'Encrypted' : 'Public'} · ${Math.ceil((ref.bytes ?? 0) / 1024)} KiB`;
+      {
         const size = Math.ceil((ref.bytes ?? 0) / 1024);
-        const label = { 'storage-full': 'Page storage is full · saved on this device', 'access-required': 'Upload needs write access · saved on this device', available: 'Ready for your other devices', 'saved-locally': 'Saved on this device · upload pending', unconfirmed: 'Availability unconfirmed', unretained: 'Released' };
+        const label = { 'storage-full': 'Page storage is full · saved on this device', 'access-required': 'Upload needs write access · saved on this device', available: 'Ready for your other devices', 'saved-locally': 'Saved on this device · upload pending', unconfirmed: 'Availability unconfirmed' };
         const retry = document.createElement('button');
         retry.type = 'button'; retry.textContent = 'Retry upload'; retry.hidden = true;
         retry.onclick = async () => {
           retry.disabled = true;
-          try { await session.extensions.call('attachments.retry', [ref.attachmentId]); await refresh(); }
+          try { await retryMedia(session, ref); await refresh(); }
           catch (error) { status.textContent = error.message; }
           finally { retry.disabled = false; }
         };
         card.append(retry);
         async function refresh(delay = 1000) {
-          let value;
-          try { value = await session.extensions.call('attachments.status', [ref.attachmentId]); }
-          catch { value = 'unconfirmed'; }
+          const value = await mediaStatus(session, ref);
           if (currentRevision !== revision) return;
           meta.textContent = ` · ${label[value] ?? label.unconfirmed} · ${size} KiB`;
           retry.hidden = value !== 'storage-full' && value !== 'access-required';
-          if (value === 'saved-locally' || value === 'unconfirmed' || !retry.hidden) {
+          if (value === 'saved-locally' || !retry.hidden) {
             const timer = setTimeout(() => {
               timers.delete(timer);
               void refresh(Math.min(60000, delay * 2));
@@ -288,7 +269,7 @@ export function mountMediaGallery({
         loadBtn.textContent = 'Loading…';
         try {
           const url = await cache.resolve(ref);
-          if (!url) { preview.textContent = 'Not currently cached locally or on connected peers.'; return; }
+          if (!url) { preview.textContent = 'Not on this device or the page host yet.'; return; }
           if (String(ref.mediaType ?? '').startsWith('image/')) {
             const img = document.createElement('img');
             img.src = url;
@@ -318,7 +299,7 @@ export function mountMediaGallery({
           rm.disabled = true;
           try {
             await onRemove(ref);
-            if (ref.attachmentId) await session.extensions.call('attachments.release', [ref.attachmentId]);
+            await releaseMedia(session, ref).catch(() => {});
           } catch (error) { status.textContent = error.message; }
           finally { rm.disabled = false; }
         };
