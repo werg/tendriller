@@ -480,4 +480,31 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(await pageInfo()).toMatchObject({ logId: null, deletedLogId: logId });
     await expect((await replica(owner, ownerStore)).restoreHost()).rejects.toThrow(/RESTORE_REFUSED/u);
   });
+  it('starts a page over with a new log when its owner gives up on a lost log no device holds', async () => {
+    const h = await create();
+    const owner = createLogIdentity({ accountId: h.account! });
+    const genesis = await createLog(client(h), {
+      creator: owner,
+      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' }],
+    });
+    const lost = genesis.logId;
+    await apiJson(h, 'POST', 'archive', undefined, 200);
+    const bulk = async (action: string) => ((await (await dashboard(h, '/api/account/pages/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ids: [h.id] }) })).json()) as any).results[0];
+    expect(await bulk('delete_host_data')).toMatchObject({ ok: true, lifecycle: 'host_data_deleted' });
+    expect(await bulk('restore')).toMatchObject({ ok: true, lifecycle: 'restoring' });
+    const pageInfo = async () => (await req(`${logBase(h)}/page`)).json() as Promise<{ logId: string | null; restoreLogId?: string; deletedLogId?: string }>;
+    expect(await pageInfo()).toMatchObject({ logId: null, restoreLogId: lost });
+    // No device holds it: the owner starts over (the dashboard's action, or the agent API's restore with start_over)
+    const started = await apiJson(h, 'POST', 'restore', { start_over: true }, 200);
+    expect(started).toMatchObject({ startedOver: true, abandonedLogId: lost, lifecycle: 'active' });
+    const info = await pageInfo();
+    expect(info.restoreLogId).toBeUndefined();
+    expect(info).toMatchObject({ logId: null, deletedLogId: lost });
+    // A new log opens; the lost one can no longer come back as this page's log
+    const fresh = await createLog(client(h), { creator: owner });
+    expect(fresh.logId).not.toBe(lost);
+    expect((await pageInfo()).logId).toBe(fresh.logId);
+    // Nothing left to start over
+    expect(await bulk('start_over')).toMatchObject({ ok: false, error: { code: 'nothing_to_start_over' } });
+  });
 });

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { describeApplication, exportSigningPrivateKey, hexToBytes } from '@chronolog/peer-session';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
-import { createLogIdentity, createSqliteCasDriver, decodeLogWire, encodeLogWire, serveLogApplication } from '@chronolog/peer-session/log-service';
+import { connectLogService, createLogIdentity, createSqliteCasDriver, decodeLogWire, encodeLogWire, serveLogApplication } from '@chronolog/peer-session/log-service';
 import { openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
@@ -40,6 +40,9 @@ function agentPageRoutes(context) {
     stateDefinition: body => host.request('/log/definition', { method: 'PUT', body }),
     inviteEmail: body => host.request('/log/invite-email', { method: 'POST', body }),
     homeSeal: async body => body === undefined ? (await host.request('/log/home-seal')).seal ?? null : (await host.request('/log/home-seal', { method: 'PUT', body }), null),
+    // The Home log whose list the page follows (`homeLogId` in log/page): a managing agent sets
+    // following up itself, so the page follows Home before the owner's browser opens it
+    homeSource: connectLogService(`${host.base}/log/home`, { fetch: (input, init) => host.fetch(input, init), webSocket: false }),
     async openLog(param) {
       const response = await host.fetch(`${host.base}/log/openLog`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]),

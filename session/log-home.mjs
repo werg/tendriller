@@ -16,7 +16,7 @@ import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
 import { HOME_KEYRING_ROLE, homeKeyringIdentity, openHomeSeal } from './log-home-keyring.mjs';
-import { PAGE_ROLE_OF, delegateToHome, homeDelegationGrants, readHomeDelegation, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
+import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, homeDelegationGrants, readHomeDelegation, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 
 const RECOVERY_ACCOUNT = 'keyring:recovery';
 
@@ -32,13 +32,18 @@ const RECOVERY_ACCOUNT = 'keyring:recovery';
  * out of every page that follows Home.
  */
 export function homeRoster(app, links = {}) {
-  const people = m => m.role && !String(m.accountId ?? '').startsWith('keyring:') && !String(m.accountId ?? '').startsWith('agent:');
+  const people = m => m.role && (m.accountId === undefined || m.accountId === null || PERSON_ACCOUNT(m.accountId));
   const byAccount = new Map();
   for (const m of app.members().filter(people)) {
     const key = m.accountId ?? `pk:${m.principalHex}`;
     const entry = byAccount.get(key) ?? { accountId: m.accountId ?? null, homeRole: m.role, devices: [] };
     entry.devices.push(m.principalHex);
     byAccount.set(key, entry);
+  }
+  // Home's owner accounts are listed with no Home device too: Home's own log names them (an owner
+  // account role, signed on Home's log by its administrators), so the host's word adds nothing
+  for (const [accountId, role] of app.session.authority?.latest().registers.accountRoles ?? []) {
+    if (role === 'owner' && PERSON_ACCOUNT(accountId) && !byAccount.has(accountId)) byAccount.set(accountId, { accountId, homeRole: 'owner', devices: [] });
   }
   const accounts = [...byAccount.values()].map(e => ({ ...e, pageRole: PAGE_ROLE_OF[e.homeRole] ?? null, devices: e.devices.sort() }))
     .sort((a, b) => (String(a.accountId ?? a.devices[0]) < String(b.accountId ?? b.devices[0]) ? -1 : 1));
@@ -309,7 +314,9 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId ?? null;
     const home = await governed(app, () => app.removeMember(publicKey));
     const accountGone = home.applied && accountId && !accountId.startsWith('keyring:') && accountId !== identity?.accountId
-      && !app.members().some(m => m.accountId === accountId && m.role);
+      && !app.members().some(m => m.accountId === accountId && m.role)
+      // An owner account of Home stays on its list with no device left (homeRoster)
+      && !homeRoster(app).accounts.some(a => a.accountId === accountId);
     const pendingAccess = [];
     const removedFrom = [];
     const followingHome = [];

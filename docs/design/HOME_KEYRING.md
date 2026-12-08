@@ -52,8 +52,9 @@ mode keeps none of what follows.
    keys, email-bound through the host when an address is given), and central access. A paranoid page
    has no keyring: Home lists its requests and sends the owner to the page.
 7. **Home's list is the source of truth.** `homeRoster` (`homeDevices.roster`) lists the people's
-   accounts on Home that hold a Home device, their Home role, the role it maps to on pages and their
-   Home devices, and the pages Home links. A device's key is its own on each page (each page keeps
+   accounts on Home that hold a Home device (and Home's owner accounts, which its log names, with
+   none), their Home role, the role it maps to on pages and their Home devices, and the pages Home
+   links. A device's key is its own on each page (each page keeps
    its identity in its own store), so the page side is by account. Home publishes that list as a
    Chronolog delegation view and each linked page follows it (**Access through Home**, below).
    Removing a device in Home (`admission.removeHomeDevice`) removes it from Home; once its account has
@@ -78,6 +79,13 @@ mode keeps none of what follows.
   through Home, and the device that created a page stays its owner. Keyrings, agents and devices
   without an account are not listed. The per-page override is the cap: a page follows Home up to
   `admin` by default, or lower (`homePages.follow(page, true, { maxRole })`).
+- **Who is on the list.** Every person's account holding a Home device, and Home's owner accounts
+  with no Home device (an `owner` account role on Home's own log, which Home's administrators signed;
+  for a Personal Home that is its owner). Nothing the host says adds anyone: an organization Home's
+  members by the host's team roster are not listed until they hold a Home device (or Home's log names
+  them), because the host's roster would then grant page roles that only attested identity, not an
+  on-log decision, backs; and Chronolog has no way to take an account role away again, so a roster
+  entry Home signed could never be dropped (needs a Chronolog `account_role` removal).
 - **Pages follow.** `linkPageToHome` (run by `openLogPage` on an administrator's device, given
   `homeLogId` in `log/page`) imports Home's view under `home` through the page's own host
   (`_tendril/log/home/*`, which forwards `genesisOf`, `readExportedView` and `takeoversOf` to Home's
@@ -85,29 +93,50 @@ mode keeps none of what follows.
   page's log checks every cut against Home's sequencer signature. Turned off from Home's sheet
   (`homePages.follow(page, false)`, or unlinking the page), the import stays declared and the page
   stays off: opening it again does not turn following back on.
+- **Team pages and agents.** A page a team owns follows the team's Home (`homeOfPage`: the team's
+  `home_tendril_id`; Home's object answers its team's pages), as a personal page follows its
+  owner's Personal Home. An agent that manages a page (`host:manage`, an administrator on its log)
+  is told Home's log in its `log/page` and reaches it through its page API (`log/home/<method>`), so
+  a page the agent opens follows Home at once, with no owner device. The host's central-access
+  keyring does not do this: it is a key courier (it cannot declare an import or a delegation, which
+  need `bind` and `admin`), and giving the host those roles would let it grant itself any role.
 - **No staleness bound.** The delegation sets no `maxStalenessMs`. Home publishes only when its list
   changes and no Home device stays online to republish, so any bound would lapse everyone's roles on
   a quiet Home. Removals travel by push instead: the host moves pages at once, members as they open.
-- **The host moves pages.** A following page subscribes with its owner's Personal Home object. After
-  Home publishes, Home's object tells each follower; the page's object reads Home's cut and relays it
-  as its central-access keyring (a member may relay a cut), so a removal reaches the page with no
+- **The host moves pages.** A following page subscribes with its Home's object. After Home
+  publishes, Home's object tells each follower; the page's object reads Home's cut and relays it as
+  its central-access keyring (a member may relay a cut), so a removal reaches the page with no
   device online. Paranoid pages and pages with central access off are moved by any member device as
   it opens (`followHomeDelegation`), and by an administrator's `refreshRoles`.
-- **What a dropped account loses.** Its delegated role goes with the next cut. A paranoid page's
-  listed account still waits for approval (paranoid trusts no host sign-in, `approval_scope:
-  every`), and a page that admits signed-in devices gives every attested device its default role; so
-  the host tracks the accounts a page's delegation listed and no longer lists (and that the page
-  names no other way: no account role, not the owner, no approved guest link). It stops serving them
-  on the page's log at once (`suspendedAccount`, as for a revoked agent), keeps them out of the
-  page's sign-in, and names them to the owner's device (`homeDropped` in `log/page`), which removes
-  their devices (`revokeHomeDropped`), rotating the page keys. A page's own removal always wins.
+- **No default join role.** A page that follows Home sets `default_join_role` to none
+  (`setDefaultJoinRole(null)`) in the same step: a signed-in device holds a role only from Home's
+  list, its account's role on the page (the owner, agents), an organization group rule, an invite or
+  its own approval. Devices that held the page's default role when following was turned on keep it
+  as the page's own grant (admitted with that role), so turning following on takes nobody's access
+  away. Turned off, the default comes back (the genesis's `writer`; Tendriller pages set no other),
+  after the devices whose role Home's list took away are removed, so what Home took away stays away.
+- **What a dropped account loses.** Everything Home's list gave it, on the page's own log: with the
+  next cut its devices hold no role (Chronolog: a settled join whose sources give no role is no
+  member), so nothing waits on an administrator and the host keeps no list of its own. The host's
+  sign-in mirror (`member_account_ids`) follows the log's effective roles, so the account no longer
+  opens the page by its plain URL either. An account the page names no other way that signs in (a
+  guest link, a team or organization rule) asks to join: Home's sheet shows the request (its role is
+  null: nothing names it) and lets it in with a role of its own. A page's own removal always wins.
+- **Approvals inherit.** On a page that follows Home, approving a listed account's device without
+  choosing a role approves it to inherit (`approveJoin(device, 'inherit')`): it holds what its
+  account's sources give it, now and later, so its role follows Home's list. That is how a paranoid
+  page's approvals keep following Home (paranoid trusts no host sign-in, `approval_scope: every`, so
+  every device waits), and Home's own approval sheet does the same. An account nothing names gets a
+  fixed role (`writer`, or the one chosen; `tendril page approve --inherit` forces inheriting).
 - **Privacy.** Home's view is its roster. On Home's origin `readExportedView` and
   `proveExportedViewLookup` of the `delegation` view answer only Home's owner and the accounts the
-  latest cut lists; pages read it through their host, which answers only pages the same account owns
-  (their owner always, others while the page follows that Home). Other exported views stay public.
+  latest cut lists; pages read it through their host, which answers only pages that Home serves
+  (their owner and a managing agent always, others while the page follows that Home, when its log
+  holds the same grants anyway). Other exported views stay public.
 - **Home's sheet.** **Access to connected pages** shows per page whether it follows Home's list, its
   cap, and as of which cut (and whether Home has published a later one), with **Follow Home's list** /
-  **Stop following** (`homePages.access` `followsHome`, `homePages.follow`).
+  **Stop following** (`homePages.access` `followsHome`, `homePages.follow`), and each join request
+  with whether Home lists its account.
 
 ## Central access
 

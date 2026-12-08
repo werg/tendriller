@@ -1,7 +1,7 @@
 // Home's list of people as the source of truth for its linked pages (docs/design/HOME_KEYRING.md,
 // "Access through Home").
 //
-// A Personal Home publishes a Chronolog delegation view (`delegation`, entries `account:<id>`) of the
+// A Home (Personal, or a team's) publishes a Chronolog delegation view (`delegation`, entries `account:<id>`) of the
 // people who hold access through it; each linked page log imports it under `home` and delegates to
 // it (session/log-home-delegation.mjs). Chronolog verifies every cut a page takes against Home's
 // sequencer signature. This file is what the host adds:
@@ -15,9 +15,13 @@
 //   and pages with central access off are moved by their member devices as they open.
 // - Privacy: Home's view is served on Home's origin only to Home's owner and to the accounts it
 //   lists (log-service.ts), and through the internal routes only to the owner's own pages.
-// - Host access: an account a page's verified delegation lists may sign in on the page; once a later
-//   cut drops it (and the page names it no other way) the host stops serving its devices on the
-//   page's log and names it to the page's administrators, who remove its devices (`homeDropped`).
+// - Host access: an account a page's verified delegation lists may sign in on the page. A page
+//   that follows Home has no default join role (session/log-home-delegation.mjs), so once a later
+//   cut drops an account its devices hold no role on the page's log itself, and the host's mirror
+//   of who may sign in (`member_account_ids`, log-service.ts) follows the log's effective roles:
+//   the host keeps no list of its own and refuses nothing the log would grant.
+// - Team pages: a page a team owns follows the team's (organization) Home, as a personal page
+//   follows its owner's Personal Home (`homeOfPage`).
 
 import type { Tendril } from './tendril';
 import { HttpError, json, readJson } from './http';
@@ -35,8 +39,6 @@ const FOLLOWERS_KEY = 'home_delegation_followers';
 const FOLLOWERS_MAX = 1024;
 const HOME_CACHE_KEY = 'home_delegation_home';
 const HOME_CACHE_MS = 5 * 60_000;
-const EVER_LISTED_KEY = 'home_delegation_ever_listed';
-const DROPPED_KEY = 'home_delegation_dropped';
 const SUBSCRIBED_KEY = 'home_delegation_subscribed';
 
 interface DelegationRegisters {
@@ -66,33 +68,14 @@ export function homeDelegationSummary(regs: DelegationRegisters): { sourceLogId:
 
 /**
  * After a settled authority change of the page log: the accounts its delegations list (they may
- * sign in on the page) and those a delegation listed before but no longer does, which the page names
- * no other way (no account role, not the owner, no approved guest link): the host stops serving them.
- * Subscribes the page with its Home when it follows one.
+ * sign in on the page before their first device joins). Subscribes the page with its Home when it
+ * follows one.
  */
-export function noteHomeDelegation(t: Tendril, regs: DelegationRegisters): { listed: Set<string>; dropped: Set<string> } {
+export function noteHomeDelegation(t: Tendril, regs: DelegationRegisters): Set<string> {
   const listed = delegatedAccounts(regs, t.now());
-  const before = t.db.get<string[]>(EVER_LISTED_KEY, []);
-  const ever = [...new Set([...before, ...listed])].sort();
-  if (JSON.stringify(ever) !== JSON.stringify(before)) t.db.set(EVER_LISTED_KEY, ever);
-  const owner = t.db.get<string | null>('owner_account', null);
-  const dropped = new Set(ever.filter(a => !listed.has(a) && a !== owner && !regs.accountRoles.has(a)
-    && !t.db.one('SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND approved = 1', a)));
-  const next = [...dropped].sort();
-  if (JSON.stringify(next) !== JSON.stringify(t.db.get<string[]>(DROPPED_KEY, []))) t.db.set(DROPPED_KEY, next);
   const source = regs.delegations?.has('home') ? regs.imports.get('home')?.sourceLogId : undefined;
   if (source && t.db.get<string | null>(SUBSCRIBED_KEY, null) !== source) scheduleSubscribe(t, source);
-  return { listed, dropped };
-}
-
-/** An account Home's list dropped from this page (the log service refuses its devices). */
-export function isHomeDroppedAccount(t: Tendril, accountId: string): boolean {
-  return t.db.get<string[]>(DROPPED_KEY, []).includes(accountId);
-}
-
-/** The accounts the page's administrators remove from the log (`homeDropped` in `log/page`). */
-export function homeDroppedAccounts(t: Tendril): string[] {
-  return t.db.get<string[]>(DROPPED_KEY, []);
+  return listed;
 }
 
 const homeStub = (t: Tendril, id: string) => t.env.TENDRIL.get(t.env.TENDRIL.idFromName(id));
@@ -106,13 +89,18 @@ async function internal<T>(t: Tendril, id: string, path: string, body: unknown):
   return data;
 }
 
-/** The owner's Personal Home of this page (its object and its log), cached for a few minutes; null without one. */
+/**
+ * The Home whose list this page follows (its object and its log), cached for a few minutes; null
+ * without one: a team's page follows the team's Home, any other page its owner's Personal Home.
+ */
 export async function homeOfPage(t: Tendril): Promise<{ tendrilId: string; logId: string } | null> {
   const owner = t.db.get<string | null>('owner_account', null);
   if (!owner || !t.env.ACCOUNTS) return null;
   const cached = t.db.get<{ tendrilId: string; logId: string; owner: string; at: number } | null>(HOME_CACHE_KEY, null);
   if (cached && cached.owner === owner && t.now() - cached.at < HOME_CACHE_MS) return { tendrilId: cached.tendrilId, logId: cached.logId };
-  const homeId = await personalHomeId(t.env, owner).catch(() => null);
+  const team = await t.env.ACCOUNTS.prepare('SELECT tm.home_tendril_id AS home FROM tendrils p JOIN teams tm ON tm.id = p.owner_team_id WHERE p.id = ?')
+    .bind(t.tid).first<string | null>('home').catch(() => null);
+  const homeId = team ?? await personalHomeId(t.env, owner).catch(() => null);
   if (!homeId || homeId === t.tid) return null;
   const { logId } = await internal<{ logId: string | null }>(t, homeId, 'info', { pageId: t.tid }).catch(() => ({ logId: null }));
   if (!logId || !LOG_ID_RE.test(logId)) return null;
@@ -136,17 +124,19 @@ function homeSource(t: Tendril, home: { tendrilId: string }): DelegationSource {
 }
 
 /**
- * `POST /log/home/<method>` on the page origin, for the page's devices: Home's genesis, takeovers
- * and delegation view. The page's owner may always ask (to link the page); anyone else signed in
- * on the page only while the page follows that Home.
+ * `POST /log/home/<method>` on the page origin, for the page's devices (and `log/home/<method>` of a
+ * granted agent's page API): Home's genesis, takeovers and delegation view. The page's owner and an
+ * agent that manages the page may always ask (to set following up); anyone else signed in on the
+ * page only while the page follows that Home (its log then holds the same grants anyway).
  */
-export async function handlePageHomeLog(t: Tendril, req: Request, method: string, principal: { role: string; accountId: string | null }): Promise<Response> {
+export async function handlePageHomeLog(t: Tendril, req: Request, method: string, principal: { role: string; accountId: string | null; manage?: boolean }): Promise<Response> {
   if (!HOME_LOG_METHODS.has(method)) return logWire.response(404, { error: `LOG_METHOD_UNKNOWN: home/${method}` });
   if (req.method !== 'POST') return logWire.response(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
   if (!principal.accountId) throw new HttpError(401, 'unauthorized', 'Sign in to reach this page\'s Home');
   const home = await homeOfPage(t);
-  if (!home) return logWire.response(404, { error: 'HOME_NOT_FOUND: this page\'s owner has no Personal Home' });
-  if (principal.role !== 'owner') {
+  if (!home) return logWire.response(404, { error: 'HOME_NOT_FOUND: this page has no Home to follow' });
+  // The owner, or an agent that manages the page (it sets following up), may always ask
+  if (principal.role !== 'owner' && principal.manage !== true) {
     const regs = await pageLogRegisters(t);
     const follows = regs !== null && homeDelegationSummary(regs as unknown as DelegationRegisters)?.sourceLogId === home.logId;
     if (!follows) throw new HttpError(403, 'forbidden', 'This page does not follow its owner\'s Home');
@@ -159,12 +149,19 @@ export async function handlePageHomeLog(t: Tendril, req: Request, method: string
 
 // --- Home's object ---
 
-/** Whether `pageId` is a page of the account whose canonical Personal Home this object is. */
+/**
+ * Whether `pageId` follows this Home: a page of the account whose canonical Personal Home this
+ * object is, or a page of the team whose Home this object is.
+ */
 async function ownPage(t: Tendril, pageId: unknown): Promise<boolean> {
+  if (typeof pageId !== 'string' || !TENDRIL_ID_RE.test(pageId) || pageId === t.tid || !t.env.ACCOUNTS) return false;
+  const team = await t.env.ACCOUNTS.prepare('SELECT 1 AS ok FROM tendrils p JOIN teams tm ON tm.id = p.owner_team_id WHERE p.id = ? AND tm.home_tendril_id = ?')
+    .bind(pageId, t.tid).first();
+  if (team) return true;
   const owner = t.db.get<string | null>('owner_account', null);
-  if (!owner || typeof pageId !== 'string' || !TENDRIL_ID_RE.test(pageId) || pageId === t.tid) return false;
-  if (!(await isCanonicalPersonalHome(t.env, owner, t.tid))) return false;
-  const row = await t.env.ACCOUNTS.prepare('SELECT 1 AS ok FROM tendrils WHERE id = ? AND owner_account = ?').bind(pageId, owner).first();
+  if (!owner || !(await isCanonicalPersonalHome(t.env, owner, t.tid))) return false;
+  // A team's page follows its team's Home, not its creator's
+  const row = await t.env.ACCOUNTS.prepare('SELECT 1 AS ok FROM tendrils WHERE id = ? AND owner_account = ? AND owner_team_id IS NULL').bind(pageId, owner).first();
   return Boolean(row);
 }
 

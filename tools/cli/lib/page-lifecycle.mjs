@@ -45,11 +45,19 @@ export async function listPages(workspace, flags = {}, { signal } = {}) {
 /**
  * `tendril page archive|restore|pin|unpin <slug>`. Restore needs active headroom; when the
  * host copy was deleted it waits (bounded) for the running agent program to re-seed it
- * from this workspace's local copy.
+ * from this workspace's local copy. `restore --start-over` (`startOver`) gives up on a lost page
+ * log no device holds: the page starts over with a new log.
  */
-export async function changePageLifecycle(workspace, action, ref, { signal, waitMs = 20_000 } = {}) {
+export async function changePageLifecycle(workspace, action, ref, { signal, waitMs = 20_000, startOver = false } = {}) {
   const page = await workspace.page(ref);
   const host = (await workspace.client()).page(page.id);
+  if (startOver && action !== 'restore') throw fail('invalid_flag', '--start-over goes with page restore');
+  if (startOver) {
+    // The owner's explicit choice when no device or agent holds the page log the host lost
+    const result = await host.restore({ body: { start_over: true }, signal });
+    return { slug: page.slug, ...result,
+      next: 'Started over: the page gets a new, empty log the next time it is opened (by you, or by tendril agent run here). The old log can no longer be restored as this page\'s log; a device that kept it still holds its own copy.' };
+  }
   if (action === 'archive') {
     const result = await host.archive({ signal });
     return { slug: page.slug, ...result, next: 'Archived: the page freed its active slot. Your local copy is untouched; tendril page restore brings it back.' };

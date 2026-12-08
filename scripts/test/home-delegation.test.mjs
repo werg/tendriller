@@ -1,15 +1,18 @@
 // Home's list of people is the source of truth for its linked pages (session/log-home-delegation.mjs):
-// Home publishes a delegation view, a linked page imports it and delegates to it, a device of a
-// listed account holds the role Home gives it, and loses it once a later cut drops the account; the
-// host moves pages with central access, members move paranoid pages; a page's own removal wins.
+// Home publishes a delegation view, a linked page imports it and delegates to it (with no default
+// join role), a device of a listed account holds the role Home gives it, and loses it on the page's
+// own log once a later cut drops the account (no host stopgap); an account Home does not list asks
+// to join; the host moves pages with central access, members move paranoid pages, whose approvals of
+// listed accounts inherit; a page's own removal wins; an organization Home's team pages and pages
+// an agent opens follow too.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogService, LogSession, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createSqliteCasDriver, effectiveRole } from '@chronolog/peer-session/log-service';
+import { LogService, LogSession, MemoryBytesStore, connectLogService, createLogIdentity, createLogServiceHandler, createSqliteCasDriver, defaultJoinRoleOf, effectiveRole } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
-import { homeFollowing, revokeHomeDropped } from '../../session/log-home-delegation.mjs';
+import { homeFollowing } from '../../session/log-home-delegation.mjs';
 
 const PAGE = 'https://notes.test/', HOME = 'https://home.test/', PAGE_ID = 'abcdefghijkl';
 
@@ -22,6 +25,7 @@ function host({ owner = 'acct:owner', home = null } = {}) {
   const offer = () => (central ? { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) } : null);
   const self = {
     service,
+    sequencerPublicKeyHex: identity.publicKeyHex,
     get logId() { return logId; },
     get central() { return central; },
     get homeSeal() { return homeSeal; },
@@ -90,7 +94,11 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
         const members = [...keys].filter(pk => !regs.revoked.has(pk) && effectiveRole(regs, genesis, pk) !== null)
           .map(publicKey => ({ publicKey, role: effectiveRole(regs, genesis, publicKey), accountId: regs.accounts.get(publicKey) ?? regs.settledJoins.get(publicKey) ?? null }));
         const d = regs.delegations?.get('home'), imp = regs.imports.get('home');
-        return Response.json({ logId: pageHost.logId, admissionMode: regs.admissionMode, members, homeLinked: true,
+        // As server/src/log-service.ts pageAccessSummary: a request's role (null: nothing names it) and whether Home lists it
+        const requests = [...regs.joinRequests].map(([publicKey, r]) => ({ publicKey, accountId: r.accountId ?? null,
+          ...(d && imp?.grants?.has(`account:${r.accountId}`) ? { throughHome: true } : {}),
+          role: r.role ?? regs.accountRoles.get(r.accountId) ?? defaultJoinRoleOf(regs, genesis) }));
+        return Response.json({ logId: pageHost.logId, admissionMode: regs.admissionMode, members, requests, homeLinked: true, defaultJoinRole: defaultJoinRoleOf(regs, genesis),
           homeDelegation: d && imp ? { sourceLogId: imp.sourceLogId, maxRole: d.maxRole, height: imp.height, cutTimeMs: imp.cutTimeMs ?? null, grants: imp.grants?.size ?? 0 } : null });
       }
       return pageHost.handler(new Request(new URL(`/_tendril/log/${sub}`, PAGE), { method: init.method, headers: init.headers, body: init.body }));
@@ -117,6 +125,8 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   const laptop = await openPage('acct:owner');
   assert.deepEqual(laptop.app.delegations().map(d => [d.alias, d.maxRole, d.sourceLogId, d.grants.length]), [['home', 'admin', homeDevice.app.logId, 3]]);
   assert.equal(homeFollowing(laptop.app).following, true);
+  // Home's list decides: a signed-in account the page names no other way gets no role
+  assert.equal(laptop.app.defaultJoinRole, null);
   assert.deepEqual((await homeMethods['homePages.access'](PAGE_ID)).followsHome, { sourceLogId: homeDevice.app.logId, maxRole: 'admin', height: status.height,
     cutTimeMs: laptop.app.delegations()[0].cutTimeMs, grants: 3, homeHeight: status.height, current: true });
 
@@ -130,13 +140,25 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   assert.equal((await homeMethods['homePages.access'](PAGE_ID)).followsHome.current, false);
   await pageHost.advance();
   assert.equal((await homeMethods['homePages.access'](PAGE_ID)).followsHome.current, true);
-  // Signed in, the device keeps the page's default role until an administrator removes it
-  // (the host stops serving it at once: server/src/home-delegation.ts `homeDropped`)
-  assert.equal(await pageHost.role(partnerPage.app.publicKeyHex), 'writer');
-  await laptop.app.sync();
-  assert.deepEqual(await revokeHomeDropped(laptop.app, ['acct:partner']), [partnerPage.app.publicKeyHex]);
+  // The page has no default join role: the partner's device holds nothing on the log itself, with
+  // no administrator or host acting on it
   assert.equal(await pageHost.role(partnerPage.app.publicKeyHex), null);
+  await partnerPage.app.sync();
+  assert.equal(partnerPage.app.isMember(), false);
   await partnerPage.app.close();
+
+  // An account Home does not list asks to join; Home's access sheet shows it and lets it in
+  const stranger = await openPage('acct:stranger');
+  assert.equal(stranger.app.isMember(), false);
+  await laptop.app.sync();
+  assert.deepEqual(laptop.app.joinRequests().map(r => [r.accountId, r.role]), [['acct:stranger', null]]);
+  const asking = await homeMethods['homePages.access'](PAGE_ID);
+  assert.deepEqual(asking.requests.map(r => [r.accountId, r.role, Boolean(r.throughHome)]), [['acct:stranger', null, false]]);
+  assert.equal(asking.defaultJoinRole, null);
+  await homeMethods['homePages.approve'](PAGE_ID, stranger.app.publicKeyHex);
+  // Nothing on the page names it: it joins with a role of its own (writer), not one that follows Home
+  assert.equal(await pageHost.role(stranger.app.publicKeyHex), 'writer');
+  await stranger.app.close();
 
   // A page's own removal wins over Home's list: the friend stays listed, its device is out
   const friendPage = await openPage('acct:friend');
@@ -154,9 +176,18 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   await laptop.app.close();
   const again = await openPage('acct:owner');
   assert.equal(homeFollowing(again.app).following, false);
+  // Off, the page's own default join role is back (the partner Home dropped stays out)
+  assert.equal(again.app.defaultJoinRole, 'writer');
+  assert.equal(await pageHost.role(partnerPage.app.publicKeyHex), null);
+  const guest = await openPage('acct:guest');
+  assert.equal(await pageHost.role(guest.app.publicKeyHex), 'writer');
   await homeMethods['homePages.follow'](PAGE_ID, true, { maxRole: 'writer' });
   assert.equal((await homeMethods['homePages.access'](PAGE_ID)).followsHome.maxRole, 'writer');
-  await again.app.close();
+  // Following again takes nobody's access away: the guest keeps its role as the page's own grant
+  assert.equal(await pageHost.role(guest.app.publicKeyHex), 'writer');
+  await again.app.sync();
+  assert.equal(again.app.defaultJoinRole, null);
+  for (const s of [guest, again]) await s.app.close();
   for (const s of [partnerHome, friendHome, homeDevice]) await s.app.close();
 });
 
@@ -188,8 +219,12 @@ test('a paranoid page follows Home\'s list through its members, with no host mov
   const friendPage = await openPage('acct:friend');
   assert.equal(friendPage.app.isMember(), false);
   await laptop.app.sync();
+  const pending = (await admission['admission.state']()).pending;
+  assert.deepEqual(pending.map(p => [p.accountId, p.role, Boolean(p.throughHome)]), [['acct:friend', null, true]]);
+  // Approved with no role chosen, a listed account's device inherits: its role follows Home's list
   await admission['admission.approve'](friendPage.app.publicKeyHex);
   assert.equal(await pageHost.role(friendPage.app.publicKeyHex), 'writer');
+  assert.equal((await pageHost.service.authorityRegisters(pageHost.logId)).roles.has(friendPage.app.publicKeyHex), false);
 
   // Home drops the friend; no host moves a paranoid page: the owner's next open does
   await homeMethods['admission.removeHomeDevice'](friendHome.app.publicKeyHex);
@@ -199,9 +234,83 @@ test('a paranoid page follows Home\'s list through its members, with no host mov
   const after = homeFollowing(reopened.app);
   assert.ok(after.height > before.height, 'the owner\'s device moved the page to Home\'s latest cut');
   assert.equal(after.grants, 1);
-  // The device it approved holds its own grant: the host names the account Home dropped, and the
-  // owner's device removes it (server/src/home-delegation.ts `homeDropped`)
-  assert.deepEqual(await revokeHomeDropped(reopened.app, ['acct:friend']), [friendPage.app.publicKeyHex]);
+  // The device was approved to inherit, so Home's list taking the account out takes its role away
   assert.equal(await pageHost.role(friendPage.app.publicKeyHex), null);
   for (const s of [friendPage, reopened, friendHome, homeDevice]) await s.app.close();
+});
+
+test('an organization Home\'s list: a team page follows it, and an owner account with no Home device is on it', { timeout: 300_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const sqliteDriver = await createSqliteCasDriver();
+  // The team's Home: its steward's device opened it; a co-owner is named on Home's log, with no Home device
+  const homeHost = host({ owner: 'acct:steward' });
+  const openHome = account => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
+  const homeDevice = await openHome('acct:steward');
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
+  for (const [accountId, role] of [['acct:coowner', 'owner'], ['acct:member', 'writer']]) {
+    assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId, role }])).ok, true);
+  }
+  const memberHome = await openHome('acct:member');
+  await homeDevice.app.sync();
+  await homeMethods['homeDelegation.publish']();
+  const { homeRoster } = await import('../../session/log-home.mjs');
+  const roster = homeRoster(homeDevice.app);
+  const status = await homeMethods['homeDelegation.status']();
+  // Home's own log names the co-owner (an owner account role its administrators signed): it is on
+  // the list with no device, as an administrator of the pages; nothing the host says adds anyone
+  assert.deepEqual(status.grants.map(g => [g.accountId, g.role]), [['acct:coowner', 'admin'], ['acct:member', 'writer'], ['acct:steward', 'admin']]);
+  assert.deepEqual(roster.accounts.find(a => a.accountId === 'acct:coowner')?.devices, []);
+
+  // A team page: the host names the team's Home to its owner (server/src/home-delegation.ts homeOfPage)
+  const pageHost = host({ owner: 'acct:member', home: homeHost });
+  const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
+  const creator = await openPage('acct:member');
+  assert.equal(homeFollowing(creator.app).homeLogId, homeDevice.app.logId);
+  assert.equal(creator.app.defaultJoinRole, null);
+  // The co-owner signs in on the team page for the first time: Home's list makes it an administrator
+  const coowner = await openPage('acct:coowner');
+  assert.equal(await pageHost.role(coowner.app.publicKeyHex), 'admin');
+  // Someone the team's Home does not list asks to join
+  const visitor = await openPage('acct:visitor');
+  assert.equal(visitor.app.isMember(), false);
+  await creator.app.sync();
+  assert.deepEqual(creator.app.joinRequests().map(r => [r.accountId, r.role]), [['acct:visitor', null]]);
+  for (const x of [visitor, coowner, creator, memberHome, homeDevice]) await x.app.close();
+});
+
+test('a page an agent opens follows Home before the owner\'s browser opens it', { timeout: 300_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const sqliteDriver = await createSqliteCasDriver();
+  const homeHost = host();
+  const openHome = account => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
+  const homeDevice = await openHome('acct:owner');
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
+  assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:friend', role: 'writer' }])).ok, true);
+  const friendHome = await openHome('acct:friend');
+  await homeDevice.app.sync();
+  await homeMethods['homeDelegation.publish']();
+
+  // The agent (it manages the page) creates the page log: its page API names the owner's Home log
+  // and reaches it (`log/home/*`, server/src/log-service.ts handleAgentLog)
+  const pageHost = host({ home: homeHost });
+  const agentFetch = pageHost.fetchAs('agent:a1');
+  const agent = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: agentFetch,
+    identity: createLogIdentity({ accountId: 'agent:a1' }),
+    pageInfo: async () => ({ logId: pageHost.logId, sequencerPublicKeyHex: pageHost.sequencerPublicKeyHex, accountId: 'agent:a1', role: 'agent',
+      mayCreate: pageHost.logId === null, owner: 'acct:owner', agents: [{ accountId: 'agent:a1', role: 'admin' }], homeLogId: homeDevice.app.logId }),
+    homeSource: connectLogService(new URL('_tendril/log', HOME).href, { fetch: homeHost.fetchAs('agent:a1'), webSocket: false }) });
+  assert.equal(agent.created, true);
+  assert.equal(homeFollowing(agent.app).following, true);
+  assert.equal(agent.app.defaultJoinRole, null);
+  // Home's people hold their roles at once; others ask
+  const openPage = account => openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
+  const friend = await openPage('acct:friend');
+  assert.equal(await pageHost.role(friend.app.publicKeyHex), 'writer');
+  const owner = await openPage('acct:owner');
+  assert.ok(['owner', 'admin'].includes(await pageHost.role(owner.app.publicKeyHex)));
+  const stranger = await openPage('acct:stranger');
+  assert.equal(stranger.app.isMember(), false);
+  for (const x of [stranger, owner, friend, agent, friendHome, homeDevice]) await x.app.close();
 });

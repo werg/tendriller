@@ -12,9 +12,8 @@ import {
   type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { create, createPage, inDO, req, type Handle } from './helpers';
+import { BASE, agentReq, create, createPage, inDO, req, type Handle } from './helpers';
 import { sha256Hex } from '../src/ids';
-import { isHomeDroppedAccount } from '../src/home-delegation';
 
 const logBase = (h: Handle) => `${h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`}_tendril/log`;
 const bytesHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
@@ -117,15 +116,81 @@ describe("Home's list of people, followed by the account's pages", () => {
       // The friend may sign in on the page through Home's list
       expect(await inDO(p.id, t => t.db.get<string[]>('member_account_ids', []))).toContain('acct-friend');
 
-      // Home drops the friend: the host moves the page (no device of it online) and stops serving the friend there
+      // A following page has no default join role: the friend's device holds only what Home gives it
+      await pageApp.setDefaultJoinRole(null);
+      const friend = createLogIdentity({ accountId: 'acct-friend' });
+      const attestation = await inDO(p.id, async t => {
+        const { logServiceHost } = await import('../src/log-service');
+        return logServiceHost(t).service.issueJoinAttestation(pageApp.logId, { deviceHex: friend.publicKeyHex, accountId: 'acct-friend', issuedAtMs: Date.now() });
+      });
+      const friendApp = await LogApplicationSession.open({ genesis: await pageSide.client.genesisOf(pageApp.logId), identity: friend, host: pageSide.client, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+      apps.push(friendApp);
+      await friendApp.join({ accountId: 'acct-friend', attestation });
+      expect(friendApp.isWriter()).toBe(true);
+
+      // Home drops the friend: the host moves the page (no device of it online); the page's own log
+      // takes the friend's role away, and the host's mirror follows the log (no stopgap of its own)
       await pageApp.close();
+      await friendApp.close();
       const next = await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }], { viewName: 'delegation' });
       const moved = await eventually(regs, r => (r.imports.get('home')?.height ?? 0) >= next.height);
       expect(moved.imports.get('home')?.height).toBe(next.height);
       expect([...(moved.imports.get('home')?.grants?.keys() ?? [])]).toEqual([`account:${account}`]);
-      expect(await inDO(p.id, t => isHomeDroppedAccount(t, 'acct-friend'))).toBe(true);
+      const role = await inDO(p.id, async t => {
+        const { logServiceHost } = await import('../src/log-service');
+        const { effectiveRole } = await import('@chronolog/peer-session/log-service');
+        const service = logServiceHost(t).service;
+        return effectiveRole(await service.authorityRegisters(pageApp.logId), await service.genesisOf(pageApp.logId), friend.publicKeyHex);
+      });
+      expect(role).toBeNull();
       expect(await inDO(p.id, t => t.db.get<string[]>('member_account_ids', []))).not.toContain('acct-friend');
-      expect((await pageSide.json('page')).body.homeDropped).toEqual(['acct-friend']);
+      expect((await pageSide.json('page')).body.homeDropped).toBeUndefined();
+      // Home's sheet: the page has no default join role
+      const summary = await inDO(p.id, async t => (await import('../src/log-service')).pageAccessSummary(t));
+      expect((summary as { defaultJoinRole?: unknown }).defaultJoinRole).toBeNull();
+    } finally {
+      for (const a of apps) await a.close().catch(() => {});
+    }
+  });
+  it("follows a team's Home on the team's pages, and lets a managing agent reach it to set following up", async () => {
+    const homeHandle = await create();
+    const account = homeHandle.account!;
+    const p = await createPage({ token: homeHandle.token, agent: homeHandle.agent });
+    // The team's Home is `homeHandle`; `p` is a page of the team (its creator keeps no Personal Home here)
+    // (the owner signs in on the page first)
+    const cookie = await ownerCookie(p, account);
+    const teamId = `team${crypto.randomUUID().replace(/-/gu, '').slice(0, 12)}`;
+    const now = Date.now();
+    await env.ACCOUNTS!.prepare("INSERT INTO teams (id, slug, name, home_tendril_id, created_by_account, created_at, updated_at) VALUES (?, ?, 'Team', ?, ?, ?, ?)")
+      .bind(teamId, `t-${teamId.slice(4, 12)}`, homeHandle.id, account, now, now).run();
+    await env.ACCOUNTS!.prepare('UPDATE tendrils SET owner_team_id = ? WHERE id = ?').bind(teamId, p.id).run();
+    const homeSide = as(homeHandle), pageSide = as(p, cookie);
+    const apps: LogApplicationSession[] = [];
+    try {
+      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.sequencerPublicKeyHex, createLogIdentity({ accountId: account }));
+      apps.push(homeApp);
+      await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-member', role: 'writer' }], { viewName: 'delegation' });
+      // The team page's owner is told the team Home's log and reads its list through the page's host
+      expect((await pageSide.json('page')).body.homeLogId).toBe(homeApp.logId);
+      const homeSource = connectLogService(`${logBase(p)}/home`, { fetch: pageSide.fetcher });
+      expect((await homeSource.readExportedView(homeApp.logId, 'delegation')).entries.length).toBe(2);
+
+      // A granted agent that manages the page learns the Home log and reaches it through its page API
+      const agentPage = await agentReq(homeHandle.token, 'GET', `/api/agent/pages/${p.id}/log/page`);
+      expect(agentPage.status).toBe(200);
+      expect((await agentPage.json() as { homeLogId?: string }).homeLogId).toBe(homeApp.logId);
+      const agentHome = connectLogService(`${BASE}/api/agent/pages/${p.id}/log/home`, {
+        fetch: (input: RequestInfo | URL, init: RequestInit = {}) => {
+          const headers = new Headers(init.headers);
+          headers.set('Authorization', `Bearer ${homeHandle.token}`);
+          return req(String(input instanceof Request ? input.url : input), { ...init, headers });
+        },
+        webSocket: false,
+      });
+      const cut = await agentHome.readExportedView(homeApp.logId, 'delegation');
+      expect(cut.entries.length).toBe(2);
+      // Only the team Home's own view: another log is refused
+      await expect(agentHome.readExportedView('e'.repeat(64), 'delegation')).rejects.toThrow(/FORBIDDEN/u);
     } finally {
       for (const a of apps) await a.close().catch(() => {});
     }

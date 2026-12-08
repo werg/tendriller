@@ -32,6 +32,8 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
     case 'account_role': return a.role === null ? `Take ${a.accountId}'s role away` : `Make ${a.accountId} ${roleWord[a.role] ?? a.role}`;
     case 'admission_mode': return a.mode === 'approval' ? 'Require approval for new devices' : 'Let signed-in devices join without approval';
     case 'approval_scope': return a.scope === 'every' ? 'Hold every account back for approval' : 'Let named accounts join without approval';
+    case 'approve_join': return `Let ${name(a.principalHex)} in with the role its account is given`;
+    case 'default_join_role': return a.role === null ? 'Give signed-in accounts the page does not name no role (they ask to join)' : `Give signed-in accounts the page does not name the ${roleWord[a.role] ?? a.role} role`;
     case 'owner_grant': return `Give the owner's new devices the ${roleWord[a.role] ?? a.role} role`;
     case 'open_roles': return a.roles?.length ? `Let anyone join as ${a.roles.map(r => roleWord[r] ?? r).join(' or ')}` : 'Let nobody join without an account or invite';
     case 'org_group_role': return a.role === null ? `Stop admitting ${a.group} by its group` : `Admit members of ${a.group} as ${roleWord[a.role] ?? a.role}`;

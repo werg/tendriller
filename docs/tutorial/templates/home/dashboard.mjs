@@ -312,6 +312,36 @@ const pageSheet = mountSheet({
       ));
     }
 
+    // Host copy deleted and no device has given the page its log back: the owner may start over
+    if (item.accountPage?.lifecycle === 'restoring' && !item.isCurrentHome) {
+      const startOverBtn = el('button.ds-btn.secondary.sm', {
+        type: 'button',
+        dataset: { action: 'start-over' },
+        onclick: async () => {
+          if (!(await confirmInPlace(startOverBtn, {
+            message: `Start “${item.title}” over with a new, empty log? Its old data is gone unless a device or agent that kept this page comes back, and once you start over it can no longer be put back as this page's log (such a device keeps its own copy).`,
+            confirmLabel: 'Start over', cancelLabel: 'Keep waiting',
+          }))) return;
+          startOverBtn.disabled = true;
+          try {
+            const { results } = await accountPost('./_tendril/account/pages/bulk', { action: 'start_over', ids: [item.accountPage.id] });
+            if (results?.[0]?.ok === false) throw new Error(results[0].error?.message || 'Could not start the page over');
+            toast(`“${item.title}” starts over with a new log the next time you open it`);
+            await refreshAccountOverview();
+            pageSheet.close();
+          } catch (err) {
+            toast(err?.message || 'Could not start the page over', { tone: 'danger' });
+            startOverBtn.disabled = false;
+          }
+        },
+      }, el('span', 'Start over with a new log'));
+      stack.append(el('div.sheet-kv',
+        el('small', 'Waiting for a device'),
+        el('p', { style: 'margin:0;font-size:.9rem' }, 'The host copy of this page was deleted. Open it on a device (or run the agent) that kept it, and it gets its log back. If none did, you can start over: the old data is gone unless such a device returns.'),
+        startOverBtn,
+      ));
+    }
+
     stack.append(
       el('div.sheet-kv', el('small', 'Folder'), el('strong', item.folder || 'General')),
       el('div.sheet-kv', el('small', 'Address'), el('div.home-code-row', el('code', item.url || 'Unavailable'), item.url ? copyButton(item.url) : null)),

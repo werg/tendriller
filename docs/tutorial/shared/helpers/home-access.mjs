@@ -174,8 +174,12 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
       if (requests.length) {
         nodes.push(h('strong', `Waiting to join (${requests.length})`));
         for (const r of requests) {
-          const row = h('div', { dataset: { request: r.publicKey }, style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
-            h('span', `${r.accountId ?? 'A device'} · device ${short(r.publicKey)}`));
+          // A listed account inherits the role Home's list gives it (and loses it with the list); an
+          // account nothing on the page names asked to join and gets a role of its own when let in
+          const joins = r.throughHome ? 'on your Home\'s list: gets the role Home gives it'
+            : r.role ? `joins as ${ROLE_WORDS[r.role] ?? r.role}` : 'not on your Home\'s list: joins as Can edit if you let it in';
+          const row = h('div', { dataset: { request: r.publicKey, throughHome: r.throughHome ? 'true' : 'false' }, style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
+            h('span', `${r.accountId ?? 'A device'} · device ${short(r.publicKey)} · ${joins}`));
           if (managed) {
             row.append(button(h, 'Review', async () => {
               try {

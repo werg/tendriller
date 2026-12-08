@@ -16,12 +16,13 @@ const fingerprintOf = key => key.slice(0, 16).match(/.{4}/gu).join(' ');
 /**
  * Let a device that asked to join in, after the person compares its fingerprint: on Home's own log
  * (`admission.approve`) or, with `pageId`, on one of the account's pages, as that page's Home
- * keyring (`homePages.approve`). The device joins with its account's role on that log. Resolves
+ * keyring (`homePages.approve`). The device joins with its account's role on that log; on a page
+ * that follows Home, a device of an account Home lists inherits (its role follows the list). Resolves
  * what the log answered (a proposal on a log under a quorum), or rejects when not approved.
  */
 export async function approveHomeDevice(session, request, {document:doc=globalThis.document}={}) {
   if(deviceApprovalOpen)throw new Error('Review the pending device request in Home first.');
-  const {publicKey,accountId=null,pageId=null,pageTitle=null,accountRole=null}=request??{};
+  const {publicKey,accountId=null,pageId=null,pageTitle=null,accountRole=null,throughHome=false,role=undefined}=request??{};
   if(!/^[0-9a-f]{3904}$/u.test(publicKey??'') || (pageId!==null && !/^[a-z2-7]{12}$/u.test(pageId)))
     throw new Error('Invalid device authorization request.');
   deviceApprovalOpen=true;
@@ -35,7 +36,12 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
     heading.textContent = title;
     heading.style.margin = '0 0 .5rem';
     const explanation = doc.createElement('p');
-    explanation.textContent = `${accountId ? `${accountId} signed in on a new device` : 'A device'} and asks to join${accountRole ? ` with the ${accountRole} role this account has` : ''}. Approve only a device you recognize: the code below must match the one it shows.`;
+    // On a page that follows Home a listed account inherits its role from Home's list (and loses
+    // it when Home removes the account); an account nothing on the page names joins as a writer
+    const joins = throughHome ? ' with the role your Home\'s list gives this account (it follows the list)'
+      : accountRole ? ` with the ${accountRole} role this account has`
+        : pageId && role === null ? '. It is not on your Home\'s list: it joins as a writer' : '';
+    explanation.textContent = `${accountId ? `${accountId} signed in on a new device` : 'A device'} and asks to join${joins}. Approve only a device you recognize: the code below must match the one it shows.`;
     explanation.style.margin = '0 0 .6rem';
     const code = doc.createElement('p');
     code.textContent = fingerprintOf(publicKey);

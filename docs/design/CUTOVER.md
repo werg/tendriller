@@ -419,6 +419,26 @@ Each lands green and committed; the exit test names what proves it.
   devices (`homeDropped`); a page's own removal wins. Home's view is served only to its owner, the
   accounts it lists and the account's pages. `removeHomeDevice` no longer removes accounts by hand
   on pages that follow Home; Home's sheet shows and toggles following per page.
+- 2026-12-08, access through Home finished (Chronolog 2c5721a `default_join_role`, inheriting
+  approvals, exported delegation helpers): a page that follows Home has no default join role
+  (`setDefaultJoinRole(null)`; turning following off restores the genesis's after removing the
+  devices Home's list took out; devices that held the default when following was turned on keep it
+  as the page's own grant), so a dropped account's devices hold no role on the page's log itself and
+  the host stopgap (`homeDropped`, `suspendedAccount` for dropped accounts, `revokeHomeDropped`) is
+  gone; the host's sign-in mirror follows `effectiveRole`. An unlisted account's sign-in is a join
+  request with role null, shown in Home's sheet. Approvals of a listed account's devices inherit
+  (`approveJoin(device, 'inherit')`, also `tendril page approve --inherit`). The host reads cuts
+  with `parseDelegationViewEntries` and roles with `defaultJoinRoleOf`. Team pages follow their
+  team's Home; a managing agent learns Home's log (`homeLogId`, `log/home/*` on its page API) and
+  sets following up itself; Home lists its owner accounts with no Home device (never accounts only
+  the host's roster names).
+- 2026-12-08, starting over after host loss: when no device holds the log the host lost, the owner
+  chooses **Start over with a new log** (Home's page sheet, `start_over` in
+  `/_tendril/account/pages/bulk`, `POST /api/agent/pages/<id>/restore` with `{ start_over: true }`,
+  `tendril page restore <slug> --start-over`): the lost log is set aside as a deleted one
+  (`abandonLostLog`; `log/page` names it `deletedLogId`), the re-seed ends, and the next open by the
+  owner or a managing agent creates a new log. The old data is gone unless a device that kept it
+  returns, and even then it is no longer restored as the page's log.
 - 2026-12-08, host-loss restore on the log (Chronolog `LogApplicationSession.restoreHost`). Deleting a
   page's host copy keeps its tombstone (naming the log) and the page's sequencer key, and frees
   its log store, releases (`log_release:*`, `branch_versions`) and files. `log/page` names the lost
