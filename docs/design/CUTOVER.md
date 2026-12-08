@@ -259,14 +259,27 @@ Each lands green and committed; the exit test names what proves it.
   public authority facts, unlike a binding's `initialState`), then binds the app's programs, which
   keep the state. The browser panel (`browser-forks.mjs`, `forks-view.mjs`), the starter bar, the
   host's allocation (`POST _tendril/forks`, now reading the page's log) and `tendril page fork`
-  (sealed to the agent; the agent seeds the copy when it first opens it) use it. Copies that follow
-  their parent (`mode: 'open'`, refused with `fork_follow_unported`), announcements on the parent,
-  and merges (`page merge`, `forks …`) are not on the log; the old `session/forks.mjs`, its fork
-  registry and its tests are removed. They wait on Chronolog: a log imports another log's exported authority
-  views (`relation: 'import'`), not its application commands, so a copy cannot follow its parent's
-  writes, nor a merge carry a copy's writes back, under their own authors. Relaying them in
-  Tendriller would re-author every write as the relaying device and duplicate REDESIGN §8.2/8.4
-  (cross-log command imports with an import rule); they come with that.
+  (sealed to the agent; the agent seeds the copy when it first opens it) use it. The old
+  `session/forks.mjs`, its fork registry and its tests are removed.
+- 2026-12-08, following, merging and announcing copies (Chronolog `1993ac3`, union merges of
+  REDESIGN §8.5). Every page session writes its public commands to its fork family
+  (`writeTarget: 'family'`, the hosted MCP session too); a copy's genesis names its parent
+  (`origin`, `forkOrigin` in `session/log-forks.mjs`), and a family's logs admit each other's
+  commands with their original signatures under their own rules. The page owner serves
+  `forks.familyFacts` (read) and `forks.importFamily` (admin; `admitAuthors` admits the parent's
+  writers for a copy that keeps them). `tendril page fork --follow-parent [--keep-parent-writers]`,
+  `tendril page follow` and `tendril page merge [--operations]` replace `fork_follow_unported` and
+  `fork_merge_unported`; the host refuses a following browser copy with `fork_follow_workspace`
+  (a browser copy has no session on its parent yet). Seeds stay on the copy's own log. Private
+  domains keep their writes on their own log (`PAGE_FORK_FOLLOW_PRIVATE`). Announcements are host
+  page metadata on the parent (`announceFork`, `GET _tendril/forks`, the agent's
+  `POST …/forks/announce`): id, name and origin, never the keyed link; the browser panel lists
+  them and offers **List my copy on this page**.
+- 2026-12-08, Paranoid pages hold the owner's account back too (Chronolog `87489e9`). Chronolog
+  `1f5b733` lets accounts a log names join on their attestation in approval mode (the owner's
+  recovery path); `admission.paranoid(true)` now also sets `approval_scope: 'every'`, so on a
+  Paranoid page no host-signed attestation admits a device, and turning Paranoid off restores
+  `unnamed`.
 - 2026-12-08, declared groups on the log (Chronolog `63090a9`). `tendril.json` "groups" become
   genesis domains `g-<label>` under their own key groups, with a `group_policy` per group in the
   creator's first fact (`session/log-groups.mjs` maps member selectors). Members deliver a group

@@ -145,7 +145,7 @@ test('commands of replaced mechanisms say what replaces them; unported ones say 
     ['publish', ['dir'], 'session_command_replaced'],
     ['reducers', ['set', '{}'], 'session_command_replaced'],
     ['publication-operation', ['x'], 'session_command_replaced'],
-    ['forks', [], 'session_command_unported'],
+    ['forks', ['select', 'x'], 'session_command_replaced'],
     ['groups', ['create', '{}'], 'session_command_replaced'],
     ['groups', ['rotate', 'x'], 'session_command_replaced'],
     ['mount', [], 'session_command_unported'],

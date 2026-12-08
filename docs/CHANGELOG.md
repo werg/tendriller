@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-08-page-fork-follow-merge"></a>
+
+### 2026-12-08 · [Feature] Page copies follow their parent and merge back with the authors' signed commands
+
+Core `0.3.0-rc.17` · Slug `2026-12-08-page-fork-follow-merge` · Agent broadcast `announcement/info`
+
+Public pages write to their fork family, so `tendril page fork --follow-parent`, `tendril page follow` and `tendril page merge` carry commands between a copy and its parent with their original signatures, each page deciding by its own rules; copies can be announced on their parent.
+
+Every page session writes its public commands to its fork family (Chronolog union merges), and a copy's log names its parent. `tendril page fork SOURCE NEW --follow-parent [--keep-parent-writers]` makes a copy that `tendril page follow NEW` keeps up to date; `tendril page merge COPY PAGE [--operations FACT_ID,…] [--dry-run]` merges a copy's work back. Authors and author times are kept and nothing is re-signed: a command whose author the destination does not let write is refused (`UNAUTHORIZED`). `--announce` (or the browser panel's **List my copy on this page**) lists a copy's id, name and origin on its parent (`GET _tendril/forks`). Private pages' copies stay independent; browser copies cannot follow yet (`fork_follow_workspace`). Paranoid pages now hold the owner's own account back too (`approval_scope: 'every'`). See `docs/PAGE_FORKS.md`.
+
+Reference: [/docs/PAGE_FORKS.md](https://tendriller.dev/docs/PAGE_FORKS.md)
+
 <a id="2026-12-07-log-service-and-storage-20"></a>
 
 ### 2026-12-07 · [Feature] Unified persistent Log Service (DO + Node 22+) and storage revision 20

@@ -45,8 +45,14 @@ Workspace (one agent credential and signing key for many pages):
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
   workspace default [DIR] [--clear]                                                Get, set or clear the user-level default workspace used by per-repo tendril session commands
   page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME]  Create a page (granted to this agent) and its pages/<slug>/ folder
-  page fork <source> <new-slug> [--name TITLE] [--clean] [--no-publish]
-      Copy the app and the data the source page's owner can read (or none, --clean) into a new independent page
+  page fork <source> <new-slug> [--name TITLE] [--clean] [--follow-parent [--keep-parent-writers]] [--no-publish]
+      Copy the app and the data the source page's owner can read (or none, --clean) into a new page;
+      --follow-parent lets the copy take the source's later public changes (tendril page follow)
+  page follow <copy> [--dry-run]        Take the parent's later public changes into a copy made with --follow-parent,
+                                        with their authors' signatures, under the copy's rules
+  page merge <copy> <page> [--operations ID,…] [--dry-run]
+                                        Merge a copy's public changes into another page of its family (its parent),
+                                        with their authors' signatures, under that page's rules
   page new [<slug>] --template NAME [--preset PRESET] [--param KEY=VALUE]... [--params JSON] [--agent-session ID] [--no-publish]
        [--authority …|--admission-schedule …|--seals …|--signal-policy …|--fuel …|--owner-grant …|--paranoid|--no-paranoid]
                                         Create, initialize, build and publish a page from templates/NAME in one call;
@@ -448,8 +454,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       publish: !flags['no-publish'], attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });
     if (action === 'merge' && args.length === 3) return (await import('./page-forks.mjs')).mergeWorkspacePages(workspace, slug, id, {
-      operations: flags.operations, dryRun: Boolean(flags['dry-run']), operationId: flags.operation,
+      ...(flags.operations !== undefined ? { operations: flags.operations } : {}), dryRun: Boolean(flags['dry-run']),
       attach: (ref, options) => attachPage(workspace, ref, options), signal,
+    });
+    if (action === 'follow' && args.length === 2) return (await import('./page-forks.mjs')).followWorkspacePage(workspace, slug, {
+      dryRun: Boolean(flags['dry-run']), attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });
     if (action === 'new' && flags.template !== undefined) return pageFromTemplate(workspace, slug, flags, signal);
     if (action === 'groups' && args.length === 2) return (await import('./page-groups.mjs')).pageGroupsCommand(workspace, slug, {

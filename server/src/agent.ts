@@ -1,4 +1,5 @@
 /** Explicit page-host lifecycle and the filtered Chronolog participant transport. */
+import { announceFork, announcedForks } from './page-forks';
 import { lifecycleSummary } from './page-archive';
 import { upgradeSetupWatch } from './setup-watch';
 import { changeLifetime } from './lifetime';
@@ -119,6 +120,12 @@ export function tendrilMeta(t: Tendril) {
 
 route('GET', /^$/, async (t, _req, _url, _by, _params, principal) => json({ ...await tendrilInfo(t, principal.agentId), scopes: principal.scopes }));
 route('GET', /^service$/, t => json(serviceDescriptor(t.env)));
+// A workspace copy of this page announced on it (`tendril page fork --announce`): the agent manages this page
+route('POST', /^forks\/announce$/, async (t, req) => {
+  const body = await readJson(req, 4096) as { id?: unknown; name?: unknown };
+  return json(announceFork(t, { id: String(body.id ?? ''), name: String(body.name ?? '') }));
+});
+route('GET', /^forks$/, t => json({ forks: announcedForks(t) }));
 route('GET', /^guide$/, t => json(onboardingDescriptor(publicBase(t.env))));
 async function requireAgentManageOnPage(t: Tendril, agentId: string, targetPageId: string): Promise<void> {
   if (!t.env.ACCOUNTS) throw new HttpError(503, "unavailable", "Accounts database is not configured");

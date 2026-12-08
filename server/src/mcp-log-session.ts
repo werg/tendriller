@@ -114,6 +114,8 @@ export async function withHostedLogSession<T>(
     sqliteDriver: driver,
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, sqliteDriver: driver }),
     syncIntervalMs: 0,
+    // As the page's devices write: public commands to the page's fork family
+    writeTarget: 'family',
   }).catch(error => { t.db.del(HOSTED_RUN_KEY); throw error; });
   try {
     await app.sync();

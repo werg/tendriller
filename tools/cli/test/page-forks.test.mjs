@@ -3,14 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { copyForkSource, mergeWorkspacePages } from '../lib/page-forks.mjs';
+import { copyForkSource } from '../lib/page-forks.mjs';
 import { parseArgs } from '../lib/args.mjs';
 
-test('fork flags are boolean; merges are not on the page log yet', async () => {
+test('fork flags are boolean', () => {
   const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--clean', '--no-publish']);
   assert.deepEqual(parsed.args, ['fork', 'notes', 'experiment']);
   assert.deepEqual(parsed.flags, { clean: true, 'no-publish': true });
-  await assert.rejects(mergeWorkspacePages({}, { source: 'a', target: 'b' }), { code: 'fork_merge_unported' });
 });
 
 test('source copying excludes private stores/builds, retries exact files and refuses to overwrite edited code', async () => {

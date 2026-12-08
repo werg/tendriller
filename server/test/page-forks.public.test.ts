@@ -4,7 +4,7 @@ import { create, inDO, ownerHeaders, req } from './helpers';
 import { createVersion, storeContent } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
-import { FORK_INTENT_TTL, FORK_INTENTS_PER_ACCOUNT, handlePageForks } from '../src/page-forks';
+import { FORK_INTENT_TTL, FORK_INTENTS_PER_ACCOUNT, announceFork, announcedForks, handlePageForks } from '../src/page-forks';
 
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json() as T & { error?: { code?: string; message?: string } };
@@ -127,7 +127,7 @@ it('bounds fork intents per account, expires them, and only names a routed page 
   }
 });
 
-it('refuses a copy that follows its parent: it is not on the page log yet', async () => {
+it('refuses a browser copy that follows its parent: following runs from an agent workspace', async () => {
   const handle = await create();
   const res = await inDO(handle.id, async t => {
     t.db.set('open_readers', true);
@@ -140,5 +140,31 @@ it('refuses a copy that follows its parent: it is not on the page log yet', asyn
       return null;
     } catch (error) { return (error as { code?: string }).code; }
   });
-  expect(res).toBe('fork_follow_unported');
+  expect(res).toBe('fork_follow_workspace');
+});
+
+it('lists announced copies on their parent: id, name and origin, never the keyed link', async () => {
+  const handle = await create();
+  const endpoint = `${handle.page_url}_tendril/forks`;
+  const headers = { ...ownerHeaders(handle.page_url), 'Content-Type': 'application/json' };
+  await openPageLog(handle);
+  const bytes = new TextEncoder().encode('<!doctype html><h1>Announce</h1>');
+  await inDO(handle.id, async t => {
+    await storeContent(t, bytes.slice().buffer, 'text/html');
+    await createVersion(t, new Map([['index.html', { path: 'index.html', hash: await sha256Hex(bytes), type: 'text/html', size: bytes.length }]]),
+      null, 'test', { entry: 'index.html', beforeCommit: async () => {}, commit() {} });
+  });
+  expect(await json<any>(await req(endpoint, { headers }))).toEqual({ forks: [] });
+  const quiet = await json<any>(await req(endpoint, { method: 'POST', headers, body: JSON.stringify({ requestId: 'quiet-copy-request', name: 'Quiet copy', mode: 'closed', announce: false, keepParentWriters: false }) }));
+  const loud = await json<any>(await req(endpoint, { method: 'POST', headers, body: JSON.stringify({ requestId: 'loud-copy-request', name: 'Announced copy', mode: 'closed', announce: true, keepParentWriters: false }) }));
+  const listed = (await json<any>(await req(endpoint, { headers }))).forks;
+  expect(listed.map((f: any) => [f.id, f.name])).toEqual([[loud.id, 'Announced copy']]);
+  expect(listed[0].origin).toBe(new URL(loud.page_url).origin);
+  expect(JSON.stringify(listed)).not.toContain(loud.page_url);
+  expect(JSON.stringify(listed)).not.toContain(quiet.id);
+  // An agent that manages the page announces a workspace copy the same way
+  const announced = await inDO(handle.id, t => announceFork(t, { id: 'abcdefghijkl', name: 'Workspace copy' }));
+  expect(announced.name).toBe('Workspace copy');
+  expect(await inDO(handle.id, t => announcedForks(t).map(f => f.id))).toEqual([loud.id, 'abcdefghijkl']);
+  await expect(inDO(handle.id, t => announceFork(t, { id: 'NOT-AN-ID', name: 'x' }))).rejects.toThrow();
 });

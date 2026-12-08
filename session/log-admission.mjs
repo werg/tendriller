@@ -272,9 +272,12 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       if (typeof on !== 'boolean') throw refused('PARANOID_INPUT_INVALID', 'Paranoid mode takes on or off.');
       if (on) {
         if (app.admissionMode !== 'approval') await app.setAdmissionMode('approval');
+        // Hardened admission trusts no host: the owner's own account waits for approval too
+        if (app.approvalScope !== 'every') await app.setApprovalScope('every');
         for (const m of await app.members()) if (keyringScopeOfAccount(m.accountId)) await app.removeMember(m.principalHex);
-      } else if (app.admissionMode !== 'attested') {
-        await app.setAdmissionMode('attested');
+      } else {
+        if (app.admissionMode !== 'attested') await app.setAdmissionMode('attested');
+        if (app.approvalScope !== 'unnamed') await app.setApprovalScope('unnamed');
       }
       return { paranoid: on, state: await state() };
     },

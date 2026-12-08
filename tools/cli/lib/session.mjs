@@ -211,7 +211,11 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       ? { topic: route.topic, command: route.command, input: { command: route.command, arguments: input } }
       : { topic: target, input }] });
   }
-  if (command === 'forks') throw unported(`forks ${args[0] ?? 'status'}`, 'Copies that follow their parent, announcements and merges are not on the log yet; tendril page fork makes an independent copy.');
+  if (command === 'forks') {
+    // The page's lineage and family; following and merging are workspace commands over both pages
+    if (args[0] === undefined || args[0] === 'status') return ownerCall(session, 'forks.describe');
+    throw replaced(`forks ${args[0]}`, 'copies follow and merge with tendril page follow COPY and tendril page merge COPY PAGE (docs/PAGE_FORKS.md).');
+  }
   if (command === 'blueprint') {
     const sub = required(args[0], 'blueprint subcommand: export');
     if (sub !== 'export') throw Error('Use blueprint export [out.json] [--title TEXT]');

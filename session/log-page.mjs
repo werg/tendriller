@@ -16,7 +16,7 @@ import {
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
-import { seedForkLog } from './log-forks.mjs';
+import { forkOrigin, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 
@@ -307,6 +307,7 @@ export async function openLogPage({
       admissionPreset: 'attestedAdmission',
       trustedIssuers: [page.sequencerPublicKeyHex],
       defaultSelfAdmitRole: 'writer',
+      ...(seed ? { origin: await forkOrigin(seed) } : {}),
       ...(policies.length ? { initialAuthority: policies } : {}),
       ...(keys.length ? { initialGroups: keys.map(k => groupEpoch(k.group, k.key)) } : {}),
     });
@@ -315,6 +316,8 @@ export async function openLogPage({
   }
   const app = await LogApplicationSession.open({
     genesis, identity, host, store,
+    // Public writes target the page's fork family: its copies can follow it and merge back
+    writeTarget: 'family',
     // A page whose log was handed to another service follows it there (the takeover names it)
     resolveService: endpoint => connectLogService(endpoint, { fetch: pageFetch, ...(webSocket !== undefined ? { webSocket } : {}) }),
     ...(sqliteDriver ? { sqliteDriver } : {}),

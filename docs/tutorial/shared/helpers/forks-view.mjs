@@ -1,7 +1,8 @@
 // A small page-level fork UI: make an independent copy of this page (with its current data or
 // clean) and download its blueprint. Allocation stays with the caller's authenticated page
-// provider; this view never receives credentials, private keys or the copy's data. Copies that
-// follow this page, announcements and merging back are not on the page log yet.
+// provider; this view never receives credentials, private keys or the copy's data. A copy may be
+// listed on this page (announced); the copies listed here show below. Copies that follow this page
+// and merging back run from an agent workspace (`tendril page fork --follow-parent`, `page merge`).
 import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
 import { openPageStorage } from './page-storage.mjs';
 import { browserProfileId } from './browser-profile.mjs';
@@ -66,6 +67,11 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const starterHelp = element('p', { id: `${prefix}-starter-help`, className: 'hint',
     textContent: 'A copy is independent: later changes here do not reach it. It copies the data you can read; clean copies keep the app but start without data.' });
   starter.setAttribute('aria-describedby', starterHelp.id);
+  const announce = element('input', { id: `${prefix}-announce`, type: 'checkbox' });
+  const announceField = element('div', { className: 'field' }, element('label', { htmlFor: announce.id }, announce, ' List my copy on this page'),
+    element('p', { className: 'hint', textContent: 'Visitors of this page see the copy’s name and address. Opening it still needs access to it.' }));
+  const copiesList = element('ul', { className: 'copies' });
+  const copies = element('section', { hidden: true }, element('h3', {}, icon('branch'), 'Copies listed on this page'), copiesList);
   const create = element('button', { type: 'submit', className: 'ds-btn' }, icon('branch'), 'Fork this page');
   const created = element('p', { role: 'status', className: 'created' });
   const retained = element('p', { hidden: true, className: 'hint', textContent: 'This request’s choices are locked. Retry this copy to finish the same page, with the original target browser profile.' });
@@ -80,6 +86,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   forkForm.append(
     element('div', { className: 'field' }, element('label', { htmlFor: name.id, textContent: 'New page name' }), name, suggest),
     element('div', { className: 'field' }, element('label', { htmlFor: starter.id, textContent: 'Starting data' }), starter, starterHelp),
+    announceField,
     element('div', {}, create), retained, restartHelp, created);
   if (!onFork) {
     forkForm.hidden = true;
@@ -103,7 +110,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   })));
   root.replaceChildren(title, lineage,
     element('section', {}, element('h3', {}, icon('plus'), 'Make your own copy'), forkForm, ...(!onFork ? [created] : [])),
-    blueprint, status);
+    copies, blueprint, status);
   let closed = false, busy = false, request = null, known = null, retryOnly = false, restartAllowed = false;
   try {
     request = JSON.parse(storage?.getItem('page-fork-pending') ?? 'null');
@@ -115,9 +122,9 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const setBusy = value => {
     busy = value;
     if (request) {
-      name.value = request.name; starter.value = request.starter === 'clean' ? 'clean' : 'state';
+      name.value = request.name; starter.value = request.starter === 'clean' ? 'clean' : 'state'; announce.checked = request.announce === true;
     }
-    for (const control of [name, starter, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
+    for (const control of [name, starter, announce, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
     create.replaceChildren(icon('branch'), request ? 'Retry this copy' : 'Fork this page');
     retained.hidden = !request;
     restartHelp.hidden = !request || !restartAllowed;
@@ -137,7 +144,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     void run(async () => {
       // A failed/uncertain reply keeps this request and its original reviewed
       // fields. Retrying cannot mint a second page from changed controls.
-      request ??= { requestId: actionId(), name: name.value.trim(), mode: 'closed', starter: starter.value, announce: false, keepParentWriters: false };
+      request ??= { requestId: actionId(), name: name.value.trim(), mode: 'closed', starter: starter.value, announce: announce.checked, keepParentWriters: false };
       storage?.setItem('page-fork-pending', JSON.stringify(request));
       const alreadyUncertain = retryOnly;
       retryOnly = true; restartAllowed = false; setBusy(true);
@@ -167,6 +174,19 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
       : `Original page · ${short(current.logId)}`;
     lineageTitle.textContent = current.parentLogId ? 'A copy of another page' : 'The original page';
     lineageSub.textContent = lineage.dataset.text;
+    await listCopies();
+  }
+  async function listCopies() {
+    if (!configuration?.page_url) return;
+    const res = await fetch(new URL('_tendril/forks', configuration.page_url), { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
+    const listed = res?.ok ? (await res.json().catch(() => null))?.forks : null;
+    if (closed || !Array.isArray(listed)) return;
+    copiesList.replaceChildren(...listed.map(fork => {
+      let href = null;
+      try { const url = new URL(fork.origin); if (url.protocol === 'https:' || url.protocol === 'http:') href = url.href; } catch {}
+      return element('li', {}, href ? element('a', { href, textContent: String(fork.name), rel: 'noopener' }) : String(fork.name));
+    }));
+    copies.hidden = listed.length === 0;
   }
   const details = root.closest?.('details') ?? null;
   const visible = () => !details || details.open;

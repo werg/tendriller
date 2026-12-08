@@ -8,9 +8,13 @@
 // app's own programs, which keep the seeded state. Replay is deterministic: each command folds
 // under the bindings its authority height names.
 //
-// A fork that follows its parent, merges back and announcements on the parent are not on the
-// log yet (docs/design/CUTOVER.md).
-import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
+// Following and merging: on public domains every page writes its commands to its fork family
+// (`writeTarget: 'family'`), and a copy's genesis names its parent (`forkOrigin`). A copy that
+// follows its parent imports the parent's later family commands with their original signatures
+// (`forks.familyFacts` on the parent, `forks.importFamily` on the copy); merging back imports the
+// copy's into the parent. Each page's own rules decide every imported command. Private domains
+// keep their writes on their own log, so a private page's copies neither follow nor merge.
+import { bytesToHex, decodeSignedFact, encodeSignedFact, hexToBytes } from '@chronolog/peer-session';
 import { decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 
@@ -25,6 +29,17 @@ export const FORK_TOPIC_MAX_BYTES = 4 * 1024 * 1024;
 export const FORK_MAX_BYTES = 16 * 1024 * 1024;
 const FORK_MAX_PAGES = 16_384;
 const refused = (code, message) => Object.assign(new Error(message), { code });
+/** Family facts per call of `forks.familyFacts` / `forks.importFamily`. */
+const FAMILY_PAGE = 256;
+/** A family cursor from a caller: `{ [domain]: { height, position } }` with whole numbers. */
+function familyCursor(after) {
+  const out = {};
+  if (!after || typeof after !== 'object') return out;
+  for (const [domain, place] of Object.entries(after)) {
+    if (Number.isSafeInteger(place?.height) && Number.isSafeInteger(place?.position)) out[domain] = { height: place.height, position: place.position };
+  }
+  return out;
+}
 const textEncoder = new TextEncoder();
 
 /**
@@ -103,7 +118,7 @@ async function dumpDatabase(app, sqliteDriver, dbRoot, rootHash, partition) {
  * it can read, as a seed command. Topics of key groups it does not hold start empty in the copy.
  */
 export async function captureForkSeed(app, { starter = 'state', sqliteDriver } = {}) {
-  if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_FOLLOW_UNPORTED', 'A copy that follows this page’s later changes is not available yet. Make an independent copy.');
+  if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_STARTER_INVALID', 'Start a copy from the current data or clean.');
   const seeds = {}, skipped = [];
   let total = 0;
   if (starter === 'state') {
@@ -130,7 +145,34 @@ export async function captureForkSeed(app, { starter = 'state', sqliteDriver } =
       seeds[topic] = seed;
     }
   }
-  return { v: 1, parentLogId: app.logId, starter, seeds, skipped };
+  // Where the parent's family facts stood when it was copied: a copy that follows takes what comes after
+  return { v: 1, parentLogId: app.logId, familyRootLogId: app.familyRootLogId, familyPlace: familyPlace(app), starter, seeds, skipped };
+}
+
+/** The place after this device's last settled family fact, per public domain (`app.familyFacts` `next`). */
+export function familyPlace(app) {
+  let place = {};
+  for (;;) {
+    const { facts, next } = app.familyFacts(place, 1024);
+    place = next;
+    if (facts.length < 1024) return place;
+  }
+}
+
+/**
+ * The genesis `origin` of a copy made from `seed`: its parent and fork family, so the copy and its
+ * parent admit each other's family-targeted commands (following, merging back).
+ */
+export async function forkOrigin(seed) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', textEncoder.encode(encodeLogWire({ parentLogId: seed.parentLogId, starter: seed.starter, seeds: seed.seeds }))));
+  const root = HEX64.test(seed.familyRootLogId ?? '') ? seed.familyRootLogId : seed.parentLogId;
+  return {
+    parentLogId: seed.parentLogId,
+    ...(root !== seed.parentLogId ? { familyRootLogId: root } : {}),
+    parentHeight: 0,
+    bootstrapDerivationHash: bytesToHex(digest),
+    forkMode: 'clean-fork',
+  };
 }
 
 /** Seal a seed to a device's ML-KEM key: a fresh AES-256-GCM key in an ML-KEM envelope, and the seed under it. */
@@ -181,7 +223,8 @@ export async function seedForkLog(app, store, seed, { contentImports } = {}) {
     if (!domain || (group !== null && !app.holdsGroup(group))) continue;
     const bound = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
     if (!bound.ok) throw refused(bound.code, `Seeding ${topic} was refused: ${bound.code}`);
-    const result = await (await app.write(topic, 'seed', input)).finalized();
+    // The seed is this copy's alone: never offered to the family (a merge back carries only later work)
+    const result = await (await app.write(topic, 'seed', input, { target: 'log' })).finalized();
     if (result.outcome !== 'accepted') throw refused(result.rejectionCode ?? 'PAGE_FORK_SEED_REJECTED', `Seeding ${topic} was rejected: ${result.rejectionCode}`);
     pending.done = [...(pending.done ?? []), topic];
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
@@ -200,24 +243,66 @@ export function forkExtensions(app, { configuration = null, sqliteDriver } = {})
     methods: {
       'forks.describe': () => {
         const handoff = configuration?.forkHandoff ?? null;
-        return { logId: app.logId, parentLogId: handoff?.parentLogId ?? null, label: handoff?.label ?? null,
-          starter: handoff?.starter ?? null, canFollow: false, forks: [] };
+        return { logId: app.logId, parentLogId: app.genesis.origin?.parentLogId ?? handoff?.parentLogId ?? null,
+          familyRootLogId: app.familyRootLogId, label: handoff?.label ?? null, starter: handoff?.starter ?? null,
+          // Following and merging carry public commands; a private page's writes stay on its own log
+          canFollow: app.genesis.domains.some(d => d.label === 'public'), forks: [] };
+      },
+      /** This page's settled family commands after `after` (a previous call's `next`), as signed. */
+      'forks.familyFacts': (input = {}) => {
+        const limit = Math.max(1, Math.min(FAMILY_PAGE, Number.isInteger(input?.limit) ? input.limit : FAMILY_PAGE));
+        const { facts, next } = app.familyFacts(familyCursor(input?.after), limit);
+        return { familyRootLogId: app.familyRootLogId, facts: facts.map(f => ({ factId: f.factId, fact: bytesToHex(encodeSignedFact(f.fact)) })), next };
+      },
+      /**
+       * Admit another family page's commands with their signatures (follow, merge). This page's rules
+       * decide each one. With `admitAuthors` (a copy following its parent's writers) an author this
+       * page refuses is first admitted as a writer, from the facts its administrator chose to import.
+       */
+      'forks.importFamily': async (input = {}) => {
+        if (!Array.isArray(input?.facts) || input.facts.length > FAMILY_PAGE || !input.facts.every(f => typeof f === 'string' && /^[0-9a-f]+$/u.test(f))) {
+          throw refused('PAGE_FORK_IMPORT_INVALID', 'Send up to 256 encoded family facts.');
+        }
+        if (input.admitAuthors === true && !app.can('admit')) throw refused('PAGE_FORK_ADMIT_REQUIRED', 'Admitting the parent page\'s writers needs an administrator of this copy.');
+        const facts = input.facts.map(hex => decodeSignedFact(hexToBytes(hex)));
+        let results = await app.importFamilyFacts(facts);
+        if (input.admitAuthors === true) {
+          const retry = [];
+          for (const [i, res] of results.entries()) {
+            if (res.ok || res.code !== 'UNAUTHORIZED') continue;
+            const author = bytesToHex(facts[i].author);
+            if (!app.isMember(author)) await app.admitMember({ principalHex: author, role: 'writer' });
+            retry.push(i);
+          }
+          if (retry.length) {
+            const again = await app.importFamilyFacts(retry.map(i => facts[i]));
+            results = results.map((res, i) => (retry.includes(i) ? again[retry.indexOf(i)] : res));
+          }
+        }
+        return { results: results.map(r => ({ factId: r.factId, ok: r.ok, ...(r.known ? { known: true } : {}), ...(r.code ? { code: r.code } : {}) })) };
       },
       'page.branch.prepare': async request => {
         if (!REQUEST.test(request?.requestId ?? '') || !SIGNING.test(request.publicKey ?? '') || !WRAP.test(request.wrapKey ?? '')) {
           throw refused('PAGE_FORK_HANDOFF_INVALID', 'The copy request is invalid. Retry from this page.');
         }
-        if (request.mode === 'open' || request.starter === 'follow') throw refused('PAGE_FORK_FOLLOW_UNPORTED', 'A copy that follows this page’s later changes is not available yet. Make an independent copy.');
-        const key = `${request.requestId}/${request.publicKey}/${request.starter}`;
+        // A copy that follows starts from the current data and takes the page's later public commands
+        const follows = request.mode === 'open' || request.starter === 'follow';
+        if (follows && !app.genesis.domains.some(d => d.label === 'public')) {
+          throw refused('PAGE_FORK_FOLLOW_PRIVATE', 'A copy of a private page cannot follow it: its writes stay under its own keys. Make an independent copy.');
+        }
+        const starter = request.starter === 'follow' ? 'state' : request.starter ?? 'state';
+        const key = `${request.requestId}/${request.publicKey}/${starter}`;
         if (!prepared.has(key)) {
           prepared.set(key, (async () => {
-            const seed = await captureForkSeed(app, { starter: request.starter ?? 'state', sqliteDriver });
-            return { sealed: await sealForkSeed(seed, request.wrapKey, `${request.requestId}/${request.publicKey}`), skipped: seed.skipped };
+            const seed = await captureForkSeed(app, { starter, sqliteDriver });
+            // The family place is no secret (heights and positions): a following copy starts after it
+            return { sealed: await sealForkSeed(seed, request.wrapKey, `${request.requestId}/${request.publicKey}`), skipped: seed.skipped,
+              parentLogId: seed.parentLogId, familyPlace: seed.familyPlace };
           })().catch(error => { prepared.delete(key); throw error; }));
         }
         return prepared.get(key);
       },
     },
-    access: { 'forks.describe': 'read', 'page.branch.prepare': 'read' },
+    access: { 'forks.describe': 'read', 'page.branch.prepare': 'read', 'forks.familyFacts': 'read', 'forks.importFamily': 'admin' },
   };
 }

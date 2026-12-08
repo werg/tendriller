@@ -65,9 +65,10 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
 } = {}) {
   signal?.throwIfAborted();
   if (!SLUG.test(targetSlug ?? '') || !['closed', 'open'].includes(mode)) throw fail('invalid_fork_request', 'Use page fork SOURCE NEW-SLUG, optionally --clean.');
-  if (mode === 'open' || starter === 'follow' || keepParentWriters) throw fail('fork_follow_unported', 'A copy that follows its parent is not available on the page log yet. Make an independent copy (optionally --clean).');
-  if (announce) throw fail('fork_announce_unported', 'Announcing a copy on its parent is not available on the page log yet.');
+  if (starter === 'follow') starter = 'state';
   if (!['state', 'clean'].includes(starter)) throw fail('invalid_fork_request', 'Choose --clean or the default copy of current data.');
+  if (keepParentWriters && mode !== 'open') throw fail('invalid_fork_request', '--keep-parent-writers needs --follow-parent.');
+  if (mode === 'open' && starter === 'clean') throw fail('invalid_fork_request', 'A copy that follows its parent starts from its current data: leave out --clean.');
   const sourcePage = await workspace.page(sourceRef);
   if (sourcePage.slug === targetSlug) throw fail('invalid_fork_target', 'A fork needs a different page slug.');
   const intentPath = join(workspace.paths.secret, 'fork-intents', targetSlug, 'request.json');
@@ -88,31 +89,129 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
     const { agentLogIdentity } = await importSharedKitModule(workspace.root, 'native-page.mjs');
     const identity = await agentLogIdentity(context);
     const requestId = `cli-fork-${digest(Buffer.from(`${sourcePage.id}:${page.id}`)).slice(0, 48)}`;
-    const { sealed, skipped } = await withSession(options => attach(sourcePage.slug, options), ({ session: source }) => {
+    const { sealed, skipped, familyPlace } = await withSession(options => attach(sourcePage.slug, options), ({ session: source }) => {
       if (typeof source.extensions?.call !== 'function') throw fail('OWNER_UNREACHABLE', 'This needs the source page owner (tendril agent run).');
       return source.extensions.call('page.branch.prepare', [{ requestId, publicKey: identity.publicKeyHex,
-        wrapKey: Buffer.from(identity.wrapPublicKey).toString('hex'), starter, mode: 'closed' }]);
+        wrapKey: Buffer.from(identity.wrapPublicKey).toString('hex'), starter, mode }]);
     }, { signal });
     kept = { format: 'tendriller-page-fork-seed/v1', context: `${requestId}/${identity.publicKeyHex}`, skipped,
       sealed: { ...sealed, ct: Buffer.from(sealed.ct).toString('hex') } };
     await context.savePrivate('fork-seed.json', kept);
+    // A following copy takes the parent's commands after the place it was copied at
+    if (mode === 'open') await context.savePrivate(FOLLOW_FILE, { parent: sourcePage.slug, after: familyPlace ?? {}, admitAuthors: keepParentWriters });
   }
   await copyForkSource(workspace, sourcePage.slug, targetSlug, {
     sourcePageId: sourcePage.id, starter, sourceSlug: sourcePage.slug,
     ...(sourcePage.page_url ? { sourcePageUrl: sourcePage.page_url } : {}),
   });
-  let publication;
+  let publication, announced;
   if (publish) publication = await buildAndPublishWorkspacePage(workspace, targetSlug, { context, attach, signal });
+  // Listed on the parent page (its id, name and origin; never the copy's keyed link)
+  if (announce) announced = await announceOnParent(workspace, sourcePage.id, { id: page.id, name: request.name }, signal);
   return {
     slug: targetSlug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}),
     application: page.application, mode, starter, skipped: kept.skipped ?? [],
-    published: Boolean(publication), ...(publication ? { publication } : {}),
-    next: publish ? 'Open the copy. Your agent creates its log with the copied data when it first opens it (tendril agent run).'
+    published: Boolean(publication), ...(publication ? { publication } : {}), ...(announced ? { announced } : {}),
+    next: publish ? `Open the copy. Your agent creates its log with the copied data when it first opens it (tendril agent run).${mode === 'open' ? ` Then run tendril page follow ${targetSlug} to take the parent's later changes.` : ''}`
       : `tendril page publish ${targetSlug}`,
   };
 }
 
-/** Merging pages is not on the page log yet (docs/design/CUTOVER.md). */
-export async function mergeWorkspacePages() {
-  throw fail('fork_merge_unported', 'Merging pages is not available on the page log yet.');
+/** Announce a copy on its parent page (the agent's `forks/announce` route on that page). */
+async function announceOnParent(workspace, parentId, fork, signal) {
+  const token = (await workspace.credential()).token;
+  const service = String(workspace.config?.service || workspace.service || '').replace(/\/+$/u, '');
+  if (!token || !service) throw fail('agent_credential_required', 'Announcing a copy needs the workspace agent credential and service URL.');
+  const res = await fetch(`${service}/api/agent/pages/${encodeURIComponent(parentId)}/forks/announce`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(fork), signal,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw fail(data.error ?? 'fork_announce_failed', data.message ?? `Announcing the copy on its parent failed (${res.status}).`);
+  return data;
+}
+
+const FOLLOW_FILE = 'fork-follow.json';
+const MERGE_FILE = 'fork-merge.json';
+const FAMILY_PAGES = 4096;
+
+/** Read one page's family commands after `after`, page by page (`forks.familyFacts`). */
+async function* familyPages(attach, slug, after, signal) {
+  let place = after ?? {};
+  for (let i = 0; i < FAMILY_PAGES; i++) {
+    signal?.throwIfAborted();
+    const page = await withSession(options => attach(slug, options), ({ session }) => {
+      if (typeof session.extensions?.call !== 'function') throw fail('OWNER_UNREACHABLE', `This needs ${slug}'s page owner (tendril agent run).`);
+      return session.extensions.call('forks.familyFacts', [{ after: place }]);
+    }, { signal });
+    if (!page.facts.length) return;
+    yield { facts: page.facts, next: page.next };
+    place = page.next;
+  }
+}
+
+/** Import encoded family commands into a page (`forks.importFamily`). */
+function importInto(attach, slug, facts, admitAuthors, signal) {
+  return withSession(options => attach(slug, options), ({ session }) => {
+    if (typeof session.extensions?.call !== 'function') throw fail('OWNER_UNREACHABLE', `This needs ${slug}'s page owner (tendril agent run).`);
+    return session.extensions.call('forks.importFamily', [{ facts, admitAuthors }], { timeoutMs: 120_000 });
+  }, { signal });
+}
+
+const tally = (summary, results) => {
+  for (const r of results) {
+    if (r.ok && r.known) summary.known++;
+    else if (r.ok) summary.imported++;
+    else { summary.refused++; summary.codes[r.code] = (summary.codes[r.code] ?? 0) + 1; }
+  }
+};
+
+/**
+ * Take the parent's later public commands into a copy made with --follow-parent: each with its
+ * author's signature, under the copy's rules (the parent's writers too, with --keep-parent-writers).
+ */
+export async function followWorkspacePage(workspace, copyRef, { attach, dryRun = false, signal } = {}) {
+  if (typeof attach !== 'function') throw fail('fork_participant_required', 'Attach the page participants to follow a parent.');
+  const copy = await workspace.page(copyRef);
+  const context = await workspace.pageContext(copy.slug, { signal });
+  const follow = await context.readPrivate(FOLLOW_FILE, true);
+  if (!follow) throw fail('fork_not_following', `${copy.slug} was not copied with --follow-parent.`);
+  const summary = { slug: copy.slug, parent: follow.parent, imported: 0, known: 0, refused: 0, codes: {}, pending: 0 };
+  for await (const page of familyPages(attach, follow.parent, follow.after, signal)) {
+    if (dryRun) { summary.pending += page.facts.length; continue; }
+    const { results } = await importInto(attach, copy.slug, page.facts.map(f => f.fact), follow.admitAuthors === true, signal);
+    tally(summary, results);
+    follow.after = page.next;
+    await context.savePrivate(FOLLOW_FILE, follow);
+  }
+  return summary;
+}
+
+/**
+ * Merge a copy's public commands back into its parent (or another page of its family): with their
+ * authors' signatures, under the parent's rules, so a change by someone the parent does not let
+ * write is refused. `operations` (fact ids) merges only those; otherwise everything new since the
+ * last merge, which moves the merge place on.
+ */
+export async function mergeWorkspacePages(workspace, copyRef, targetRef, { operations, dryRun = false, attach, signal } = {}) {
+  if (typeof attach !== 'function') throw fail('fork_participant_required', 'Attach the page participants to merge.');
+  const copy = await workspace.page(copyRef), target = await workspace.page(targetRef);
+  if (copy.slug === target.slug) throw fail('invalid_merge', 'Merge a copy into another page of its family.');
+  const wanted = operations === undefined ? null : new Set(String(operations).split(',').map(id => id.trim()).filter(Boolean));
+  if (wanted && ![...wanted].every(id => /^[0-9a-f]{64}$/u.test(id))) throw fail('invalid_merge', '--operations takes fact ids (64 hex digits), separated by commas.');
+  const context = await workspace.pageContext(copy.slug, { signal });
+  const places = (await context.readPrivate(MERGE_FILE, true)) ?? {};
+  const summary = { from: copy.slug, into: target.slug, imported: 0, known: 0, refused: 0, codes: {}, operations: [] };
+  for await (const page of familyPages(attach, copy.slug, wanted ? {} : places[target.slug], signal)) {
+    const facts = wanted ? page.facts.filter(f => wanted.has(f.factId)) : page.facts;
+    if (dryRun) { summary.operations.push(...facts.map(f => f.factId)); continue; }
+    if (facts.length) {
+      const { results } = await importInto(attach, target.slug, facts.map(f => f.fact), false, signal);
+      tally(summary, results);
+      summary.operations.push(...results.map(r => r.factId));
+    }
+    if (!wanted) { places[target.slug] = page.next; await context.savePrivate(MERGE_FILE, places); }
+  }
+  if (wanted && !dryRun && summary.operations.length !== wanted.size) summary.missing = [...wanted].filter(id => !summary.operations.includes(id));
+  return summary;
 }

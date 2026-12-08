@@ -419,31 +419,28 @@ tendril --page notes logs [--latest]
 
 Output is NDJSON with backpressure. An unexpected end, owner loss or read failure exits nonzero with a `watch` object on stderr (`mode`, `cursor` or `cursors`, `revision`); independent read/output/cleanup failure remains nonzero even if cancellation occurs later. A requested `--timeout` or SIGINT/SIGTERM stops normally and exits 0 with that summary: the in-flight event read is cancelled cooperatively, its captured view is released, and only then does the CLI detach from the owner (the owner and its stored work are never stopped). A release or output failure during that cleanup remains a nonzero failure. `logs`/`signal` consume disposable authorized live channels, not durable data order. Optional agents/media providers may be offline while ordinary browser data edits remain available.
 
-## Page forks and selective merges
+## Page forks, following and merges
 
-`tendril page fork SOURCE NEW-SLUG [--follow-parent] [--announce]` creates a Merkle
-descendant, initializes fresh destination access and keys, copies its source/template,
-builds and publishes. The default closed fork pins an exact state replay derivation;
-`--follow-parent` copies the same checkpointed state and admits later parent
-operations against the branch’s own rules. The exact
-private fork intent survives a lost reply. `--no-publish` leaves publication for
-`tendril page publish NEW-SLUG`.
+`tendril page fork SOURCE NEW-SLUG [--clean] [--announce] [--follow-parent [--keep-parent-writers]]`
+copies the app and the data the source page's owner can read (or none, `--clean`) into a new
+page with its own log, keys and members, then builds and publishes it (`--no-publish` leaves
+that to `tendril page publish NEW-SLUG`). The exact private fork intent survives a lost reply.
+`--announce` lists the copy (id, name, origin) on the source page.
 
-Use `tendril --page PAGE forks status` for lineage and notices;
-`forks enable --operation ID` enables the standard destination registry.
-Administrators use `forks select LOG_HASH --operations HASH,HASH --operation ID`
-for exact imports, `forks include LOG_HASH --operation ID` for persistent
-inclusion, and `forks close LOG_HASH --operation ID` to stop further imports.
+Public pages write their commands to their fork family, so a family's pages admit each other's
+commands with the authors' original signatures, each under its own rules:
 
-`tendril page merge SOURCE TARGET --dry-run` lists original signed app operations
-and simulates one atomic history inclusion with the destination’s actual rules.
-It transfers only the selected history’s reachable CAS closure and authors no operation.
-After the target permits the desired hashes, use
-`tendril page merge SOURCE TARGET --operations HASH,HASH --operation STABLE-ID`.
-Omit `--operations` to import the source's current exported application operations.
-The entire selection applies or rejects together; a stable merge identity retains
-exact signed bytes and dependencies for retry.
-See [Page forks](../PAGE_FORKS.md) for privacy, retry and browser UI details.
+```sh
+tendril page follow NEW-SLUG [--dry-run]          # the parent's later commands into a following copy
+tendril page merge COPY PAGE [--dry-run]           # everything new in COPY since the last merge into PAGE
+tendril page merge COPY PAGE --operations ID,ID    # only these commands (fact ids)
+tendril --page NEW-SLUG forks status               # lineage: parent, family root, whether it can follow
+```
+
+A command whose author the destination does not let write is refused there (`UNAUTHORIZED`
+in the summary's `codes`); `--keep-parent-writers` lets a following copy admit its parent's
+writers as their commands arrive. Private pages' copies are independent. See
+[Page forks](../PAGE_FORKS.md) for what a copy carries, privacy and the browser panel.
 
 ## Unified `$admission`, `$seals`, `simulate`, live SQL evolution, reducers & portable blueprints
 

@@ -705,7 +705,8 @@ export default {
   const childStore = new MemoryBytesStore();
   const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
   const request = { requestId: 'page-fork-test-1', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'closed' };
-  await assert.rejects(forks['page.branch.prepare']({ ...request, mode: 'open', starter: 'follow' }), { code: 'PAGE_FORK_FOLLOW_UNPORTED' });
+  // A private page's copy cannot follow it
+  await assert.rejects(forks['page.branch.prepare']({ ...request, mode: 'open', starter: 'follow' }), { code: 'PAGE_FORK_FOLLOW_PRIVATE' });
   const { sealed } = await forks['page.branch.prepare'](request);
   const other = createLogIdentity();
   await assert.rejects(openForkSeed(sealed, other, `${request.requestId}/${target.publicKeyHex}`), 'only the target device opens the copy');
@@ -729,6 +730,75 @@ export default {
   assert.deepEqual(await phone.app.query('table', {}), ['first', 'second', 'only in the copy']);
   assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['kept in the copy']);
   await phone.app.close();
+  await child.app.close();
+  await parent.app.close();
+});
+
+test('a copy of a public page follows its parent and merges back with the original signed commands; each page decides by its own rules', { timeout: 180_000 }, async () => {
+  const sqliteDriver = await createSqliteCasDriver();
+  const open = (host, store, account = 'acct:owner', extra = {}) => openLogPage({ base: BASE, store, imports, topics, privateLog: false, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0, ...extra });
+  const parentHost = pageHost(), childHost = pageHost();
+  const parent = await open(parentHost, new MemoryBytesStore());
+  await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the copy' } })).finalized();
+  const parentForks = forkExtensions(parent.app, { sqliteDriver }).methods;
+
+  const childStore = new MemoryBytesStore();
+  const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+  const request = { requestId: 'page-fork-follow-1', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'open' };
+  const { sealed } = await parentForks['page.branch.prepare'](request);
+  const child = await open(childHost, childStore, 'acct:owner', { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
+  const childForks = forkExtensions(child.app, { sqliteDriver }).methods;
+  const lineage = childForks['forks.describe']();
+  assert.equal(lineage.parentLogId, parent.app.logId);
+  assert.equal(lineage.familyRootLogId, parent.app.logId);
+  assert.equal(lineage.canFollow, true);
+  assert.deepEqual(child.app.topic('notes').map(n => n.text), ['before the copy']);
+
+  // Where the parent stood when copied: following takes only what comes after
+  const seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
+  const follow = async (from, to, after, options = {}) => {
+    const page = await forkExtensions(from.app, { sqliteDriver }).methods['forks.familyFacts']({ after });
+    const { results } = await forkExtensions(to.app, { sqliteDriver }).methods['forks.importFamily']({ facts: page.facts.map(f => f.fact), ...options });
+    await to.app.sync();
+    return { results, next: page.next };
+  };
+  assert.deepEqual((await follow(parent, child, seed.familyPlace)).results, [], 'Nothing new since the copy');
+
+  // The parent's owner and a guest writer go on; the copy follows. Only authors the copy lets
+  // write get in, unless its owner admits the parent's writers it follows (--keep-parent-writers)
+  await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'owner, later' } })).finalized();
+  const guest = await open(parentHost, new MemoryBytesStore(), 'acct:guest');
+  await (await guest.app.write('notes', 'add', { command: 'add', arguments: { text: 'guest, later' } })).finalized();
+  await parent.app.sync();
+  // Neither device writes on the copy (each page has its own device keys): the copy refuses both
+  const first = await follow(parent, child, seed.familyPlace);
+  assert.deepEqual(first.results.map(r => [r.ok, r.code]), [[false, 'UNAUTHORIZED'], [false, 'UNAUTHORIZED']]);
+  assert.deepEqual(child.app.topic('notes').map(n => n.text), ['before the copy']);
+  const again = await follow(parent, child, seed.familyPlace, { admitAuthors: true });
+  assert.deepEqual(again.results.map(r => [r.ok, Boolean(r.known)]), [[true, false], [true, false]]);
+  assert.deepEqual(child.app.topic('notes').map(n => n.text).sort(), ['before the copy', 'guest, later', 'owner, later']);
+  // The imported commands are the authors' own: one fact id on both pages
+  const ids = app => new Set(app.session.settledCommands('app').map(c => c.factId));
+  const later = parent.app.familyFacts(seed.familyPlace).facts.map(f => f.factId);
+  assert.equal(later.length, 2);
+  for (const id of later) assert.ok(ids(child.app).has(id), id);
+  assert.deepEqual((await follow(parent, child, again.next)).results, []);
+
+  // Merging back: the copy's own later work enters the parent with its signature; its seed never does
+  await (await child.app.write('notes', 'add', { command: 'add', arguments: { text: 'made in the copy' } })).finalized();
+  // The copy's device is no writer of the parent: the parent refuses its work until its owner admits it
+  const refusedMerge = await follow(child, parent, {});
+  assert.ok(refusedMerge.results.some(r => !r.ok && r.code === 'UNAUTHORIZED'));
+  assert.ok(!parent.app.topic('notes').some(n => n.text === 'made in the copy'));
+  await parent.app.admitMember({ principalHex: child.app.publicKeyHex, role: 'writer' });
+  const merged = await follow(child, parent, {});
+  assert.ok(merged.results.some(r => r.ok && !r.known));
+  assert.ok(merged.results.every(r => r.ok), JSON.stringify(merged.results));
+  assert.deepEqual(parent.app.topic('notes').map(n => n.text).sort(), ['before the copy', 'guest, later', 'made in the copy', 'owner, later']);
+
+  // A reader of the parent cannot import into it
+  await assert.rejects(Promise.resolve().then(() => forkExtensions(guest.app, { sqliteDriver }).methods['forks.importFamily']({ facts: [], admitAuthors: true })), { code: 'PAGE_FORK_ADMIT_REQUIRED' });
+  await guest.app.close();
   await child.app.close();
   await parent.app.close();
 });

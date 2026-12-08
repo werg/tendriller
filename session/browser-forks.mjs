@@ -86,7 +86,7 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
   if (base.origin !== window.location.origin) throw failure('PAGE_FORK_HOST_MISMATCH');
   return async request => {
     assertValid('pageForkRequest', request);
-    if (request.mode !== 'closed' || request.starter === 'follow') throw failure('PAGE_FORK_FOLLOW_UNPORTED', 'A copy that follows this page’s later changes is not available yet. Make an independent copy.');
+    if (request.mode !== 'closed' || request.starter === 'follow') throw failure('PAGE_FORK_FOLLOW_WORKSPACE', 'A browser copy is independent. To keep a copy following this page, fork it from an agent workspace: tendril page fork SOURCE NEW-SLUG --follow-parent.');
     const popup = openWindow('about:blank', `tendriller-fork-${request.requestId}`);
     if (!popup) throw failure('PAGE_FORK_POPUP_BLOCKED', 'Allow this page to open the new copy in another tab, then retry.');
     let allocated;
