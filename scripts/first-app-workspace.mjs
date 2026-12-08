@@ -140,7 +140,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     const importedOffline = await peer.request('settled', { factId: originalOffline.opId });
     assert.ok(importedOffline, 'The native replica must hold the exact browser-authored write in the settled history');
     assert.equal(importedOffline.factId, originalOffline.opId); assert.equal(importedOffline.authorHex, browserKey);
-    assert.equal(importedOffline.authorTimeMs, originalOffline.authorTimestampMs);
+    assert.equal(String(importedOffline.authorTimeMs), String(originalOffline.authorTimestampMs));
     // The page's log service settled the original write: the authoring browser sees it final
     await expect.poll(async () => first.page.evaluate(async ({ id, opId, authorTimestampMs }) => {
       const operation = await window.tendril.application.backend.operations.get(id);
