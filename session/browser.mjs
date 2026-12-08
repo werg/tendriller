@@ -192,6 +192,8 @@ async function openOwnerOnce(options) {
   return Object.freeze({
     session,
     mode: 'dedicated',
+    /** The Worker owner this tab attached to: the same id after suspend/resume or a freeze means the same owner. */
+    ownerInstanceId: attachment.ownerInstanceId,
     rtc: attachment.services.rtc,
     /** Boot/admission timeline of this page and its session Worker (epoch-ms entries). */
     timeline,
