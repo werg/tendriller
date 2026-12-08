@@ -24,8 +24,7 @@ import {
   signInFixture,
 } from './local-helpers';
 
-// Declared key groups are not on the page log yet (docs/design/CUTOVER.md)
-test.fixme('knowledge template declared key groups (agents: false): owner personal memories stay hidden from collaborator and agent while shared memories converge', async ({ browser }) => {
+test('knowledge template declared key groups (agents: false): owner personal memories stay hidden from collaborator and agent while shared memories converge', async ({ browser }) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-declared-groups-');
   const pageIds: string[] = [];
@@ -91,7 +90,7 @@ test.fixme('knowledge template declared key groups (agents: false): owner person
     const fragment = new URL(invite.link).hash.slice(1);
     const redeemRes = await collabCtx.request.post(`${SERVICE}/api/invites/redeem`, {
       headers: { Origin: SERVICE, 'Content-Type': 'application/json' },
-      data: { tendril: pageId, fragment },
+      data: { tendril: pageId, invite: invite.inviteId, fragment },
     });
     expect(redeemRes.status(), await redeemRes.text()).toBe(200);
     const redeemed = await redeemRes.json() as { url: string };

@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { diagnoseApplicationSession } from '@tendriller/core/diagnostics';
+import { logGroupPolicy, normalizeSelector } from '@tendriller/core/log-groups';
 
 function invocationFailure(error, signal) {
   // A watch classifies intentional cancellation itself; its remaining failures
@@ -364,7 +365,36 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (sub.startsWith('recovery-') || sub.startsWith('multisig-')) throw unported(`admission ${sub}`, 'Guardians and multi-party approvals become Datalog relations on the log.');
     throw Error('Use admission members|set-member|remove-member|invite|revoke-invite');
   }
-  if (command === 'groups') throw unported(`groups ${args[0] ?? 'list'}`, 'Declared key groups come back on the log.');
+  if (command === 'groups') {
+    const sub = args[0] ?? 'list';
+    const find = async ref => {
+      const all = await ownerCall(session, 'groups.status');
+      const found = all.find(g => g.label === ref || g.group === ref || g.id === ref);
+      if (!found) throw Error(`No key group ${ref}; this page has ${all.map(g => g.label).join(', ')}`);
+      return found;
+    };
+    if (sub === 'list' || sub === 'status') return ownerCall(session, 'groups.status');
+    if (sub === 'get') return find(required(args[1], 'a group label or id'));
+    if (sub === 'of') return ownerCall(session, 'groups.visibility', required(args[1], 'a topic'));
+    if (sub === 'add-member' || sub === 'remove-member') {
+      // One member selector (owner, agents, role:X, account:<id>, pk:<hex>) more or less in the group's policy
+      const g = await find(required(args[1], 'a group label or id'));
+      if (g.id === 'default') throw Error('The page\'s own group is every member\'s; change membership with admission set-member|remove-member.');
+      const one = logGroupPolicy({ members: [normalizeSelector(required(args[2], 'a member: owner, agents, role:admin|writer|reader, account:<id> or pk:<hex>'))] });
+      const next = { ...(g.policy ?? {}) };
+      for (const [key, value] of Object.entries(one)) {
+        if (key === 'owners') { if (sub === 'add-member') next.owners = true; else delete next.owners; continue; }
+        const set = new Set(next[key] ?? []);
+        for (const v of value) sub === 'add-member' ? set.add(v) : set.delete(v);
+        if (set.size) next[key] = [...set].sort(); else delete next[key];
+      }
+      await ownerCall(session, 'groups.setPolicy', g.group, next);
+      return find(g.group);
+    }
+    if (sub === 'create') throw replaced('groups create', 'key groups are fixed when the page log is created: declare them in tendril.json "groups" before `tendril page init`.');
+    if (sub === 'rotate') throw replaced('groups rotate', 'a group rotates when a member leaves it (remove-member, or admission remove-member).');
+    throw Error('Use groups list|status|get <label>|of <topic>|add-member <label> <member>|remove-member <label> <member>');
+  }
   if (command === 'publication-history' || command === 'publication-recover' || command === 'publication-rollback') {
     throw unported(command, 'The log keeps each branch\'s current release; republish an earlier tree with `publish`.');
   }

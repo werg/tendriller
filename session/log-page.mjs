@@ -11,9 +11,11 @@ import {
   decodeLogWire,
   encodeLogWire,
   generateEpochKey,
+  groupAdmits,
   groupEpoch,
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
+import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -59,12 +61,37 @@ export async function fetchPageLog(base, { fetch: doFetch = fetch, signal } = {}
 
 /**
  * The domains of a new page log: the app's topics in one domain, encrypted under one key group
- * unless the page is public.
+ * unless the page is public, and each declared group's topics in a domain of their own
+ * (`g-<label>`), encrypted under the group's key group (`groupIds[label]`).
  */
-export function pageLogDomains({ topics, privateLog, group }) {
+export function pageLogDomains({ topics, privateLog, group, groups = {}, groupIds = {} }) {
   const names = Object.keys(topics ?? {}).sort();
   if (names.length === 0) throw Object.assign(Error('A page log needs at least one topic'), { code: 'PAGE_LOG_NO_TOPICS' });
-  return [{ domain: 'app', label: privateLog ? group : 'public', isDefaultDomain: true, topics: names, order: 'authored' }];
+  const declared = Object.values(groups);
+  if (declared.length && !privateLog) throw Object.assign(Error('A public page has no key groups: declare groups on a private page'), { code: 'PAGE_LOG_GROUPS_PUBLIC' });
+  for (const decl of declared) {
+    for (const topic of decl.topics) {
+      if (!Object.hasOwn(topics, topic)) throw Object.assign(Error(`groups.${decl.label} names topic ${topic}, which the page does not define`), { code: 'PAGE_LOG_GROUP_TOPIC_UNKNOWN' });
+    }
+  }
+  const grouped = groupedTopics(groups);
+  return [
+    { domain: 'app', label: privateLog ? group : 'public', isDefaultDomain: true, topics: names.filter(n => !grouped.has(n)), order: 'authored' },
+    ...declared.map(decl => ({ domain: groupDomainName(decl.label), label: groupIds[decl.label], isDefaultDomain: false, topics: decl.topics, order: 'authored' })),
+  ];
+}
+
+/** Whether a log's creator is one of the members a group policy admits (else it leaves the group unkeyed). */
+function creatorHolds(identity, policy) {
+  const account = identity.accountId;
+  const regs = {
+    roles: new Map([[identity.publicKeyHex, 'owner']]),
+    accounts: new Map(account ? [[identity.publicKeyHex, account]] : []),
+    accountRoles: new Map(account ? [[account, 'owner']] : []),
+    openJoins: new Map(), settledJoins: new Map(), revoked: new Set(), ownerGrant: 'owner',
+    groupPolicies: new Map([['g', policy]]),
+  };
+  return groupAdmits(regs, { defaultSelfAdmitRole: 'writer', creatorPublicKeyHex: identity.publicKeyHex }, 'g', identity.publicKeyHex);
 }
 
 /**
@@ -135,8 +162,9 @@ export async function syncAgentRoles(app, agents, hosted = []) {
     if (typeof h?.accountId === 'string' && HOSTED_ACCOUNT.test(h.accountId) && (h.role === 'writer' || h.role === 'reader')) want.set(h.accountId, h.role);
   }
   const roles = app.session.authority?.latest().registers.accountRoles ?? new Map();
+  // An agent that created the log keeps the owner role its genesis gave it
   const assertions = [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .filter(([a, role]) => roles.get(a) !== role).map(([accountId, role]) => ({ relation: 'account_role', accountId, role }));
+    .filter(([a, role]) => roles.get(a) !== role && a !== app.genesis.creatorAccountId).map(([accountId, role]) => ({ relation: 'account_role', accountId, role }));
   if (assertions.length > 0) {
     const res = await app.session.submitAuthority(assertions);
     if (!res.ok) throw Object.assign(Error(`Giving the page's agents their role was refused: ${res.code}`), { code: res.code });
@@ -205,7 +233,10 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail,
+  groups: givenGroups,
 } = {}) {
+  // Declared key groups (`tendril.json` "groups"): fixed when the log is created
+  const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
   // Bind a log invite to an email address on the host (`admission.invite` with an email binding)
   const inviteEmail = givenInviteEmail ?? (async body => readJson(await pageFetch(new URL('_tendril/log/invite-email', base), {
@@ -241,17 +272,25 @@ export async function openLogPage({
   } else {
     if (page.role !== 'owner' && page.mayCreate !== true) throw Object.assign(Error('This page has no log yet; its owner opens it first'), { code: 'PAGE_LOG_MISSING' });
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
-    const key = privateLog ? generateEpochKey() : null;
+    const groupIds = Object.fromEntries(Object.keys(groups).map(label => [label, bytesHex(crypto.getRandomValues(new Uint8Array(32)))]));
+    const policies = Object.values(groups).map(decl => ({ relation: 'group_policy', group: groupIds[decl.label], policy: logGroupPolicy(decl) }));
+    // The creator keys the page's group and each declared group it is a member of; an excluded
+    // creator (an agent, for an `agents: false` group) leaves that group to the owner's device
+    const keys = privateLog ? [
+      { group, key: generateEpochKey() },
+      ...policies.filter(p => creatorHolds(identity, p.policy)).map(p => ({ group: p.group, key: generateEpochKey() })),
+    ] : [];
     const opener = openLog ? { info: () => host.info(), openLog } : host;
     genesis = await createLog(opener, {
       creator: identity,
-      domains: pageLogDomains({ topics, privateLog, group }),
+      domains: pageLogDomains({ topics, privateLog, group, groups, groupIds }),
       admissionPreset: 'attestedAdmission',
       trustedIssuers: [page.sequencerPublicKeyHex],
       defaultSelfAdmitRole: 'writer',
-      ...(key ? { initialGroups: [groupEpoch(group, key)] } : {}),
+      ...(policies.length ? { initialAuthority: policies } : {}),
+      ...(keys.length ? { initialGroups: keys.map(k => groupEpoch(k.group, k.key)) } : {}),
     });
-    if (key) await store.put(`${PAGE_GROUP_KEY}/${genesis.logId}`, textEncoder.encode(encodeLogWire({ group, key })));
+    if (keys.length) await store.put(`${PAGE_GROUP_KEY}/${genesis.logId}`, textEncoder.encode(encodeLogWire(keys)));
     created = true;
   }
   const app = await LogApplicationSession.open({
@@ -263,7 +302,7 @@ export async function openLogPage({
   try {
     if (created) {
       const kept = await store.get(`${PAGE_GROUP_KEY}/${genesis.logId}`);
-      if (kept) { const { group, key } = decodeLogWire(new TextDecoder().decode(kept)); app.session.setGroupKey(group, 1, key); }
+      if (kept) for (const { group, key } of decodeLogWire(new TextDecoder().decode(kept))) app.session.setGroupKey(group, 1, key);
     }
     if (offlineGenesis) {
       // Opened from the device: its state is here; the background sync catches up once online

@@ -117,6 +117,8 @@ export const topics = Object.freeze({
   personal: Object.freeze({ module: '@app/memory' }),
   [PRIVATE_GROUPS_TOPIC]: privateGroupsTopic,
 });
+// Its declared key groups, as template.json declares them (the page's Worker creates a browser-first log with them)
+export const groups = Object.freeze({ personal: Object.freeze({ members: ['owner'], agents: false, topics: ['personal'] }) });
 
 // The owner is a visible part of each route. No argument can redirect a signed command.
 export function knowledgeCommandName(name, topic) {

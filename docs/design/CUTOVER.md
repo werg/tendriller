@@ -200,10 +200,19 @@ Each lands green and committed; the exit test names what proves it.
   method table, CLI watch over projections, and native wire types (bigint/bytes query values).
   Marked `fixme`/skipped until their feature is on the log (each listed below): restricted
   branch invites (`agentic-and-multiuser-live`), Personal Home and recovery
-  (`dashboard-pages`), declared groups and encrypted publications
-  (`declared-groups-and-privacy`), source publication and published branch views
+  (`dashboard-pages`), encrypted publications (`declared-groups-and-privacy`), source publication and published branch views
   (`git-dx-and-branches`, `offline-branches-and-removal`), re-seeding a deleted host copy
   (`page-restore`). Passkey keyrings (`passkey-unlock`) are back on the log (below).
+- 2026-12-08, declared groups on the log (Chronolog `63090a9`). `tendril.json` "groups" become
+  genesis domains `g-<label>` under their own key groups, with a `group_policy` per group in the
+  creator's first fact (`session/log-groups.mjs` maps member selectors). Members deliver a group
+  only to members its policy admits, only an admitted member starts its epochs (an agent creator
+  leaves an `agents: false` group to the owner's first device), leaving a group rotates it, and
+  a member outside a group neither waits for its keys nor writes to it (`GROUP_NOT_HELD`).
+  `groups.status|visibility|declare` on the page owner, `session.groups` on the page session, and
+  `tendril --page <slug> groups list|get|of|add-member|remove-member` serve them. Groups are
+  fixed at genesis (`page_groups_fixed`); `groups create|rotate` are gone. `syncAgentRoles` leaves
+  the creator's account its owner role (an agent-created page with granted agents failed before).
 - 2026-12-08, email invites on the log. `admission.invite` with `{ kind: 'email', email }`
   creates the invite on the log and binds the address on the host (`POST _tendril/log/invite-email`
   for the owner, `log/invite-email` for a managing agent; the address never goes on the log), and
@@ -271,7 +280,7 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
 `app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
 Not yet on the log (each is a next step, none is dropped): `admission.quarantine`,
-home unlock/sharing and recovery, declared groups, branch read policies and per-participant
+home unlock/sharing and recovery, row-level private groups (`session.groups.seal`), branch read policies and per-participant
 branch delivery (the host still resolves `P` and `~branch` from control state; the log has
 `release` and `route` registers but no branch read policy),
 forks (`forkInfo`, `enableForks`, merges), private publications, source publication (`tendril source

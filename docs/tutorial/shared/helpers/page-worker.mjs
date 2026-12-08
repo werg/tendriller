@@ -77,6 +77,7 @@ export function servePageWorker({
   definition,
   imports,
   topics,
+  groups,
   sqliteWasmUrl = null,
   configUrl = './configuration.json',
 } = {}) {
@@ -116,6 +117,7 @@ export function servePageWorker({
               store,
               imports: definition?.imports ?? imports,
               topics: definition?.topics ?? topics,
+              ...(groups ? { groups } : {}),
               privateLog: configuration.privateLog !== false,
               sandbox,
               ...(definition ? { definition } : {}),

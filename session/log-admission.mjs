@@ -6,6 +6,7 @@
 import { createLogIdentity } from '@chronolog/peer-session/log-service';
 import { deriveKeyringSeeds, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
+import { groupLabelOfDomain, logGroupPolicy, normalizeGroupDeclaration } from './log-groups.mjs';
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
@@ -354,10 +355,83 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
 export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail } = {}) {
   const admission = admissionExtensions(app, { onJoined, inviteEmail });
   const bindings = bindingExtensions(app);
+  const groups = groupExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   return {
-    methods: { ...admission.methods, ...bindings.methods, 'app.definition': () => plain },
-    access: { ...admission.access, ...bindings.access, 'app.definition': 'read' },
+    methods: { ...admission.methods, ...bindings.methods, ...groups.methods, 'app.definition': () => plain },
+    access: { ...admission.access, ...bindings.access, ...groups.access, 'app.definition': 'read' },
     subscribe: admission.subscribe,
+  };
+}
+
+/**
+ * The page's key groups (`groups.*`): the page's own (`default`) and each declared group
+ * (`tendril.json` "groups", a domain `g-<label>` of the log's genesis), whether this device holds
+ * it, who it is for, and reconciling a declaration's members with the log (`groups.declare`).
+ */
+export function groupExtensions(app) {
+  const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const list = () => {
+    const registers = app.session.authority?.latest().registers;
+    return app.genesis.domains.filter(d => d.label !== 'public').map(d => {
+      const label = groupLabelOfDomain(d.domain);
+      return {
+        id: label ? d.label : 'default',
+        group: d.label,
+        label: label ?? 'page',
+        topics: [...d.topics],
+        held: app.holdsGroup(d.label),
+        exists: registers?.groups.has(d.label) ?? false,
+        stale: registers?.staleGroups.has(d.label) ?? false,
+        policy: app.groupPolicy(d.label),
+      };
+    });
+  };
+  const byLabel = label => {
+    const found = list().find(g => g.label === label && g.id !== 'default');
+    if (!found) throw refused('GROUP_UNKNOWN', `This page has no group ${label}; key groups are fixed when its log is created.`);
+    return found;
+  };
+  return {
+    methods: {
+      'groups.status': () => list(),
+      /** Who reads a topic: everyone on the page, or a declared group's members (and whether this device does). */
+      'groups.visibility': target => {
+        const group = target && typeof target === 'object' ? String(target.group ?? '') : app.groupOfTopic(String(target));
+        if (group === null) return { target, everyone: true, public: true, canRead: true, label: null, members: [] };
+        const g = list().find(x => x.group === group);
+        if (!g) throw refused('GROUP_UNKNOWN', 'No key group of this page has that id.');
+        if (g.id === 'default') return { target, everyone: true, group: 'default', label: g.label, canRead: g.held, members: [] };
+        // Its holders, as far as a holder may know; a viewer outside the group learns nothing about them
+        const owners = new Set([...(app.session.authority?.latest().registers.accountRoles ?? new Map())].filter(([, r]) => r === 'owner').map(([a]) => a));
+        const members = g.held ? app.members().filter(m => m.capabilities.includes('read') && app.holdsGroup(group, m.principalHex) && !keyringScopeOfAccount(m.accountId)).map(m => ({
+          publicKey: m.principalHex, accountId: m.accountId ?? null, self: m.principalHex === app.publicKeyHex,
+          agent: /^(?:agent|mcp):/u.test(m.accountId ?? ''), owner: m.principalHex === app.genesis.creatorPublicKeyHex || owners.has(m.accountId),
+          label: m.accountId ?? null,
+        })) : [];
+        return { target, everyone: false, group: g.group, label: g.label, canRead: g.held, policy: g.held ? g.policy : null, members };
+      },
+      /** Set who holds a declared group (an administrator); leaving it rotates its key. */
+      'groups.setPolicy': async (group, policy) => {
+        const g = list().find(x => x.group === group && x.id !== 'default');
+        if (!g) throw refused('GROUP_UNKNOWN', 'No declared group of this page has that id.');
+        if (!app.can('admin')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');
+        await app.setGroupPolicy(g.group, policy && Object.keys(policy).length ? policy : null);
+        return { group: g.group, policy: app.groupPolicy(g.group) };
+      },
+      /** Bring a declared group's members on the log in line with its declaration (`apply`: write it). */
+      'groups.declare': async (raw, { apply = false } = {}) => {
+        const decl = normalizeGroupDeclaration(raw?.label, raw);
+        const g = byLabel(decl.label);
+        const policy = logGroupPolicy(decl);
+        if (!sameJson(g.topics, decl.topics)) throw refused('GROUP_TOPICS_FIXED', `groups.${decl.label} keeps the topics its log was created with (${g.topics.join(', ')}).`);
+        if (sameJson(g.policy, policy)) return { label: decl.label, status: 'current' };
+        if (!apply) return { label: decl.label, status: 'planned', policy };
+        if (!app.can('admin')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');
+        await app.setGroupPolicy(g.group, policy);
+        return { label: decl.label, status: 'updated', policy };
+      },
+    },
+    access: { 'groups.status': 'read', 'groups.visibility': 'read', 'groups.declare': 'write', 'groups.setPolicy': 'write' },
   };
 }

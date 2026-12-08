@@ -49,15 +49,16 @@ Thin clients on the default Data Path may accept service-claimed `authorityRoot`
 
 `$admission.minClientVersion` (or the equivalent `min_client_version` register) remains an optional advisory SemVer 2.0.0 hint surfacing `session.status.clientUpgradeRecommended`; an incompatible pinned kernel ruleset or deterministic runtime fails fast so replicas never diverge.
 
-## Key groups (`chronolog/groups`) & declared groups
+## Key groups & declared groups
 
-Every distributed key is a key group (`default` plus opaque 64-hex ids so public state never reveals group labels or topic names):
+Every encrypted part of a page log is a key group: the page's own (every member holds it) and one per declared group.
 
-- **Topic binding:** `session.groups.create({ members, topics })` binds the group's topics inside its own encrypted partition (`g.<id>.<name>` in `chronolog.reducers.<id>`). Apps address them by plain name (`session.resolveTopic('journal')`). A topic's group is immutable once bound.
-- **Member policies & declared groups (`tendril.json` `"groups"`):** Declare subset-private parts of a page by label (`owner`, `account:<id>`, `role:admin|writer|reader`, `agents`, `pk:<hex>`, optional `"agents": false` so an excluded agent never touches the key and the group materializes on the owner's next visit). Labels and policies stay encrypted inside each group (`chronolog/groups:memberPolicy`). Admission seals current epochs for all matching held groups; `session.groups.visibility(topic)` and kit `mountVisibilityLabel` show who can read.
-- **Private groups:** Bound in an encrypted topic (`chronolog/groups:privateGroups`, flat only) to key row-level `chronolog-group-box/v1` payloads (`session.groups.seal` / `unseal` / `unsealRows`) without revealing group existence or membership to blind hosts.
-- **Private path seals:** Application path and reducer seals live in encrypted `chronolog.seals.<group>` (`session.privateSeals(group)`).
-- **CLI:** `tendril page groups <slug> [--apply]`, `tendril --page <slug> groups status|get|create|add-member|remove-member|of`.
+- **Declared groups (`tendril.json` `"groups"`):** `{ "journal": { "members": ["owner"], "agents": false, "topics": ["journal"] } }` puts the topics in a domain of their own (`g-journal`) encrypted under a key group of their own. Members are `owner` (the owner accounts and their passkey keyrings), `agents`, `role:admin|writer|reader` (that role or a stronger one), `account:<id>`, `pk:<hex>`, `home-recovery`; `"agents": false` keeps agent and hosted MCP accounts out. Groups are fixed when the page log is created (`tendril page init`, or the first browser of a browser-first page, whose Worker passes `groups` from `domain.mjs` to `servePageWorker`).
+- **Who holds a group** is the log's `group_policy` for it, set by an administrator (`tendril --page <slug> groups add-member|remove-member <label> <member>`, `tendril page groups <slug> [--apply]` to match the declaration). Members deliver a group's keys only to members the policy admits, and only such a member may start the group's next epoch, so whoever is left out never learns the key: an agent that creates a page leaves an `agents: false` group unkeyed, and the owner's first device keys it.
+- **Leaving a group rotates it:** removing a member, demoting it, or narrowing the policy marks the group stale; the remover rotates the groups it holds in the same step, and an entitled administrator's device rotates the rest on its next sync.
+- **Not entitled is not waiting:** a member outside a group reads everything else; its status does not wait for that group's keys, and a write to the group's topics is refused at once (`GROUP_NOT_HELD`).
+- **Who can see it:** `session.groups.visibility(topic)` and kit `mountVisibilityLabel` say "Only you", "You and Bob", "Everyone on this page" or "Not shared with you"; a viewer outside a group learns nothing about its holders. `session.groups.status()` / `tendril --page <slug> groups status` list each group, whether it is keyed (`exists`) and whether this device holds it (`held`).
+- **Metadata:** group and topic names, and each policy (roles, account ids), are public on the log like every page log's topic names; contents are encrypted. Row-level private groups (`session.groups.seal`) are not on the page log yet.
 
 ## 2027-ready Post-Quantum Cryptography: Key-Tagged TreeKEM, PQ-MLS & revocation
 

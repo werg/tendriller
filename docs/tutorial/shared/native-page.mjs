@@ -113,7 +113,7 @@ export function publicationControl(context, definition) {
   });
 }
 
-export async function openNativePage(context, { definition, imports, topics, privateLog } = {}) {
+export async function openNativePage(context, { definition, imports, topics, privateLog, groups } = {}) {
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
   let opened;
@@ -124,6 +124,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
       store,
       imports: definition?.imports ?? imports,
       topics: definition?.topics ?? topics,
+      ...(groups ? { groups } : {}),
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
       sqliteDriver: await createSqliteCasDriver(),

@@ -105,6 +105,11 @@ export function pageSession(session, { applicationId = session.applicationId, de
     },
   }) : unavailableSignals(session);
   const methods = new Map();
+  // The page's key groups, as its owner serves them (`groups.*`): who reads a topic, and whether this device does
+  const groups = session.extensions?.call ? Object.freeze({
+    status: () => session.extensions.call('groups.status', []),
+    visibility: target => session.extensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target]),
+  }) : undefined;
   // A write's inspection names the page's application identity, as the session does (the log
   // reports its own id): page helpers check that a write belongs to the session they read
   const scope = inspection => (inspection && typeof inspection === 'object' ? { ...inspection, applicationId } : inspection);
@@ -133,6 +138,7 @@ export function pageSession(session, { applicationId = session.applicationId, de
       if (property === 'applicationId') return applicationId;
       if (property === 'operations') return operations;
       if (property === 'signals') return signals;
+      if (property === 'groups' && groups) return groups;
       if (property === 'changes') return (options = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return onStatus;
