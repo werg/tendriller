@@ -43,6 +43,12 @@ const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fil
  * them to the keyring in the same step (a device that leaves at once leaves no keyring without keys).
  * Returns `{ linked: true }` when it linked, `{ pending: true }` when it waits for its own keys,
  * else null.
+ *
+ * This is the one place a page is linked to Home. Cross-log delegation belongs here too: in the
+ * same step the page log will declare its import of Home's exported roster (`homeRoster` in
+ * session/log-home.mjs) and the `delegate` assertion that lets it grant roles up to a cap, so Home's
+ * list grants and revokes the people's roles on the page. The keyring stays: delegation grants
+ * roles, the keyring (and central access) carries the keys.
  */
 export async function linkPageToHome(app, { homeInbox, seal }) {
   if (typeof homeInbox !== 'string' || !WRAP_KEY.test(homeInbox) || typeof seal !== 'function') return null;
@@ -66,6 +72,7 @@ export async function linkPageToHome(app, { homeInbox, seal }) {
     await seal({ keyring: keyring.publicKeyHex, inbox, box });
     // An owner, its wrap key in the same fact: members seal it every epoch's keys from now on
     await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, accountId: HOME_KEYRING_ACCOUNT, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
+    // (Delegation hook: declare the import of Home's roster and the `delegate` cap here.)
     for (const m of current) await app.removeMember(m.principalHex);
     return { linked: true };
   } finally {

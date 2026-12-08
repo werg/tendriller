@@ -18,6 +18,35 @@ export { centralAccessRoute };
 import { HOME_KEYRING_ROLE, homeKeyringIdentity, openHomeSeal } from './log-home-keyring.mjs';
 
 const RECOVERY_ACCOUNT = 'keyring:recovery';
+/** The role a device holds on each page Home links, from its role on Home (the cap a delegation grants). */
+const PAGE_ROLE_OF = Object.freeze({ owner: 'owner', admin: 'admin', writer: 'writer', reader: 'reader' });
+
+/**
+ * Home's one list of who holds access through Home: the people's accounts on Home (keyrings and
+ * agents aside), each with its role on Home, the role it maps to on the pages Home links, and its
+ * Home devices; and the linked pages. This is the view Home will export to its pages (a cross-log
+ * delegation: each page imports it and lets it grant roles up to a cap; when Home drops an entry
+ * the page revokes it). A device's key is its own on each page (a page keeps its identity in its
+ * own store), so the page-side entries are accounts. Until delegation lands Home applies the list
+ * itself: `admission.removeHomeDevice` removes a device from Home and, once its account has no
+ * device left on Home, that account from every page Home manages.
+ */
+export function homeRoster(app, links = {}) {
+  const people = m => m.role && !String(m.accountId ?? '').startsWith('keyring:') && !String(m.accountId ?? '').startsWith('agent:');
+  const byAccount = new Map();
+  for (const m of app.members().filter(people)) {
+    const key = m.accountId ?? `pk:${m.principalHex}`;
+    const entry = byAccount.get(key) ?? { accountId: m.accountId ?? null, homeRole: m.role, devices: [] };
+    entry.devices.push(m.principalHex);
+    byAccount.set(key, entry);
+  }
+  const accounts = [...byAccount.values()].map(e => ({ ...e, pageRole: PAGE_ROLE_OF[e.homeRole] ?? null, devices: e.devices.sort() }))
+    .sort((a, b) => (String(a.accountId ?? a.devices[0]) < String(b.accountId ?? b.devices[0]) ? -1 : 1));
+  const pages = Object.entries(links).filter(([logId, e]) => logId !== HOME_INBOX_ENTRY && e?.pageId)
+    .map(([logId, e]) => ({ logId, pageId: e.pageId, origin: e.origin ?? null }))
+    .sort((a, b) => (a.logId < b.logId ? -1 : 1));
+  return { format: 'tendriller-home-roster/v1', homeLogId: app.logId, accounts, pages };
+}
 /**
  * Home's inbox key is kept as a reserved entry of its access directory (`homeAccess`): its "secret"
  * is the inbox seed. Its log id is SHA-256("tendriller/home-inbox/v1"); no page log has it.
@@ -247,12 +276,52 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     /** Turn the page's central access on or off (removing it rotates the page keys). */
     'homePages.central': (pageId, on) => actOn(pageId, ({ page, route }) => setCentralAccess(page, route, on === true)),
   };
+  /**
+   * Remove a device from Home: Home's list is the source of truth for who holds access through
+   * Home. On every page Home links it removes the same device key, and, once the device's account
+   * has no device left on Home, every device of that account (its page devices have their own
+   * keys). A page Home cannot act on (paranoid, not linked yet) or that must approve by quorum is
+   * listed in `pendingAccess`.
+   */
+  async function removeHomeDevice(publicKey) {
+    if (!app.can('admit')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
+    const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId ?? null;
+    const home = await governed(app, () => app.removeMember(publicKey));
+    const accountGone = home.applied && accountId && !accountId.startsWith('keyring:') && accountId !== identity?.accountId
+      && !app.members().some(m => m.accountId === accountId && m.role);
+    const pendingAccess = [];
+    const removedFrom = [];
+    if (pages) {
+      // The pages Home linked, and the account's other pages with a log (linked while Home was closed)
+      const pageIds = new Set();
+      try { accessHolder(); for (const p of homeRoster(app, links()).pages) pageIds.add(p.pageId); } catch { /* not an access holder */ }
+      for (const pageId of await pages.list?.().catch(() => []) ?? []) pageIds.add(pageId);
+      for (const pageId of [...pageIds].filter(id => /^[a-z2-7]{12}$/u.test(id)).sort()) {
+        try {
+          const summary = await pages.json(pageId, 'access');
+          if (summary.logId === app.logId) continue;
+          const targets = (summary.members ?? []).filter(m => m.publicKey === publicKey || (accountGone && m.accountId === accountId && !m.creator)).map(m => m.publicKey);
+          if (!targets.length) continue;
+          let proposed = false;
+          for (const key of targets) {
+            const outcome = await actOn(pageId, ({ page }) => page.removeMember(key));
+            proposed ||= Boolean(outcome?.proposed);
+          }
+          (proposed ? pendingAccess : removedFrom).push(pageId);
+        } catch { pendingAccess.push(pageId); }
+      }
+    }
+    return { removed: home.applied, ...(home.applied ? {} : { proposed: home.proposed }), removedFrom, pendingAccess };
+  }
   const removeRecoveryKeyrings = async (except = null) => {
     for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) await app.removeMember(m.principalHex);
   };
   return {
     methods: {
       ...pageMethods,
+      /** Home's devices and the role each holds on the pages Home links (the view Home will export to its pages). */
+      'homeDevices.roster': () => { accessHolder(); return homeRoster(app, links()); },
+      'admission.removeHomeDevice': publicKey => removeHomeDevice(publicKey),
       /** Home's own central access: the host keeps Home's keys and opens Home on new devices of the account. */
       'homeCentral.status': async () => {
         if (!central) throw refused('HOME_CENTRAL_UNAVAILABLE', 'Central access is not available here.');
@@ -366,6 +435,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     access: {
       ...Object.fromEntries(Object.keys(pageMethods).map(name => [name, name === 'homePages.access' ? 'read' : 'write'])),
       'homeCentral.status': 'read', 'homeCentral.set': 'write',
+      'homeDevices.roster': 'read', 'admission.removeHomeDevice': 'write',
       'homeRecovery.methods': 'read', 'homeRecovery.open': 'read', 'homeRecovery.openHosted': 'read', 'homeRecovery.openPasskey': 'read',
       'homeRecovery.enable': 'write', 'homeRecovery.saveMethod': 'write', 'homeRecovery.removeHosted': 'write', 'homeRecovery.disable': 'write',
       'homeLink.prepare': 'write', 'homeLink.secret': 'write', 'homeLink.unlink': 'write', 'homeInbox.ensure': 'write',
@@ -388,6 +458,22 @@ export function homePageRoutes(base, fetcher = globalThis.fetch) {
     url,
     logUrl: pageId => url(pageId, '').replace(/\/$/u, ''),
     fetch: doFetch,
+    /** The account's active pages that have a log (ids), from the account overview. */
+    async list() {
+      const ids = [];
+      let cursor = null;
+      for (let round = 0; round < 50; round += 1) {
+        const at = new URL('_tendril/account/overview', base);
+        if (cursor) at.searchParams.set('cursor', cursor);
+        const response = await doFetch(at.href);
+        if (!response.ok) break;
+        const data = await response.json().catch(() => ({}));
+        for (const p of data.pages ?? []) if (p?.summary?.log_id && typeof p.id === 'string') ids.push(p.id);
+        cursor = data.pagesNextCursor || null;
+        if (!cursor) break;
+      }
+      return ids;
+    },
     async json(pageId, sub, body) {
       const response = await doFetch(url(pageId, sub), body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await response.json().catch(() => ({}));
