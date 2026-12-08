@@ -95,7 +95,7 @@ export function renderRecoveryBody(view: RecoveryView): { body: string; script: 
     archived: "Your Personal Home Tendril is currently archived. Restore it directly below, switch to another active page, or provision a fresh Home.",
     held: "Your Personal Home Tendril is currently held. You can appeal the hold, point your account at another page, or provision a fresh Home below.",
     unavailable: "Your Personal Home Tendril could not be reached right now (it may have been deleted or become unavailable). Point your account at another page or provision a fresh Home below.",
-    locked: "Your browser is waiting for admission to your Home Tendril. If you removed Cloud Steward and no longer have an admitted device or passkey, you can provision a fresh Home Tendril below.",
+    locked: "Your browser is waiting for admission to your Home Tendril. If you no longer have an admitted device, passkey or Home recovery code, you can provision a fresh Home Tendril below.",
     boot: "Your Home Tendril failed to load in this browser. Try reloading it, or recover/replace your Home Tendril below.",
     provision_failed: "We couldn't automatically set up your Personal Home right now (you may be at your active page limit or writes may be paused). Manage your plan or try provisioning below.",
   };
@@ -115,15 +115,13 @@ export function renderRecoveryBody(view: RecoveryView): { body: string; script: 
       </form>`
     : "";
   const body = `${accountNav("pages")}<section class="card stack-sm" aria-labelledby="recovery-title">
-      <div><span class="eyebrow">${icon("shield")} Home &amp; Account Recovery</span><h1 id="recovery-title">Recover or replace your Home Tendril</h1><p class="muted">If your Home Tendril was archived, deleted, or you removed Cloud Steward and lost access to your devices and passkeys, you can restore or replace it here.</p></div>
+      <div><span class="eyebrow">${icon("shield")} Home &amp; Account Recovery</span><h1 id="recovery-title">Recover or replace your Home Tendril</h1><p class="muted">If your Home Tendril was archived, deleted, or you lost access to your devices, passkeys and recovery code, you can restore or replace it here.</p></div>
       ${reasonBanner}
       ${current}
       ${restoreArchived}
       <form method="post" action="/dashboard/home/provision" class="stack-sm" data-confirm="${view.homes.account ? "Provisioning a fresh Home creates a new empty Home Tendril (your previous Home stays as an active page and its encrypted folders/recovery keys are not copied). Continue?" : ""}">
         <input type="hidden" name="replace" value="1">
         <h3>Provision a fresh Personal Home Tendril</h3>
-        <label class="check-item"><input type="radio" name="mode" value="stay" checked><span class="check-copy"><span class="check-title">Keep Cloud Steward on board (Recommended)</span><span class="check-desc">Admits your signed-in browsers automatically over HTTP, and Home unlocks your linked pages.</span></span></label>
-        <label class="check-item"><input type="radio" name="mode" value="exit-after-first"><span class="check-copy"><span class="check-title">Admit this device, then remove Cloud Steward (Peer-only E2EE)</span><span class="check-desc">Cloud Steward admits your first browser, then you remove it and rotate keys in your browser.</span></span></label>
         <p class="fine">Creating a fresh Home leaves any previous Home Tendril untouched as a separate page (it does not copy encrypted folders or saved device keys).</p>
         <div class="actions tight"><button class="sm" type="submit" data-busy-label="Setting up your fresh Home…">${icon("sparkles")} Provision fresh Home Tendril</button></div>
       </form>

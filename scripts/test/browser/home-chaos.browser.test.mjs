@@ -191,11 +191,6 @@ test('Home browser UI chaos: survives XSS payloads, 500/429/offline host-bridge 
         return;
       }
     }
-    if (p === '/_tendril/participants/steward') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), config: { mode: 'stay' } }));
-      return;
-    }
     if (p === '/_tendril/account/overview') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({

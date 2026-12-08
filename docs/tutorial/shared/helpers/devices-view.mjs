@@ -520,7 +520,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         onUnsupported: () => {
           passkeyCard.replaceChildren(
             cardHead('key', 'Passkey unlock unavailable in this browser', 'This browser cannot use your passkey to open this page.'),
-            element('p', { textContent: 'This browser does not support passkey encryption yet. Link a second device, set up Trusted Backup Contacts, or keep Cloud Steward on board.' }),
+            element('p', { textContent: 'This browser does not support passkey encryption yet. Link a second device or set up Trusted Backup Contacts.' }),
           );
         },
         onNeedCreate: () => { note.textContent = 'No passkey yet. Create one; your password manager or phone keeps it.'; },

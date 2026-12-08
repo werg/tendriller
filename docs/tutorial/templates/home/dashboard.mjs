@@ -29,7 +29,6 @@ let cachedLinks = [];
 let cachedFolders = [];
 let cachedTemplates = [];
 let enrolledChildren = [];
-let stewardState = null;
 let accountOverview = null;
 let teamOverview = null;
 let billingData = null;
@@ -892,7 +891,6 @@ navBar.append(tabList, navEnd);
 
 const setupSlot = el('div.home-bounce-card');
 const recoveryBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Admission and recovery status' });
-const stewardBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Cloud Steward status' });
 const upstreamBannerSlot = el('div');
 const noticesBannerSlot = el('div.home-card-stack');
 const heroSlot = el('div');
@@ -904,7 +902,7 @@ const teamWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
-shell.main.append(navBar, setupSlot, recoveryBannerSlot, stewardBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
+shell.main.append(navBar, setupSlot, recoveryBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
 
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
@@ -1210,7 +1208,6 @@ templatesWrap.prepend(el('section.ds-card',
   ),
 ));
 
-const stewardCardSlot = el('div');
 const bridgeStatusSlot = el('span', badge('Checking…', 'neutral'));
 const rollbackControlSlot = el('div');
 const trustedContactsSlot = el('section.ds-card', el('div.ds-section-head', el('strong', 'Trusted Backup Contacts')));
@@ -1270,7 +1267,6 @@ const updatesSheet = mountSheet({
 
 const connectionsSlot = el('div');
 unlockWrap.append(
-  stewardCardSlot,
   el('section.ds-card',
     el('div.ds-section-head',
       el('div', { style: 'display:flex;align-items:center;gap:.45rem' },
@@ -1328,149 +1324,6 @@ function connectPageButton(item, logId, label) {
     pageSheet.close();
   }}, icon('key'), el('span', label));
   return button;
-}
-
-async function removeCloudSteward(triggerBtn) {
-  if (!session || !stewardState?.publicKey) return;
-  const humanDevices = (admissionState?.members ?? []).filter(m => m.subject !== 'agent' && m.publicKey !== stewardState.publicKey);
-  const passkeys = (admissionState?.keyrings ?? []).length;
-  const soloWarning = humanDevices.length <= 1 && passkeys === 0
-    ? ' Warning: you currently have only 1 device and no passkey set up — if you clear this browser, you would lose access to Home.'
-    : '';
-  const ok = await confirmInPlace(triggerBtn, {
-    message: `Remove Cloud Steward and rotate Home keys in your browser? Without it, there will be no server-assisted admittance — new devices will require a Passkey, another online device, or a local agent.${soloWarning}`,
-    confirmLabel: 'Remove Cloud Steward',
-    cancelLabel: 'Keep on board',
-  });
-  if (!ok) return;
-  triggerBtn.disabled = true;
-  try {
-    await session.extensions.call('admission.remove', [stewardState.publicKey]);
-    await accountPost('./_tendril/participants/steward/exit', {}).catch(() => null);
-    toast('Cloud Steward removed — Home is now peer-only end-to-end private.');
-    await refreshStewardStatus();
-  } catch (err) {
-    toast(`Could not remove Cloud Steward: ${err?.message || err}`, { tone: 'danger' });
-  } finally {
-    triggerBtn.disabled = false;
-  }
-}
-
-async function reattachCloudSteward(triggerBtn) {
-  if (!session) return;
-  const ok = await confirmInPlace(triggerBtn, {
-    message: 'Turn Cloud Steward back on for this Home? Cloudflare will hold a non-admin member key so new devices you sign into open Home automatically.',
-    confirmLabel: 'Turn Cloud Steward on',
-    cancelLabel: 'Stay peer-only',
-  });
-  if (!ok) return;
-  triggerBtn.disabled = true;
-  try {
-    const connected = await accountPost('./_tendril/participants/steward/connect', {
-      kind: 'steward',
-      config: { mode: 'stay' },
-    });
-    const op = await session.admitMember({
-      publicKey: connected.publicKey,
-      wrapKey: connected.wrapKey,
-      label: connected.label || 'Tendriller Cloud Steward',
-      subject: 'agent',
-      reader: true,
-      writer: false,
-      administrator: false,
-      publisher: false,
-      scopes: ['steward'],
-    });
-    await op?.materialized?.().catch(() => {});
-    await session.extensions?.call?.('admission.refresh', []).catch(() => {});
-    toast('Cloud Steward is back on board for automatic device access.');
-    await refreshStewardStatus();
-  } catch (err) {
-    toast(`Could not re-add Cloud Steward: ${err?.message || err}`, { tone: 'danger' });
-  } finally {
-    triggerBtn.disabled = false;
-  }
-}
-
-async function keepCloudSteward(triggerBtn) {
-  triggerBtn.disabled = true;
-  try {
-    await accountPost('./_tendril/participants/steward/mode', { mode: 'stay' });
-    toast('Cloud Steward will stay on board for multi-device access.');
-    await refreshStewardStatus();
-  } catch (err) {
-    toast(`Could not update Cloud Steward: ${err?.message || err}`, { tone: 'danger' });
-  } finally {
-    triggerBtn.disabled = false;
-  }
-}
-
-function renderStewardUi() {
-  if (!stewardState) {
-    stewardBannerSlot.replaceChildren();
-    stewardCardSlot.replaceChildren();
-    return;
-  }
-  const pausedByParanoid = Boolean(stewardState.pausedByParanoid || admissionState?.paranoid);
-
-  if (stewardState.onLog && stewardState.mode === 'exit-after-first') {
-    const passkeyBtn = el('button.ds-btn.sm', { type: 'button', onclick: () => systemSheet.open('devices') }, icon('key'), el('span', 'Step 1: Set up Passkey or 2nd device'));
-    const exitNowBtn = el('button.ds-btn.secondary.sm', { type: 'button', dataset: { action: 'exit-steward-banner' }, onclick: () => void removeCloudSteward(exitNowBtn) }, icon('shield'), el('span', 'Remove Cloud Steward now'));
-    const stayBtn = el('button.ds-btn.ghost.sm', { type: 'button', dataset: { action: 'keep-steward-banner' }, onclick: () => void keepCloudSteward(stayBtn) }, 'Keep on board instead');
-    stewardBannerSlot.replaceChildren(
-      el('strong', 'Cloud Steward admitted this browser — ready to go peer-only E2EE?'),
-      el('p.ds-muted', { style: 'margin:0' }, 'Before removing Cloud Steward, we recommend adding a Passkey or a second device so you cannot lock yourself out. Removing it rotates Home keys in your browser. You can manage account recovery separately in Home recovery.'),
-      el('div.home-bounce-actions', passkeyBtn, exitNowBtn, stayBtn),
-    );
-  } else {
-    stewardBannerSlot.replaceChildren();
-  }
-
-  if (stewardState.onLog) {
-    const removeBtn = el('button.ds-btn.danger.secondary.sm', {
-      type: 'button',
-      dataset: { action: 'remove-steward' },
-      onclick: () => void removeCloudSteward(removeBtn),
-    }, icon('shield'), el('span', 'Remove Cloud Steward (peer-only E2EE)'));
-    stewardCardSlot.replaceChildren(el('section.ds-card',
-      el('div.ds-section-head',
-        el('div', { style: 'display:flex;align-items:center;gap:.45rem' },
-          el('strong', 'Cloud Steward (auto-approve new devices)'),
-          whatsThis('An opt-in revocable helper hosted by Cloudflare that lets your signed-in browsers into Home automatically without holding admin privileges.'),
-        ),
-        pausedByParanoid ? badge('Paused by Paranoid Mode', 'warn') : badge('On board', 'info'),
-      ),
-      el('p.ds-muted', { style: 'margin:0' }, pausedByParanoid
-        ? 'Paranoid Mode is enabled on this Home, so Cloud Steward will not auto-admit new devices. Approve new devices manually in Devices & access, or turn off Paranoid Mode.'
-        : 'Cloud Steward is connected so any new device you sign into opens Home right away — and Home then unlocks your linked pages. While connected, Cloudflare holds a non-admin reader key to Home.'),
-      el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, removeBtn),
-    ));
-  } else {
-    const reattachBtn = el('button.ds-btn.secondary.sm', {
-      type: 'button',
-      dataset: { action: 'reattach-steward' },
-      onclick: () => void reattachCloudSteward(reattachBtn),
-    }, icon('sparkles'), el('span', 'Turn Cloud Steward back on'));
-    stewardCardSlot.replaceChildren(el('section.ds-card',
-      el('div.ds-section-head',
-        el('strong', 'Cloud Steward (auto-approve new devices)'),
-        badge('Peer-only E2EE', 'ok'),
-      ),
-      el('p.ds-muted', { style: 'margin:0' },
-        'Cloud Steward is off. Use the recovery methods you enabled, another admitted device or your local agent to open Home on a new device.'),
-      el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, reattachBtn),
-    ));
-  }
-}
-
-async function refreshStewardStatus() {
-  try {
-    const res = await fetch(pageApiUrl('./_tendril/participants/steward'), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
-    if (!res.ok) return;
-    const raw = await res.json();
-    stewardState = { ...raw, mode: raw?.config?.mode ?? raw?.mode ?? 'stay' };
-    renderStewardUi();
-  } catch { /* offline or standalone test */ }
 }
 
 function renderTopNotices() {
@@ -2869,7 +2722,6 @@ function renderAdmissionRecoveryBanner(state) {
   admissionState = state;
   updateAccessSetup();
   const phase = state?.phase;
-  renderStewardUi();
   if (!['waiting-admission','waiting-approval','waiting-keys','removed'].includes(phase)) {
     recoveryBannerSlot.replaceChildren();
     rebuildMergedPages();
@@ -2972,7 +2824,6 @@ try {
 
   session.onChange?.(() => void renderDirectory());
   void renderDirectory();
-  void refreshStewardStatus();
   void refreshAccountOverview();
   void refreshTeamOverview();
   rollbackControl = mountRollbackControl(rollbackControlSlot, {
