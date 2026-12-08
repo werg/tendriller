@@ -689,10 +689,10 @@ export const PRESETS = Object.freeze({
     'history.join': 1.5, 'history.lateOp': 0.5, 'browser.addNote': 3, 'browser.burst': 1, 'browser.enroll': 1, 'agent.command': 1, 'browser.reload': 0.5,
     'browser.offline': 0.5, 'browser.online': 1.5, 'agent.kill': 0.4, 'host.restart': 0.25, 'net.dropSockets': 0.5, 'agent.pause': 0, 'agent.skew': 0,
     'net.shape': 0, 'publish': 0.2 }),
-  // An open-write page beside the notes pages: anonymous visitors save (online and offline), the
-  // agent program saves as a member and closes the page's history, under the usual faults. Needs a
-  // fixture with an open page.
-  open: Object.freeze({ 'open.visit': 3, 'open.anonWrite': 8, 'open.memberWrite': 3, 'open.anonOffline': 2, 'open.anonOnline': 3, 'open.close': 2,
+  // An open-write page beside the notes pages: anonymous visitors save (online and offline) and the
+  // agent program saves as a member, under the usual faults. Needs a fixture with an open page.
+  // `open.close` (closing the history frontier) stays at 0 until history admission is on the page log.
+  open: Object.freeze({ 'open.visit': 3, 'open.anonWrite': 8, 'open.memberWrite': 3, 'open.anonOffline': 2, 'open.anonOnline': 3, 'open.close': 0,
     'browser.addNote': 2, 'browser.enroll': 1, 'agent.command': 1, 'browser.offline': 0.5, 'browser.online': 1, 'agent.kill': 0.5, 'agent.stop': 0.2,
     'host.restart': 0.3, 'net.dropSockets': 1.5, 'net.shape': 0.5, 'net.clear': 1, 'wait': 1, 'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0,
     'revoked.write': 0, 'agent.pause': 0, 'agent.skew': 0, 'browser.draftReload': 0.5, 'browser.reload': 0.5 }),
@@ -701,13 +701,13 @@ export const PRESETS = Object.freeze({
   // public history toward archive segments, history closes, agent kills and host restarts (the hosted
   // participant restores from its saved snapshot or the page checkpoint). Needs a fixture with an open page.
   hosted: Object.freeze({ 'mcp.connect': 20, 'mcp.write': 6, 'mcp.read': 5, 'open.fill': 1.5, 'open.visit': 2, 'open.anonWrite': 4, 'open.memberWrite': 2,
-    'open.anonOffline': 1, 'open.anonOnline': 2, 'open.close': 1, 'browser.addNote': 1, 'browser.enroll': 0.5, 'agent.command': 0.5, 'agent.kill': 0.5,
+    'open.anonOffline': 1, 'open.anonOnline': 2, 'open.close': 0, 'browser.addNote': 1, 'browser.enroll': 0.5, 'agent.command': 0.5, 'agent.kill': 0.5,
     'host.restart': 0.6, 'net.dropSockets': 1, 'wait': 1, 'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0, 'revoked.write': 0, 'agent.pause': 0,
     'agent.skew': 0, 'net.shape': 0.3, 'net.clear': 1, 'browser.offline': 0.3, 'browser.online': 1 }),
   // Forks of the open page (whose history open.fill pushes toward the archive) edited beside their
   // parent, under kills and host restarts. Needs a fixture with an open page.
   forks: Object.freeze({ 'fork.create': 3, 'fork.edit': 6, 'source.publish': 1.5, 'open.fill': 1, 'open.memberWrite': 4, 'open.visit': 1.5, 'open.anonWrite': 3,
-    'open.anonOffline': 0.5, 'open.anonOnline': 1.5, 'open.close': 0.5, 'browser.addNote': 1, 'browser.enroll': 0.5, 'agent.command': 0.5, 'agent.kill': 0.5,
+    'open.anonOffline': 0.5, 'open.anonOnline': 1.5, 'open.close': 0, 'browser.addNote': 1, 'browser.enroll': 0.5, 'agent.command': 0.5, 'agent.kill': 0.5,
     'agent.stop': 0.2, 'host.restart': 0.4, 'net.dropSockets': 1, 'wait': 0.5, 'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0, 'revoked.write': 0,
     'agent.pause': 0, 'agent.skew': 0, 'net.shape': 0, 'browser.offline': 0.3, 'browser.online': 1 }),
   features: Object.freeze({ 'viewer.join': 2.5, 'viewer.write': 4, 'guest.join': 1, 'guest.approve': 2.5, 'guest.remove': 1, 'revoked.write': 1.5,
@@ -857,5 +857,5 @@ export function paramsStillValid(model, { name, params }) {
 
 /** Presets that need the fixture's media page (call template) and fake media devices. */
 export const MEDIA_PRESETS = Object.freeze(['media', 'features']);
-/** Presets that need the fixture's open-write page (agent-created, `--authority open`, signed-frontier history). */
+/** Presets that need the fixture's open-write page (agent-created, `--authority open`). */
 export const OPEN_PRESETS = Object.freeze(['open', 'hosted', 'forks']);

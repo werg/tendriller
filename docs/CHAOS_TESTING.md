@@ -261,10 +261,9 @@ in `features.test.mjs`.
 Parts of these presets still drive commands the page log has replaced or does not have yet, so they are
 not ported: `release.recover` calls `publication-history` and `publication-recover`, `open.close` calls
 `admission close` and `admission submit`, and `source.publish` calls `derive`. The CLI refuses them with
-`session_command_unported` or `session_command_replaced`, so those actions end as `error` entries. The open page's setup
-passes `--admission-schedule` to `tendril page init` (`test/chaos/environment.mjs`), which the page log refuses with
-`page_setting_unported`, so the `open`, `hosted` and `forks` presets cannot prepare their fixture until the
-harness drops the schedule. The `history` and `keys` actions that only save notes and open pages (`history.fill`,
+`session_command_unported` or `session_command_replaced`, so those actions end as `error` entries. The open page is
+created with `--authority open` and no admission schedule (history admission is not on the page log yet), and
+`open.close` has weight 0 in the `open`, `hosted` and `forks` presets, so none of them plans it. The `history` and `keys` actions that only save notes and open pages (`history.fill`,
 `history.join`, `history.lateOp`) run on the page log.
 
 - `--preset history` (pass `--browsers 6`): `history.fill` (the agent saves 16-64 notes in one
@@ -283,8 +282,8 @@ harness drops the schedule. The `history` and `keys` actions that only save note
   public log, with a `signed-frontier` history schedule signed by the agent, which the page log does not take yet; setup checks that its deploy is
   served and writable to an anonymous visitor). `open.visit` opens its bare origin in a
   browser profile without an account cookie (an anonymous visitor), `open.anonWrite` saves there online or
-  offline, `open.memberWrite` saves as the agent, `open.close` closes the history (`admission close`
-  then `admission submit`, through a moment 0-20 s ago). An anonymous note stamped at or before the
+  offline, `open.memberWrite` saves as the agent, and `open.close` (weight 0 until history admission is on the
+  page log) closes the history (`admission close` then `admission submit`, through a moment 0-20 s ago). An anonymous note stamped at or before the
   frontier that the agent had not applied is *closed*; one it applied between its two reads around the
   close is uncertain. Invariants: `closed-anon-excluded` (a closed note's original operation ID is never
   applied; an explicitly requested new intent may be), and at heal `open-member-writes-kept`, `open-peers-agree` and
