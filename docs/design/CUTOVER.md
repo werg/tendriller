@@ -243,6 +243,15 @@ Each lands green and committed; the exit test names what proves it.
   The network lab refuses a Node that loads a shared libnode (a distribution build cannot start
   in its container); pass an official build with `--node-binary`. Its notes adapter names writes
   by their signed fact id (`tx.operationId`), as the receipt and the agent do.
+- 2026-12-08, paranoid mode and the owner grant on the log (Chronolog `f6c82ea`). The log
+  authority takes `admission_mode` (`approval` keeps a signed-in device's valid attestation as a
+  join request; any admitter may require approval, and only an owner's own device, never an
+  agent, lifts it) and `owner_grant` (the role the owner account's signed-in devices get).
+  `admission.paranoid|ownerGrant` set them, `admission.state` lists the requests as `pending`
+  (Approve admits with the account's role; Deny declines), a waiting device reads
+  `waiting-approval`, and turning paranoid on removes passkey keyrings. `tendril page init
+  --paranoid|--owner-grant` applies them when the agent creates the log; a browser-first page
+  sets them after its first open.
 
 ### Old session members on the log session
 
@@ -251,7 +260,7 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `operations.get|retry|subscribe`, `inspect`/`materialized`/`finalized`, `content.*`, `signal`,
 `extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
 `app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
-Not yet on the log (each is a next step, none is dropped): `admission.paranoid|ownerGrant|quarantine`,
+Not yet on the log (each is a next step, none is dropped): `admission.quarantine`,
 home unlock/sharing and recovery, email invites through the host's invite route, declared groups,
 forks (`forkInfo`, `enableForks`, merges), private publications, source publication (`tendril source
 publish`: it reads `$keys`/`$reducers`/`$publications` and the owner's raw CAS), re-seeding a page
