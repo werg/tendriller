@@ -71,7 +71,8 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
         }
         let request;
         try {
-          request = validRequest(jsonCopy(input, INFERENCE_LIMITS.wireBytes), { applicationId: session.applicationId,
+          // A content reference names the store it lives in: on a page log, the log
+          request = validRequest(jsonCopy(input, INFERENCE_LIMITS.wireBytes), { applicationId: session.logId ?? session.applicationId,
             workerFingerprint, maxEvidenceBytes });
         } catch { continue; }
         const responseBase = { recipientFingerprint: await deviceFingerprint(envelope.authorId), requestId: request.requestId,
