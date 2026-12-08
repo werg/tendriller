@@ -304,7 +304,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         const message = recoveryKit ? 'Turn off all Home recovery methods, including the account copy, and rotate their Home keys?'
           : homeLink ? 'Disconnect this page from your Home? Your new devices then wait for your agent or another device to open it.'
           : isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
-          : configuration?.homeSetup ? `Remove ${member.label} from Home and retire all its grouped page entries? Other managers may also need to approve. Separate browsers and independent page grants are not included. Previously downloaded content cannot be recalled.`
+          : configuration?.homeSetup ? `Remove ${member.label} from Home? Pages Home manages drop the same device, and every device of its account once it has none left on Home. Other managers may need to approve. Previously downloaded content cannot be recalled.`
             : `Remove ${member.label}? It stops getting new changes; the page key is rotated.`;
         if (!await ask(remove, { message, action: 'remove' })) return;
         try {
@@ -314,8 +314,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
             return;
           }
           const result = await call(configuration?.homeSetup && !isKeyring(member) ? 'admission.removeHomeDevice' : 'admission.remove', member.publicKey);
-          if (result?.pendingRotations?.length) toast('Access removed. Private areas will finish updating when an authorized device opens them.');
-          else if (result?.pendingAccess?.length) toast('Home membership removed. Connected-page removal needs another manager’s approval.');
+          if (result?.proposed) toast('Proposed: other approvers can endorse the removal in Home settings.');
+          else if (result?.pendingRotations?.length) toast('Access removed. Private areas will finish updating when an authorized device opens them.');
+          else if (result?.pendingAccess?.length) toast(`Removed from Home. ${result.pendingAccess.length} connected page${result.pendingAccess.length === 1 ? '' : 's'} still list${result.pendingAccess.length === 1 ? 's' : ''} it: see Access to connected pages.`);
           else toast(`Removed ${member.label}`);
         } catch { /* The action error is displayed by call(). */ }
       }, { className: 'ds-btn ghost sm', iconName: 'trash', dataset: { action: 'remove' } }) : null;

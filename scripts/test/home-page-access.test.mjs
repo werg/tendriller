@@ -3,7 +3,7 @@
 // devices keep the host's central-access keyring in step (session/log-central-access.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createSqliteCasDriver, effectiveRole } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
@@ -23,9 +23,13 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   const offer = () => (central && !centralOff ? { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) } : null);
   const owned = async (sub, request) => {
     if (sub === 'access') {
-      const regs = await service.authorityRegisters(logId);
-      return Response.json({ logId, admissionMode: regs.admissionMode, homeLinked: Boolean(homeSeal && regs.roles.has(homeSeal.keyring)),
-        members: [...regs.roles].filter(([pk]) => !regs.revoked.has(pk)).map(([publicKey, role]) => ({ publicKey, role, accountId: regs.accounts.get(publicKey) ?? null })) });
+      // As the host's page access summary (server/src/log-service.ts pageAccessSummary)
+      const [regs, genesis] = await Promise.all([service.authorityRegisters(logId), service.genesisOf(logId)]);
+      const members = [...new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys()])]
+        .filter(pk => !regs.revoked.has(pk) && effectiveRole(regs, genesis, pk) !== null)
+        .map(publicKey => ({ publicKey, role: effectiveRole(regs, genesis, publicKey), accountId: regs.accounts.get(publicKey) ?? regs.settledJoins.get(publicKey) ?? null,
+          ...(publicKey === genesis.creatorPublicKeyHex ? { creator: true } : {}) }));
+      return Response.json({ logId, admissionMode: regs.admissionMode, homeLinked: Boolean(homeSeal && regs.roles.has(homeSeal.keyring)), members });
     }
     if (sub === 'home-seal') return Response.json({ seal: homeSeal });
     if (sub === 'invite-email') {
@@ -63,6 +67,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   // Home's origin: `_tendril/account/t/<page>/log/<sub>` reaches this page as its owner's Home
   const homeFetch = async (input, init = {}) => {
     const url = new URL(typeof input === 'string' ? input : input.url);
+    if (url.pathname === '/_tendril/account/overview') return Response.json({ pages: [{ id: PAGE_ID, summary: { log_id: logId } }], pagesNextCursor: null });
     const match = new RegExp(`^/_tendril/account/t/${PAGE_ID}/log/([a-zA-Z-]+)$`, 'u').exec(url.pathname);
     if (!match) return Response.json({ error: { code: 'not_found' } }, { status: 404 });
     const request = new Request(url, init);
@@ -100,6 +105,15 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
   await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { text: 'private' } })).finalized();
   assert.equal(laptop.app.members().find(m => m.accountId === 'keyring:home')?.role, 'owner');
+  // A partner's account writes on the page and on Home (each of its devices has its own key per log)
+  assert.equal((await laptop.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:partner', role: 'writer' }])).ok, true);
+  assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:partner', role: 'writer' }])).ok, true);
+  const partnerPage = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:partner') });
+  const partnerHome = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:partner') });
+  assert.equal(partnerPage.app.isMember(partnerPage.app.publicKeyHex), true);
+  await partnerPage.app.sync();
+  await partnerPage.app.close();
   await laptop.app.close();
 
   // With the laptop gone, Home sees who holds access and invites someone with the page keys
@@ -130,6 +144,16 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   assert.deepEqual(withCentral.members.filter(m => m.accountId === 'keyring:central').map(m => [m.publicKey, m.role]), [[host.central.publicKeyHex, 'key-courier']]);
   await homeMethods['homePages.central'](PAGE_ID, false);
   assert.equal((await homeMethods['homePages.access'](PAGE_ID)).members.some(m => m.accountId === 'keyring:central'), false);
+
+  // Home's roster: the people's accounts, their role on Home and the role it maps to on pages
+  await homeDevice.app.sync();
+  const roster = await homeMethods['homeDevices.roster']();
+  assert.deepEqual(roster.accounts.map(a => [a.accountId, a.homeRole, a.pageRole, a.devices.length]), [['acct:owner', 'owner', 'owner', 1], ['acct:partner', 'writer', 'writer', 1]]);
+  // Removing the partner's device in Home removes the account from the page too (its last Home device)
+  const removed = await homeMethods['admission.removeHomeDevice'](partnerHome.app.publicKeyHex);
+  assert.deepEqual(removed, { removed: true, removedFrom: [PAGE_ID], pendingAccess: [] });
+  assert.equal((await homeMethods['homePages.access'](PAGE_ID)).members.some(m => m.accountId === 'acct:partner'), false);
+  await partnerHome.app.close();
   await homeDevice.app.close();
 });
 
