@@ -8,7 +8,7 @@
  *   H4. Automatic headroom/idle quota checks NEVER auto-archiving or auto-purging canonical Home Tendrils
  *   H5. Full Home archive -> /dashboard/recovery -> restore -> delete -> auto-reprovision loop
  *   H6. Mid-flight org membership expiry & org manager revocation
- *   H7. Home page log, recovery backups, no implicit steward participant, and Home pointer CAS contention
+ *   H7. Home page log, recovery backups and Home pointer CAS contention
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
@@ -64,7 +64,7 @@ async function openOwnerPageSession(accountCookie: string, openUrl: string) {
   return { pageCookie, pageOrigin };
 }
 
-describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycle resilience & Steward concurrency', () => {
+describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycle resilience & provisioning concurrency', () => {
   it('H1+H2: enforces strict owner-browser-only boundaries, blocks agent self-grant escalation and canonical Home destruction, and enforces CSRF/isolation', async () => {
     const owner = await createAccountSession('home-sec-owner@example.test', 'gh-sec-1');
     const outsider = await createAccountSession('home-sec-outsider@example.test', 'gh-sec-2');
@@ -348,8 +348,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
   });
 
   it('H7: Home shell queues concurrent enrollments, accepts only owner-signed authority genesis, and preserves pointer CAS', async () => {
-    const owner = await createAccountSession('home-steward-chaos@example.test', 'gh-sc-1');
-    const intruder = await createAccountSession('home-steward-intruder@example.test', 'gh-sc-2');
+    const owner = await createAccountSession('home-h7-chaos@example.test', 'gh-sc-1');
     const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Steward Chaos', mode: 'stay' });
     const { pageCookie, pageOrigin } = await openOwnerPageSession(owner.cookie, home.open_url);
 
@@ -405,23 +404,6 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
       expect(await (await req(api,{headers})).json()).toMatchObject({accountStorage:false,passkeyStorage:false,hosted:false,passkey:false});
       expect((await backup({action:'save-hosted',enrollment,seed:bytesToHex(seed)})).status).toBe(403);
     } finally {seed.fill(0);seeds.signingSeed.fill(0);seeds.wrapSeed.fill(0);await app.close();}
-
-    // Intruder cannot toggle Steward mode
-    const intruderMode = await req(`${pageOrigin}/_tendril/participants/steward/mode`, {
-      method: 'POST',
-      anonymous: true,
-      headers: { Cookie: intruder.cookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'exit-after-first' }),
-    });
-    expect([401, 403]).toContain(intruderMode.status);
-
-    // No implicit host participant exists; a future one requires explicit device authorization.
-    const modeRes = await req(`${pageOrigin}/_tendril/participants/steward/mode`, {
-      method: 'POST',
-      headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'exit-after-first' }),
-    });
-    expect(modeRes.status).toBe(404);
 
     // Pointer CAS contention: 2 agents with host:manage racing to set different pages as Personal Home
     const ag1 = await createClaimedAgent(owner.accountId, 'cas-bot-1');

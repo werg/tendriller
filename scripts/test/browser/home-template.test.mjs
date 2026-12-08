@@ -1,6 +1,6 @@
 // Real Playwright Chromium verification of the Home Tendril Dashboard (`docs/tutorial/templates/home/`):
 // verifies desktop (1280x900) and phone (390x844) layouts in light & dark themes, merged account +
-// encrypted pages, + Link page (zero raw hex ID field), Cloud Steward exit banner & warning confirm,
+// encrypted pages, + Link page (zero raw hex ID field),
 // Agents & Account tab, Template Library tab, and in-place #home-admit= bounce confirmation.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -39,9 +39,7 @@ async function buildMockedHomeBundle() {
     const links = new Map();
     const listeners = new Set();
     const extListeners = new Set();
-    const removedKeys = [];
     window.__TEST_HOME__ = {
-      removedKeys,
       templateReads: [],
       templateTrees: 0,
       emitAdmission(state) { for (const fn of extListeners) fn({ topic: 'admission', state }); },
@@ -64,7 +62,6 @@ async function buildMockedHomeBundle() {
         extensions: {
           subscribe(fn) { extListeners.add(fn); return () => extListeners.delete(fn); },
           async call(name, args) {
-            if (name === 'admission.remove') { removedKeys.push(args[0]); return { removed: args[0] }; }
             if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
             return {};
           },
@@ -138,11 +135,9 @@ async function buildMockedHomeBundle() {
   return result.outputFiles[0].text;
 }
 
-test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with Steward exit, merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
+test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
   const bundleJs = await buildMockedHomeBundle();
   const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home');
-  let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
-  let stewardExited = false;
 
   const mockManifestText = JSON.stringify({
     format: 'tendriller-home-bundle/v1',
@@ -198,18 +193,6 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
           },
         },
       }));
-      return;
-    }
-    if (url.pathname === '/_tendril/participants/steward') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(steward));
-      return;
-    }
-    if (url.pathname === '/_tendril/participants/steward/exit' && req.method === 'POST') {
-      stewardExited = true;
-      steward = { attached: false, onLog: false };
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ exited: true, removedKeys: true }));
       return;
     }
     if (url.pathname === '/_tendril/account/overview') {
@@ -364,16 +347,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     await page.getByRole('heading',{name:'Access to connected pages',exact:true}).waitFor({state:'hidden'});
 
     if (label === 'desktop-light') {
-      // 1. Verify Cloud Steward exit-after-first banner & sovereign removal flow
-      await page.waitForSelector('text=Cloud Steward admitted this browser');
-      await page.click('[data-action="exit-steward-banner"]');
-      // In-place confirmation warning must clearly explain peer-only admittance!
-      await page.waitForSelector('text=no server-assisted admittance');
-      await page.click('.ds-confirm button:has-text("Remove Cloud Steward")');
-      await page.waitForSelector('text=Cloud Steward removed');
-      assert.equal(stewardExited, true, 'called /_tendril/participants/steward/exit');
-      const removed = await page.evaluate(() => window.__TEST_HOME__.removedKeys);
-      assert.deepEqual(removed, ['c'.repeat(3904)], 'browser removed Steward publicKey from $admission');
+      assert.equal(await page.getByText('Cloud Steward').count(), 0, 'Home offers no cloud steward');
 
       // 1a. Verify restored Dashboard Hero, Tendriller.dev homepage link, semantic subdomain URL preservation, and 1-click open hrefs
       await page.waitForSelector('text=Welcome back, Owner');
@@ -425,10 +399,8 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=Notes Pro');
       assert.equal(await page.evaluate(() => window.__TEST_HOME__.templateReads.every(read => read.commit === 'abc123')), true, 'all manifest reads remain pinned to the same commit');
 
-      // 4. Switch to Device access tab -> badge reflects Peer-only E2EE after removal + re-attach CTA + Version history & rollback card
+      // 4. Switch to Device access tab -> Version history & rollback card
       await page.click('button[role="tab"]:has-text("Device access")');
-      await page.waitForSelector('text=Peer-only E2EE');
-      await page.waitForSelector('[data-action="reattach-steward"]');
       await page.waitForSelector('[data-rollback-control="1"]');
 
       // 5. Switch to Account & billing tab -> Usage meters, Billing, Domains, @review-pilot, Acme Home, Sign out, /dashboard/recovery
