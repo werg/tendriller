@@ -199,8 +199,8 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect((await api(h, 'POST', 'log/attest', { deviceHex: 'zz' })).status).toBe(400);
     expect((await api(h, 'GET', 'log/page', undefined, {}, 'ta_invalid')).status).toBe(401);
     // The owner's device learns which agent accounts the page grants
-    const asOwner = await (await req(`${logBase(h)}/page`)).json() as { agents?: string[] };
-    expect(asOwner.agents).toEqual([`agent:${h.agent.id}`]);
+    const asOwner = await (await req(`${logBase(h)}/page`)).json() as { agents?: { accountId: string; role: string }[] };
+    expect(asOwner.agents).toEqual([{ accountId: `agent:${h.agent.id}`, role: "admin" }]);
   });
 
   it('opens the page for an email-bound log invite only to that address, and leaves the role to the log', async () => {
