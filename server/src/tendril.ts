@@ -4,12 +4,7 @@ import { cleanupPageCustomDomain } from './custom-domains';
 import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeDiscoveryHubStream, type DiscoveryState } from './discovery';
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot, versionTreeRoot } from './release-tree';
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
-import { applicationPrepared, withControlMutation } from './control/engine';
-import { accountEmails, attestGrantedAgent, issueAgentAttestation, ownerAdmissionEmail } from './attestation-issuer';
-import {controlMirrorDeadline, syncControlMirror} from './control/mirror';
-import { persistControlReplica, readControlState, takeReplicaBuilds } from './control/replay';
-import { historyDeadline, historyMaintenance } from './history-archive';
-import { activeLogId, isParanoid, resolveBranchDeliveryForAccount, versionFinalized } from './control/state';
+import { resolveBranchDeliveryForAccount } from './branch-delivery';
 import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { EXPIRES as LIFETIME_EXPIRES, ephemeralExpiry, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
@@ -32,7 +27,7 @@ import { addActivity, pruneActivity } from './activity';
 import { handleAgent } from './agent';
 import { Db } from './db';
 import { DeadlineAlarm } from './alarm';
-import { admitPageTraffic, admitReads, assetLaneOf, controlLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
+import { admitPageTraffic, admitReads, assetLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
 import { copyContent, createVersion, deleteUnreferencedContent, fileKey, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
@@ -45,7 +40,7 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
-import { checkLogInvite, logBranchState, pageLogId, readBranchSource, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, isLogSignalSocket } from './log-service';
+import { checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, isLogSignalSocket } from './log-service';
 import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -143,16 +138,10 @@ export class Tendril extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- dispatch
 
-  /** Agent/control admission precedes handling; page and log admission charge after authentication. */
-  private async admitTraffic(kind: string, req?: Request): Promise<void> {
+  /** Agent admission precedes handling; page and log admission charge after authentication. */
+  private async admitTraffic(kind: string): Promise<void> {
     if (kind !== "agent" && kind !== "mcp") return;
-    // The agent's control sync carries its admissions and removals: like a browser's, it may
-    // pass on the control lane when the generic budget refuses. Its grant is checked first (a
-    // local read), so only a granted agent can claim the lane, under its own principal.
-    const controlSync = kind === "agent" && req?.method === "POST" && decodeURIComponent(req.headers.get("x-tendril-rest") ?? "") === "sync/control";
-    await admitPageTraffic(this.env, this.tid, this.db.get<string | null>("owner_account", null), controlSync
-      ? { lane: controlLaneOf(this), principal: `agent:${authenticateAgent(this, req!).agentId}` }
-      : undefined);
+    await admitPageTraffic(this.env, this.tid, this.db.get<string | null>("owner_account", null));
   }
 
   serializeMcp<T>(work: () => Promise<T>): Promise<T> {
@@ -180,23 +169,11 @@ export class Tendril extends DurableObject<Env> {
     try { res = await this.handle(req, principal); }
     finally { if (metered) readBudgetOf(this).charge(principal, this.db.rowsRead - rowsBefore); }
     const total = Date.now() - started;
-    const builds = takeReplicaBuilds(this);
-    for (const build of builds) {
-      timing.add("control-replica-load", build.loadMs);
-      if (build.restore) {
-        // Opened from the persisted replica state; the open includes folding the ops it did not cover.
-        timing.add("control-replica-restore", build.openMs, `${build.restore.resumed ? "resumed" : "rebuilt"} ${build.restore.replayed}/${build.ops} ops`);
-        continue;
-      }
-      timing.add("control-replica-open", build.openMs, "QuickJS kernel instantiate");
-      timing.add("control-replica-fold", build.foldMs, `${build.ops} ops`);
-    }
     timing.add("object", total);
     if (cold) {
       console.info(JSON.stringify({
         event: "page_cold_start", freshIsolate: cold.freshIsolate, isolateAgeMs: cold.isolateMs, constructMs: cold.constructMs,
         firstRequestMs: started - cold.constructedAt, handleMs: total, status: res.status,
-        replicaBuilds: builds.map(({ ops, loadMs, openMs, foldMs, restore }) => ({ ops, loadMs, openMs, foldMs, ...(restore ? { restore } : {}) })),
       }));
     }
     return withServerTiming(res, timing);
@@ -236,7 +213,7 @@ export class Tendril extends DurableObject<Env> {
       // Client traffic in read debt waits (429 + Retry-After) before it reads anything more.
       // Never block hub stream cleanup (`/hub/stream/close`) or we leak subscriber rows.
       if (READ_METERED_KINDS.has(kind) && url.pathname !== "/hub/stream/close") admitReads(readBudgetOf(this), principal);
-      await this.admitTraffic(kind, req);
+      await this.admitTraffic(kind);
       if (kind === "agent" || kind === "page" || kind === "claim" || kind === "log") {
         await recoverLifetimeChange(this);
         const owner = this.db.get<string | null>("owner_account", null);
@@ -318,7 +295,7 @@ export class Tendril extends DurableObject<Env> {
           return json({
             name: this.db.get("name", "Tendril"),
             application: selectedApplication(this),
-            log_id: pageLogId(this) ?? activeLogId(this),
+            log_id: pageLogId(this),
             page_url: this.mainPageUrl(),
             open_url: this.mainOpenUrl(),
             bare_url: this.barePageUrl(),
@@ -648,8 +625,6 @@ export class Tendril extends DurableObject<Env> {
       }
       return writeLocalGrant(this, agentId, handle, bio, publicKey, wrapKey, [...AGENT_SCOPES], "creator");
     });
-    // The creator grant carries host evidence for the agent's keys from the start.
-    await attestGrantedAgent(this, agentId);
     if (account) this.recordAccess();
     this.scheduleAlarm();
     return json({ ...this.pageResult(), scopes: grant.scopes, revision: grant.revision, granted_by: grant.granted_by, agent_handle: grant.handle, agent_bio: grant.bio, custom_handle: isCustomAgentProfile(this, agentId) }, 201);
@@ -806,7 +781,7 @@ export class Tendril extends DurableObject<Env> {
     if (!requester || (requester !== owner && !openReaders)) {
       throw new HttpError(403, "forbidden", "Only the owner (or any signed-in user on a public page) can copy this page.");
     }
-    const delivery = resolveBranchDeliveryForAccount(this, await readBranchSource(this), requester, null);
+    const delivery = resolveBranchDeliveryForAccount(this, await logBranchState(this), requester, null);
     if (!delivery.allowed) {
       throw new HttpError(delivery.status, delivery.code, delivery.message);
     }
@@ -831,7 +806,7 @@ export class Tendril extends DurableObject<Env> {
         name: this.db.get("name", "upstream"),
         kind: "tendril",
         url: this.barePageUrl(),
-        logId: activeLogId(this),
+        logId: pageLogId(this),
         branch: delivery.branch || "main",
         baseReleaseRev: v,
         ...(upstreamTreeRoot ? { baseTreeRoot: upstreamTreeRoot } : {}),
@@ -1042,13 +1017,10 @@ export class Tendril extends DurableObject<Env> {
       // other files); one asset-lane charge, like one file. `grant: null`: check files one by one.
       // Paranoid mode (docs/design/PARANOID_MODE.md): no grant the Worker could keep, so every file
       // of a visit is authorized on its own and a revocation applies at once.
-      const control = await readControlState(this);
-      // Only a finalized release's files may be cached as immutable (files.ts `pinnedAssetResponse`).
-      const finalized = control !== null && versionFinalized(this, control, version);
-      // A page log's branch read policies, else the control state's
-      const branches = control ?? await logBranchState(this);
-      if (pinnedGrant) return json({ grant: control && isParanoid(control) ? null : pinnedPublicationGrant(this, version, principal.role, finalized, branches, principal) });
-      return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role, finalized, branches, principal));
+      // The page log's branch read policies
+      const branches = await logBranchState(this);
+      if (pinnedGrant) return json({ grant: await pageLogParanoid(this) ? null : pinnedPublicationGrant(this, version, principal.role, false, branches, principal) });
+      return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role, false, branches, principal));
     }
     if (url.pathname === "/claim/session" && req.method === "POST") {
       const b = await readJson(req, 4096);
@@ -1151,22 +1123,17 @@ export class Tendril extends DurableObject<Env> {
     throw new HttpError(404, "not_found");
   }
 
-  private claimOwner(accountId: string, identities: unknown[]): Promise<Response> {
-    return withControlMutation(this, () => this.claimOwnerSerialized(accountId, identities));
-  }
-
-  private async claimOwnerSerialized(accountId: string, identities: unknown[]): Promise<Response> {
+  private async claimOwner(accountId: string, identities: unknown[]): Promise<Response> {
     const current = this.db.get<string | null>("owner_account", null);
     if (current && current !== accountId) throw new HttpError(403, "claimed", "Another account owns this tendril");
     const expected = this.db.get<string | null>("intended_owner", null);
     if (!current && expected && !ownerMatches(expected, identities)) throw new HttpError(403, "wrong_owner", "This tendril was made for another account");
     if (!current) {
       // An agent's unclaimed page joins an account that requires paranoid mode only if it is paranoid.
-      const control = await readControlState(this);
-      if (control) await requireParanoidFor(this, accountId, control);
+      if (pageLogId(this) !== null) await requireParanoidFor(this, accountId, await pageLogParanoid(this));
       let row: unknown;
       try {
-        const lifetime = applicationPrepared(this) ? 'resident' : this.db.get('lifetime', 'ad_hoc');
+        const lifetime = pageLogId(this) !== null ? 'resident' : this.db.get('lifetime', 'ad_hoc');
         // At the active-page limit the owner's least recently active idle page is archived first.
         row = await reserveActiveSlot(this.env, accountId, () => this.env.ACCOUNTS.prepare(`UPDATE tendrils SET owner_account = ?,
             claimed_at = COALESCE(claimed_at, ?), lifetime = ?, name = COALESCE(name, ?), last_active_at = ?
@@ -1200,11 +1167,8 @@ export class Tendril extends DurableObject<Env> {
         this.db.set("claimed_at", this.now());
         // The claim wrote last_active_at; the next activity report is due in an hour.
         this.db.set("active_reported_at", this.now());
-        if (applicationPrepared(this)) this.db.set('lifetime', 'resident');
+        if (pageLogId(this) !== null) this.db.set('lifetime', 'resident');
       });
-      // Granted agents' evidence now names the owner account instead of the intended address.
-      await ownerAdmissionEmail(this, accountId);
-      for (const agentId of mirroredAgents(this)) await issueAgentAttestation(this, agentId).catch(() => undefined);
       // Starting the claim also starts the inactivity window.
       this.recordAccess();
       const label = (identities as { login?: unknown }[]).find((i) => typeof i?.login === "string")?.login;
@@ -1374,7 +1338,7 @@ export class Tendril extends DurableObject<Env> {
     const linkKey = `invite_link:${inviteId}`;
     let link = await this.inviteLink(linkKey);
     const redeemed = link !== null && this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = ? AND approved = 1", accountId, link.id) !== null;
-    const invite = await checkLogInvite(this, inviteId, secret, (await accountEmails(this, accountId)).all, redeemed);
+    const invite = await checkLogInvite(this, inviteId, secret, await this.accountEmails(accountId), redeemed);
     // The owner's own account (a new device of theirs) opens through the owner link.
     const main = this.mainLink();
     if (main && accountId === this.db.get<string | null>("owner_account", null)) return json({ key: main.key, role: "owner" });
@@ -1400,6 +1364,14 @@ export class Tendril extends DurableObject<Env> {
     await this.recordVisitorSignal("guest", accountId);
     addActivity(this, { kind: "invite", summary: `Invitation ${inviteId.slice(0, 8)} redeemed${inviteBranch ? ` [~${inviteBranch}]` : ""}`, by: `account:${accountId}` });
     return json({ key: link.key, role: "guest", ...(inviteBranch ? { branch: inviteBranch } : {}) });
+  }
+
+  /** Every address an account signed in with (its primary email and its identities'), lowercase. */
+  private async accountEmails(accountId: string): Promise<string[]> {
+    const rows = await this.env.ACCOUNTS.prepare(`SELECT lower(email) AS email FROM accounts WHERE id=? AND email IS NOT NULL
+      UNION SELECT lower(e.email) AS email FROM identity_emails e JOIN identities i ON i.provider=e.provider AND i.subject=e.subject WHERE i.account_id=?`)
+      .bind(accountId, accountId).all<{ email: string }>();
+    return [...new Set(rows.results.map(row => row.email))];
   }
 
   private async inviteLink(linkKey: string): Promise<{ id: string; key: string } | null> {
@@ -1487,8 +1459,6 @@ export class Tendril extends DurableObject<Env> {
     if (peerDue !== null) times.push(peerDue);
     const relayDue = nextRelayDeadline(this);
     if (relayDue !== null) times.push(relayDue);
-    // Retries of the history archive and of the derived control metadata mirror (history-archive.ts).
-    for (const due of [historyDeadline(this), controlMirrorDeadline(this)]) if (due !== null) times.push(due);
     if (lifetimeChangePending(this)) times.push(now + 5000);
     else if (expires !== null) times.push(expires);
     return this.alarms.ensure(Math.max(Math.min(...times) - this.skew, Date.now() + 1));
@@ -1507,10 +1477,6 @@ export class Tendril extends DurableObject<Env> {
       if (due !== null && due <= this.now() && !lifetimeChangePending(this)) { await this.destroy(); return; }
       expirePeers(this);
       await expireRelays(this);
-      try { await persistControlReplica(this); }
-      catch (error) { console.error('Control replica persistence failed', error); }
-      if ((controlMirrorDeadline(this) ?? Infinity) <= this.now()) await syncControlMirror(this);
-      await historyMaintenance(this);
       if (this.db.get<number>('next_cleanup', 0) <= this.now()) await this.cleanup();
       const expires = this.expiresAt();
       if (expires !== null && expires <= this.now() && !lifetimeChangePending(this)) await this.destroy();

@@ -3,15 +3,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { createLogGenesis, createSigningIdentity, exportSigningIdentity } from '@chronolog/peer-session';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import {
+  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+} from '@chronolog/peer-session/log-service';
 import { sha256Hex } from '../src/ids';
-import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { createOwnerPage } from '../src/owner-pages';
 import { provisionHomeWithSteward } from '../src/steward';
-import { handleApplication } from '../src/application';
-import type { Tendril } from '../src/tendril';
-import { collectUpstreamHints } from '../src/upstream-hints';
-import { publicBase } from '../src/urls';
 import { inDO, req } from './helpers';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
@@ -42,7 +40,7 @@ async function openOwnerPageSession(accountCookie: string, openUrl: string) {
 }
 
 describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
-  it('serves upstream hints separately from bootstrap, blocks SSRF, and removes watches cleanly', async () => {
+  it('serves upstream hints, blocks SSRF, and removes watches cleanly', async () => {
     const owner = await createAccountSession('upstream-hints@example.test');
     const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Hints Home', mode: 'stay' });
 
@@ -79,41 +77,7 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
     expect(hintsJson.paranoid).toBe(false);
     expect(hintsJson.hints.some(h => h.sourceId === 'template' && h.url === templateUrl)).toBe(true);
 
-    // 3. Optional upstream lookups never sit on the genesis/control bootstrap.
-    const bootRes = await req(`${pageOrigin}/_tendril/application?bootstrap=1`, {
-      headers: { Cookie: pageCookie },
-    });
-    expect(bootRes.status).toBe(200);
-    const bootJson = await bootRes.json() as { upstream_hints?: Array<{ sourceId: string }> };
-    expect(bootJson.upstream_hints).toBeUndefined();
-    const optionalReads = await inDO(home.id, async t => {
-      let reads = 0;
-      // Real page session and metadata, with only the optional ASSETS dependency
-      // observed. A bootstrap that silently polls and drops its answer fails too.
-      const session = t.db.one<{hash:string;account_id:string;role:'owner'}>('SELECT hash,account_id,role FROM page_sessions WHERE account_id=?', owner.accountId)!;
-      const link = t.db.one<{id:string}>("SELECT id FROM links WHERE role='owner'")!;
-      const wrapped = Object.create(t) as Tendril;
-      Object.defineProperty(wrapped, 'env', {value:{...t.env, ASSETS:{fetch:async()=>{
-        reads++;
-        return Response.json({version:'unrelated',bundleHash:'1'.repeat(64)});
-      }}}});
-      const watches = t.db.get('upstream_watches_v1', []);
-      try {
-        t.db.set('upstream_watches_v1', [{id:'slow-optional-source',url:publicBase(t.env)+'/_tendril/home-bundle/manifest.json',branch:'main'}]);
-        await collectUpstreamHints(wrapped);
-        expect(reads).toBe(1); // The observer must witness an actual optional lookup.
-        reads = 0;
-        const response = await handleApplication(wrapped, new Request(pageOrigin+'/_tendril/application?bootstrap=1'), {
-          kind:'page',name:owner.accountId,role:'owner',accountId:session.account_id,sessionHash:session.hash,linkId:link.id,
-        });
-        expect(response.status).toBe(200);
-        await response.body?.cancel();
-        return reads;
-      } finally { t.db.set('upstream_watches_v1', watches); }
-    });
-    expect(optionalReads).toBe(0);
-
-    // 4. Delete watch cleanly
+    // 3. Delete watch cleanly
     const delRes = await req(`${pageOrigin}/_tendril/upstream/watch`, {
       method: 'DELETE',
       headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
@@ -169,24 +133,15 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
     const owner = await createAccountSession('paranoid-hints@example.test');
     const page = await createOwnerPage(env, owner.accountId, { name: 'Paranoid App' });
 
-    const signer = await createSigningIdentity();
-    const exported = await exportSigningIdentity(signer);
-    const wrap = await generateWrapKeyPair();
-    const created = await createLogGenesis({
-      creator: { publicKey: exported.publicKey, wrapKey: wrap.publicKeyHex },
-      privateLog: true,
-      admission: { mode: 'paranoid' },
-    });
-    await inDO(page.id, async t => {
-      const { authorityRecord } = await import('../../contract/authority.mjs');
-      const { GENESIS_KEY } = await import('../src/control/state');
-      const { replayBlindHostControl, commitControlState } = await import('../src/control/replay');
-      t.db.set(GENESIS_KEY, authorityRecord(created.genesisBytes));
-      const replayed = await replayBlindHostControl({ genesisBytes: created.genesisBytes, publicCas: created.casNodes, publicOps: [], checkpoints: [] });
-      commitControlState(t, replayed);
-    });
-
     const { pageCookie, pageOrigin, pageBase } = await openOwnerPageSession(owner.cookie, page.open_url ?? `/auth/page?tendril=${page.id}&bare=1`);
+    // The owner's device opens the page log and makes it paranoid
+    const host = connectLogService(`${pageBase}_tendril/log`, { fetch: (input, init) => req(String(input), {
+      ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), Cookie: pageCookie, Origin: pageOrigin } }) });
+    const device = createLogIdentity({ accountId: owner.accountId });
+    const genesis = await createLog(host, { creator: device });
+    const app = await LogApplicationSession.open({ genesis, identity: device, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
+      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+    try { await app.setAdmissionMode('approval'); } finally { await app.close(); }
 
     const watchRes = await req(`${pageBase}_tendril/upstream/watch`, {
       method: 'POST',

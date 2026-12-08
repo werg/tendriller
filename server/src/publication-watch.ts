@@ -1,7 +1,7 @@
 import { currentPrincipal, pagePolicy, type PagePrincipal } from './access';
 import { pageAgents } from './agent-grants';
-import { readBranchSource } from './log-service';
-import { canReadBranch } from './control/state';
+import { logBranchState } from './log-service';
+import { canReadBranch } from './branch-delivery';
 import { servedVersion } from './files';
 import { HttpError } from './http';
 import type { Tendril } from './tendril';
@@ -47,7 +47,7 @@ export async function watchPublication(t: Tendril, req: Request, principal: Page
     if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
       throw new HttpError(400, 'bad_request', 'Invalid branch name');
     }
-    const access = canReadBranch(t, await readBranchSource(t), principal, requestedBranch);
+    const access = canReadBranch(t, await logBranchState(t), principal, requestedBranch);
     if (!access.allowed) {
       throw new HttpError(access.hidden ? 404 : 403, access.hidden ? 'not_found' : 'branch_forbidden');
     }
@@ -72,14 +72,14 @@ export function notifyPublicationWatchers(t: Tendril): void {
     const policies = new Map<string | null, ReturnType<typeof pagePolicy>>();
     const watchers = t.ctx.getWebSockets(tag).filter(socket => socket.readyState === WebSocket.READY_STATE_OPEN);
     if (!watchers.length) return;
-    let controlPromise: ReturnType<typeof readBranchSource> | null = null;
+    let controlPromise: ReturnType<typeof logBranchState> | null = null;
     await Promise.all(watchers.map(async socket => {
       const value = attachment(socket);
       if (!value) { socket.close(4003, 'Publication watch expired'); return; }
       try {
         if (!currentPrincipal(t, value.principal, value.key)) { socket.close(4003, 'Page access ended'); return; }
         if (value.branch) {
-          const control = await (controlPromise ??= readBranchSource(t));
+          const control = await (controlPromise ??= logBranchState(t));
           if (!canReadBranch(t, control, value.principal, value.branch).allowed) {
             socket.close(4003, 'Branch access ended');
             return;
@@ -120,25 +120,3 @@ export function notifyAgentsWatchers(t: Tendril): void {
   });
 }
 
-/** Notify open non-display browser tabs that new encrypted envelopes wait in the sync-v3 mailbox. */
-export function notifyMcpSyncWatchers(t: Tendril): void {
-  t.afterCommit(async () => {
-    const policies = new Map<string | null, ReturnType<typeof pagePolicy>>();
-    const watchers = t.ctx.getWebSockets(tag).filter(socket => socket.readyState === WebSocket.READY_STATE_OPEN);
-    const frame = JSON.stringify({ type: 'mcp-sync', version: 1 });
-    await Promise.all(watchers.map(async socket => {
-      const value = attachment(socket);
-      if (!value) { socket.close(4003, 'Page watch expired'); return; }
-      if (value.principal.role === 'display') return;
-      try {
-        if (!currentPrincipal(t, value.principal, value.key)) { socket.close(4003, 'Page access ended'); return; }
-        const visitor = value.principal.role === 'guest' ? value.principal.accountId : null;
-        let policy = policies.get(visitor);
-        if (!policy) policies.set(visitor, policy = pagePolicy(t, visitor));
-        if (await policy !== 'active' || !currentPrincipal(t, value.principal, value.key)) { socket.close(4003, 'Page access ended'); return; }
-        if (socket.readyState !== WebSocket.READY_STATE_OPEN) return;
-        socket.send(frame);
-      } catch { try { socket.close(1011, 'Page watch interrupted'); } catch { /* disconnected */ } }
-    }));
-  });
-}

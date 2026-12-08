@@ -9,8 +9,8 @@ import type { Tendril } from '../tendril';
 import type { PagePrincipal } from '../access';
 import { allows } from '../access';
 import { addActivity } from '../activity';
-import { isAdministrator, principalKeys } from '../control/state';
-import { readControlState } from '../control/replay';
+import { isLogAdministrator } from '../branch-delivery';
+import { logBranchState } from '../log-service';
 import { serviceSession } from '../accounts/auth';
 import { authenticateAgentRequest, type GrantedAgent } from '../agents';
 import { HttpError, isPlainObject, json, readBody, readJson } from '../http';
@@ -1077,9 +1077,8 @@ export async function handlePageConnections(t: Tendril, req: Request, sub: strin
       if (!principal.accountId) throw new HttpError(403, 'forbidden');
       let canRekey = grant.account_id === principal.accountId || ownerAccount === principal.accountId;
       if (!canRekey && grant.grant_custody === 'page') {
-        // Also allow any current Chronolog administrator on `page`-custody connections (e.g. org-admin rotating epoch keys).
-        const state = await readControlState(t);
-        if (state) canRekey = principalKeys(t, principal).some(key => isAdministrator(state, key, t.now()));
+        // Also allow any administrator of the page log on `page`-custody connections (e.g. org-admin rotating epoch keys).
+        canRekey = isLogAdministrator(t, await logBranchState(t), principal);
       }
       if (!canRekey) throw new HttpError(403, 'forbidden');
       const b = await readJson(req, 4096);

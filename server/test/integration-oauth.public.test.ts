@@ -23,7 +23,6 @@ import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
 import { advance, create, inDO, ownerHeaders } from './helpers';
-import { syncPullAll, syncRequest } from './sync-v3';
 import { clearIsolateCaches } from '../src/isolate-cache';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
@@ -674,6 +673,16 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const leaked = await inDO(f.page.id, d => d.db.all<{ k: string; v: ArrayBuffer }>('SELECT k, v FROM mcp_store')
     .filter(row => new TextDecoder().decode(new Uint8Array(row.v)).includes('from hosted MCP')).map(row => row.k));
   expect(leaked).toEqual([]);
+
+  // A paranoid page log neither serves hosted MCP nor connects it (docs/design/PARANOID_MODE.md)
+  await hosted.owner.app.setAdmissionMode('approval');
+  expect(failure(await call('query_application', { query: 'notes', input: null }))).toContain('paranoid_hosted_mcp');
+  const reconnect = await request(f.page.page_url + '_tendril/mcp/connect', f.settings, {
+    method: 'POST', headers: { ...hosted.pageOwner, 'Content-Type': 'application/json' }, body: JSON.stringify({ grantId: issued.grantId }) });
+  expect(reconnect.status).toBe(403);
+  expect(await reconnect.json()).toMatchObject({ error: { code: 'paranoid_hosted_mcp' } });
+  await hosted.owner.app.setAdmissionMode('attested');
+  expect(failure(await call('query_application', { query: 'notes', input: null }))).not.toContain('paranoid_hosted_mcp');
 
   // Disconnected: no call acts as it, and the owner's device removes it from the log
   const gone = await request(f.page.page_url + `_tendril/mcp/${issued.grantId}`, f.settings, { method: 'DELETE', headers: hosted.pageOwner });

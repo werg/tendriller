@@ -1,6 +1,6 @@
 // Admin checkpoint writer: the rule, the backoff ranges, suppression, no retry, and a storm
 // simulation (3 admin browsers, one a phone, plus the agent) under 1 op/s and bursts for one
-// simulated hour against a host that applies the same acceptance rules as server/src/app-snapshot.ts.
+// simulated hour against a host that applies the same acceptance rules as the retired v2 snapshot host (server/src/app-snapshot.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CHECKPOINT_DEFAULTS, backoffDelay, checkpointDecision, createCheckpointWriter } from '../../session/checkpoint-writer.mjs';

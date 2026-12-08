@@ -1,20 +1,14 @@
 import { env } from 'cloudflare:workers';
 import { afterAll, describe, expect, it } from 'vitest';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  bytesToHex, createLogGenesis, createSigningIdentity, encodeLogGenesis, encodeSignedOperation,
-  genesisLogId, hexToBytes, signOperationCore,
-} from '@chronolog/peer-session';
-import { encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
-import { authorityRecord } from '../../contract/authority.mjs';
+  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+} from '@chronolog/peer-session/log-service';
 import type { Env } from '../src/env';
-import { reconcileHostEffects } from '../src/control/engine';
-import { readControlState } from '../src/control/replay';
-import { createVersion, storeContent } from '../src/files';
+import { createVersion, servedVersion, storeContent } from '../src/files';
 import { route } from '../src/router';
 import { GRANT_TTL_MS, grantClock } from '../src/pinned-grants';
-import { CONTROL_LANE } from '../src/traffic-budget';
-import { testWrapKey, BASE, api, create, inDO, ownerHeaders, req, type Handle } from './helpers';
-import { peerApiJson } from './peer-exchange';
+import { create, inDO, ownerHeaders, req, type Handle } from './helpers';
 
 /** Count Worker -> DO requests and Worker-side R2 reads while keeping the real object. */
 function countedRouter() {
@@ -100,7 +94,7 @@ describe('pinned publication assets', () => {
       expect((await router.fetch(h.page_url + '_publications/1/app.js', { headers: ownerHeaders(h.page_url) })).response.status).toBe(200);
       expect(router.calls).toEqual([]);
       // Everything else on the page still charges, and is refused, by the exhausted budget.
-      expect((await router.fetch(h.page_url + '_tendril/application', { headers: ownerHeaders(h.page_url) })).response.status).toBe(429);
+      expect((await router.fetch(h.page_url + '_tendril/service', { headers: ownerHeaders(h.page_url) })).response.status).toBe(429);
       expect(budget.charged.page).toBe(1);
     } finally { await budget.restore(); }
   });
@@ -177,126 +171,44 @@ describe('pinned publication assets', () => {
   });
 });
 
-/** A signed publisher for `h` (owner/administrator/publisher creator key), as in publication-watch. */
-async function publisher(h: Handle, send: (payload: { op: unknown; assets: unknown[] }) => Promise<unknown> = payload => peerApiJson(h, 'publication/publish', payload)) {
-  const author = await createSigningIdentity();
-  const appMeta = await (await api(h, 'GET', 'application')).json() as { hostAttestationKey: string; admissionAccounts: string[] };
-  const created = await createLogGenesis({
-    creator: { publicKey: author.publicKey, wrapKey: testWrapKey(), reader: true, writer: true, administrator: true, publisher: true },
-    privateLog: true, hostPublicKey: appMeta.hostAttestationKey,
-  });
-  const genesis = structuredClone(created.genesis) as any;
-  genesis.initialTopics.$admission = { ...(genesis.initialTopics.$admission as any), admission: {
-    hostKey: appMeta.hostAttestationKey, mode: 'attested', accounts: appMeta.admissionAccounts,
-    grant: { reader: true, writer: true, administrator: true }, invites: [],
-  } };
-  const genesisBytes = encodeLogGenesis(genesis);
-  const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(genesisBytes), casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),
-  });
-  expect(init.status).toBe(200); await init.json();
+/** The page's log, opened by its signed-in owner, releasing `<main>text</main>` and an app.js on `main`. */
+async function publisher(h: Handle) {
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
+  const owner = createLogIdentity({ accountId: h.account! });
+  const genesis = await createLog(host, { creator: owner });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
+    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
   const hex = async (data: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), x => x.toString(16).padStart(2, '0')).join('');
-  return async (text: string) => {
+  const publish = async (text: string) => {
     const files = [['index.html', 'text/html', `<main>${text}</main>`], ['app.js', 'text/javascript', `self.release = ${JSON.stringify(text)};`]] as const;
     const encoded = await Promise.all(files.map(async ([path, type, body]) => {
       const data = new TextEncoder().encode(body);
       return { path, type, data, hash: await hex(data) };
     }));
-    const signed = await signOperationCore({
-      version: 1, logId: genesisLogId(genesisBytes), author: hexToBytes(author.publicKey), operationId: text,
-      authorTimestampMs: BigInt(Date.now()), nonce: crypto.getRandomValues(new Uint8Array(16)), visibility: 'public',
-      updates: [{ topic: '$publications', input: { action: 'publish', entry: 'index.html',
-        files: encoded.map(f => ({ path: f.path, type: f.type, hash: f.hash, size: f.data.length })), treeRoot: `cas:sha256-${'7'.repeat(64)}` } }],
-    }, author.privateKey);
-    return send({
-      op: authorityRecord(encodeSignedOperation(signed)),
-      assets: encoded.map(f => ({ hash: f.hash, bytes: btoa(String.fromCharCode(...f.data)) })),
-    });
+    const stored = await req(`${h.page_url}_tendril/log/assets`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assets: encoded.map(f => ({ hash: f.hash, bytes: btoa(String.fromCharCode(...f.data)), type: f.type })) }) });
+    expect(stored.status).toBe(200);
+    await app.publishRelease({ entry: 'index.html', treeRoot: `cas:sha256-${encoded[0]!.hash}`,
+      files: Object.fromEntries(encoded.map(f => [f.path, { hash: f.hash, size: f.data.length, type: f.type }])) });
+    return { version: await inDO(h.id, t => servedVersion(t, 'main')) };
   };
+  return { app, publish };
 }
 
-describe('rolled-back publications', () => {
-  it('stops serving a version whose release the fold no longer accepts, from the cache and the page path', async () => {
-    const h = await create(), publish = await publisher(h);
-    const receipt = await publish('provisional') as { version: number };
-    const router = countedRouter(), asset = `${h.page_url}_publications/${receipt.version}/app.js`;
-    expect((await router.fetch(asset, { headers: ownerHeaders(h.page_url) })).body).toBe('self.release = "provisional";');
-    // A late revocation of its author: the fold drops the release from `$publications`.
-    const rollBack = (accepted: boolean) => inDO(h.id, async t => {
-      const state = await readControlState(t);
-      if (!state) throw Error('no control state');
-      const folded = accepted ? state : { ...state, control: { ...state.control,
-        topics: { ...state.control.topics, $publications: { revision: 0, current: null, history: [] } } } };
-      t.transaction(() => reconcileHostEffects(t, folded as typeof state));
-    });
-    await rollBack(false);
-    expireGrants();
-    const withdrawn = await router.fetch(asset, { headers: ownerHeaders(h.page_url) });
-    expect(withdrawn.response.status).toBe(404);
-    expect(withdrawn.body).not.toContain('provisional');
-    const document = await router.fetch(`${h.page_url}_publications/${receipt.version}/index.html`, { headers: ownerHeaders(h.page_url) });
-    expect(document.response.status).toBe(404);
-    // A later fold that accepts the release again restores it.
-    await rollBack(true);
-    expireGrants();
-    expect((await router.fetch(asset, { headers: ownerHeaders(h.page_url) })).body).toBe('self.release = "provisional";');
-  });
-});
-
-describe('publication warming', () => {
-  it('warms a just-accepted publication\'s pinned assets, so its first visit reads no R2', async () => {
-    const h = await create(), router = countedRouter();
-    const publish = await publisher(h, async payload => {
-      const { response, body } = await router.fetch(new URL(`${h.api}/peers/publication`, BASE).href, { method: 'POST',
-        headers: { Authorization: `Bearer ${h.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'publish', ...payload }) });
-      expect(response.status, body).toBe(200);
-      expect(response.headers.get('X-Tendril-Publication-Accepted')).toBe('1');
-      return JSON.parse(body);
-    });
-    const receipt = await publish('warm') as { version: number };
-    // The publish's background work (awaited by the counted router) read the asset once; the HTML is the page object's.
-    expect(router.reads.get).toBe(1);
-    const first = await router.fetch(`${h.page_url}_publications/${receipt.version}/app.js`, { headers: ownerHeaders(h.page_url) });
-    expect(first.body).toBe('self.release = "warm";');
-    expect(router.reads.get).toBe(1);
-  });
-
-  it('a publication read warms nothing', async () => {
-    const h = await create(), publish = await publisher(h);
-    await publish('read-only');
-    const router = countedRouter();
-    const { response } = await router.fetch(new URL(`${h.api}/peers/publication`, BASE).href, { method: 'POST',
-      headers: { Authorization: `Bearer ${h.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'read' }) });
-    expect(response.status).toBe(200);
-    expect(response.headers.get('X-Tendril-Publication-Accepted')).toBeNull();
-    expect(router.reads.get).toBe(0);
-  });
-});
-
-describe('agent control sync', () => {
-  it('passes on the control lane while the page budget is exhausted, within the per-principal allowance', async () => {
-    const h = await create(), signer = await createSigningIdentity();
-    const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: testWrapKey() } });
-    const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(h.page_url).origin },
-      body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes), casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),
-    });
-    expect(init.status).toBe(200);
-    const body = encodeHttpSyncPayload({ format: 'chronolog-http-sync/v3', ranges: [], push: [], want: [] });
-    const sync = () => api(h, 'POST', 'sync/control', body.slice(), { 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' });
-    const budget = await budgets(h, false);
+describe('withdrawn releases', () => {
+  it('stops serving a version whose release the page log withdraws, from the cache and the page path', async () => {
+    const h = await create(), { app, publish } = await publisher(h);
     try {
-      const generic = await api(h, 'GET', 'application');
-      expect(generic.status).toBe(429);
-      expect(await generic.json()).toMatchObject({ error: { code: 'page_rate_limited' } });
-      for (let i = 0; i < CONTROL_LANE.perPrincipal.burst; i++) {
-        const synced = await sync();
-        expect(synced.status).toBe(200); await synced.arrayBuffer();
-      }
-      const spent = await sync();
-      expect(spent.status).toBe(429);
-      expect(Number(spent.headers.get('Retry-After'))).toBeGreaterThanOrEqual(1);
-    } finally { await budget.restore(); }
+      const receipt = await publish('provisional');
+      const router = countedRouter(), asset = `${h.page_url}_publications/${receipt.version}/app.js`;
+      expect((await router.fetch(asset, { headers: ownerHeaders(h.page_url) })).body).toBe('self.release = "provisional";');
+      await app.unpublishRelease('main');
+      expireGrants();
+      const withdrawn = await router.fetch(asset, { headers: ownerHeaders(h.page_url) });
+      expect(withdrawn.response.status).toBe(404);
+      expect(withdrawn.body).not.toContain('provisional');
+      const document = await router.fetch(`${h.page_url}_publications/${receipt.version}/index.html`, { headers: ownerHeaders(h.page_url) });
+      expect(document.response.status).toBe(404);
+    } finally { await app.close(); }
   });
 });

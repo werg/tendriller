@@ -8,28 +8,19 @@
  *   H4. Automatic headroom/idle quota checks NEVER auto-archiving or auto-purging canonical Home Tendrils
  *   H5. Full Home archive -> /dashboard/recovery -> restore -> delete -> auto-reprovision loop
  *   H6. Mid-flight org membership expiry & org manager revocation
- *   H7. Cloud Steward concurrent 5-device enrollment storm, unauthorized admit/mode, and clean exit
+ *   H7. Home page log, recovery backups, no implicit steward participant, and Home pointer CAS contention
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { createSigningIdentity, encodeRecord, signRecord } from '@chronolog/authority';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { openKeyBytes } from '../../contract/key-envelope.mjs';
-import { synchronizeHost } from '../../session/host-sync.mjs';
 import { deriveKeyringSeeds, recoveryEnrollmentId } from '../../contract/keyring.mjs';
 import { LogApplicationSession, MemoryBytesStore as LogMemoryStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
-import { bytesToHex, createApplicationSession, openApplicationDevice, createLogGenesis } from '@chronolog/peer-session';
-import { HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, type HomeSetup } from '../../contract/home-setup.mjs';
-import { authorityRecord } from '../../contract/authority.mjs';
+import { bytesToHex } from '@chronolog/peer-session';
+import type { HomeSetup } from '../../contract/home-setup.mjs';
 import { createJoinCode, setAgentGrant } from '../src/agents';
-import { ENROLLMENT_REQUEST_DOMAIN } from '../src/control/engine';
-import { readControlState } from '../src/control/replay';
-import { rosterMembers } from '../src/control/state';
 import { clearHomeTendril, getAccountHomes, setHomeTendril } from '../src/home-tendrils';
 import { sha256Hex } from '../src/ids';
-import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { archiveForHeadroom, archivePage, runQuotaCheck } from '../src/page-lifecycle';
 import { provisionHomeWithSteward, resolvePersonalHome } from '../src/steward';
 import { BASE, agentReq, inDO, req, testPublicKey, testWrapKey } from './helpers';
@@ -71,20 +62,6 @@ async function openOwnerPageSession(accountCookie: string, openUrl: string) {
   const pageCookie = setCookie.split(';')[0]!;
   const pageOrigin = new URL(loc1).origin;
   return { pageCookie, pageOrigin };
-}
-
-async function makeEnrollmentProof(applicationId: string) {
-  const identity = await createSigningIdentity();
-  const wrap = await generateWrapKeyPair();
-  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
-  const signed = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
-    applicationId,
-    publicKey: identity.publicKey,
-    wrapKey: wrap.publicKeyHex,
-    issuedAt: Date.now(),
-    nonce,
-  }, identity);
-  return { identity, wrap, proof: authorityRecord(encodeRecord(signed)) };
 }
 
 describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycle resilience & Steward concurrency', () => {

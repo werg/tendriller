@@ -1,24 +1,21 @@
 import { readSocketAttachment } from '../socket-state';
 /**
- * GitHub Organization/Team & Google Workspace Domain identity tie-ins, companion
- * host group attestations, and seamless zero-trust org offboarding.
+ * GitHub Organization/Team & Google Workspace Domain identity tie-ins and org offboarding.
  *
- * Group rules live only on-log, in `$admission` (`setGroupPolicy`), signed by an
- * administrator like any other admission change, and so do branch `read.groups`
- * (`$publications`); the host mirrors the groups they name in `reconcileHostEffects` for
- * webhook lookups. An account's groups reach the log only inside its host attestation
- * (`groups`, see attestation-issuer.ts): at admission, and as `refreshAttestation` when they change.
+ * A page's org-group admission rules are read from its `onlog_group_rules` meta and D1
+ * `page_group_rules`. The page log keeps no org-group admission rules, so nothing writes them
+ * now: on a page log these rules are empty and departures find no page to act on.
  */
 import { signRecord, type Signed } from '../host-attestation';
 import { requireHostAttestationIdentity } from '../host-attestation';
-import { groupAttestationRefreshes } from '../attestation-issuer';
 import type { Env } from '../env';
 import type { Tendril } from '../tendril';
 import type { PagePrincipal } from '../access';
 import { allows } from '../access';
 import { addActivity } from '../activity';
-import { activeLogId, isAdministrator, principalKeys, rosterMembers } from '../control/state';
-import { readControlState } from '../control/replay';
+import { isLogAdministrator } from '../branch-delivery';
+import { logBranchState, pageLogId } from '../log-service';
+import { selectedApplication } from '../application';
 import { notifyDiscoveryWatchers } from '../discovery';
 import { HttpError, json, readBody } from '../http';
 import { TENDRIL_ID_RE } from '../ids';
@@ -186,7 +183,7 @@ export async function accountVerifiedGroups(env: Env, accountId: string, now = D
   return rows.results.map(r => r.group_id);
 }
 
-/** On-log `$admission` group rules, as mirrored by `reconcileHostEffects`. */
+/** The page's org-group admission rules (`onlog_group_rules`; empty on a page log). */
 export function readPageGroupRules(t: Tendril): readonly PageGroupRule[] {
   return t.db.get<PageGroupRule[] | null>('onlog_group_rules', null) ?? [];
 }
@@ -214,22 +211,17 @@ export async function matchingPageGroupRule(t: Tendril, accountId: string): Prom
 /**
  * An account's verified groups changed (`departedGroups` left, `joinedGroups` joined) on page `t`.
  *
- * 1. Freshness: every member key whose recorded attested `groups` no longer match gets a newer
- *    host attestation (`groupAttestationRefreshes`), and online administrators are woken to
- *    submit it as `refreshAttestation`: a group branch read follows on its next control op.
- * 2. Seamless zero-trust offboarding, only when a departed group is one this page admits by
- *    (`$admission` group rules) and nothing else keeps the account here: host access is gated and
- *    signed departures ask administrators to remove its member keys.
+ * Zero-trust offboarding, only when a departed group is one this page admits by (its group
+ * rules) and nothing else keeps the account here: host access is gated and signed departures ask
+ * administrators to remove its member keys on the page log.
  */
 export async function enforceOrgDepartureOnPage(
   t: Tendril,
   input: { accountId: string; departedGroups: string[]; joinedGroups?: string[]; observedAbsentAt?: number },
-): Promise<{ gated: boolean; departures: Signed<OrgDeparturePayload>[]; refreshes: number }> {
+): Promise<{ gated: boolean; departures: Signed<OrgDeparturePayload>[] }> {
   const owner = t.db.get<string | null>('owner_account', null);
-  if (!input.accountId) return { gated: false, departures: [], refreshes: 0 };
-  const refreshes = (await groupAttestationRefreshes(t, await readControlState(t)).catch(() => [])).length;
-  if (refreshes > 0) notifyDiscoveryWatchers(t, 'a');
-  const kept = { gated: false, departures: [], refreshes };
+  if (!input.accountId) return { gated: false, departures: [] };
+  const kept = { gated: false, departures: [] };
   // Guardrail: org departure NEVER revokes the page owner.
   if (input.accountId === owner) return kept;
 
@@ -270,28 +262,19 @@ export async function enforceOrgDepartureOnPage(
     }
   }
 
-  // Layer 2: Sign host departure attestations for every Chronolog member device key associated with this account
-  // (excluding genesis administrators and individually invited members).
-  const state = await readControlState(t);
+  // Layer 2: Sign host departure attestations for every page log device of this account
+  // (excluding the log's administrators).
+  const state = await logBranchState(t);
   const signedDepartures: Signed<OrgDeparturePayload>[] = [];
   if (state) {
-    const genesisAdmins = new Set(
-      Object.values((state.genesis.initialTopics.$admission as { members?: Record<string, { publicKey: string; administrator?: boolean }> } | undefined)?.members ?? {})
-        .filter(m => m.administrator)
-        .map(m => m.publicKey),
-    );
-    const accountKeys = new Set(t.db.all<{ public_key: string }>('SELECT public_key FROM member_accounts WHERE account_id = ?', input.accountId)
-      .map(r => r.public_key));
-    const targetKeys = rosterMembers(state)
-      .map(m => m.publicKey)
-      .filter(pk => !genesisAdmins.has(pk) && accountKeys.has(pk));
+    const targetKeys = state.accountKeys(input.accountId).filter(pk => !state.admission.isAdministrator(pk));
 
     if (targetKeys.length > 0) {
       const host = await requireHostAttestationIdentity(t.env);
       const observedAbsentAt = input.observedAbsentAt ?? t.now();
       const existing = t.db.get<Record<string, Signed<OrgDeparturePayload>>>('org_departures', {});
       const nextMap = { ...existing };
-      const appId = activeLogId(t);
+      const appId = pageLogId(t) ?? selectedApplication(t).id;
       for (const publicKey of targetKeys) {
         const dep = await signRecord(ORG_DEPARTURE_DOMAIN, {
           pageId: t.tid,
@@ -315,13 +298,12 @@ export async function enforceOrgDepartureOnPage(
     by: 'host:org-sync',
   });
   notifyDiscoveryWatchers(t, 'a');
-  return { gated: true, departures: signedDepartures, refreshes };
+  return { gated: true, departures: signedDepartures };
 }
 
 /**
- * Fan out an account's group changes to every page DO whose signed policies name a changed group
- * (D1 `page_group_rules`: `$admission` rules and `$publications` `read.groups`, mirrored by
- * `reconcileHostEffects`).
+ * Fan out an account's group changes to every page DO whose group rules name a changed group
+ * (D1 `page_group_rules`).
  */
 export async function propagateOrgDepartures(env: Env, accountId: string, departedGroups: string[], now = Date.now(), joinedGroups: string[] = []): Promise<number> {
   const changed = [...new Set([...departedGroups, ...joinedGroups].map(g => g.toLowerCase()))];
@@ -418,14 +400,12 @@ export async function handlePageGroups(t: Tendril, req: Request, sub: string, pr
 
   if (sub === 'groups' && (m === 'GET' || m === 'HEAD')) {
     if (!principal.accountId && principal.role !== 'owner') throw new HttpError(403, 'forbidden');
-    const state = await readControlState(t);
-    // Only administrators act on refreshes and departures; others see the rules.
+    // Only administrators act on departures; others see the rules.
     const admin = (principal.role === 'owner' && principal.accountId === t.db.get<string | null>('owner_account', null))
-      || (state !== null && principalKeys(t, principal).some(k => isAdministrator(state, k, t.now())));
+      || isLogAdministrator(t, await logBranchState(t), principal);
     const departures = admin ? Object.values(t.db.get<Record<string, Signed<OrgDeparturePayload>>>('org_departures', {})) : [];
     return json({
       rules: readPageGroupRules(t),
-      refreshes: admin ? await groupAttestationRefreshes(t, state) : [],
       departures,
     }, 200, { 'Cache-Control': 'no-store' });
   }
@@ -433,13 +413,13 @@ export async function handlePageGroups(t: Tendril, req: Request, sub: string, pr
   const ackMatch = /^groups\/departures\/([a-f0-9]{3904})\/ack$/.exec(sub);
   if (ackMatch && m === 'POST') {
     const pk = ackMatch[1]!;
-    const state = await readControlState(t);
+    const state = await logBranchState(t);
     const isOwner = principal.role === 'owner' && principal.accountId === t.db.get<string | null>('owner_account', null);
-    const isAdmin = state !== null && principalKeys(t, principal).some(k => isAdministrator(state, k, t.now()));
+    const isAdmin = isLogAdministrator(t, state, principal);
     if (!isOwner && !isAdmin) {
       throw new HttpError(403, 'forbidden', 'Only the page owner or an administrator can clear org departures');
     }
-    const stillMember = state ? rosterMembers(state).some(mem => mem.publicKey === pk) : false;
+    const stillMember = state ? state.admission.member(pk) !== undefined : false;
     if (stillMember) {
       throw new HttpError(409, 'member_still_present', 'Cannot clear departure until Chronolog membership removes this device key');
     }

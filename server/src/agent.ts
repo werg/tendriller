@@ -3,8 +3,7 @@ import { lifecycleSummary } from './page-archive';
 import { upgradeSetupWatch } from './setup-watch';
 import { changeLifetime } from './lifetime';
 import { PEER_ROUTE, handlePeers } from './peers';
-import { applicationPrepared, withUnconfiguredApplication } from './control/engine';
-import { handleApplication, selectedApplication } from './application';
+import { selectedApplication } from './application';
 import { handleHomeAccountRequest } from './home-account-api';
 import type { Tendril } from './tendril';
 import { validName, validOptionalEmail } from './tendril';
@@ -16,13 +15,12 @@ import { serviceDescriptor } from './descriptor';
 import { authenticateAgent, hasAgentScope, localAgentGrant, requireAgentScope, type AgentPrincipal } from './access';
 import { isCustomAgentProfile, pageAgents, requireValidPageAgentHandle, setPageAgentProfile } from './agent-grants';
 import { closeAllHubSubscribers } from './hub-streams';
-import { handleCasMirror } from './cas-mirror';
 import { onboardingDescriptor } from './onboarding';
 import { publicBase } from './urls';
 import { isEmojiIcon, validateShortcuts, type PageShortcut } from './pwa';
 import { sendPushNotification } from './push';
 import { setPageSubdomain } from './subdomains';
-import { handleAgentLog } from './log-service';
+import { handleAgentLog, pageLogId } from './log-service';
 
 const ROLES = new Set(["owner", "guest", "display"]);
 
@@ -63,22 +61,11 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
       agentId: principal.agentId, manage: hasAgentScope(principal, 'host:manage'), publish: hasAgentScope(principal, 'publication:write'),
     });
   }
-  if (rest === 'sync/control' || rest === 'sync/mailbox') {
-    requireAgentScope(principal, 'participants:connect');
-    requireValidPageAgentHandle(t, principal.agentId);
-    return handleCasMirror(t, req, rest, principal);
-  }
-  // The page's CAS mirror: an agent uploads what it publishes or retains (`$publications` retain).
-  if (/^cas\/(?:attachments|batch|(?:sha256-)?[0-9a-f]{64})$/u.test(rest)) {
-    requireAgentScope(principal, method === 'GET' || method === 'HEAD' || url.searchParams.has('attachment') ? 'participants:connect' : 'publication:write');
-    return handleCasMirror(t, req, rest, principal);
-  }
   if (rest === 'push' && method === 'POST') {
     requireAgentScope(principal, 'notifications:send');
     const body = await readJson(req, 8192);
     return json(await sendPushNotification(t, body));
   }
-  if (rest === 'application') { requireAgentScope(principal, 'host:read'); return handleApplication(t, req, principal); }
   if (rest.startsWith('account/')) return handleHomeAccountRequest(t, req, url, rest, principal);
   const matches = routes.filter(route => route.pattern.test(rest));
   if (!matches.length) throw new HttpError(404, 'not_found', `No host route ${rest || '/'}`);
@@ -111,7 +98,7 @@ async function tendrilInfo(t: Tendril, agentId?: string) {
     id: t.tid, name: t.db.get('name', 'Tendril'), subdomain: t.activeSubdomain(),
     page_url: t.mainPageUrl(), open_url: t.mainOpenUrl(), bare_url: t.barePageUrl(), fallback_page_url: t.mainPageUrl({ fallback: true }),
     lifetime: t.db.get('lifetime', 'ad_hoc'),
-    application: selectedApplication(t), configured: applicationPrepared(t),
+    application: selectedApplication(t), configured: pageLogId(t) !== null,
     expires_at: t.expiresAt(), owner, owner_account_id: ownerId, version: pointers(t), meta: tendrilMeta(t), lifecycle: lifecycleSummary(t),
     primary_agent_id: roster.primary_agent_id,
     ...(agentId ? { is_primary: roster.primary_agent_id === agentId, agent_handle: grant?.handle ?? null, agent_bio: grant?.bio ?? '', custom_handle: isCustomAgentProfile(t, agentId) } : {}),
@@ -234,7 +221,8 @@ route("DELETE", /^$/, async (t) => {
   return new Response(null, { status: 204 });
 });
 
-route("POST", /^release$/, t => withUnconfiguredApplication(t, async () => {
+route("POST", /^release$/, async t => {
+  if (pageLogId(t) !== null) throw new HttpError(409, "application_authority_requires_owner");
   const owner = t.db.get<string | null>("owner_account", null);
   if (!owner) throw new HttpError(409, "unclaimed", "This tendril is not claimed");
   t.db.run("DELETE FROM release_events WHERE at < ?", t.now() - 24 * 60 * 60_000);
@@ -278,7 +266,7 @@ route("POST", /^release$/, t => withUnconfiguredApplication(t, async () => {
   closeAllHubSubscribers(t, 4003, "claim released");
   t.scheduleAlarm();
   return json({ released: true, expires_at: t.expiresAt() });
-}));
+});
 
 route("POST", /^links$/, async (t, req) => {
   const b = await readJson(req, 4096);

@@ -53,13 +53,13 @@ describe('One-click Remix / Fork isolation', () => {
       mcpRows: t.db.all('SELECT k FROM mcp_store').length,
       links: t.db.all('SELECT id FROM links').length,
       grants: t.db.all('SELECT agent_id FROM agent_grants').length,
-      publicOps: t.db.all('SELECT op_id FROM control_ops').length,
+      logRows: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM log_store')!.n,
       cfgFile: t.db.one<{ hash: string }>('SELECT hash FROM version_files WHERE version = 1 AND path = ?', 'configuration.json'),
     }));
     expect(leakCheck.mcpRows).toBe(0);
     expect(leakCheck.links).toBe(1); // Only its own l_main
     expect(leakCheck.grants).toBe(0); // Zero agent grants copied
-    expect(leakCheck.publicOps).toBe(0);
+    expect(leakCheck.logRows).toBe(0); // No page log copied
     expect(leakCheck.cfgFile?.hash).toBeTruthy();
 
     // Verify configuration.json was rewritten to target the NEW applicationId & page_url

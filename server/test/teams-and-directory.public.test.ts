@@ -1,22 +1,14 @@
 /**
  * End-to-end Worker tests for:
- * 1. Public `openRead` CORS + signed `GET _tendril/upstream/release` (and private 403 isolation)
- * 2. First-class Teams (zero GitHub/Google org required), Team Home provisioning, last-admin protection,
+ * 1. First-class Teams (zero GitHub/Google org required), Team Home provisioning, last-admin protection,
  *    page transfer (`owner_team_id`), and `accountCanManageTeamPage`
- * 3. Directory-tree URLs (`/@<team>`, `/@<team>/<path>`, `/templates`, `/templates/<name>[/_tendril/upstream/release]`)
+ * 2. Directory-tree URLs (`/@<team>`, `/@<team>/<path>`, `/templates`, `/templates/<name>[/_publications/...]`)
  *    preserving strict per-Tendril browser origin isolation.
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { authorityPolicyOf, bytesToHex, hexToBytes, createLogGenesis, createSigningIdentity, encodeRecord, exportSigningIdentity, signRecord } from '@chronolog/peer-session';
-import { encodeSignedOperation, signOperationCore, verifySignedOperation } from '@chronolog/peer-session/kernel';
-import { blob } from '../src/bytes';
-import { authorityRecord } from '../../contract/authority.mjs';
-import { HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, type HomeSetup } from '../../contract/home-setup.mjs';
 import { sha256Hex } from '../src/ids';
-import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { createOwnerPage } from '../src/owner-pages';
-import { createVersion, storeContent } from '../src/files';
 import { accountCanManageTeamPage, registerOfficialTemplate } from '../src/teams';
 import { inDO, req } from './helpers';
 
@@ -35,115 +27,7 @@ async function createAccountSession(email: string, subject = crypto.randomUUID()
   return { accountId, subject, email, cookie: `__Host-tendriller=${token}` };
 }
 
-describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', () => {
-  it('serves CORS-enabled signed _tendril/upstream/release on openRead pages and blocks private pages', async () => {
-    const owner = await createAccountSession('cors-template@example.test');
-    const pubPage = await createOwnerPage(env, owner.accountId, { name: 'Public Template' });
-    const privPage = await createOwnerPage(env, owner.accountId, { name: 'Private App' });
-
-    const signer = await createSigningIdentity();
-    const exported = await exportSigningIdentity(signer);
-    const wrap = await generateWrapKeyPair();
-    const created = await createLogGenesis({
-      creator: { publicKey: exported.publicKey, wrapKey: wrap.publicKeyHex },
-      privateLog: false,
-      admission: { mode: 'open', openRead: true, openWrite: false } as any,
-    });
-    const signed = await signOperationCore({ version: 1, logId: hexToBytes(created.logId), author: hexToBytes(signer.publicKey),
-      authorTimestampMs: 1n, operationId: 'published-upstream', nonce: new Uint8Array(16), visibility: 'public',
-      updates: [{ topic: '$publications', input: { action: 'publish', branch: 'main', entry: 'index.html',
-        treeRoot: 'cas:sha256-' + '3'.repeat(64), files: [{ path: 'index.html', hash: '4'.repeat(64), size: 10, type: 'text/html' }] } }],
-    }, signer.privateKey);
-    const verified = await verifySignedOperation(signed), raw = encodeSignedOperation(signed);
-    await inDO(pubPage.id, async t => {
-      const { GENESIS_KEY } = await import('../src/control/state');
-      const { replayBlindHostControl, commitControlState } = await import('../src/control/replay');
-      t.db.set('open_readers', true);
-      t.db.set('current', 2);
-      t.db.set(GENESIS_KEY, authorityRecord(created.genesisBytes));
-      for (const node of created.casNodes) t.db.run('INSERT OR IGNORE INTO control_cas(hash,bytes) VALUES(?,?)', node.hash, blob(node.bytes));
-      t.db.run('INSERT INTO control_ops(op_id,author,author_ts,raw) VALUES(?,?,?,?)', bytesToHex(verified.opId), signer.publicKey, 1, blob(raw));
-      const replayed = await replayBlindHostControl({ genesisBytes: created.genesisBytes, publicCas: created.casNodes, publicOps: [verified], checkpoints: [] });
-      expect(replayed.control.outcomes[0]?.outcome).toBe('accepted');
-      commitControlState(t, replayed);
-    });
-
-    const pubOrigin = new URL(pubPage.page_url).origin;
-    const preflight = await req(`${pubOrigin}/_tendril/upstream/release?branch=main`, { method: 'OPTIONS', anonymous: true });
-    expect(preflight.status).toBe(204);
-    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('*');
-
-    const relRes = await req(`${pubOrigin}/_tendril/upstream/release?branch=main`, { anonymous: true });
-    expect(relRes.status).toBe(200);
-    expect(relRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
-    const relJson = await relRes.json() as { format: string; logId: string; genesis?: unknown; servedVersion: number; witness: { format: string; operations: unknown[] } };
-    expect(relJson.format).toBe('tendriller-upstream-release/v1');
-    expect(relJson.logId).toBe(created.logId);
-    expect(relJson.servedVersion).toBe(2);
-    expect(relJson.genesis).toBeTruthy();
-    expect(relJson.witness.format).toBe('tendriller-publication-witness/v1');
-    expect(relJson.witness.operations).toEqual([authorityRecord(raw)]);
-
-    // Private page MUST NOT expose _tendril/upstream/release or wildcard CORS!
-    const privOrigin = new URL(privPage.page_url).origin;
-    const privRes = await req(`${privOrigin}/_tendril/upstream/release?branch=main`, { anonymous: true });
-    expect([401, 403]).toContain(privRes.status);
-    expect(privRes.headers.get('Access-Control-Allow-Origin')).toBeNull();
-
-    // P0 Security Regression: directory-tree proxied `_publications/*` and `_tendril/upstream/release`
-    // on the main service origin MUST NEVER serve executable HTML/JS same-origin with tendriller.dev!
-    const xssHtml = '<!doctype html><script>window.__xss=location.origin;fetch("/api/teams")</script>';
-    const xssJs = 'window.__xss_script=location.origin;';
-    await inDO(pubPage.id, async t => {
-      const map = new Map();
-      for (const [path, type, text] of [['index.html', 'text/html', xssHtml], ['evil.js', 'text/javascript', xssJs]] as const) {
-        const stored = await storeContent(t, new TextEncoder().encode(text).buffer as ArrayBuffer, type);
-        map.set(path, { path, type, ...stored });
-      }
-      await createVersion(t, map, null, null, { entry: 'index.html', beforeCommit: async () => {}, commit: () => {} });
-    });
-    const xssTeamRes = await req('/api/teams', {
-      method: 'POST',
-      headers: { Cookie: owner.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slug: 'xss-review', name: 'XSS Review' }),
-    });
-    expect(xssTeamRes.status).toBe(201);
-    const mountXssRes = await req('/api/teams/xss-review/routes', {
-      method: 'POST',
-      headers: { Cookie: owner.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: 'demo', tendrilId: pubPage.id, kind: 'template' }),
-    });
-    expect(mountXssRes.status).toBe(200);
-    await registerOfficialTemplate(env, { name: 'xss-demo', tendrilId: pubPage.id, logId: created.logId, title: 'XSS Demo' });
-
-    for (const proxyPath of ['/@xss-review/demo/_publications/1/index.html', '/@xss-review/demo/_publications/1/evil.js', '/templates/xss-demo/_publications/1/index.html']) {
-      const res = await req(proxyPath, { anonymous: true });
-      expect(res.status).toBe(200);
-      expect(res.headers.get('Content-Type')).toBe('application/octet-stream');
-      expect(res.headers.get('Content-Disposition')).toBe('attachment');
-      expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
-      expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
-      expect(res.headers.get('Cross-Origin-Resource-Policy')).toBe('cross-origin');
-      expect(res.headers.get('Set-Cookie')).toBeNull();
-      const csp = res.headers.get('Content-Security-Policy') || '';
-      expect(csp).toContain('sandbox');
-      expect(csp).toContain("default-src 'none'");
-      expect(csp).toContain("script-src 'none'");
-      expect(csp).toContain("frame-ancestors 'none'");
-      // Raw bytes are served verbatim (zero __TENDRIL_BOOT__ injection!) so upstream SHA-256 verification matches bit-for-bit.
-      const body = new TextDecoder().decode(await res.arrayBuffer());
-      expect(body).toBe(proxyPath.endsWith('evil.js') ? xssJs : xssHtml);
-      expect(body).not.toContain('__TENDRIL_BOOT__');
-    }
-
-    const dirRelRes = await req('/@xss-review/demo/_tendril/upstream/release?branch=main', { anonymous: true });
-    expect(dirRelRes.status).toBe(200);
-    expect(dirRelRes.headers.get('Content-Type')).toBe('application/json; charset=utf-8');
-    expect(dirRelRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
-    expect(dirRelRes.headers.get('Content-Security-Policy')).toContain('sandbox');
-    expect(dirRelRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
-  });
-
+describe('Teams and Directory-Tree URLs', () => {
   it('creates first-class Teams with Team Home, manages members/last-admin, transfers pages, and resolves /@team & /templates directory URLs', async () => {
     const alice = await createAccountSession('alice-team@example.test');
     const bob = await createAccountSession('bob-team@example.test');
@@ -161,49 +45,16 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     expect(created.team.home_log_id).toBeNull();
     expect(created.team.directory_url).toContain('/@acme-studio');
 
-    // Team reservation is not authority: the owner chooses and signs a two-controller root.
+    // Team Home opens on its own origin with the organization setup its owner's first browser uses.
     const opened = await req(created.team.home_open_url, { headers: { Cookie: alice.cookie }, redirect: 'manual' });
     const sessionUrl = opened.headers.get('Location')!;
     const pageAuth = await req(sessionUrl, { redirect: 'manual' });
     const pageCookie = pageAuth.headers.get('Set-Cookie')!.split(';')[0]!;
     const pageOrigin = new URL(sessionUrl).origin;
-    const cfg = await (await req(`${pageOrigin}/configuration.json`, { headers: { Cookie: pageCookie } })).json() as { homeSetup: HomeSetup; groups: { access: { members: string[]; agents: boolean } } };
+    const cfg = await (await req(`${pageOrigin}/configuration.json`, { headers: { Cookie: pageCookie } })).json() as { homeSetup: { kind: string; scope: string; organizationGroup?: unknown }; groups: { access: { members: string[]; agents: boolean } } };
     expect(cfg.homeSetup).toMatchObject({ kind: 'organization', scope: 'team:acme-studio' });
     expect(cfg.homeSetup.organizationGroup).toBeUndefined();
     expect(cfg.groups.access).toMatchObject({ members: ['role:admin'], agents: false });
-    const metadata = await (await req(`${pageOrigin}/_tendril/application?bootstrap=1`, { headers: { Cookie: pageCookie } })).json() as { hostAttestationKey: string; admissionAccounts: string[] };
-    const initializer = await createSigningIdentity(), second = await createSigningIdentity(), outsider = await createSigningIdentity();
-    const wrap = await generateWrapKeyPair();
-    const genesis = await createLogGenesis({ privateLog: true,
-      creator: { publicKey: initializer.publicKey, wrapKey: wrap.publicKeyHex, subject: 'device', reader: true, writer: true, administrator: true, publisher: true },
-      admission: { mode: 'attested', hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts },
-      authority: { format: 'chronolog-authority/v1', controllers: [initializer.publicKey, second.publicKey].sort(), threshold: 2 },
-      outbox: { format: 'chronolog-outbox/v1', authority: 'self', channels: ['invitations', 'messages'] },
-    });
-    const initialize = async (signer: typeof initializer) => req(`${pageOrigin}/_tendril/peers/enrollment`, {
-      method: 'POST', headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(genesis.genesisBytes),
-        casNodes: genesis.casNodes.filter(node => node.partition !== 'private').map(node => ({ hash: node.hash, bytes: bytesToHex(node.bytes) })),
-        initializationProof: authorityRecord(encodeRecord(await signRecord(HOME_INITIALIZATION_DOMAIN, homeInitializationPayload(cfg.homeSetup, genesis.logId), signer))),
-      }),
-    });
-    const storedRoot = () => env.ACCOUNTS.prepare('SELECT home_log_id FROM teams WHERE id = ?').bind(created.team.id).first<{ home_log_id: string | null }>();
-    expect((await initialize(outsider)).status).toBe(400);
-    expect((await storedRoot())?.home_log_id).toBeNull();
-    const initialized = await initialize(initializer);
-    expect(initialized.status, await initialized.clone().text()).toBe(200);
-    expect((await storedRoot())?.home_log_id).toBe(genesis.logId);
-    // An interrupted cross-store publication is repairable by the exact signed initialization retry.
-    await env.ACCOUNTS.prepare('UPDATE teams SET home_log_id = NULL WHERE id = ?').bind(created.team.id).run();
-    expect((await initialize(initializer)).status).toBe(200);
-    expect((await storedRoot())?.home_log_id).toBe(genesis.logId);
-    const native = await inDO(created.team.home_tendril_id, async t => {
-      const { readControlState } = await import('../src/control/replay');
-      const state = (await readControlState(t))!;
-      return { authority: authorityPolicyOf(state.genesis), administrators: state.control.roster.administrators };
-    });
-    expect(native.authority).toEqual({ format: 'chronolog-authority/v1', controllers: [initializer.publicKey, second.publicKey].sort(), threshold: 2 });
-    expect(native.administrators).toEqual([initializer.publicKey]);
 
     // 2. Last-admin protection prevents Alice from removing herself while sole owner
     const lastAdminRes = await req(`/api/teams/acme-studio/members/${encodeURIComponent(alice.accountId)}`, {
@@ -276,20 +127,18 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
     const listTplRes = await req('/templates');
     expect(listTplRes.status).toBe(200);
     expect(listTplRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
-    const listTpl = await listTplRes.json() as { templates: Array<{ name: string; release_url: string }> };
+    const listTpl = await listTplRes.json() as { templates: Array<{ name: string }> };
     expect(listTpl.templates.some(t => t.name === 'hub-starter')).toBe(true);
 
     const openTplRes = await req('/templates/hub-starter', { redirect: 'manual' });
     expect(openTplRes.status).toBe(302);
     expect(openTplRes.headers.get('Location')).toContain(tplPage.id);
 
-    const proxyRelRes = await req('/templates/hub-starter/_tendril/upstream/release');
-    expect(proxyRelRes.status).toBe(409);
-    expect(proxyRelRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
-    expect(await proxyRelRes.json()).toMatchObject({ error: 'upstream_public_history_required' });
+    // The directory proxies only published files
+    expect((await req('/templates/hub-starter/_tendril/upstream/release')).status).toBe(404);
 
     // 7. P0 Security: private team route MUST return 404 with ZERO wildcard CORS & ZERO internal access header leak!
-    const privProxyRes = await req('/@acme-studio/roadmap/_tendril/upstream/release', { anonymous: true });
+    const privProxyRes = await req('/@acme-studio/roadmap/_publications/1/index.html', { anonymous: true });
     expect(privProxyRes.status).toBe(404);
     expect(privProxyRes.headers.get('Access-Control-Allow-Origin')).toBeNull();
     expect(privProxyRes.headers.get('x-tendril-page-access')).toBeNull();
@@ -478,7 +327,7 @@ describe('Teams, Directory-Tree URLs, & Public Signed Upstream Release CORS', ()
       headers: { Cookie: bob.cookie, Origin: 'https://tendriller.dev' },
     });
     expect(deleteRes.status).toBe(200);
-    const eveAfterDelete = await req(`${delHomeOrigin}/_tendril/application?bootstrap=1`, {
+    const eveAfterDelete = await req(`${delHomeOrigin}/_tendril/service`, {
       headers: { Cookie: eveDelCookie },
       redirect: 'manual',
     });

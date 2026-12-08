@@ -1,5 +1,5 @@
 import { selectedApplication } from "./application";
-import { PUBLICATION_ACCEPTED_HEADER, peerBootstrap } from "./peers";
+import { peerBootstrap } from "./peers";
 // Immutable signed code publication storage and serving.
 import type { Tendril } from "./tendril";
 import { addActivity } from "./activity";
@@ -22,8 +22,7 @@ import { broadcastSummary, publicBroadcastKeys, recordPageVersion } from "./broa
 import { cachedAccountEntitlements } from "./billing/entitlements";
 import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
-import { readControlState } from "./control/replay";
-import { branchesOf, canReadBranch, resolveBranchDelivery, versionFinalized, type BranchSource } from "./control/state";
+import { branchesOf, canReadBranch, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
 import { logBranchState } from "./log-service";
 
 function scanContent(body: ArrayBuffer): number {
@@ -420,15 +419,8 @@ export function servedVersion(t: Tendril, branch?: string): number {
   return t.db.get<number>('current', 0);
 }
 
-/**
- * Retained versions whose signed release the control log no longer accepts (a late revocation
- * or conflict rolled it back). `reconcileHostEffects` keeps this set; a later fold that accepts
- * the release again clears it. Their pinned URLs are not served.
- */
-export function withdrawnVersions(t: Tendril): readonly number[] { return t.db.get<number[]>('withdrawn_versions', []); }
-
 /** Who reads a branch (`all`, `members` or `restricted`): `all` when it has no policy. */
-function branchReadMode(source: BranchSource, branch: string): string {
+function branchReadMode(source: LogBranchState, branch: string): string {
   const policy = branchesOf(source).branches[branch]?.policy as { read?: { mode?: string } } | undefined;
   return policy?.read?.mode ?? 'all';
 }
@@ -438,9 +430,9 @@ function branchReadMode(source: BranchSource, branch: string): string {
  * the full page path must answer it (HTML injection, directory index, owner review, archived page).
  */
 export function pinnedPublicationFile(t: Tendril, version: number, path: string, role: string, finalized = false,
-  control?: BranchSource | null, principal?: Principal):
+  control?: LogBranchState | null, principal?: Principal):
   { file: VersionFile; finalized: boolean; branchPublic: boolean } | { document: true } | { missing: true } | { restricted: true } | { branchForbidden: true } {
-  const index = Number.isSafeInteger(version) && !withdrawnVersions(t).includes(version) ? publicationIndex(t, version) : null;
+  const index = Number.isSafeInteger(version) ? publicationIndex(t, version) : null;
   if (!index) return { missing: true };
   if (control && principal) {
     const access = canReadBranch(t, control, principal, index.branch);
@@ -463,8 +455,8 @@ export type PinnedGrant = { missing: true } | { restricted: true } | { branchFor
 export const MAX_PINNED_GRANT_FILES = 4_000;
 
 export function pinnedPublicationGrant(t: Tendril, version: number, role: string, finalized = false,
-  control?: BranchSource | null, principal?: Principal): PinnedGrant | null {
-  const index = Number.isSafeInteger(version) && !withdrawnVersions(t).includes(version) ? publicationIndex(t, version) : null;
+  control?: LogBranchState | null, principal?: Principal): PinnedGrant | null {
+  const index = Number.isSafeInteger(version) ? publicationIndex(t, version) : null;
   if (!index) return { missing: true };
   if (control && principal) {
     const access = canReadBranch(t, control, principal, index.branch);
@@ -528,7 +520,7 @@ function rememberInjected(t: Tendril, tag: string, html: string): void {
 /** Build runtime branch metadata for `window.__TENDRIL__.branch`. */
 function buildBranchInfo(
   t: Tendril,
-  control: BranchSource | null,
+  control: LogBranchState | null,
   principal: Principal | undefined,
   base: string,
   activeBranch: string,
@@ -558,9 +550,8 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // A display link has no peer-introduction permission. Application capabilities
   // remain independently authenticated by Chronolog after connection setup.
   const introductions = () => role !== "display" ? peerBootstrap(t) : undefined;
-  const controlState = await readControlState(t);
-  // A page log's branch rules (its releases, routes and read policies), else the old control state's
-  const control: BranchSource | null = controlState ?? await logBranchState(t);
+  // The page log's branch rules: its releases, routes and read policies
+  const control = await logBranchState(t);
 
   // Explicit branch bare path `P~<branch>` (missing trailing slash) -> 302 redirect to `P~<branch>/`.
   const bareBranch = /^~([a-z0-9][a-z0-9_-]{0,47})$/.exec(rest);
@@ -606,7 +597,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     version = servedVersion(t, activeBranch);
   }
 
-  const index = Number.isSafeInteger(version) && !(pinned && withdrawnVersions(t).includes(version)) ? publicationIndex(t, version) : null;
+  const index = Number.isSafeInteger(version) ? publicationIndex(t, version) : null;
   if (pinned) {
     if (!index) throw new HttpError(404, "publication_not_found", "The publication is no longer retained");
     activeBranch = index.branch;
@@ -641,9 +632,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     path = (rest === "" ? "" : rest) + "index.html";
     file = index.files.get(path) ?? null;
   }
-  // Only a finalized release is `immutable` (`pinnedAssetResponse`); an open-scope one can be rolled back.
-  const finalized = pinned !== null && controlState !== null && versionFinalized(t, controlState, version);
-  const pinnedCache = finalized ? "private, max-age=31536000, immutable" : `private, max-age=${PROVISIONAL_ASSET_MAX_AGE_S}`;
+  const pinnedCache = `private, max-age=${PROVISIONAL_ASSET_MAX_AGE_S}`;
   const headers = new Headers({ "Cache-Control": pinned ? pinnedCache : "private, no-cache", "X-Tendril-Version": String(version), "X-Tendril-Publication": String(version), "X-Tendril-Branch": activeBranch, "X-Content-Type-Options": "nosniff" });
   const branding = () => ({ name: t.db.get("name", "Tendril"), shortName: t.db.get<string | null>("short_name", null),
     themeColor: t.db.get<string | null>("theme_color", null), icon: t.db.get<string | null>("icon", null) });
@@ -785,51 +774,6 @@ export async function pinnedAssetResponse(env: Env, req: Request, pageId: string
 
 /** Browser and edge lifetime of a pinned file of a release that is not finalized. */
 const PROVISIONAL_ASSET_MAX_AGE_S = 300;
-const WARM_MAX_FILES = 256;
-const WARM_MAX_FILE_BYTES = 8 * 1024 * 1024;
-const WARM_MAX_BYTES = 64 * 1024 * 1024;
-const WARM_CONCURRENCY = 4;
-
-/**
- * Read a just-accepted publication's pinned asset files once through the exact path that serves
- * them (`pinnedAssetResponse` → `immutableObject`), so the first visitor finds each file in the
- * byte cache instead of paying a cold R2 read and hash check per chunk. The byte cache is the
- * Workers Cache API, which is per data center: this warms the data center that handled the
- * publish (for an agent next to its person, usually theirs). Other data centers stay cold until
- * their first visitor reads each file from R2, which is global. HTML is skipped: the page object
- * renders it. Bounded in files and bytes; failures are ignored (warming is only a head start).
- */
-export async function warmPinnedAssets(env: Env, pageId: string, files: readonly VersionFile[]): Promise<number> {
-  const queue: VersionFile[] = [], seen = new Set<string>();
-  let bytes = 0;
-  for (const file of files) {
-    if (queue.length >= WARM_MAX_FILES) break;
-    if (!file || typeof file.hash !== "string" || !/^[0-9a-f]{64}$/.test(file.hash) || seen.has(file.hash)) continue;
-    if (typeof file.path !== "string" || /\.html?$/i.test(file.path) || isHtmlType(String(file.type))) continue;
-    if (!Number.isSafeInteger(file.size) || file.size > WARM_MAX_FILE_BYTES || bytes + file.size > WARM_MAX_BYTES) continue;
-    seen.add(file.hash); bytes += file.size; queue.push(file);
-  }
-  let warmed = 0;
-  await Promise.all(Array.from({ length: Math.min(WARM_CONCURRENCY, queue.length) }, async () => {
-    for (let file = queue.shift(); file; file = queue.shift()) {
-      try {
-        const object = await immutableObject(env, `t/${pageId}/files/${file.hash}`, { sha256: file.hash, expectedBytes: file.size });
-        await object?.body?.cancel();
-        if (object) warmed++;
-      } catch { /* A cold first visit still reads R2. */ }
-    }
-  }));
-  return warmed;
-}
-
-/** After the page object accepted a publish, warm its pinned assets in the background (the receipt lists them). */
-export function warmAcceptedPublication(env: Env, pageId: string, response: Response, context?: CacheContext): void {
-  if (!context || !response.ok || response.headers.get(PUBLICATION_ACCEPTED_HEADER) !== "1") return;
-  const receipt = response.clone();
-  context.waitUntil(receipt.json<{ release?: { files?: VersionFile[] } }>()
-    .then(value => Array.isArray(value?.release?.files) ? warmPinnedAssets(env, pageId, value.release.files) : 0)
-    .catch(() => 0));
-}
 
 async function readStored(t: Tendril, file: VersionFile, req: Request, timing?: ServerTiming) {
   const start = Date.now();

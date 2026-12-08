@@ -6,8 +6,7 @@ import { addActivity } from './activity';
 import { brandMark } from './brand';
 import { renderQrSvg } from './qr';
 import { defaultBranch, listVersions, pointers, servedVersion } from './files';
-import { readControlState } from './control/replay';
-import { publicationsBranches } from './control/state';
+import { logBranchState } from './log-service';
 import { escapeHtml, iconSvg } from './inject';
 import { pageIconUrl } from './page-icon';
 import { DEFAULT_THEME_COLOR } from './pwa';
@@ -42,7 +41,7 @@ export interface PageManagementView {
   rosterAgents: Array<{ id: string; handle: string; bio: string | null; kind: 'workspace' | 'hosted-mcp'; is_primary: boolean; origin: string }>;
   accountAgents: Array<{ id: string; handle: string; bio: string | null; grants: number; checked: boolean }>;
   shareLinks: Array<{ id: string; role: string; label: string | null; email: string | null; branch?: string | null; url: string; expires_at: number | null }>;
-  branches?: Array<{ name: string; version: number; isDefault: boolean; url: string; kind: string; readMode: string; writeMode: string; hidden: boolean }>;
+  branches?: Array<{ name: string; version: number; isDefault: boolean; url: string; kind: string; readMode: string; hidden: boolean }>;
   versions: Array<{ version: number; message: string | null }>;
   openReaders?: boolean;
   openWriters?: boolean;
@@ -119,7 +118,7 @@ export function renderPageManagementHtml(view: PageManagementView): string {
         b.kind === 'personal' ? '<span class="badge">Personal</span>' : '',
         b.readMode === 'restricted' ? `<span class="badge warn">${b.hidden ? 'Hidden' : 'Restricted'}</span>` : b.readMode === 'members' ? '<span class="badge">Members</span>' : '',
       ].filter(Boolean).join(' ');
-      return `<li class="list-item"><div class="list-item-main"><div class="list-item-title"><code>~${text(b.name)}/</code> ${badges}</div><p class="list-item-sub">${b.version > 0 ? `v${text(b.version)}` : 'Unpublished'} · read: ${text(b.readMode)} · write: ${text(b.writeMode)} · <a href="${text(b.url)}">Open view</a></p></div></li>`;
+      return `<li class="list-item"><div class="list-item-main"><div class="list-item-title"><code>~${text(b.name)}/</code> ${badges}</div><p class="list-item-sub">${b.version > 0 ? `v${text(b.version)}` : 'Unpublished'} · read: ${text(b.readMode)} · <a href="${text(b.url)}">Open view</a></p></div></li>`;
     }).join('')}</ul></section>`
     : '';
   const versionsHtml = view.versions.map(version =>
@@ -388,21 +387,20 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       origin,
     };
   });
-  const control = owner ? await readControlState(t) : null;
-  // A link's branch is its signed `$publications` route (`link:<id>`), shown here, set on-log.
-  const linkRoutes = control ? publicationsBranches(control).routes : {};
+  const control = owner ? await logBranchState(t) : null;
+  // A link's branch is its route on the page log (`link:<id>`), shown here, set on-log.
+  const linkRoutes = control ? control.pub.routes : {};
   const shareLinks = owner ? t.listLinks().filter(link => link.role !== 'owner')
     .map(link => ({ ...link, branch: linkRoutes[`link:${link.id}`] ?? null })) : [];
-  const defBranch = control ? publicationsBranches(control).defaultBranch : defaultBranch(t);
+  const defBranch = control ? control.pub.defaultBranch : defaultBranch(t);
   const branches = owner && control
-    ? Object.entries(publicationsBranches(control).branches).map(([name, entry]) => ({
+    ? Object.entries(control.pub.branches).map(([name, entry]) => ({
         name,
         version: servedVersion(t, name),
         isDefault: name === defBranch,
         url: `${base}~${encodeURIComponent(name)}/`,
         kind: entry.policy?.kind ?? 'shared',
         readMode: entry.policy?.read?.mode ?? 'all',
-        writeMode: entry.policy?.write?.mode ?? 'publishers',
         hidden: Boolean(entry.policy?.read?.hidden),
       }))
     : [];

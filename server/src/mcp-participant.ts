@@ -27,7 +27,7 @@ import { deleteHostedDevice, withHostedLogSession } from './mcp-log-session';
 import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
-import { pageLogId } from './log-service';
+import { pageLogId, pageLogParanoid } from './log-service';
 import { pageDefinition } from './log-definition';
 import { requireWritesOpen } from './service-state';
 import { notifySetupChanged } from './setup-watch';
@@ -115,16 +115,13 @@ function prefixUpperBound(prefix: string): string {
 }
 
 function mcpStoreBytes(t: Tendril): number {
-  const storeBytes = t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(v)), 0) AS n FROM mcp_store')?.n ?? 0;
-  const mailboxBytes = t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(raw)), 0) AS n FROM mailbox_envelopes')?.n ?? 0;
-  return storeBytes + mailboxBytes;
+  return t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(v)), 0) AS n FROM mcp_store')?.n ?? 0;
 }
 
-/** Public history bytes one hosted participant run may replay in memory. */
-const HOSTED_HISTORY_BYTES = 64 * 1024 * 1024;
-
-/** Browser-facing opt-in enrollment and encrypted envelope sync routes under `_tendril/mcp/*`. */
 /** Hosted MCP is host-trusted: a paranoid page (docs/design/PARANOID_MODE.md) neither connects nor serves it. */
+async function refuseParanoidPage(t: Tendril): Promise<void> {
+  if (await pageLogParanoid(t)) throw new HttpError(403, 'paranoid_hosted_mcp', 'This page is in paranoid mode, which turns hosted MCP off.');
+}
 
 /** The page's bound topics (`app` topics in its log's domains), with their program identity. */
 function boundTopics(app: LogApplicationSession): Record<string, { programHash: string; domain: string }> {
@@ -247,6 +244,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
 
   if (sub === 'mcp/connect' && m === 'POST') {
     await requireWritesOpen(t.env);
+    await refuseParanoidPage(t);
     const oauth = await mcpOAuth(t.env);
     if (!oauth) throw new HttpError(503, 'mcp_oauth_unavailable', 'Hosted MCP OAuth is not configured on this service.');
     const body = await readJson(req, 64 * 1024);
@@ -369,6 +367,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   }
   const conn = t.db.one<McpConnectionRow>('SELECT * FROM mcp_connections WHERE grant_id=?', principal.grant);
   if (!conn) throw new HttpError(404, 'application_not_connected', 'This page is not connected to this OAuth grant.');
+  await refuseParanoidPage(t);
   const caps = readStoredCapabilities(conn);
 
   const oauth = await mcpOAuth(t.env);

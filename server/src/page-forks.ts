@@ -2,19 +2,20 @@
  * The browser fork panel's allocation (`POST _tendril/forks`): a retained, retryable fork
  * intent over `allocateFork`. All state and key transfer stays between browser devices.
  *
- * The source's authority lock covers only the intent bookkeeping; the allocation (account,
- * R2 and target page I/O) runs outside it. A retried request whose earlier allocation reply
+ * The intent bookkeeping runs in synchronous steps; the allocation (account, R2 and target
+ * page I/O) runs between them. A retried request whose earlier allocation reply
  * was lost finds its page by the retained application id (`findAllocatedPage`).
  */
 import type { Tendril } from './tendril';
 import type { Principal } from './access';
 import { allows, currentPrincipal } from './access';
-import { isPageOrigin, withControlMutation } from './control/engine';
+import { isAllowedPageHost } from './hostnames';
 import { pageLogId } from './log-service';
 import { HttpError, json, readJson } from './http';
 import { HOUR } from './limits';
 import { allocateFork, findAllocatedPage, type AllocatedOwnerPage, type ForkLifetime } from './owner-pages';
 import { requireWritesOpen } from './service-state';
+import { pageUrl } from './urls';
 import { validateSchema, schemas } from '../../contract/index.mjs';
 
 type Starter = 'clean' | 'state' | 'follow';
@@ -101,10 +102,10 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
     if (!stillOwner && (request.keepParentWriters || !t.db.get<boolean>('open_readers', false))) throw new HttpError(403, 'owner_required');
   };
 
-  // 1. Under the lock: authorize, then retain or reuse the exact intent.
-  const step = await withControlMutation(t, async () => {
+  // 1. In one synchronous step: authorize, then retain or reuse the exact intent.
+  await requireWritesOpen(t.env);
+  const step = (() => {
     authorize();
-    await requireWritesOpen(t.env);
     const logId = pageLogId(t);
     if (!logId) throw new HttpError(409, 'application_uninitialized', 'Open this page’s data before forking it.');
     if (!isOwner && !t.db.get<boolean>('open_readers', false)) throw new HttpError(403, 'owner_required');
@@ -121,7 +122,7 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
     if (!intent.result && !wasDispatched) intent = { ...intent, dispatched: true };
     t.db.set(key, intent);
     return { intent, wasDispatched };
-  });
+  })();
   let { intent } = step;
   if (intent.result) return json({ ...intent.result, forkHandoff: intent.handoff }, 200, { 'Cache-Control': 'no-store' });
 
@@ -134,19 +135,23 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
       applicationId: intent.applicationId, handoff: intent.handoff });
   } catch (error) {
     // A failed allocation removed its index row (createOwnerPage), so a retry may dispatch again.
-    await withControlMutation(t, async () => {
-      const current = t.db.get<ForkIntent | null>(key, null);
-      if (current && !current.result) t.db.set(key, { ...current, dispatched: false });
-    });
+    const current = t.db.get<ForkIntent | null>(key, null);
+    if (current && !current.result) t.db.set(key, { ...current, dispatched: false });
     throw error;
   }
 
-  // 3. Under the lock again: record the result for later retries.
+  // 3. Synchronously again: record the result for later retries.
   const result = allocated;
-  await withControlMutation(t, async () => {
-    authorize();
-    intent = { ...intent, result };
-    t.db.set(key, intent);
-  });
+  authorize();
+  intent = { ...intent, result };
+  t.db.set(key, intent);
   return json({ ...result, forkHandoff: intent.handoff }, created ? 201 : 200, { 'Cache-Control': 'no-store' });
+}
+
+/** Whether `origin` is one this page is served from (as routed by the host). */
+async function isPageOrigin(t: Tendril, origin: string | null): Promise<boolean> {
+  if (!origin) return false;
+  const pageHost = new URL(pageUrl(t.env, t.tid, 'a'.repeat(26))).hostname.toLowerCase();
+  let host: string | null = null; try { host = new URL(origin).hostname.toLowerCase(); } catch {}
+  return Boolean(host && (host === pageHost || await isAllowedPageHost(t.env, host, t.tid)));
 }

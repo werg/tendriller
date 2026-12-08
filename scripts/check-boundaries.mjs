@@ -7,18 +7,15 @@ const walk = directory => readdirSync(directory, { withFileTypes: true }).flatMa
   entry.isDirectory() ? walk(join(directory, entry.name)) : [join(directory, entry.name)]);
 const application = /(?:^|[/\\])(?:tendriller-contrib|chronolog(?:-db)?|components|cookbooks|recipes|examples)(?:[/\\]|$)|@tendriller\/(?:contrib|workflows)|@chronolog\//;
 const tooling = /(?:^|[/\\])tools(?:[/\\]|$)|(?:node_modules[/\\])(?:ws|@modelcontextprotocol|playwright|@playwright)(?:[/\\]|$)/;
-// The host admits portable v2 public-control replay (`@chronolog/authority` +
-// `@chronolog/peer-session/kernel` in `blindHostMode: true`).
+// The host runs the page log (`@chronolog/peer-session/log-service`) and reads branch state with
+// portable authority (`@chronolog/authority`, `@chronolog/peer-session/kernel`).
 // Public notarization replays the public application using pinned SQLite WASM.
 // Opt-in hosted MCP participants (`server/src/mcp-participant.ts`) use portable
 // `@chronolog/peer-session` + deterministic `sqlite-cas.wasm` + QuickJS-NG WASM
 // without storing plaintext keys or plaintext application data at rest.
 const authorityImports = new Set([
-  'server/src/home-recovery.ts', 'server/src/control/engine.ts', 'server/src/attestation-issuer.ts', 'server/src/host-attestation.ts',
-  'server/src/peer-publications.ts', 'server/src/sync-store.ts', 'server/src/cas-mirror.ts',
-  'server/src/control/state.ts', 'server/src/control/replay.ts', 'server/src/control/snapshot.ts', 'server/src/mailbox.ts', 'server/src/bytes.ts',
-  'server/src/app-snapshot.ts', 'server/src/history-archive.ts', 'server/src/retained-cas.ts', 'server/src/release-tree.ts',
-  'server/src/log-service.ts',
+  'server/src/home-recovery.ts', 'server/src/host-attestation.ts', 'server/src/bytes.ts', 'server/src/release-tree.ts',
+  'server/src/log-service.ts', 'server/src/branch-delivery.ts',
 ]);
 // Pure wire, Git and key codecs live in `contract/` so the host and the participant owners
 // share one implementation. They may use only these portable Chronolog entry points; the
@@ -43,7 +40,6 @@ const hostedMcpImports = new Set([
   'server/src/mcp-participant.ts',
   'server/src/mcp-log-session.ts',
   'server/src/log-definition.ts',
-  'server/src/cloud-participants.ts',
   'server/src/steward.ts',
 ]);
 const portableAuthority = new Set([
@@ -72,7 +68,6 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
       // Explicit key handoffs load the portable HPKE owner only when used.
       (['contract/key-envelope.mjs', 'server/src/mcp-crypto.ts'].includes(rel) && match[1] === '@chronolog/peer-session') ||
       contractCodecImports.get(rel)?.has(match[1]) ||
-      (rel === 'server/src/control/replay.ts' && match[1] === '@chronolog/peer-session/sqlite-cas.wasm') ||
       (['server/src/log-service.ts', 'server/src/wasm.d.ts'].includes(rel) && match[1] === '@chronolog/peer-session/log-service') ||
       (hostedMcpImports.has(rel) && portablePeerSession.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);

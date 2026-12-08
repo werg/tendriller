@@ -19,12 +19,9 @@ import { HOUR } from './limits';
 import { addActivity } from './activity';
 import { closeAllHubSubscribers } from './hub-streams';
 import { notifyGrantedAgents } from './agent-grants';
-import { readControlState } from './control/replay';
-import { activeLogId, readStoredGenesisBytes, rosterMembers, servedRelease } from './control/state';
-import { sha256Hex } from './ids';
 import { reserveActiveSlot } from './page-lifecycle';
 import { keepLocal } from './lifetime';
-import { evictLogServiceHost } from './log-service';
+import { evictLogServiceHost, pageLogId, pageLogRegisters } from './log-service';
 
 const ARCHIVED = 'archived_at';
 const DELETED = 'host_data_deleted_at';
@@ -39,9 +36,8 @@ export interface Tombstone {
   host_data_deleted_at: number | null;
   application_id: string | null;
   log_id: string | null;
-  genesis_sha256: string | null;
   members: string[];
-  publication: { version: number; op_id: string | null; revision: number | null; entry: string | null; files: number } | null;
+  publication: { version: number; entry: string | null; files: number } | null;
   bytes: number;
 }
 
@@ -129,30 +125,25 @@ async function archive(t: Tendril, body: Record<string, unknown>): Promise<Respo
 }
 
 async function tombstoneOf(t: Tendril, archivedAt: number, bytes: number): Promise<Tombstone> {
-  const genesis = readStoredGenesisBytes(t);
-  const state = genesis ? await readControlState(t).catch(() => null) : null;
-  const release = state ? servedRelease(state) : null;
+  const regs = await pageLogRegisters(t).catch(() => null);
+  const release = regs?.releases?.get(regs.routes?.get('default') ?? t.db.get<string>('default_branch', 'main')) ?? null;
+  const members = regs ? [...new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys()])].filter(key => !regs.revoked.has(key)) : [];
   return {
     archived_at: archivedAt,
     host_data_deleted_at: t.now(),
     application_id: t.db.get<{ id?: string } | null>('application', null)?.id ?? null,
-    log_id: genesis ? activeLogId(t) : null,
-    genesis_sha256: genesis ? await sha256Hex(genesis) : null,
-    members: state ? rosterMembers(state).map(member => member.publicKey).sort() : [],
-    publication: { version: t.db.get<number>('current', 0), op_id: release?.opId ?? null, revision: release?.revision ?? null,
-      entry: release?.entry ?? null, files: release?.files.length ?? 0 },
+    log_id: pageLogId(t),
+    members: members.sort(),
+    publication: { version: t.db.get<number>('current', 0), entry: release?.entry ?? null, files: release ? Object.keys(release.files).length : 0 },
     bytes,
   };
 }
 
 /** Meta keys that belong to the freed log, envelope and publication state. */
 const FREED_META_PREFIXES = ['pub_receipt:', 'pub_version:', 'cas_drv:', 'cas_audit:'];
-const FREED_META = ['control_cache', 'latest_snapshot', 'bootstrap_pub_receipt', 'publications_managed', 'latest', 'current',
-  'mailbox_seq', 'join_requests', 'enrollment_nonces', 'known_readers', 'member_account_ids', 'authored_icon', 'authored_theme_color',
-  'log_service_log',
-  // Version numbers restart at 1 after a purge; a stale withdrawal must not hide the new version 1.
-  'withdrawn_versions'];
-const FREED_TABLES = ['control_ops', 'control_cas', 'checkpoints', 'mailbox_envelopes', 'mailbox_ops', 'history_segments', 'history_control', 'history_cas', 'mailbox_cas', 'mcp_store',
+const FREED_META = ['bootstrap_pub_receipt', 'publications_managed', 'latest', 'current', 'authored_icon', 'authored_theme_color',
+  'log_service_log'];
+const FREED_TABLES = ['mcp_store',
   'version_files', 'versions', 'stored_files', 'trusted_versions', 'release_events', 'visitor_signals', 'log_store'];
 
 async function purge(t: Tendril, body: Record<string, unknown>): Promise<Response> {
@@ -202,13 +193,13 @@ function restoreLocal(t: Tendril, by: string): { reseed: 'none' | 'required' } {
 }
 
 /**
- * Mark the re-seed complete once a peer has brought the log back (its control
- * partition) and, when the tombstone recorded a publication, a publisher has re-sent one.
+ * Mark the re-seed complete once a device has brought the page log back (an adoption) and,
+ * when the tombstone recorded a publication, a publisher has re-sent one.
  */
 export function completeReseedIfReady(t: Tendril): void {
   if (!hostDataDeleted(t) || isArchived(t)) return;
   const tombstone = t.db.get<Tombstone | null>(TOMBSTONE, null);
-  const hasLog = (t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')?.n ?? 0) > 0 || !tombstone?.log_id;
+  const hasLog = pageLogId(t) !== null || !tombstone?.log_id;
   const needsPublication = (tombstone?.publication?.version ?? 0) > 0;
   if (!hasLog || (needsPublication && t.db.get<number>('current', 0) === 0)) return;
   t.transaction(() => {

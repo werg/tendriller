@@ -25,7 +25,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { signHostRequest } from '@chronolog/peer-session';
-import { doLogSqlRunner } from '../src/log-service';
+import { doLogSqlRunner, isUngrantedAccount } from '../src/log-service';
 import { api, create, inDO, req, type Handle } from './helpers';
 
 const notes = {
@@ -62,6 +62,8 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const h = await create();
     const owner = createLogIdentity({ accountId: h.account! });
     await expect(createLog(client(h, true), { creator: owner })).rejects.toThrow();
+    // A page log trusts sign-ins from this page's service only: another issuer could attest anyone as the owner
+    await expect(createLog(client(h), { creator: owner, trustedIssuers: [createLogIdentity().publicKeyHex] })).rejects.toThrow(/trusts sign-ins from this page's service only/u);
     const genesis = await createLog(client(h), { creator: owner });
     expect(genesis.creatorAccountId).toBe(h.account);
     await expect(createLog(client(h), { creator: owner })).rejects.toThrow();
@@ -201,6 +203,10 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     // The owner's device learns which agent accounts the page grants
     const asOwner = await (await req(`${logBase(h)}/page`)).json() as { agents?: { accountId: string; role: string }[] };
     expect(asOwner.agents).toEqual([{ accountId: `agent:${h.agent.id}`, role: "admin" }]);
+    // The service stops serving an agent account the page no longer grants (its devices' pulls,
+    // lockbox fetches and writes), before any owner device removes it on the log
+    expect(await inDO(h.id, t => [isUngrantedAccount(t, `agent:${h.agent.id}`), isUngrantedAccount(t, 'agent:revoked'), isUngrantedAccount(t, 'mcp:gone'), isUngrantedAccount(t, h.account!)]))
+      .toEqual([false, true, true, false]);
   });
 
   it('opens the page for an email-bound log invite only to that address, and leaves the role to the log', async () => {
@@ -371,7 +377,8 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
     });
     await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'late' }, authorTimeMs: Date.now() });
-    await expect(session.syncWithHost()).rejects.toThrow(/LOG_HANDED_OVER/);
+    // The write waits (retryable) rather than failing: the old page names the new sequencer
+    expect((await session.syncWithHost()).rejected).toMatchObject([{ code: 'LOG_HANDED_OVER' }]);
     const moved = new LogSession({
       logId: genesis.logId, identity: owner, host: client(to, true), domains: genesis.domains, programs: [notes],
       initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],

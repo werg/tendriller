@@ -1,60 +1,34 @@
 import { testPeerId } from './helpers';
 import { expect, it } from 'vitest';
-import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
-import { bytesToHex, connectHttpSync, createApplicationSession, openApplicationDevice, type ApplicationSession } from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
-import { authorityRecord } from '../../contract/authority.mjs';
+import {
+  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+} from '@chronolog/peer-session/log-service';
 import { PEER_DIRECTORY_LIMITS, PEER_RELAY_LIMITS, PEER_RELAY_PROTOCOL } from '../../contract/peers.mjs';
-import { createPageGenesis } from '../../session/admission.mjs';
 import { admittedDevices, ALLOWANCES, budgetCap, pagePool } from '../src/capacity';
-import { create, inDO, ownerHeaders, req, type Handle } from './helpers';
+import { create, inDO, ownerHeaders, req } from './helpers';
 
-const origin = (h: Handle) => new URL(h.page_url).origin;
-
-async function syncWithHost(h: Handle, session: ApplicationSession) {
-  const link = connectHttpSync(session, {
-    baseUrl: `${h.page_url}_tendril`, mode: 'always', intervalMs: 0,
-    fetch: ((url: string, init: RequestInit) => req(String(url), {
-      ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: origin(h) },
-    })) as typeof fetch,
-  });
-  try { return await link.synchronize(); } finally { link.close(); }
-}
-
-/** A private page whose creator admitted `count` reader devices, recorded as devices of the owner account. */
+/**
+ * A page whose owner opened its log and holds `count` admitted devices on it (its own device
+ * included), plus keys of other accounts that do not count for the owner.
+ */
 async function pageWithDevices(count: number) {
   const h = await create();
-  const creator = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const metadata = await (await req(`${h.page_url}_tendril/application`, { headers: { Origin: origin(h) } })).json() as { admissionAccounts: string[] };
-  const created = await createPageGenesis({
-    identity: creator.identity, wrapKey: creator.wrapKey.publicKey, hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey,
-    accounts: metadata.admissionAccounts, privateLog: true, topics: { db: { module: 'chronolog/sql' } },
-  } as any);
-  const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin(h) },
-    body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes),
-      casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),
-  });
-  expect(init.status).toBe(200);
-  const admin = await createApplicationSession({ device: creator, genesis: created.genesisBytes, casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
-  const admitted: string[] = [];
-  for (let i = 0; i < count; i++) {
-    const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-    await (await admin.admitMember({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true })).materialized();
-    admitted.push(device.identity.publicKey);
-    await device.close();
-  }
-  await syncWithHost(h, admin);
-  await admin.close();
-  // Host-attested devices of the owner account, plus keys recorded for it that were never admitted.
-  const stray = Array.from({ length: 5 }, (_, i) => String(i).padStart(2, '0').repeat(1952));
-  await inDO(h.id, t => {
-    const owner = t.db.get<string>('owner_account', '');
-    for (const key of [...admitted, ...stray]) t.db.run('INSERT INTO member_accounts(public_key, account_id, recorded_at) VALUES(?, ?, ?)', key, owner, t.now());
-  });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
+  const owner = createLogIdentity({ accountId: h.account! });
+  const genesis = await createLog(host, { creator: owner });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
+    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+  const admitted: string[] = [owner.publicKeyHex];
+  try {
+    for (let i = 1; i < count; i++) {
+      const device = createLogIdentity({ accountId: h.account! });
+      await app.admitMember({ principalHex: device.publicKeyHex, role: 'writer', accountId: h.account! });
+      admitted.push(device.publicKeyHex);
+    }
+    // Devices of another account
+    for (let i = 0; i < 3; i++) await app.admitMember({ principalHex: createLogIdentity().publicKeyHex, role: 'reader', accountId: 'someone-else' });
+  } finally { await app.close(); }
   return { h, admitted };
 }
 
@@ -102,7 +76,7 @@ it('unadmitted accounts and anonymous visitors stay at the base allowance howeve
     }
     // The page's anonymous visitors: one public pool, never scaled by devices.
     expect(await admittedDevices(t, `public:${t.tid}`)).toBe(0);
-    expect(await budgetCap(t, `public:${t.tid}`, 'sync')).toBe(ALLOWANCES.sync.publicPool);
+    expect(await budgetCap(t, `public:${t.tid}`, 'relay')).toBe(ALLOWANCES.relay.publicPool);
     // No participants online: page pools are their base.
     expect(pagePool(t, 'relay')).toBe(ALLOWANCES.relay.page);
   });

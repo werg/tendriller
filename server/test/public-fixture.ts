@@ -35,9 +35,6 @@ export async function createTestPage(options: { application?: { id: string }; li
   const pageApi = (url: string, headers: Record<string, string>) => (method: string, path: string, body?: unknown) => request(
     `${url}_tendril/${path}`, { method, headers: { ...headers, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  // One sync-v3 request (`application/vnd.chronolog.sync-v3+cbor` bytes) to `<base>sync/<scope>`.
-  const sync = (base: string, headers: Record<string, string>) => (scope: 'control' | 'mailbox', body: Uint8Array) => request(`${base}sync/${scope}`, {
-    method: 'POST', headers: { ...headers, 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body });
   const agentApi = (method: string, path: string, body?: unknown) => {
     const raw = typeof body === 'string' || body instanceof ArrayBuffer || body instanceof Uint8Array;
     return request(`${handle.api}${path ? '/' + path : ''}`, {
@@ -67,8 +64,6 @@ export async function createTestPage(options: { application?: { id: string }; li
     ownerRelaySocket: relay(handle.page_url + '_tendril/', ownerHeaders(handle.page_url)),
     ownerApi: pageApi(handle.page_url, ownerHeaders(handle.page_url)),
     api: agentApi,
-    sync: sync(handle.api + '/', { Authorization: `Bearer ${handle.token}` }),
-    ownerSync: sync(handle.page_url + '_tendril/', ownerHeaders(handle.page_url)),
     asset(path = '') {
       if (path.startsWith('/') || /^[a-z]+:/i.test(path) || path.split('/').includes('..') || /[?#\\]/.test(path)) throw new TypeError('Expected a relative asset path');
       return request(new URL(path, handle.page_url).href, { method: 'GET', headers: ownerHeaders(handle.page_url) });
@@ -83,7 +78,7 @@ export async function createTestPage(options: { application?: { id: string }; li
         return t.renderLink(invitation);
       });
       const headers = { Cookie: `__Host-tendril=${secret}`, Origin: new URL(link.url).origin };
-      return { account, api: pageApi(link.url, headers), sync: sync(link.url + '_tendril/', headers),
+      return { account, api: pageApi(link.url, headers),
         discoverySocket: discovery(link.url + '_tendril/', headers),
         rendezvousSocket: rendezvous(link.url + '_tendril/', headers), invitationSocket: invitations(link.url + '_tendril/', headers),
         relaySocket: relay(link.url + '_tendril/', headers) };

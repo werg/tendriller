@@ -129,8 +129,8 @@ export async function readPageSession(t: Tendril, req: Request): Promise<PageSes
 }
 
 /**
- * The account holds a current reader device on the page's log (`member_account_ids` meta, derived from the
- * replayed log by `reconcileHostEffects`). That membership is the account's host access by the
+ * The account holds a current device on the page log (`member_account_ids` meta, kept by the page log's
+ * authority listener in `log-service.ts`). That membership is the account's host access by the
  * page's plain URL: one mechanism with on-log admission, no separate host-side list.
  */
 export function accountIsPageMember(t: Tendril, accountId: string | null | undefined): boolean {

@@ -4,8 +4,7 @@ function route(operation: string, payload: unknown) {
   const [facet, action] = operation.split('/');
   if (facet === 'discovery' && ['read', 'advertise', 'withdraw'].includes(action ?? '')) return { path: 'peers/discovery', body: { action, ...(payload as object) } };
   if (facet === 'ephemeral' && action === 'invite') return { path: 'peers/invite', body: payload };
-  if (facet === 'publication' && ['read', 'publish'].includes(action ?? '')) return { path: 'peers/publication', body: { action, ...(payload as object) } };
-  throw Error('Use application/enrollment or a signed authority participant request explicitly');
+  throw Error(`Unknown peer operation ${operation}`);
 }
 export function peerApi(handle: Handle, operation: string, payload: unknown = {}): Promise<Response> {
   const value = route(operation, payload); return api(handle, 'POST', value.path, value.body);

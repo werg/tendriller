@@ -521,16 +521,16 @@ it('supports distinct per-page agent handles, preserves custom overrides, and re
   expect(infoBAfter.agent_handle).toBe('harbor-watch');
   expect(infoBAfter.agents.find(a => a.id === h.agent.id)?.handle).toBe('harbor-watch');
 
-  // 5. Legacy page still carrying generic handle @personal-agent is refused peer/sync connection until renamed.
+  // 5. Legacy page still carrying generic handle @personal-agent is refused the page log until renamed.
   await inDO(pageA.id, t => t.db.run('UPDATE agent_grants SET handle=? WHERE agent_id=?', 'personal-agent', h.agent.id));
-  const blockedSync = await api(pageA, 'GET', 'sync/control');
+  const blockedSync = await api(pageA, 'GET', 'log/page');
   expect(blockedSync.status).toBe(409);
   expect((await blockedSync.json() as { error: { code: string } }).error.code).toBe('agent_handle_required');
 
   // Renaming the page agent unblocks connection immediately.
   const unblocked = await api(pageA, 'PATCH', 'agent-profile', { handle: 'anchor-keeper' });
   expect(unblocked.status).toBe(200);
-  const okSync = await api(pageA, 'GET', 'sync/control');
+  const okSync = await api(pageA, 'GET', 'log/page');
   const okBody = await okSync.json().catch(() => null) as { error?: { code?: string } } | null;
   expect(okBody?.error?.code).not.toBe('agent_handle_required');
 });

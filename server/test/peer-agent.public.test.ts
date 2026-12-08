@@ -1,19 +1,13 @@
 import { expect, it } from 'vitest';
-import { api, apiJson, create, inDO, req } from './helpers';
-import { peerApi } from './peer-exchange';
+import { api, create, inDO, req } from './helpers';
+import { selectedApplication } from '../src/application';
 
-it('creates an independent stable application identity and leaves authority explicitly unprepared', async () => {
+it('creates an independent stable application identity', async () => {
   const h = await create();
   expect(h.application.id).toMatch(/^[0-9a-f]{64}$/); expect(h.application.id).not.toContain(h.id);
-  const unprepared = {
-    selection: h.application, configuration: null, genesis: null, stateRoot: null, historyDigest: null,
-    currentEpoch: -1, closedThroughMs: null,
-    hostAttestationKey: expect.stringMatching(/^[0-9a-f]{3904}$/), admissionAccounts: [h.account, expect.stringMatching(/^email:h1:[0-9a-f]{64}$/)], inviteBase: expect.stringMatching(/\/invite\/[a-z2-7]{12}\/$/),
-  };
-  expect(await apiJson(h, 'GET', 'application')).toEqual(unprepared);
-  expect((await peerApi(h, 'publication/read')).status).toBe(409);
+  expect(await inDO(h.id, t => selectedApplication(t))).toEqual(h.application);
   await inDO(h.id, t => { t.ctx.abort('Stable identity restart'); }).catch(() => {});
-  expect(await apiJson(h, 'GET', 'application')).toEqual(unprepared);
+  expect(await inDO(h.id, t => selectedApplication(t))).toEqual(h.application);
   const other = await create(); expect(other.application.id).not.toBe(h.application.id);
 });
 it('keeps a supplied application identity through creation and serving', async () => {

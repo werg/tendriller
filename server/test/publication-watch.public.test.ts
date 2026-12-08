@@ -1,12 +1,10 @@
 import { evictDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  bytesToHex, createLogGenesis, createSigningIdentity, encodeLogGenesis, encodeSignedOperation,
-  genesisLogId, hexToBytes, signOperationCore,
-} from '@chronolog/peer-session';
-import { authorityRecord } from '../../contract/authority.mjs';
-import { testWrapKey, advance, api, create, inDO, req, stub, type Handle } from './helpers';
-import { peerApiJson } from './peer-exchange';
+  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+} from '@chronolog/peer-session/log-service';
+import { advance, create, inDO, req, stub, type Handle } from './helpers';
 import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import type { Tendril } from '../src/tendril';
 
@@ -62,79 +60,25 @@ async function withPausedPolicy(t: Tendril, change: () => void | Promise<void>) 
   } finally { release(); t.env.ACCOUNTS = database; t.afterCommit = afterCommit; }
 }
 
+/** Release `<main>text</main>` on the page log's `main` branch, as the page's signed-in owner. */
 async function publisher(h: Handle) {
-  const author = await createSigningIdentity();
-  const appMeta = await (await api(h, 'GET', 'application')).json() as {
-    hostAttestationKey: string;
-    admissionAccounts: string[];
-  };
-  const created = await createLogGenesis({
-    creator: {
-      publicKey: author.publicKey,
-      wrapKey: testWrapKey(),
-      reader: true,
-      writer: true,
-      administrator: true,
-      publisher: true,
-    },
-    privateLog: true,
-    hostPublicKey: appMeta.hostAttestationKey,
-  });
-  const genesis = structuredClone(created.genesis) as any;
-  genesis.initialTopics.$admission = {
-    ...(genesis.initialTopics.$admission as any),
-    admission: {
-      hostKey: appMeta.hostAttestationKey,
-      mode: 'attested',
-      accounts: appMeta.admissionAccounts,
-      grant: { reader: true, writer: true, administrator: true },
-      invites: [],
-    },
-  };
-  const genesisBytes = encodeLogGenesis(genesis);
-  const logIdBytes = genesisLogId(genesisBytes);
-  const initResp = await req(`${h.page_url}_tendril/peers/enrollment`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      action: 'initialize',
-      genesis: authorityRecord(genesisBytes),
-      casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })),
-    }),
-  });
-  expect(initResp.status).toBe(200);
-  await initResp.json();
-  let seq = 0;
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
+  const owner = createLogIdentity({ accountId: h.account! });
+  const genesis = await createLog(host, { creator: owner });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
+    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
   return async (text: string) => {
     const data = new TextEncoder().encode(`<main>${text}</main>`);
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), byte => byte.toString(16).padStart(2, '0')).join('');
-    const signed = await signOperationCore({
-      version: 1,
-      logId: logIdBytes,
-      author: hexToBytes(author.publicKey),
-      operationId: text,
-      authorTimestampMs: BigInt(Date.now() + seq++),
-      nonce: crypto.getRandomValues(new Uint8Array(16)),
-      visibility: 'public',
-      updates: [{
-        topic: '$publications',
-        input: {
-          action: 'publish',
-          entry: 'index.html',
-          files: [{ path: 'index.html', type: 'text/html', hash, size: data.length }],
-          treeRoot: `cas:sha256-${'7'.repeat(64)}`,
-        },
-      }],
-    }, author.privateKey);
-    return peerApiJson(h, 'publication/publish', {
-      op: authorityRecord(encodeSignedOperation(signed)),
-      assets: [{ hash, bytes: btoa(String.fromCharCode(...data)) }],
-    });
+    const stored = await req(`${h.page_url}_tendril/log/assets`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assets: [{ hash, bytes: btoa(String.fromCharCode(...data)), type: 'text/html' }] }) });
+    expect(stored.status).toBe(200);
+    await app.publishRelease({ entry: 'index.html', files: { 'index.html': { hash, size: data.length, type: 'text/html' } }, treeRoot: `cas:sha256-${hash}` });
   };
 }
 
-it('pushes actual signed publications and rollback selections through a hibernated socket, with reconnect replay', async () => {
-  const h = await create({ listener: false }), publish = await publisher(h), watch = await subscribe(h);
+it('pushes page log releases and rollback selections through a hibernated socket, with reconnect replay', async () => {
+  const h = await create({ listener: false }), watch = await subscribe(h);
   let replay: Awaited<ReturnType<typeof subscribe>> | undefined;
   try {
     expect(watch.messages).toEqual([notice(0)]);
@@ -146,6 +90,7 @@ it('pushes actual signed publications and rollback selections through a hibernat
     // Restore the test clock before the authenticated page session expires.
     await advance(h.id, -48 * 3600_000);
     await evictDurableObject(stub(h.id));
+    const publish = await publisher(h);
     await publish('first');
     await expect.poll(() => watch.messages).toEqual([notice(0), notice(1)]);
     await publish('second');
