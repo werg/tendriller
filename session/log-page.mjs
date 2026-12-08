@@ -275,7 +275,8 @@ export async function openLogPage({
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
       }));
       await app.join({ accountId: page.accountId, attestation });
-      joined = true;
+      // A page that requires approval keeps the device as a join request until an admitter lets it in
+      joined = app.isMember();
     }
     const bindTopics = async () => { if (app.can('bind')) await bindPageTopics(app, { cas: app.cas, imports, topics }); };
     await bindTopics();

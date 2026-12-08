@@ -14,6 +14,20 @@ const VIEW_ROLE = { owner: 'administrator', admin: 'administrator', writer: 'wri
 
 const refused = (code, message) => Object.assign(Error(message), { code });
 
+// The rights the owner account's signed-in devices get (`ownerGrant`), as the devices view words
+// them and as the log's owner grant: Administrator is the log's default, the owner role.
+const GRANT_OF_ROLE = {
+  owner: { reader: true, writer: true, administrator: true, publisher: true },
+  admin: { reader: true, writer: true, administrator: true, publisher: true },
+  writer: { reader: true, writer: true, administrator: false, publisher: false },
+  reader: { reader: true, writer: false, administrator: false, publisher: false },
+};
+function ownerGrantRole(input) {
+  const grant = typeof input === 'string' ? GRANT_OF_ROLE[input === 'administrator' ? 'admin' : input] : input;
+  if (!grant || typeof grant !== 'object') throw refused('ADMISSION_GRANT_INVALID', 'A grant is admin, writer or reader.');
+  return grant.administrator ? 'owner' : grant.writer ? 'writer' : grant.reader !== false ? 'reader' : null;
+}
+
 // A passkey keyring is a reader member admitted under the account id `keyring:<scope>`
 // (contract/keyring.mjs derives its keys from the passkey's per-page secret)
 const KEYRING_ACCOUNT = /^keyring:(account|page|recovery)$/u;
@@ -46,10 +60,14 @@ function needsKeys(app) {
 }
 
 function roleOf(value) {
+  // The CLI's approve flags: { writer } or { writer, administrator }; none means a reader
+  if (value && typeof value === 'object') return value.administrator ? 'admin' : value.writer ? 'writer' : 'reader';
   const role = ROLES.get(value);
   if (!role) throw refused('ADMISSION_ROLE_INVALID', `Unknown role ${value}`);
   return role;
 }
+
+const fingerprintOf = key => key.slice(0, 16).match(/.{4}/gu).join(' ');
 
 /** The admission state the devices view renders, from the log's members and invites. */
 export async function admissionState(app, { now = Date.now() } = {}) {
@@ -65,20 +83,26 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   const keyrings = members.filter(m => keyringScopeOfAccount(m.accountId) !== null)
     .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOfAccount(m.accountId) }));
   const waitingForKeys = member && needsKeys(app);
+  // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in
+  const paranoid = app.admissionMode === 'approval';
+  const requests = app.joinRequests?.() ?? [];
+  const accountRoles = app.session.authority?.latest().registers.accountRoles ?? new Map();
   // A removal is a settled revoke_device on the log's authority: the runtime wipes this
   // device's local data when it sees `removed` with `selfRemoved` (runtime/src/device.ts)
   const selfRemoved = !member && app.session.authority?.latest().registers.revoked?.has(self) === true;
   return {
-    phase: member ? 'admitted' : selfRemoved ? 'removed' : 'waiting-admission',
+    phase: member ? 'admitted' : selfRemoved ? 'removed' : requests.some(r => r.principalHex === self) ? 'waiting-approval' : 'waiting-admission',
     ...(selfRemoved ? { selfRemoved: true } : {}),
     logId: app.logId,
     publicKey: self,
+    /** What an approver compares with this device: the first 16 hex digits of its key, in fours. */
+    fingerprint: fingerprintOf(self),
     subject: members.find(m => m.principalHex === self)?.accountId?.startsWith('agent:') ? 'agent' : 'device',
     administrator,
     canAdmit: app.can('admit'),
     accountRole: VIEW_ROLE[members.find(m => m.principalHex === self)?.role] ?? null,
-    ownerGrant: 'administrator',
-    paranoid: false,
+    ownerGrant: GRANT_OF_ROLE[app.ownerGrant ?? 'owner'],
+    paranoid,
     members: members.map(m => ({
       publicKey: m.principalHex,
       self: m.principalHex === self,
@@ -106,7 +130,17 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       expired: i.expiresAtMs <= now,
       binding: { kind: i.maxUses === 1 ? 'open' : 'public', max: i.maxUses },
     })),
-    pending: [],
+    // Devices that signed in while the page requires approval
+    pending: administrator ? requests.map(r => ({
+      publicKey: r.principalHex,
+      accountId: r.accountId,
+      label: r.accountId,
+      reason: 'paranoid_mode',
+      requestedAtMs: r.requestedAtMs,
+      // A known account adding a device joins with its role; the view asks to compare the fingerprint
+      ...(accountRoles.has(r.accountId) ? { accountRole: VIEW_ROLE[r.role] ?? r.role } : {}),
+      fingerprint: fingerprintOf(r.principalHex),
+    })) : [],
     // Nothing waits on a stuck update or a declined request on the log: the view's banners stay hidden
     stuck: null,
     denied: false,
@@ -121,9 +155,10 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       group: group.slice(0, 12), current: g.currentEpoch,
       held: Array.from({ length: g.currentEpoch }, (_, i) => i + 1).filter(e => app.session.getGroupKey(group, e) !== null),
     })),
-    keyringEnroll: privateLog && administrator,
-    keyringUnlock: privateLog && waitingForKeys && keyrings.some(k => k.scope !== 'recovery'),
-    passkeyUnlock: privateLog && waitingForKeys && keyrings.some(k => k.scope !== 'recovery'),
+    // Paranoid mode has no passkey keyrings: every key holder was approved by an administrator
+    keyringEnroll: privateLog && administrator && !paranoid,
+    keyringUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope !== 'recovery'),
+    passkeyUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope !== 'recovery'),
     error: app.status.syncError,
   };
 }
@@ -174,8 +209,42 @@ export function admissionExtensions(app, { onJoined = async () => {} } = {}) {
       }
       return state();
     },
-    'admission.approve': async (publicKey, role = 'writer') => { await app.admitMember({ principalHex: publicKey, role: roleOf(role) }); return state(); },
-    'admission.remove': async publicKey => { await app.removeMember(publicKey); return { removed: true, state: await state() }; },
+    // A device waiting for approval joins with its account's role (or `role`); any other device with `role` (writer by default)
+    'admission.approve': async (publicKey, role) => {
+      const flagless = role === undefined || (role && typeof role === 'object' && Object.keys(role).length === 0);
+      if ((app.joinRequests?.() ?? []).some(r => r.principalHex === publicKey)) await app.approveJoin(publicKey, flagless ? undefined : roleOf(role));
+      else await app.admitMember({ principalHex: publicKey, role: flagless ? 'writer' : roleOf(role) });
+      return state();
+    },
+    // Removing a device that only asked to join declines its request
+    'admission.remove': async publicKey => {
+      if (!app.isMember(publicKey) && (app.joinRequests?.() ?? []).some(r => r.principalHex === publicKey)) await app.declineJoin(publicKey);
+      else await app.removeMember(publicKey);
+      return { removed: true, state: await state() };
+    },
+    /**
+     * Paranoid mode: every signed-in device waits for an administrator's approval. Turning it on
+     * removes passkey keyrings (rotating the keys); turning it off needs an owner's device.
+     */
+    'admission.paranoid': async on => {
+      if (on === undefined || on === null) return { paranoid: app.admissionMode === 'approval' };
+      if (typeof on !== 'boolean') throw refused('PARANOID_INPUT_INVALID', 'Paranoid mode takes on or off.');
+      if (on) {
+        if (app.admissionMode !== 'approval') await app.setAdmissionMode('approval');
+        for (const m of await app.members()) if (keyringScopeOfAccount(m.accountId)) await app.removeMember(m.principalHex);
+      } else if (app.admissionMode !== 'attested') {
+        await app.setAdmissionMode('attested');
+      }
+      return { paranoid: on, state: await state() };
+    },
+    /** The rights the owner account's signed-in devices get: admin (default), writer or reader. */
+    'admission.ownerGrant': async input => {
+      if (input === undefined || input === null) return { ownerGrant: GRANT_OF_ROLE[app.ownerGrant] };
+      const role = ownerGrantRole(input);
+      if (!role) throw refused('ADMISSION_GRANT_INVALID', 'A grant is admin, writer or reader.');
+      if (app.ownerGrant !== role) await app.setOwnerGrant(role);
+      return { ownerGrant: GRANT_OF_ROLE[role], state: await state() };
+    },
     'admission.removeAccount': async accountId => {
       for (const m of await app.members()) if (m.accountId === accountId) await app.removeMember(m.principalHex);
       return state();
@@ -234,6 +303,7 @@ export function admissionExtensions(app, { onJoined = async () => {} } = {}) {
   const access = {
     'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
     'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write',
+    'admission.paranoid': 'write', 'admission.ownerGrant': 'write',
     'admission.keyring.status': 'read', 'admission.keyring.unlock': 'read',
     'admission.keyring.enroll': 'write', 'admission.keyring.remove': 'write',
   };

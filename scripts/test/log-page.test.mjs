@@ -241,3 +241,50 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   assert.deepEqual(removed.state.keyrings, []);
   await phone.app.close();
 });
+
+test('paranoid mode: a signed-in device waits until an administrator approves it; the owner grant sets what owner devices get', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const first = await open();
+  const owner = admissionExtensions(first.app);
+  assert.equal((await owner.methods['admission.paranoid'](null)).paranoid, false);
+  const on = await owner.methods['admission.paranoid'](true);
+  assert.equal(on.state.paranoid, true);
+  assert.equal(on.state.keyringEnroll, false, 'No passkey keyrings in paranoid mode');
+
+  // A second device of the owner's account signs in: it waits for approval
+  const phone = await open();
+  assert.equal(phone.joined, false);
+  const mine = admissionExtensions(phone.app, { onJoined: phone.bindTopics });
+  assert.equal((await mine.methods['admission.state']()).phase, 'waiting-approval');
+  await first.app.sync();
+  const pending = (await owner.methods['admission.state']()).pending;
+  assert.deepEqual(pending.map(p => [p.publicKey, p.reason, p.accountRole]), [[phone.app.publicKeyHex, 'paranoid_mode', 'administrator']]);
+  // A guest's request is declined
+  const guest = await open('acct:guest');
+  await first.app.sync();
+  await owner.methods['admission.remove'](guest.app.publicKeyHex);
+  assert.deepEqual((await owner.methods['admission.state']()).pending.map(p => p.publicKey), [phone.app.publicKeyHex]);
+  // Approved: the phone is in with its account's role and gets the page key
+  await owner.methods['admission.approve'](phone.app.publicKeyHex);
+  await phone.app.sync();
+  await first.app.sync();
+  await phone.app.sync();
+  assert.equal((await mine.methods['admission.state']()).phase, 'admitted');
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'approved' } })).finalized();
+  await phone.app.sync();
+  assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['approved']);
+  await guest.app.sync();
+  assert.equal(guest.app.isMember(), false);
+
+  // Paranoid off, and owner devices sign in able to edit only
+  await owner.methods['admission.paranoid'](false);
+  const grant = await owner.methods['admission.ownerGrant']('writer');
+  assert.deepEqual(grant.ownerGrant, { reader: true, writer: true, administrator: false, publisher: false });
+  const laptop = await open();
+  assert.equal(laptop.joined, true);
+  assert.equal(laptop.app.isWriter(), true);
+  assert.equal(laptop.app.can('admit'), false);
+  for (const s of [first, phone, guest, laptop]) await s.app.close();
+});
