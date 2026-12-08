@@ -4,7 +4,7 @@ import { readConversationReport, readPreparedConversationDeclaration } from './c
 //   tendriller.json          { schemaVersion, service, agent: { id, handle, bio }, kit, pages: { <slug>: { id } } }
 //   pages/<slug>/            per-page source (agent.mjs, domain.mjs, page.mjs, ...)
 //   .tendriller/agent/       identity.sqlite (shared signer), wrap-key.json (shared ML-KEM-768 key-wrap keys), credential.json, attach.json, owner/ (attach socket)
-//   .tendriller/pages/<id>/  page.json, device.sqlite, descriptor and setup records
+//   .tendriller/pages/<id>/  page.json, log.sqlite (the page log's store), descriptor and setup records
 //   .tendriller/checkpoint-retired.json  present once `tendril checkpoint export` moved this workspace away
 import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
@@ -737,7 +737,8 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         signer: Object.freeze({ publicKey: shared.publicKey, privateKey: shared.privateKey }),
         // The agent's ML-KEM-768 key-wrap key (private seed retained by the owned device) for receiving wrapped page keys.
         wrapKey: wrap,
-        devicePath: join(page.directory, 'device.sqlite'),
+        // The page log's store on this device (the agent program's page owner opens it)
+        devicePath: join(page.directory, 'log.sqlite'),
         openDevice: ({ create = false } = {}) => openPageDevice({ path: join(page.directory, 'device.sqlite'), signer: shared, wrapKey: wrap, create }),
         readPrivate: (name, optional = false) => readJson(privatePath(name), optional),
         savePrivate: (name, value) => savePrivateJson(privatePath(name), value),
