@@ -24,7 +24,7 @@ import {
   QuickJsSandbox,
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { signHostRequest } from '@chronolog/peer-session';
+import { createAuthorityFact, signHostRequest } from '@chronolog/peer-session';
 import { doLogSqlRunner, isUngrantedAccount } from '../src/log-service';
 import { api, create, inDO, req, type Handle } from './helpers';
 
@@ -140,6 +140,32 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const body = await ok.json() as { issuerHex: string; signatureHex: string };
     expect(body.issuerHex).toMatch(/^[0-9a-f]+$/);
     expect(body.signatureHex.length).toBeGreaterThan(0);
+  });
+
+  it('attests verified organization groups and mirrors the log\'s open roles and org group rules', async () => {
+    const h = await create();
+    const now = Date.now();
+    await env.ACCOUNTS.prepare(`INSERT INTO identity_groups (provider, subject, account_id, group_id, display_name, verified_at, expires_at)
+      VALUES ('google', ?, ?, 'google-domain:acme.com', 'Acme', ?, ?)`).bind(h.account, h.account, now, now + 86_400_000).run();
+    const owner = createLogIdentity({ accountId: h.account! });
+    const genesis = await createLog(client(h), { creator: owner });
+    const device = createLogIdentity();
+    const attested = await req(`${logBase(h)}/attest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: device.publicKeyHex }) });
+    expect(attested.status).toBe(200);
+    expect(await attested.json()).toMatchObject({ groups: ['google-domain:acme.com'] });
+
+    const settle = async (assertions: Parameters<typeof createAuthorityFact>[0]['assertions']) => {
+      const res = await client(h).submitAuthorityFact(genesis.logId, createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions }));
+      expect(res).toMatchObject({ ok: true });
+    };
+    await settle([{ relation: 'open_roles', roles: ['reader'] }]);
+    await settle([{ relation: 'org_group_role', group: 'github-team:acme/core', role: 'key-courier' }]);
+    const mirrored = () => inDO(h.id, t => ({ readers: t.db.get('open_readers', false), writers: t.db.get('open_writers', false), rules: t.db.get('onlog_group_rules', null) }));
+    expect(await mirrored()).toEqual({ readers: true, writers: false, rules: [{ ruleId: 'github-team-acme-core', group: 'github-team:acme/core', role: 'writer' }] });
+    expect((await env.ACCOUNTS.prepare('SELECT open_readers FROM tendrils WHERE id = ?').bind(h.id).first<{ open_readers: number }>())?.open_readers).toBe(1);
+    await settle([{ relation: 'open_roles', roles: ['writer'] }]);
+    await settle([{ relation: 'org_group_role', group: 'github-team:acme/core', role: null }]);
+    expect(await mirrored()).toEqual({ readers: false, writers: true, rules: [] });
   });
 
   it('tells a page Worker its log, the sequencer key and who is asking', async () => {
