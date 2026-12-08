@@ -428,15 +428,15 @@ export const EXECUTORS = {
     return { ...result, at: startedAt };
   },
 
-  // Another person opens a page: a friend through an email-bound host guest link (then waits
-  // for approval) or through an on-log invite link alone; a stranger opens the owner's link or
+  // Another person opens a page: a friend through an email-bound host guest link or through an
+  // on-log invite link alone (either way it joins on the host's sign-in attestation); a stranger opens the owner's link or
   // a guest link bound to the friend's email, and must be turned away.
   async 'guest.join'(world, runtime, params, model) {
     const id = `${params.profile}/${params.slug}`;
     let url = pageUrl(world, params.slug), invite = null;
     // An invited friend opens only the invite link (`<service>/invite/<page>/<invite>#invite=<secret>`):
     // the host opens the page to that account when the invite is redeemed. Otherwise a friend
-    // needs an email-bound host guest link and then waits for approval.
+    // opens an email-bound host guest link and joins on the host's attestation.
     if (params.via !== 'invite' && (params.account === 'friend' || params.target === 'friend-link')) {
       const link = await world.tendril(['--page', params.slug, 'link', 'create', JSON.stringify({ role: 'guest', email: ACCOUNTS.friend.email, label: `chaos ${params.profile}` })]);
       url = link.url;
