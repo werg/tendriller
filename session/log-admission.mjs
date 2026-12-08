@@ -53,6 +53,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       writer: m.capabilities.includes('write'),
       attested: m.accountId !== undefined,
       via: m.accountId !== undefined ? 'account' : 'grant',
+      // The device that created the page's log (its genesis names it)
+      ...(m.principalHex === app.genesis?.creatorPublicKeyHex ? { creator: true } : {}),
       scopes: m.capabilities,
       keyReady: m.wrapKey,
     })),

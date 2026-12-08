@@ -98,7 +98,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     checkpoint('optional workspace: agent-first page; the owner browser is admitted by the running agent');
     journalProfile = await opened(journal); await save(journalProfile.page, 'Journal browser operation');
     // The signed membership names the agent as the page creator; the browser joined without any copied artifact.
-    await expect(journalProfile.page.locator('#devices .admission-members')).toContainText(`creator · key ${publicKey.slice(0, 8)}…${publicKey.slice(-4)}`, { timeout: 30000 });
+    await expect(journalProfile.page.locator('#devices .admission-members')).toContainText(`agent · created this page · key ${publicKey.slice(0, 8)}…${publicKey.slice(-4)}`, { timeout: 30000 });
     await expect(journalProfile.page.locator('#devices .admission-members')).toContainText('this device');
     assert.equal((await tendril(['--page', 'journal', 'self'])).identity.publicKey, publicKey);
     assert.notEqual((await notes(['self'])).applicationId, (await tendril(['--page', 'journal', 'self'])).applicationId);
