@@ -1,6 +1,8 @@
 # Verified sharing between Tendrils
 
-A Tendril can use a limited result from another Chronolog without trusting a publisher or host to compute it correctly. Each participant verifies signed history from genesis. Source governance decides what facts and exports exist; the receiving Tendril decides what they permit locally. Native authority, replay and encrypted messaging use the same observation protocol. The Home receive-bridge milestone is qualified against a clean integration package; sequence-proof qualification remains a separate, incomplete matrix.
+A Tendril can use a limited result from another Chronolog without trusting a publisher or host to compute it correctly. Each participant verifies signed history from genesis. Source governance decides what facts and exports exist; the receiving Tendril decides what they permit locally. Native authority, replay and encrypted messaging use the same observation protocol. Sequence-proof qualification remains a separate, incomplete matrix.
+
+Scope on the page log: `session.observations`, `session.outbox` and `followObservation` are Chronolog's standalone session API (`createApplicationSession` from `@chronolog/peer-session`, as in `scripts/examples/verified-sharing.mjs`). A Tendriller page's session is a `LogApplicationSession`, which has no `observations` or `outbox`, so a page does not share verified results with another log through them yet. Home no longer uses receive bridges: it links pages with keyrings and a delegation (see [Home links](#home-links)). Copies follow their parent through family command facts ([page forks](PAGE_FORKS.md)).
 
 ## General sharing
 
@@ -82,7 +84,7 @@ linked page. Agents never hold Home's access group: they link the pages they cre
 inbox key, and `tendril home link` sends them to the browser otherwise. The host could hand a
 creator a key of its own instead of Home's inbox key; in the default mode the host already vouches
 for the account's devices, so this adds no trust in it. Removing the page's `keyring:home` member rotates its keys and ends the link; removing
-Home's bookmark does not. Paranoid pages have no keyrings and cannot be linked.
+Home's bookmark does not. Paranoid pages have no keyrings, so Home cannot open their keys; they still follow Home's list of people for roles.
 
 ## Proof-backed projections
 
@@ -90,11 +92,11 @@ The `risc0-sequence/v1` observation profile links reusable ML-DSA authentication
 
 Historical authority receipts describe their original guest semantics. Current authority proof observations fail with `OBSERVATION_AUTHORITY_PROOF_UNQUALIFIED`, including authority programs wrapped in generic sequence projections. The current pinned authority, interpretation, admission and request-ledger composition needs matching guest images and receipts before that path is enabled. Qualified closed records and signed-update proof profiles remain available. Historical receipts do not qualify changed images, and a clean Home integration package does not establish complete ZK or release qualification.
 
-Home uses a sealed authority program, its pinned interpretation/admission composition, and general signed-history replay exports for group and bridge queries. Authority and outbox commands use the same request ledger, selected command plan, atomic execution and declared history admission as other programs. Message delivery retains canonical request identity and stable effect slots so a re-signed attempt cannot duplicate the logical message. Its admission, accepted writes, source revocation and rejection of stale evidence remain separate positive tests. Full replay discloses its verification witness; it does not offer private-witness confidentiality. Enabling the optional proof path requires real ML-DSA-65 receipts, a pinned verifier, equivalent replay results, malformed-proof rejection, proof-system parameter review and measured Node/browser/workerd verification with fuel and memory bounds.
+Home no longer uses a sealed authority program, replay exports for group and bridge queries, or an outbox for delivery. It publishes its list of people as a Chronolog delegation that linked pages follow, and links pages with keyrings (see Home links). Full replay discloses its verification witness; it does not offer private-witness confidentiality. Enabling the optional proof path requires real ML-DSA-65 receipts, a pinned verifier, equivalent replay results, malformed-proof rejection, proof-system parameter review and measured Node/browser/workerd verification with fuel and memory bounds.
 
 Observation verification distinguishes missing CAS pages from missing original signed inputs. `pending` can request bounded CAS chunks or continue local work. `requires-inputs` names the source and required fact IDs when its pinned interpretation cannot execute the current cut. The source must obtain those facts and prepare new evidence; browser and native flows surface that requirement and release the old verification lease instead of retrying an immutable incomplete packet.
 
-The blind host retains verified replay observation and key-exposure facts independently of membership operations, including across restart, checkpointing and bootstrap. Host operational quotas still bound retained data and do not establish global completeness.
+The page's log service does not retain observation or key-exposure facts: a page's session has no `observations` yet. Host operational quotas still bound retained data and do not establish global completeness.
 
 ## Prerelease runtime boundary
 
@@ -131,6 +133,9 @@ proof qualification and measured costs before selecting a proof profile.
 
 ## Group messages and private invitations
 
+This section describes Chronolog's standalone session API; a page's `LogApplicationSession`
+has no `outbox` (see the scope note at the top).
+
 `session.outbox` uses one authenticated, encrypted batch format for individual
 devices and group epochs. A replay-verified `$keys` `currentEpoch` projection
 supplies the group's derived ML-KEM `recipientKey`; `sendToGroup` checks it against
@@ -145,7 +150,9 @@ author its own admission and durable key receipt with administrators offline.
 The permit grants no ordinary write or read capability. Potential key exposure
 is retained before delivering the capsule, so revocation can create rotation debt.
 The current profile supports visible-history envelope groups; bearer invitations
-and offline rotation by nonadministrators are not implied. Home uses group receive
-bridges and exact-recipient capsules for delivery. Their desktop/phone browser and native peerless lifecycle checks must run against
-the same clean package composition. Current integration results and release
-qualification are recorded separately from these protocol guarantees.
+and offline rotation by nonadministrators are not implied. Tendriller pages do not use
+receive bridges or capsules: Home's receive bridges are removed, and an invite on a private
+page carries the page's keys in an invite keyring (`keyring:invite:<inviteId>`, derived from
+the link's token), so the invitee opens the page with nobody online
+([Session bootstrap](SESSION_BOOTSTRAP.md)). Release qualification is recorded
+separately from these protocol guarantees.

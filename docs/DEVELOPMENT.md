@@ -29,24 +29,24 @@ Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. Ther
 
 ## Boundaries
 
-Chronolog owns application execution, signing identity, local bytes, command attempts and replication. The ordinary host path uses portable participant/control verification.
+Chronolog owns application execution, signing identity, local bytes, command attempts and replication. The ordinary host path is the page's log service, which sequences and settles signed facts.
 The optional Cloudflare assistant uses hibernating inbound sockets to route
 approved operations to the existing application participants. The host verifies
 published schemas and retains delivery state. Participants execute their own code. See [Cloudflare assistant setup](CLOUDFLARE_ASSISTANT.md). Browser composition exposes an installed session, signals and explicit host operations. Optional voice remains outside the kernel dependency graph.
 
 Passive package imports and adapter installation open no database. The owning Worker
-explicitly opens its retained device and calls `createApplicationSession`, which opens
-the device's local storage and cached authority; materialization then warms
-independently of the first command or query and can replay authenticated peer
-operations. The database is therefore not guaranteed to stay `idle` until the page
-asks for data, and `session.status` reports its actual phase. The public `/browser`
-import contains the page facade; `/worker` contains the protocol owner. Keep optional
-SQL engine imports inside `createEngine` (or a custom `createMaterializer`), never
-in a page's eager import graph.
+explicitly opens its retained device with `openLogPage` (`@tendriller/core/log-page`; the
+starter Worker's `servePageWorker` does this), which opens the device's local storage and
+the log state it kept; materialization then warms independently of the first command or
+query and folds facts received from the log service. The fold is therefore not guaranteed
+to stay idle until the page asks for data, and `session.status` reports its actual phase.
+The public `/browser` import contains the page facade; `/worker` contains the protocol
+owner. Pass the optional SQL engine (`sqlite-cas.wasm`) to `servePageWorker` as `sqliteWasmUrl`
+only when the page uses it, and keep it out of a page's eager import graph.
 
 `@tendriller/core` publishes host/participant and browser contracts. The runtime archive contains exact code/assets plus kernel and voice declarations. The engine exports the generic Worker, `Tendril`, `Admission`, account schema and public test fixture. Tools are a separate self-contained Node archive with `tendril` and `tendril-preview` executables and preview/pack/session exports.
 
-Run `contract:generate` after executable metadata-schema edits. `contract:check` rejects stale generated files. `check:boundaries` examines source imports and built dependency graphs. It also enforces layering: `contract/` is the lowest layer, `server/` sits above it, and `session/` sits above both, so `server/src` and `contract/` never import `session/` (and `contract/` never imports `server/` or `runtime/`), and the built Worker graph contains no `session/` file. Pure code the host and the participant owners share (the page blueprint codec, passkey keyring derivation and the Git source repository client) lives in `contract/`. The host's control engine is `server/src/control/` (`engine.ts`, `state.ts`, `replay.ts`, `mirror.ts`, `snapshot.ts`); the anonymous-creation gate Durable Object is `server/src/creation-gate.ts` and the host attestation issuer is `server/src/attestation-issuer.ts`. None of these is Chronolog's on-log `$admission` or `$authority`. `test:consumer` installs only public archives in an independent directory and checks runtime imports and strict declarations.
+Run `contract:generate` after executable metadata-schema edits. `contract:check` rejects stale generated files. `check:boundaries` examines source imports and built dependency graphs. It also enforces layering: `contract/` is the lowest layer, `server/` sits above it, and `session/` sits above both, so `server/src` and `contract/` never import `session/` (and `contract/` never imports `server/` or `runtime/`), and the built Worker graph contains no `session/` file. Pure code the host and the participant owners share (passkey keyring derivation and the Git source repository client) lives in `contract/`. The page's log service is `server/src/log-service.ts` (Chronolog's `LogService`, one per page Durable Object; `server/node-service.mjs` runs it self-hosted); the anonymous-creation gate Durable Object is `server/src/creation-gate.ts` and the host attestation key and signing live in `server/src/host-attestation.ts`. The host has no control engine of its own: membership, roles and publication are decided by the log's on-log authority. `test:consumer` installs only public archives in an independent directory and checks runtime imports and strict declarations.
 
 Each Tendriller tab owns its dedicated Worker attachment. Same-profile Workers
 share IndexedDB and observe retained fact changes. The network-specific Web Lock
@@ -260,8 +260,10 @@ scenario in [Agent onboarding](AGENT_ONBOARDING_TEST.md) for actual agent behavi
 link and consistency checks do not prove that an unfamiliar agent can finish.
 
 Agent registration retains one credential, one signing key and one wrap key per workspace across retries; the agent's pages are granted automatically and an owner grants existing pages.
-The page creator signs genesis; every later device is admitted from a host attestation by an
-online member, which wraps the keys to its own wrap key. Admission never pauses or selects
+The page's creator (its owner's first device, or an agent that manages it) creates the page log;
+every later signed-in device joins with the host's join attestation and takes the role the log's
+authority gives it (a page that requires approval holds it until an admitter approves), and an
+online member seals the page keys to its wrap key. Admission never pauses or selects
 application operations.
 The agent program receives setup notifications for every page over one hub connection without idle polling;
 individual requests expire after ten minutes. Its lifetime is independent of the

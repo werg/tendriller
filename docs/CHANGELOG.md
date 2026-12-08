@@ -199,7 +199,7 @@ For agents building pages:
 - `tendril --page <slug> groups status|get <label>|create {label,...}|add-member <label> <member>|remove-member <label> <member> [--apply]`.
 - Breaking: `session.groups.create({ topics })` no longer binds topics in public `$reducers`.
 
-Reference: [/docs/MEMBERSHIP.md#declared-key-groups-by-person-and-role](https://tendriller.dev/docs/MEMBERSHIP.md#declared-key-groups-by-person-and-role)
+Reference: [/docs/MEMBERSHIP.md#key-groups--declared-groups](https://tendriller.dev/docs/MEMBERSHIP.md#key-groups--declared-groups)
 
 <a id="2026-11-30-source-repository"></a>
 

@@ -1,8 +1,15 @@
 # Performance overhaul plan (Tendriller + Chronolog)
 
-Status: in progress (2026-11-28). Pre-launch, so wire formats, storage layouts and
+Status: historical (written 2026-11-28 and 2026-11-29). Pre-launch, so wire formats, storage layouts and
 APIs may change freely. Constraint: every step stays peer-to-peer capable; central
 resources (Worker, DO, R2, Cache API) are optional accelerators only.
+
+Page data has since moved onto Chronolog's page log (`docs/design/CUTOVER.md`): each page's
+Durable Object hosts a `LogService` at `/_tendril/log/<method>`, and devices sync with `pullAfter`,
+content-intrinsic Negentropy and notices over `_tendril/log/signals`. That replaced the sync-v3 link,
+the encrypted mailbox, control replay, the inlined control bundle, snapshot bootstrap and the
+admission push described below, so the sync, control, snapshot and admission parts of sections 3 to 5
+describe code that no longer exists, and their numbers do not apply to the page log. `npm run bench` and `npm run bench:log-service` measure it now.
 
 The measurements below are historical and predate the December 2026 direct
 ML-DSA-65/ML-KEM-768 format switch. They do not qualify the current archive graph.
@@ -107,7 +114,7 @@ back to back on a shared loaded machine, load average 7–26): discovery notific
 per-scope host revision vector (`{"type":"changed","rev":"<nonce>.<control>.<admissions>.<directory>.<mailbox>"}`);
 sync, admissions, directory and mailbox replies carry the revision they read at, so a push costs a
 request only for the scopes it changed. This measured revision deduplicated independent boot control requests.
-The current browser boot uses the inlined control bundle and the controllers share a sync-v3 link afterward.
+The browser boot at that time used the inlined control bundle and the controllers shared a sync-v3 link afterward (both removed with the page log).
 Peer discovery no longer waits behind control, snapshot
 and mailbox transfers; a not-yet-member attests in parallel with its first control sync; admins read
 pending admissions and org groups in parallel; a waiting device's fallback poll is 15 s once pushes arrive.
@@ -167,10 +174,12 @@ tabs only (each tab announces itself on `tendril-local`), so a tab alone deletes
 
 ## 6. Next steps
 
-1. Vendor chronolog v3 (after the incoming chronolog refactor is merged) and re-run `npm run bench`.
-2. Client boot: flatten the worker module graph (7 dependent import waves, ~650 ms cold), stop the
+1. Done in another form: Chronolog is vendored and pages run on its page log. Re-run `npm run bench` on it
+   and compare against the numbers above only as history.
+2. Client boot (the measures below predate the page log; check each against a current profile first): flatten the worker module graph (7 dependent import waves, ~650 ms cold), stop the
    page re-downloading worker chunks and QuickJS wasm, preload `configuration.json`, delay the
    service-worker release cache until after boot, serve warm HTML from the offline cache.
-3. Admission push is done (above). Glare-free dialing (deterministic invitation tie-break) would allow a
+3. Admission push is gone with the control plane: a device now joins on the log service's attestation
+   (`POST _tendril/log/attest`) and learns of changes from log notices. Glare-free dialing (deterministic invitation tie-break) would allow a
    shorter `passiveDialDelayMs` than 1500 ms; 500 ms made simultaneous dials supersede each other.
 4. Kernel: amortize the remaining ~1 ms fresh QuickJS context + module evaluation per reducer call.

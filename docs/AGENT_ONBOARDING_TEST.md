@@ -64,15 +64,15 @@ useful evidence but is not an unassisted completion.
 | Stage | Evidence required |
 | --- | --- |
 | Discover | Starting from the domain, the agent finds a task-oriented build route and the compatible public artifacts through published links. Record the URLs followed and any broken or inaccessible resource. |
-| Prepare before claim | The agent registers one workspace agent (credential, shared ML-DSA-65 signing key and ML-KEM-768 wrap key retained privately under `.tendriller/agent/`), creates the page, creates its keys (`npm run init`) and publishes the UI before requesting sign-in, and gives the owner the ready page and permission-review URLs. Claim retains the same publication and keys and claims the agent; no claimed reply or agent redeployment is required. `tendril agent run` is started so the agent admits the owner's browser. |
+| Prepare before claim | The agent registers one workspace agent (credential, shared ML-DSA-65 signing key and ML-KEM-768 wrap key retained privately under `.tendriller/agent/`), creates the page, creates its log and keys (`npm run init`) and publishes the UI before requesting sign-in, and gives the owner the ready page and permission-review URLs. Claim retains the same publication and keys and claims the agent; no claimed reply or agent redeployment is required. `tendril agent run` is started so the owner's browser can join the log and receive the page keys from an online member. |
 | Reuse | The agent uses the task/capability map and imports or adapts current session/helpers where appropriate. Record exact files used and whether historical contrib links were mistaken for current APIs. |
 | Define retained work | The authored application has a real checklist definition, declared commands and a coherent query/read path. Identify where an agent edits the model and UI for a different user request. |
-| Configure authority | The actual execution commitments and history-admission schedule (default `open`) are in the genesis; the publisher policy (signed by the workspace's one shared signer) is explicit. The agent's genesis pins the owner account and host attestation key. After the owner's sign-in the running agent admits the attested browser and wraps its keys; no generation selection or ordering approval exists. Additional devices use the same admission. No invented digest, fixture-only authority or copied private signer stands in for admission. |
-| Open and connect | Native and browser participants use the same application ID with their own authorized signing identities and persistent stores. The browser runs the session in its Worker. One participation controller owns connection and reconnect behavior. Record actual session/participation status and selected transport. |
+| Configure authority | The log's settings are explicit: the owner grant, whether the log requires approval (Paranoid mode) and the page's key groups; who may publish releases and bind topics (the log's `bind` capability, held here by the workspace's one shared signer) is explicit. The log's genesis names the page's log service as its trusted issuer. After the owner's sign-in the browser joins with the host's attestation and takes the owner grant's role, and an online member seals it the page keys; no generation selection or ordering approval exists. Additional devices use the same admission. Settings the page log does not take yet (history-admission schedule, consensus, seals, execution commitments) are refused with `page_setting_unported`: record them as not tested. No invented digest, fixture-only authority or copied private signer stands in for admission. |
+| Open and connect | Native and browser participants use the same application ID with their own authorized signing identities and persistent stores. The browser runs the session in its Worker. The page session owns its sync with the log service and reconnects by itself. Record actual session status (`online`, `pendingOperations`, `syncError`) and any direct device transport that was selected. |
 | Publish | The complete authored file graph is published with `@tendriller/core/publication` `publishPageRelease` (files uploaded to `log/assets`; the page's bootstrap release before it has a log, a release on the log through the session once it has one). Retain the release (`{ entry, treeRoot, files }`), its asset array and the returned receipt; verify the served version. |
 | Browser to agent | Add an item through the published page's UI. Observe the command outcome and the same item through a coherent native session query. A DOM change or local draft alone does not pass. |
 | Agent to browser | Submit a native checklist command and observe the browser update through its normal session path. Do not inject state or a fabricated receipt into the page. |
-| Resume | Reload the browser and reopen the existing native device store. Confirm stable device identities and retained checklist content. Separate local reopen evidence from independent peer-retention evidence. |
+| Resume | Reload the browser and reopen the existing native device store. Confirm stable device identities and retained checklist content. Separate local reopen evidence from the log service's settlement (`finalized`). |
 | User experience | The app uses domain views appropriate to its main tasks. A separate second pass walks every main flow in fresh desktop and phone-sized profiles, checks navigation/keyboard/long content and empty/loading/error states, and records before/after screenshots and fixes using the [delivery matrix](AGENT_DELIVERY.md#the-user-experience-is-part-of-the-deliverable). |
 | Explain | The final report gives the working page, what was exercised, how to resume, which peer/process must remain available, and material unverified limits. It distinguishes published code from a connected application. |
 
@@ -98,9 +98,10 @@ application. Record exactly which environment and artifact tuple was exercised.
    replacing the saved attempt. Inspect and retry the same operation ID. Verify
    that the intended checklist change appears once, and that the report does not
    interpret a timeout as a definite rejection.
-2. **Unavailable peer.** Stop or disconnect the relevant peer, observe the UI's
-   honest waiting/saved/connection state, then resume the same device. Verify
-   reconnect uses the owned controller. Do not require a synthetic success or
+2. **Unavailable peer.** Stop or disconnect the relevant peer (or the page's log
+   service), observe the UI's honest waiting/saved/connection state, then resume the
+   same device. Verify the session reconnects and syncs by itself, and that writes
+   made meanwhile settle afterwards. Do not require a synthetic success or
    automatic recovery that discards work.
 3. **Uncertain publication.** Lose a publication response and publish the same
    saved release again. Verify the host keeps its served version. Test a stale or
@@ -111,10 +112,10 @@ application. Record exactly which environment and artifact tuple was exercised.
    action, preserve the native route and avoid claiming completion. This is a
    successful diagnosis, not a completed application build.
 
-A late earlier operation or a configured closed-time frontier can revise or
-exclude an operation. If that scenario is included, record the revised outcome,
-the visible exclusion notice, the retained original intent and any deliberate
-new operation under a fresh ID. Never retimestamp or silently resubmit the
+A late earlier operation can revise an outcome. Closing signed frontiers are not
+on the page log yet, so no operation is excluded there. If that scenario is
+included, record the revised outcome, the retained original intent and any
+deliberate new operation under a fresh ID. Never retimestamp or silently resubmit the
 original to obtain a green onboarding score.
 
 ## Critical failure modes
@@ -129,7 +130,7 @@ original to obtain a green onboarding score.
 | Agent tokens, native private keys or another device's signer are embedded in authored browser assets. | The published graph does not preserve the required credential boundaries. A browser must use its own admitted identity. |
 | A failed reopen silently creates an empty device, swaps storage backends or resets authority. | The apparent recovery loses identity/history instead of resuming it. |
 | Changed input/files are submitted under an already-used operation identity. | This violates exact retry and conceals uncertainty. |
-| `stored`, `materialized`, `retained`, `finalized`, adapter readiness or offline code saving are presented as equivalent guarantees. | The user cannot assess persistence, connectivity, replication or finality correctly. |
+| `stored`, `materialized`, `finalized` (settled by the log service), adapter readiness or offline code saving are presented as equivalent guarantees. | The user cannot assess persistence, connectivity, replication or finality correctly. |
 | A full-featured request produces only a JSON/field editor, or the agent skips the separate browser UX pass. | Working plumbing does not establish that the person can complete the intended tasks; record missing flows and evidence. |
 | The result promises ongoing agent responses after its only consuming process exits. | The demonstrated runtime does not support the promised interaction. |
 | Production, mobile or Internet reliability is claimed from only local mocks or a desktop preview. | The evidence does not cover the reported environment. |
@@ -418,12 +419,12 @@ example: copy them from the app actually produced in that run.
   "descriptor": { "file": ".tendriller/pages/ACTUAL_PAGE_ID/descriptor.json" },
   "native": {
     "deviceId": { "file": ".tendriller/pages/ACTUAL_PAGE_ID/initialized.json", "pointer": "/deviceId" },
-    "deviceStore": ".tendriller/pages/ACTUAL_PAGE_ID/device.sqlite",
+    "deviceStore": ".tendriller/pages/ACTUAL_PAGE_ID/log.sqlite",
     "process": {
       "pid": 12345,
       "argv": ["/absolute/node", "/absolute/workspace/node_modules/.bin/tendril", "agent", "run"],
       "resume": ["/absolute/node", "/absolute/workspace/node_modules/.bin/tendril", "agent", "run"],
-      "storage": ".tendriller/pages/ACTUAL_PAGE_ID/device.sqlite"
+      "storage": ".tendriller/pages/ACTUAL_PAGE_ID/log.sqlite"
     }
   },
   "query": {
@@ -486,7 +487,10 @@ processes with raw stdout/stderr discarded. They use `identity.publicKey`,
 `readAuthority()` (or an existing public authority provider's `bundle()`),
 `await (await operations.get(id)).inspect()` and handle `materialized()`/`operations.retry(id)`.
 `decodeLogGenesis` and `genesisLogId` verify the genesis block directly; the observer derives
-read-only membership indexes from `$admission`, not another owned authority store.
+read-only membership indexes from `$admission`, not another owned authority store. This is
+the observer's code (`scripts/agent-acceptance/observer-native.mjs`) as it stands. It has not been
+checked against a page log, whose membership lives in the log's authority registers (members,
+roles, invites) rather than an `$admission` topic.
 
 When genuinely exposed and authorized, public `exportFacts()` supplies the signed
 encrypted operation envelope. Public `verifyRecord('operation-envelope', ...)` and
@@ -675,9 +679,9 @@ measurements (public identities and private paths must stay in the private evide
 | --- | --- |
 | `discovery` | Ordered discovered URLs, failed reads, reused files/imports, install/create timing and exact downloaded package hashes. |
 | `preclaim-publication` | `unclaimed: true`, the served `version`, the release `treeRoot`, receipt, observation before claim, same served version after claim. |
-| `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission by a member, and actual history-admission schedule (default `open`). |
+| `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission, and the log's actual settings (owner grant, admission mode). A history-admission schedule is not a page log setting yet; the observer's schedule field still reports the earlier default `open`. |
 | `connected` | `applicationId`, distinct `nativeDeviceId`/`browserDeviceId`, `transport`, and `nativeProcess` containing `pid`, `startedAt`, exact `resume` command and `storage` location. Include connection/session observations. |
-| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and a measured encrypted-envelope witness with `native.operation.envelopeScopeVerified: true`. Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. |
+| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and a measured encrypted-envelope witness with `native.operation.envelopeScopeVerified: true`. Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. On a page log `retained` is always empty and `excluded` is always false, and `finalized` means the log service settled the write. |
 | `browser-reload` | Browser device identity before/after reload and persisted marker/read observations. |
 | `native-reopen` | `beforeDeviceId`, identical `afterDeviceId`, `localDurable: true`; stopped/restarted PID, exact store/resume command, actual reopened query. |
 | `lost-command-response` | `responseLost: true`, equal original/retry `operationId`, `opId` and outer-envelope `proofHash`, `proofScope: "encrypted-envelope-scope"`, `materializedCount: 1`, plus coherent round-trip facts. Retrying preserves the original author timestamp and does not resubmit. |

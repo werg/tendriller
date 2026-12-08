@@ -241,7 +241,7 @@ await c.reply(pending[0], 'Paused after the current step.');
 ### What is stored where
 
 The `session` topic is one deterministic `chronolog:sqlite` reducer
-(`shared/helpers/session-companion.mjs`, pinned in `$reducers`) with tables for status,
+(`shared/helpers/session-companion.mjs`, bound to its topic on the page's log) with tables for status,
 tasks, key points, events, chart series, artifacts, decisions, structured `data` (64 JSON
 keys up to 16 KiB each), and `item_meta` (`severity`, `file`, or custom JSON metadata on
 points, events, artifacts, and todos). Collections are bounded
@@ -413,23 +413,24 @@ tendril template new board --from notes                 # copy a workspace templ
 tendril page new standup --handle standup-scribe --template session-brief --param title="Daily standup"
 tendril page new --handle auth-pilot --template session --agent-session "$CLAUDE_CODE_SESSION_ID"
 tendril page sync-template --dry-run                    # which instances are behind their template
-tendril page sync-template [--std-modules]              # rebuild, republish, upgrade changed $reducers (and optionally chronolog/* std modules)
+tendril page sync-template [--std-modules]              # rebuild, republish, upgrade changed reducer bindings (and optionally chronolog/* std modules)
 ```
 
-`page new --template` creates the host page, writes the instance, creates the genesis (this
+`page new --template` creates the host page, writes the instance, creates the page's log (this
 agent holds the page keys), builds and publishes in one call, and reports per-step
-`timings`. It accepts the genesis options of `npm run init` (`--authority`,
-`--admission-schedule`, `--seals`, `--signal-policy`, `--min-client-version`, `--owner-grant`).
+`timings`. It accepts the log settings of `npm run init` (`--owner-grant`, `--paranoid`,
+`--authority open`). `--admission-schedule`, `--seals`, `--signal-policy`, `--min-client-version`
+and the other settings the page log does not take yet are refused with `page_setting_unported`.
 A retry resumes the same page. `sync-template` compares each instance's recorded template
 digest with the template's current files; it republishes the UI and, through the running
-agent program, publishes any unsealed `$reducers` import whose CAS hash changed (after a
-QuickJS dry run), skipping topics and pinned imports locked by `$seals` (`blockedBySeals`).
+agent program, publishes any reducer import whose CAS hash changed (after a
+QuickJS dry run).
 Pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard modules to the
 installed Chronolog version. Reducer changes must stay compatible with the data already in
 the page: add columns and actions, never reinterpret existing rows.
 
 Measured on the local release host (Node 22, laptop), `tendril session start` reports
-`timings`: create about 0.4–0.5 s, genesis and initialization 0.7–1 s, build about 0.2 s,
+`timings`: create about 0.4–0.5 s, `init` (creating the page's log) 0.7–1 s, build about 0.2 s,
 and publish 2.5–3.5 s, so 3.3–5.4 s from the command to a published page. Publishing
 dominates: every page uploads its own copy of the bundled runtime and page files (about
 4 MB). The contrib cookbooks `run-a-session-companion-page`, `show-agent-progress`,

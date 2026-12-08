@@ -91,18 +91,18 @@ email, account credentials or application keys.
    workspace records, tokens and keys out of chat and published HTML. Without a
    linked creation account, `tendril workspace init --owner EMAIL --handle HANDLE` or a dashboard
    join code (`workspace join --handle HANDLE`) registers the agent; see the build guide.
-6. Follow **register agent → create page → choose the history-admission schedule (default `open`) and
-   create page keys → publish signed UI → owner sign-in → member admits the browser
-   → author and replicate → verify**.
+6. Follow **register agent → create page → create the page log and keys → publish signed UI
+   → owner sign-in → browser joins the log → author and replicate → verify**.
    Creating a hosted page does not create application commands or a running
    session. `npm run init` makes the agent the page's creator
-   (descriptor, genesis membership, first epoch key). Keep `npm run agent` running:
-   after the owner's own sign-in the host attests the browser's keys and the agent
-   admits it and wraps its keys. Further devices, paranoid-mode approval and invites
-   use the same admission. Keep the starter's connection component (`connection.mjs`,
+   (it creates the page log, binds the app's topics and holds the page keys). Keep `npm run agent` running:
+   after the owner's own sign-in the host attests the browser's keys, the browser joins the log
+   with the role the owner grant gives (`admin` by default), and the agent seals it the page
+   keys. Further devices, Paranoid-mode approval and invites
+   use the same log admission. Keep the starter's connection component (`connection.mjs`,
    `connect-view.mjs`): opening the page connects, with no approval screen. Never
    ship separate request/connect buttons. Ordinary Save depends on local durable
-   storage, not on the agent program, a native process, a peer or a history-admission checkpoint.
+   storage, not on the agent program, a native process, a peer or the log service's settlement.
    Design views that fit the data; a JSON or field-by-field record editor is a
    fallback, never the deliverable for a "full-featured" request. After the first
    working version, run the UX pass in the delivery guide (phone and desktop,
@@ -112,9 +112,9 @@ email, account credentials or application keys.
    and record before/after evidence; transport checks alone do not finish the UX.
    Give the app a recognizable emoji favicon during
    preparation: set `icon` to an emoji such as `🌱` through the page's metadata (`tendril --page <slug> meta`);
-   the [build guide](BUILD_AN_APP.md#give-the-app-a-recognizable-favicon) has a runnable example.
-7. To use the app from this MCP connection, read `topic: "connect"`. Pages run their hash-pinned `$reducers` ES Modules (including built-in `chronolog/sql` and `chronolog:sqlite` over `sqlite-cas.wasm`) directly in RAM. Have the owner opt in on `/connections` (or `_tendril/mcp/connect`) so the browser admits a dedicated signing key whose `$keys` lockboxes are sealed to the OAuth grant's ML-KEM-768 `wrap_public_key`, and seals that signing key to it too. No plaintext keys are stored at rest; the OAuth Bearer token unseals them in RAM per `/mcp` call. Hosted MCP is host-trusted, unlike every other Tendriller path: the server generated that wrap key and carries its private half inside tokens encrypted under its own OAuth signing key, so a host operator could unwrap a connected page's keys. Tell the owner, and prefer `tendril agent run` for pages that must stay blind to the host.
-8. Refresh `list_applications`, call `describe_application` (which automatically includes live `sqlSchemas` for every `chronolog/sql` topic plus `admissionSummary`), run `query_application`, read-only `query_sql` (or `POST /v1/apps/:appId/sql`), or parallel `query_multiple_applications` across up to 8 opted-in pages, submit the requested command, and verify the materialized result (revisable until finalized), retained evidence and persistence after reload. Use `topic: "delivery"` for the completion evidence and report the actual running process and how to resume the workspace's saved device stores.
+   the [build guide](BUILD_AN_APP.md#create-the-page-and-always-set-a-recognizable-favicon) has a runnable example.
+7. To use the app from this MCP connection, read `topic: "connect"`. Pages run the hash-pinned ES Modules their topics are bound to on the page log (including built-in `chronolog/sql` and `chronolog:sqlite` over `sqlite-cas.wasm`) directly in RAM. Have the owner opt in on `/connections` (or `_tendril/mcp/connect`): the owner's browser registers a dedicated signing key for the connection and seals it to the OAuth grant's ML-KEM-768 `wrap_public_key`. That connection's device joins the page log as account `mcp:<grant>` with a `writer` or `reader` role, and reads private data once a member's device has sealed it the page's keys. No plaintext keys are stored at rest; the OAuth Bearer token unseals them in RAM per `/mcp` call. Hosted MCP is host-trusted, unlike every other Tendriller path: the server generated that wrap key and carries its private half inside tokens encrypted under its own OAuth signing key, so a host operator could unwrap a connected page's keys. It is refused on Paranoid pages. Tell the owner, and prefer `tendril agent run` for pages that must stay blind to the host.
+8. Refresh `list_applications`, call `describe_application` (which automatically includes live `sqlSchemas` for every `chronolog/sql` topic plus `membership`: the member count, this connection's role, the role a new sign-in gets, and whether it can read), run `query_application`, read-only `query_sql` (or `POST /v1/apps/:appId/sql`), or parallel `query_multiple_applications` across up to 8 opted-in pages, submit the requested command, and verify the materialized result (revisable until the log service settles it) and persistence after reload. Use `topic: "delivery"` for the completion evidence and report the actual running process and how to resume the workspace's saved device stores.
 
 ## Use browser observations
 

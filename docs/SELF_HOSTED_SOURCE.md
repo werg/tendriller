@@ -1,6 +1,6 @@
 # Self-hosted Tendril source
 
-Any Tendril — private or public — can keep its own Git source repository (`chronolog/source:sourceRepo`), making it **self-hosted, inspectable, and editable from any agent or browser** without the original workspace folder. The `source` topic is bound by the first write (or `tendril source init`, an administrator's `$reducers` update), so pages without source never load SQLite; once bound, every replica of the page loads `sqlite-cas.wasm`.
+Any Tendril — private or public — can keep its own Git source repository (`chronolog/source:sourceRepo`), making it **self-hosted, inspectable, and editable from any agent or browser** without the original workspace folder. Every new page log has a `source` topic in its default domain (public on a public page, under the page key on a private one). It is bound to `chronolog/source` on the log by the first push (or `tendril source init`) from a device that may `bind`, so pages without source never load SQLite; once bound, every replica of the page loads `sqlite-cas.wasm`. A log created before this has no `source` topic and answers `source_unavailable`.
 
 ## 1. The minimal self-hosted Tendril (`tendril.json` + `@tendriller/kit`)
 
@@ -8,7 +8,7 @@ Promote shared UI, worker, media, and build helpers into bare imports from `@ten
 
 ```text
 tendril.json   # name, entry, reducers, starter metadata
-domain.mjs     # Chronolog reducer pinned in $reducers
+domain.mjs     # Chronolog reducer, bound to a topic on the page log
 page.mjs       # Browser UI importing from '@tendriller/kit'
 index.html     # Page shell (worker.mjs is generated automatically if omitted)
 README.md      # Human & agent instructions
@@ -41,9 +41,10 @@ repository. The CLI, `git-remote-tendril`, hosted and local MCP and the browser 
   (`chronolog:sqlite`): `commits` (the exact Git commit object, whose SHA-1 the reducer recomputes
   from its bytes), `parents`, `refs`, `requests` and `settings`. Trees and files never enter the log:
   every directory is one `session.content` blob (`chronolog-source-tree/v1`) and every file one blob.
-  Public pages store public blobs; each pushed commit names its new blobs through one linking CAS
-  node, so host sync carries them to the host's CAS mirror with the push. Private pages store
-  convergent-encrypted content, so the blind host sees no filename and no byte.
+  Public pages store public blobs and private pages store private content under the page key
+  (`content.put`); there is no linking CAS node, and the content reaches the log service on the
+  device's next sync. The host holds only ciphertext on a private page, so it sees no filename and
+  no byte.
 - **Lossless Git.** Commits and annotated tags travel as raw Git objects, so signatures (`gpgsig`),
   `mergetag`, taggers, and any other header round-trip with the exact same Git SHA-1. Readers verify
   every directory against its Git tree SHA and every file against its Git blob SHA, so a peer or
@@ -66,10 +67,9 @@ repository. The CLI, `git-remote-tendril`, hosted and local MCP and the browser 
   refuse `.env*` (except `.env.example`/`.env.sample`/`.env.template`), `.tendriller/`,
   `node_modules/`, `wrap-key.json`, `*.pem` and `*.key` unless `allowUnignored` is set; review the
   diff for credentials stored under ordinary filenames.
-- **Authorization.** Pushing to shared/default branches requires `publisher` or `administrator`;
-  `force` on the default branch requires `administrator`. Branches configured in `$publications` may
-  grant branch-scoped write/publish rights to a specific participant key, capability scope
-  (`scope:branch:<name>`), or host-attested `owner.accountId`.
+- **Authorization.** Pushing requires the module's `publisher`, which the log answers for whoever
+  holds `bind` (owners and admins); `force` on the default branch requires `administrator`. There
+  are no branch-scoped write rights: the log's `bind` capability decides who pushes and publishes.
 - **Derivation input.** Each commit exposes `treeHash` (`cas:sha256-…` of its root tree), the
   input a build derivation names for the release built from that commit.
 
@@ -89,14 +89,12 @@ git push --force-with-lease origin add-tags    # atomic CAS lease check
 git push origin --tags                         # lossless lightweight + annotated tags
 git push origin --delete add-tags              # delete remote branch
 
-# Zero-setup read-only clone of any public openRead page (no workspace or daemon needed):
-git clone tendril::https://abc.pages.tendriller.dev/ ./public-copy
-
 tendril source status|refs|tree|log|diff notes   # inspect, paginated with --cursor/--limit
 tendril source read notes page.mjs --ref add-tags
 tendril source publish notes --ref add-tags --branch add-tags --message "Release tag filtering"
 ```
 
+- **Pages outside the workspace:** `git clone tendril::<url>` of a page that is not one of your workspace's pages fails with `public_read_unported`: reading a page anonymously is not on the page log yet. Fork the page (`tendril page fork`) or ask its owner to grant this agent, then clone from the workspace.
 - **Works outside the workspace:** Cloning or running `tendril source checkout` records `tendril.workspace` in the clone's local `.git/config`, so subsequent `git pull`, `git fetch`, and `git push` commands from `/tmp/...` or any other folder find the workspace automatically.
 - **Commit-based publishing:** `tendril source publish <slug>` builds directly from the verified Git commit in `source` (and refuses dirty checkouts unless `--from-dir` is explicitly passed), ensuring the published `treeRoot` matches a committed SHA.
 - **Conflict recovery:** If another device's push to the same branch is ordered first, your commits stay under `refs/conflicts/<branch>/<opId>`. Clones and checkouts automatically configure `+refs/conflicts/*:refs/remotes/origin/conflicts/*`, so `git fetch` brings conflict refs right into `origin/conflicts/<branch>/<opId>` for `git merge` or `git cherry-pick`.
@@ -105,11 +103,12 @@ tendril source publish notes --ref add-tags --branch add-tags --message "Release
 
 > **On the page log** (every new page), a release does not name a derivation yet: `source publish`
 > builds and publishes the commit, and `source_publication` reports the served tree with
-> `reason: 'no_derivation'` and `drift: null`. What follows describes the provenance that
-> returns once derivations are on the log.
+> `reason: 'no_derivation'` and `drift: null`. `tendril derive` and `tendril builders` answer
+> `session_command_unported`. What follows describes the provenance that returns once derivations
+> and builder claims are on the log.
 
 `tendril source publish` builds the release from the commit it just pushed and publishes it with
-that build's derivation and this agent's signed `publication` claim (`$publications`
+that build's derivation and this agent's signed `publication` claim (a release's
 `{ treeRoot, derivation, claim }`, see Chronolog `docs/DERIVATIONS.md`):
 
 - **Pinned, re-derivable builds** (`verifiable: true`, `profile: 'wasi-cas-v1'`). A declarative
@@ -151,7 +150,10 @@ In code: `createSourceRepo(session).derivation({ ref, fn, params, inputs })` and
   real HTTPS URL with `remote.upstream.vcs = tendril` (added by `tendril source checkout` /
   `tendril source remotes` when the page is a fork; `tendril::https://...` also works anywhere on
   the command line). A remote URL resolves to a page of your workspace (including pages granted to
-  your agent), or opens a public `openRead` page read-only with zero setup.
+  your agent). A page outside the workspace fails with `public_read_unported` until anonymous
+  public read is on the page log. A Tendril page as an `upstream` fails the same way
+  (`UPSTREAM_TENDRIL_UNPORTED`, `UPSTREAM_CAS_UNPORTED`); a pinned home-bundle manifest upstream
+  still works.
 
 ### Two-way GitHub mirroring
 
@@ -165,11 +167,11 @@ Fast-forward only and never forced (divergent histories fail cleanly with `non_f
 
 A single Tendril page can publish **multiple built UIs from different Git branches over the exact same Chronolog state**: each branch's release (`release`), its read rule (`branch_policy`) and the participant routes (`route`) are page log authority facts.
 
-- **Addressable branch URLs:** Every published branch is addressable at `P~<branch>/` (where `P` is `/` or `/s/<key>/`; `P~<branch>` without a trailing slash redirects `302` to `P~<branch>/`). Top-level paths starting with `_tendril`, `_publications`, or `~` are reserved across the build, contract, and `$publications` reducer. `window.tendril.identity.base` remains anchored at `P`, while `window.tendril.identity.branch` (`sessionBranch()` / `mountBranchSwitcher` in `@tendriller/kit`) exposes `{ id, base, defaultBranch, isPersonal, readable }`.
-- **Automatic per-participant default routing at root `P` (the page log's `route` facts):** Opening root `P` resolves the signed-in viewer's branch deterministically from the page log's routes (`resolveBranchForPrincipal`, zero PII on the public log — bindings use opaque IDs, and zero host-side permission/route tables):
+- **Addressable branch URLs:** Every published branch is addressable at `P~<branch>/` (where `P` is `/` or `/s/<key>/`; `P~<branch>` without a trailing slash redirects `302` to `P~<branch>/`). Top-level paths starting with `_tendril`, `_publications`, or `~` are reserved across the build and the contract. `window.tendril.identity.base` remains anchored at `P`, while `window.tendril.identity.branch` (`sessionBranch()` / `mountBranchSwitcher` in `@tendriller/kit`) exposes `{ id, base, defaultBranch, isPersonal, readable }`.
+- **Automatic per-participant default routing at root `P` (the page log's `route` facts):** Opening root `P` resolves the signed-in viewer's branch deterministically from the page log's routes (`resolveBranchForPrincipal`; the host builds its branch view from the log's registers rather than from tables of its own):
   1. `route['account:<accountId>']`
   2. `route['pk:<3904-hex>']` (for any attested device/agent key of the viewer)
-  3. `route['invite:<32-hex-inviteId>']` (for any signed `$admission` invite redeemed by the viewer)
+  3. `route['invite:<inviteId>']` (for any log invite the viewer came through)
   4. `route['link:<linkId>']`
   5. Personal branch whose `policy.kind === 'personal'` and `policy.owner.accountId` matches the viewer
   6. The `default` route (the page's default branch, `main` unless set)
@@ -182,20 +184,20 @@ A single Tendril page can publish **multiple built UIs from different Git branch
      git push origin supervisor
      tendril source publish <slug> --ref supervisor --branch supervisor --publication public
      ```
-  2. Issue a signed email invite routed on-log to `supervisor` (email is HMAC-hashed in `$admission`, `routes['invite:<inviteId>'] = 'supervisor'` is signed in `$publications` — zero PII and zero host-only permission tables — and the running agent auto-admits their device on first sign-in with no manual approval):
+  2. Issue an email invite routed on-log to `supervisor` (the invite is a fact on the log and the host keeps only the email binding, so the address is never written to the log; `route['invite:<inviteId>'] = 'supervisor'` is a signed `route` fact on the log; the invitee's device joins by redeeming the invite on the log):
      ```sh
      tendril page invite <slug> --email boss@acme.com --role writer --branch supervisor
      # Returns { inviteId, branch: "supervisor", readLinkToken: "invite:<inviteId>", link }
      ```
-  3. *(Optional, for a private/hidden branch restricted from other guests on the same page)* Lock the branch to the pre-redemption invite token before they even create an account:
+  3. *(Optional, for a private/hidden branch restricted from other guests on the same page)* Lock the branch to the pre-redemption invite token before they even create an account (or pass `--restricted --hidden` to `page invite --branch` to route the invite and restrict the branch in one fact):
      ```sh
      tendril source branch-policy <slug> supervisor --kind shared --read restricted --read-links invite:<inviteId> --hidden
      ```
-  4. Send `link` (`/invite/<page>/<inviteId>#invite=...`) to `boss@acme.com`. When they open it and sign in (or sign up) with `boss@acme.com`, the host verifies their email against `$admission`, records the invite redemption, auto-admits their browser into the Chronolog log, and **root `P` opens straight into their prepared `supervisor` UI** backed by live shared data.
-- **Branch-level access controls (single source of truth in `$publications`):**
-  - **Write/publish ACL (enforced on-log by `$publications` and `chronolog/source` via Chronolog's shared `branchWriteAllowed`):** `admins`, `publishers`, or `restricted` (by explicit `keys`, `$admission` capability `scopes`, or host-attested `owner.accountId`; always requires active `writer` status so removed/demoted keys grant nothing). A participant or personal agent who is only a `writer` (not a global `publisher`) can still push and publish to their own personal branch while being denied writes to `main`.
-  - **Read ACL (defined and queried in `$publications` via `canRead` / `evaluateBranchRead`; enforced by the blind host on `P~<branch>/`, `_publications/<v>/`, `_tendril/info`, `_tendril/publication-ready`, `peers/publication`, `_tendril/cas/*`, and `_tendril/trees/*`):** `all`, `members`, or `restricted` (`accounts`, `links` — including pre-redemption `invite:<inviteId>` tokens — `keys`, `groups`), with optional `hidden: true` (returns `404` instead of `403` to hide branch existence from unauthorized viewers). Administrators and the page owner can always read every branch.
-  - **Org-group reads (`read.groups`, e.g. `github-team:acme/eng`, `github-org:acme`, `google-domain:acme.com`):** a viewer's groups come only from the host attestation recorded on its `$admission` member (`attested.attestation.payload.groups`), which the host signs from the account's verified org memberships (GitHub org/team sync and webhooks, Google Workspace `hd`), limited to the groups this page's signed policies name, so no other membership reaches the public log. Nothing a viewer, a query or an op says counts as a group. When membership changes, or a policy starts or stops naming a group (a new `read.groups` covers existing members without re-admission), the host signs a newer attestation and an online administrator (browser or `tendril agent run`) submits it as `$admission` `refreshAttestation`; the read follows on that op. **Staleness window:** a GitHub webhook or Google sign-in takes effect as soon as an administrator is online (seconds); a change seen only by the next GitHub org sync (sign-in or **Sync GitHub Orgs & Teams**, cached 30 minutes) waits for that sync. Until the refresh lands, the member keeps the groups of its recorded attestation, so restrict data, not only UI code, with key groups when a departure must be immediate.
+  4. Send `link` (`/invite/<page>/<inviteId>#invite=...`) to `boss@acme.com`. When they open it and sign in (or sign up) with `boss@acme.com`, the host checks the invite token, its uses and expiry, and their email against the page log, their browser redeems the invite on the log (`admission.redeem`), and **root `P` opens straight into their prepared `supervisor` UI** backed by live shared data.
+- **Branch-level access controls (single source of truth in the page log's `release`, `route` and `branch_policy` registers):**
+  - **Write/publish:** the log's `bind` capability (owners and admins) decides who publishes any branch. Branch write policies (`--write`, `--write-keys`, `--write-scopes`) and branch labels and descriptions are not kept; a write rule other than the default is refused with `branch_write_policy_unported`.
+  - **Read ACL (the log's `branch_policy` register, set by an administrator and decided by Chronolog's `evaluateBranchRead`; the page host serves a branch through it on `P`, `P~<branch>/`, pinned assets, the publication watch and page info):** `all`, `members`, or `restricted` (`accounts`, `links` — including pre-redemption `invite:<inviteId>` tokens — `keys`, `groups`), with optional `hidden: true` (returns `404` instead of `403` to hide branch existence from unauthorized viewers). Administrators and the page owner can always read every branch.
+  - **Org-group rules (e.g. `github-team:acme/eng`, `github-org:acme`, `google-domain:acme.com`):** an administrator sets them on the log (`org_group_role`; `app.setOrgGroupRole`, which `tendril page group` does not reach yet): a member of a ruled group joins with the rule's role. The host names the account's verified org memberships (GitHub org/team sync and webhooks, Google Workspace `hd`) in its join attestation (`POST _tendril/log/attest`) and mirrors the rules into its access checks as the log settles them. When an account leaves a group, the host signs a departure and asks administrators (browser or `tendril agent run`) to remove the account's devices. **Staleness window:** a GitHub webhook or Google sign-in takes effect as soon as an administrator is online (seconds); a change seen only by the next GitHub org sync (sign-in or **Sync GitHub Orgs & Teams**, cached 30 minutes) waits for that sync. Restrict data, not only UI code, with key groups when a departure must be immediate.
   - **Branch retention & offline SW:** Version GC preserves every active branch head (never evicting another branch's live version), live branch updates notify only tabs watching that branch, and the Service Worker caches visited branches per branch (`latestByBranch`) for full offline reloads.
 
 ### When to use Published Branch Views vs. Confidential Encrypted Branches vs. Facets vs. Page Forks
@@ -203,20 +205,20 @@ A single Tendril page can publish **multiple built UIs from different Git branch
 | Situation | Recommended pattern |
 | --- | --- |
 | Small role-specific tabs inside one shared codebase | **Single branch + Facets** (`facets.json` / `?view=`) |
-| Distinct UIs over the **same** Chronolog state where server-evaluated read ACLs (`P~<branch>/`) suffice | **Published Branch Views** (`P~<branch>/` + participant routing + `$publications` branch ACLs) |
-| Private page where the **app HTML/JS/CSS, reducers, schemas, private params, or branch names/UIs themselves must stay hidden from the blind host** | **Private releases + Confidential Branches** (`chronolog.reducers.<group>` + `chronolog.publications.<group>`, ciphertext retained via `$publications` retain, client-side `#~<branch>`) |
+| Distinct UIs over the **same** Chronolog state where server-evaluated read ACLs (`P~<branch>/`) suffice | **Published Branch Views** (`P~<branch>/` + participant routing + branch read rules) |
+| Private page where the **app HTML/JS/CSS, private params, or branch names/UIs themselves must stay hidden from the host** | **Private releases + Confidential Branches** (encrypted release records under a key group, ciphertext on the log service, client-side `#~<branch>`) |
 | Distinct UIs **and** subsets of the underlying data must be hidden from other participants | **Confidential Encrypted Branches bound to Chronolog Key Groups** (`tendril source publish --group <groupId> --branch <name>`) + `privateGroups` / SQL RLS |
 | Participants need independent, diverging application state (sandboxes, personal copies of a starter) | **Page Forks** (`tendril page fork` / `mountPublicStarterBar`) |
 
 ### Private releases & Confidential Branches
 
-On private pages (`privateLog: true`), application reducers, schemas, and `source` bindings live in encrypted per-group `chronolog.reducers.<group>` (never in public `$reducers`), and you can publish a **two-layer encrypted UI**:
+On private pages (`privateLog: true`), application data and the `source` topic are under the page's key group. Topic bindings are facts on the log's authority and reducer modules are public content on the log (private-label modules are not on the page log yet), so reducer code is not hidden. You can publish a **two-layer encrypted UI**:
 
 Source publishes of standard bundled builds default to encrypted on private logs. To create a host-routed `P~<branch>/` view, set `publication: 'public'` in the build declaration or use `tendril source publish --publication public`. The Git push option uses the commit's publication declaration.
 
-- **Public layer (`$publications`):** Generic preloaded boot shell (`index.html`, `shell.mjs`), generic Worker (`worker.mjs` + QuickJS/SQLite WASM with **zero** `domain.mjs` / schemas), and preloaded shared runtime chunks (`@tendriller/kit`, `@chronolog/peer-session/browser`, `@tendriller/core/browser-owner`, plus optional `sharedDependencies`). Optionally add opt-in `publicBranding` (`{ title, icon, themeColor }`) and `publicAssets` (such as PWA icons/manifests); in **Paranoid Mode**, `publicBranding` and `publicDependencies` are forced off automatically.
+- **Public layer (the log's public `release`):** Generic preloaded boot shell (`index.html`, `shell.mjs`), generic Worker (`worker.mjs` + QuickJS/SQLite WASM with **zero** `domain.mjs` / schemas), and preloaded shared runtime chunks (`@tendriller/kit`, `@chronolog/peer-session/browser`, `@tendriller/core/browser-owner`, plus optional `sharedDependencies`). Optionally add opt-in `publicBranding` (`{ title, icon, themeColor }`) and `publicAssets` (such as PWA icons/manifests); in **Paranoid Mode**, `publicBranding` and `publicDependencies` are forced off automatically.
 - **Private release (encrypted `tendriller.releases[.<domain>]` topic):** `app.html`, compact `app.mjs` (externalizing shared chunks via `<script type="importmap">` and auto-registering `domain.definition`), private CSS and private template `params`, each stored as the key group's private content on the page log (sealed under the group's epoch key, `content.put(..., { visibility: 'private', group })`, published as ciphertext CAS nodes). The release record (entry, CSS, params, tree root and each file's content reference) lives in the group's encrypted releases topic (program `tendriller/releases`, administrators only); the log keeps the ciphertext as long as the log keeps it. Members list and open releases through the `privatePub.list|open|readFile` owner extensions and decrypt inside the browser Worker (epoch keys never touch the main thread). Files over 512 KiB load lazily.
-- **Cryptographic branch confidentiality:** Publish a branch to a restricted Chronolog Key Group (`--group <groupId>`) without leaking the branch name or assets into public `$publications`:
+- **Cryptographic branch confidentiality:** Publish a branch to a restricted Chronolog Key Group (`--group <groupId>`) without leaking the branch name or assets into the log's public releases:
 
 ```js
 // build.mjs
@@ -242,7 +244,7 @@ tendril source publish <slug> --branch ops --group <owner-group-id> --publicatio
 # Switch confidential branches locally via fragment (never sent to the host): https://<page>/#~ops
 ```
 
-Manage public `$publications` branches and policies from the CLI:
+Manage published branches, their read policies and routes (the log's `release`, `branch_policy` and `route` registers) from the CLI:
 
 ```sh
 tendril source branches <slug>
@@ -264,21 +266,23 @@ surface:
 | Tool | Purpose |
 | --- | --- |
 | `source_refs` | Branches, tags and `refs/conflicts/*`, paginated |
-| `source_branches` | Combined view of Git branches and published `$publications` branches, policies, and routes |
+| `source_branches` | Combined view of Git branches and the log's published branches, read policies, and routes |
 | `source_tree` | Files (path, mode, Git blob SHA, size) at `ref`, paginated |
 | `source_read` | One verified file at `ref` (UTF-8, or base64 for binary) |
 | `source_log` | Commit history from `ref`, newest first, paginated |
 | `source_diff` | Paths added, modified or deleted between `base` (default the first parent) and `head` |
-| `source_publication` | A branch's served release source tree (from its signed derivation) and `drift` against `ref` |
+| `source_publication` | A branch's served release source tree and `drift` against `ref`; a release on the page log names no derivation yet, so it reports `reason: 'no_derivation'` and `drift: null` |
 | `source_commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
 | `source_delete_ref` | Delete a branch, tag, or resolved conflict ref |
 | `source_default_branch` | Read or change the repository's default branch |
 | `source_branch_policy` | Set a published branch's read policy, including `read.groups` |
 | `source_route` | Route `account:` / `pk:` / `invite:` / `link:` targets to a branch at the page address, or clear the route |
 
-On private pages the trees and files are encrypted content held by the page's devices. Use the
-local tools there (`tendril mcp-stdio`, `tendril source`, `git-remote-tendril`); hosted MCP answers
-`source_private_unavailable`, because a RAM-only participant can neither fetch nor keep those bytes.
+On private pages the trees and files are private content under the page key. Hosted MCP serves
+the `source_*` tools over its log session: it reads private source once the page's keys have been
+sealed to its account, never binds the `source` topic itself, and pushes only where the log lets
+its account publish (`bind`). Until then, or to initialize the repository, use the local tools
+(`tendril mcp-stdio`, `tendril source`, `git-remote-tendril`).
 
 ## 6. Public starters and temporary forks
 
@@ -296,9 +300,10 @@ verified reachable Git objects and refs, rebuilds the destination source index
 under its own content keys, and preserves Git SHAs. Retried source initialization
 reuses the retained import operation identities. Larger repositories beyond the
 bounded handoff use a separate Git export/import; see [page forks](PAGE_FORKS.md).
-Further source changes use the fork's Git remotes. Following parent application updates
-keeps the destination log unencrypted and requires a peer to deliver future
-parent operations. With **Try with agent**, the closed page expires after 24
+Further source changes use the fork's Git remotes. A copy of a page with a public log can
+keep following its parent: a browser copy reads the parent's public page log, and
+`tendril page follow` takes the parent's later commands in an agent workspace. A private
+page's copies are independent. With **Try with agent**, the closed page expires after 24
 hours unless the owner uses **Keep this Tendril** to make it resident. The
 service's `/fork` confirmation also offers a standalone copy of the published
 app files.
@@ -306,6 +311,6 @@ app files.
 
 ## Portable application blueprints
 
-To share the executable application without its data, use `tendril blueprint export page-blueprint.json` or `exportPageBlueprint(session)` from `@tendriller/core/blueprint`. A v2 blueprint contains the exact selected application and interpretation programs, their dependency graph, runtime and execution limits, and optional empty SQL schemas with RLS policies. Hidden programs require an explicit choice: the Forks and branches panel has an unchecked **Include private source and configuration** option; the CLI accepts `--include-private-programs`, and the SDK accepts `includePrivatePrograms: true`. That choice shares source/configuration, which can contain secrets, while retaining their private placement in an imported page. Review the file before sharing it. `createGenesisFromBlueprint` and browser-first import validate the same canonical bytes and preserve the interpreter's module, named export, and configuration. Private custom interpretation runs independently inside each authorized application scope; public control and blind-host replay remain isolated from private facts. The importer preserves the chosen privacy.
+To share the application's shape without its data, use `tendril --page <slug> blueprint export page-blueprint.json`. It writes `tendriller-log-blueprint/v1`: the application definition, the page log's domains and each topic's binding (module, export and imports). It holds no application rows, history or keys. Review the file before sharing it. Importing a blueprint into a new page log is not available yet, and the `@tendriller/core/blueprint` API (`exportPageBlueprint`, `createGenesisFromBlueprint`) is gone. To start a new page from this one, copy it: see [page forks](PAGE_FORKS.md).
 
-The blueprint is distinct from a Git source export: it contains the code needed to execute the page, while the self-hosted repository retains the files, commits, and provenance used to develop it. Neither blueprint export nor a clean page fork copies application rows or encryption keys.
+The blueprint is distinct from a Git source export: it names the programs the page's topics are bound to, while the self-hosted repository retains the files, commits, and provenance used to develop it. Neither blueprint export nor a clean page fork copies application rows or encryption keys.

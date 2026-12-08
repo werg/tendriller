@@ -186,7 +186,7 @@ The starter's `consumers/request-worker.mjs` attaches to an already declared
 request-pattern application and runs the real handler with worker-owned presence,
 durable receipt/answer inputs and a scoped handled checkpoint. Start it with
 `--echo` for a harmless receipt/answer check or `--handler` for an implemented
-application handler; see the [runnable consumer](AGENT_REQUESTS.md#run-a-supervised-consumer-with-a-handled-checkpoint).
+application handler; see the [runnable consumer](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint).
 `shared/helpers/agent-consumer.mjs` exposes `consumeNativeEvents` and
 `openConsumerCheckpoint` for adapting the same pattern. Its adapter performs the
 reset above: on `EVENT_CURSOR_STALE` it derives the topic's events again from the
