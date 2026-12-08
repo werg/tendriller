@@ -29,11 +29,18 @@ mode keeps none of what follows.
    access directory, and hands it to that page origin only. The page's Worker opens the keys sealed
    to the keyring. Home's inbox key never leaves Home; each page only ever sees its own secret.
 
-## Not yet
-
-5. **Invites carry keys.** Creating an invite would admit a reader keyring derived from the invite's
-   secret (the link fragment, never sent to the host), so an invitee opens the page with nobody
-   online; their own Home would then keep that secret.
+5. **Invites carry keys.** An invite link's fragment holds the invite's token, which browsers never
+   send to the host. A device that creates an invite on a private page and holds the current key of
+   every group it belongs to also admits a reader keyring `keyring:invite:<inviteId>`, whose keys
+   derive from the token (HKDF `tendriller/invite-keyring/v1` over the log id, then the keyring
+   chain), with its wrap key in the same fact (`member_wrap_key`), and seals it every epoch
+   (`session/log-invite-keyring.mjs`). The invitee's device joins with the invite, derives the same
+   keyring and adopts the keys (`admission.redeem`): nobody else need be online. The keyring is a
+   reader, so it carries the groups a reader holds; a group declared for writers or owners only still
+   waits for an online member. It retires (rotating the keys) when the invite is withdrawn, and when
+   any administrator device opens the page after the invite expired or was used up. Until then
+   whoever holds the link reads what is sealed to it: the link is the key. An invite made by a device
+   without the keys (hosted MCP) carries none (`carriesKeys: false`).
 
 ## Trust
 

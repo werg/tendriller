@@ -14,6 +14,7 @@ import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
 import { deviceLogIdentity, openLogPage, watchAccountRoles } from '../../session/log-page.mjs';
 import { forkExtensions, openForkSeed } from '../../session/log-forks.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
+import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
 import { HOME_INBOX_ENTRY, homeExtensions } from '../../session/log-home.mjs';
 import { privateReleaseExtensions, releasesTopic } from '../../session/private-publication.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
@@ -384,6 +385,70 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   await phone.app.close();
 });
 
+test('an invite link carries the page keys: a visitor opens a private page with nobody else online; the keyring retires with the invite', { timeout: 180_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const open = (account, store = new MemoryBytesStore()) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const ownerStore = new MemoryBytesStore();
+  const first = await open('acct:owner', ownerStore);
+  const owner = admissionExtensions(first.app);
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the invite' } })).finalized();
+  const invite = await owner.methods['admission.invite']({ role: 'writer', binding: { kind: 'open' } });
+  assert.equal(invite.carriesKeys, true);
+  const made = await owner.methods['admission.state']();
+  assert.equal(made.invites.find(i => i.inviteId === invite.inviteId)?.carriesKeys, true);
+  const keyring = made.members.find(m => m.accountId === `keyring:invite:${invite.inviteId}`);
+  assert.equal(keyring?.label, 'Invite link');
+  assert.equal(keyring?.writer, false, 'The invite keyring only reads');
+  assert.deepEqual(made.notices, [], 'An invite keyring is not announced as a new passkey');
+  // A rotation after the invite: the keyring gets the new epoch like any member
+  const guest = await open('acct:guest');
+  await first.app.sync();
+  await owner.methods['admission.remove'](guest.app.publicKeyHex);
+  await guest.app.close();
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'after a rotation' } })).finalized();
+  await first.app.close(); // nobody who holds a key is online
+
+  // A visitor without an account opens the link: joins with the invite and opens the keys it carries
+  const visitor = await open(null);
+  const theirs = admissionExtensions(visitor.app, { onJoined: visitor.bindTopics });
+  await assert.rejects(theirs.methods['admission.redeem']('invite=nope'), { code: 'ADMISSION_INVITE_MALFORMED' });
+  const joined = await theirs.methods['admission.redeem'](invite.fragment);
+  assert.equal(joined.phase, 'admitted');
+  assert.equal(joined.waitingForKeys, false, 'The link opened the page keys');
+  assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['before the invite', 'after a rotation']);
+  await (await visitor.app.write('notes', 'add', { command: 'add', arguments: { text: 'from the visitor' } })).finalized();
+  assert.deepEqual(joined.keyrings.filter(k => k.scope === 'invite').length, 1);
+  assert.equal(joined.keyringUnlock, false, 'An invite keyring is no passkey to offer');
+
+  // The owner's device comes back: the used-up invite's keyring retires (rotating the keys), and the
+  // visitor, a member now, gets the new epoch from the owner
+  const again = await open('acct:owner', ownerStore);
+  const ownerAgain = admissionExtensions(again.app);
+  const after = await ownerAgain.methods['admission.state']();
+  assert.equal(after.members.some(m => m.accountId?.startsWith('keyring:invite:')), false, 'The used-up invite no longer carries keys');
+  assert.equal(after.invites.find(i => i.inviteId === invite.inviteId)?.carriesKeys, false);
+  await again.app.sync();
+  await (await again.app.write('notes', 'add', { command: 'add', arguments: { text: 'after the keyring left' } })).finalized();
+  await visitor.app.sync();
+  assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['before the invite', 'after a rotation', 'from the visitor', 'after the keyring left']);
+
+  // Withdrawing an invite withdraws its keyring; an expired one retires on the next open
+  const withdrawn = await ownerAgain.methods['admission.invite']({ role: 'reader', binding: { kind: 'public', max: 5 } });
+  assert.equal(withdrawn.carriesKeys, true);
+  const revoked = await ownerAgain.methods['admission.revokeInvite'](withdrawn.inviteId);
+  assert.equal(revoked.members.some(m => m.accountId === `keyring:invite:${withdrawn.inviteId}`), false);
+  const expiring = await ownerAgain.methods['admission.invite']({ role: 'reader', expiresInMs: 60_000 });
+  assert.equal(expiring.carriesKeys, true);
+  assert.deepEqual(await retireInviteKeyrings(again.app), [], 'A live invite keeps its keyring');
+  assert.equal((await retireInviteKeyrings(again.app, { now: Date.now() + 120_000 })).length, 1);
+
+  // A paranoid page has no keyrings: its invites carry no keys
+  await ownerAgain.methods['admission.paranoid'](true);
+  assert.equal((await ownerAgain.methods['admission.invite']({ role: 'reader' })).carriesKeys, false);
+  for (const s of [again, visitor]) await s.app.close();
+});
+
 test('Home recovery: a code kept with the account opens Home and its owner-only group on a new device with nobody online', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const sqliteDriver = await createSqliteCasDriver();
@@ -432,6 +497,46 @@ test('Home recovery: a code kept with the account opens Home and its owner-only 
   assert.equal((await admissionExtensions(phone.app).methods['admission.state']()).homeRecoveryEnabled, false);
   assert.equal(copies.size, 0);
   await phone.app.close();
+});
+
+test('Home recovery on an approval-required Home: the private code approves its own new device and opens Home with nobody online', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const homeImports = { ...imports, 'app/vault': imports['app/notes'] };
+  const homeTopics = { ...topics, vault: { module: 'app/vault', initialState: [] } };
+  const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['vault'] } };
+  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: homeImports, topics: homeTopics, groups, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const backup = async input => { if (!input) return { accountStorage: false, passkeyStorage: false }; throw Error(`unexpected ${input.action}`); };
+  const first = await open();
+  const admission = admissionExtensions(first.app);
+  await admission.methods['admission.paranoid'](true);
+  const home = homeExtensions(first.app, { identity: first.identity, backup });
+  await (await first.app.write('vault', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
+  const code = '7a'.repeat(32);
+  await assert.rejects(home.methods['homeRecovery.enable'](code, { hosted: true }), { code: 'HOME_RECOVERY_PRIVATE_ONLY' });
+  await home.methods['homeRecovery.enable']('7b'.repeat(32), {});
+  await home.methods['homeRecovery.enable'](code, {}); // replaces the earlier code
+  const kit = (await admission.methods['admission.state']()).members.filter(m => m.accountId === 'keyring:recovery');
+  assert.equal(kit.length, 1);
+  assert.equal(kit[0].administrator, true, 'The code may approve devices');
+  await first.app.close(); // nobody who holds a key is online
+
+  // A new device of the account waits for approval; the code approves it and opens Home
+  const phone = await open();
+  assert.equal(phone.app.isMember(), false);
+  assert.equal((await admissionExtensions(phone.app).methods['admission.state']()).phase, 'waiting-approval');
+  const mine = homeExtensions(phone.app, { identity: phone.identity, backup });
+  await assert.rejects(mine.methods['homeRecovery.open']('7b'.repeat(32)), { code: 'HOME_RECOVERY_CODE_STALE' });
+  const recovered = await mine.methods['homeRecovery.open'](code);
+  assert.equal(recovered.recovered, true);
+  assert.equal(phone.app.isMember(), true);
+  assert.ok(phone.app.can('admin'), 'The owner account device joins with its role');
+  assert.deepEqual(phone.app.topic('vault').map(n => n.text), ['bank login']);
+  await (await phone.app.write('vault', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
+  // Another account's device on the same Home is not the code's to approve
+  const stranger = await open('acct:guest');
+  await assert.rejects(homeExtensions(stranger.app, { identity: stranger.identity, backup }).methods['homeRecovery.open'](code), { code: 'HOME_RECOVERY_APPROVAL' });
+  for (const s of [phone, stranger]) await s.app.close();
 });
 
 test('the Home template on the log: the owner links a page and prepares its access entry; an agent reads the directory, never the access group', { timeout: 120_000 }, async () => {

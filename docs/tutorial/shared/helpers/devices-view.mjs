@@ -370,7 +370,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         if (await ask(revoke, { message: 'Revoke this invite? The link stops working.', yes: 'Revoke', action: 'revoke' })) void call('admission.revokeInvite', item.inviteId).catch(() => {});
       }, { className: 'ds-btn ghost sm', dataset: { action: 'revoke' } }) : null;
       return element('li', { dataset: { state: stateWord } }, icon(item.binding.kind === 'email' ? 'user' : 'link'),
-        element('span', {}, who, element('small', { textContent: `${item.role === 'admin' ? 'Administrator' : item.role === 'writer' ? 'Can edit' : 'Can read'} · used ${item.redemptions}${item.maxUses ? ` of ${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `until ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}` })),
+        element('span', {}, who, element('small', { textContent: `${item.role === 'admin' ? 'Administrator' : item.role === 'writer' ? 'Can edit' : 'Can read'} · used ${item.redemptions}${item.maxUses ? ` of ${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `until ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}${item.carriesKeys && stateWord === 'active' ? ' · opens with nobody online' : ''}` })),
         revoke);
     });
   }
@@ -615,7 +615,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       const shareBtn = typeof navigator.share === 'function' ? button('Share', () => void navigator.share({ url: href }).catch(() => {}), { iconName: 'send' }) : null;
       created.replaceChildren(element('b', { textContent: binding.kind === 'email' ? `Invite for ${binding.email} is ready` : 'Your invite link is ready' }),
         element('div', { className: 'row' }, field, copyButton(href, { label: 'Copy link', className: 'ds-btn sm' }), shareBtn),
-        element('p', { className: 'hint', textContent: 'Send it only to them: the link is the key. This page won’t show it again.' }));
+        element('p', { className: 'hint', textContent: invite.carriesKeys
+          ? 'Send it only to them: the link holds this page’s key, so it opens the page even when nobody else is online. This page won’t show it again.'
+          : 'Send it only to them: the link is the key. This page won’t show it again.' }));
       field.focus(); field.select(); email.value = '';
     }).catch(error => toast(error?.message ? `Invite not created: ${error.message}` : 'Invite not created. Try again.', { tone: 'danger' }));
   });

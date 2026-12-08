@@ -105,6 +105,8 @@ Every page chooses its Datalog authority preset at genesis (`attestedAdmission`,
 
 **Personal Home** opens pages with nobody else online. Home's recovery code (kept privately, with a passkey, or with the account) is a keyring `keyring:recovery` on Home's log, so a new device of the account opens Home with it; every private page links itself to Home (a keyring `keyring:home` whose secret its creator seals to Home's inbox key, and Home keeps), so a device of the account opens the page through Home with no agent or other device running ([Passkey unlock](PASSKEY_UNLOCK.md#home-authorization-and-encrypted-key-access)). An approval-required page or Home has no account or passkey copies and no Home links.
 
+**Invite links carry the page keys.** An invite created on a private page by a device that holds its keys also admits a reader keyring `keyring:invite:<inviteId>` derived from the link's token (which stays in the fragment, never sent to the host), so the invitee's device opens the page with nobody else online. The keyring retires with the invite: on withdrawal, and when an administrator device opens the page after it expired or was used up ([Home as every page's keyring](design/HOME_KEYRING.md)). Approval-required pages' invites carry no keys.
+
 Removing a device withdraws host access and rotates every held group; unheld groups suspend writes under the exposed epoch via `minWriteEpoch` until an authorized browser completes rotation (rewrapping retained private release keys without changing revisions or mirror URLs).
 
 ## Encrypted attachments

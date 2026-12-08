@@ -7,6 +7,7 @@ import { createLogIdentity } from '@chronolog/peer-session/log-service';
 import { deriveKeyringSeeds, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
 import { groupLabelOfDomain, logGroupPolicy, normalizeGroupDeclaration } from './log-groups.mjs';
+import { attachInviteKeys, inviteKeyrings, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
@@ -30,9 +31,11 @@ function ownerGrantRole(input) {
 }
 
 // A passkey keyring is a reader member admitted under the account id `keyring:<scope>`
-// (contract/keyring.mjs derives its keys from the passkey's per-page secret)
+// (contract/keyring.mjs derives its keys from the passkey's per-page secret); an invite that carries
+// keys has one under `keyring:invite:<inviteId>` (session/log-invite-keyring.mjs)
 const KEYRING_ACCOUNT = /^keyring:(account|page|recovery|home)$/u;
-const keyringScopeOfAccount = accountId => KEYRING_ACCOUNT.exec(accountId ?? '')?.[1] ?? null;
+const keyringScopeOfAccount = accountId => KEYRING_ACCOUNT.exec(accountId ?? '')?.[1] ?? (inviteOfKeyring(accountId) ? 'invite' : null);
+const KEYRING_LABELS = { recovery: 'Home recovery kit', home: 'Personal Home', invite: 'Invite link' };
 const HEX64 = /^[0-9a-f]{64}$/u;
 
 /** A copy of a keyring secret given as bytes or 64-hex (CLI and Worker RPC); the caller zeroes it. */
@@ -108,7 +111,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       publicKey: m.principalHex,
       self: m.principalHex === self,
       subject: keyringScopeOfAccount(m.accountId) ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
-      label: keyringScopeOfAccount(m.accountId) === 'recovery' ? 'Home recovery kit' : keyringScopeOfAccount(m.accountId) === 'home' ? 'Personal Home' : keyringScopeOfAccount(m.accountId) ? KEYRING_LABEL : m.accountId ?? null,
+      label: KEYRING_LABELS[keyringScopeOfAccount(m.accountId)] ?? (keyringScopeOfAccount(m.accountId) ? KEYRING_LABEL : m.accountId ?? null),
       accountId: m.accountId ?? null,
       role: VIEW_ROLE[m.role] ?? null,
       // The devices view's administrators let devices in (the log's `admin` role); the owner also holds `admin`
@@ -130,6 +133,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       revoked: i.revoked,
       expired: i.expiresAtMs <= now,
       binding: { kind: i.maxUses === 1 ? 'open' : 'public', max: i.maxUses },
+      /** The link opens the page keys with nobody else online (its keyring is a member). */
+      carriesKeys: members.some(m => inviteOfKeyring(m.accountId) === i.inviteId),
     })),
     // Devices that signed in while the page requires approval
     pending: administrator ? requests.map(r => ({
@@ -164,7 +169,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     })),
     // Paranoid mode has no passkey keyrings: every key holder was approved by an administrator
     keyringEnroll: privateLog && administrator && !paranoid,
-    keyringUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope !== 'recovery'),
+    keyringUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope !== 'recovery' && k.scope !== 'invite'),
     passkeyUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope === 'account' || k.scope === 'page'),
     /** This member waits for keys and the page is linked to the owner's Home: Home opens it now (session/home-link.mjs). */
     homeUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope === 'home'),
@@ -188,7 +193,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     if (known === null) known = keys;
     else {
       for (const m of value.members) {
-        if (known.has(m.publicKey) || m.self) continue;
+        // An invite's keyring comes with the invite the owner just made: no news
+        if (known.has(m.publicKey) || m.self || inviteOfKeyring(m.accountId)) continue;
         // A passkey keyring is not a device: its notice says passkey unlock was set up
         notices.push(m.subject === KEYRING_SUBJECT
           ? { id: `passkey-added:${m.publicKey}`, kind: 'passkey-added', subject: m.subject, label: m.label, publicKey: m.publicKey }
@@ -218,13 +224,20 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
           throw error;
         }
       }
+      // On a private page the link carries the page keys when this device holds them
+      const carriesKeys = await attachInviteKeys(app, invite).catch(() => false);
       return {
-        inviteId: invite.inviteId, role: VIEW_ROLE[invite.role] ?? invite.role, maxUses: invite.maxUses, expiresAtMs: invite.expiresAtMs, fragment,
+        inviteId: invite.inviteId, role: VIEW_ROLE[invite.role] ?? invite.role, maxUses: invite.maxUses, expiresAtMs: invite.expiresAtMs, fragment, carriesKeys,
         binding: email !== null ? { kind: 'email', email } : binding.kind === 'public' ? { kind: 'public', max: maxUses } : { kind: 'open' },
         ...(link ? { link } : {}),
       };
     },
-    'admission.revokeInvite': async inviteId => { await app.revokeInvite(inviteId); return state(); },
+    // Withdrawing an invite retires its keyring too (rotating the page keys)
+    'admission.revokeInvite': async inviteId => {
+      await app.revokeInvite(inviteId);
+      for (const m of await inviteKeyrings(app, inviteId)) await app.removeMember(m.principalHex);
+      return state();
+    },
     'admission.redeem': async fragment => {
       const match = INVITE_FRAGMENT.exec(String(fragment ?? ''));
       if (!match) throw refused('ADMISSION_INVITE_MALFORMED', 'This invite link is not valid');
@@ -232,6 +245,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         await app.join({ inviteToken: match[1] });
         await onJoined();
       }
+      // A link that carries the page keys opens them now, with nobody else online
+      if (needsKeys(app)) await openWithInvite(app, match[1]).catch(() => 0);
       return state();
     },
     // A device waiting for approval joins with its account's role (or `role`); any other device with `role` (writer by default)
