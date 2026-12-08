@@ -17,16 +17,14 @@ inside the trust boundary; see [Post-quantum application security](POST_QUANTUM_
 
 ## How it works
 
-1. **The keyring.** The passkey's PRF output yields a 32-byte secret per page. From it, `contract/keyring.mjs` derives an ML-DSA-65 signing key and an ML-KEM-768 wrap key: `seed = HKDF(secret, salt = logId, info = "tendriller/keyring/v1")`, then one HKDF per key. The keys belong to a **keyring member**: an ordinary `$admission` member with `subject: 'keyring'`, reader only (`writer`, `administrator` and `publisher` are false), label "Passkey unlock" and the scope `keyring:account` or `keyring:page`.
-2. **Enrollment** (an administrator device, one tap): the device evaluates the passkey, derives the keyring keys and admits the keyring with `session.admitMember`. That one public operation seals every retained epoch of the default key group to the keyring (ML-KEM-768). Flat envelope groups the device holds get the keyring too (`session.groups.addMember`). The seed is never stored.
-3. **Rotation needs no prompt.** The keyring is a reader like any other, so every later rotation (`rotateOnRemove`, a removal) seals the new epoch to its public keys.
-4. **Unlock** (the new device, one tap): the device evaluates the passkey, rebuilds the keyring keys and finds the matching keyring member. It opens the keyring's lockboxes and checks each key against the epoch's `keyCommitment`. Then it signs **one** public operation as the keyring:
-   - `$admission setMember`: this device's key and wrap keys, its host attestation, and exactly the on-log owner grant;
-   - `$keys grantGroupBoxes`: the epoch keys, sealed to this device's own wrap keys.
+Pages run on their page log (`docs/design/CUTOVER.md`); the keyring is an ordinary member of it.
 
-   The `chronolog/admission` reducer already lets a reader admit a host-attested owner device with exactly the owner grant, and `chronolog/groups` lets the member's `admittedBy` (the keyring) write its boxes. The host replays the operation blind and serves the device's mailbox from then on.
+1. **The keyring.** The passkey's PRF output yields a 32-byte secret per page. From it, `contract/keyring.mjs` (`deriveKeyringSeeds`) derives an ML-DSA-65 signing seed and an ML-KEM-768 seed: `seed = HKDF(secret, salt = logId, info = "tendriller/keyring/v1")`, then one HKDF per key. The same secret on another page yields unrelated keys.
+2. **Enrollment** (an administrator device, one tap): `admission.keyring.enroll(secretHex, { scope })` admits the keyring as a **reader** under the account id `keyring:<scope>`, publishes the keyring's wrap key as the keyring itself, and seals it every epoch's key the device holds (`LogApplicationSession.enrollKeyring`).
+3. **Rotation needs no prompt.** The keyring is a reader like any other, so every later rotation (a removal) seals the new epoch to it.
+4. **Unlock** (a new device of the owner's account, one tap). The device is already a member: the host's sign-in check admits it. It may still hold no page key while no other member is online. `admission.keyring.unlock(secretHex)` rebuilds the keyring keys, then opens every lockbox sealed to the keyring. It keeps each key only if it matches the commitment the log names for that epoch, and stores copies sealed to its own wrap key (`LogApplicationSession.unlockWith`). The host serves those lockboxes as ciphertext and never sees a key.
 
-The new device then catches up on data like any admitted device. Qualify admission latency with the exact current ML-DSA-65/ML-KEM-768 archives and browser; earlier loopback measurements do not measure this cryptographic format.
+The new device then reads the whole page, including epochs from before any rotation, and writes like any member. Its admission state shows `waitingForKeys` and `passkeyUnlock` while it lacks a key and the page has a passkey.
 
 ## Account-wide or per page
 
@@ -59,7 +57,7 @@ In the page owner the admission extension exposes `admission.keyring.status`, `a
 - **Paranoid mode.** A reader cannot admit an attested device in paranoid mode, and `tendril page paranoid <slug> on` (or the paranoid checkbox) removes every keyring, page scope included, rotating the key. In paranoid mode every key holder was approved by an administrator.
 - **Multisig and open pages.** Multisig changes members only by M-of-N proposals; open pages have no keys.
 - **Tree key distribution** (`distribution: 'tree'`). The keyring would have to replay every tree epoch; v1 refuses to enroll it.
-- **Agents and invitees.** v1 limits keyring-signed admissions to the owner account's own devices in the client. The reducer would accept any attested newcomer a reader may admit; enforcing this on the log is the design's v2 (`ownerAdmitters`).
+- **Before admission.** Unlock gives page keys to a device that is already a member (the host's sign-in check admits the owner's devices). A device the log has not admitted, for example on a page that requires approval, waits for an administrator.
 
 ## Limits
 

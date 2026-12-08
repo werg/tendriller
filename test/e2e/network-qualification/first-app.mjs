@@ -28,17 +28,24 @@ export async function readNoteReceipt(page, expect, text) {
   return value;
 }
 
-/** Save a note through the composer; its operation id from the form. */
+/**
+ * Save a note through the composer. Returns the write as the program and every reader see it
+ * (`tx.operationId`, the receipt and the agent's rows): its fact id. The form's own intent id stays
+ * on the authoring device and is not part of the signed fact.
+ */
 async function saveNote(page, expect, text) {
-  const priorOperation = await page.locator('#form').getAttribute('data-last-operation') ?? '';
+  const priorIntent = await page.locator('#form').getAttribute('data-last-operation') ?? '';
   if (await page.locator('#new').isVisible()) await page.locator('#new').click();
   await page.locator('#note').fill(text);
   await page.locator('#submit').click();
-  await expect.poll(async () => await page.locator('#form').getAttribute('data-last-operation') ?? '', { timeout: 30_000 }).not.toBe(priorOperation);
-  const operationId = await page.locator('#form').getAttribute('data-last-operation');
-  assert.ok(operationId);
+  await expect.poll(async () => await page.locator('#form').getAttribute('data-last-operation') ?? '', { timeout: 30_000 }).not.toBe(priorIntent);
+  const intent = await page.locator('#form').getAttribute('data-last-operation');
+  assert.ok(intent);
   await expect(page.locator('#notes')).toContainText(text, { timeout: 30_000 });
-  return { priorOperation, operationId };
+  const factOf = id => id ? page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id))?.inspect())?.opId ?? '', id) : '';
+  const operationId = await factOf(intent);
+  assert.match(operationId, /^[0-9a-f]{64}$/u, 'The saved intent names its signed fact');
+  return { priorOperation: await factOf(priorIntent), operationId };
 }
 
 export async function qualifyFirstAppNetwork({ page, peer, expect, transportCounters,
@@ -148,9 +155,8 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
       signal.throwIfAborted();
       await page.bringToFront();
       const before = await nativeRows();
-      const nativeOperation = randomUUID();
-      const nativeText = `Network native ${nativeOperation}`;
-      await peer.request('command', { text: nativeText, operationId: nativeOperation });
+      const nativeText = `Network native ${randomUUID()}`;
+      const { opId: nativeOperation } = await peer.request('command', { text: nativeText, operationId: randomUUID() });
       await expect(page.locator('#notes li').filter({ hasText: nativeText })).toHaveCount(1, { timeout: 15_000 });
       await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 30_000 });
       const text = `Network browser ${randomUUID()}`;

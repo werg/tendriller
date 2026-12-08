@@ -72,6 +72,23 @@ export async function deriveKeyringKeys(secret, logId) {
   } finally { seed.fill(0); signingSeed.fill(0); wrapSeed.fill(0); }
 }
 
+/**
+ * The raw seeds of a keyring's keys (the same HKDF chain as `deriveKeyringKeys`): an ML-DSA-65
+ * signing seed and a 64-byte ML-KEM-768 seed, for a page log identity
+ * (`createLogIdentity({ signingSeed, wrapSeed })`). The caller zeroes both after use.
+ */
+export async function deriveKeyringSeeds(secret, logId) {
+  if (!(secret instanceof Uint8Array) || secret.byteLength < 32) throw failure('KEYRING_SECRET_INVALID', 'The passkey returned no usable secret.');
+  if (!HEX32.test(logId ?? '')) throw failure('KEYRING_LOG_ID_INVALID');
+  const seed = await hkdf(secret, hexToBytes(logId), 'tendriller/keyring/v1');
+  try {
+    return {
+      signingSeed: await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/ML-DSA-65'),
+      wrapSeed: await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/ML-KEM-768', 64),
+    };
+  } finally { seed.fill(0); }
+}
+
 /** Whether an `$admission` member record is a keyring. */
 export const isKeyringMember = member => member?.subject === KEYRING_SUBJECT;
 

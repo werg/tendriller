@@ -95,8 +95,8 @@ const devices = page => page.locator('#devices');
 const canAuthor = page => page.waitForFunction(() => document.getElementById('submit')?.disabled === false, null, { timeout: 120_000 });
 
 let directory, w, browser, agent;
-// Passkey keyrings are not on the page log yet (docs/design/CUTOVER.md): the world is not built
-const UNPORTED = 'Passkey keyrings are not on the page log yet';
+// Set to a reason to skip the world (an unported feature, docs/design/CUTOVER.md)
+const UNPORTED = false;
 test.before(async () => {
   if (UNPORTED) return;
   directory = await mkdtemp(join(tmpdir(), 'tpk-'));
