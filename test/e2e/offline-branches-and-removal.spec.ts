@@ -89,8 +89,7 @@ test('offline authoring, multi-tab convergence, and mobile 390px viewport layout
   }
 });
 
-// Source publication and published branch views are not on the page log yet (docs/design/CUTOVER.md)
-test.fixme('published branch view (P~supervisor/), restricted hidden branch 404, and member device removal rotates key', async ({ browser }) => {
+test('published branch view (P~supervisor/), restricted hidden branch 404, and member device removal rotates key', async ({ browser }) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-branch-remove-');
   const pageIds: string[] = [];
@@ -137,7 +136,7 @@ test.fixme('published branch view (P~supervisor/), restricted hidden branch 404,
     const fragment = new URL(invite.link).hash.slice(1);
     const redeemRes = await collabCtx.request.post(`${SERVICE}/api/invites/redeem`, {
       headers: { Origin: SERVICE, 'Content-Type': 'application/json' },
-      data: { tendril: pageId, fragment },
+      data: { tendril: pageId, invite: invite.inviteId, fragment },
     });
     expect(redeemRes.status(), await redeemRes.text()).toBe(200);
     const redeemed = await redeemRes.json() as { url: string };
