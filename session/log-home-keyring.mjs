@@ -13,6 +13,7 @@
 import { bytesToHex, createLogIdentity } from '@chronolog/peer-session';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 import { deriveKeyringSeeds } from '../contract/keyring.mjs';
+import { delegateToHome } from './log-home-delegation.mjs';
 
 export const HOME_KEYRING_ACCOUNT = 'keyring:home';
 /** Home manages the page's access through its keyring: it is one of the page's owners. */
@@ -44,13 +45,21 @@ const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fil
  * Returns `{ linked: true }` when it linked, `{ pending: true }` when it waits for its own keys,
  * else null.
  *
- * This is the one place a page is linked to Home. Cross-log delegation belongs here too: in the
- * same step the page log will declare its import of Home's exported roster (`homeRoster` in
- * session/log-home.mjs) and the `delegate` assertion that lets it grant roles up to a cap, so Home's
- * list grants and revokes the people's roles on the page. The keyring stays: delegation grants
- * roles, the keyring (and central access) carries the keys.
+ * This is the one place a page is linked to Home. With `home` (`{ logId, source }`: Home's log id
+ * and the page's route to Home's log, session/log-home-delegation.mjs) the page also follows Home's
+ * list: it imports Home's delegation view and delegates to it (up to administrator), so Home's list
+ * grants and takes back the people's roles on the page, checked by the page's own log. That part
+ * needs no keyring, so a paranoid page follows Home too (its listed accounts skip approval). The
+ * keyring stays: delegation grants roles, the keyring (and central access) carries the keys.
+ * The result carries `delegation` (`delegateToHome`'s) when `home` was given.
  */
-export async function linkPageToHome(app, { homeInbox, seal }) {
+export async function linkPageToHome(app, { homeInbox, seal, home = null }) {
+  const delegation = home ? await delegateToHome(app, { homeLogId: home.logId, source: home.source }).catch(() => null) : null;
+  const linked = await linkKeyring(app, { homeInbox, seal });
+  return linked ? { ...linked, ...(delegation ? { delegation } : {}) } : delegation ? { delegation } : null;
+}
+
+async function linkKeyring(app, { homeInbox, seal }) {
   if (typeof homeInbox !== 'string' || !WRAP_KEY.test(homeInbox) || typeof seal !== 'function') return null;
   const groups = app.session.authority?.latest().registers.groups;
   if (!groups?.size || !app.can('admin') || app.admissionMode === 'approval') return null;
@@ -72,7 +81,6 @@ export async function linkPageToHome(app, { homeInbox, seal }) {
     await seal({ keyring: keyring.publicKeyHex, inbox, box });
     // An owner, its wrap key in the same fact: members seal it every epoch's keys from now on
     await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, accountId: HOME_KEYRING_ACCOUNT, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
-    // (Delegation hook: declare the import of Home's roster and the `delegate` cap here.)
     for (const m of current) await app.removeMember(m.principalHex);
     return { linked: true };
   } finally {

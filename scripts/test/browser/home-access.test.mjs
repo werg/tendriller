@@ -24,14 +24,15 @@ test('Home shows who holds access to each page, removes a device and switches ce
         { publicKey: key('e'), role: 'owner', accountId: 'me@example.test', keyring: null, keyReady: true },
         { publicKey: key('b'), role: 'writer', accountId: 'friend2@example.test', keyring: null, keyReady: true },
         { publicKey: key('c'), role: 'owner', accountId: 'keyring:home', keyring: 'home', keyReady: true },
-      ], quorum: null };
+      ], quorum: null, follows: { sourceLogId: 'e'.repeat(64), maxRole: 'admin', height: 3, cutTimeMs: 1796000000000, grants: 2, homeHeight: 4, current: false } };
       const session = { extensions: { call: async (name, args) => {
         window.calls.push([name, ...args]);
-        if (name === 'homeDevices.roster') return { accounts: [{ accountId: 'me@example.test', homeRole: 'owner', pageRole: 'owner', devices: [key('f')] }], pages: [] };
+        if (name === 'homeDevices.roster') return { accounts: [{ accountId: 'me@example.test', homeRole: 'owner', pageRole: 'admin', devices: [key('f')] }], pages: [] };
         if (name === 'homeCentral.status') return { state: state.central, centralOnLog: state.central === 'on' };
         if (name === 'homeCentral.set') { state.central = args[0] ? 'on' : 'off'; return {}; }
         if (name === 'homePages.access') return { logId: 'f'.repeat(64), admissionMode: 'attested', managedByHome: true, central: { state: state.central, onLog: true },
-          requests: [{ publicKey: key('d'), accountId: 'friend@example.test' }], members: state.members };
+          requests: [{ publicKey: key('d'), accountId: 'friend@example.test' }], members: state.members, followsHome: state.follows };
+        if (name === 'homePages.follow') { state.follows = args[1] ? { sourceLogId: 'e'.repeat(64), maxRole: 'admin', height: 4, cutTimeMs: 1796000000000, grants: 2, homeHeight: 4, current: true } : null; return { following: args[1] }; }
         if (name === 'homePages.remove') { state.members = state.members.filter(m => m.publicKey !== args[1]); return true; }
         if (name === 'homePages.central') { state.central = args[1] ? 'on' : 'off'; return {}; }
         if (name === 'homePages.approve' || name === 'homePages.decline') return true;
@@ -66,6 +67,16 @@ test('Home shows who holds access to each page, removes a device and switches ce
     assert.deepEqual(await page.evaluate(() => window.calls.find(c => c[0] === 'homePages.remove')), ['homePages.remove', 'abcdefghijkl', 'b'.repeat(3904)]);
     await page.getByRole('button', { name: 'Decline', exact: true }).click();
     await page.getByText('Declined.').waitFor();
+
+    // Whether the page follows Home's list, as of which cut, and turning it off and on
+    await page.getByText("Follows your Home's list: on").waitFor();
+    await page.getByText("As of Home's list #3", { exact: false }).waitFor();
+    await page.getByText('an older list', { exact: false }).waitFor();
+    await page.locator('[data-action="page-follow-off"]').click();
+    await page.getByText("Follows your Home's list: off").waitFor();
+    await page.locator('[data-action="page-follow-on"]').click();
+    await page.getByText("Follows your Home's list: on").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.calls.filter(c => c[0] === 'homePages.follow')), [['homePages.follow', 'abcdefghijkl', false], ['homePages.follow', 'abcdefghijkl', true]]);
 
     // Approvals: two of the two managers; agents are not approvers
     await page.getByText('Require approval from several managers').click();

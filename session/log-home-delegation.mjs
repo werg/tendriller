@@ -1,0 +1,250 @@
+// Home as the source of truth for who holds access to its linked pages (docs/design/HOME_KEYRING.md,
+// "Access through Home").
+//
+// Home publishes a Chronolog delegation view (`chronolog-delegation-view/v1`, `delegation`) of its
+// people's accounts: one entry `account:<accountId>` with the role its Home role maps to on pages
+// (`PAGE_ROLE_OF`). Each linked page log imports Home's view under the alias `home` and delegates to
+// it (`delegate`, up to `admin` by default), so a device of a listed account joins the page with the
+// role Home gives it, verified by the page's own log against Home's sequencer signature, and loses it
+// once a later cut leaves the account out. The page's own removals still win (`revoke_device`).
+//
+// Who moves a page to Home's latest cut: the host, as the page's central-access keyring, right after
+// Home publishes (server/src/home-delegation.ts), and any member device of the page as it opens
+// (`followHomeDelegation`): on paranoid pages, or with central access off, that is the only way.
+import { connectLogService } from '@chronolog/peer-session/log-service';
+
+/** The alias a page log imports Home's delegation view under. */
+export const HOME_DELEGATION_ALIAS = 'home';
+/** The view Home publishes its people's page roles as. */
+export const HOME_DELEGATION_VIEW = 'delegation';
+/** The highest role a page lets Home give, unless the owner caps it lower. */
+export const HOME_DELEGATION_MAX_ROLE = 'admin';
+/**
+ * The role a person holds on each linked page, from their role on Home. A delegation never gives
+ * `owner`: the owner's account is an administrator on its pages through Home (its page devices that
+ * created the page stay owners there).
+ */
+export const PAGE_ROLE_OF = Object.freeze({ owner: 'admin', admin: 'admin', writer: 'writer', reader: 'reader' });
+/** Entries one delegation view holds at most (Chronolog's `MAX_DELEGATION_GRANTS`). */
+export const MAX_HOME_GRANTS = 256;
+const ROLE_RANK = { admin: 3, 'key-courier': 2, writer: 1, reader: 0 };
+const DELEGABLE = new Set(Object.keys(ROLE_RANK));
+const refused = (code, message) => Object.assign(new Error(message), { code });
+
+/**
+ * The grants of Home's view, from Home's roster (`homeRoster`): one per person's account, with the
+ * role it maps to on pages. Keyrings, agents and devices without an account are left out (a page
+ * device has its own key on each page origin, so an account is what a page can recognize). Beyond
+ * `MAX_HOME_GRANTS` the strongest roles are kept.
+ */
+export function homeDelegationGrants(roster) {
+  const grants = (roster?.accounts ?? []).flatMap(a => (a.accountId && DELEGABLE.has(a.pageRole) ? [{ accountId: a.accountId, role: a.pageRole }] : []));
+  grants.sort((a, b) => (ROLE_RANK[b.role] - ROLE_RANK[a.role]) || (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0));
+  return grants.slice(0, MAX_HOME_GRANTS).sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
+}
+
+// --- Reading a published cut: entries keyed `account:<id>` (or a device key), CBOR `{ role, expiresAtMs? }` ---
+
+/** The small canonical CBOR map a delegation entry's value is: text keys, text or unsigned values. */
+function decodeEntryValue(bytes) {
+  let at = 0;
+  const head = () => {
+    const b = bytes[at++], major = b >> 5, info = b & 31;
+    let n = info;
+    if (info === 24) n = bytes[at++];
+    else if (info === 25) { n = (bytes[at] << 8) | bytes[at + 1]; at += 2; }
+    else if (info === 26) { n = ((bytes[at] << 24) >>> 0) + (bytes[at + 1] << 16) + (bytes[at + 2] << 8) + bytes[at + 3]; at += 4; }
+    else if (info === 27) { n = 0; for (let i = 0; i < 8; i++) n = n * 256 + bytes[at + i]; at += 8; }
+    else if (info > 27) throw refused('HOME_DELEGATION_VIEW_INVALID', 'Home\'s view holds an entry that is not a delegation grant.');
+    return { major, n };
+  };
+  const item = () => {
+    const { major, n } = head();
+    if (major === 0) return n;
+    if (major === 3) { const s = new TextDecoder().decode(bytes.subarray(at, at + n)); at += n; return s; }
+    throw refused('HOME_DELEGATION_VIEW_INVALID', 'Home\'s view holds an entry that is not a delegation grant.');
+  };
+  const { major, n } = head();
+  if (major !== 5) throw refused('HOME_DELEGATION_VIEW_INVALID', 'Home\'s view holds an entry that is not a delegation grant.');
+  const out = {};
+  for (let i = 0; i < n; i++) out[item()] = item();
+  return out;
+}
+
+const keyText = key => (typeof key === 'string' ? key : new TextDecoder().decode(key));
+
+/** The grants of an exported cut (`readExportedView`), in key order. */
+export function cutGrants(cut) {
+  return (cut?.entries ?? []).map(({ key, value }) => {
+    const k = keyText(key), v = decodeEntryValue(value);
+    return { ...(k.startsWith('account:') ? { accountId: k.slice('account:'.length) } : { deviceHex: k }), role: v.role, ...(v.expiresAtMs !== undefined ? { expiresAtMs: v.expiresAtMs } : {}) };
+  });
+}
+
+const grantKey = g => (g.accountId !== undefined ? `account:${g.accountId}` : g.deviceHex);
+const sameGrants = (a, b) => JSON.stringify(a.map(g => [grantKey(g), g.role, g.expiresAtMs ?? null]).sort())
+  === JSON.stringify(b.map(g => [grantKey(g), g.role, g.expiresAtMs ?? null]).sort());
+
+/** Home's latest published cut of its view (`{ height, grants, statement }`), or null before its first. */
+export async function readHomeDelegation(host, homeLogId) {
+  try {
+    const cut = await host.readExportedView(homeLogId, HOME_DELEGATION_VIEW);
+    return { height: cut.height, cutTimeMs: cut.statement?.time ?? null, grants: cutGrants(cut), raw: cut };
+  } catch (error) {
+    if (/EXPORT_VIEW_NOT_FOUND/u.test(String(error?.message ?? error))) return null;
+    throw error;
+  }
+}
+
+// --- Home's side ---
+
+/**
+ * Publish Home's view when it differs from the last cut (needs `bind` on Home: an owner's or
+ * administrator's device). Returns `{ published, height }`; `height` is null before the first cut.
+ */
+export async function publishHomeDelegation(app, grants) {
+  if (!app.can('bind')) return { published: false, height: null };
+  const host = app.session.host;
+  const current = await readHomeDelegation(host, app.logId);
+  if (current && sameGrants(current.grants, grants)) return { published: false, height: current.height };
+  const view = await app.publishDelegationView(grants, { viewName: HOME_DELEGATION_VIEW });
+  return { published: true, height: view.height };
+}
+
+/**
+ * Keep Home's view in step with its roster while Home runs: after each change of Home's log, the
+ * grants `grantsOf()` computes are published if they changed (a short delay folds a burst of
+ * changes into one cut). Returns `{ flush, stop }`; `flush()` publishes now.
+ */
+export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = () => {} } = {}) {
+  let timer = null, last = null, running = Promise.resolve(), stopped = false;
+  const flush = () => {
+    running = running.then(async () => {
+      if (stopped || !app.can('bind')) return null;
+      const grants = grantsOf();
+      const key = JSON.stringify(grants);
+      if (key === last) return null;
+      const outcome = await publishHomeDelegation(app, grants);
+      last = key;
+      return outcome;
+    }).catch(error => { onError(error); return null; });
+    return running;
+  };
+  const schedule = () => {
+    if (stopped || timer) return;
+    timer = setTimeout(() => { timer = null; void flush(); }, delayMs);
+    timer.unref?.();
+  };
+  const stopChange = app.onChange(schedule);
+  const stopStatus = app.onStatus(schedule);
+  schedule();
+  const stop = () => { stopped = true; clearTimeout(timer); stopChange(); stopStatus(); };
+  app.signal?.addEventListener('abort', stop, { once: true });
+  return { flush, stop };
+}
+
+// --- The page's side ---
+
+/** A page's route to its owner's Home log (`_tendril/log/home/*` on the page origin): `genesisOf`, `readExportedView`, `takeoversOf`. */
+export function homeDelegationSource(base, fetcher = globalThis.fetch) {
+  return connectLogService(new URL('_tendril/log/home', base).href, { fetch: (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init }), webSocket: false });
+}
+
+/** The page's delegation to Home, as `app.delegations()` lists it, or null. */
+export function homeDelegationOf(app, homeLogId = null) {
+  const d = app.delegations?.().find(x => x.alias === HOME_DELEGATION_ALIAS) ?? null;
+  return d && (homeLogId === null || d.sourceLogId === homeLogId) ? d : null;
+}
+
+/** The import the page declared under Home's alias (followed or not), or null. */
+const declaredImport = app => app.session.authority?.latest().registers.imports.get(HOME_DELEGATION_ALIAS) ?? null;
+
+/** Whether the page follows Home, and as of which cut: what Home's access sheet shows. */
+export function homeFollowing(app) {
+  const d = homeDelegationOf(app);
+  const declared = declaredImport(app);
+  return d
+    ? { following: true, homeLogId: d.sourceLogId, maxRole: d.maxRole, height: d.height, cutTimeMs: d.cutTimeMs || null, grants: d.grants.length }
+    : { following: false, homeLogId: declared?.sourceLogId ?? null };
+}
+
+/**
+ * Let Home's list give roles on this page (an administrator's device, or Home's keyring): import
+ * Home's view under `home` (declared once; a replaced Home is imported afresh) and delegate to it
+ * up to `maxRole`. A page whose owner turned following off (the import declared, no delegation)
+ * stays off unless `force`. `source` reaches Home's log service (`homeDelegationSource`). Returns
+ * `{ following, height }`, `{ pending: true }` before Home published its view, or null when this
+ * device cannot act.
+ */
+export async function delegateToHome(app, { homeLogId, source, maxRole = HOME_DELEGATION_MAX_ROLE, force = false }) {
+  if (typeof homeLogId !== 'string' || !/^[0-9a-f]{64}$/u.test(homeLogId) || !source || homeLogId === app.logId) return null;
+  if (!app.isMember?.() || !app.can('admin')) return null;
+  const declared = declaredImport(app);
+  const current = homeDelegationOf(app);
+  if (current?.sourceLogId === homeLogId && (current.maxRole === maxRole || !force)) return { following: true, height: current.height };
+  if (declared?.sourceLogId === homeLogId && !current && !force) return { following: false, off: true };
+  const cut = await readHomeDelegation(source, homeLogId);
+  if (cut === null) return { pending: true };
+  // Another Home's delegation ends first: an import is never re-pointed while it gives roles
+  if (current && current.sourceLogId !== homeLogId) await app.setDelegation(HOME_DELEGATION_ALIAS, null);
+  const sameSource = declared?.sourceLogId === homeLogId;
+  const imported = sameSource && declared.height >= cut.height
+    ? { height: declared.height }
+    : await app.importView({ alias: HOME_DELEGATION_ALIAS, sourceHost: replay(source, cut.raw), ...(sameSource ? {} : { sourceLogId: homeLogId, viewName: HOME_DELEGATION_VIEW }) });
+  // No staleness bound: Home publishes only when its list changes, so an old cut is a current one
+  await app.setDelegation(HOME_DELEGATION_ALIAS, maxRole);
+  return { following: true, height: imported.height };
+}
+
+/** Stop letting Home's list give roles here (the import stays declared, so the page stays off). */
+export async function stopFollowingHome(app) {
+  if (!homeDelegationOf(app)) return { following: false };
+  await app.setDelegation(HOME_DELEGATION_ALIAS, null);
+  return { following: false };
+}
+
+/**
+ * Move this page's Home delegation to Home's latest cut, as any member device (it only relays what
+ * Home's sequencer signed). Nothing is written while the page is already at that cut. Returns
+ * `{ height, moved }`, or null when the page does not follow Home.
+ */
+export async function followHomeDelegation(app, source) {
+  const d = homeDelegationOf(app);
+  if (!d || !app.isMember?.()) return null;
+  const raw = await source.readExportedView(d.sourceLogId, HOME_DELEGATION_VIEW);
+  if (raw.height <= d.height) return { height: d.height, moved: false };
+  const moved = await app.importView({ alias: HOME_DELEGATION_ALIAS, sourceHost: replay(source, raw) });
+  return { height: moved.height, moved: true };
+}
+
+/** A source answering the first unpinned `readExportedView` with `raw` (already read), then going to the host. */
+function replay(source, raw) {
+  let pending = raw;
+  return new Proxy(source, {
+    get(target, prop) {
+      if (prop !== 'readExportedView') return typeof target[prop] === 'function' ? target[prop].bind(target) : target[prop];
+      return async (logId, view, atHeight) => {
+        if (pending && (atHeight === undefined || atHeight === pending.height)) { const r = pending; pending = null; return r; }
+        return target.readExportedView(logId, view, atHeight);
+      };
+    },
+  });
+}
+
+/**
+ * On a page that admits signed-in devices without approval, a device keeps the page's default role
+ * from its sign-in even after Home's list drops its account; the host stops serving such an account
+ * at once and names it here (`homeDropped` in `_tendril/log/page`). An administrator's device then
+ * removes its devices from the log, rotating the page keys past them. Returns the keys removed.
+ */
+export async function revokeHomeDropped(app, dropped) {
+  if (!Array.isArray(dropped) || !dropped.length || !app.isMember?.() || !app.can('admit')) return [];
+  const gone = new Set(dropped.filter(a => typeof a === 'string'));
+  const removed = [];
+  for (const m of app.members()) {
+    if (!m.accountId || !gone.has(m.accountId) || m.principalHex === app.publicKeyHex || m.principalHex === app.genesis.creatorPublicKeyHex) continue;
+    // One refusal (a stronger role, a quorum) does not stop the others
+    await app.removeMember(m.principalHex).then(() => removed.push(m.principalHex), () => {});
+  }
+  return removed;
+}

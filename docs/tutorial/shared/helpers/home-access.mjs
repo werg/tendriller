@@ -1,7 +1,8 @@
 // Home's control over access, on the page logs (docs/design/HOME_KEYRING.md):
 // - `mountCentralAccess`: Home's own central access (the host as a key courier), on or off;
 // - `mountConnectedPageAccess`: who holds access to each of the account's pages, join requests,
-//   removing devices, central access per page, acting as each page's Home keyring (`homePages.*`);
+//   removing devices, central access per page, whether the page follows Home's list of people,
+//   acting as each page's Home keyring (`homePages.*`);
 // - `mountGovernance`: roles by default, or "require N of M approvers", and the proposals waiting.
 // Every view calls the Home Worker's owner methods through `session.extensions.call`.
 import { accessFeedback } from './access-feedback.mjs';
@@ -150,6 +151,24 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
         centralLine.append(h('div', {}, toggle));
       }
       nodes.push(centralLine);
+      // Home's list of people: whether the page follows it (its log checks each cut Home signs)
+      const follows = access.followsHome;
+      const when = follows?.cutTimeMs ? new Date(follows.cutTimeMs).toLocaleString() : null;
+      const followLine = h('div', { dataset: { section: 'follow-home', following: follows ? 'true' : 'false' }, style: 'display:grid;gap:.35rem' },
+        h('strong', `Follows your Home's list: ${follows ? 'on' : 'off'}`),
+        h('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, follows
+          ? `People on your Home's list get their role here (up to ${follows.maxRole === 'admin' ? 'administrator' : follows.maxRole}); removing someone from Home removes them here. As of Home's list #${follows.height}${when ? ` (${when})` : ''}${follows.current === false ? ', an older list: the page catches up when the host or one of its devices next reaches it.' : '.'}`
+          : 'Only the access this page grants itself counts here. Turn it on to let your Home\'s list give people their roles on this page.'));
+      if (managed) {
+        const followToggle = button(h, follows ? 'Stop following' : 'Follow Home\'s list', async () => {
+          followToggle.disabled = true;
+          try { outcome(feedback, await call('homePages.follow', page.id, !follows), follows ? 'The page no longer follows your Home\'s list.' : 'The page follows your Home\'s list.'); } catch (error) { feedback.textContent = accessFeedback(error); }
+          await load();
+        }, '.secondary');
+        followToggle.dataset.action = follows ? 'page-follow-off' : 'page-follow-on';
+        followLine.append(h('div', {}, followToggle));
+      }
+      nodes.push(followLine);
       // Join requests
       const requests = access.requests ?? [];
       if (requests.length) {

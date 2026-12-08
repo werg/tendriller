@@ -21,6 +21,7 @@ import {
   openLogServiceHost,
   type LogPrincipalIdentity,
   type RelayedSignal,
+  type LogServiceApi,
   type LogServiceHost,
   type LogServiceMethod,
   type LogSqlRunner,
@@ -49,6 +50,7 @@ import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentralAuthority } from './central-access';
+import { handlePageHomeLog, homeDelegationSummary, homeDroppedAccounts, homeOfPage, isHomeDroppedAccount, noteHomeDelegation, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -171,6 +173,9 @@ export function evictLogServiceHost(tendril: Tendril): void {
 function wire(status: number, body: unknown): Response {
   return new Response(encodeLogWire(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
+
+/** The log service's wire codec and answers, for host code that relays log calls (home-delegation.ts). */
+export const logWire = { encode: encodeLogWire, decode: decodeLogWire, response: wire };
 
 async function readBoundedText(req: Request, maxBytes: number): Promise<string | null> {
   const declaredHeader = req.headers.get('content-length');
@@ -390,7 +395,8 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string, ac
   const [regs, genesis] = await Promise.all([host.service.authorityRegisters(logId), host.service.genesisOf(logId)]);
   const keyring = await keyringOf(secretHex, logId, accountId);
   try {
-    const recipients = [...new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys()])].filter(pk => {
+    // Devices a delegation (Home's list) let in hold keys too
+    const recipients = [...new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])])].filter(pk => {
       if (pk === keyring.publicKeyHex || regs.revoked.has(pk) || !regs.wrapKeys.has(pk)) return false;
       if ((regs.accounts.get(pk) ?? regs.settledJoins.get(pk) ?? '').startsWith('keyring:')) return false;
       return effectiveRole(regs, genesis, pk) !== null;
@@ -426,6 +432,66 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string, ac
     for (let i = 0; i < lockboxes.length; i += 64) await session.storeLockboxes(lockboxes.slice(i, i + 64));
     return lockboxes.length;
   } finally { wipeIdentity(keyring); }
+}
+
+/** What a page reaches its Home's log with (home-delegation.ts): the calls an import needs. */
+export type DelegationSource = Pick<LogServiceApi, 'genesisOf' | 'takeoversOf' | 'readExportedView'>;
+
+/**
+ * As a keyring whose secret the host keeps (central access): move the page log's import `alias` (a
+ * delegation, Home's list) to the source's latest cut. The keyring is a member, and a member may
+ * relay a cut: the import fact carries the cut's grants, which the log checks against the source
+ * sequencer's signed root. Returns the import's height, or null when the page has no such import.
+ */
+export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: string, alias: string, source: DelegationSource): Promise<number | null> {
+  const logId = pageLogId(tendril);
+  if (logId === null) return null;
+  const host = logServiceHost(tendril);
+  const declared = (await host.service.authorityRegisters(logId)).imports.get(alias);
+  if (!declared) return null;
+  const cut = await source.readExportedView(declared.sourceLogId, declared.viewName);
+  if (cut.height <= declared.height) return declared.height;
+  const keyring = await keyringOf(secretHex, logId, 'keyring:central');
+  try {
+    const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
+    await session.bootFromHost();
+    // The cut just read, so the move reads the source once
+    let pending: typeof cut | null = cut;
+    const once = { ...source, readExportedView: (id: string, view: string, atHeight?: number) => {
+      if (pending && (atHeight === undefined || atHeight === pending.height)) { const r = pending; pending = null; return Promise.resolve(r); }
+      return source.readExportedView(id, view, atHeight);
+    } } as unknown as LogServiceApi;
+    return (await session.importExportedView({ sourceHost: once, alias })).height;
+  } finally { wipeIdentity(keyring); }
+}
+
+/** Whether `accountId` is listed in this log's own delegation view's latest cut (Home's list). */
+async function delegationViewLists(tendril: Tendril, logId: string, accountId: string): Promise<boolean> {
+  try {
+    const cut = await logServiceHost(tendril).service.readExportedView(logId, HOME_DELEGATION_VIEW);
+    const key = `account:${accountId}`;
+    return cut.entries.some(e => new TextDecoder().decode(e.key) === key);
+  } catch { return false; }
+}
+
+/**
+ * Home's delegation view is its roster: on Home's origin it is served (whole, or one lookup) only to
+ * Home's owner and to the accounts it lists; the owner's pages read it through their own host
+ * (home-delegation.ts). Other exported views stay public. Returns the request to serve, or a refusal.
+ */
+async function guardDelegationRead(tendril: Tendril, req: Request): Promise<Request | Response> {
+  const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
+  if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
+  let args: unknown;
+  try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
+  const [logId, viewName] = Array.isArray(args) ? args : [];
+  if (viewName === HOME_DELEGATION_VIEW && typeof logId === 'string') {
+    let principal: Awaited<ReturnType<typeof pagePrincipal>> | null = null;
+    try { principal = await pagePrincipal(tendril, req); } catch (err) { if (!(err instanceof HttpError) || (err.status !== 401 && err.status !== 403)) throw err; }
+    const allowed = principal !== null && principal.accountId !== null && (principal.role === 'owner' || await delegationViewLists(tendril, logId, principal.accountId));
+    if (!allowed) return wire(403, { error: "FORBIDDEN: Home's list is for its owner and the people it lists" });
+  }
+  return new Request(req.url, { method: 'POST', headers: req.headers, body: text });
 }
 
 /** The page's log, once it has one. */
@@ -477,6 +543,7 @@ interface MemberRegisters {
   readonly settledJoins: ReadonlyMap<string, string>;
   readonly openJoins: ReadonlyMap<string, unknown>;
   readonly revoked: ReadonlySet<string>;
+  readonly delegatedJoins?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -512,12 +579,15 @@ function noteOrgGroupRules(tendril: Tendril, rules: ReadonlyMap<string, string>)
 
 function noteMemberAccounts(tendril: Tendril, regs: MemberRegisters): void {
   const accounts = new Set<string>();
-  for (const key of new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys()])) {
+  // Accounts Home's list gives a role here may sign in (before their first device joins); those it dropped may not
+  const { listed, dropped } = noteHomeDelegation(tendril, regs as unknown as Parameters<typeof noteHomeDelegation>[1]);
+  for (const key of new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])])) {
     if (regs.revoked.has(key)) continue;
     const account = regs.accounts.get(key) ?? regs.settledJoins.get(key);
     // Agents, hosted connections and keyrings are not browser accounts
-    if (account !== undefined && !account.includes(':')) accounts.add(account);
+    if (account !== undefined && !account.includes(':') && !dropped.has(account)) accounts.add(account);
   }
+  for (const account of listed) if (!account.includes(':')) accounts.add(account);
   const next = [...accounts].sort();
   if (JSON.stringify(next) !== JSON.stringify(tendril.db.get<string[]>('member_account_ids', []))) tendril.db.set('member_account_ids', next);
 }
@@ -696,7 +766,8 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       store: createSqlLogStorage(doLogSqlRunner(tendril.db)),
       // An agent or hosted connection whose grant is gone (revoked, or removed from the page) is
       // refused at once, before an owner device removes its keys on the log
-      suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId),
+      // An account Home's list dropped from the page (and the page names no other way) is refused too
+      suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId) || isHomeDroppedAccount(tendril, accountId),
     });
     // Relayed signals go straight to the page's hibernating signal sockets
     const pushTo = host;
@@ -781,6 +852,7 @@ const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'hasCasNode',
   'getContent',
   'getStatement',
+  'readExportedView',
 ]);
 
 function checkLogStorageBudget(tendril: Tendril): void {
@@ -826,6 +898,10 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(principal?.role === 'owner' ? { agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX), hosted: hostedLogAccounts(tendril) } : {}),
       // The owner's Home inbox key: an administrator seals the page's Home keyring secret to it
       ...(principal?.role === 'owner' ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
+      // The owner's Home log, whose list of people the page follows (session/log-home-delegation.mjs),
+      // and accounts that list dropped, whose devices the owner's device removes
+      ...(principal?.role === 'owner' ? { homeLogId: (await homeOfPage(tendril).catch(() => null))?.logId ?? null } : {}),
+      ...(principal?.role === 'owner' && homeDroppedAccounts(tendril).length ? { homeDropped: homeDroppedAccounts(tendril) } : {}),
       // The host's central-access keyring (null: off, paranoid or a public page), which the owner's device admits
       ...(principal?.role === 'owner' ? { centralAccess: await centralAccessOffer(tendril) } : {}),
     });
@@ -899,6 +975,12 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     }));
   }
 
+  // The owner's Home log, as the page's devices reach it (home-delegation.ts)
+  if (subPath.startsWith('/home/')) {
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    return handlePageHomeLog(tendril, req, subPath.slice('/home/'.length), await pagePrincipal(tendril, req));
+  }
+
   const method = subPath.slice(1) as LogServiceMethod;
   // Validate route & HTTP method BEFORE calling logServiceHost() so bogus requests never allocate an identity row.
   if (!LOG_SERVICE_ALLOWED.has(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
@@ -935,8 +1017,16 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (checked instanceof Response) return checked;
     ({ request, logId: restoring } = checked);
   }
+  if (method === 'readExportedView' || method === 'proveExportedViewLookup') {
+    const guarded = await guardDelegationRead(tendril, request);
+    if (guarded instanceof Response) return guarded;
+    request = guarded;
+  }
   const res = await handler(request);
   if (res === null) throw new HttpError(404, 'not_found');
+  // A new cut of Home's list: the pages that follow it move to it
+  if (method === 'publishExportedView' && res.ok) scheduleHomeDelegationPush(tendril);
+  if (method === 'completeRestore' && res.ok && restoring !== null) await noteRestoredLog(tendril, restoring);
   if (method === 'deleteLog' && res.ok) {
     const deleted = (decodeLogWire(await res.clone().text()) as { result?: { deletedLogId?: unknown } }).result?.deletedLogId;
     if (typeof deleted === 'string') { tendril.db.set(DELETED_LOG_KEY(deleted), true); tendril.db.set(LAST_DELETED_LOG_KEY, deleted); }
@@ -957,7 +1047,7 @@ export async function pageAccessSummary(tendril: Tendril) {
   const [regs, genesis] = await Promise.all([service.authorityRegisters(logId), service.genesisOf(logId)]);
   const seal = tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null);
   const members = [];
-  for (const pk of new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys()])) {
+  for (const pk of new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])])) {
     if (regs.revoked.has(pk)) continue;
     const role = effectiveRole(regs, genesis, pk);
     if (role === null) continue;
@@ -984,6 +1074,8 @@ export async function pageAccessSummary(tendril: Tendril) {
     invites: [...regs.invites].map(([inviteId, i]) => ({ inviteId, role: i.role, maxUses: i.maxUses, uses: i.uses, expiresAtMs: i.expiresAtMs, revoked: i.revoked, email: inviteEmail(tendril, inviteId) })),
     /** The page is linked to the owner's Home: Home holds its keyring (an owner) through the seal. */
     homeLinked: seal !== null && members.some(m => m.publicKey === seal.keyring),
+    /** The page follows a Home's list of people (`delegate` to its view), as of which cut. */
+    homeDelegation: homeDelegationSummary(regs),
     central,
   };
 }

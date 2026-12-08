@@ -406,9 +406,19 @@ Each lands green and committed; the exit test names what proves it.
   pages** sheet lists members, join requests, invites and central access and approves, declines,
   removes and invites (log invites that carry the keys, email-bound) with the page closed;
   `approveHomeDevice` approves a log join request; `admission.removeHomeDevice` makes Home's list the
-  source of truth (`homeRoster`, the view cross-log delegation will export); organization Homes may
+  source of truth (`homeRoster`, which Home now exports as its delegation view); organization Homes may
   require N of M approvers (`session/log-governance.mjs`). Not restored: **Import app template**
   (from a v2 `PageBlueprint`): the log has `blueprint export` but no import into a new log yet.
+- 2026-12-08, access through Home (Chronolog 2d609ca delegation; `docs/design/HOME_KEYRING.md`,
+  **Access through Home**): Home publishes its people's page roles as a `chronolog-delegation-view/v1`
+  view whenever its roster changes (owner/admin → admin, writer, reader; never owner); linking a
+  page (`linkPageToHome`, paranoid pages too) imports it under `home` and delegates up to `admin`,
+  with no staleness bound. The host moves following pages to each new cut as their central-access
+  keyring right after Home publishes; members move paranoid pages as they open. A dropped account
+  loses its delegated role, the host stops serving it on the page and the owner's device removes its
+  devices (`homeDropped`); a page's own removal wins. Home's view is served only to its owner, the
+  accounts it lists and the account's pages. `removeHomeDevice` no longer removes accounts by hand
+  on pages that follow Home; Home's sheet shows and toggles following per page.
 - 2026-12-08, host-loss restore on the log (Chronolog `LogApplicationSession.restoreHost`). Deleting a
   page's host copy keeps its tombstone (naming the log) and the page's sequencer key, and frees
   its log store, releases (`log_release:*`, `branch_versions`) and files. `log/page` names the lost

@@ -18,6 +18,7 @@ import {
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
+import { followHomeDelegation, homeDelegationSource, revokeHomeDropped } from './log-home-delegation.mjs';
 import { syncCentralAccess } from './log-central-access.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 
@@ -426,11 +427,14 @@ export async function openLogPage({
       if (!res.ok) throw Object.assign(Error(`The page's Home seal failed (${res.status})`), { code: 'PAGE_HOME_SEAL_FAILED' });
       return body === undefined ? (await res.json()).seal ?? null : null;
     });
+    // The owner's Home log through the page's host (`_tendril/log/home/*`): the page follows its list
+    const homeSource = homeDelegationSource(base, pageFetch);
     // A device that joined a moment ago links once its own keys arrive (it seals them to Home's keyring)
     let linkRetry = null;
     const linkHome = async info => {
-      if (!info?.homeInbox) return;
-      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal }).catch(() => null);
+      if (!info?.homeInbox && !info?.homeLogId) return;
+      const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
+      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, home }).catch(() => null);
       if ((await link())?.pending !== true || linkRetry) return;
       linkRetry = (async () => {
         for (let tries = 0; tries < 200 && app.status.phase !== 'closed'; tries++) {
@@ -441,6 +445,12 @@ export async function openLogPage({
       })();
     };
     await linkHome(page);
+    // Any member moves the page to Home's latest list (the host does too, as the page's central
+    // access keyring; on a paranoid page, or with central access off, only members do)
+    const followHome = () => followHomeDelegation(app, homeSource).catch(() => null);
+    await followHome();
+    // An administrator removes the devices of accounts Home's list dropped, rotating the page keys
+    if (page.homeDropped) await revokeHomeDropped(app, page.homeDropped).catch(() => null);
     // Central access: admit the host's keyring the owner is offered (or remove a withdrawn one)
     await syncCentralAccess(app, page.centralAccess).catch(() => null);
     // Invites that were withdrawn, expired or used up no longer carry the page keys
@@ -461,6 +471,8 @@ export async function openLogPage({
       if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);
       await linkHome(now);
+      await followHome();
+      if (now.homeDropped) await revokeHomeDropped(app, now.homeDropped).catch(() => null);
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
