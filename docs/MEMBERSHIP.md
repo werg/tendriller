@@ -111,4 +111,4 @@ Removing a device withdraws host access and rotates every held group; unheld gro
 
 ## Encrypted attachments
 
-Private `session.content.put` on a hosted page records a signed public retention assertion (charged to the owning log's quota) and uploads ciphertext chunks to the mirror (`durability: 'peer-only'` keeps storage local/P2P). Releasing the last retention reference across all logs (including persistent forks, which carry their own per-log retention facts) allows the host to collect unreferenced chunks. Use `attachments.status` and `attachments.release` in the session API, or `tendril content put`.
+Private `session.content.put` on a hosted page stores the bytes on the device and their ciphertext on the page's log service, retried on every sync until it arrives. The log service keeps the log's content for as long as the log keeps it; there is no per-item lease. The page owner's `content.status`, `content.retry` and `content.release` extensions (`contentExtensions` in `@tendriller/core/log-admission`, used by `helpers/lazy-media.mjs`) report where an item stands, sync now, and unpin it on this device. From a terminal, use `tendril content put`.
