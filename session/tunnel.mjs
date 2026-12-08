@@ -5,7 +5,7 @@
  * `npm run dev` servers):
  * - Local host (`serveLocalTunnel`) binds ONLY to explicitly configured loopback targets
  *   (`127.0.0.1` / `::1` / `localhost` + port) — zero SSRF, zero open ports, zero third-party relays.
- * - Remote access is authenticated strictly against Chronolog `$admission` membership (`authorId`).
+ * - Remote access is authenticated strictly against the page log's authority (the signal's `authorId` must be a writer).
  * - Every payload uses an ML-KEM-768 envelope inside an ML-DSA-65-signed Chronolog signal.
  *   The session selects its authenticated P2P channel or blind relay; application DataChannels
  *   cannot bypass this encryption and authentication.
@@ -245,6 +245,11 @@ async function isAuthorizedPeer(session, authorId, { allowReaders = false } = {}
         && (entry.administrator || entry.writer || (allowReaders && entry.reader)));
     }
     const admission = await session.topic?.('$admission');
+    // A page log has no `$admission` topic: its authority says who may write (or read)
+    if (!admission && typeof session.can === 'function' && typeof session.isMember === 'function') {
+      if (await session.can('write', authorId)) return true;
+      return allowReaders && await session.can('read', authorId);
+    }
     const entry = admission?.members?.[authorId];
     return Boolean(entry && !entry.removed && !admission.admission?.removed?.includes(authorId)
       && !admission.blockedAuthors?.includes(authorId) && (entry.writer || entry.administrator || (allowReaders && entry.reader)));

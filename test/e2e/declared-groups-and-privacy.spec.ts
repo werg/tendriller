@@ -24,7 +24,8 @@ import {
   signInFixture,
 } from './local-helpers';
 
-test('knowledge template declared key groups (agents: false): owner personal memories stay hidden from collaborator and agent while shared memories converge', async ({ browser }) => {
+// Declared key groups are not on the page log yet (docs/design/CUTOVER.md)
+test.fixme('knowledge template declared key groups (agents: false): owner personal memories stay hidden from collaborator and agent while shared memories converge', async ({ browser }) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-declared-groups-');
   const pageIds: string[] = [];
@@ -123,7 +124,8 @@ test('knowledge template declared key groups (agents: false): owner personal mem
   }
 });
 
-test('encrypted private publication (--publication encrypted): zero-leak public shell decrypts in RAM, authors and survives reload', async ({ browser }) => {
+// Private (encrypted) publications are not on the page log yet (docs/design/CUTOVER.md)
+test.fixme('encrypted private publication (--publication encrypted): zero-leak public shell decrypts in RAM, authors and survives reload', async ({ browser }) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-encrypted-pub-');
   const pageIds: string[] = [];

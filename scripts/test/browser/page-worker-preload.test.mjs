@@ -1,6 +1,6 @@
-// The starter page Worker fetches the lazy chunks session creation always needs with its first
-// module wave, before its owner asks it to open a session: Chronolog's session runtime and
-// IndexedDB store, and QuickJS's FFI and Emscripten loader (the pinned page build's `sessionChunks`).
+// The starter page Worker fetches the lazy chunks session creation needs with its first
+// module wave, before its owner asks it to open a session: QuickJS's FFI and Emscripten loader
+// (the pinned page build's `sessionChunks`).
 // Run: node --test scripts/test/browser/page-worker-preload.test.mjs (after `npm run build`).
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -15,7 +15,7 @@ import { BOOT_HINTS_FILE, buildPageDirectory } from '../../../tools/cli/lib/page
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const types = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.html': 'text/html' };
 
-test('the page Worker requests the session runtime, IndexedDB store and QuickJS loader chunks at start, before its owner asks it to open', async t => {
+test('the page Worker requests the QuickJS loader chunks at start, before its owner asks it to open', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'page-worker-preload-')), out = join(dir, 'dist');
   t.after(() => rm(dir, { recursive: true, force: true }));
   // A workspace with the built SDK installed, building the notes template with the one pinned page build.
@@ -33,13 +33,12 @@ test('the page Worker requests the session runtime, IndexedDB store and QuickJS 
     return 'chunks/' + found[0];
   };
   const imports = text => [...text.matchAll(/(?:from|import)\s*"\.\/([^"]+)"/g)].map(match => match[1]);
-  // Chronolog's session runtime and IndexedDB store, and QuickJS's FFI and Emscripten loader.
-  const session = [named('runtime-'), named('indexeddb-bytes-store-'), named('ffi-'), named('emscripten-module')];
-  const store = imports(await readFile(join(out, session[1]), 'utf8')).map(path => 'chunks/' + path);
+  // QuickJS's FFI and Emscripten loader (the page log's IndexedDB store and session come with the
+  // log service, which the Worker imports statically).
+  const session = [named('ffi-'), named('emscripten-module')];
   const workerStatic = new Set(imports(await readFile(join(out, 'worker.mjs'), 'utf8')));
   for (const path of session) assert.ok(workerStatic.has(path), `worker.mjs imports ${path} statically`);
-  for (const path of store) assert.ok(workerStatic.has(path), `and the IndexedDB store's ${path}`);
-  const wanted = [...session, ...store];
+  const wanted = [...session];
 
   const requests = new Map();
   const server = createServer(async (request, response) => {

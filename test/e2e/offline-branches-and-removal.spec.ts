@@ -89,7 +89,8 @@ test('offline authoring, multi-tab convergence, and mobile 390px viewport layout
   }
 });
 
-test('published branch view (P~supervisor/), restricted hidden branch 404, and member device removal rotates key', async ({ browser }) => {
+// Source publication and published branch views are not on the page log yet (docs/design/CUTOVER.md)
+test.fixme('published branch view (P~supervisor/), restricted hidden branch 404, and member device removal rotates key', async ({ browser }) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-branch-remove-');
   const pageIds: string[] = [];

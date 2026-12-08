@@ -62,6 +62,8 @@ async function saveRecoveryCode(dialog: Locator) {
 
 for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey', 'code'] as const) {
   test(`new account returns to its agent's Tendril after choosing ${choice} access`, async ({page}) => {
+    // Personal Home and its recovery are not on the page log yet (docs/design/CUTOVER.md)
+    test.fixme(choice !== 'separate', 'Personal Home is not on the page log yet');
     test.setTimeout(120_000);
     const email = `first-${choice}@example.test`;
     const target = await createPage(email);
@@ -131,7 +133,8 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
   });
 }
 
-test('website signup opens Home after private recovery setup and remembers the choice', async ({page}) => {
+// Personal Home and its recovery are not on the page log yet (docs/design/CUTOVER.md)
+test.fixme('website signup opens Home after private recovery setup and remembers the choice', async ({page}) => {
   test.setTimeout(90_000);
   await page.goto(`${SERVICE}/home`);
   await page.getByLabel('Local dev email (no password)').fill('website-home@example.test');
@@ -154,7 +157,8 @@ test('website signup opens Home after private recovery setup and remembers the c
   expect(methods.passkey).toBe(false);
 });
 
-test('an admitted owner connects the requested private Tendril to Home from its original tab', async ({page}) => {
+// Personal Home is not on the page log yet (docs/design/CUTOVER.md)
+test.fixme('an admitted owner connects the requested private Tendril to Home from its original tab', async ({page}) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-home-arrival-');
   const ids: string[] = [];

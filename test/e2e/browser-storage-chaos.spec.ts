@@ -434,7 +434,7 @@ test.describe('Real-Chromium Storage, Tab-Kill & Offline Partition Chaos', () =>
       const offline = await bobPage.evaluate(async () => {
         const session = (window as any).__bob;
         session.setOnline(false);
-        for (let i = 0; i < 3; i++) session.authorCommand({ domain: 'app', topic: 'notes', command: 'add', input: { text: `bob-offline-${i}` }, authorTimeMs: Date.now() });
+        for (let i = 0; i < 3; i++) await session.authorCommand({ domain: 'app', topic: 'notes', command: 'add', input: { text: `bob-offline-${i}` }, authorTimeMs: Date.now() });
         return (await session.syncWithHost()).pushedCount;
       });
       expect(offline).toBe(0);
@@ -455,7 +455,7 @@ test.describe('Real-Chromium Storage, Tab-Kill & Offline Partition Chaos', () =>
           programs: [notes], initialBindings: [{ domain: 'app', topic: 'notes', programHash: notes.hash, initialState: [] }],
         });
         await session.bootFromHost();
-        for (let i = 0; i < 3; i++) session.authorCommand({ domain: 'app', topic: 'notes', command: 'add', input: { text: `alice-online-${i}` }, authorTimeMs: Date.now() });
+        for (let i = 0; i < 3; i++) await session.authorCommand({ domain: 'app', topic: 'notes', command: 'add', input: { text: `alice-online-${i}` }, authorTimeMs: Date.now() });
         const pushed = (await session.syncWithHost()).pushedCount;
         (window as any).__alice = session;
         return { minWriteEpoch: rotated.minWriteEpoch, pushed };
@@ -499,7 +499,7 @@ test.describe('Real-Chromium Storage, Tab-Kill & Offline Partition Chaos', () =>
           programs: [notes], initialBindings: [{ domain: 'app', topic: 'notes', programHash: notes.hash, initialState: [] }],
         });
         const booted = await carolSession.bootFromHost();
-        carolSession.authorCommand({ domain: 'app', topic: 'notes', command: 'add', input: { text: 'carol-intrusion' }, authorTimeMs: Date.now() });
+        await carolSession.authorCommand({ domain: 'app', topic: 'notes', command: 'add', input: { text: 'carol-intrusion' }, authorTimeMs: Date.now() });
         const synced = await carolSession.syncWithHost();
         return {
           bootLockboxes: booted.unwrappedLockboxCount,
