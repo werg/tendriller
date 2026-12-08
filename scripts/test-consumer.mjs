@@ -70,7 +70,7 @@ import { onboardingDescriptor, ASSISTANT_GUIDES } from '@tendriller/core/onboard
 assert.equal(onboardingDescriptor('https://example.test').firstApp.release.manifest,
   'https://github.com/werg/tendriller/releases/download/source-${hostProof.source}/manifest.json');
 import { createSignalBinding } from '@tendriller/core/signals';
-import { authorityRecord, authorityRecordBytes, createAuthorityClient } from '@tendriller/core/authority';
+import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
 import { createPeerIntroductions } from '@tendriller/core/peers';
 import { generateBroadcastKeyPair, signBroadcastPayload, verifyBroadcastSignature, evaluateBroadcastMatch } from '@tendriller/core/broadcasts';
 import { attachPage } from '@tendriller/tools/workspace';
@@ -140,10 +140,7 @@ const introductions = createPeerIntroductions({ peers: client.peers, identity: '
 assert.equal(typeof introductions.discovery.invitations, 'function');
 assert.equal(typeof introductions.transport.open, 'function');
 assert.equal(requests, 0);
-assert.equal(client.peers.syncEndpoint.baseUrl, 'https://host.test/api/agent/pages/aaaaaaaaaaaa');
-assert.equal(typeof client.peers.syncEndpoint.fetch, 'function');
-assert.equal(typeof createAuthorityClient, 'function');
-for (const name of ['exchange', 'participant', 'syncControl', 'syncMailbox']) assert.equal(client.peers[name], undefined, 'Facts travel only over sync-v3');
+for (const name of ['exchange', 'participant', 'syncControl', 'syncMailbox', 'syncEndpoint', 'enroll']) assert.equal(client.peers[name], undefined, 'Facts travel on the page log');
 assert.deepEqual(authorityRecordBytes(authorityRecord(Uint8Array.of(0))), Uint8Array.of(0));
 assert.throws(() => authorityRecordBytes({record:'zz'}), {code:'authority_record_invalid'});
 assert.equal(requests, 0);
@@ -198,8 +195,8 @@ const origin: string = requireServiceOrigin('https://host.test');
 const readiness: ServiceReadiness = await describeReadiness(origin, {signal:new AbortController().signal});
 const ready: ServiceReadiness = requireCreationReady(readiness, {service:origin});
 void ready;
-void client.peers.application(); void client.peers.publication();
-void client.peers.application({ signal: new AbortController().signal });
+void client.peers.discover();
+void client.peers.discover({ signal: new AbortController().signal });
 const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(1952), instance: '56'.repeat(16),
   openDirectConnection: async options => { const role:'offerer'|'answerer'=options.role; void role; return { kind:'raw' as const, close() {} }; },
   openRelayConnection: async options => { await options.relay.ready; return { kind:'raw' as const, close() {} }; } });
@@ -209,7 +206,6 @@ const kind:'raw'=raw.kind; void kind;
 void registerAgent('https://host.test', {owner:'owner@example.test',handle:'laptop',publicKey:'A'.repeat(2603),wrapKey:'c'.repeat(2368)});
 declare const message: AuthorityRecord;
 void message;
-void client.peers.syncEndpoint.baseUrl;
 void createVoice(page, {consent:async()=>true,transcript:()=>{},status:()=>{}});
 // @ts-expect-error There is no parallel runtime profile.
 runtime.kind;
@@ -263,7 +259,7 @@ import { createNativeAttachmentKey, createNativeSessionSupervisor, createNativeW
 import { diagnoseApplicationSession } from '@tendriller/core/diagnostics';
 import { createTransportDiagnostics, readTransportDiagnostics } from '@tendriller/core/transport-diagnostics';
 import { watchApplicationSetup } from '@tendriller/core/setup';
-import { createAuthorityClient, authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
+import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
 import { createApplicationSession, createLiveView, createScopedApplicationTools, createViewStore } from '@chronolog/peer-session';
 import { createApplicationOwner } from '@chronolog/peer-session/worker';
 import { operationReference } from '@tendriller/core/collaboration';
@@ -273,7 +269,7 @@ for (const api of [createCollaborationDefinition, createCollaborationClient, ope
   createBrowserIdentity, serveBrowserOwner, createNativeSessionSupervisor, attachNativeSession,
   diagnoseApplicationSession, createLiveView, createBrowserLiveView, createScopedApplicationTools,
   createViewStore, operationReference, createTransportDiagnostics, readTransportDiagnostics, createApplicationSession, createApplicationOwner,
-  openNativeDevice, connectApplicationOwner, watchApplicationSetup, createNativeWorkspaceSupervisor, createAuthorityClient, authorityRecord, authorityRecordBytes]) assert.equal(typeof api, 'function');
+  openNativeDevice, connectApplicationOwner, watchApplicationSetup, createNativeWorkspaceSupervisor, authorityRecord, authorityRecordBytes]) assert.equal(typeof api, 'function');
 const collaboration = createCollaborationDefinition({id:'consumer', version:'1'});
 assert.equal(collaboration.definition.schema, undefined);
 assert.equal(collaboration.definition.commands['collab.rebind'], undefined);
@@ -301,17 +297,11 @@ import { defineApplication, defineQuery, createApplicationSession, createLiveVie
   createWrapKeyPair, importWrapPrivateKey } from '@chronolog/peer-session';
 import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
 import type { ApplicationDevice } from '@chronolog/peer-session';
-import { createAuthorityClient } from '@tendriller/core/authority';
 import { createAgentClient } from '@tendriller/core';
 import { watchApplicationSetup } from '@tendriller/core/setup';
-import { createAdmission, type PageAdmission, type AdmissionState } from '@tendriller/core/admission';
 const agentPage = createAgentClient({service:'https://service.example',token:'ta_'}).page('aaaaaaaaaaaa');
 const setupWatch = watchApplicationSetup({page:agentPage,onChange(){}});
-const authorityClient = createAuthorityClient(async (path, options) => ({path, options}));
-// Enrollment is one fresh signed request: there is no challenge round trip.
-// @ts-expect-error The challenge RPC is gone.
-authorityClient.challenge;
-void setupWatch.close; void authorityClient;
+void setupWatch.close;
 declare const owner: NativeSessionOwner;
 declare const browser: BrowserOwnerOptions;
 declare const worker: BrowserOwnerConfiguration;
@@ -350,9 +340,6 @@ const recipientWrap = await createWrapKeyPair();
 void importWrapPrivateKey(recipientWrap.privateKey);
 const admissionState: unknown = await browserSession.extensions.call('admission.state');
 void admissionState;
-const consumerAdmission: PageAdmission = createAdmission(nativeSession, { peers: { ...authorityClient, syncEndpoint: { baseUrl: 'https://service.example/_tendril' } }, wrapKey: device.wrapKey, subject: 'agent' });
-const consumerPhase: AdmissionState['phase'] = consumerAdmission.state.phase;
-void consumerPhase; consumerAdmission.close();
 const inspector=createTransportDiagnostics(browserSession);
 const transportReport:TransportDiagnosticReport=await inspector.refresh();
 const oneShot:TransportDiagnosticReport=await readTransportDiagnostics(nativeSession);

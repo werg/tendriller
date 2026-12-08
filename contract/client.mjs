@@ -101,7 +101,7 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
     };
     const value = Object.freeze({
       id, base, fetch: pageFetch,
-      peers: createPeersClient({ base, applicationId, request: (path, options) => pageRequest('/' + path, options), fetch: pageFetch, protocols: [PEER_RENDEZVOUS_PROTOCOL], socket: peerSocket }),
+      peers: createPeersClient({ base, request: (path, options) => pageRequest('/' + path, options), protocols: [PEER_RENDEZVOUS_PROTOCOL], socket: peerSocket }),
       request: pageRequest,
       socket,
       info: () => pageRequest('', undefined, 'objectResponse'),

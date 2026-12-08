@@ -23,8 +23,6 @@ export const MAX_SOURCE_PAGE = 256;
 export const SOURCE_BUILD_FN = 'tendriller/page-build@1';
 /** The `$reducers` binding of a page's source repository. */
 export const SOURCE_BINDING = Object.freeze({ module: 'chronolog/source', export: 'sourceRepo' });
-/** `session.content` public blob chunk size. */
-const CONTENT_CHUNK_BYTES = 65_536;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -1243,30 +1241,6 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       return { status: 'up-to-date', localSha, baseSha: effectiveBase, ahead, behind: 0 };
     },
   });
-}
-
-/**
- * A `session.content` source over a public CAS mirror (`/_tendril/cas`), so read-only visitors can
- * read a public page's source without a connected peer. The content layer verifies every blob.
- */
-export function casMirrorContentSource(mirror, { maxBytes = 16 * 1024 * 1024 } = {}) {
-  const cache = boundedMap(64);
-  const load = async hash => {
-    if (cache.has(hash)) return cache.get(hash);
-    const nodes = await mirror.fetchSubgraph(hash, { maxNodes: 512, maxBytes });
-    const { ContentAddressedStore, MemoryBytesStore, readBlobDag } = await import('@chronolog/peer-session/kernel');
-    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-    for (const node of nodes) await cas.putRaw(node.hash, node.bytes, 'public');
-    const bytes = await readBlobDag(cas, hash, 'public', { maxBytes }).catch(() => null);
-    cache.set(hash, bytes);
-    return bytes;
-  };
-  return {
-    manifest: async () => null,
-    chunk: async () => null,
-    async blobInfo(hash) { const bytes = await load(hash); return bytes ? { hash, bytes: bytes.byteLength } : null; },
-    async blobChunk(hash, index) { const bytes = await load(hash); return bytes ? bytes.subarray(index * CONTENT_CHUNK_BYTES, (index + 1) * CONTENT_CHUNK_BYTES) : null; },
-  };
 }
 
 /**

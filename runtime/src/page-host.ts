@@ -28,7 +28,7 @@ export function createPageHost(cfg: TendrilConfig): HostServices {
   };
   return Object.freeze({
     request,
-    peers: createPeersClient({ base: new URL(cfg.base + "_tendril", location.href).href, request, applicationId: cfg.application.id, initialBootstrap: cfg.peerBootstrap }),
+    peers: createPeersClient({ base: new URL(cfg.base + "_tendril", location.href).href, request, initialBootstrap: cfg.peerBootstrap }),
 
   });
 }
