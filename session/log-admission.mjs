@@ -67,8 +67,9 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       binding: { kind: i.maxUses === 1 ? 'open' : 'public', max: i.maxUses },
     })),
     pending: [],
-    stuck: [],
-    denied: [],
+    // Nothing waits on a stuck update or a declined request on the log: the view's banners stay hidden
+    stuck: null,
+    denied: false,
     notices: [],
     keyrings: [],
     error: app.status.syncError,
@@ -80,7 +81,25 @@ export async function admissionState(app, { now = Date.now() } = {}) {
  * `onJoined` runs after this device redeemed an invite (the Worker binds topics then, when it may).
  */
 export function admissionExtensions(app, { onJoined = async () => {} } = {}) {
-  const state = () => admissionState(app);
+  // Devices that join while this owner runs are announced ("New device signed in")
+  let known = null;
+  const notices = [];
+  const state = async () => {
+    const value = await admissionState(app);
+    const keys = new Set(value.members.map(m => m.publicKey));
+    // The first list this device reads as a member is the baseline: only later joins are news
+    if (value.phase !== 'admitted') return { ...value, notices: [] };
+    if (known === null) known = keys;
+    else {
+      for (const m of value.members) {
+        if (known.has(m.publicKey) || m.self) continue;
+        notices.push({ id: `new-device:${m.publicKey}`, kind: 'new-device', subject: m.accountId?.startsWith('agent:') ? 'agent' : 'device', label: m.label, publicKey: m.publicKey });
+        if (notices.length > 20) notices.shift();
+      }
+      known = keys;
+    }
+    return { ...value, notices: [...notices] };
+  };
   const methods = {
     'admission.state': state,
     'admission.refresh': async () => { await app.sync().catch(() => {}); return state(); },
