@@ -150,8 +150,8 @@ async function benchNodeLogService() {
 
     const submitTimes = [];
     for (let i = 0; i < iters; i++) {
-      writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i }, authorTimeMs: 1_700_000_000_000 + i });
-      writer.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { i }, authorTimeMs: 1_700_000_000_000 + i });
+      await writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i }, authorTimeMs: 1_700_000_000_000 + i });
+      await writer.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { i }, authorTimeMs: 1_700_000_000_000 + i });
       const t0 = performance.now();
       const synced = await writer.syncWithHost();
       submitTimes.push(performance.now() - t0);

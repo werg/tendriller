@@ -5,7 +5,7 @@
 // tabs, and the page's log service (`/_tendril/log/*`) for every read and write it syncs.
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { isReducerWorkerScope } from '@chronolog/peer-session/worker';
-import { IndexedDbBytesStore, QuickJsSandbox, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
+import { IndexedDbBytesStore, QuickJsSandbox, createSqliteCasDriver, perfCounters } from '@chronolog/peer-session/log-service';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
@@ -122,6 +122,9 @@ export function servePageWorker({
               signal: openSignal,
             }));
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });
+            // Chronolog's boot work so far (QuickJS calls, SQLite, CBOR, hashing), which the
+            // performance gate holds to budgets
+            mark('worker:perf-counters', perfCounters());
             // The owner's device gives newly granted agents their role (and an agent that
             // prepared the page, the owner's account its own)
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
