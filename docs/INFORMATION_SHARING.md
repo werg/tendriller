@@ -48,128 +48,28 @@ pending until original history reproduces the result; serialized caches currentl
 replay retained originals too. A small output does not imply a small cold witness.
 
 
-## Home device authorization and receive bridges
+## Home links
 
-Personal Home's private access group selects owner devices. Newly prepared
-organization Homes select ordinary Home administrators and exclude agents;
-organization writers/readers do not receive this key automatically. Native
-controllers and key custodians are separate roles. A controller quorum governs
-authorization commands, but any access-group key holder can decrypt keys shared
-through its bridges. Target enrollment explicitly explains this distinction.
+A Personal Home opens the owner's pages on a new device with no other device online. It does so
+with keyrings: members admitted under `keyring:<scope>` whose keys derive from a 32-byte secret
+(`contract/keyring.mjs`), sealed every key of the page like any member and holding the page's
+owner-only declared groups.
 
-Home is the first application of the general protocol. The genesis-pinned native
-`$authority` lane records controller quorums, reusable device generations, scoped
-revocation and explicit controller rotation. A device grant binds its signing and
-ML-KEM keys, capabilities and permitted audiences; it need not be rewritten for
-each child. The child's `$admission` policy maps that source capability to local
-roles. Its fixed authorization query binds both device keys, generation, target
-and capability. The Home connection carries no bearer recovery secret. Revoked
-generations never revive through controller rotation; conflicting quorum-backed
-successors make authority unavailable until governance can be resolved.
+- **Linking a page** (`keyring:home`): an administrator's tab of a private page offers **Connect
+  to Home** and opens Home in a pop-up. The host confirms the page is the account's, at that origin,
+  with that log. Home makes a secret for the page log, keeps it with the page's origin in its
+  encrypted `access` group (the owner accounts and the recovery code; `agents: false`), and posts it
+  to that exact origin after the page confirms the request; the page's Worker enrolls the keyring.
+- **Opening a linked page**: a device of the account that joined the page but holds no key yet
+  chooses **Open via Home**. Home posts the page's secret only to the origin it linked for that page
+  log, and the device opens the keys sealed to the keyring (`admission.keyring.unlock`).
+- **Recovering Home** (`keyring:recovery`): see [Passkey unlock](PASSKEY_UNLOCK.md#home-authorization-and-encrypted-key-access).
 
-New Home roots are created by the owner's browser. Team Home setup offers an
-explicit Create team Home action using this device as its first manager; optional
-shared approval settings are available before creation. The host prepares the setup page and
-checks a signed initialization binding; its OAuth account mapping is not a native
-controller key. A personal Home starts with its owner device as its sole controller.
-A team can choose additional manager devices and an approval threshold; OAuth group membership remains a separate classical
-admission adapter. Initial device issuance carries the `member` capability and
-explicit `invitations`/`messages` outbox rights. The browser retains the exact
-proposal and endorsement operation ID before submitting. A threshold greater
-than one remains pending until other controllers endorse the same proposal; the
-setup UI exposes its exact value and digest. Reserving Home creates neither a
-host-held founding key nor an implicitly authorized cloud participant. Optional
-cloud adapters require a later explicit grant. This bootstrap and the downstream
-Home cutover pass their native and desktop/phone browser lifecycle checks. An older host-founded Home cannot change its
-immutable authority root in place: create an owner-founded Home and explicitly
-relink its targets. Existing host/account mappings never manufacture a replacement
-controller identity.
-
-Home's **Devices & access** screen brings Home membership and connected-page
-access together. A native grant may name `device`, the signing key of a Home
-browser. Its page key remains separate. Home managers approve that association
-as part of the exact signed grant; page callers cannot choose it implicitly.
-Approvals offer “Group this page with this Home browser”; remote approvals can
-leave the entry separate. Groups use signed keys, never labels, account metadata,
-IP addresses or browser fingerprints. Separate profiles and storage resets create
-separate browser identities. The association is a manager assertion, not hardware
-attestation or proof that two keys occupy the same machine.
-
-`retireDevice` needs the current controller quorum. Its tombstone disables
-all grants naming that device, including later grants and grants carried across
-controller rotation. Ungrouped grants use their own signing key as their group.
-Reconnecting a retired group requires a new Home browser identity. Pending votes
-are visible and do not claim removal is complete. Native retirement affects
-conditional target authority when evidence reaches each target; independent
-target grants and previously learned plaintext remain independent.
-
-**Remove browser group** in the Home member list requests retirement and removes
-Home membership in one reviewed workflow. The changes are not atomic; retry uses
-the same native command. A manager device must first be retired through an
-explicit manager-policy review. The connected-page group list can also retire
-page access directly. Existing ungrouped entries stay separate until explicitly
-reissued with an approved association; names never silently merge entries.
-
-Known devices can be selected by name when changing managers. Existing access
-is carried by default; explicitly clearing it previews the loss before signing.
-Approval reviews describe the scope and privilege level. Exact commands, raw
-keys, and imported requests remain available under technical settings. Retry IDs
-derive from the complete canonical command digest, preserving the same request
-after an uncertain reply. Closing a Home approval window settles the waiting
-page promptly; cancellation keeps already-saved approvals and allows retry.
-
-Home browser enrollment installs a **group receive bridge** on the target. An administrator verifies the Home root
-and the exact current epoch of its private `homeAccess` group. The bridge
-contains target keys encrypted to that epoch's derived ML-KEM recipient key,
-plus an explicit receive permit. Its identifier and source group are stored in
-Home's encrypted directory; there is no derived Home keyring, reusable recovery
-secret, or secret in a URL. The current bridge profile supports private,
-visible-history envelope groups. The pinned authority admission composition also
-supports public logs, which need no encrypted key receipt.
-
-Use the Home browser flow with an authorized custodian device. The native
-`tendril home link <slug>` path additionally requires an attachment that already
-holds the Home access-group key and can administer the target. An ordinary
-workspace agent cannot satisfy this on default `agents: false` Homes; the CLI
-must direct it to the Home browser instead of gaining custody implicitly.
-
-Opening a linked target first requires a controller-issued device grant valid for that
-exact target. An allowed browser origin is only a routing condition. Unknown
-devices require an explicit Home controller decision showing the target and
-exact device keys. Browser approval issues only `member` for that target, without
-outbox rights; quorum proposals remain pending until independently endorsed.
-A Home group holder opens the bridge inside its Worker and rewraps its keys into
-an exact-recipient capsule. The target device independently verifies the permit,
-source authority and source epoch, signs its own admission, and records its key
-receipt. No administrator or agent must remain online after an admitted browser
-has its keys; ordinary reads, durable writes and offline reload continue locally.
-
-Native generation revocation retracts dependent target permissions. Source group
-rotation expires bridges for the previous epoch. These are separate actions:
-removing ordinary Home membership is not a native grant revocation. Independently
-authenticated exposure facts survive permission rollback and establish target
-rotation debt; target administrators rotate the affected keys before publishing
-new encrypted content. Old ciphertext remains readable to its former recipients. Renew a stale
-bridge from a currently authorized target administrator and Home device. A new
-target device may wait for that renewal, while other authorized admitted devices
-retain their own local capability. A source change not yet delivered cannot be
-known by an offline target.
-
-Browser enrollment always requires explicit approval on the target, naming both
-the Home origin and source root. The source packet travels over an exact
-Window/origin/nonce-bound exchange, never in the URL. Home activates its retained
-bridge descriptor before acknowledging readiness; only then does the target
-request native self-admission and finish the administrator handover. Evidence
-continues flowing to open targets, including source changes during initial
-admission. Old bearer enrollment fragments are discarded; there is no legacy
-secret fallback. Old Home links must be explicitly relinked.
-
-The target account mapping comes from the current administrator's verified
-account or an explicitly selected owner account, not the first account in a
-multi-account policy. Target administrators, agents, and independently granted
-account/page passkey keyrings remain separately governed. Home revocation does
-not revoke those separate grants. Waiting devices governed by Home are not
-offered a host-attested passkey path that the target policy would reject.
+Consequences: the secret opens only its page; anyone holding Home's access keys (the owner's
+devices, the recovery code, and the host if recovery is kept with the account) can open every
+linked page. Agents never hold Home's access group, so `tendril home link` sends agents to the
+browser. Removing the page's `keyring:home` member rotates its keys and ends the link; removing
+Home's bookmark does not. Paranoid pages have no keyrings and cannot be linked.
 
 ## Proof-backed projections
 

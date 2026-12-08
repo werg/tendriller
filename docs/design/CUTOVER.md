@@ -214,7 +214,13 @@ Each lands green and committed; the exit test names what proves it.
   and reads the active keyring from the log's registers; an account copy opens only to a device of
   the account on Home's log, sealed to the wrap key it published there. An approval-required Home
   keeps recovery private (code only), and recovering a device on it still needs another Home
-  device's approval (the recovery keyring is a reader). Linking pages to Home (bridges) is next.
+  device's approval (the recovery keyring is a reader). Pages link to Home with a keyring
+  `keyring:home` (`session/home-link.mjs`): Home makes a secret per page log, keeps it with the
+  page's origin in its `access` group (`homeLink.prepare|secret`, the `homeAccess` program's
+  `link|unlink`), and hands it to that origin only, in a pop-up the page opened; the page's
+  administrator enrolls the keyring, and a waiting device of the account unlocks with it ("Open
+  via Home"). The receive bridges, evidence exchange, controller grants and the dashboard's
+  responders are replaced (their modules and the `tendril home link|rotate` CLI still to remove).
 - 2026-12-08, declared groups on the log (Chronolog `63090a9`). `tendril.json` "groups" become
   genesis domains `g-<label>` under their own key groups, with a `group_policy` per group in the
   creator's first fact (`session/log-groups.mjs` maps member selectors). Members deliver a group

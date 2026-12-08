@@ -1,4 +1,4 @@
-import {offerHomeConnection} from './home-connection-offer.mjs';
+import { offerHomeConnection } from './home-link.mjs';
 import {
   connectTabWorkerOwner,
   createTabWorkerIdentity,
@@ -8,7 +8,6 @@ import {
   SessionError,
   wipeBrowserProfile,
 } from '@chronolog/peer-session/browser';
-import { attachChildHomeUnlock, takeHomeUnlockFragment } from './home-unlock.mjs';
 import { startTabRtcHost } from './browser-rtc.mjs';
 import { mark, measure, now, replayTimeline, timeline } from './timeline.mjs';
 import { openForkHandoffReceiver } from './browser-forks.mjs';
@@ -60,7 +59,6 @@ export async function openBrowserOwner(options) {
       return def ? Object.freeze({ ...handed, session: bindApplicationSession(handed.session, def) }) : handed;
     }
   }
-  const fragment = takeHomeUnlockFragment();
   const handoff = openForkHandoffReceiver(options.configuration);
   const configured = options.configuration?.forkHandoff ? { ...options,
     configuration: { ...options.configuration, forkReceiverPresent: Boolean(handoff) },
@@ -69,8 +67,7 @@ export async function openBrowserOwner(options) {
     for (let attempt = 1; ; attempt++) {
       try {
         const opened = await openOwnerOnce(configured);
-        attachChildHomeUnlock(opened.session, globalThis, fragment);
-        if (!fragment) offerHomeConnection(opened.session, options.configuration);
+        offerHomeConnection(opened.session, options.configuration);
         if (handoff && typeof opened.session.forkInfo === 'function') handoff.complete(await opened.session.forkInfo());
         // The page's own definition, else the one its Worker serves (`app.definition`)
         const def = options.definition ?? priv?.definition ?? await opened.session.extensions?.call?.('app.definition').catch(() => null) ?? null;

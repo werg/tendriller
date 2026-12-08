@@ -1,6 +1,6 @@
 # Membership, admission, seals, and key groups
 
-Cross-log maintained admission and Home's group receive bridges are described in [verified information sharing](INFORMATION_SHARING.md). A verified source condition supplies imported relations at a settled position; target Datalog policy supplies roles.
+Cross-log maintained admission and Home links are described in [verified information sharing](INFORMATION_SHARING.md). A verified source condition supplies imported relations at a settled position; target Datalog policy supplies roles.
 
 In Chronolog, cryptographic membership, capabilities, invites, seals, key groups, publishing rules, `fuel_budget`, and trust axes are expressed in **one Datalog authority** (`@chronolog/datalog`, Biscuit-style surface syntax, specified in `DATALOG_SPEC.md`) over monotone sets and clock-stabilized registers:
 
@@ -103,7 +103,7 @@ Every page chooses its Datalog authority preset at genesis (`attestedAdmission`,
 
 ## Getting into a private page with every other device offline
 
-When an account sets up **Personal Home** recovery (optional account-stored encrypted copy, passkey, or saved recovery code; turning on Paranoid Mode retires host-stored recovery methods), linking a page seals selected private groups to Home's enrolled recovery recipient. On a fresh device, recovering Home authorizes the new device key through Chronolog (1-hop or 2-hop cross-log relation import) and unlocks linked groups with zero previous devices or agents online.
+**Personal Home** opens pages with nobody else online. Home's recovery code (kept privately, with a passkey, or with the account) is a keyring `keyring:recovery` on Home's log, so a new device of the account opens Home with it; a page linked to Home holds a keyring `keyring:home` whose secret Home keeps, so a device of the account opens the page through Home ([Passkey unlock](PASSKEY_UNLOCK.md#home-authorization-and-encrypted-key-access)). An approval-required page or Home has no account or passkey copies and no Home links.
 
 Removing a device withdraws host access and rotates every held group; unheld groups suspend writes under the exposed epoch via `minWriteEpoch` until an authorized browser completes rotation (rewrapping retained private release keys without changing revisions or mirror URLs).
 

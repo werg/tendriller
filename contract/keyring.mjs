@@ -25,7 +25,8 @@ import {
 
 export const KEYRING_SUBJECT = 'keyring';
 /** How a passkey secret is obtained: the account broker or the page origin. */
-export const KEYRING_SCOPES = Object.freeze(['account', 'page', 'recovery']);
+/** `home`: a Personal Home's link to a page (its secret kept in Home's access group). */
+export const KEYRING_SCOPES = Object.freeze(['account', 'page', 'recovery', 'home']);
 export const KEYRING_LABEL = 'Passkey unlock';
 const SCOPE_PREFIX = 'keyring:';
 const DEFAULT_GROUP = 'default';

@@ -101,6 +101,11 @@ export function homeExtensions(app, { identity, backup }) {
       return { recovered: true, keys };
     });
   }
+  const links = () => app.topic('homeAccess') ?? {};
+  const accessHolder = () => {
+    const group = app.groupOfTopic('homeAccess');
+    if (group === null || !app.holdsGroup(group) || !app.can('admin')) throw refused('HOME_ACCESS_REQUIRED', 'Open Home on a device that holds its access keys to link or open pages.');
+  };
   const removeRecoveryKeyrings = async (except = null) => {
     for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) await app.removeMember(m.principalHex);
   };
@@ -141,6 +146,31 @@ export function homeExtensions(app, { identity, backup }) {
       'homeRecovery.openHosted': async () => { const seed = await hostedSeed(); try { return await open(seed); } finally { seed.fill(0); } },
       'homeRecovery.openPasskey': async prf => { const seed = await passkeySeed(prf); try { return await open(seed); } finally { seed.fill(0); } },
       'homeRecovery.removeHosted': async () => { manager(); await backup({ action: 'remove-hosted', enrollment: (await requireActive()).enrollment }); },
+      /**
+       * Link a page to Home: a new secret for its log (or the one Home keeps for it at the same
+       * origin), kept in Home's access group. The page's administrator enrolls the keyring it derives.
+       */
+      'homeLink.prepare': async ({ logId, origin, pageId }) => {
+        accessHolder();
+        const existing = links()[logId];
+        const secret = existing?.origin === origin ? existing.secret : bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+        if (existing?.secret !== secret || existing.pageId !== pageId) {
+          await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).finalized();
+        }
+        return { secret };
+      },
+      /** The secret Home keeps for a page log, only for the origin it was linked at. */
+      'homeLink.secret': async ({ logId, origin }) => {
+        accessHolder();
+        const entry = links()[logId];
+        if (!entry || entry.origin !== origin) throw refused('HOME_LINK_UNKNOWN', 'This page is not linked to your Home. Connect it from the page first.');
+        return { secret: entry.secret, pageId: entry.pageId };
+      },
+      'homeLink.unlink': async logId => {
+        accessHolder();
+        await (await app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId } })).finalized();
+        return { unlinked: true };
+      },
       /** Turn recovery off: the keyring leaves (Home's keys rotate) and the account forgets its copies. */
       'homeRecovery.disable': async () => {
         manager();
@@ -154,6 +184,7 @@ export function homeExtensions(app, { identity, backup }) {
     access: {
       'homeRecovery.methods': 'read', 'homeRecovery.open': 'read', 'homeRecovery.openHosted': 'read', 'homeRecovery.openPasskey': 'read',
       'homeRecovery.enable': 'write', 'homeRecovery.saveMethod': 'write', 'homeRecovery.removeHosted': 'write', 'homeRecovery.disable': 'write',
+      'homeLink.prepare': 'write', 'homeLink.secret': 'write', 'homeLink.unlink': 'write',
     },
   };
 }
