@@ -60,9 +60,9 @@ test('a slower page only warns until time budgets are enforced; missing counters
 });
 
 // The opt-in large-page scenarios: optional, pinned to their fixture, tighter time budgets.
-const fixture = { ops: 5000, members: 100, removals: 4, seed: 1, runs: 5 };
+const fixture = { ops: 5000, seed: 1, runs: 5 };
 const largeResult = (data = 20_000, options = fixture) => ({ ...result(), options: { large: options }, scenarios: { ...result().scenarios,
-  large: { summary: { ...scenario({}).summary, dataRendered: stat(data, data + 500, data + 500), historyCurrent: stat(data + 2000), backgroundReplayMs: stat(300) },
+  large: { summary: { ...scenario({}).summary, dataRendered: stat(data, data + 500, data + 500), historyCurrent: stat(data + 2000) },
     counters: { 'vm.native.call': stat(400) } },
   'large-warm': scenario({ 'vm.native.call': 200 }, 800) } });
 
@@ -72,7 +72,8 @@ test('large-page budgets are optional, pinned to their fixture, and +20% with a 
   assert.equal(budgets.scenarios.large.optional, true);
   assert.equal(budgets.scenarios.large.times.dataRendered, 24_000);
   assert.equal(budgets.scenarios.large.times.historyCurrent, 26_400);
-  assert.equal(budgets.scenarios.large.times.backgroundReplayMs, 1_300);
+  // The page log has no snapshot to verify, so a large page budgets no background replay.
+  assert.equal(Object.hasOwn(budgets.scenarios.large.times, 'backgroundReplayMs'), false);
   assert.equal(budgets.scenarios['large-warm'].times.dataRendered, 1_800);
   assert.equal(budgets.scenarios.large.counters['vm.native.call'], Math.ceil(400 * 1.35 + 15));
   assert.deepEqual(check(largeResult(), budgets).filter(row => !row.ok), []);
