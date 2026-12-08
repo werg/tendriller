@@ -95,10 +95,25 @@ export function pageSession(session, { applicationId = session.applicationId, de
   };
   const signals = unavailableSignals(session);
   const methods = new Map();
+  // A write's inspection names the page's application identity, as the session does (the log
+  // reports its own id): page helpers check that a write belongs to the session they read
+  const scope = inspection => (inspection && typeof inspection === 'object' ? { ...inspection, applicationId } : inspection);
+  const scoped = operation => (operation && typeof operation.inspect === 'function'
+    ? new Proxy(operation, { get(op, key) { const v = Reflect.get(op, key, op); return key === 'inspect' ? async () => scope(await v.call(op)) : typeof v === 'function' ? v.bind(op) : v; } })
+    : operation);
+  const operations = {
+    get: async id => scoped(await session.operations.get(id)),
+    retry: async id => scoped(await session.operations.retry(id)),
+    subscribe: params => {
+      const source = session.operations.subscribe(params);
+      return { async *[Symbol.asyncIterator]() { for await (const inspection of source) yield scope(inspection); } };
+    },
+  };
   return new Proxy(session, {
     get(target, property) {
       if (property === 'identity') return identity;
       if (property === 'applicationId') return applicationId;
+      if (property === 'operations') return operations;
       if (property === 'signals') return target.signals ?? signals;
       if (property === 'changes') return (options = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
