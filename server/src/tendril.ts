@@ -232,6 +232,8 @@ export class Tendril extends DurableObject<Env> {
         if (isArchived(this)) throw archivedError(this);
         const res = await handleLogService(this, req, url);
         if (res.ok && url.pathname !== "/log/capabilities") noteActivity(this);
+        // A device restored the page log whose host copy was deleted (or its release is served again)
+        if (hostDataDeleted(this)) completeReseedIfReady(this);
         return res;
       }
       // Request handlers record activity only after their admission succeeds.

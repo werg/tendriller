@@ -5,11 +5,13 @@
  * data stays. An authenticated participant who opens it again restores it automatically
  * when the account has active headroom.
  *
- * Host data deleted: the page keeps a tombstone (its identity, links, grants, owner,
- * genesis and a publication pointer) and frees its log, envelopes, CAS, snapshots and
- * published files. The kept genesis pins the log id, so re-seeding is the ordinary sync:
- * every control op and envelope a peer pushes is verified against it, and a publisher
- * re-sends the publication. No data on any device is touched.
+ * Host data deleted: the page keeps a tombstone (its identity, links, grants, owner, its
+ * log's id and a publication pointer) and its log service's sequencer key, and frees its log,
+ * CAS, snapshots and published files. Re-seeding is Chronolog's restore: an administrator's
+ * device (or the agent) holding the log's whole verified history gives it back
+ * (`LogApplicationSession.restoreHost`; the page routes only the tombstone's log, see
+ * `refuseRestore` in log-service.ts), and a publisher re-sends the current release's files.
+ * No data on any device is touched.
  *
  * All state lives in `meta` keys, so no Durable Object schema change is needed.
  */
@@ -140,11 +142,11 @@ async function tombstoneOf(t: Tendril, archivedAt: number, bytes: number): Promi
 }
 
 /** Meta keys that belong to the freed log, envelope and publication state. */
-const FREED_META_PREFIXES = ['pub_receipt:', 'pub_version:', 'cas_drv:', 'cas_audit:'];
+const FREED_META_PREFIXES = ['pub_receipt:', 'pub_version:', 'cas_drv:', 'cas_audit:', 'log_release:', 'log_bootstrap:'];
 const FREED_META = ['bootstrap_pub_receipt', 'publications_managed', 'latest', 'current', 'authored_icon', 'authored_theme_color',
-  'log_service_log'];
+  'log_service_log', 'log_releases_dirty'];
 const FREED_TABLES = ['mcp_store',
-  'version_files', 'versions', 'stored_files', 'trusted_versions', 'release_events', 'visitor_signals', 'log_store'];
+  'version_files', 'versions', 'branch_versions', 'stored_files', 'trusted_versions', 'release_events', 'visitor_signals', 'log_store'];
 
 async function purge(t: Tendril, body: Record<string, unknown>): Promise<Response> {
   const archivedAt = t.db.get<number | null>(ARCHIVED, null);
@@ -193,8 +195,8 @@ function restoreLocal(t: Tendril, by: string): { reseed: 'none' | 'required' } {
 }
 
 /**
- * Mark the re-seed complete once a device has brought the page log back (an adoption) and,
- * when the tombstone recorded a publication, a publisher has re-sent one.
+ * Mark the re-seed complete once a device has brought the page log back (a restore) and,
+ * when the tombstone recorded a publication, its release is served again.
  */
 export function completeReseedIfReady(t: Tendril): void {
   if (!hostDataDeleted(t) || isArchived(t)) return;

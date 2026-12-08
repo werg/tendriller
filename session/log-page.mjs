@@ -44,6 +44,14 @@ const unreachable = error => error?.name === 'TypeError' || error?.name === 'Net
   || /^LOG_SERVICE_UNREACHABLE/u.test(String(error?.message ?? '')) || [502, 503, 504].includes(error?.status)
   || (typeof navigator !== 'undefined' && navigator.onLine === false);
 
+/** The host answered that it does not hold the log (its copy deleted, or its store lost). */
+const hostLost = error => /^LOG_NOT_FOUND/u.test(String(error?.message ?? ''));
+
+/** The page waits for a device that holds its log's whole history to give the host its log back. */
+const awaitingRestore = logId => Object.assign(
+  Error("This page's host lost its log. It is waiting for a device or agent of an administrator that holds the page's history to open it and restore it."),
+  { code: 'PAGE_LOG_AWAITING_RESTORE', logId });
+
 async function readJson(response) {
   const text = await response.text();
   let body;
@@ -251,6 +259,13 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  * joins with the host's sign-in attestation; a visitor without an account opens outside the log
  * (`app.isMember()` false) and joins by redeeming an invite. A device that already holds the page
  * opens from its store without the host and catches up in the background.
+ *
+ * - Host loss: when the host no longer holds the page's log (its host copy was deleted, so `log/page`
+ *   names it as `restoreLogId`, or it answers `LOG_NOT_FOUND`), the page never starts another log.
+ *   A device that kept the log opens it from its store; an administrator's device (or the agent)
+ *   holding the whole verified history gives the host its log back (`app.restoreHost()`, then
+ *   `restored` in the result). Any other device that kept it opens offline with `awaitingRestore`
+ *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
@@ -281,16 +296,39 @@ export async function openLogPage({
   const identity = givenIdentity
     ? (page.accountId && givenIdentity.accountId !== page.accountId ? { ...givenIdentity, accountId: page.accountId } : givenIdentity)
     : await deviceLogIdentity(store, { accountId: page.accountId ?? undefined });
-  let genesis, created = false, joined = false, seed = null;
+  // `restoring`: the host lost the page's log (its host copy deleted, or its store lost) and this
+  // device kept it: an administrator's device that holds the whole history gives it back
+  let genesis, created = false, joined = false, seed = null, restoring = false, restored = null, restoreError = null;
+  // The log this device kept for the page, if the page's sequencer (its host) made it
+  const keptLog = async logId => {
+    const kept = (await retained())?.genesis ?? null;
+    return kept && (logId === undefined || kept.logId === logId) && kept.logId !== page.deletedLogId
+      && kept.sequencerPublicKeyHex === page.sequencerPublicKeyHex ? kept : null;
+  };
   if (offlineGenesis) {
     genesis = offlineGenesis;
   } else if (page.logId) {
     try { genesis = await host.genesisOf(page.logId); } catch (error) {
-      const kept = unreachable(error) ? await retained() : null;
-      if (kept?.genesis?.logId !== page.logId) throw error;
+      const lost = hostLost(error);
+      const kept = unreachable(error) || lost ? await retained() : null;
+      if (kept?.genesis?.logId !== page.logId) throw lost ? awaitingRestore(page.logId) : error;
       genesis = kept.genesis;
-      offlineGenesis = genesis;
+      if (lost) restoring = true;
+      else offlineGenesis = genesis;
     }
+  } else if (page.restoreLogId || await keptLog()) {
+    // The host's page record lost its log (a deleted host copy names it as `restoreLogId`): never
+    // start another log over it. A log this device kept is restored when the host holds none.
+    const kept = await keptLog(page.restoreLogId);
+    if (!kept) throw awaitingRestore(page.restoreLogId);
+    try {
+      genesis = await host.genesisOf(kept.logId);
+    } catch (error) {
+      if (!hostLost(error)) throw error;
+      genesis = kept;
+      restoring = true;
+    }
+    page = { ...page, logId: genesis.logId };
   } else {
     if (page.role !== 'owner' && page.mayCreate !== true) throw Object.assign(Error('This page has no log yet; its owner opens it first'), { code: 'PAGE_LOG_MISSING' });
     // A copy of another page (session/log-forks.mjs): its data arrives before the log exists
@@ -335,11 +373,29 @@ export async function openLogPage({
       const kept = await store.get(`${PAGE_GROUP_KEY}/${genesis.logId}`);
       if (kept) for (const { group, key } of decodeLogWire(new TextDecoder().decode(kept))) app.session.setGroupKey(group, 1, key);
     }
+    if (restoring) {
+      // Only an administrator opens a restored log (Chronolog `completeRestore`); a device that does
+      // not hold the whole history, or is no administrator, opens from its store and waits
+      if (app.status.canRestoreHost && app.isAdministrator()) {
+        try {
+          restored = await app.restoreHost();
+          page = { ...page, logId: genesis.logId };
+          delete page.restoreLogId;
+        } catch (error) {
+          // The device keeps the page; the next open tries again
+          restoreError = { code: String(error?.code ?? error?.message ?? 'restore_failed').split(':')[0].slice(0, 80), message: String(error?.message ?? error).slice(0, 300) };
+          offlineGenesis = genesis;
+        }
+      } else {
+        offlineGenesis = genesis;
+      }
+    }
     if (offlineGenesis) {
       // Opened from the device: its state is here; the background sync catches up once online
       await app.sync().catch(() => {});
       const noop = async () => {};
-      return { app, created, joined, identity, page, offline: true, bindTopics: noop, refreshRoles: noop, inviteEmail };
+      return { app, created, joined, identity, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
+        bindTopics: noop, refreshRoles: noop, inviteEmail };
     }
     await app.sync();
     await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
@@ -408,7 +464,7 @@ export async function openLogPage({
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, created, joined, identity, page, bindTopics, refreshRoles, inviteEmail };
+    return { app, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;

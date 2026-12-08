@@ -60,7 +60,7 @@ export async function changePageLifecycle(workspace, action, ref, { signal, wait
   if (restored.reseed !== 'required') return { slug: page.slug, ...restored };
   const running = Boolean(await workspace.attachBinding().catch(() => null));
   if (!running) {
-    return { slug: page.slug, ...restored, next: 'The host copy was deleted. Start tendril agent run in this workspace: it re-seeds the page from its local copy (log, envelopes and the current publication).' };
+    return { slug: page.slug, ...restored, next: 'The host copy was deleted. Start tendril agent run in this workspace: it restores the page log from its local copy (as an administrator holding the whole history) and re-sends the current publication.' };
   }
   const deadline = Date.now() + waitMs;
   let lifecycle = restored.lifecycle;

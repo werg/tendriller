@@ -113,6 +113,9 @@ export async function openNativePage(context, { definition, imports, topics, pri
   }
   const { app } = opened;
   context.report({ admission: 'phase', phase: app.isMember() ? 'admitted' : 'waiting-admission', created: opened.created, joined: opened.joined });
+  // The host lost the page log (its host copy deleted): the agent gave it back from its own copy, or waits
+  if (opened.restored) context.report({ restore: 'complete', statements: opened.restored.statements, entries: opened.restored.entries });
+  else if (opened.awaitingRestore) context.report({ restore: 'waiting', ...(opened.restoreError ?? {}) });
   // A member whose account has no role yet may be the page's new owner (a claim): ask the host
   const stopRoles = watchAccountRoles(app, opened.refreshRoles, {
     onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
@@ -136,6 +139,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
     session,
     app,
     created: opened.created,
+    ...(opened.awaitingRestore ? { awaitingRestore: true } : {}),
     control: publicationControl(context, definition, app),
     /** Serve the session to an attached terminal under its binding's policy. */
     attach: (port, policy) => serveLogApplication(app, port, { access: attachAccess(policy), extensions }),

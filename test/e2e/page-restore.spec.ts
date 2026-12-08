@@ -1,8 +1,10 @@
 // Page lifecycle round trip (issue #168) through the real agent workspace and CLI: an agent-first
 // page with data written by the agent, archived, its host copy deleted by the owner, then
 // `tendril page restore` while `tendril agent run` holds the workspace's local copy. The agent
-// program re-seeds the host (log, envelopes and the current publication) and a fresh browser
-// opens the page and reads the data. No host data survives the deletion except the tombstone.
+// program re-seeds the host (it restores the page log from its whole verified history as an
+// administrator, then re-sends the current release's files) and a fresh browser opens the page
+// and reads the data. No host data survives the deletion except the tombstone and the page's
+// sequencer key.
 import { test, expect } from '@playwright/test';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -17,8 +19,7 @@ import { claim, localPageUrl, requester, signInFixture, OWNER, OWNER_TOKEN, SERV
 const execute = promisify(execFile);
 const SLUG = 'notes', NOTE = 'Kept on the agent through archive, host deletion and restore';
 
-// Re-seeding a deleted host copy of a page log is not ported yet (docs/design/CUTOVER.md)
-test.fixme('an archived page whose host copy was deleted is re-seeded by tendril page restore and the running agent', async ({ browser }) => {
+test('an archived page whose host copy was deleted is re-seeded by tendril page restore and the running agent', async ({ browser }) => {
   test.setTimeout(240_000);
   const directory = await mkdtemp(join(tmpdir(), 'page-restore-')), app = join(directory, 'workspace');
   const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
