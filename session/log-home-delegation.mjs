@@ -102,6 +102,8 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = ()
     running = running.then(async () => {
       if (stopped || !app.can('bind')) return null;
       const grants = grantsOf();
+      // null: the list is not known yet (an organization Home before the host's roster answered)
+      if (grants === null) return null;
       const key = JSON.stringify(grants);
       if (key === last) return null;
       const outcome = await publishHomeDelegation(app, grants);
