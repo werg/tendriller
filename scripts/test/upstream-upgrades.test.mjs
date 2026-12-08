@@ -536,7 +536,8 @@ test('official publisher uses supported creation options and canonical workspace
   const args=officialTemplateCreateArgs({id:'home',slug:'template-home',title:'Official Home'});
   const parsed=parseArgs(args);
   assert.equal(parsed.cmd,'page');assert.deepEqual(parsed.args,['new','template-home']);
-  assert.equal(parsed.flags['open-write'],'false');assert.equal(parsed.flags.authority,'open');
+  // The page log refuses an initial authority setting; open roles come after genesis (setOpenRoles).
+  assert.equal(parsed.flags.authority,undefined);assert.equal(parsed.flags['open-read'],undefined);assert.equal(parsed.flags['open-write'],undefined);
   const dir=mkdtempSync(join(tmpdir(),'official-record-'));
   try{
     writeFileSync(join(dir,'tendriller.json'),JSON.stringify({pages:{'template-home':{id:'abcdefgh2345'}}}));
