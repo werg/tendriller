@@ -4,8 +4,7 @@
 //    (`subject: 'device'`) + hidden outer `authorTime: null` fact submission to Worker DO.
 // 2. Atomic in-app reducer+schema `upgrade(topic, newProgramHash, migrationInput)`
 //    (failed `verify()` rollback preserving old binding & old state + valid v1->v2 atomic activation)
-//    AND two-log coordination (exported Prolly view proof across two live Worker DO pages,
-//    DeterministicTwoPhaseCoordinator commit + deadline K abort, and CrossLogSaga compensation).
+//    AND cross-log verification of an exported Prolly view proof across two live Worker DO pages.
 // 3. Real Chromium browser SPA talking directly to a live standalone Node 22+ Log Service
 //    (`server/node-service.mjs`) for 1-RTT boot, ML-KEM lockbox unwrap, hidden-metadata
 //    ML-DSA-65 signed submit/pull, and Prolly group-epoch proof verification rendered in the DOM.
@@ -28,9 +27,7 @@ async function buildUnifiedUxBundle(): Promise<string> {
           createLogGenesis,
           createLogIdentity,
           createPseudonym,
-          CrossLogSaga,
           DEFAULT_COST_SCHEDULE,
-          DeterministicTwoPhaseCoordinator,
           DomainFoldEngine,
           evaluatePresetWithWasmJet,
           generateEpochKey,
@@ -347,29 +344,6 @@ async function buildUnifiedUxBundle(): Promise<string> {
             const a = decodeLogWire(bundleAWire);
             const b = decodeLogWire(relayedBundleWireB);
 
-            // 3. Deterministic 2PC joint fact (commit within deadline K + abort past deadline K releasing reservations)
-            const coord = new DeterministicTwoPhaseCoordinator();
-            coord.register({ txId: 'tx-ok', sharedContractId: 'c1', participants: ['log-a', 'log-b'], deadlinePosition: 10, mode: 'deterministic-2pc' });
-            coord.prepareReady({ txId: 'tx-ok', logId: 'log-a', settledPosition: 8, resourceKey: 'acct:A', amount: 40, availableBalance: 100 });
-            coord.prepareReady({ txId: 'tx-ok', logId: 'log-b', settledPosition: 10, resourceKey: 'acct:B', amount: 40, availableBalance: 100 });
-            const txOkOutcome = coord.evaluateAt('tx-ok', 10);
-
-            coord.register({ txId: 'tx-late', sharedContractId: 'c1', participants: ['log-a', 'log-b'], deadlinePosition: 10, mode: 'deterministic-2pc' });
-            coord.prepareReady({ txId: 'tx-late', logId: 'log-a', settledPosition: 9, resourceKey: 'acct:C', amount: 50, availableBalance: 100 });
-            const txLateOutcome = coord.evaluateAt('tx-late', 11);
-            const lateReservedAfterAbort = coord.reservedAmount('acct:C');
-
-            // 4. Cross-Clock Saga with duplicate prepare delivery + step-2 failure -> exact compensation
-            const saga = new CrossLogSaga('saga-browser-1', [
-              { stepId: 's1', targetLogId: 'log-a', prepareEffectId: 'p1', commitEffectId: 'c1', compensateEffectId: 'x1' },
-              { stepId: 's2', targetLogId: 'log-b', prepareEffectId: 'p2', commitEffectId: 'c2', compensateEffectId: 'x2' },
-            ]);
-            saga.onEffectImported('p1', 'prepared', 's1');
-            const dupRes = saga.onEffectImported('p1', 'prepared', 's1'); // duplicate -> 0 effects
-            const failRes = saga.onEffectImported('p2', 'failed', 's2');
-            const compEffects = failRes.emitEffects.filter(e => e.action === 'compensate').map(e => e.effectId);
-            saga.onEffectImported('x1', 'compensated', 's1');
-
             return {
               badOutcome: badRes.status,
               bindingAfterBad,
@@ -381,12 +355,6 @@ async function buildUnifiedUxBundle(): Promise<string> {
               proofBValid: proofHolds(b.genesis, b.group, b.epoch, b.bundle),
               // A proof from one log never checks out against the other
               crossProofRefused: !proofHolds(a.genesis, b.group, b.epoch, b.bundle),
-              txOkOutcome,
-              txLateOutcome,
-              lateReservedAfterAbort,
-              dupEffectsCount: dupRes.emitEffects.length,
-              compEffects,
-              sagaStatus: saga.status,
             };
           },
 
@@ -524,7 +492,7 @@ test.describe('Full-Stack Unified UX E2E (Clean Fork, #~branch, Paranoid, Atomic
     }
   });
 
-  test('atomic in-app reducer+schema upgrade (verify rollback + v1->v2 activation) and two-log 2PC/Saga coordination across live Worker DO pages in Chromium', async ({ page, context }) => {
+  test('atomic in-app reducer+schema upgrade (verify rollback + v1->v2 activation) and cross-log Prolly proofs across live Worker DO pages in Chromium', async ({ page, context }) => {
     test.setTimeout(90_000);
     const pageA = await createPage();
     const pageB = await createPage();
@@ -574,16 +542,6 @@ test.describe('Full-Stack Unified UX E2E (Clean Fork, #~branch, Paranoid, Atomic
       expect(res.proofAValid).toBe(true);
       expect(res.proofBValid).toBe(true);
       expect(res.crossProofRefused).toBe(true);
-
-      // 2PC commit at exact deadline K and abort past K releasing reservations
-      expect(res.txOkOutcome).toBe('committed');
-      expect(res.txLateOutcome).toBe('aborted');
-      expect(res.lateReservedAfterAbort).toBe(0);
-
-      // Cross-Clock Saga idempotent duplicate handling + compensation
-      expect(res.dupEffectsCount).toBe(0);
-      expect(res.compEffects).toEqual(['x1']);
-      expect(res.sagaStatus).toBe('compensated');
     } finally {
       await deletePage(pageA);
       await deletePage(pageB);

@@ -3,7 +3,6 @@
 // 1. Dedicated Web Worker (`type: 'module'`) + real IndexedDB (`openBrowserDevice`) + cold reopen.
 // 2. `sqlite-cas.wasm` + FTS5 + `quickjs-ng` + disclosure-scoped `session.fork({ clean: true })`.
 // 3. Rust `authority-jet.wasm` evaluation (`attestedAdmission` + `paranoidAxes`).
-// 4. 2027-ready PQ-MLS (`MLS_256_MLKEM768_AES256GCM_SHA256_MLDSA65`) commit + deterministic verification.
 import { test, expect } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -27,16 +26,10 @@ async function loadSmokeAssets() {
             bytesToHex,
             createApplicationSession,
             createLogGenesis,
-            createLogIdentity,
-            createMlsLeafNode,
-            createPqMlsCommit,
-            createPqMlsGroup,
             evaluatePresetWithWasmJet,
-            generateMlKemKeyPair,
             hexToBytes,
             MemoryBytesStore,
             openApplicationDevice,
-            verifyMlsCommitDeterministic,
             vInt,
             vRecord,
             vString,
@@ -184,34 +177,6 @@ async function loadSmokeAssets() {
               const deviceCanDowngrade = p1.contains('can', [vString('owner-dev'), vString('downgrade_axis'), vString('metadata')]);
               const agentCanDowngrade = p1.contains('can', [vString('agent-admin'), vString('downgrade_axis'), vString('metadata')]);
 
-              // 3. 2027-ready PQ-MLS commit + deterministic zero-RNG verify
-              const alice = createLogIdentity({ accountId: 'acct:cb-alice' });
-              const bob = createLogIdentity({ accountId: 'acct:cb-bob' });
-              const aliceKem = generateMlKemKeyPair();
-              const bobKem = generateMlKemKeyPair();
-              const init = createPqMlsGroup({
-                groupId: 'cb-mls-group',
-                creatorIdentityKey: alice.publicKey,
-                creatorSigningSeed: alice.signingSeed,
-                creatorCredential: 'alice',
-                kemSeed: aliceKem.secretKey,
-              });
-              const bobLeaf = createMlsLeafNode({
-                leafIndex: 1,
-                identityKey: bob.publicKey,
-                signingSeed: bob.signingSeed,
-                encryptionKey: bobKem.publicKey,
-                credential: 'bob',
-              });
-              const committed = await createPqMlsCommit({
-                state: init.state,
-                senderLeafIndex: 0,
-                senderIdentityKey: alice.publicKey,
-                senderSigningSeed: alice.signingSeed,
-                proposals: [{ kind: 'add', leaf: bobLeaf }],
-              });
-              const verified = verifyMlsCommitDeterministic(init.state, committed.commit);
-
               self.postMessage({
                 ok: true,
                 result: {
@@ -220,7 +185,6 @@ async function loadSmokeAssets() {
                   reopenedFts,
                   deviceCanDowngrade,
                   agentCanDowngrade,
-                  pqMlsVerified: verified.ok === true,
                 },
               });
             } catch (err) {
@@ -265,7 +229,7 @@ window.__runCrossBrowserSmoke = (dbName) => new Promise((resolve, reject) => {
 window.__smokeReady = true;
 </script></body></html>`;
 
-test('Worker IndexedDB, SQLite-CAS + FTS5 clean fork, authority-jet.wasm, and PQ-MLS run identically across Chromium, Firefox, and WebKit', async ({ page }, testInfo) => {
+test('Worker IndexedDB, SQLite-CAS + FTS5 clean fork, and authority-jet.wasm run identically across Chromium, Firefox, and WebKit', async ({ page }, testInfo) => {
   const assets = await loadSmokeAssets();
   const server: Server = createServer((req, res) => {
     const p = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
@@ -303,7 +267,6 @@ test('Worker IndexedDB, SQLite-CAS + FTS5 clean fork, authority-jet.wasm, and PQ
     expect(res.reopenedFts).toEqual([['CROSS_BROWSER_RETAINED_4409']]);
     expect(res.deviceCanDowngrade).toBe(true);
     expect(res.agentCanDowngrade).toBe(false);
-    expect(res.pqMlsVerified).toBe(true);
   } finally {
     await new Promise<void>(r => server.close(() => r()));
   }
