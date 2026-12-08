@@ -31,6 +31,13 @@ import {
 import { officialTemplateCreateArgs, buildOfficialTemplateManifest, listOfficialTemplates } from '../publish-official-templates.mjs';
 import { publicationFileHash } from '../../session/publication.mjs';
 import { analyzeTemplatePropagation, mergeUpstreamInGit } from '../../tools/cli/lib/upstream-merge.mjs';
+import { MessageChannel } from 'node:worker_threads';
+import {
+  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, createSqliteCasDriver, serveLogApplication,
+} from '@chronolog/peer-session/log-service';
+import { connectPageOwner } from '../../session/native.mjs';
+import { branchExtensions, logReleaseHistory } from '../../session/publication.mjs';
+import { privateReleaseExtensions, privateReleaseHistory } from '../../session/private-publication.mjs';
 
 const enc = s => new TextEncoder().encode(s);
 const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -302,25 +309,16 @@ test('Item 3: preview branch detection, inspection, 1-click promote (with watchd
   const mem = new Map();
   const storage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: k => mem.delete(k) };
   const publishedCalls = [];
-  const commands = [];
+  const unpublished = [];
   const session = {
-    async topic(name) {
-      if (name === '$publications') {
-        return {
-          defaultBranch: 'main',
-          branches: {
-            main: { revision: 2, current: { revision: 2, treeRoot: 'cas:sha256-' + '2'.repeat(64), entry: 'index.html', files: [] } },
-            'upgrade-upstream': { revision: 3, current: { revision: 3, treeRoot: 'cas:sha256-' + '3'.repeat(64), entry: 'index.html', files: [] } },
-          },
-        };
-      }
-      return null;
+    async releases() {
+      return {
+        main: { treeRoot: 'cas:sha256-' + '2'.repeat(64), entry: 'index.html', files: {}, author: 'a'.repeat(64) },
+        'upgrade-upstream': { treeRoot: 'cas:sha256-' + '3'.repeat(64), entry: 'index.html', files: {}, author: 'a'.repeat(64) },
+      };
     },
-    async publishRelease(payload) {
-      publishedCalls.push(payload);
-      return { id: '9'.repeat(64), revision: 4, materialized: async () => ({outcome:'accepted'}) };
-    },
-    async submit({updates}) { commands.push({topic:updates[0].topic,payload:updates[0].input});return {materialized:async()=>({outcome:'accepted'})}; },
+    async publishRelease(payload) { publishedCalls.push(payload); },
+    async unpublishRelease(branch) { unpublished.push(branch); },
   };
 
   const info = await inspectPreviewBranch(session, { branch: 'upgrade-upstream', baseBranch: 'main' });
@@ -341,10 +339,10 @@ test('Item 3: preview branch detection, inspection, 1-click promote (with watchd
 
   const discarded = await discardPreviewBranch(session, { branch: 'upgrade-upstream' });
   assert.equal(discarded.discarded, true);
-  assert.ok(commands.some(c => c.topic === '$publications' && c.payload.action === 'deleteBranch'));
+  assert.deepEqual(unpublished, ['upgrade-upstream'], 'discarding withdraws the preview branch release on the log');
 });
 
-test('Item 4: boot-failure watchdog lifecycle and append-only 1-click rollback', async () => {
+test('Item 4: boot-failure watchdog lifecycle and its rollback baseline', async () => {
   const mem = new Map();
   const storage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: k => mem.delete(k) };
   const prevRoot = 'cas:sha256-' + '1'.repeat(64);
@@ -356,42 +354,78 @@ test('Item 4: boot-failure watchdog lifecycle and append-only 1-click rollback',
   assert.equal(readUpgradeWatchdog('app-wd', { storage, nowMs: 5000 }), null, 'healthy watchdog does not prompt recovery');
   assert.equal(readUpgradeWatchdog('app-wd', { storage, nowMs: 5000, includeHealthy: true })?.previousRelease?.treeRoot, prevRoot);
 
-  const published = [];
-  const session = {
-    async topic(name) {
-      if (name === '$publications') {
-        return {
-          defaultBranch: 'main',
-          branches: {
-            main: {
-              revision: 2,
-              current: { revision: 2, treeRoot: currRoot, entry: 'index.html', files: [] },
-              history: [
-                { revision: 1, treeRoot: prevRoot, entry: 'index.html', files: [], version: 'v1' },
-                { revision: 2, treeRoot: currRoot, entry: 'index.html', files: [], version: 'v2' },
-              ],
-            },
-          },
-        };
-      }
-      return null;
-    },
-    async publishRelease(payload) {
-      published.push(payload);
-      return { id: '8'.repeat(64), revision: 3, materialized: async () => ({outcome:'accepted'}) };
-    },
-  };
-
-  const targets = await listRollbackTargets(session, { appId: 'app-wd', storage });
-  assert.equal(targets.length, 1);
-  assert.equal(targets[0].treeRoot, prevRoot);
-
-  const rolled = await rollbackToRelease(session, targets[0], { appId: 'app-wd', storage });
-  assert.equal(rolled.rolledBack, true);
-  assert.equal(rolled.treeRoot, prevRoot);
-  assert.equal(published[0].treeRoot, prevRoot);
-  assert.equal(readUpgradeWatchdog('app-wd', { storage, includeHealthy: true }), null);
+  // The watchdog baseline is offered when the log no longer names that release
+  armUpgradeWatchdog('app-wd', { previousRelease: { revision: 1, treeRoot: prevRoot, entry: 'index.html', files: [], version: 'v1' }, upgradedAtMs: 1000 }, storage);
+  const offline = await listRollbackTargets({ async releases() { return { main: { treeRoot: currRoot, entry: 'index.html', files: {} } }; } }, { appId: 'app-wd', storage });
+  assert.deepEqual(offline.map(t => [t.treeRoot, t.fromWatchdog]), [[prevRoot, true]]);
   clearUpgradeWatchdog('app-wd', storage);
+});
+
+/** A page on an in-process log service, its owner session served over a port as the page Worker serves it. */
+async function logPage(t, { label = 'public' } = {}) {
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity();
+  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label, isDefaultDomain: true, topics: ['notes', 'tendriller.releases'], order: 'authored' }] });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), sqliteDriver: await createSqliteCasDriver(), syncIntervalMs: 0 });
+  await app.sync();
+  const { port1, port2 } = new MessageChannel();
+  const branches = branchExtensions(app), releases = privateReleaseExtensions(app);
+  const stop = serveLogApplication(app, port1, { access: 'admin', extensions: { methods: { ...branches.methods, ...releases.methods }, access: { ...branches.access, ...releases.access } } });
+  const session = await connectPageOwner(port2, { applicationId: 'rollback-app' });
+  t.after(async () => { session.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
+  return { app, session };
+}
+
+const release = n => ({ branch: 'main', treeRoot: `cas:sha256-${String(n).repeat(64)}`, entry: 'index.html', files: { 'index.html': { hash: String(n).repeat(64), size: n, type: 'text/html' } } });
+
+test('rollback targets on the page log are the earlier releases of the branch, newest first; a rollback publishes one again', { timeout: 120_000 }, async t => {
+  const { app, session } = await logPage(t);
+  assert.deepEqual(await listRollbackTargets(session), [], 'a page with no release offers nothing');
+  for (const n of [1, 2, 3]) await app.publishRelease(release(n));
+  await app.publishRelease({ ...release(5), branch: 'preview' });
+
+  const history = logReleaseHistory(app, 'main');
+  assert.deepEqual(history.map(r => [r.revision, r.treeRoot]), [1, 2, 3].map(n => [n, release(n).treeRoot]));
+  assert.equal(history[0].author, app.publicKeyHex);
+  // Through the served session (the browser's) and the owned one (an agent's) alike
+  for (const s of [session, app]) {
+    const targets = await listRollbackTargets(s);
+    assert.deepEqual(targets.map(t => [t.version, t.treeRoot]), [['v2', release(2).treeRoot], ['v1', release(1).treeRoot]]);
+    assert.deepEqual(targets[0].files, release(2).files);
+  }
+
+  const targets = await listRollbackTargets(session);
+  const rolled = await rollbackToRelease(session, targets.at(-1));
+  assert.equal(rolled.treeRoot, release(1).treeRoot);
+  assert.equal(app.releases().main.treeRoot, release(1).treeRoot);
+  // The release it replaced is a target now; the restored one is current, so not offered
+  assert.deepEqual((await listRollbackTargets(session)).map(t => t.treeRoot), [3, 2].map(n => release(n).treeRoot));
+  assert.deepEqual(logReleaseHistory(app, 'main').map(r => r.revision), [1, 2, 3, 4]);
+
+  // A preview branch is read and withdrawn on the log
+  assert.equal((await inspectPreviewBranch(session, { branch: 'preview' })).release.treeRoot, release(5).treeRoot);
+  await discardPreviewBranch(session, { branch: 'preview' });
+  assert.equal(app.releases().preview, undefined);
+});
+
+test("rollback targets on a private page are the group's earlier private releases, which a rollback restores with their bytes", { timeout: 120_000 }, async t => {
+  const group = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+  const { app, session } = await logPage(t, { label: group });
+  const html = value => [{ path: 'app.html', bytes: new TextEncoder().encode(value), type: 'text/html' }];
+  const first = await session.extensions.call('privatePub.publish', [{ files: html('<title>First</title>'), entry: 'app.html' }]);
+  const second = await session.extensions.call('privatePub.publish', [{ files: html('<title>Second</title>'), entry: 'app.html' }]);
+  assert.deepEqual(privateReleaseHistory(app).map(r => [r.revision, r.treeRoot]), [[1, first.treeRoot], [2, second.treeRoot]]);
+
+  const targets = await listRollbackTargets(session, { encrypted: true });
+  assert.deepEqual(targets.map(t => [t.version, t.treeRoot]), [['v1', first.treeRoot]]);
+  assert.equal(await listRollbackTargets(session).then(list => list.length), 0, 'a private page has no public release history');
+  const rolled = await rollbackToRelease(session, targets[0], { encrypted: true });
+  assert.equal(rolled.treeRoot, first.treeRoot);
+  assert.equal(rolled.revision, 3);
+  const current = (await session.extensions.call('privatePub.list', [])).publicationsByGroup.default.branches.main.current;
+  const opened = await session.extensions.call('privatePub.open', [{ release: current }]);
+  assert.equal(new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes), '<title>First</title>');
+  assert.deepEqual((await listRollbackTargets(session, { encrypted: true })).map(t => t.treeRoot), [second.treeRoot]);
 });
 
 test('Item 5: QuickJS reducer dry-run blocks sealed topics, allows compatible upgrades, and escalates incompatible ones', async () => {

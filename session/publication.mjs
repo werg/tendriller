@@ -115,6 +115,27 @@ export function readLogBranches(app) {
   };
 }
 
+/**
+ * The releases `branch` held on the page log, oldest first, as this device folded the log's
+ * authority: `{ revision, treeRoot, entry, files, author }` each time its release register changed
+ * (`revision` counts them; a withdrawal is not one). The last is the current release, unless it
+ * was withdrawn since.
+ */
+export function logReleaseHistory(app, branch = 'main') {
+  const view = app.session?.authority;
+  if (!view) return [];
+  const out = [];
+  let last = null;
+  for (let height = 1; height <= view.height; height++) {
+    const release = view.at(height).registers.releases?.get(branch) ?? null;
+    if (release !== null && (last === null || release.treeRoot !== last.treeRoot || release.entry !== last.entry || release.author !== last.author)) {
+      out.push({ revision: out.length + 1, treeRoot: release.treeRoot, entry: release.entry, files: Object.fromEntries(Object.entries(release.files).map(([path, f]) => [path, { hash: f.hash, size: f.size, type: f.type }])), author: release.author });
+    }
+    last = release;
+  }
+  return out;
+}
+
 async function submitBranchFacts(app, assertions) {
   if (!app.can('admin')) throw branchFailure('branch_admin_required', 'Only a page administrator sets who reads a branch or where participants land.');
   const res = await app.session.submitAuthority(assertions);
@@ -124,13 +145,14 @@ async function submitBranchFacts(app, assertions) {
 
 /**
  * Owner extensions for a page log's branches (`branches.*`), served by the page Worker and the
- * agent program: list them, set a read policy, route a participant or the default, and restrict a
+ * agent program: list them and a branch's release history, set a read policy, route a participant or the default, and restrict a
  * branch to one invite while routing it there in the same authority fact.
  */
 export function branchExtensions(app) {
   const name = branch => { if (typeof branch !== 'string' || !BRANCH_NAME.test(branch)) throw branchFailure('branch_name_invalid'); return branch; };
   const methods = {
     'branches.list': async () => readLogBranches(app),
+    'branches.history': async branch => logReleaseHistory(app, name(branch ?? 'main')),
     'branches.setPolicy': async (branch, policy) => {
       const value = logBranchPolicy(policy);
       await submitBranchFacts(app, [{ relation: 'branch_policy', branch: name(branch), policy: value }]);
@@ -156,5 +178,5 @@ export function branchExtensions(app) {
       return { branch, readLinkToken: token, ...(restricted || hidden ? { restricted: true, hidden: Boolean(hidden) } : {}) };
     },
   };
-  return { methods, access: { 'branches.list': 'read', 'branches.setPolicy': 'write', 'branches.route': 'write', 'branches.inviteRoute': 'write' } };
+  return { methods, access: { 'branches.list': 'read', 'branches.history': 'read', 'branches.setPolicy': 'write', 'branches.route': 'write', 'branches.inviteRoute': 'write' } };
 }

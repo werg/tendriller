@@ -12,7 +12,7 @@
  */
 import { bindUpstreamDescriptor, assertUpstreamApplicable } from './upstream-proof.mjs';
 import { createCrossLogWatcher } from '@chronolog/peer-session/browser';
-import { preparePublication, publicationFileHash } from './publication.mjs';
+import { logReleaseHistory, preparePublication, publicationFileHash } from './publication.mjs';
 import { createSourceRepo, redactGitRemoteUrl } from '../contract/source.mjs';
 
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
@@ -414,14 +414,7 @@ export async function inspectUpstream(session, { upstream = null, configuration 
     || Boolean(resolved.baseCommitSha && remote.sourceCommit && resolved.baseCommitSha === remote.sourceCommit);
   const sameRev = resolved.baseReleaseRev !== null && remote.revision !== null && resolved.baseReleaseRev === remote.revision;
 
-  let localPubRev = null;
-  let localTreeRoot = null;
-  try {
-    const pubs = await session?.topic?.('$publications');
-    const b = pubs?.branches?.[resolved.branch] ?? pubs;
-    localPubRev = b?.revision ?? null;
-    localTreeRoot = b?.current?.treeRoot ?? null;
-  } catch { /* optional */ }
+  const localTreeRoot = (await currentRelease(session, { branch: resolved.branch }))?.treeRoot ?? null;
 
   const treeMatchesLive = Boolean(localTreeRoot && remote.treeRoot && localTreeRoot === remote.treeRoot);
   const revMatches = sameRev
@@ -470,7 +463,6 @@ export async function inspectUpstream(session, { upstream = null, configuration 
     remote,
     ahead,
     behind,
-    localPubRev,
     changelog: remote.changelog,
     derivation: remote.derivation,
     verified: remote.verified,
@@ -560,23 +552,8 @@ export async function applyFastForwardUpgrade(session, inspection, {
   }
 
   // Capture previous release before upgrading so we can arm the boot-failure rollback watchdog.
-  let previousRelease = null;
-  try {
-    const pubs = await session?.topic?.(encrypted ? `chronolog.publications.${group}` : '$publications');
-    const b = pubs?.branches?.[branch] ?? (branch === (pubs?.defaultBranch ?? 'main') ? pubs : null);
-    if (b?.current?.treeRoot) {
-      previousRelease = {
-        revision: b.revision ?? b.current.revision ?? null,
-        treeRoot: b.current.treeRoot,
-        entry: b.current.entry || 'index.html',
-        files: Array.isArray(b.current.files) ? b.current.files : [],
-        version: b.current.version ?? null,
-        branch,
-        encrypted,
-        group,
-      };
-    }
-  } catch { /* optional */ }
+  const current = await currentRelease(session, { branch, encrypted, group });
+  const previousRelease = current ? { ...current, branch, encrypted, group } : null;
 
   await assertUpstreamApplicable(session, upstream, remote);
   await assertReducerGraph();
@@ -744,38 +721,64 @@ export function clearUpgradeWatchdog(appId, storage = defaultStorage()) {
   try { storage.removeItem(`${WATCHDOG_PREFIX}${appId}`); } catch { /* ignore */ }
 }
 
-/** List previous signed releases on `$publications` (or `chronolog.publications.<group>`) available for 1-click rollback. */
+/**
+ * A branch's current release on the page log: its public release register, or (`encrypted`) the
+ * key group's private release. Null when the branch has none or the session cannot say.
+ */
+async function currentRelease(session, { branch = 'main', encrypted = false, group = 'default' } = {}) {
+  try {
+    if (encrypted) {
+      const listed = await session?.extensions?.call?.('privatePub.list', []);
+      const entry = listed?.publicationsByGroup?.[group]?.branches?.[branch];
+      if (!entry?.current?.treeRoot) return null;
+      return { ...entry.current, revision: entry.revision ?? null, version: entry.revision != null ? `v${entry.revision}` : null };
+    }
+    const release = (await session?.releases?.())?.[branch];
+    if (!release?.treeRoot) return null;
+    return { revision: null, treeRoot: release.treeRoot, entry: release.entry || 'index.html', files: release.files ?? {}, version: null };
+  } catch { return null; }
+}
+
+/**
+ * The releases a branch held, oldest first: the log's release register as its authority settled
+ * it (`branches.history`), or a key group's settled private releases (`privatePub.history`). A
+ * session served by a page owner answers through its extensions; an owned log session directly.
+ */
+async function releaseHistory(session, { branch, encrypted, group }) {
+  const call = typeof session?.extensions?.call === 'function' ? (name, args) => session.extensions.call(name, args) : null;
+  if (encrypted) return call ? call('privatePub.history', [{ group, branch }]) : [];
+  return call ? call('branches.history', [branch]) : logReleaseHistory(session, branch);
+}
+
+/**
+ * List the earlier releases of a branch available for 1-click rollback, newest first: the page
+ * log's release history (public, or a key group's private releases), then the locally retained
+ * watchdog baseline. The current release is never one.
+ */
 export async function listRollbackTargets(session, { branch = 'main', encrypted = false, group = 'default', appId = null, storage = defaultStorage() } = {}) {
   const targets = [];
   const seenRoots = new Set();
-  let currentTreeRoot = null;
-  try {
-    const topicName = encrypted ? `chronolog.publications.${group}` : '$publications';
-    const pubs = await session?.topic?.(topicName);
-    const b = pubs?.branches?.[branch] ?? (branch === (pubs?.defaultBranch ?? 'main') ? pubs : null);
-    currentTreeRoot = b?.current?.treeRoot ?? null;
-    if (currentTreeRoot) seenRoots.add(currentTreeRoot);
-    const history = Array.isArray(b?.history) ? b.history
-      : Array.isArray(b?.releases) ? b.releases
-      : Array.isArray(pubs?.history) ? pubs.history
-      : [];
-    for (let i = history.length - 1; i >= 0; i--) {
-      const rel = history[i];
-      if (!rel?.treeRoot || seenRoots.has(rel.treeRoot)) continue;
-      seenRoots.add(rel.treeRoot);
-      targets.push({
-        revision: rel.revision ?? i,
-        treeRoot: rel.treeRoot,
-        entry: rel.entry || 'index.html',
-        files: Array.isArray(rel.files) ? rel.files : [],
-        version: rel.version ?? (rel.revision != null ? `v${rel.revision}` : `rev ${i}`),
-        publishedAtMs: rel.publishedAtMs ?? rel.atMs ?? null,
-        branch,
-        encrypted,
-        group,
-      });
-    }
-  } catch { /* optional */ }
+  const current = await currentRelease(session, { branch, encrypted, group });
+  if (current) seenRoots.add(current.treeRoot);
+  let history = [];
+  try { history = await releaseHistory(session, { branch, encrypted, group }) ?? []; } catch { /* the log cannot say */ }
+  for (let i = history.length - 1; i >= 0; i--) {
+    const rel = history[i];
+    if (!rel?.treeRoot || seenRoots.has(rel.treeRoot)) continue;
+    seenRoots.add(rel.treeRoot);
+    targets.push({
+      ...(encrypted ? rel : {}),
+      revision: rel.revision ?? i + 1,
+      treeRoot: rel.treeRoot,
+      entry: rel.entry || 'index.html',
+      files: rel.files ?? (encrypted ? [] : {}),
+      version: `v${rel.revision ?? i + 1}`,
+      publishedAtMs: rel.publishedAtMs ?? null,
+      branch,
+      encrypted,
+      group,
+    });
+  }
 
   // Also surface the locally retained watchdog baseline (useful immediately after a fast-forward upgrade).
   const wd = appId ? readUpgradeWatchdog(appId, { storage, includeHealthy: true }) : null;
@@ -798,7 +801,7 @@ export async function listRollbackTargets(session, { branch = 'main', encrypted 
 }
 
 /**
- * Append-only 1-click rollback: publishes a new monotonic `$publications` (or private group) release
+ * Append-only 1-click rollback: publishes a new page log release (or private group release)
  * pointing to a verified prior release's `treeRoot` — never rewrites log history.
  */
 export async function rollbackToRelease(session, target, {
@@ -864,23 +867,9 @@ export function detectActivePreviewBranch({ branch = null, location = globalThis
 /** Inspect commits, file diff, and current published release of an `upgrade-*` preview branch vs `baseBranch`. */
 export async function inspectPreviewBranch(session, { branch, baseBranch = 'main', encrypted = false, group = 'default' } = {}) {
   if (!branch) throw fail('PREVIEW_BRANCH_REQUIRED', 'Preview branch name is required.');
-  let release = null;
+  const release = await currentRelease(session, { branch, encrypted, group });
   let commits = [];
   let diffFiles = [];
-  try {
-    const topicName = encrypted ? `chronolog.publications.${group}` : '$publications';
-    const pubs = await session?.topic?.(topicName);
-    const b = pubs?.branches?.[branch] ?? null;
-    if (b?.current) {
-      release = {
-        revision: b.revision ?? b.current.revision ?? null,
-        treeRoot: b.current.treeRoot ?? null,
-        entry: b.current.entry || 'index.html',
-        files: Array.isArray(b.current.files) ? b.current.files : [],
-        version: b.current.version ?? null,
-      };
-    }
-  } catch { /* optional */ }
   try {
     const repo = createSourceRepo(session);
     if (await repo.isInitialized()) {
@@ -913,24 +902,8 @@ export async function promotePreviewBranch(session, {
     throw fail('PREVIEW_RELEASE_MISSING', `Preview branch "${branch}" does not have a published release to promote.`);
   }
   // Arm rollback watchdog against current targetBranch release before promoting.
-  let previousRelease = null;
-  try {
-    const topicName = encrypted ? `chronolog.publications.${group}` : '$publications';
-    const pubs = await session?.topic?.(topicName);
-    const b = pubs?.branches?.[targetBranch] ?? (targetBranch === (pubs?.defaultBranch ?? 'main') ? pubs : null);
-    if (b?.current?.treeRoot) {
-      previousRelease = {
-        revision: b.revision ?? b.current.revision ?? null,
-        treeRoot: b.current.treeRoot,
-        entry: b.current.entry || 'index.html',
-        files: Array.isArray(b.current.files) ? b.current.files : [],
-        version: b.current.version ?? null,
-        branch: targetBranch,
-        encrypted,
-        group,
-      };
-    }
-  } catch { /* optional */ }
+  const current = await currentRelease(session, { branch: targetBranch, encrypted, group });
+  const previousRelease = current ? { ...current, branch: targetBranch, encrypted, group } : null;
 
   const promoted = await rollbackToRelease(session, info.release, {
     branch: targetBranch,
@@ -972,10 +945,12 @@ export async function promotePreviewBranch(session, {
 /** Discard an `upgrade-*` preview branch (removes preview ref and unpublishes preview branch when supported). */
 export async function discardPreviewBranch(session, { branch, encrypted = false, group = 'default' } = {}) {
   if (!branch || branch === 'main') throw fail('PREVIEW_BRANCH_INVALID', 'Cannot discard main branch.');
-  const topicName=encrypted?`chronolog.publications.${group}`:'$publications';
-  const operation=await session.submit({updates:[{topic:topicName,input:{action:'deleteBranch',branch}}]});
-  const outcome=await operation.materialized();
-  if(outcome.outcome!=='accepted')throw fail('PREVIEW_DISCARD_REJECTED',outcome.rejectionCode||'The page refused to discard this preview.');
+  try {
+    if (encrypted) await session.extensions.call('privatePub.unpublish', [{ group, branch }]);
+    else await session.unpublishRelease(branch);
+  } catch (error) {
+    throw fail('PREVIEW_DISCARD_REJECTED', error?.code || error?.message || 'The page refused to discard this preview.', { cause: error });
+  }
   let deletedRef=false,sourceWarning=null;
   try{
     const repo=createSourceRepo(session);

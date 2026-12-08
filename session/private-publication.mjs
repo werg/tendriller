@@ -262,12 +262,52 @@ async function privateReleaseReader(app, release) {
   };
 }
 
+/**
+ * `group`'s private releases of `branch` this device can read, oldest first, from the settled
+ * history of its encrypted releases topic: each accepted publish, with the revision the releases
+ * program gave it (an unpublish starts the count again) and its author time as `publishedAtMs`.
+ */
+export function privateReleaseHistory(app, { group = 'default', branch = 'main' } = {}) {
+  const target = domainFor(app, group);
+  if (!app.holdsGroup(target.group)) return [];
+  const topic = releasesTopic(target.domain);
+  const out = [];
+  let revision = 0;
+  let cursor;
+  for (;;) {
+    const page = app.history({ topics: [topic], limit: 256, ...(cursor === undefined ? {} : { cursor }) });
+    for (const command of page.commands) {
+      for (const part of command.parts) {
+        if (part.topic !== topic || part.outcome !== 'accepted' || part.input?.branch !== branch) continue;
+        if (part.input.command === 'unpublish') revision = 0;
+        else if (part.input.command === 'publish') {
+          revision += 1;
+          out.push({ ...part.input.release, revision, publishedAtMs: command.authorTimeMs ?? command.statementTimeMs });
+        }
+      }
+    }
+    if (!page.more) return out;
+    cursor = page.next;
+  }
+}
+
+/** Withdraw `group`'s private release of `branch` (needs `bind`); false when it has none. */
+export async function unpublishPrivateRelease(app, { group = 'default', branch } = {}) {
+  if (!app.can('bind')) throw fail('private_release_bind_required', 'Withdraw from the page owner’s device or its agent: it needs the bind right.');
+  if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
+  const topic = releasesTopic(domainFor(app, group).domain);
+  if (!app.topic(topic)?.branches?.[branch]) return { unpublished: false, branch };
+  const result = await (await app.write(topic, 'unpublish', { command: 'unpublish', branch })).finalized();
+  if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'private_publication_rejected', `Withdrawing the private release was refused (${result.rejectionCode ?? result.outcome})`);
+  return { unpublished: true, branch };
+}
+
 /** Whether the page's own domain is private (encrypted). */
 export const isPrivatePage = app => privateDomains(app).some(d => d.key === 'default');
 
 /**
  * The private release methods a page's owner serves (the page Worker, the agent program):
- * `privatePub.meta|publish|list|open|readFile`.
+ * `privatePub.meta|publish|list|history|unpublish|open|readFile`.
  */
 export function privateReleaseExtensions(app) {
   return {
@@ -275,12 +315,14 @@ export function privateReleaseExtensions(app) {
       'privatePub.meta': () => ({ privateLog: isPrivatePage(app), paranoid: app.admissionMode === 'approval' }),
       'privatePub.publish': options => publishPrivateRelease(app, options ?? {}),
       'privatePub.list': () => ({ publicationsByGroup: readPrivateReleases(app) }),
+      'privatePub.history': options => privateReleaseHistory(app, options ?? {}),
+      'privatePub.unpublish': options => unpublishPrivateRelease(app, options ?? {}),
       'privatePub.open': async ({ release } = {}) => {
         const { readFile: _read, ...opened } = await openPrivateRelease(app, knownRelease(app, release));
         return opened;
       },
       'privatePub.readFile': async ({ release, path } = {}) => (await privateReleaseReader(app, knownRelease(app, release)))(path),
     },
-    access: { 'privatePub.meta': 'read', 'privatePub.publish': 'write', 'privatePub.list': 'read', 'privatePub.open': 'read', 'privatePub.readFile': 'read' },
+    access: { 'privatePub.meta': 'read', 'privatePub.publish': 'write', 'privatePub.list': 'read', 'privatePub.history': 'read', 'privatePub.unpublish': 'write', 'privatePub.open': 'read', 'privatePub.readFile': 'read' },
   };
 }

@@ -30,4 +30,13 @@ export interface LogBranchPolicy {
 }
 export declare function logBranchPolicy(policy: Record<string, unknown> | null): LogBranchPolicy | null;
 export declare function readLogBranches(app: unknown): { defaultBranch: string; branches: { name: string; treeRoot?: string; policy: LogBranchPolicy }[]; routes: Record<string, string> };
+/** A release a page log branch held: `revision` counts its releases, oldest first. */
+export interface LogReleaseHistoryEntry {
+  readonly revision: number;
+  readonly treeRoot: string;
+  readonly entry: string;
+  readonly files: Readonly<Record<string, { readonly hash: string; readonly size: number; readonly type: string }>>;
+  readonly author: string;
+}
+export declare function logReleaseHistory(app: unknown, branch?: string): LogReleaseHistoryEntry[];
 export declare function branchExtensions(app: unknown): { readonly methods: Record<string, (...args: any[]) => unknown>; readonly access: Record<string, 'read' | 'write'> };
