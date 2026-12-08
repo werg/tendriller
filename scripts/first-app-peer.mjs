@@ -183,6 +183,17 @@ export async function openPage(context) {
           const operation = await session.command('putNote', {noteId:request.noteId??request.operationId,text:request.text}, {operationId:request.operationId});
           return operation.materialized({ signal: AbortSignal.timeout(30000) });
         }
+        case 'settled': {
+          // Another device's write, as this device holds it in the log's settled history
+          let cursor;
+          for (;;) {
+            const page = await session.history({ ...(cursor ? { cursor } : {}), limit: 256 });
+            const hit = page.commands.find(command => command.factId === request.factId);
+            if (hit) return hit;
+            if (!page.more) return null;
+            cursor = page.next;
+          }
+        }
         case 'sync-status': return snapshot();
         case 'sync-wait': {
           // Online with the page's log service, and synced after afterMs when given

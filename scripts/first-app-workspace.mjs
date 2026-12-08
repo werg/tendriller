@@ -136,10 +136,11 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     await peer.request('configure', { browserDeviceId: browserKey });
     await expect(first.page.locator('#notes')).toContainText('Native work while browser closed', { timeout: 60000 });
     await expect.poll(async () => (await notes(['query', 'notes', 'null'])).value.some(row => row.text === 'Stored with optional agent stopped'), { timeout: 60000 }).toBe(true);
-    const importedOffline = await peer.request('operation', { operationId: originalOffline.opId });
-    assert.ok(importedOffline, 'The native replica must retain the exact browser-authored operation, not resolve a foreign author-local alias');
-    assert.equal(importedOffline.stored, true); assert.equal(importedOffline.opId, originalOffline.opId);
-    assert.equal(importedOffline.operationId, offline); assert.equal(importedOffline.authorTimestampMs, originalOffline.authorTimestampMs);
+    // The agent holds the browser's exact signed write (its fact, author and author time), not a copy
+    const importedOffline = await peer.request('settled', { factId: originalOffline.opId });
+    assert.ok(importedOffline, 'The native replica must hold the exact browser-authored write in the settled history');
+    assert.equal(importedOffline.factId, originalOffline.opId); assert.equal(importedOffline.authorHex, browserKey);
+    assert.equal(importedOffline.authorTimeMs, originalOffline.authorTimestampMs);
     // The page's log service settled the original write: the authoring browser sees it final
     await expect.poll(async () => first.page.evaluate(async ({ id, opId, authorTimestampMs }) => {
       const operation = await window.tendril.application.backend.operations.get(id);
