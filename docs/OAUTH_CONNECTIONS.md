@@ -152,33 +152,15 @@ export const definition = defineApplication({
 });
 ```
 
-2. **Wire automatic `K_conn` re-keying on epoch rotation** in both browser and native agent bootstrap so whenever any member is removed OR automatically offboarded from an org, `K_conn` rotates atomically on the host and inside the new Chronolog epoch:
+2. **Re-key `K_conn` after a removal.** `rekeyAllPageConnections` (page) and `rekeyPageConnectionsForAgent` (agent) rotate every `page`-custody `K_conn` on the host and store each new key with `setPageConnectionKey`. The page Worker (`servePageWorker`) and `openNativePage` do not call them on their own: call one after a member is removed (for example after `admission.remove`), passing the epoch you record:
 ```js
-// Browser Worker (`worker.mjs`):
-import { admitBrowserSession } from '@tendriller/kit/helpers/browser-bootstrap';
+// Page code, after removing a member:
 import { rekeyAllPageConnections } from '@tendriller/kit/helpers/connections';
+await rekeyAllPageConnections({ session, runtime: window.tendril, epoch });
 
-const admission = admitBrowserSession(session, {
-  peers,
-  wrapKey,
-  onEpochRotated: ({ epoch }) => rekeyAllPageConnections({ session, runtime: { identity: { base: pageBase } }, epoch }),
-});
-
-// Native Agent (`agent.mjs`):
-import { openNativePage } from '@tendriller/kit/native-page';
+// Native agent page (`agent.mjs`), with the agent's credential:
 import { rekeyPageConnectionsForAgent } from '@tendriller/kit/helpers/connections';
-
-export function openPage(context) {
-  return openNativePage(context, {
-    definition,
-    onEpochRotated: ({ epoch }) => rekeyPageConnectionsForAgent({
-      session: context.session,
-      serviceOrigin: context.credential.service,
-      agentToken: context.credential.token,
-      epoch,
-    }),
-  });
-}
+await rekeyPageConnectionsForAgent({ session, serviceOrigin, agentToken, epoch });
 ```
 
 3. **Store `K_conn` in encrypted Chronolog state** once the owner completes the `custody: "page"` OAuth flow:
@@ -187,7 +169,7 @@ await session.command('setPageConnectionKey', {
   connectionId: handoff.connection.id,
   provider: handoff.connection.provider,
   connectionKey: handoff.connection_key,
-  epoch: admission.state.epoch,
+  epoch,
 });
 ```
 Any admitted page member (including org-admitted guests) reads `K_conn` via `session.query('pageConnectionKeys', null)` and calls `conns.invoke(connectionId, kConn, ...)`.
