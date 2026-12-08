@@ -8,6 +8,9 @@
 import {
   createLogIdentity,
   createLogServiceHandler,
+  groupAdmits,
+  LogSession,
+  sealGroupLockbox,
   createSqlLogStorage,
   decodeLogWire,
   effectiveRole,
@@ -286,6 +289,78 @@ export async function keyringPublicKey(secret: Uint8Array, logId: string): Promi
     const identity = createLogIdentity({ signingSeed, wrapSeed });
     try { return identity.publicKeyHex; } finally { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); }
   } finally { signingSeed.fill(0); wrapSeed.fill(0); }
+}
+
+const hexOf = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+async function keyringOf(secretHex: string, logId: string, accountId?: string): Promise<LogPrincipalIdentity> {
+  const secret = Uint8Array.from(secretHex.match(/../gu) ?? [], b => parseInt(b, 16));
+  try {
+    const { signingSeed, wrapSeed } = await deriveKeyringSeeds(secret, logId);
+    try { return createLogIdentity({ signingSeed, wrapSeed, ...(accountId ? { accountId } : {}) }); } finally { signingSeed.fill(0); wrapSeed.fill(0); }
+  } finally { secret.fill(0); }
+}
+const wipeIdentity = (identity: LogPrincipalIdentity) => { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
+
+/** The public keys of the keyring a 64-hex secret derives on a log (contract/keyring.mjs): what an admitter admits. */
+export async function keyringPublicKeys(secretHex: string, logId: string): Promise<{ publicKeyHex: string; wrapKeyHex: string }> {
+  const identity = await keyringOf(secretHex, logId);
+  try { return { publicKeyHex: identity.publicKeyHex, wrapKeyHex: hexOf(identity.wrapPublicKey) }; } finally { wipeIdentity(identity); }
+}
+
+/** Lockboxes looked at in one delivery run at most: a run never holds the object for long. */
+const DELIVERY_CHECKS_MAX = 2048;
+
+/**
+ * As a keyring whose secret the host keeps (central access): take the keys sealed to it (a
+ * `LogSession` of the keyring over this object's own service, no domain read), then seal each
+ * group epoch to every current member with a wrap key that the group's policy admits and that has
+ * no lockbox for it yet (keyrings aside: they are sealed by whoever admits them). A writer in a
+ * hidden-sender group's current epoch needs a pseudonym an administrator's device lists with its
+ * lockbox: it waits for one. Returns the lockboxes stored.
+ */
+export async function deliverKeyringKeys(tendril: Tendril, secretHex: string, accountId: string): Promise<number> {
+  const logId = pageLogId(tendril);
+  if (logId === null) return 0;
+  const host = logServiceHost(tendril);
+  const [regs, genesis] = await Promise.all([host.service.authorityRegisters(logId), host.service.genesisOf(logId)]);
+  const keyring = await keyringOf(secretHex, logId, accountId);
+  try {
+    const recipients = [...new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys()])].filter(pk => {
+      if (pk === keyring.publicKeyHex || regs.revoked.has(pk) || !regs.wrapKeys.has(pk)) return false;
+      if ((regs.accounts.get(pk) ?? regs.settledJoins.get(pk) ?? '').startsWith('keyring:')) return false;
+      return effectiveRole(regs, genesis, pk) !== null;
+    });
+    if (!recipients.length) return 0;
+    const missing: { group: string; epoch: number; pk: string }[] = [];
+    let checks = 0;
+    for (const [group, g] of regs.groups) {
+      const admitted = recipients.filter(pk => groupAdmits(regs, genesis, group, pk));
+      for (let epoch = 1; epoch <= g.currentEpoch && checks < DELIVERY_CHECKS_MAX; epoch++) {
+        const hidden = epoch === g.currentEpoch && (g.pseudonyms.get(epoch)?.size ?? 0) > 0;
+        for (const pk of admitted) {
+          if (++checks > DELIVERY_CHECKS_MAX) break;
+          if (hidden && effectiveRole(regs, genesis, pk) !== 'reader') continue;
+          if ((await host.service.fetchLockbox(logId, group, epoch, pk)) === null) missing.push({ group, epoch, pk });
+        }
+      }
+    }
+    if (!missing.length) return 0;
+    const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
+    await session.bootFromHost();
+    // Earlier epochs' keys too: a member reads in order, so one it lacks stops it before later facts
+    await session.adoptGroupKeys(keyring);
+    const lockboxes = [];
+    for (const { group, epoch, pk } of missing) {
+      const key = session.getGroupKey(group, epoch);
+      if (key === null || key.epoch !== epoch) continue;
+      lockboxes.push(await sealGroupLockbox({
+        logId, group, epoch, epochKey: key.key, recipientPublicKeyHex: pk,
+        recipientWrapPublicKey: Uint8Array.from(regs.wrapKeys.get(pk)!.match(/../gu)!, b => parseInt(b, 16)),
+      }));
+    }
+    for (let i = 0; i < lockboxes.length; i += 64) await session.storeLockboxes(lockboxes.slice(i, i + 64));
+    return lockboxes.length;
+  } finally { wipeIdentity(keyring); }
 }
 
 /** The page's log, once it has one. */
@@ -825,6 +900,9 @@ export async function pageAccessSummary(tendril: Tendril) {
     central,
   };
 }
+
+/** The largest body Home forwards to a page's log service. */
+export const HOME_PROXY_MAX_BODY_BYTES = LOG_SERVICE_MAX_BODY_BYTES;
 
 /** Log service methods the owner's Home may call on a page's log: its signed calls, never those that put or delete a log. */
 const HOME_PROXY_METHODS = LOG_SERVICE_METHODS.filter(m => !OWNER_METHODS.has(m) && m !== 'deleteLog');

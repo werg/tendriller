@@ -112,6 +112,28 @@ describe('central access (the host as a key courier on a private page log)', () 
     }
   });
 
+  it('opens a private page open to anyone with its link: a device that joined with an open role gets the keys', async () => {
+    const h = await create();
+    const { app, genesis, group } = await privatePage(h);
+    const devices: LogApplicationSession[] = [];
+    try {
+      const offer = (await getJson(h, 'page')).body.centralAccess as { keyring: string; wrapKey: string };
+      await app.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
+      await app.setOpenRoles(['reader']);
+      await app.close();
+      // A throwaway key, no account: joins as a reader and reads with nobody online
+      const visitor = await open(genesis, createLogIdentity(), h);
+      devices.push(visitor);
+      await visitor.join({ openRole: 'reader' });
+      await visitor.sync();
+      const keyed = await eventually(async () => { await visitor.sync(); return visitor.session.getGroupKey(group, 1); }, key => key !== null);
+      expect(keyed).not.toBeNull();
+    } finally {
+      for (const d of devices) await d.close().catch(() => {});
+      await app.close().catch(() => {});
+    }
+  });
+
   it('is only the owner\'s to change, and is not offered on a public page', async () => {
     const h = await create();
     await createLog(client(h), { creator: createLogIdentity({ accountId: h.account! }) });
