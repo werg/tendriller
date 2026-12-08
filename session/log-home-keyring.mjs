@@ -4,15 +4,19 @@
 // owner-only access group). Whoever administers a private page (the agent program that created it,
 // or the owner's browser) links the page to Home without Home being open: it makes the page's Home
 // keyring secret, seals it to the inbox key for the host to keep (`_tendril/log/home-seal`), and
-// admits the keyring it derives (`keyring:home`, contract/keyring.mjs), so members seal it the
-// page keys every epoch. A new device of the account later opens the page through Home: Home opens
-// the seal, keeps the secret in its access group and hands it to the page (session/home-link.mjs).
-// Paranoid (approval) pages have no keyrings.
+// admits the keyring it derives (`keyring:home`, contract/keyring.mjs) as an owner of the page, so
+// members seal it the page keys every epoch. A new device of the account later opens the page
+// through Home: Home opens the seal, keeps the secret in its access group and hands it to the page
+// (session/home-link.mjs). Home also manages the page's access as that keyring (session/log-home.mjs
+// `homePages.*`: join requests, devices, invites that carry keys, central access) without the page
+// being open. Paranoid (approval) pages have no keyrings.
 import { bytesToHex, createLogIdentity } from '@chronolog/peer-session';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 import { deriveKeyringSeeds } from '../contract/keyring.mjs';
 
 export const HOME_KEYRING_ACCOUNT = 'keyring:home';
+/** Home manages the page's access through its keyring: it is one of the page's owners. */
+export const HOME_KEYRING_ROLE = 'owner';
 export const HOME_SEAL_DOMAIN = 'tendriller/home-keyring/v1';
 const WRAP_KEY = /^[0-9a-f]{2368}$/u;
 
@@ -50,8 +54,8 @@ export async function linkPageToHome(app, { homeInbox, seal }) {
   const current = app.members().filter(m => m.accountId === HOME_KEYRING_ACCOUNT);
   if (current.length) {
     const stored = await seal().catch(() => undefined);
-    // Unknown (offline) or still sealed to this Home: nothing to do
-    if (stored === undefined || (stored && stored.inbox === inbox && current.some(m => m.principalHex === stored.keyring))) return null;
+    // Unknown (offline) or still sealed to this Home with Home's role: nothing to do
+    if (stored === undefined || (stored && stored.inbox === inbox && current.some(m => m.principalHex === stored.keyring && m.role === HOME_KEYRING_ROLE))) return null;
   }
   const secret = crypto.getRandomValues(new Uint8Array(32));
   let keyring;
@@ -60,7 +64,8 @@ export async function linkPageToHome(app, { homeInbox, seal }) {
     const box = await sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(app.logId, keyring.publicKeyHex));
     // The seal first: a keyring on the log is never left without a way for Home to reach it
     await seal({ keyring: keyring.publicKeyHex, inbox, box });
-    await app.enrollKeyring(keyring, HOME_KEYRING_ACCOUNT);
+    // An owner, its wrap key in the same fact: members seal it every epoch's keys from now on
+    await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, accountId: HOME_KEYRING_ACCOUNT, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
     for (const m of current) await app.removeMember(m.principalHex);
     return { linked: true };
   } finally {

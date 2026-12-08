@@ -1,0 +1,160 @@
+// Home manages the access of the account's private pages as each page's Home keyring (an owner of
+// the page log): invites that carry the page keys, removing devices, central access; and a page's
+// devices keep the host's central-access keyring in step (session/log-central-access.mjs).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
+import { bytesToHex } from '@chronolog/peer-session';
+import { openLogPage } from '../../session/log-page.mjs';
+import { admissionExtensions } from '../../session/log-admission.mjs';
+import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
+import { syncCentralAccess } from '../../session/log-central-access.mjs';
+
+const PAGE = 'https://notes.test/', HOME = 'https://home.test/';
+const PAGE_ID = 'abcdefghijkl';
+
+/** A page host: the log service under `_tendril/log/*`, the host's page routes, and Home's route to the page. */
+function pageHost({ owner = 'acct:owner' } = {}) {
+  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const service = new LogService({ identity, store: new MemoryBytesStore() });
+  const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  let logId = null, homeInbox = null, homeSeal = null, central = null, centralOff = false;
+  const emailBindings = new Map();
+  const offer = () => (central && !centralOff ? { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) } : null);
+  const owned = async (sub, request) => {
+    if (sub === 'access') {
+      const regs = await service.authorityRegisters(logId);
+      return Response.json({ logId, admissionMode: regs.admissionMode, homeLinked: Boolean(homeSeal && regs.roles.has(homeSeal.keyring)),
+        members: [...regs.roles].filter(([pk]) => !regs.revoked.has(pk)).map(([publicKey, role]) => ({ publicKey, role, accountId: regs.accounts.get(publicKey) ?? null })) });
+    }
+    if (sub === 'home-seal') return Response.json({ seal: homeSeal });
+    if (sub === 'invite-email') {
+      const { inviteId, email } = await request.json();
+      emailBindings.set(inviteId, email);
+      return Response.json({ inviteId, email, link: `https://service.test/invite/${PAGE_ID}/${inviteId}` });
+    }
+    if (sub === 'central-access') {
+      if (request.method === 'PUT') { centralOff = false; central = createLogIdentity({ accountId: 'keyring:central' }); return Response.json({ state: 'on', offer: offer() }); }
+      if (request.method === 'DELETE') { centralOff = true; central = null; }
+      return Response.json({ state: centralOff ? 'off' : 'on' });
+    }
+    return null;
+  };
+  const fetchAs = account => async (input, init = {}) => {
+    const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
+    const request = new Request(url, init);
+    if (url.pathname === '/_tendril/log/page') {
+      return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
+        ...(account === owner ? { homeInbox, centralAccess: offer() } : {}) });
+    }
+    if (url.pathname === '/_tendril/log/home-seal') {
+      if (request.method === 'GET') return Response.json({ seal: homeSeal });
+      homeSeal = await request.json();
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === '/_tendril/log/attest') {
+      const { deviceHex } = await request.json();
+      return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }));
+    }
+    const res = await handler(request);
+    if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    return res;
+  };
+  // Home's origin: `_tendril/account/t/<page>/log/<sub>` reaches this page as its owner's Home
+  const homeFetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    const match = new RegExp(`^/_tendril/account/t/${PAGE_ID}/log/([a-zA-Z-]+)$`, 'u').exec(url.pathname);
+    if (!match) return Response.json({ error: { code: 'not_found' } }, { status: 404 });
+    const request = new Request(url, init);
+    const answered = await owned(match[1], request);
+    if (answered) return answered;
+    return handler(new Request(new URL(`/_tendril/log/${match[1]}`, PAGE), { method: init.method, headers: init.headers, body: init.body }));
+  };
+  return { fetchAs, homeFetch, emailBindings, setHomeInbox: key => { homeInbox = key; }, get logId() { return logId; }, get central() { return central; },
+    putCentral: () => { centralOff = false; central = createLogIdentity({ accountId: 'keyring:central' }); }, offCentral: () => { centralOff = true; central = null; } };
+}
+
+const imports = {
+  'app/notes': `export default {
+    reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), { text: String(tx.payload.arguments.text) }] }; },
+    query(state) { return state; },
+  };`,
+};
+const topics = { notes: { module: 'app/notes', initialState: [] } };
+
+test('Home manages a linked private page as its keyring: invites that carry the keys, removing a device, central access', { timeout: 240_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const sqliteDriver = await createSqliteCasDriver();
+  // The owner's Home, with its inbox key published
+  const homeHost = pageHost();
+  const homeDevice = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
+  const host = pageHost();
+  let published = null;
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}),
+    inbox: async input => { if (input) published = input.wrapKeyHex; return { wrapKeyHex: published }; },
+    pages: homePageRoutes(HOME, host.homeFetch) }).methods;
+  host.setHomeInbox((await homeMethods['homeInbox.ensure']()).inbox);
+
+  // The owner's laptop creates the private page; it links itself to Home with an owner keyring
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { text: 'private' } })).finalized();
+  assert.equal(laptop.app.members().find(m => m.accountId === 'keyring:home')?.role, 'owner');
+  await laptop.app.close();
+
+  // With the laptop gone, Home sees who holds access and invites someone with the page keys
+  const access = await homeMethods['homePages.access'](PAGE_ID);
+  assert.equal(access.managedByHome, true);
+  const invite = await homeMethods['homePages.invite'](PAGE_ID, { role: 'reader' });
+  assert.equal(invite.carriesKeys, true);
+  assert.match(invite.fragment, /^invite=[0-9a-f]{64}$/u);
+  const bound = await homeMethods['homePages.invite'](PAGE_ID, { role: 'writer', email: 'friend@example.test' });
+  assert.equal(host.emailBindings.get(bound.inviteId), 'friend@example.test');
+  assert.match(bound.link, new RegExp(`/invite/${PAGE_ID}/${bound.inviteId}#invite=[0-9a-f]{64}$`, 'u'));
+
+  // The invitee's device opens the page with nobody else online
+  const visitor = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs(null) });
+  const redeemed = await admissionExtensions(visitor.app, { onJoined: visitor.bindTopics }).methods['admission.redeem'](invite.fragment);
+  assert.equal(redeemed.waitingForKeys, false);
+  assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['private']);
+
+  // Home removes the device; the page keys rotate past it
+  await homeMethods['homePages.remove'](PAGE_ID, visitor.app.publicKeyHex);
+  const after = await homeMethods['homePages.access'](PAGE_ID);
+  assert.equal(after.members.some(m => m.publicKey === visitor.app.publicKeyHex), false);
+  await visitor.app.close();
+
+  // Central access from Home: the host's keyring joins as a key courier, and leaves again
+  await homeMethods['homePages.central'](PAGE_ID, true);
+  const withCentral = await homeMethods['homePages.access'](PAGE_ID);
+  assert.deepEqual(withCentral.members.filter(m => m.accountId === 'keyring:central').map(m => [m.publicKey, m.role]), [[host.central.publicKeyHex, 'key-courier']]);
+  await homeMethods['homePages.central'](PAGE_ID, false);
+  assert.equal((await homeMethods['homePages.access'](PAGE_ID)).members.some(m => m.accountId === 'keyring:central'), false);
+  await homeDevice.app.close();
+});
+
+test('a page\'s administrator device keeps the host\'s central-access keyring in step with what the host offers', { timeout: 120_000 }, async () => {
+  const sqliteDriver = await createSqliteCasDriver();
+  const host = pageHost();
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const central = () => laptop.app.members().filter(m => m.accountId === 'keyring:central').map(m => m.principalHex);
+  assert.equal(await syncCentralAccess(laptop.app, undefined), null, 'the host said nothing');
+  host.putCentral();
+  const first = host.central.publicKeyHex;
+  assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: first, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: true, removed: [] });
+  assert.deepEqual(central(), [first]);
+  // Members seal it the page keys: a device that later holds its secret could open them
+  assert.equal(laptop.app.members().find(m => m.principalHex === first)?.role, 'key-courier');
+  // A replaced keyring retires the old one
+  host.putCentral();
+  const second = host.central.publicKeyHex;
+  assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: second, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: true, removed: [first] });
+  // Turned off at the host: the keyring leaves the log
+  assert.deepEqual(await syncCentralAccess(laptop.app, null), { admitted: false, removed: [second] });
+  assert.deepEqual(central(), []);
+  // Paranoid mode removes keyrings and admits none
+  await admissionExtensions(laptop.app).methods['admission.paranoid'](true);
+  host.putCentral();
+  assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: host.central.publicKeyHex, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: false, removed: [] });
+  await laptop.app.close();
+});

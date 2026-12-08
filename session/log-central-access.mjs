@@ -1,0 +1,73 @@
+// Central access on a private page log (docs/design/HOME_KEYRING.md, "Central access").
+//
+// The host keeps a keyring secret for each private page log and offers the keyring's public keys
+// to the page's owner (`centralAccess` in `_tendril/log/page`, or `PUT log/central-access`). An
+// administrator's device admits it as a key courier, its wrap key in the same fact
+// (`keyring:central`), so members seal it every epoch's keys; the host then seals the current keys
+// to each new device of a signed-in account, with nothing else online. Paranoid (approval) pages
+// keep no keyrings. Turning it off removes the keyring (rotating the page keys) and makes the host
+// forget the secret.
+
+export const CENTRAL_KEYRING_ACCOUNT = 'keyring:central';
+export const CENTRAL_KEYRING_ROLE = 'key-courier';
+const KEY = /^[0-9a-f]{3904}$/u;
+const WRAP_KEY = /^[0-9a-f]{2368}$/u;
+
+/** The central-access keyrings on the log (one at most, unless the host replaced it). */
+export const centralKeyrings = app => app.members().filter(m => m.accountId === CENTRAL_KEYRING_ACCOUNT);
+
+/**
+ * Keep the log's central-access keyring in step with what the host offers, as a device that may
+ * admit on a private page. `offer` is the host's `centralAccess`: `{ keyring, wrapKey }` admits that
+ * keyring (and retires any other), `null` (turned off, paranoid, public) removes every central
+ * keyring, `undefined` (the host said nothing) changes nothing. Each removal rotates the page keys.
+ * Returns `{ admitted, removed }`, or null when this device cannot act.
+ */
+export async function syncCentralAccess(app, offer) {
+  if (offer === undefined || !app.isMember() || !app.can('admit')) return null;
+  const groups = app.session.authority?.latest().registers.groups;
+  if (!groups?.size) return null;
+  const current = centralKeyrings(app);
+  const valid = offer && KEY.test(offer.keyring ?? '') && WRAP_KEY.test(offer.wrapKey ?? '') && app.admissionMode !== 'approval';
+  let admitted = false;
+  if (valid && !current.some(m => m.principalHex === offer.keyring)) {
+    await app.admitMember({ principalHex: offer.keyring, role: CENTRAL_KEYRING_ROLE, accountId: CENTRAL_KEYRING_ACCOUNT, wrapKeyHex: offer.wrapKey });
+    admitted = true;
+  }
+  const removed = [];
+  for (const m of current) {
+    if (valid && m.principalHex === offer.keyring) continue;
+    await app.removeMember(m.principalHex);
+    removed.push(m.principalHex);
+  }
+  return { admitted, removed };
+}
+
+/** The host's central access route for a page (`GET|PUT|DELETE …/log/central-access`). */
+export function centralAccessRoute(url, fetcher = globalThis.fetch) {
+  return async method => {
+    const response = await fetcher(url, {
+      method: method ?? 'GET', credentials: 'same-origin', cache: 'no-store',
+      ...(method === 'PUT' ? { headers: { 'Content-Type': 'application/json' }, body: '{}' } : {}),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(Error(data?.error?.message || `Central access failed (${response.status})`), { code: data?.error?.code ?? 'central_access' });
+    return data;
+  };
+}
+
+/**
+ * Turn central access on or off for a page, as a device (or Home's keyring) that administers its
+ * log: on asks the host for a keyring and admits it; off has the host forget its secret first,
+ * then removes the keyring from the log (rotating the page keys). Returns the host's status.
+ */
+export async function setCentralAccess(app, route, on) {
+  if (on) {
+    const { offer } = await route('PUT');
+    await syncCentralAccess(app, offer ?? null);
+  } else {
+    await route('DELETE');
+    await syncCentralAccess(app, null);
+  }
+  return route();
+}

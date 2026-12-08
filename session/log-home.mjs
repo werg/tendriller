@@ -8,9 +8,13 @@
 // of the account on Home's log) or by a passkey (sealed with the passkey's PRF output); both
 // copies belong to one enrollment, the keyring's key hash, so a new code retires them.
 import { bytesToHex, createLogIdentity, createWrapKeyPair, hexToBytes } from '@chronolog/peer-session';
+import { LogApplicationSession, MemoryBytesStore, connectLogService } from '@chronolog/peer-session/log-service';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { deriveKeyringSeeds, recoveryEnrollmentId } from '../contract/keyring.mjs';
-import { openHomeSeal } from './log-home-keyring.mjs';
+import { admissionExtensions } from './log-admission.mjs';
+import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
+export { centralAccessRoute };
+import { HOME_KEYRING_ROLE, homeKeyringIdentity, openHomeSeal } from './log-home-keyring.mjs';
 
 const RECOVERY_ACCOUNT = 'keyring:recovery';
 /**
@@ -54,11 +58,13 @@ async function passkeyCipher(prf, logId, enrollment) {
 }
 
 /**
- * Home's owner methods (`homeRecovery.*`). `identity` is this device's log identity (its wrap key
- * opens the account's copy); `backup(input?)` reads (no input) or changes the account's recovery
- * copies (`_tendril/account/recovery-backup`).
+ * Home's owner methods (`homeRecovery.*`, `homeLink.*`, `homeInbox.ensure`, `homeCentral.*`,
+ * `homePages.*`). `identity` is this device's log identity (its wrap key opens the account's copy);
+ * `backup(input?)` reads (no input) or changes the account's recovery copies
+ * (`_tendril/account/recovery-backup`); `pages` (`homePageRoutes(base)`) reaches the account's
+ * pages' logs through Home; `central` (`centralAccessRoute(...)`) is Home's own central access.
  */
-export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null }) {
+export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null }) {
   /** The active recovery keyring on the log, if any: its key and enrollment id. */
   const active = async () => {
     const found = app.members().filter(m => m.accountId === RECOVERY_ACCOUNT).at(-1);
@@ -158,11 +164,102 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     }
     return pair;
   }
+  // --- The account's pages, managed from Home as each page's Home keyring (an owner of the page) ---
+  const sessions = new Map();
+  app.signal?.addEventListener('abort', () => { for (const open of sessions.values()) void open.then(p => p.close()).catch(() => {}); sessions.clear(); }, { once: true });
+  const requirePages = () => {
+    if (!pages) throw refused('HOME_PAGES_UNAVAILABLE', 'This Home cannot reach your pages.');
+  };
+  /** The page's Home keyring secret: the one Home keeps, or the page's seal opened with Home's inbox key. The caller zeroes it. */
+  async function pageSecret(pageId, logId) {
+    accessHolder();
+    const entry = links()[logId];
+    if (entry?.secret) return hexToBytes(entry.secret);
+    const { seal } = await pages.json(pageId, 'home-seal');
+    if (!seal) throw refused('HOME_PAGE_UNLINKED', 'This page is not linked to your Home yet. Open it once on a device that can manage it.');
+    const pair = await inbox();
+    try { return await openHomeSeal({ logId, seal, inbox: pair }); } finally { pair.privateKey.fill(0); }
+  }
+  /**
+   * The page's log, as its Home keyring (cached while Home runs). Home's keyring is an owner of a
+   * linked private page; a paranoid page has no keyring, so Home cannot act there.
+   */
+  function pageSession(pageId) {
+    requirePages();
+    let open = sessions.get(pageId);
+    if (!open) {
+      open = (async () => {
+        const summary = await pages.json(pageId, 'access');
+        if (!summary.logId) throw refused('HOME_PAGE_NO_LOG', 'This page has no log yet: open it once.');
+        if (summary.admissionMode === 'approval') throw refused('HOME_PAGE_PARANOID', 'This page requires approval for every device (paranoid mode): manage it from one of its approved devices.');
+        const host = connectLogService(pages.logUrl(pageId), { fetch: pages.fetch, webSocket: false });
+        const secret = await pageSecret(pageId, summary.logId);
+        let identity;
+        try { identity = await homeKeyringIdentity(secret, summary.logId); } finally { secret.fill(0); }
+        const page = await LogApplicationSession.open({ genesis: await host.genesisOf(summary.logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+        const close = async () => { await page.close().catch(() => {}); identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
+        try {
+          await page.sync();
+          const self = page.members().find(m => m.principalHex === identity.publicKeyHex);
+          if (!self) throw refused('HOME_PAGE_UNLINKED', 'This page is not linked to your Home yet. Open it once on a device that can manage it.');
+          if (self.role !== HOME_KEYRING_ROLE) throw refused('HOME_PAGE_LINK_OUTDATED', 'Open this page once on a device that manages it to renew its link to Home.');
+        } catch (error) { await close(); throw error; }
+        const route = centralAccessRoute(pages.url(pageId, 'central-access'), pages.fetch);
+        const adm = admissionExtensions(page, { inviteEmail: body => pages.json(pageId, 'invite-email', body) });
+        return { page, adm: adm.methods, route, close };
+      })();
+      open.catch(() => sessions.delete(pageId));
+      sessions.set(pageId, open);
+    }
+    return open;
+  }
+  /**
+   * Governance seam. An access change on a page is one fact signed by an owner of its log (Home's
+   * keyring): Home governance is roles. A log that will require several owners' approval (an M-of-N
+   * quorum) answers here, and this is where such a change becomes a proposal its other managers endorse.
+   */
+  const governed = async (pageId, change) => {
+    const { page, adm, route } = await pageSession(pageId);
+    await page.sync().catch(() => {});
+    return change({ page, adm, route });
+  };
+  const pageMethods = {
+    /** Who holds access to an account's page (members, join requests, invites, central access), and whether Home manages it. */
+    'homePages.access': async pageId => {
+      requirePages();
+      const summary = await pages.json(pageId, 'access');
+      return { ...summary, managedByHome: Boolean(summary.homeLinked && summary.admissionMode !== 'approval') };
+    },
+    /** Let a device that asked to join in (with its account's role, or `role`). */
+    'homePages.approve': (pageId, publicKey, role) => governed(pageId, ({ adm }) => adm['admission.approve'](publicKey, role)).then(() => true),
+    'homePages.decline': (pageId, publicKey) => governed(pageId, ({ page }) => page.declineJoin(publicKey)).then(() => true),
+    /** Remove a device (or decline its request); the page's keys rotate. */
+    'homePages.remove': (pageId, publicKey) => governed(pageId, ({ adm }) => adm['admission.remove'](publicKey)).then(() => true),
+    /** An invite on the page's log that carries its keys (email-bound when an address is given). */
+    'homePages.invite': (pageId, { role = 'writer', email = null, expiresInMs } = {}) => governed(pageId, async ({ adm }) => {
+      const invite = await adm['admission.invite']({ role, ...(expiresInMs ? { expiresInMs } : {}), binding: email ? { kind: 'email', email } : { kind: 'open' } });
+      return { inviteId: invite.inviteId, role: invite.role, expiresAtMs: invite.expiresAtMs, fragment: invite.fragment, carriesKeys: invite.carriesKeys, binding: invite.binding, ...(invite.link ? { link: invite.link } : {}) };
+    }),
+    'homePages.revokeInvite': (pageId, inviteId) => governed(pageId, ({ adm }) => adm['admission.revokeInvite'](inviteId)).then(() => true),
+    /** Turn the page's central access on or off (removing it rotates the page keys). */
+    'homePages.central': (pageId, on) => governed(pageId, ({ page, route }) => setCentralAccess(page, route, on === true)),
+  };
   const removeRecoveryKeyrings = async (except = null) => {
     for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) await app.removeMember(m.principalHex);
   };
   return {
     methods: {
+      ...pageMethods,
+      /** Home's own central access: the host keeps Home's keys and opens Home on new devices of the account. */
+      'homeCentral.status': async () => {
+        if (!central) throw refused('HOME_CENTRAL_UNAVAILABLE', 'Central access is not available here.');
+        return { ...(await central()), centralOnLog: app.members().some(m => m.accountId === 'keyring:central') };
+      },
+      'homeCentral.set': async on => {
+        if (!central) throw refused('HOME_CENTRAL_UNAVAILABLE', 'Central access is not available here.');
+        if (!app.can('admit')) throw refused('HOME_CENTRAL_MANAGER', 'Use a Personal Home device that can manage access.');
+        return setCentralAccess(app, central, on === true);
+      },
       'homeRecovery.methods': () => backup(),
       /** Turn on (or replace) recovery with a new code, and keep it with the account or a passkey too. */
       'homeRecovery.enable': async (seed, { hosted = false, passkey = null, expectedEnrollment } = {}) => {
@@ -264,9 +361,35 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       },
     },
     access: {
+      ...Object.fromEntries(Object.keys(pageMethods).map(name => [name, name === 'homePages.access' ? 'read' : 'write'])),
+      'homeCentral.status': 'read', 'homeCentral.set': 'write',
       'homeRecovery.methods': 'read', 'homeRecovery.open': 'read', 'homeRecovery.openHosted': 'read', 'homeRecovery.openPasskey': 'read',
       'homeRecovery.enable': 'write', 'homeRecovery.saveMethod': 'write', 'homeRecovery.removeHosted': 'write', 'homeRecovery.disable': 'write',
       'homeLink.prepare': 'write', 'homeLink.secret': 'write', 'homeLink.unlink': 'write', 'homeInbox.ensure': 'write',
+    },
+  };
+}
+
+/**
+ * Home's route to the account's pages' logs (`_tendril/account/t/<page>/log/<sub>` on Home's origin):
+ * `json(pageId, sub, body?)` reads (GET) or posts, `logUrl(pageId)` is the page's log service for
+ * `connectLogService`.
+ */
+export function homePageRoutes(base, fetcher = globalThis.fetch) {
+  const url = (pageId, sub) => {
+    if (!/^[a-z2-7]{12}$/u.test(pageId ?? '')) throw refused('HOME_PAGE_INVALID', 'Unknown page.');
+    return new URL(`_tendril/account/t/${pageId}/log/${sub}`, base).href;
+  };
+  const doFetch = (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init });
+  return {
+    url,
+    logUrl: pageId => url(pageId, '').replace(/\/$/u, ''),
+    fetch: doFetch,
+    async json(pageId, sub, body) {
+      const response = await doFetch(url(pageId, sub), body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw Object.assign(Error(data?.error?.message || `The page could not answer (${response.status})`), { code: data?.error?.code ?? 'home_page' });
+      return data;
     },
   };
 }
