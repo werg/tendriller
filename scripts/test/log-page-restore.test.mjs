@@ -37,7 +37,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity({ accountId: 'page-sequencer' });
   let service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
-  let logId = null, restoreLogId = null;
+  let logId = null, restoreLogId = null, deletedLogId = null;
   const calls = [];
   const fetchAs = account => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
@@ -45,7 +45,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     const method = url.pathname.slice('/_tendril/log/'.length);
     calls.push(method);
     if (method === 'page') {
-      return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), sequencerPublicKeyHex: identity.publicKeyHex, accountId: account,
+      return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), ...(logId === null && deletedLogId ? { deletedLogId } : {}), sequencerPublicKeyHex: identity.publicKeyHex, accountId: account,
         role: account === owner ? 'owner' : account ? 'guest' : null });
     }
     if (method === 'attest') {
@@ -67,6 +67,8 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       service = new LogService({ identity, store: new MemoryBytesStore() });
       if (forget) { restoreLogId = logId; logId = null; }
     },
+    /** The owner starts the page over (server/src/log-service.ts `abandonLostLog`): the lost log is set aside for good. */
+    startOver() { deletedLogId = restoreLogId; restoreLogId = null; },
   };
 }
 
@@ -151,4 +153,38 @@ test('a host whose store lost the page log while its record kept the log id is r
   await (await again.app.write('notes', 'add', { command: 'add', arguments: { text: 'two' } })).finalized();
   assert.deepEqual(notesOf(again.app), ['one', 'two']);
   await again.app.close();
+});
+
+test('with no device holding the lost log, the owner starts the page over: a new log, and the old one is not brought back', { timeout: 180_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const ownerStore = new MemoryBytesStore(), guestStore = new MemoryBytesStore();
+  const first = await open('acct:owner', ownerStore);
+  const lost = host.logId;
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'old' } })).finalized();
+  const guest = await open('acct:guest', guestStore);
+  await guest.app.sync();
+  for (const s of [first, guest]) await s.app.close();
+  host.loseLog({ forget: true });
+  // Only the writer kept it, and it cannot restore it: the page waits
+  const waiting = await open('acct:guest', guestStore);
+  assert.equal(waiting.awaitingRestore, true);
+  await waiting.app.close();
+  await assert.rejects(open('acct:owner', new MemoryBytesStore()), error => error.code === 'PAGE_LOG_AWAITING_RESTORE');
+
+  // The owner gives up on it (Home's "Start over with a new log", tendril page restore --start-over)
+  host.startOver();
+  const fresh = await open('acct:owner', new MemoryBytesStore());
+  assert.equal(fresh.created, true);
+  assert.notEqual(host.logId, lost);
+  assert.deepEqual(notesOf(fresh.app), []);
+  // The device that kept the old log joins the new one; it does not bring the old one back
+  const back = await open('acct:guest', guestStore);
+  assert.equal(back.page.logId, host.logId);
+  assert.equal(back.awaitingRestore, undefined);
+  await fresh.app.sync();
+  await back.app.sync();
+  assert.deepEqual(notesOf(back.app), []);
+  for (const s of [fresh, back]) await s.app.close();
 });

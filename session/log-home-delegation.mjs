@@ -8,10 +8,17 @@
 // role Home gives it, verified by the page's own log against Home's sequencer signature, and loses it
 // once a later cut leaves the account out. The page's own removals still win (`revoke_device`).
 //
+// A following page has no default join role (`default_join_role` null): a signed-in device holds a
+// role only from Home's list, its account's own role on the page (the owner, agents), an
+// organization group rule or its own approval. So when Home drops an account its devices hold
+// nothing on the page, checked by the page's log, with no host stopgap; an account Home does not
+// list waits as a join request. Approvals of a listed account's devices inherit (`approveJoin(key,
+// 'inherit')`), so their role keeps following Home's list.
+//
 // Who moves a page to Home's latest cut: the host, as the page's central-access keyring, right after
 // Home publishes (server/src/home-delegation.ts), and any member device of the page as it opens
 // (`followHomeDelegation`): on paranoid pages, or with central access off, that is the only way.
-import { connectLogService } from '@chronolog/peer-session/log-service';
+import { connectLogService, parseDelegationViewEntries } from '@chronolog/peer-session/log-service';
 
 /** The alias a page log imports Home's delegation view under. */
 export const HOME_DELEGATION_ALIAS = 'home';
@@ -43,42 +50,15 @@ export function homeDelegationGrants(roster) {
   return grants.slice(0, MAX_HOME_GRANTS).sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
 }
 
-// --- Reading a published cut: entries keyed `account:<id>` (or a device key), CBOR `{ role, expiresAtMs? }` ---
+// --- Reading a published cut (Chronolog's `parseDelegationViewEntries` checks each entry is canonical) ---
 
-/** The small canonical CBOR map a delegation entry's value is: text keys, text or unsigned values. */
-function decodeEntryValue(bytes) {
-  let at = 0;
-  const head = () => {
-    const b = bytes[at++], major = b >> 5, info = b & 31;
-    let n = info;
-    if (info === 24) n = bytes[at++];
-    else if (info === 25) { n = (bytes[at] << 8) | bytes[at + 1]; at += 2; }
-    else if (info === 26) { n = ((bytes[at] << 24) >>> 0) + (bytes[at + 1] << 16) + (bytes[at + 2] << 8) + bytes[at + 3]; at += 4; }
-    else if (info === 27) { n = 0; for (let i = 0; i < 8; i++) n = n * 256 + bytes[at + i]; at += 8; }
-    else if (info > 27) throw refused('HOME_DELEGATION_VIEW_INVALID', 'Home\'s view holds an entry that is not a delegation grant.');
-    return { major, n };
-  };
-  const item = () => {
-    const { major, n } = head();
-    if (major === 0) return n;
-    if (major === 3) { const s = new TextDecoder().decode(bytes.subarray(at, at + n)); at += n; return s; }
-    throw refused('HOME_DELEGATION_VIEW_INVALID', 'Home\'s view holds an entry that is not a delegation grant.');
-  };
-  const { major, n } = head();
-  if (major !== 5) throw refused('HOME_DELEGATION_VIEW_INVALID', 'Home\'s view holds an entry that is not a delegation grant.');
-  const out = {};
-  for (let i = 0; i < n; i++) out[item()] = item();
-  return out;
-}
-
-const keyText = key => (typeof key === 'string' ? key : new TextDecoder().decode(key));
-
-/** The grants of an exported cut (`readExportedView`), in key order. */
+/** The grants of an exported cut (`readExportedView`), in key order: `{ accountId | deviceHex, role, expiresAtMs? }`. */
 export function cutGrants(cut) {
-  return (cut?.entries ?? []).map(({ key, value }) => {
-    const k = keyText(key), v = decodeEntryValue(value);
-    return { ...(k.startsWith('account:') ? { accountId: k.slice('account:'.length) } : { deviceHex: k }), role: v.role, ...(v.expiresAtMs !== undefined ? { expiresAtMs: v.expiresAtMs } : {}) };
-  });
+  try {
+    return parseDelegationViewEntries(cut?.entries ?? []);
+  } catch (error) {
+    throw refused('HOME_DELEGATION_VIEW_INVALID', `Home's view holds an entry that is not a delegation grant (${String(error?.message ?? error).slice(0, 120)}).`);
+  }
 }
 
 const grantKey = g => (g.accountId !== undefined ? `account:${g.accountId}` : g.deviceHex);
@@ -181,7 +161,12 @@ export async function delegateToHome(app, { homeLogId, source, maxRole = HOME_DE
   if (!app.isMember?.() || !app.can('admin')) return null;
   const declared = declaredImport(app);
   const current = homeDelegationOf(app);
-  if (current?.sourceLogId === homeLogId && (current.maxRole === maxRole || !force)) return { following: true, height: current.height };
+  if (current?.sourceLogId === homeLogId && (current.maxRole === maxRole || !force)) {
+    // A page that followed Home before it lost its default join role loses it now (no pins: an
+    // account it would keep is one Home dropped)
+    await dropDefaultJoinRole(app, { keep: false });
+    return { following: true, height: current.height };
+  }
   if (declared?.sourceLogId === homeLogId && !current && !force) return { following: false, off: true };
   const cut = await readHomeDelegation(source, homeLogId);
   if (cut === null) return { pending: true };
@@ -193,14 +178,78 @@ export async function delegateToHome(app, { homeLogId, source, maxRole = HOME_DE
     : await app.importView({ alias: HOME_DELEGATION_ALIAS, sourceHost: replay(source, cut.raw), ...(sameSource ? {} : { sourceLogId: homeLogId, viewName: HOME_DELEGATION_VIEW }) });
   // No staleness bound: Home publishes only when its list changes, so an old cut is a current one
   await app.setDelegation(HOME_DELEGATION_ALIAS, maxRole);
+  // Home's list decides from now on: a sign-in nothing names waits for approval. Devices already
+  // here through the default keep it as the page's own grant (`keep`), so turning following on
+  // takes nobody's access away; Home's list decides for the accounts it names.
+  await dropDefaultJoinRole(app, { keep: !current || current.sourceLogId !== homeLogId });
   return { following: true, height: imported.height };
 }
 
-/** Stop letting Home's list give roles here (the import stays declared, so the page stays off). */
+/** A person's account (not a keyring, an agent or a hosted MCP connection). */
+export const PERSON_ACCOUNT = accountId => typeof accountId === 'string' && accountId !== '' && !/^(keyring|agent|mcp):/u.test(accountId);
+
+/**
+ * The page's devices that hold their role only through the default join role: a signed-in device
+ * of an account the page names no other way (no account role, not listed by a delegation, no
+ * organization group, not admitted with a role of its own). Keyrings, agents and hosted accounts
+ * have roles of their own.
+ */
+function defaultRoleMembers(app) {
+  const regs = app.session.authority?.latest().registers;
+  const role = app.defaultJoinRole;
+  if (!regs || role === null) return [];
+  const listed = new Set(app.delegations?.().flatMap(d => d.grants.map(g => g.accountId).filter(Boolean)) ?? []);
+  return app.members().filter(m => regs.settledJoins.has(m.principalHex) && !regs.roles.has(m.principalHex)
+    && m.principalHex !== app.genesis.creatorPublicKeyHex && PERSON_ACCOUNT(m.accountId)
+    && !regs.accountRoles.has(m.accountId) && !listed.has(m.accountId) && !(regs.joinGroups?.get(m.principalHex)?.length))
+    .map(m => ({ principalHex: m.principalHex, accountId: m.accountId, role }));
+}
+
+/** Set the page's default join role to none, first admitting `keep`'s default-role devices with that role. */
+async function dropDefaultJoinRole(app, { keep }) {
+  if (app.defaultJoinRole === null || !app.can('admin')) return;
+  if (keep) for (const m of defaultRoleMembers(app)) await app.admitMember(m);
+  await app.setDefaultJoinRole(null);
+}
+
+/**
+ * Stop letting Home's list give roles here (the import stays declared, so the page stays off).
+ * The page's default join role comes back (the genesis's: Tendriller pages set no other), so
+ * signed-in devices of accounts the page names no other way hold a role again; devices of accounts
+ * Home's list took out while the page followed it are removed first, so what Home took away stays
+ * away (their accounts may ask to join again). Then signed-in devices Home's list gave a role keep
+ * one through the default.
+ */
 export async function stopFollowingHome(app) {
   if (!homeDelegationOf(app)) return { following: false };
+  if (app.defaultJoinRole === null && app.genesis.defaultSelfAdmitRole) {
+    const regs = app.session.authority?.latest().registers;
+    const members = new Set(app.members().map(m => m.principalHex));
+    for (const [principalHex, accountId] of regs?.settledJoins ?? []) {
+      if (members.has(principalHex) || regs.revoked.has(principalHex) || !PERSON_ACCOUNT(accountId) || principalHex === app.genesis.creatorPublicKeyHex) continue;
+      await app.removeMember(principalHex);
+    }
+    await app.setDefaultJoinRole(app.genesis.defaultSelfAdmitRole);
+  }
   await app.setDelegation(HOME_DELEGATION_ALIAS, null);
   return { following: false };
+}
+
+/** Whether the page follows Home and Home's current cut lists `accountId`. */
+export function homeListsAccount(app, accountId) {
+  const d = homeDelegationOf(app);
+  return Boolean(d && typeof accountId === 'string' && d.grants.some(g => g.accountId === accountId));
+}
+
+/**
+ * The role to approve a waiting device with when none is chosen: on a page that follows Home, a
+ * device of an account Home lists inherits (`'inherit'`: its role keeps following Home's list);
+ * otherwise the role its request names (its invite's or its account's), else `fallback` (a device
+ * nothing names would otherwise hold no role at all).
+ */
+export function approvalRole(app, request, fallback = 'writer') {
+  if (request?.accountId && homeListsAccount(app, request.accountId)) return 'inherit';
+  return request?.role ?? fallback;
 }
 
 /**
@@ -229,22 +278,4 @@ function replay(source, raw) {
       };
     },
   });
-}
-
-/**
- * On a page that admits signed-in devices without approval, a device keeps the page's default role
- * from its sign-in even after Home's list drops its account; the host stops serving such an account
- * at once and names it here (`homeDropped` in `_tendril/log/page`). An administrator's device then
- * removes its devices from the log, rotating the page keys past them. Returns the keys removed.
- */
-export async function revokeHomeDropped(app, dropped) {
-  if (!Array.isArray(dropped) || !dropped.length || !app.isMember?.() || !app.can('admit')) return [];
-  const gone = new Set(dropped.filter(a => typeof a === 'string'));
-  const removed = [];
-  for (const m of app.members()) {
-    if (!m.accountId || !gone.has(m.accountId) || m.principalHex === app.publicKeyHex || m.principalHex === app.genesis.creatorPublicKeyHex) continue;
-    // One refusal (a stronger role, a quorum) does not stop the others
-    await app.removeMember(m.principalHex).then(() => removed.push(m.principalHex), () => {});
-  }
-  return removed;
 }

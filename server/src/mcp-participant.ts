@@ -457,7 +457,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           membership: {
             memberCount: members.length,
             role: members.find(m => m.principalHex === app.publicKeyHex)?.role ?? null,
-            selfAdmitRole: (app.genesis as { defaultSelfAdmitRole?: string }).defaultSelfAdmitRole ?? null,
+            // The role a signed-in account the log names no other way gets: the log's default join
+            // role register once set (none on a page that follows Home), else its genesis's
+            selfAdmitRole: (app as { defaultJoinRole?: string | null }).defaultJoinRole ?? null,
             canRead: app.can('read'),
           },
         };

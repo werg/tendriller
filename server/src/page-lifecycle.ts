@@ -318,6 +318,20 @@ export async function restorePage(env: Env, accountId: string, id: string, by: s
   return { ...listedPage(await ownedRow(env, accountId, id)), reseed: result.reseed };
 }
 
+/**
+ * Start a page over with a new log when no device holds the log its host lost (the owner's explicit
+ * choice; `restore` makes an archived page active first). The lost log can no longer be restored as
+ * this page's log; the next open by the owner (or an agent that manages the page) creates a new one.
+ */
+export async function startOverPage(env: Env, accountId: string, id: string, by: string): Promise<ListedPage & { startedOver: true; abandonedLogId: string }> {
+  await restorePage(env, accountId, id, by);
+  const response = await pageCall(env, id, 'start-over', { by });
+  if (!response.ok) throw await failure(response);
+  const result = await response.json() as { abandonedLogId: string };
+  await env.ACCOUNTS.prepare('UPDATE tendrils SET host_data_deleted_at = NULL WHERE id = ?').bind(id).run();
+  return { ...listedPage(await ownedRow(env, accountId, id)), startedOver: true, abandonedLogId: result.abandonedLogId };
+}
+
 async function activate(env: Env, id: string): Promise<void> {
   await env.ACCOUNTS.prepare(`UPDATE tendrils SET state = 'active', restored_at = ?, archived_at = NULL, archive_reason = NULL,
     last_active_at = ? WHERE id = ? AND state = 'archived'`).bind(Date.now(), Date.now(), id).run();
@@ -500,11 +514,11 @@ export async function runScheduledQuotaChecks(env: Env, now = Date.now()): Promi
 
 export interface BulkResult { id: string; ok: boolean; lifecycle?: Lifecycle; error?: { code: string; message: string } }
 
-/** Bulk archive / restore / delete / pin / unpin for the dashboard and APIs (at most 100 ids). */
+/** Bulk archive / restore / start over / delete / pin / unpin for the dashboard and APIs (at most 100 ids). */
 export async function bulkLifecycle(env: Env, accountId: string, action: string, ids: unknown, by: string,
   remove: (id: string) => Promise<void>): Promise<BulkResult[]> {
-  if (!['archive', 'restore', 'keep', 'delete', 'delete_host_data', 'pin', 'unpin'].includes(action))
-    throw new HttpError(400, 'invalid_action', 'action must be archive, restore, keep, delete, delete_host_data, pin or unpin');
+  if (!['archive', 'restore', 'start_over', 'keep', 'delete', 'delete_host_data', 'pin', 'unpin'].includes(action))
+    throw new HttpError(400, 'invalid_action', 'action must be archive, restore, start_over, keep, delete, delete_host_data, pin or unpin');
   if (!Array.isArray(ids) || ids.length === 0 || ids.length > PAGE_LIST_MAX || ids.some(id => typeof id !== 'string'))
     throw new HttpError(400, 'invalid_ids', `ids must be 1–${PAGE_LIST_MAX} page ids`);
   const results: BulkResult[] = [];
@@ -513,6 +527,7 @@ export async function bulkLifecycle(env: Env, accountId: string, action: string,
       let page: ListedPage | null = null;
       if (action === 'archive') page = await archivePage(env, accountId, id, { reason: 'owner', by });
       else if (action === 'restore') page = await restorePage(env, accountId, id, by);
+      else if (action === 'start_over') page = await startOverPage(env, accountId, id, by);
       else if (action === 'keep') page = await keepPage(env, accountId, id, by);
       else if (action === 'delete_host_data') page = await deleteHostData(env, accountId, id, by);
       else if (action === 'pin' || action === 'unpin') page = await setPinned(env, accountId, id, action === 'pin', by);

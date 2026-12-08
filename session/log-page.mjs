@@ -18,7 +18,7 @@ import {
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
-import { followHomeDelegation, homeDelegationSource, revokeHomeDropped } from './log-home-delegation.mjs';
+import { followHomeDelegation, homeDelegationSource } from './log-home-delegation.mjs';
 import { syncCentralAccess } from './log-central-access.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 
@@ -252,6 +252,9 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  * - `homeSeal(body?)`: reads (no body) or stores the page's Home seal (session/log-home-keyring.mjs;
  *   default route: the page origin's `_tendril/log/home-seal`). An administrator links a private
  *   page to the owner's Home with it when the host names the Home's inbox key (`homeInbox`).
+ * - `homeSource`: the route to the Home log whose list of people the page follows (`homeLogId` in
+ *   `log/page`; default: the page origin's `_tendril/log/home/*`; an agent passes its page API's
+ *   `log/home/*`). An administrator's device (or a managing agent) sets following up.
  *
  * - Central access: when the host offers its keyring (`centralAccess` in `log/page`), an
  *   administrator admits it as a key courier (session/log-central-access.mjs); `null` removes it.
@@ -271,7 +274,7 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
-  groups: givenGroups, forkSeed,
+  homeSource: givenHomeSource, groups: givenGroups, forkSeed,
 } = {}) {
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
@@ -427,8 +430,9 @@ export async function openLogPage({
       if (!res.ok) throw Object.assign(Error(`The page's Home seal failed (${res.status})`), { code: 'PAGE_HOME_SEAL_FAILED' });
       return body === undefined ? (await res.json()).seal ?? null : null;
     });
-    // The owner's Home log through the page's host (`_tendril/log/home/*`): the page follows its list
-    const homeSource = homeDelegationSource(base, pageFetch);
+    // The owner's Home log through the page's host (`_tendril/log/home/*`; an agent's own route to
+    // it, `homeSource`): the page follows its list
+    const homeSource = givenHomeSource ?? homeDelegationSource(base, pageFetch);
     // A device that joined a moment ago links once its own keys arrive (it seals them to Home's keyring)
     let linkRetry = null;
     const linkHome = async info => {
@@ -449,8 +453,6 @@ export async function openLogPage({
     // access keyring; on a paranoid page, or with central access off, only members do)
     const followHome = () => followHomeDelegation(app, homeSource).catch(() => null);
     await followHome();
-    // An administrator removes the devices of accounts Home's list dropped, rotating the page keys
-    if (page.homeDropped) await revokeHomeDropped(app, page.homeDropped).catch(() => null);
     // Central access: admit the host's keyring the owner is offered (or remove a withdrawn one)
     await syncCentralAccess(app, page.centralAccess).catch(() => null);
     // Invites that were withdrawn, expired or used up no longer carry the page keys
@@ -472,7 +474,6 @@ export async function openLogPage({
       if (now.owner) await syncOwnerRole(app, now.owner);
       await linkHome(now);
       await followHome();
-      if (now.homeDropped) await revokeHomeDropped(app, now.homeDropped).catch(() => null);
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };

@@ -13,8 +13,10 @@ import {
   sealGroupLockbox,
   createSqlLogStorage,
   decodeLogWire,
+  defaultJoinRoleOf,
   effectiveRole,
   encodeLogWire,
+  parseDelegationViewEntries,
   LOG_SERVICE_MAX_BODY_BYTES,
   LOG_SERVICE_METHODS,
   LOG_SIGNAL_PROTOCOL,
@@ -50,7 +52,7 @@ import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentralAuthority } from './central-access';
-import { handlePageHomeLog, homeDelegationSummary, homeDroppedAccounts, homeOfPage, isHomeDroppedAccount, noteHomeDelegation, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
+import { delegatedAccounts, handlePageHomeLog, homeDelegationSummary, homeOfPage, noteHomeDelegation, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -106,6 +108,20 @@ export function pageLogToRestore(tendril: Tendril): string | null {
   if (tendril.db.get<string | null>(LOG_KEY, null) !== null) return null;
   const lost = tendril.db.get<{ log_id?: string | null } | null>('tombstone', null)?.log_id ?? null;
   return lost !== null && !tendril.db.get<boolean>(DELETED_LOG_KEY(lost), false) ? lost : null;
+}
+
+/**
+ * Set aside the log the host lost, for good (its owner starts the page over): it is treated as a
+ * log its administrators deleted, so no device restores it and `log/page` names it as
+ * `deletedLogId` (a device that kept it opens a new log instead). Returns its id, or null when
+ * there is none to restore.
+ */
+export function abandonLostLog(tendril: Tendril): string | null {
+  const lost = pageLogToRestore(tendril);
+  if (lost === null) return null;
+  tendril.db.set(DELETED_LOG_KEY(lost), true);
+  tendril.db.set(LAST_DELETED_LOG_KEY, lost);
+  return lost;
 }
 
 /**
@@ -469,8 +485,7 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: st
 async function delegationViewLists(tendril: Tendril, logId: string, accountId: string): Promise<boolean> {
   try {
     const cut = await logServiceHost(tendril).service.readExportedView(logId, HOME_DELEGATION_VIEW);
-    const key = `account:${accountId}`;
-    return cut.entries.some(e => new TextDecoder().decode(e.key) === key);
+    return parseDelegationViewEntries(cut.entries).some(g => g.accountId === accountId);
   } catch { return false; }
 }
 
@@ -516,15 +531,17 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
   const routes: Record<string, string> = {};
   for (const [key, branch] of regs.routes) if (key !== 'default') routes[key] = branch;
   const genesis = await logServiceHost(tendril).service.genesisOf(pageLogId(tendril)!);
-  const accountOf = (key: string): string | undefined => regs.accounts.get(key) ?? regs.settledJoins.get(key);
-  // The log's own role view: open joins only while their role is open, org group rules, the owner grant
+  const accountOf = (key: string): string | undefined => regs.accounts.get(key) ?? regs.settledJoins.get(key) ?? regs.delegatedJoins?.get(key);
+  // The log's own role view: open joins only while their role is open, org group rules, the owner
+  // grant, delegations (Home's list), and the log's default join role (`defaultJoinRoleOf`: none on
+  // a page that follows Home, so a signed-in device nothing names holds no role)
   const roleOf = (key: string): string | undefined => (regs.revoked.has(key) ? undefined : effectiveRole(regs, genesis, key) ?? undefined);
   const isMember = (key: string) => roleOf(key) !== undefined;
   const record = (key: string) => {
     const role = roleOf(key), accountId = accountOf(key);
     return { publicKey: key, administrator: role === 'owner' || role === 'admin', ...(accountId ? { attested: { accountId } } : {}) };
   };
-  const members = () => [...new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys()])].filter(isMember);
+  const members = () => [...new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])])].filter(isMember);
   return {
     kind: 'log',
     pub: { defaultBranch: regs.routes.get('default') ?? tendril.db.get<string>('default_branch', 'main'), branches, routes },
@@ -537,19 +554,27 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
   };
 }
 
-interface MemberRegisters {
-  readonly roles: ReadonlyMap<string, unknown>;
-  readonly accounts: ReadonlyMap<string, string>;
-  readonly settledJoins: ReadonlyMap<string, string>;
-  readonly openJoins: ReadonlyMap<string, unknown>;
-  readonly revoked: ReadonlySet<string>;
-  readonly delegatedJoins?: ReadonlyMap<string, string>;
-}
+type PageRegisters = Parameters<typeof effectiveRole>[0];
+type JoinRole = ReturnType<typeof defaultJoinRoleOf>;
+/** The page log's genesis default join role (`defaultSelfAdmitRole`), kept once read: a genesis never changes. */
+const GENESIS_JOIN_ROLE_KEY = (logId: string) => `log_genesis_join_role:${logId}`;
 
 /**
- * Keep `member_account_ids` (read by `accountIsPageMember`) equal to the signed-in accounts that
- * hold a current device on the page log: the account's host access by the page's plain URL.
+ * The genesis half of the page log's roles (`effectiveRole`, `defaultJoinRoleOf`), synchronously:
+ * the default join role its genesis names, once read; until then Tendriller's own (`writer`, the
+ * role every page log's genesis names), and it is read in the background.
  */
+function pageGenesisRoles(tendril: Tendril, logId: string | null): { defaultSelfAdmitRole: NonNullable<JoinRole> } {
+  const kept = logId === null ? null : tendril.db.get<NonNullable<JoinRole> | null>(GENESIS_JOIN_ROLE_KEY(logId), null);
+  if (kept === null && logId !== null) {
+    tendril.ctx.waitUntil(logServiceHost(tendril).service.genesisOf(logId).then(async genesis => {
+      tendril.db.set(GENESIS_JOIN_ROLE_KEY(logId), genesis.defaultSelfAdmitRole);
+      if (pageLogId(tendril) === logId && genesis.defaultSelfAdmitRole !== 'writer') noteMemberAccounts(tendril, await logServiceHost(tendril).service.authorityRegisters(logId));
+    }).then(() => undefined, () => undefined));
+  }
+  return { defaultSelfAdmitRole: kept ?? 'writer' };
+}
+
 /**
  * Keep the page's `open_readers` / `open_writers` settings (and the account index's
  * `open_readers`, which serves the page's public assets) equal to the log's open roles.
@@ -577,15 +602,22 @@ function noteOrgGroupRules(tendril: Tendril, rules: ReadonlyMap<string, string>)
   if (JSON.stringify(next) !== JSON.stringify(tendril.db.get<PageGroupRule[] | null>('onlog_group_rules', null) ?? [])) tendril.db.set('onlog_group_rules', next);
 }
 
-function noteMemberAccounts(tendril: Tendril, regs: MemberRegisters): void {
+/**
+ * Keep `member_account_ids` (read by `accountIsPageMember`) equal to the signed-in accounts that
+ * hold a role on the page log now (its effective roles: a device whose sources stopped giving it a
+ * role, such as one whose account Home's list dropped on a page with no default join role, counts
+ * for nothing), plus the accounts its delegations list, which may sign in before their first device
+ * joins. That is the account's host access by the page's plain URL.
+ */
+function noteMemberAccounts(tendril: Tendril, regs: PageRegisters): void {
   const accounts = new Set<string>();
-  // Accounts Home's list gives a role here may sign in (before their first device joins); those it dropped may not
-  const { listed, dropped } = noteHomeDelegation(tendril, regs as unknown as Parameters<typeof noteHomeDelegation>[1]);
+  const genesis = pageGenesisRoles(tendril, pageLogId(tendril));
+  const listed = noteHomeDelegation(tendril, regs as unknown as Parameters<typeof noteHomeDelegation>[1]);
   for (const key of new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])])) {
-    if (regs.revoked.has(key)) continue;
-    const account = regs.accounts.get(key) ?? regs.settledJoins.get(key);
+    if (regs.revoked.has(key) || effectiveRole(regs, genesis, key) === null) continue;
+    const account = regs.accounts.get(key) ?? regs.settledJoins.get(key) ?? regs.delegatedJoins?.get(key);
     // Agents, hosted connections and keyrings are not browser accounts
-    if (account !== undefined && !account.includes(':') && !dropped.has(account)) accounts.add(account);
+    if (account !== undefined && !account.includes(':')) accounts.add(account);
   }
   for (const account of listed) if (!account.includes(':')) accounts.add(account);
   const next = [...accounts].sort();
@@ -675,7 +707,8 @@ async function handleInviteEmail(tendril: Tendril, req: Request): Promise<Respon
  * `agent:<id>`, and, for an agent that manages the page, opening the page's log before anyone
  * claims it. The owner's device gives the agent's account its role on-log (until then it joins
  * as the log's default self-admit role); an agent that opened the log gives the page's owner
- * account the owner role once someone claims the page.
+ * account the owner role once someone claims the page. `log/home/<method>` reaches the Home log
+ * the page follows (home-delegation.ts), for an agent that manages the page or while it follows.
  */
 export async function handleAgentLog(tendril: Tendril, req: Request, rest: string, agent: { agentId: string; manage: boolean; publish: boolean }): Promise<Response> {
   const logId = tendril.db.get<string | null>(LOG_KEY, null);
@@ -694,9 +727,16 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
       agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX),
       hosted: hostedLogAccounts(tendril),
       ...(owner ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
+      // The Home log whose list the page follows: an agent that manages the page sets following up
+      // (it reaches Home's log through `log/home/<method>`), with no owner device needed
+      ...(owner && agent.manage ? { homeLogId: (await homeOfPage(tendril).catch(() => null))?.logId ?? null } : {}),
       // The host's central-access keyring, which an administrator admits as a key courier
       ...(agent.manage ? { centralAccess: await centralAccessOffer(tendril) } : {}),
     });
+  }
+  if (rest.startsWith('log/home/')) {
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    return handlePageHomeLog(tendril, req, rest.slice('log/home/'.length), { role: 'agent', accountId, manage: agent.manage });
   }
   if (rest === 'log/home-seal') {
     if (req.method === 'GET') return json({ seal: tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null) });
@@ -765,9 +805,9 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       now: () => tendril.now(),
       store: createSqlLogStorage(doLogSqlRunner(tendril.db)),
       // An agent or hosted connection whose grant is gone (revoked, or removed from the page) is
-      // refused at once, before an owner device removes its keys on the log
-      // An account Home's list dropped from the page (and the page names no other way) is refused too
-      suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId) || isHomeDroppedAccount(tendril, accountId),
+      // refused at once, before an owner device removes its keys on the log. (An account Home's list
+      // dropped needs nothing here: on a page that follows Home it holds no role on the log itself.)
+      suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId),
     });
     // Relayed signals go straight to the page's hibernating signal sockets
     const pushTo = host;
@@ -898,10 +938,9 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(principal?.role === 'owner' ? { agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX), hosted: hostedLogAccounts(tendril) } : {}),
       // The owner's Home inbox key: an administrator seals the page's Home keyring secret to it
       ...(principal?.role === 'owner' ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
-      // The owner's Home log, whose list of people the page follows (session/log-home-delegation.mjs),
-      // and accounts that list dropped, whose devices the owner's device removes
+      // The Home log whose list of people the page follows (session/log-home-delegation.mjs): the
+      // owner's Personal Home, or for a team's page the team's Home
       ...(principal?.role === 'owner' ? { homeLogId: (await homeOfPage(tendril).catch(() => null))?.logId ?? null } : {}),
-      ...(principal?.role === 'owner' && homeDroppedAccounts(tendril).length ? { homeDropped: homeDroppedAccounts(tendril) } : {}),
       // The host's central-access keyring (null: off, paranoid or a public page), which the owner's device admits
       ...(principal?.role === 'owner' ? { centralAccess: await centralAccessOffer(tendril) } : {}),
     });
@@ -1046,6 +1085,7 @@ export async function pageAccessSummary(tendril: Tendril) {
   const service = logServiceHost(tendril).service;
   const [regs, genesis] = await Promise.all([service.authorityRegisters(logId), service.genesisOf(logId)]);
   const seal = tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null);
+  const homeListed = delegatedAccounts(regs as unknown as Parameters<typeof delegatedAccounts>[0], tendril.now());
   const members = [];
   for (const pk of new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])])) {
     if (regs.revoked.has(pk)) continue;
@@ -1065,12 +1105,23 @@ export async function pageAccessSummary(tendril: Tendril) {
     admissionMode: regs.admissionMode,
     approvalScope: regs.approvalScope,
     ownerGrant: regs.ownerGrant,
+    /** The role a signed-in account the page names no other way gets (null: it asks to join). */
+    defaultJoinRole: defaultJoinRoleOf(regs, genesis),
     openRoles: [...regs.openRoles],
     members,
-    requests: [...regs.joinRequests].map(([pk, r]) => ({
-      publicKey: pk, accountId: r.accountId ?? null, requestedAtMs: r.requestedAtMs,
-      ...(r.accountId !== undefined && regs.accountRoles.has(r.accountId) ? { accountRole: regs.accountRoles.get(r.accountId) } : {}),
-    })),
+    requests: [...regs.joinRequests].map(([pk, r]) => {
+      const accountRole = r.accountId !== undefined ? regs.accountRoles.get(r.accountId) : undefined;
+      const throughHome = r.accountId !== undefined && homeListed.has(r.accountId);
+      return {
+        publicKey: pk, accountId: r.accountId ?? null, requestedAtMs: r.requestedAtMs,
+        ...(accountRole !== undefined ? { accountRole } : {}),
+        // An account the page's Home list names: approved, it inherits the role Home gives it
+        ...(throughHome ? { throughHome: true } : {}),
+        // The role it joins with as it asked (its invite's, its account's, else the page's default
+        // join role); null: nothing on the page names it, so its approver picks one
+        role: r.role ?? (accountRole === 'owner' ? regs.ownerGrant : accountRole) ?? defaultJoinRoleOf(regs, genesis),
+      };
+    }),
     invites: [...regs.invites].map(([inviteId, i]) => ({ inviteId, role: i.role, maxUses: i.maxUses, uses: i.uses, expiresAtMs: i.expiresAtMs, revoked: i.revoked, email: inviteEmail(tendril, inviteId) })),
     /** The page is linked to the owner's Home: Home holds its keyring (an owner) through the seal. */
     homeLinked: seal !== null && members.some(m => m.publicKey === seal.keyring),

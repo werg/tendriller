@@ -55,7 +55,7 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
   }
   if (rest === 'setup/watch') return upgradeSetupWatch(t, req, principal);
   // The page log as a granted agent sees it, and its device's sign-in attestation
-  if (rest === 'log/page' || rest === 'log/attest' || rest === 'log/openLog' || rest === 'log/assets' || rest === 'log/bootstrap-release' || rest === 'log/definition' || rest === 'log/invite-email' || rest === 'log/home-seal') {
+  if (rest === 'log/page' || rest === 'log/attest' || rest === 'log/openLog' || rest === 'log/assets' || rest === 'log/bootstrap-release' || rest === 'log/definition' || rest === 'log/invite-email' || rest === 'log/home-seal' || /^log\/home\/[a-zA-Z]+$/u.test(rest)) {
     requireAgentScope(principal, 'participants:connect');
     requireValidPageAgentHandle(t, principal.agentId);
     return handleAgentLog(t, req, rest, {

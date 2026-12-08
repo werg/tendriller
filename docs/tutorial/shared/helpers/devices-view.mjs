@@ -39,7 +39,7 @@ const WAITING = {
   'waiting-keys': 'Admitted. Waiting for a device or agent that holds the page keys to send them to this browser.',
   removed: 'This browser was removed from the page. New changes are no longer shared with it, and its local copy and keys are deleted from this device once the removal is confirmed.',
 };
-const REASONS = { paranoid_mode: 'Needs approval (paranoid mode)', account_not_authorized: 'Another account — approve only if you know them',
+const REASONS = { paranoid_mode: 'Needs approval (paranoid mode)', not_on_home_list: 'Not on your Home’s list — approve to let them in as a writer', account_not_authorized: 'Another account — approve only if you know them',
   invite_invalid: 'Invite revoked, expired or for another email', invite_exhausted: 'Invite already used up — approve to admit anyway', previously_removed: 'Was removed earlier — approve to readmit',
   attestation_signature_invalid: 'Host attestation signature did not match this page’s pinned host key',
   application_id_mismatch: 'Host attestation was issued for a different chain',
@@ -344,7 +344,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       return person({ key: item.publicKey, name: item.accountRole ? `${item.email ?? item.accountId} wants to add a new device` : item.label,
         detail: item.accountRole
           ? `fingerprint ${item.fingerprint ?? short(item.publicKey)} · joins ${ROLE_WORDS[item.accountRole]} · compare the fingerprint on the new device`
-          : `${item.email ?? item.accountId} · key ${short(item.publicKey)} · ${REASONS[item.reason] ?? item.reason}`,
+          : item.throughHome
+            ? `${item.email ?? item.accountId} · key ${short(item.publicKey)} · on your Home's list: joins with the role your Home gives this account, and loses it if Home removes the account`
+            : `${item.email ?? item.accountId} · key ${short(item.publicKey)} · ${REASONS[item.reason] ?? item.reason}`,
         acts: value.administrator
           ? [button('Approve this device', () => void call('admission.approve', item.publicKey).then(() => toast('Approved: that device is in')).catch(() => {}), { className: 'ds-btn sm', iconName: 'check', dataset: { action: 'approve' } }), deny]
           : [element('span', { className: 'dv-status', textContent: 'Pending with an administrator.' })],

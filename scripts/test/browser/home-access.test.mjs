@@ -24,6 +24,10 @@ test('Home shows who holds access to each page, removes a device and switches ce
         { publicKey: key('e'), role: 'owner', accountId: 'me@example.test', keyring: null, keyReady: true },
         { publicKey: key('b'), role: 'writer', accountId: 'friend2@example.test', keyring: null, keyReady: true },
         { publicKey: key('c'), role: 'owner', accountId: 'keyring:home', keyring: 'home', keyReady: true },
+      ], requests: [
+        // On Home's list: approved, it inherits the role Home gives it; not on it: nothing names it
+        { publicKey: key('d'), accountId: 'friend@example.test', role: null, throughHome: true },
+        { publicKey: key('9'), accountId: 'stranger@example.test', role: null },
       ], quorum: null, follows: { sourceLogId: 'e'.repeat(64), maxRole: 'admin', height: 3, cutTimeMs: 1796000000000, grants: 2, homeHeight: 4, current: false } };
       const session = { extensions: { call: async (name, args) => {
         window.calls.push([name, ...args]);
@@ -31,11 +35,11 @@ test('Home shows who holds access to each page, removes a device and switches ce
         if (name === 'homeCentral.status') return { state: state.central, centralOnLog: state.central === 'on' };
         if (name === 'homeCentral.set') { state.central = args[0] ? 'on' : 'off'; return {}; }
         if (name === 'homePages.access') return { logId: 'f'.repeat(64), admissionMode: 'attested', managedByHome: true, central: { state: state.central, onLog: true },
-          requests: [{ publicKey: key('d'), accountId: 'friend@example.test' }], members: state.members, followsHome: state.follows };
+          requests: state.requests, members: state.members, followsHome: state.follows };
         if (name === 'homePages.follow') { state.follows = args[1] ? { sourceLogId: 'e'.repeat(64), maxRole: 'admin', height: 4, cutTimeMs: 1796000000000, grants: 2, homeHeight: 4, current: true } : null; return { following: args[1] }; }
         if (name === 'homePages.remove') { state.members = state.members.filter(m => m.publicKey !== args[1]); return true; }
         if (name === 'homePages.central') { state.central = args[1] ? 'on' : 'off'; return {}; }
-        if (name === 'homePages.approve' || name === 'homePages.decline') return true;
+        if (name === 'homePages.approve' || name === 'homePages.decline') { state.requests = state.requests.filter(r => r.publicKey !== args[1]); return true; }
         if (name === 'governance.state') return { quorum: state.quorum, approvers: state.quorum ? ['account:me@example.test', 'account:boss@example.test'] : [], approver: true, canManage: true, proposals: [] };
         if (name === 'admission.state') return { members: [{ accountId: 'me@example.test', subject: 'device', administrator: true }, { accountId: 'boss@example.test', subject: 'device', administrator: true }, { accountId: 'agent:x', subject: 'agent', administrator: true }] };
         if (name === 'governance.setQuorum') { state.quorum = args[0]; return { proposed: null }; }
@@ -57,7 +61,9 @@ test('Home shows who holds access to each page, removes a device and switches ce
     // A connected page: its members by account, a request, a removable device (not the creator, not
     // Home's keyring, not a device of an account Home manages)
     await page.getByText('Notes', { exact: true }).click();
-    await page.getByText('Waiting to join (1)').waitFor();
+    await page.getByText('Waiting to join (2)').waitFor();
+    await page.getByText(`friend@example.test · device DDDD…DDDD · on your Home's list: gets the role Home gives it`, { exact: true }).waitFor();
+    await page.getByText(`stranger@example.test · device 9999…9999 · not on your Home's list: joins as Can edit if you let it in`, { exact: true }).waitFor();
     await page.getByText('Your Home', { exact: true }).waitFor();
     await page.getByText('Device EEEE…EEEE · managed in Home', { exact: true }).waitFor();
     assert.equal(await page.locator('[data-action="remove-page-device"]').count(), 1);
@@ -65,6 +71,9 @@ test('Home shows who holds access to each page, removes a device and switches ce
     await page.getByRole('alertdialog').getByRole('button', { name: 'Remove', exact: true }).click();
     await page.getByText('Removed.').waitFor();
     assert.deepEqual(await page.evaluate(() => window.calls.find(c => c[0] === 'homePages.remove')), ['homePages.remove', 'abcdefghijkl', 'b'.repeat(3904)]);
+    await page.locator(`[data-request="${'9'.repeat(3904)}"]`).getByRole('button', { name: 'Review', exact: true }).click();
+    await page.getByText('Let in.').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.calls.find(c => c[0] === 'homePages.approve')), ['homePages.approve', 'abcdefghijkl', '9'.repeat(3904)]);
     await page.getByRole('button', { name: 'Decline', exact: true }).click();
     await page.getByText('Declined.').waitFor();
 

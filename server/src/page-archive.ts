@@ -23,7 +23,7 @@ import { closeAllHubSubscribers } from './hub-streams';
 import { notifyGrantedAgents } from './agent-grants';
 import { reserveActiveSlot } from './page-lifecycle';
 import { keepLocal } from './lifetime';
-import { evictLogServiceHost, pageLogId, pageLogRegisters } from './log-service';
+import { abandonLostLog, evictLogServiceHost, pageLogId, pageLogRegisters } from './log-service';
 
 const ARCHIVED = 'archived_at';
 const DELETED = 'host_data_deleted_at';
@@ -263,5 +263,29 @@ export async function handleLifecycle(t: Tendril, req: Request, url: URL): Promi
   if (url.pathname === '/lifecycle/purge') return purge(t, body);
   if (url.pathname === '/lifecycle/restore') return json({ id: t.tid, ...restoreLocal(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner') });
   if (url.pathname === '/lifecycle/keep') return json(await keepLocal(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner'));
+  if (url.pathname === '/lifecycle/start-over') return json(startOver(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner'));
   throw new HttpError(404, 'not_found');
+}
+
+/**
+ * The owner gives up on the page log its host lost: no device or agent that kept its history is
+ * coming back. The lost log is set aside for good (`abandonLostLog`: no device restores it any
+ * more, as for a log its administrators deleted), the re-seed ends, and the next open of the page
+ * by its owner (or an agent that manages it) starts a new, empty log. The old log's data is gone
+ * from the host; a device that kept it keeps its own copy.
+ */
+function startOver(t: Tendril, by: string): { id: string; startedOver: true; abandonedLogId: string; lifecycle: 'active' } {
+  if (isArchived(t)) throw new HttpError(409, 'page_archived', 'Restore the page before starting it over');
+  const abandoned = t.transaction(() => {
+    const logId = abandonLostLog(t);
+    if (logId === null) return null;
+    t.db.del(DELETED);
+    addActivity(t, { kind: 'started_over', summary: 'Started over with a new log: the lost log can no longer be restored', by });
+    return logId;
+  });
+  if (abandoned === null) throw new HttpError(409, 'nothing_to_start_over', 'This page is not waiting for a lost log to be restored');
+  t.ctx.waitUntil(t.env.ACCOUNTS.prepare('UPDATE tendrils SET host_data_deleted_at = NULL WHERE id = ?').bind(t.tid).run()
+    .then(() => undefined, () => undefined));
+  notifyGrantedAgents(t, 'page-lifecycle', { lifecycle: 'active', reseed: 'none', startedOver: true });
+  return { id: t.tid, startedOver: true, abandonedLogId: abandoned, lifecycle: 'active' };
 }

@@ -10,6 +10,7 @@ import { groupLabelOfDomain, logGroupPolicy, normalizeGroupDeclaration } from '.
 import { sourceExtensions } from './log-source.mjs';
 import { attachInviteKeys, inviteKeyrings, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
+import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
@@ -140,15 +141,20 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       /** The link opens the page keys with nobody else online (its keyring is a member). */
       carriesKeys: members.some(m => inviteOfKeyring(m.accountId) === i.inviteId),
     })),
-    // Devices that signed in while the page requires approval
+    // Devices that signed in while the page requires approval, or that nothing on the page names
     pending: administrator ? requests.map(r => ({
       publicKey: r.principalHex,
       accountId: r.accountId,
       label: r.accountId,
-      reason: 'paranoid_mode',
+      // Paranoid mode holds every device back; a page that follows Home, accounts its list does not name
+      reason: paranoid ? 'paranoid_mode' : 'not_on_home_list',
       requestedAtMs: r.requestedAtMs,
       // A known account adding a device joins with its role; the view asks to compare the fingerprint
-      ...(accountRoles.has(r.accountId) ? { accountRole: VIEW_ROLE[r.role] ?? r.role } : {}),
+      ...(accountRoles.has(r.accountId) && r.role ? { accountRole: VIEW_ROLE[r.role] ?? r.role } : {}),
+      // On a page that follows Home: an account Home lists joins with the role Home gives it
+      ...(homeListsAccount(app, r.accountId) ? { throughHome: true } : {}),
+      // The role it joins with when approved as is (null: nothing names its account; it needs one)
+      role: VIEW_ROLE[r.role] ?? r.role ?? null,
       fingerprint: fingerprintOf(r.principalHex),
     })) : [],
     // Nothing waits on a stuck update or a declined request on the log: the view's banners stay hidden
@@ -255,10 +261,17 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       if (needsKeys(app)) await openWithInvite(app, match[1]).catch(() => 0);
       return state();
     },
-    // A device waiting for approval joins with its account's role (or `role`); any other device with `role` (writer by default)
+    // A device waiting for approval joins with `role`, or `'inherit'` (`{ inherit: true }`): it holds
+    // what its account's sources give it, now and later. With no role chosen, a device of an account
+    // Home's list names inherits on a page that follows Home (its role keeps following the list),
+    // and any other request joins with the role it names (its invite's or account's), else writer.
+    // A device that did not ask joins with `role` (writer by default).
     'admission.approve': async (publicKey, role) => {
-      const flagless = role === undefined || (role && typeof role === 'object' && Object.keys(role).length === 0);
-      if ((app.joinRequests?.() ?? []).some(r => r.principalHex === publicKey)) await app.approveJoin(publicKey, flagless ? undefined : roleOf(role));
+      const flagless = role === undefined || role === null || (role && typeof role === 'object' && Object.keys(role).length === 0);
+      const inherit = role === 'inherit' || (role && typeof role === 'object' && role.inherit === true);
+      const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === publicKey);
+      if (request) await app.approveJoin(publicKey, inherit ? 'inherit' : flagless ? approvalRole(app, request) : roleOf(role));
+      else if (inherit) throw refused('ADMISSION_INHERIT_REQUEST', 'Only a signed-in device that asked to join can inherit its account\'s role; choose a role.');
       else await app.admitMember({ principalHex: publicKey, role: flagless ? 'writer' : roleOf(role) });
       return state();
     },
