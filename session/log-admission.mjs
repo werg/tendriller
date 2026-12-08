@@ -35,7 +35,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     ...(selfRemoved ? { selfRemoved: true } : {}),
     logId: app.logId,
     publicKey: self,
-    subject: 'device',
+    subject: members.find(m => m.principalHex === self)?.accountId?.startsWith('agent:') ? 'agent' : 'device',
     administrator,
     canAdmit: app.can('admit'),
     accountRole: VIEW_ROLE[members.find(m => m.principalHex === self)?.role] ?? null,
@@ -44,7 +44,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     members: members.map(m => ({
       publicKey: m.principalHex,
       self: m.principalHex === self,
-      subject: 'device',
+      subject: m.accountId?.startsWith('agent:') ? 'agent' : 'device',
       label: m.accountId ?? null,
       accountId: m.accountId ?? null,
       role: VIEW_ROLE[m.role] ?? null,
@@ -93,7 +93,7 @@ export function admissionExtensions(app, { onJoined = async () => {} } = {}) {
     else {
       for (const m of value.members) {
         if (known.has(m.publicKey) || m.self) continue;
-        notices.push({ id: `new-device:${m.publicKey}`, kind: 'new-device', subject: m.accountId?.startsWith('agent:') ? 'agent' : 'device', label: m.label, publicKey: m.publicKey });
+        notices.push({ id: `new-device:${m.publicKey}`, kind: 'new-device', subject: m.subject, label: m.label, publicKey: m.publicKey });
         if (notices.length > 20) notices.shift();
       }
       known = keys;
