@@ -146,6 +146,8 @@ export async function createNodeLogServiceHandler(options = {}) {
 
 // ── Live signals: a minimal receive-only WebSocket (RFC 6455, text frames) on node:http ──
 const MAX_SIGNAL_SOCKETS = 256;
+/** How long a signal socket may stay open without its signed request. */
+const SIGNAL_AUTH_GRACE_MS = 10_000;
 const MAX_SIGNAL_REQUEST_BYTES = 64 * 1024;
 
 function wsFrame(opcode, payload) {
@@ -221,6 +223,9 @@ function serveSignalSockets(server, host) {
     // Until its signed request arrives the socket is nobody's
     const entry = { socket, state: null, closed: false, pending: Buffer.alloc(0), message: [] };
     sockets.add(entry);
+    // A socket that never sends its signed request gives its place up, so the page URL alone
+    // cannot fill the service's sockets and push every listener to polling
+    setTimeout(() => { if (entry.state === null && !entry.authorizing) close(entry, 1008, 'Signal watch never authorized'); }, SIGNAL_AUTH_GRACE_MS).unref();
     const onData = chunk => {
       const parsed = wsFrames(Buffer.concat([entry.pending, chunk]));
       if (parsed === null) return close(entry, 1009, 'Malformed or oversized frame');
