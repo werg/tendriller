@@ -171,7 +171,7 @@ for (const route of ['policy','reconcile'] as const) it(`preserves a valid ${rou
       // and an explicit cache reset must also remain authorization-neutral.
       t.db.set('control_replica_part:0','checkpoint');
       t.db.run("DELETE FROM meta WHERE k LIKE 'control_replica_part:%'");
-      for (let n=0; n<300; n++) t.db.cached(`unrelated-${n}`,()=>n,['control_ops']);
+      for (let n=0; n<300; n++) t.db.cached(`unrelated-${n}`,()=>n,['log_store']);
       t.db.clearCache();
       release.resolve();
       expect(await work).toBe(route === 'policy' ? 'active' : false);

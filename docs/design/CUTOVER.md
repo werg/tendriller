@@ -463,11 +463,12 @@ Kept or translated: `applicationId`, `identity.publicKey`, `submit`, `command` (
 routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus`,
 `operations.get|retry|subscribe`, `inspect`/`materialized`/`finalized`, `content.*`, `signal`,
 `extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
-`app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
+`app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`,
+`connectedPeers` in `status` (1 while the session reaches the page's log service, its one peer;
+0 offline: devices do not connect to each other).
 Not yet on the log (each is a next step, none is dropped):
 row-level private groups (`session.groups.seal`),
-copies that follow their parent, fork announcements and merges,
-`connectedPeers` (always 0: the service is the only peer), private-label modules.
+copies that follow their parent, fork announcements and merges, private-label modules.
 The agent program on the log does not yet run release retention (`attachReleaseRetainer`,
 `attachPrivateReleaseKeeper`) or close signed frontiers (`attachFrontierCloser`): they come back
 with publications on the log. `tendril page init` refuses the genesis settings the log does not take

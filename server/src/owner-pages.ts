@@ -3,7 +3,7 @@
  *
  * Keeps the Tendriller host application-neutral: copies ONLY immutable public publication
  * files (by content hash) + optional host configuration into a fresh owner-claimed page
- * object. Never private envelopes, `control_ops`, links, agent grants or device keys.
+ * object. Never the page log, links, agent grants or device keys.
  */
 import type { Env } from './env';
 import { HttpError } from './http';

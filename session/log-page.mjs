@@ -126,9 +126,17 @@ export async function contentImports(cas, imports) {
   return map;
 }
 
+/** Two string maps hold the same entries, whatever their key order (the log's register keeps its own order). */
+export function sameStringMap(a, b) {
+  const entries = r => Object.entries(r ?? {}).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+  const left = entries(a), right = entries(b);
+  return left.length === right.length && left.every(([k, v], i) => right[i][0] === k && right[i][1] === v);
+}
+
 /**
  * Bind every app topic whose on-log binding differs from what this build pins (the owner's or an
- * admin's device does this; others read the bindings from the log).
+ * admin's device does this; others read the bindings from the log). A binding with the same
+ * module, export, imports and builtins is left alone, so opening the page again writes nothing.
  */
 export async function bindPageTopics(app, { cas, imports, topics }) {
   const map = await contentImports(cas, imports);
@@ -140,7 +148,7 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
     if (!module) throw Object.assign(Error(`Topic ${topic} names module ${spec.module}, which the page does not import`), { code: 'PAGE_LOG_MODULE_MISSING' });
     const exportName = spec.export ?? 'default';
     const have = current.get(topic);
-    if (have && have.module === module && have.exportName === exportName && JSON.stringify(have.imports) === JSON.stringify(map)) continue;
+    if (have && have.module === module && have.exportName === exportName && sameStringMap(have.imports, map) && sameStringMap(have.builtins, {})) continue;
     const domain = domainOf(topic);
     if (!domain) throw Object.assign(Error(`Topic ${topic} is in none of the log's domains`), { code: 'PAGE_LOG_TOPIC_UNKNOWN' });
     const res = await app.session.bindTopic({ domain, topic, module, exportName, imports: map, ...(spec.initialState !== undefined ? { initialState: spec.initialState } : {}) });

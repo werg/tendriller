@@ -1,7 +1,7 @@
 // SQLite storage for the Tendril Durable Object (PROTOCOL section 3).
 
 /** Persistent host storage identity, independent of runtime and application releases. */
-export const STORAGE_SCHEMA_REVISION = 20;
+export const STORAGE_SCHEMA_REVISION = 21;
 
 export class StorageSchemaError extends Error {
   readonly code = 'storage_schema_mismatch';
@@ -16,35 +16,6 @@ export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_grants (agent_id TEXT PRIMARY KEY, handle TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '',
   public_key TEXT NOT NULL, wrap_key TEXT NOT NULL, scopes TEXT NOT NULL, revision INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS admission_attestations (public_key TEXT PRIMARY KEY, record BLOB NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS invite_redemptions (invite_id TEXT NOT NULL, account_id TEXT NOT NULL, public_key TEXT NOT NULL,
-  redeemed_at INTEGER NOT NULL, PRIMARY KEY (invite_id, account_id));
-CREATE TABLE IF NOT EXISTS member_accounts (public_key TEXT PRIMARY KEY, account_id TEXT NOT NULL, recorded_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS member_accounts_account ON member_accounts (account_id);
-CREATE TABLE IF NOT EXISTS control_ops (op_id TEXT PRIMARY KEY, author TEXT NOT NULL, author_ts INTEGER NOT NULL, raw BLOB NOT NULL);
-CREATE INDEX IF NOT EXISTS control_ops_author ON control_ops (author);
-CREATE TABLE IF NOT EXISTS control_cas (hash TEXT PRIMARY KEY, bytes BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS checkpoints (scope_id TEXT NOT NULL, closed_through INTEGER NOT NULL, raw BLOB NOT NULL, PRIMARY KEY (scope_id, closed_through));
-CREATE TABLE IF NOT EXISTS mailbox_envelopes (seq INTEGER PRIMARY KEY, digest TEXT NOT NULL UNIQUE, op_id TEXT NOT NULL, epoch INTEGER NOT NULL,
-  author TEXT NOT NULL, uploader TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL, segment TEXT, spill INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS mailbox_envelopes_uploader ON mailbox_envelopes (uploader, seq);
-CREATE INDEX IF NOT EXISTS mailbox_envelopes_segment ON mailbox_envelopes (segment);
-CREATE INDEX IF NOT EXISTS mailbox_envelopes_op ON mailbox_envelopes (op_id);
-CREATE TABLE IF NOT EXISTS mailbox_ops (seq INTEGER PRIMARY KEY, op_id TEXT NOT NULL UNIQUE, log_id TEXT NOT NULL, author TEXT NOT NULL, author_ts INTEGER NOT NULL,
-  uploader TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL, segment TEXT, spill INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS mailbox_ops_uploader ON mailbox_ops (uploader, seq);
-CREATE INDEX IF NOT EXISTS mailbox_ops_public_live ON mailbox_ops (seq)
-  WHERE LENGTH(raw) > 0 AND spill = 0 AND uploader >= 'public-author:' AND uploader < 'public-author;';
-CREATE INDEX IF NOT EXISTS mailbox_ops_segment ON mailbox_ops (segment);
-CREATE TABLE IF NOT EXISTS history_segments (hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('ops','control','envelopes','cas')),
-  first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, count INTEGER NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS history_control (op_id TEXT PRIMARY KEY, segment TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS history_control_segment ON history_control (segment);
-CREATE TABLE IF NOT EXISTS history_cas (hash TEXT PRIMARY KEY, segment TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS history_cas_segment ON history_cas (segment);
-CREATE TABLE IF NOT EXISTS host_passes (public_key TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS mailbox_cas (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, uploader TEXT NOT NULL, bytes BLOB NOT NULL, stored_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS mailbox_cas_uploader ON mailbox_cas (uploader, seq);
 CREATE TABLE IF NOT EXISTS hub_subscribers (key TEXT PRIMARY KEY, kind TEXT NOT NULL, agent_id TEXT NOT NULL, conn_id TEXT NOT NULL, stream_id INTEGER NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mcp_store (k TEXT PRIMARY KEY, v BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS mcp_connections (grant_id TEXT PRIMARY KEY, handle TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '',

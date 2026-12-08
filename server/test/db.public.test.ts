@@ -22,13 +22,13 @@ it('initializes a fresh schema and reopens matching storage without changing its
     expect(db.all("SELECT name FROM sqlite_schema WHERE name GLOB 'v2_*' OR name GLOB 'v3_*' OR name = 'participant_records'")).toEqual([]);
     expect(db.all("SELECT name FROM sqlite_schema WHERE name IN ('command_usage','record_log','record_log_entries','application_changes','devices','events')")).toEqual([]);
     db.set('saved_work', { text: 'Keep this data' });
-    db.run('INSERT INTO control_cas(hash,bytes) VALUES(?,?)', 'control', new Uint8Array([1,2,3]).buffer);
+    db.run('INSERT INTO log_store(k,v) VALUES(?,?)', 'control', new Uint8Array([1,2,3]).buffer);
     const before = objects(storage);
     const reopened = new Db(storage);
     reopened.init();
     expect(objects(storage)).toEqual(before);
     expect(reopened.get('saved_work', null)).toEqual({ text: 'Keep this data' });
-    expect(new Uint8Array(reopened.one<{ bytes: ArrayBuffer }>("SELECT bytes FROM control_cas WHERE hash='control'")!.bytes)).toEqual(new Uint8Array([1,2,3]));
+    expect(new Uint8Array(reopened.one<{ v: ArrayBuffer }>("SELECT v FROM log_store WHERE k='control'")!.v)).toEqual(new Uint8Array([1,2,3]));
   });
 });
 
@@ -112,22 +112,22 @@ it('rejects existing storage whose revision matches but is missing core required
   await isolatedDatabase(storage => {
     const db = new Db(storage);
     db.init();
-    expect(REQUIRED_TABLES).toContain('control_ops');
-    storage.sql.exec('DROP TABLE control_ops');
+    expect(REQUIRED_TABLES).toContain('log_store');
+    storage.sql.exec('DROP TABLE log_store');
     expect(() => new Db(storage).init()).toThrow(StorageSchemaError);
-    expect(() => new Db(storage).init()).toThrow('missing required tables (control_ops)');
+    expect(() => new Db(storage).init()).toThrow('missing required tables (log_store)');
   });
 });
 
-it('never upgrades a matching revision in place: missing mailbox tables fail closed', async () => {
+it('never upgrades a matching revision in place: missing tables fail closed', async () => {
   await isolatedDatabase(storage => {
     const db = new Db(storage);
     db.init();
     db.set('owner_account', 'acct_existing');
-    storage.sql.exec('DROP TABLE mailbox_envelopes');
+    storage.sql.exec('DROP TABLE links');
     storage.sql.exec('DROP TABLE hub_subscribers');
     const before = objects(storage);
-    expect(() => new Db(storage).init()).toThrow('missing required tables (mailbox_envelopes, hub_subscribers)');
+    expect(() => new Db(storage).init()).toThrow('missing required tables (hub_subscribers, links)');
     expect(objects(storage)).toEqual(before);
   });
 });
@@ -139,8 +139,8 @@ it('pins SCHEMA content to STORAGE_SCHEMA_REVISION so table changes cannot ship 
   // If you intentionally modify SCHEMA in server/src/db.ts, bump STORAGE_SCHEMA_REVISION
   // and update both pinned values below so existing DO namespaces never silently drift.
   expect({ revision: STORAGE_SCHEMA_REVISION, schemaSha256: hex }).toEqual({
-    revision: 20,
-    schemaSha256: '1174f639d8ce954043a265b45fca47eafc3b14cf531568d48a9507cfde815351',
+    revision: 21,
+    schemaSha256: 'a3170b0c2e66444fa5de535380304a8bce394ade00237d77077c67432efe2b12',
   });
 });
 
@@ -149,7 +149,7 @@ it('discards only the cached reads a write can affect and keeps metadata per key
     const db = new Db(storage);
     db.init();
     let reads = 0;
-    const control = () => db.cached('control', () => ++reads, ['control_ops', 'meta:genesis']);
+    const control = () => db.cached('control', () => ++reads, ['log_store', 'meta:genesis']);
     const legacy = () => db.cached('legacy', () => ++reads);
     expect(control()).toBe(1);
     expect(legacy()).toBe(2);
@@ -164,7 +164,7 @@ it('discards only the cached reads a write can affect and keeps metadata per key
     // An undeclared read is still discarded by any write.
     expect(legacy()).toBe(3);
     // A dependency write or the named metadata key discards it.
-    db.run("INSERT INTO control_ops(op_id,author,author_ts,raw) VALUES('o','a',1,x'00')");
+    db.run("INSERT INTO log_store(k,v) VALUES('o',x'00')");
     expect(control()).toBe(4);
     db.set('genesis', { record: 'x' });
     expect(control()).toBe(5);
