@@ -222,3 +222,14 @@ export async function isCanonicalPersonalHome(env: Env, accountId: string, pageI
   ).bind(accountId, pageId).first();
   return Boolean(row);
 }
+
+/**
+ * A Team Home's page log, recorded on its team (`teams.home_log_id`) when the page opens, adopts
+ * or deletes its log. Only organization Home setups look their team up; the log stands whether or
+ * not the write lands.
+ */
+export async function noteTeamHomeLog(env: Env, pageId: string, setup: { kind?: unknown } | null, logId: string | null): Promise<void> {
+  if (!env.ACCOUNTS || setup?.kind !== 'organization') return;
+  await env.ACCOUNTS.prepare('UPDATE teams SET home_log_id = ?, updated_at = ? WHERE home_tendril_id = ?')
+    .bind(logId, Date.now(), pageId).run().catch(() => {});
+}

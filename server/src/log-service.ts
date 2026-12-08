@@ -37,7 +37,8 @@ import { admitPageTraffic } from './traffic-budget';
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
 import { agentLogAccounts, hostedLogAccounts } from './agent-grants';
 import { handleDefinition } from './log-definition';
-import { homeInboxKey } from './home-tendrils';
+import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
+import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
@@ -259,7 +260,10 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     const host = logServiceHost(tendril);
     const result = await host.call(method, args);
     // The page's log is the one it opened, or the one an adoption completed
-    if (method === 'openLog' || method === 'completeAdoption') tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
+    if (method === 'openLog' || method === 'completeAdoption') {
+      tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
+      await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), pageLogId(tendril));
+    }
     return wire(200, { result });
   } catch (err) {
     if (err instanceof HttpError) throw err;
@@ -726,7 +730,10 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   });
   const res = await handler(req);
   if (res === null) throw new HttpError(404, 'not_found');
-  if (method === 'deleteLog' && res.ok) tendril.db.set(LOG_KEY, null);
+  if (method === 'deleteLog' && res.ok) {
+    tendril.db.set(LOG_KEY, null);
+    await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), null);
+  }
   // A settled release is served before its publisher hears back
   await serveSettledReleases(tendril);
   return res;
