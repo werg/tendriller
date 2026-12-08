@@ -203,6 +203,18 @@ Each lands green and committed; the exit test names what proves it.
   (`dashboard-pages`), encrypted publications (`declared-groups-and-privacy`), source publication and published branch views
   (`git-dx-and-branches`, `offline-branches-and-removal`), re-seeding a deleted host copy
   (`page-restore`). Passkey keyrings (`passkey-unlock`) are back on the log (below).
+- 2026-12-08, Personal Home and its recovery on the log. Home's log is created by the owner's
+  first browser with its declared `access` group (owner and `home-recovery`, no agents); the old
+  `$admission`/`$keys`/`$publications` overlays, `homeGovernance` and the steward's control-plane
+  role are gone (the `homeAccess` program refuses agents with `ctx.can('agent')`). A recovery code
+  derives a keyring admitted as `keyring:recovery` (`session/log-home.mjs`, served by Home's Worker
+  through `servePageWorker({ extensions })`); members seal it Home's keys like any member's, and a
+  new device of the account opens Home with it (`homeRecovery.open|openHosted|openPasskey`). The
+  host keeps account and passkey copies under the keyring's enrollment id (`recoveryEnrollmentId`)
+  and reads the active keyring from the log's registers; an account copy opens only to a device of
+  the account on Home's log, sealed to the wrap key it published there. An approval-required Home
+  keeps recovery private (code only), and recovering a device on it still needs another Home
+  device's approval (the recovery keyring is a reader). Linking pages to Home (bridges) is next.
 - 2026-12-08, declared groups on the log (Chronolog `63090a9`). `tendril.json` "groups" become
   genesis domains `g-<label>` under their own key groups, with a `group_policy` per group in the
   creator's first fact (`session/log-groups.mjs` maps member selectors). Members deliver a group

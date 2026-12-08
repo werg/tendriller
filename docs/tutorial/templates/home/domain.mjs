@@ -1,160 +1,5 @@
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
-import { AUTHORITY_PROGRAM_REF, OUTBOX_PROGRAM_REF, defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { STANDARD_MODULE_IMPORTS } from '@chronolog/peer-session/kernel';
-
-// Composable custom `$admission` overlay built on Chronolog's `attestedAdmission`:
-// 1. Enforces a hard privilege ceiling on `scope:steward` members (never administrator or writer).
-// 2. Restricts `scope:steward` operations strictly to `$admission`, `$keys`, and `$publications`
-//    (and `$publications` further locks Steward out permanently after the single rev 0 -> 1 bootstrap).
-// 3. Blocks removing Cloud Steward until at least one human `subject: 'device'` administrator is admitted.
-// 4. Once a human device administrator exists, blocks removing or demoting the last human device administrator.
-const HOME_ADMISSION = `
-import { createAdmission, attestedAdmission } from '${STANDARD_MODULE_IMPORTS['chronolog/admission']}';
-import { withAuthorityAdmission } from '${AUTHORITY_PROGRAM_REF}';
-import { withOutboxAdmission } from '${OUTBOX_PROGRAM_REF}';
-
-const hasScope = (m, s) => Array.isArray(m?.scopes) && m.scopes.includes(s);
-const isHumanAdmin = m => Boolean(m && m.administrator && m.subject === 'device' && !hasScope(m, 'steward'));
-
-export default withAuthorityAdmission(createAdmission({
-  base: withOutboxAdmission(attestedAdmission),
-  authorize(state, tx, ctx) {
-    const members = attestedAdmission.query(state, { kind: 'roster' }, ctx)?.members ?? [];
-    const actor = members.find(m => m.publicKey === tx.author) ?? null;
-    if (hasScope(actor, 'steward')) {
-      const updates = Array.isArray(tx.updates) ? tx.updates : [];
-      for (const u of updates) {
-        if (u.topic !== '$admission' && u.topic !== '$keys' && u.topic !== '$publications') {
-          return { ok: false, code: 'steward_control_topics_only' };
-        }
-      }
-    }
-    return { ok: true };
-  },
-  reduce(state, tx, ctx, base) {
-    const input = tx.payload;
-    if (!input || typeof input !== 'object') return base.reduce(state, tx, ctx);
-    const beforeMembers = base.query(state, { kind: 'roster' }, ctx)?.members ?? [];
-
-    if (input.action === 'setMember' && input.member && typeof input.member === 'object') {
-      const prev = beforeMembers.find(m => m.publicKey === input.member.publicKey) ?? null;
-      if (hasScope(prev, 'steward') || hasScope(input.member, 'steward')) {
-        if (input.member.administrator || input.member.writer) {
-          return { ok: false, code: 'steward_privilege_escalation_forbidden' };
-        }
-      }
-    }
-
-    if (input.action === 'removeMember' && typeof input.publicKey === 'string') {
-      const target = beforeMembers.find(m => m.publicKey === input.publicKey) ?? null;
-      if (hasScope(target, 'steward') && !beforeMembers.some(m => m.publicKey !== input.publicKey && isHumanAdmin(m))) {
-        return { ok: false, code: 'steward_exit_requires_device_admin' };
-      }
-    }
-
-    const res = base.reduce(state, tx, ctx);
-    if (!res || !res.ok) return res;
-
-    if (input.action === 'removeMember' || input.action === 'setMember') {
-      const hadHumanAdmin = beforeMembers.some(isHumanAdmin);
-      const afterMembers = base.query(res.state, { kind: 'roster' }, ctx)?.members ?? [];
-      if (hadHumanAdmin && !afterMembers.some(isHumanAdmin)) {
-        return { ok: false, code: 'last_human_admin_required' };
-      }
-    }
-    return res;
-  },
-}));
-`;
-
-// Composable custom `$publications` overlay wrapping `chronolog/publications:signedReleases`:
-// 1. Keeps the default (`main`) branch strictly `admins`-only so agents/non-admins can never overwrite Home's UI.
-// 2. Grants a one-shot bootstrap publish (`revision === 0`) to `scope:steward`; after rev 1, Steward is locked out.
-// 3. Rejects incomplete `main` releases missing `index.html`, `configuration.json`, or `worker.mjs`.
-const HOME_PUBLICATIONS = `
-import { signedReleases } from 'chronolog/publications';
-
-const REQUIRED_MAIN_FILES = ['index.html', 'configuration.json', 'worker.mjs'];
-
-export default {
-  reduce(state, tx, ctx) {
-    const input = tx.payload;
-    if (!input || typeof input !== 'object') return signedReleases.reduce(state, tx, ctx);
-    const cur = state && typeof state === 'object' ? state : { defaultBranch: 'main', branches: {} };
-    const defaultBranch = typeof cur.defaultBranch === 'string' ? cur.defaultBranch : 'main';
-    const branch = input.branch === undefined ? defaultBranch : input.branch;
-    const isSteward = !ctx.can('administrator', tx.author) && ctx.can('scope:steward', tx.author);
-
-    if (input.action === 'configureBranch' && branch === defaultBranch) {
-      if (input.policy?.write?.mode !== 'admins') {
-        return { ok: false, code: 'home_main_admins_only' };
-      }
-    }
-
-    if (input.action === 'publish' && branch === defaultBranch) {
-      const files = Array.isArray(input.files) ? input.files : [];
-      const paths = new Set(files.map(f => f?.path));
-      if (input.entry !== 'index.html' || !REQUIRED_MAIN_FILES.every(p => paths.has(p))) {
-        return { ok: false, code: 'home_release_incomplete' };
-      }
-      const existing = cur.branches?.[branch];
-      const revision = existing && Number.isSafeInteger(existing.revision) ? existing.revision : 0;
-      if (isSteward) {
-        if (revision > 0) return { ok: false, code: 'steward_bootstrap_publish_only' };
-        const bootstrapCtx = Object.create(ctx, {
-          can: {
-            value(cap, actor) {
-              if ((actor === undefined || actor === tx.author) && (cap === 'administrator' || cap === 'publisher')) return true;
-              return ctx.can(cap, actor);
-            },
-          },
-        });
-        return signedReleases.reduce(state, tx, bootstrapCtx);
-      }
-    }
-
-    if (isSteward) return { ok: false, code: 'steward_bootstrap_publish_only' };
-    return signedReleases.reduce(state, tx, ctx);
-  },
-  query(state, input, ctx) {
-    return signedReleases.query(state, input, ctx);
-  },
-};
-`;
-
-// Composable custom `$keys` overlay wrapping `chronolog/groups:keyGroups`:
-// Allows a zero-admin `scope:steward` member to perform the ONE-SHOT initial epoch-0 announcement
-// (`default` group while `currentEpoch < 0`) when admitting the first human device; thereafter
-// `scope:steward` can only call `grantGroupBoxes` for attested members it admits (never rotate).
-const HOME_KEYS = `
-import { keyGroups } from 'chronolog/groups';
-
-export default {
-  reduce(state, tx, ctx) {
-    const input = tx.payload;
-    const isSteward = !ctx.can('administrator', tx.author) && ctx.can('scope:steward', tx.author);
-    if (isSteward && input && typeof input === 'object' && input.action === 'rotateGroupEpoch') {
-      const gid = input.group === undefined ? 'default' : input.group;
-      const curEpoch = state?.groups?.[gid]?.currentEpoch ?? -1;
-      if (gid === 'default' && curEpoch < 0) {
-        const bootstrapCtx = Object.create(ctx, {
-          can: {
-            value(cap, actor) {
-              if ((actor === undefined || actor === tx.author) && cap === 'administrator') return true;
-              return ctx.can(cap, actor);
-            },
-          },
-        });
-        return keyGroups.reduce(state, tx, bootstrapCtx);
-      }
-    }
-    return keyGroups.reduce(state, tx, ctx);
-  },
-  query(state, input, ctx) {
-    return keyGroups.query(state, input, ctx);
-  },
-};
-`;
+import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 
 const homeProgramSource = `
 import { rowsToObjects, withDb } from 'chronolog/sqlite-helpers';
@@ -302,8 +147,7 @@ function read(db, args) {
 }
 const applicationProgram = {
   reduce(state, tx, ctx) {
-    const isSteward = !ctx.can('administrator') && ctx.can('scope:steward');
-    if (!ctx.can('writer') || isSteward) return { ok: false, code: 'writer_required' };
+    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
     try {
       return withDb(state?.dbRoot, db => {
         ensureSchema(db);
@@ -335,8 +179,7 @@ const originRe = /^(?:https:\\/\\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?
 const applicationProgram = {
   reduce(state, tx, ctx) {
     if (!ctx.can('administrator')) return { ok: false, code: 'admin_required' };
-    const member = ctx.query('$admission', { publicKey: tx.author });
-    if (Array.isArray(member?.scopes) && member.scopes.includes('steward')) return { ok: false, code: 'steward_forbidden' };
+    if (ctx.can('agent')) return { ok: false, code: 'agent_forbidden' };
     const {command, arguments:input} = tx.payload;
     if (!input || !hex.test(input.logId)) return { ok: false, code: 'invalid_child' };
     const current = state?.[input.logId] ?? null;
@@ -390,36 +233,13 @@ const applicationProgram = {
 };
 `;
 
-export const agentGrant = { reader: true, writer: true, administrator: false, publisher: false };
-
 export const topics = {
-  $admission: { module: 'app/home-admission', export: 'default' },
-  $keys: { module: 'app/home-keys', export: 'default' },
-  $publications: {
-    module: 'app/home-publications',
-    export: 'default',
-    initialState: {
-      format: 'chronolog-publications/v2',
-      defaultBranch: 'main',
-      branches: {
-        main: {
-          name: 'main',
-          revision: 0,
-          current: null,
-          history: [],
-          policy: { kind: 'shared', write: { mode: 'admins' }, read: { mode: 'all' } },
-        },
-      },
-      routes: {},
-    },
-  },
   home: { module: 'app/home' },
   homeAccess: { module: 'app/home-access' },
 };
 
-// An explicit construction contract: the owner compiles this program with the
-// selected controller/outbox policies before hashing and signing genesis.
-export const homeGovernance = {admission:topics.$admission};
+// Home's access directory is the owner's alone (and its recovery code's): agents never hold it
+export const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['homeAccess'] } };
 
 const homeAccessId = {type:'string',pattern:'^[0-9a-f]{64}$',minLength:64,maxLength:64};
 const homeAccessExpected = {anyOf:[{type:'null'},homeAccessId]};
@@ -486,9 +306,6 @@ export const definition = defineApplication({
 export const HOME_REDUCER_SOURCE = pinApplicationInterface(homeProgramSource, { topic: 'home', ...definition, diagnosticQuery: true });
 export const HOME_ACCESS_REDUCER_SOURCE = pinApplicationInterface(homeAccessProgramSource, { topic: 'homeAccess', ...definition });
 export const imports = {
-  'app/home-admission': HOME_ADMISSION,
-  'app/home-publications': HOME_PUBLICATIONS,
-  'app/home-keys': HOME_KEYS,
   'app/home': HOME_REDUCER_SOURCE,
   'app/home-access': HOME_ACCESS_REDUCER_SOURCE,
 };

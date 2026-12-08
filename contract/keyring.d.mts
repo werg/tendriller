@@ -16,6 +16,10 @@ export interface KeyringKeys {
 export declare function keyringPrfSalt(logId: string): Promise<Uint8Array>;
 /** Derive a keyring's ML-DSA-65 and ML-KEM-768 keys from its 32-byte secret and the log id. */
 export declare function deriveKeyringKeys(secret: Uint8Array, logId: string): Promise<KeyringKeys>;
+/** The raw seeds of a keyring's keys, for a page log identity; the caller zeroes both. */
+export declare function deriveKeyringSeeds(secret: Uint8Array, logId: string): Promise<{ signingSeed: Uint8Array; wrapSeed: Uint8Array }>;
+/** A Home recovery enrollment's id: SHA-256 of the recovery keyring's public key (64 hex). */
+export declare function recoveryEnrollmentId(publicKeyHex: string): Promise<string>;
 export declare function isKeyringMember(member: unknown): boolean;
 export declare function keyringScopeOf(member: unknown): KeyringScope;
 /** The reader-only member record an administrator admits for a keyring. */

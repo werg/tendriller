@@ -1,7 +1,6 @@
 import {prepareHomeBridge} from '@tendriller/core/home-sharing';
 
 export async function connectToHome({session, responder, item, logId, child, arrivalNonce}) {
-  await session.extensions?.call?.('groups.ensureDeclared', []).catch(() => {});
   const visibility = await session.groups?.visibility?.('homeAccess');
   if (!visibility?.canRead || !/^[0-9a-f]{64}$/u.test(visibility.group ?? '') || visibility.everyone) {
     throw new Error('This device must hold Home’s private access-group key before it can link pages.');

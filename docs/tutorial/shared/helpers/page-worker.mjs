@@ -78,6 +78,7 @@ export function servePageWorker({
   imports,
   topics,
   groups,
+  extensions: extra = null,
   sqliteWasmUrl = null,
   configUrl = './configuration.json',
 } = {}) {
@@ -130,9 +131,12 @@ export function servePageWorker({
             // The owner's device gives newly granted agents their role (and an agent that
             // prepared the page, the owner's account its own)
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
+            const owned = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
+            // A template's own owner methods (Home's recovery), beside the page's
+            const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration }) : null;
             return {
               session: opened.app,
-              extensions: pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail }),
+              extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,
               onWake() { void opened.app.sync().catch(() => {}); },
               async close() { stopRoles(); store.close?.(); },
             };
