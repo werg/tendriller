@@ -197,3 +197,47 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
   stopRoles();
   for (const s of [agent, owner]) await s.app.close();
 });
+
+test('passkey unlock: a keyring the owner set up opens the page on a new device of the account with nobody online', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const first = await open();
+  const owner = admissionExtensions(first.app);
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the passkey' } })).finalized();
+  const secret = 'ab'.repeat(32);
+  assert.equal((await owner.methods['admission.state']()).keyringEnroll, true);
+  const enrolled = await owner.methods['admission.keyring.enroll'](secret, { scope: 'account' });
+  assert.equal(enrolled.created, true);
+  assert.equal((await owner.methods['admission.keyring.enroll'](secret, { scope: 'account' })).created, false, 'Enrolling again is a no-op');
+  const listed = await owner.methods['admission.state']();
+  assert.deepEqual(listed.keyrings, [{ publicKey: enrolled.keyring, scope: 'account' }]);
+  assert.equal(listed.members.find(m => m.publicKey === enrolled.keyring)?.subject, 'keyring');
+  // A guest joins and is removed: the page key rotates, and the keyring gets the new epoch too
+  const guest = await open('acct:guest');
+  await first.app.sync();
+  await owner.methods['admission.remove'](guest.app.publicKeyHex);
+  await guest.app.close();
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'after the rotation' } })).finalized();
+  await first.app.close(); // nobody who holds a key is online
+
+  const phone = await open();
+  assert.equal(phone.joined, true, 'The new device is a member by the host sign-in check');
+  const mine = admissionExtensions(phone.app);
+  const waiting = await mine.methods['admission.state']();
+  assert.equal(waiting.waitingForKeys, true);
+  assert.equal(waiting.passkeyUnlock, true, 'The devices view offers the passkey');
+  await assert.rejects(mine.methods['admission.keyring.unlock']('cd'.repeat(32)), { code: 'KEYRING_NO_MATCH' });
+  const unlocked = await mine.methods['admission.keyring.unlock'](secret);
+  assert.equal(unlocked.keys, 2);
+  assert.equal(unlocked.state.waitingForKeys, false);
+  assert.equal(unlocked.state.passkeyUnlock, false);
+  assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['before the passkey', 'after the rotation']);
+  // The phone writes under the current key
+  await (await phone.app.write('notes', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
+  // Removing the passkey rotates the keys again; it no longer opens anything new
+  const removed = await mine.methods['admission.keyring.remove']({});
+  assert.deepEqual(removed.removed, [enrolled.keyring]);
+  assert.deepEqual(removed.state.keyrings, []);
+  await phone.app.close();
+});

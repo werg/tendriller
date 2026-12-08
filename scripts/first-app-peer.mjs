@@ -181,7 +181,8 @@ export async function openPage(context) {
         case 'operation': {const operation=await session.operations.get(request.operationId);return operation?operation.inspect():null;}
         case 'command': {
           const operation = await session.command('putNote', {noteId:request.noteId??request.operationId,text:request.text}, {operationId:request.operationId});
-          return operation.materialized({ signal: AbortSignal.timeout(30000) });
+          // The write as programs and readers name it (tx.operationId): its signed fact id
+          return { ...await operation.materialized({ signal: AbortSignal.timeout(30000) }), opId: operation.id };
         }
         case 'settled': {
           // Another device's write, as this device holds it in the log's settled history

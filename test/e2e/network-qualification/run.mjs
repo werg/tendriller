@@ -20,6 +20,14 @@ const { values } = parseArgs({ options: {
   chaos: { type: 'string' },
 } });
 if (!values.output) throw new Error('Usage: node test/e2e/network-qualification/run.mjs --output NEW_DIRECTORY [--node-binary NODE24]');
+// The lab mounts this Node into its container. A distribution's Node that loads a shared libnode
+// (Debian/Ubuntu's nodejs) cannot start there: the container would exit at once.
+{
+  const head = await readFile(values['node-binary']);
+  if (head.includes('libnode.so')) {
+    throw new Error(`NETWORK_LAB_NODE_SHARED: ${values['node-binary']} loads a shared libnode that the lab container lacks; pass --node-binary with an official Node build (nodejs.org, e.g. .cache/node-sea/node-v*/bin/node)`);
+  }
+}
 const resources = networkLabResources({ memoryMiB: values['memory-mib'], cpus: values.cpus });
 const application = Boolean(values['artifact-root']);
 const chaos = values.chaos !== undefined;

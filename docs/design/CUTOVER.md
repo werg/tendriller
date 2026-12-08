@@ -203,7 +203,7 @@ Each lands green and committed; the exit test names what proves it.
   (`dashboard-pages`), declared groups and encrypted publications
   (`declared-groups-and-privacy`), source publication and published branch views
   (`git-dx-and-branches`, `offline-branches-and-removal`), re-seeding a deleted host copy
-  (`page-restore`), passkey keyrings (`passkey-unlock`).
+  (`page-restore`). Passkey keyrings (`passkey-unlock`) are back on the log (below).
 - 2026-12-08, release qualifications on the log. The first-app feedback qualification runs on
   the log: the agent finds the browser's writes in its settled history (`settled`, author times
   compared as decimal strings), waits for log sync (`sync-wait`) instead of RTC routes, publishes
@@ -232,6 +232,17 @@ Each lands green and committed; the exit test names what proves it.
   The collaboration browser qualification runs its fixture Worker on a page log against a real
   Log Service on the test origin (`openLogPage`); the tab attachment exposes `ownerInstanceId`
   where the fixture used the old session endpoint.
+- 2026-12-08, every epoch's key and passkey keyrings on the log (Chronolog `c8e19e0`). An
+  admitter sealed only a group's current epoch, so a device admitted after any key rotation
+  stopped at the first earlier fact and read nothing. Admitters now seal every epoch they hold,
+  and a device stopped at a fact it has no key for reports `awaitingKeys` (the admission state's
+  `waitingForKeys`) and retries on a backed-off timer. Passkey keyrings are log members:
+  `admission.keyring.enroll` admits a reader `keyring:<scope>` that publishes its own wrap key,
+  `admission.keyring.unlock` lets a signed-in device take the keys sealed to it with nobody
+  online, and `admission.keyring.remove` removes it and rotates (`docs/PASSKEY_UNLOCK.md`).
+  The network lab refuses a Node that loads a shared libnode (a distribution build cannot start
+  in its container); pass an official build with `--node-binary`. Its notes adapter names writes
+  by their signed fact id (`tx.operationId`), as the receipt and the agent do.
 
 ### Old session members on the log session
 
@@ -240,7 +251,7 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `operations.get|retry|subscribe`, `inspect`/`materialized`/`finalized`, `content.*`, `signal`,
 `extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
 `app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
-Not yet on the log (each is a next step, none is dropped): `admission.paranoid|ownerGrant|quarantine|keyring.*`,
+Not yet on the log (each is a next step, none is dropped): `admission.paranoid|ownerGrant|quarantine`,
 home unlock/sharing and recovery, email invites through the host's invite route, declared groups,
 forks (`forkInfo`, `enableForks`, merges), private publications, source publication (`tendril source
 publish`: it reads `$keys`/`$reducers`/`$publications` and the owner's raw CAS), re-seeding a page
