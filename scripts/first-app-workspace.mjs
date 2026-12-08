@@ -7,16 +7,14 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { QUALIFICATION_SOCKET_ENV, qualificationSocketPath, connectQualificationPeer, qualificationPageSource } from './first-app-peer.mjs';
-import { prepareSignalQualification, createSignalQualification, qualifyFirstAppSignals } from './first-app-signals.mjs';
+import { createSignalQualification, qualifyFirstAppSignals } from './first-app-signals.mjs';
 import {qualifyFirstAppMedia} from './first-app-media.mjs';
 import { qualifyFirstAppPublication } from './first-app-publication.mjs';
-import { expectConnectionInspector } from './first-app-connections.mjs';
 
 export const EVIDENCE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=', 'base64');
 export async function prepareWorkspaceQualification({ app, slug, feedback, network }) {
   const directory = join(app, 'pages', slug);
   await writeFile(join(directory, 'agent.mjs'), qualificationPageSource({ evidenceBase64: EVIDENCE_PNG.toString('base64'), networkQualification: Boolean(network), qualificationSources: feedback ? [createSignalQualification.toString()] : [] }));
-  if (feedback) await prepareSignalQualification(directory);
 }
 export function startWorkspaceProgram({ app, preload, cli, socketDirectory, events }) {
   const from = events.length;
@@ -37,7 +35,7 @@ export function startWorkspaceProgram({ app, preload, cli, socketDirectory, even
     waitFor(match, label, timeoutMs = 60000) {
       const saved = events.slice(from).find(match); if (saved) return Promise.resolve(saved);
       return new Promise((resolve, reject) => {
-        const waiter = { match, resolve, timer: setTimeout(() => { waiters.delete(waiter); reject(Error(`Agent did not report ${label}: ${stderr}`)); }, timeoutMs) };
+        const waiter = { match, resolve, timer: setTimeout(() => { waiters.delete(waiter); reject(Error(`Agent did not report ${label}; its last reports: ${JSON.stringify(events.slice(from).filter(e => e.state && e.state !== "running").slice(-12)).slice(0, 4000)}\n${stderr}`)); }, timeoutMs) };
         waiters.add(waiter);
         exited.then(([code]) => { if (waiters.delete(waiter)) { clearTimeout(waiter.timer); reject(Error(`Agent exited ${code} before ${label}: ${stderr}`)); } }, error => { if (waiters.delete(waiter)) { clearTimeout(waiter.timer); reject(error); } });
       });
@@ -88,22 +86,14 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     peer = connectQualificationPeer(qualificationSocketPath(socketDirectory, slug));
     const browserKey = await first.page.locator('#public-key').inputValue(); await peer.request('configure', { browserDeviceId: browserKey });
     await peer.request('setup-ready');
-    await expect.poll(async () => (await peer.request('participation-log')).current.peers, { timeout: 60000 }).toContain(browserKey);
+    // The page's data path is its log service: the agent syncs with it (no browser-to-agent link)
+    report.agent_log_sync = await peer.request('sync-wait');
     assert.equal((await notes(['self'])).identity.publicKey, publicKey);
     const firstCommand = await command(slug, 'workspace-native-exact', 'Optional native workspace author');
     const retry = await command(slug, 'workspace-native-exact', 'Optional native workspace author');
     assert.equal(retry.opId, firstCommand.opId); assert.equal(retry.authorTimestampMs, firstCommand.authorTimestampMs);
     await expect(first.page.locator('#notes')).toContainText('Optional native workspace author', { timeout: 30000 });
-    passed('one hub, agent admitted automatically from its signed grant, exact native retries keep proposal/time and browser convergence');
-    // Browser↔native: the built-in inspector names the agent by @handle with its actual route and data.
-    const linkLog = await peer.request('participation-log');
-    try { report.agent_connection_inspector = await expectConnectionInspector(first.page, { expect, name: '@first-app', transport, screenshot, label: 'connections-agent' }); }
-    catch (error) {
-      report.agent_connection_debug = { before: linkLog, after: await peer.request('participation-log').catch(cause => cause.message),
-        browser: await first.page.evaluate(() => window.tendril.transport.status()).catch(cause => cause.message) };
-      throw error;
-    }
-    passed('Application connections shows the native agent by @handle, its actual route and non-zero received data');
+    passed('one hub, agent admitted automatically from its signed grant, exact native retries keep proposal/time and browser convergence through the page log');
 
     checkpoint('optional workspace: agent-first page; the owner browser is admitted by the running agent');
     journalProfile = await opened(journal); await save(journalProfile.page, 'Journal browser operation');
@@ -150,15 +140,14 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     assert.ok(importedOffline, 'The native replica must retain the exact browser-authored operation, not resolve a foreign author-local alias');
     assert.equal(importedOffline.stored, true); assert.equal(importedOffline.opId, originalOffline.opId);
     assert.equal(importedOffline.operationId, offline); assert.equal(importedOffline.authorTimestampMs, originalOffline.authorTimestampMs);
-    await expect.poll(async () => first.page.evaluate(async ({ id, opId, authorTimestampMs, peerKey }) => {
+    // The page's log service settled the original write: the authoring browser sees it final
+    await expect.poll(async () => first.page.evaluate(async ({ id, opId, authorTimestampMs }) => {
       const operation = await window.tendril.application.backend.operations.get(id);
       if (!operation) throw Error('Original browser operation disappeared');
       const inspection = await operation.inspect();
       if (inspection.opId !== opId || inspection.authorTimestampMs !== authorTimestampMs) throw Error('Original signed intent changed');
-      // Retention is observed by the authoring browser: the native replica must
-      // not count its own retained copy as evidence from another peer.
-      return inspection.retained.filter(row => row.payload.peer === peerKey).length;
-    }, { id: offline, opId: originalOffline.opId, authorTimestampMs: originalOffline.authorTimestampMs, peerKey: publicKey }), { timeout: 30000 }).toBeGreaterThan(0);
+      return inspection.finalized;
+    }, { id: offline, opId: originalOffline.opId, authorTimestampMs: originalOffline.authorTimestampMs }), { timeout: 30000 }).toBe(true);
     passed('native program/hub shutdown is clean, saved local work and draft survive, automatic peer convergence needs no replacement intent');
 
     if (network) {
@@ -175,8 +164,8 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     if (feedback) {
       report.media_qualification=await qualifyFirstAppMedia({page:first.page,peer,expect,evidencePng:EVIDENCE_PNG,publicKey:browserKey,sha256});
       checkpoint('optional feedback: resident signed publication, authentic freshness rejects, live durable continuity');
-      report.publication_qualification = await qualifyFirstAppPublication({ page: first.page, pageUrl: primary.page_url, peer, expect, workspace: app, slug, pageDirectory: join(app, 'pages', slug, 'dist'), preload, cli, node, publicationGateUrl: new URL('/__first_app_publication', service).href });
-      report.signal_qualification = await qualifyFirstAppSignals({ page: first.page, peer, expect, transportCounters, transport });
+      report.publication_qualification = await qualifyFirstAppPublication({ page: first.page, pageUrl: primary.page_url, peer, expect, workspace: app, slug, pageDirectory: join(app, 'pages', slug, 'dist'), preload, cli, node });
+      report.signal_qualification = await qualifyFirstAppSignals({ page: first.page, peer, expect, agentKey: publicKey });
     }
     report.optional_workspace = { passed: true, sharedSigner: publicKey, pages: [primary.id, journal.id], latePageOpenedWithoutRestart: true, browserSavedWithProgramStopped: offline, exactRetryProposal: firstCommand.opId, events };
     report.native_checks = 'passed';
