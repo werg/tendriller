@@ -33,49 +33,48 @@ The image is based on a digest-pinned Playwright image. The selected Node binary
 is mounted read-only; its actual version is recorded.
 
 `control-probe.json` is **packet-controls-only** evidence. It does not qualify
-application recovery or imply that an application used the relay. A successful
-UDP block is not evidence of symmetric/carrier NAT, public NAT traversal or TURN.
-The two application participants must both run inside the lab namespace for its
-firewall to govern their RTC paths. A relay test must retain the real RTC
-constructors; the existing first-app synthetic RTC exception is a separate test.
+application recovery. A successful UDP block is not evidence of NAT behaviour.
 
 Application integration consumes a restored immutable first-app kit and verifies
 its source, composition, runtime and archive hashes using the maintained
-first-app verifier. It must not rebuild release bytes. The recovery scenario
-starts with blocked UDP and authenticated relay traffic, restores UDP, triggers a
-real browser online/network-change/visible-pageshow event and waits for
-authenticated direct traffic. The application controller, rather than the test,
-owns `reconsiderConnections()` and its per-peer cooldown. Qualification must
-retain commands, camera/signal work, saved operation identity and reload checks.
-The old79 graph predates this recovery API; it cannot qualify that transition.
+first-app verifier. It must not rebuild release bytes. A page's data path is its
+log service: the browser and the native agent each sync with it, and it relays
+their live signals (requests, photo analysis). Each profile faults the browser's
+way to that service, then requires the two devices to converge through it.
 
-With a clean restored graph containing the recovery API, run the complete suite
-once against the same retained test application:
+With a clean restored graph, run the complete suite once against the same
+retained test application:
 
 ```sh
 node test/e2e/network-qualification/run.mjs --artifact-root /absolute/qualified-root --profile suite --output /absolute/new-application-evidence-directory --node-binary /absolute/node24
 ```
 
-Available individual profiles are `relay-upgrade`, `offline`, `impaired`,
-`freeze`, `background`, and `idle`. The complete ordinary first-app qualification
-runs first with all existing assertions, then the selected faults run before
-native shutdown. The round trip starts on authenticated direct transport, blocks
-real UDP, exposes the loss with a disposable real signal request, requires a
-relay carrying real application work, restores UDP and observes a browser
-NetworkInformation change before requiring authenticated direct traffic. No test
-calls `reconsiderConnections()` or fabricates an RTC failure. Native transport
-waits subscribe to `onStatus`/`connectionRevision`; they do not poll an idle host.
-The offline case additionally partitions application TCP port 8790, waits for an
-actual authenticated-link loss, restores packets and requires a direct session.
-DevTools control remains accessible so restoration does not depend on a healthy
-application connection. The control probe verifies this TCP partition separately.
+Available individual profiles are `offline`, `impaired`, `freeze`, `background`,
+and `idle`. The complete ordinary first-app qualification runs first with all
+existing assertions, then the selected faults run before native shutdown.
 
-Every supported profile requires native and browser commands, remote materialized
-reads, exact retained operation IDs, real signal request/reply and encrypted PNG
-sensor evidence, then reload and further application work. The PNG and native
+- **offline** partitions the browser from application TCP port 8790 and takes it
+  offline. The browser still saves a note (stored and accepted on this device,
+  not settled), and the agent cannot see it. Once restored, both devices sync
+  again and the offline note reaches the agent and is settled.
+- **impaired** shapes the browser's traffic and requires the same work through it.
+- **freeze** freezes the page and requires it to sync again on resume.
+- **background** hides the page; a signal request still answers and the agent's
+  note reaches the hidden page's notes without replacing the document.
+- **idle** requires zero host requests and zero relay bytes over a closed window:
+  sessions keep one signal watch open and sync on the service's pushed notices
+  of new facts instead of polling.
+
+"Synced" means the agent reports a fresh sync with no error, the browser is ready
+to author, and a new agent note reaches the browser. Every supported profile then
+requires native and browser commands, remote materialized reads, exact retained
+operation IDs settled by the log service, real signal request/reply and encrypted
+PNG sensor evidence, then reload and further application work. Work must reach
+the log service and add zero bytes to the old host relay. The PNG and native
 inference result are deterministic fixtures, not physical camera/model-provider
-qualification. Direct work and reopen must add zero host relay payload. A profile
-that cannot actually background/freeze the browser fails qualification.
+qualification. DevTools control remains accessible so restoration does not depend
+on a healthy application connection. A profile that cannot actually
+background/freeze the browser fails qualification.
 The lab uses an owned headed Chromium under Xvfb. It attaches to its ephemeral
 default context with `connectOverCDP({noDefaults:true})`, because ordinary
 Playwright focus emulation can suppress visibility and freeze transitions. Actual
@@ -122,21 +121,14 @@ physical mobile radio handover or operating-system sleep. Hardware/carrier cases
 remain explicitly unsupported until separately exercised.
 
 The background profile performs real work before restoring the foreground: a
-five-second signal request/reply and a native command followed by a fifteen-second
-public materialized read. The event-only starter exposes this through the installed
-backend's `readView().readEvents()` (the default local view); its declared notes query is
-the same event projection. Each view is released. The read must contain the exact
-new operation ID and text while the document remains hidden, without navigation.
-The authenticated direct revision must remain unchanged and relay payload must
-grow by zero; eventual success through fallback cannot qualify. Host metadata
-requests are measured separately. The normal DOM check follows foreground
+five-second signal request/reply and a native command whose note must reach the
+hidden page's notes within fifteen seconds, without navigation. The page's host
+requests during hidden work are recorded. The normal DOM check follows foreground
 restoration, so paused hidden painting is not treated as replication failure.
 
-An idle segment starts after application connection/recovery work settles and the
-independent native setup watch has reconnected, received its current initial notice,
-and completed the resulting pairing reconciliation. The test observes the real
-supervisor callbacks before sampling the baseline; direct data readiness alone
-does not establish control-channel recovery. This adds no polling or settling sleep. Counter snapshots
+An idle segment starts after application work settles, the native setup watch
+reports ready, and the host has received no request for two seconds (the requests
+waited out are kept as evidence). Counter snapshots
 must share one epoch and be monotonic. Its exact host-request and relay-payload
 deltas must both be zero; no overrun is subtracted. A short observed segment does
 not establish long-idle behavior. Model turns are `null` when not observed;

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
-import { activityTimeline, assertIdle, assertDirectWork, counterDelta } from './evidence.mjs';
+import { activityTimeline, assertIdle, assertSyncedWork, counterDelta } from './evidence.mjs';
 import { observeIdleDuration } from './idle-progress.mjs';
 
-export const NETWORK_PROFILES = Object.freeze(['relay-upgrade', 'offline', 'impaired', 'freeze', 'background', 'idle']);
+// A page's data path is its log service: each profile faults the browser's way to it.
+export const NETWORK_PROFILES = Object.freeze(['offline', 'impaired', 'freeze', 'background', 'idle']);
 const proofFields = ['commandApplied', 'remoteRead', 'operationIdentityPreserved', 'signalDelivered', 'cameraDelivered'];
 
 function assertWork(proof) {
@@ -52,36 +53,19 @@ export async function runNetworkScenario(adapter, {
   try {
     timeline.record(phase, 'start');
     await onProgress({ state: 'qualifying', profile, startedAt, at: new Date().toISOString() });
-    if (profile === 'relay-upgrade') {
-      // The adapter has already observed direct, applied a real packet block,
-      // and waited for authenticated relay fallback. This phase proves relay
-      // application work before restoring packets and promoting back to direct.
-      phase = 'blocked';
-      const before = await bounded(signal => adapter.snapshot({ signal }));
-      assert.equal(before.kind, 'relay', 'Initial authenticated route must be relay');
-      await work();
-      const after = await bounded(signal => adapter.snapshot({ signal }));
-      assert.ok(counterDelta(before, after).relayBytes > 0, 'Real blocked-UDP fallback carried no application payload');
-      timeline.record(phase, 'relay');
-      await bounded(() => adapter.faults.restoreUdp());
-      phase = 'restored'; timeline.record(phase, 'fault-off');
-      // Browser/network integration must generate an observable browser network
-      // event. Calling reconsiderConnections directly would bypass that boundary.
-      const event = await bounded(signal => adapter.networkChange({ signal }));
-      assert.equal(event.observed, true, 'Browser network event was not observed');
-      assert.ok(['online', 'connection-change', 'visible-pageshow'].includes(event.type));
-      timeline.record(phase, 'network-event');
-      await bounded(signal => adapter.waitForDirect({ signal }));
-    } else if (profile === 'offline') {
+    if (profile === 'offline') {
       phase = 'offline';
       await bounded(signal => adapter.setOffline(true, { signal }));
       timeline.record(phase, 'fault-on');
-      await bounded(signal => adapter.waitForDisconnected({ signal }));
+      // Local-first: the browser saves while it cannot reach the log service, and nobody else sees it yet
+      await bounded(signal => adapter.authorOffline({ signal }));
       timeline.record(phase, 'disconnected');
       await sleep(pauseMs, undefined, { signal });
       await bounded(signal => adapter.setOffline(false, { signal }));
       phase = 'restored'; timeline.record(phase, 'fault-off');
-      await bounded(signal => adapter.waitForDirect({ signal }));
+      await bounded(signal => adapter.waitForSynced({ signal }));
+      // What was saved offline reaches the other device once the browser is back
+      await bounded(signal => adapter.verifyOfflineWork({ signal }));
     } else if (profile === 'impaired') {
       phase = 'impaired';
       await bounded(() => adapter.faults.impair());
@@ -96,28 +80,26 @@ export async function runNetworkScenario(adapter, {
       await sleep(pauseMs, undefined, { signal });
       await bounded(signal => adapter.setFrozen(false, { signal }));
       phase = 'restored'; timeline.record(phase, 'fault-off');
-      await bounded(signal => adapter.waitForDirect({ signal }));
+      await bounded(signal => adapter.waitForSynced({ signal }));
     } else if (profile === 'background') {
       const result = await bounded(signal => adapter.background({ signal, pauseMs }));
       supported = result.hiddenObserved === true;
       // Headless browsers can keep all tabs visible. Record unsupported instead
       // of pretending bringToFront simulated mobile background execution.
-      if (supported) await bounded(signal => adapter.waitForDirect({ signal }));
+      if (supported) await bounded(signal => adapter.waitForSynced({ signal }));
     }
 
     if (supported) {
       const before = await bounded(signal => adapter.snapshot({ signal }));
-      assert.equal(before.kind, 'direct', 'Authenticated direct route required after recovery');
       await work();
       const after = await bounded(signal => adapter.snapshot({ signal }));
-      assert.equal(after.kind, 'direct');
-      assertDirectWork(before, after);
-      timeline.record(phase, 'direct');
+      assertSyncedWork(before, after);
+      timeline.record(phase, 'synced');
       assertWork(await bounded(signal => adapter.reloadAndVerify({ signal })));
       timeline.record(phase, 'reload-verified');
-      await bounded(signal => adapter.waitForDirect({ signal }));
+      await bounded(signal => adapter.waitForSynced({ signal }));
       const reopened = await bounded(signal => adapter.snapshot({ signal }));
-      assert.equal(reopened.relayBytes, after.relayBytes, 'Reopen after promotion used host relay payload');
+      assert.equal(reopened.relayBytes, after.relayBytes, 'Reopen used the old host relay');
 
       phase = 'idle';
       await bounded(signal => adapter.settle({ signal }));

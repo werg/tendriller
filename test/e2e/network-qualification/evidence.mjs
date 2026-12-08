@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const phases = new Set(['startup', 'blocked', 'restored', 'offline', 'impaired', 'frozen', 'idle', 'cleanup']);
-const events = new Set(['start', 'end', 'fault-on', 'fault-off', 'command', 'signal-verified', 'sensor-verified', 'reload-verified', 'network-event', 'disconnected', 'direct', 'relay', 'stop-request', 'failure']);
-const counters = ['hostRequests', 'relayBytes', 'sentReliableBytes', 'receivedReliableBytes', 'sentLiveBytes', 'receivedLiveBytes'];
+const events = new Set(['start', 'end', 'fault-on', 'fault-off', 'command', 'signal-verified', 'sensor-verified', 'reload-verified', 'disconnected', 'synced', 'stop-request', 'failure']);
+// Host counters: requests the page host served, and bytes it relayed on the old peer relay (none on a page log)
+const counters = ['hostRequests', 'relayBytes'];
 
 export function activityTimeline({ now = () => new Date().toISOString(), limit = 256 } = {}) {
   assert.ok(Number.isSafeInteger(limit) && limit > 0 && limit <= 256);
@@ -62,11 +63,11 @@ export function assertIdle(before, after, { requests } = {}) {
     limitation: 'No claim about kernel internal work, provider infrastructure, physical radio sleep or future model wake.' };
 }
 
-export function assertDirectWork(before, after) {
+/** Application work on a page log reaches its log service, and never the old peer relay. */
+export function assertSyncedWork(before, after) {
   const delta = counterDelta(before, after);
-  assert.equal(delta.relayBytes, 0, 'Authenticated direct work used relay payload');
-  assert.ok(delta.sentReliableBytes > 0 && delta.receivedReliableBytes > 0, 'Bidirectional reliable work required');
-  assert.ok(delta.sentLiveBytes > 0 && delta.receivedLiveBytes > 0, 'Bidirectional live work required');
+  assert.equal(delta.relayBytes, 0, 'Page-log work used the old host relay');
+  assert.ok(delta.hostRequests > 0, 'Work must reach the page\'s log service');
   return delta;
 }
 

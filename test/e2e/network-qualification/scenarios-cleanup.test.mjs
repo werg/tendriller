@@ -6,8 +6,7 @@ import { runNetworkScenario } from './scenarios.mjs';
 const proof = () => ({ commandApplied: true, remoteRead: true, operationIdentityPreserved: true,
   signalDelivered: true, cameraDelivered: true });
 function application({ nonzeroIdle = false } = {}) {
-  const state = { instance: 'retained-session', kind: 'direct', hostRequests: 0, relayBytes: 0,
-    sentReliableBytes: 0, receivedReliableBytes: 0, sentLiveBytes: 0, receivedLiveBytes: 0 };
+  const state = { instance: 'retained-session', hostRequests: 0, relayBytes: 0 };
   let idle = false, idleReads = 0, cleaned = false;
   return {
     async snapshot() {
@@ -15,10 +14,11 @@ function application({ nonzeroIdle = false } = {}) {
       return { ...state };
     },
     async exercise() {
-      for (const key of ['sentReliableBytes', 'receivedReliableBytes', 'sentLiveBytes', 'receivedLiveBytes']) state[key]++;
+      // Work reaches the page's log service
+      state.hostRequests++;
       return proof();
     },
-    reloadAndVerify: async () => proof(), waitForDirect: async () => {},
+    reloadAndVerify: async () => proof(), waitForSynced: async () => {},
     settle: async () => { idle = true; },
     cleanup: async () => { cleaned = true; },
     cleaned: () => cleaned,
@@ -52,7 +52,8 @@ test('an exact nonzero closed idle segment survives terminal publication failure
     const report = error.networkReport;
     assert.equal(report.success, false); assert.equal(report.cleanup, true);
     assert.equal(report.idle.closed, true);
-    assert.equal(report.idle.before.hostRequests, 0); assert.equal(report.idle.after.hostRequests, 1);
+    // The exercise reached the log service once before the idle segment
+    assert.equal(report.idle.before.hostRequests, 1); assert.equal(report.idle.after.hostRequests, 2);
     assert.equal(report.idle.delta.hostRequests, 1); assert.ok(report.idle.observedMs >= 1000);
     assert.equal(terminal.idle, report.idle);
     assert.ok(report.timeline.items.some(item => item.phase === 'idle' && item.event === 'end'));
