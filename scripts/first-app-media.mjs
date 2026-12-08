@@ -19,7 +19,7 @@ export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicK
   assert.equal((await peer.request('inference-status')).calls,calls,'No consent means no provider invocation');
   assert.deepEqual(await rows(),before,'Selection and a refused analysis cannot create a durable note');
   await page.locator('#media-share').check();await page.locator('#media-analyze').click();
-  await expect(page.locator('#media-suggestion')).toContainText('Suggested fixture observation',{timeout:30000});
+  try{await expect(page.locator('#media-suggestion')).toContainText('Suggested fixture observation',{timeout:30000});}catch(error){throw Object.assign(Error(`No suggestion came back; the panel says: ${await page.locator('#media-result').textContent().catch(()=>'?')}; inference phase: ${await page.locator('#media-panel').getAttribute('data-inference-phase').catch(()=>'?')}; the agent's service: ${JSON.stringify(await peer.request('inference-status').catch(e=>e.message))}`),{cause:error});}
   const analyzed=await peer.request('inference-status');assert.equal(analyzed.calls,calls+1);
   assert.match(analyzed.source.contentId,/^[a-f0-9]{64}$/u);assert.equal(analyzed.source.sha256,sha256(evidencePng));
   assert.deepEqual(await rows(),before,'Consented inference returns editable evidence, never an automatic domain command');
