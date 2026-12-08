@@ -38,7 +38,7 @@ const SHAPES = {
   slow: rng => ({ latencyMs: rng.int(100, 600), jitterMs: rng.int(0, 300), failRate: 0, truncateRate: 0, routes: null }),
   flaky: rng => ({ latencyMs: rng.int(0, 80), jitterMs: rng.int(0, 80), failRate: rng.pick([0.05, 0.15, 0.3]), truncateRate: 0,
     routes: rng.pick([null, '/_tendril/log(/|$)', '/peers/discovery$']) }),
-  truncating: rng => ({ latencyMs: 0, jitterMs: 0, failRate: 0, truncateRate: rng.pick([0.05, 0.15]), routes: rng.pick(['/sync/(control|mailbox)$', '/(_tendril|peers)/']) }),
+  truncating: rng => ({ latencyMs: 0, jitterMs: 0, failRate: 0, truncateRate: rng.pick([0.05, 0.15]), routes: rng.pick(['/_tendril/log(/|$)', '/(_tendril|peers)/']) }),
   hostile: rng => ({ latencyMs: rng.int(200, 900), jitterMs: rng.int(100, 500), failRate: 0.2, truncateRate: 0.05, routes: null }),
 };
 
