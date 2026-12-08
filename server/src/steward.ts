@@ -22,8 +22,6 @@ import type { Tendril } from './tendril';
 import { registerDefaultUpstreamWatch } from './upstream-hints';
 import { publicBase } from './urls';
 
-export type StewardMode = 'stay' | 'exit-after-first';
-
 interface HomeBundleManifest {
   readonly format: string;
   readonly version?: string;
@@ -70,7 +68,6 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     org?: string | null;
     teamId?: string;
     teamSlug?: string;
-    mode?: StewardMode;
   };
   const accountId = typeof body.accountId === 'string' ? body.accountId : t.db.get<string | null>('owner_account', null);
   if (!accountId || accountId !== t.db.get<string | null>('owner_account', null)) throw new HttpError(400, 'missing_owner');
@@ -79,8 +76,6 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'My Home';
   const scope = typeof body.scope === 'string' && body.scope.trim() ? body.scope.trim() : 'account';
   const org = typeof body.org === 'string' && body.org.trim() ? body.org.trim() : null;
-  const mode: StewardMode = body.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
-
   await requireHostAttestationIdentity(t.env);
   const hostKey = hostAttestationKey(t.env);
   if (!hostKey) throw new HttpError(503, 'attestation_unconfigured');
@@ -194,7 +189,7 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     }).catch(() => {});
   }
 
-  return json({id:t.tid,version,logId:null,stewardPublicKey:'',mode,treeRoot:computedTreeRoot,homeSetup},201);
+  return json({id:t.tid,version,logId:null,treeRoot:computedTreeRoot,homeSetup},201);
 }
 
 async function readAssetBytes(env: Env, origin: string, path: string): Promise<Uint8Array> {
@@ -212,8 +207,6 @@ const provisionInFlight = new Map<string, Promise<{
   page_url: string;
   open_url: string;
   bare_url: string;
-  mode: StewardMode;
-  stewardPublicKey: string;
   home: AccountHomes;
 }>>();
 
@@ -224,15 +217,13 @@ const provisionInFlight = new Map<string, Promise<{
  */
 export async function provisionHomeWithSteward(
   env: Env,
-  options: { accountId: string; name?: string; org?: string | null; mode?: StewardMode; replaceExisting?: boolean },
+  options: { accountId: string; name?: string; org?: string | null; replaceExisting?: boolean },
 ): Promise<{
   id: string;
   name: string;
   page_url: string;
   open_url: string;
   bare_url: string;
-  mode: StewardMode;
-  stewardPublicKey: string;
   home: AccountHomes;
 }> {
   const org = options.org?.trim() || null;
@@ -249,19 +240,16 @@ export async function provisionHomeWithSteward(
 
 async function provisionHomeWithStewardInner(
   env: Env,
-  options: { accountId: string; name?: string; org: string | null; mode?: StewardMode; replaceExisting?: boolean },
+  options: { accountId: string; name?: string; org: string | null; replaceExisting?: boolean },
 ): Promise<{
   id: string;
   name: string;
   page_url: string;
   open_url: string;
   bare_url: string;
-  mode: StewardMode;
-  stewardPublicKey: string;
   home: AccountHomes;
 }> {
   const org = options.org;
-  const mode: StewardMode = options.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
 
   let resolvedOrgScope: string | null = null;
   if (org) {
@@ -289,8 +277,6 @@ async function provisionHomeWithStewardInner(
         page_url: summary?.bare_url ?? existing.bare_url,
         open_url: summary?.open_url ?? existing.bare_url,
         bare_url: summary?.bare_url ?? existing.bare_url,
-        mode,
-        stewardPublicKey: '',
         home: existingHomes,
       };
     }
@@ -312,13 +298,13 @@ async function provisionHomeWithStewardInner(
   const bootRes = await env.TENDRIL.get(env.TENDRIL.idFromName(created.id)).fetch(new Request('https://tendril.internal/steward/bootstrap', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ accountId: options.accountId, name: title, scope: resolvedOrgScope ?? 'account', org, mode }),
+    body: JSON.stringify({ accountId: options.accountId, name: title, scope: resolvedOrgScope ?? 'account', org }),
   }));
   if (!bootRes.ok) {
     const err = await bootRes.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
     throw new HttpError(bootRes.status, err?.error?.code ?? 'steward_bootstrap_failed', err?.error?.message ?? 'Could not bootstrap Home Tendril.');
   }
-  const boot = await bootRes.json() as { stewardPublicKey: string; mode: StewardMode };
+  await bootRes.body?.cancel();
   const home = await setHomeTendril(env, { accountId: options.accountId, agentId: null, pageId: created.id, org });
   const targetEntry = org ? home.orgs.find(o => o.id === created.id) : home.account;
   const bareUrl = targetEntry?.bare_url ?? created.page_url;
@@ -333,8 +319,6 @@ async function provisionHomeWithStewardInner(
     page_url: summary?.bare_url ?? bareUrl,
     open_url: openUrl,
     bare_url: summary?.bare_url ?? bareUrl,
-    mode: boot.mode,
-    stewardPublicKey: boot.stewardPublicKey,
     home,
   };
 }
@@ -364,7 +348,7 @@ export async function resolvePersonalHome(env: Env, accountId: string): Promise<
  */
 export async function provisionTeamHomeWithSteward(
   env: Env,
-  options: { accountId: string; teamId: string; teamSlug: string; name?: string; mode?: StewardMode },
+  options: { accountId: string; teamId: string; teamSlug: string; name?: string },
 ): Promise<{
   id: string;
   logId: string | null;
@@ -372,10 +356,7 @@ export async function provisionTeamHomeWithSteward(
   page_url: string;
   open_url: string;
   bare_url: string;
-  mode: StewardMode;
-  stewardPublicKey: string;
 }> {
-  const mode: StewardMode = options.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
   const title = (options.name?.trim() || `${options.teamSlug} Home`).slice(0, 80);
   const created = await createOwnerPage(env, options.accountId, {
     name: title,
@@ -399,14 +380,13 @@ export async function provisionTeamHomeWithSteward(
       teamId: options.teamId,
       teamSlug: options.teamSlug,
       org: null,
-      mode,
     }),
   }));
   if (!bootRes.ok) {
     const err = await bootRes.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
     throw new HttpError(bootRes.status, err?.error?.code ?? 'steward_bootstrap_failed', err?.error?.message ?? 'Could not bootstrap Team Home Tendril.');
   }
-  const boot = await bootRes.json() as { logId: string | null; stewardPublicKey: string; mode: StewardMode };
+  const boot = await bootRes.json() as { logId: string | null };
   const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(created.id)).fetch(new Request('https://tendril.internal/account/summary', {
     headers: { 'x-account-id': options.accountId },
   })).catch(() => null);
@@ -420,7 +400,5 @@ export async function provisionTeamHomeWithSteward(
     page_url: bareUrl,
     open_url: openUrl,
     bare_url: bareUrl,
-    mode: boot.mode,
-    stewardPublicKey: boot.stewardPublicKey,
   };
 }

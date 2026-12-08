@@ -42,7 +42,7 @@ async function openOwnerPageSession(accountCookie: string, openUrl: string) {
 describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
   it('serves upstream hints, blocks SSRF, and removes watches cleanly', async () => {
     const owner = await createAccountSession('upstream-hints@example.test');
-    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Hints Home', mode: 'stay' });
+    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Hints Home' });
 
     // Create a second page acting as a same-host openRead template Tendril
     const template = await createOwnerPage(env, owner.accountId, { name: 'Official Template' });

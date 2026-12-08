@@ -70,7 +70,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     const outsider = await createAccountSession('home-sec-outsider@example.test', 'gh-sec-2');
 
     // Provision Personal Home
-    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Sec Home', mode: 'stay' });
+    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Sec Home' });
     const { pageCookie, pageOrigin } = await openOwnerPageSession(owner.cookie, home.open_url);
 
     // Create a sensitive private page owned by owner that homeAgent is NOT granted to
@@ -187,23 +187,23 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
 
     // 6 concurrent Personal Home provisions
     const personalBurst = await Promise.all(
-      Array.from({ length: 6 }, () => provisionHomeWithSteward(env, { accountId: owner.accountId, mode: 'stay', replaceExisting: false })),
+      Array.from({ length: 6 }, () => provisionHomeWithSteward(env, { accountId: owner.accountId, replaceExisting: false })),
     );
     const uniquePersonalIds = new Set(personalBurst.map(r => r.id));
     expect(uniquePersonalIds.size).toBe(1);
 
     // Calling provision AGAIN sequentially with replaceExisting: false (Personal) returns the same ID
-    const secondPersonal = await provisionHomeWithSteward(env, { accountId: owner.accountId, mode: 'stay', replaceExisting: false });
+    const secondPersonal = await provisionHomeWithSteward(env, { accountId: owner.accountId, replaceExisting: false });
     expect(secondPersonal.id).toBe(personalBurst[0].id);
 
     // 4 concurrent Org Home provisions + 1 sequential retry with replaceExisting: false MUST return ONE Org Home (no duplicates!)
     const orgBurst = await Promise.all(
-      Array.from({ length: 4 }, () => provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:chaos-inc', mode: 'stay', replaceExisting: false })),
+      Array.from({ length: 4 }, () => provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:chaos-inc', replaceExisting: false })),
     );
     const uniqueOrgIds = new Set(orgBurst.map(r => r.id));
     expect(uniqueOrgIds.size).toBe(1);
 
-    const orgRetry = await provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:chaos-inc', mode: 'stay', replaceExisting: false });
+    const orgRetry = await provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:chaos-inc', replaceExisting: false });
     expect(orgRetry.id).toBe(orgBurst[0].id);
     expect(await inDO(orgRetry.id, async t => t.db.get('home_owner_setup',null))).toMatchObject({kind:'organization',scope:'github-org:chaos-inc',organizationGroup:'github-org:chaos-inc'});
     const orgSession=await openOwnerPageSession(owner.cookie,orgRetry.open_url);
@@ -225,8 +225,8 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
       env.ACCOUNTS.prepare('INSERT INTO org_home_managers VALUES (?, ?)').bind('github-org:keep-home', owner.accountId),
     ]);
 
-    const personal = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Keep Personal', mode: 'stay' });
-    const orgHome = await provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:keep-home', name: 'Keep Org', mode: 'stay' });
+    const personal = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Keep Personal' });
+    const orgHome = await provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:keep-home', name: 'Keep Org' });
 
     // Create one ordinary idle page
     const ag = await createClaimedAgent(owner.accountId, 'quota-bot');
@@ -273,8 +273,8 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
       env.ACCOUNTS.prepare('INSERT INTO org_home_managers VALUES (?, ?)').bind('github-org:ephemeral-org', owner.accountId),
     ]);
 
-    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Life Home', mode: 'stay' });
-    const orgHome = await provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:ephemeral-org', name: 'Org Home', mode: 'stay' });
+    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Life Home' });
+    const orgHome = await provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:ephemeral-org', name: 'Org Home' });
 
     // Teammate initially discovers the Org Home
     expect((await getAccountHomes(env, teammate.accountId)).orgs.map(o => o.id)).toEqual([orgHome.id]);
@@ -314,7 +314,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
 
   it('H8: Home publishes its inbox key; a page\'s agent sees it and stores the page\'s Home seal, which anyone may fetch as ciphertext', async () => {
     const owner = await createAccountSession('home-inbox@example.test', 'gh-inbox-1');
-    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Inbox Home', mode: 'stay' });
+    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Inbox Home' });
     const { pageCookie, pageOrigin } = await openOwnerPageSession(owner.cookie, home.open_url);
     const api = pageOrigin + '/_tendril/account/home-inbox';
     const headers = { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' };
@@ -349,7 +349,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
 
   it('H7: Home shell queues concurrent enrollments, accepts only owner-signed authority genesis, and preserves pointer CAS', async () => {
     const owner = await createAccountSession('home-h7-chaos@example.test', 'gh-sc-1');
-    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Steward Chaos', mode: 'stay' });
+    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Steward Chaos' });
     const { pageCookie, pageOrigin } = await openOwnerPageSession(owner.cookie, home.open_url);
 
     // Fetch applicationId from configuration.json

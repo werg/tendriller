@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import { create, inDO, req } from './helpers';
 import { createVersion, storeContent } from '../src/files';
 import { sha256Hex } from '../src/ids';
-import { allocateFork, createPageFromBlueprint } from '../src/owner-pages';
+import { allocateFork } from '../src/owner-pages';
 import { versionTreeRoot } from '../src/release-tree';
 import { preparePublication } from '../../session/publication.mjs';
 
@@ -75,11 +75,6 @@ describe('One-click Remix / Fork isolation', () => {
     const publicRemix = await allocateFork(env, h.id, { accountId: 'acct_stranger_123', lifetime: 'ad_hoc' });
     expect(publicRemix.id).not.toBe(h.id);
     expect(publicRemix.version).toBe(1);
-
-    // Invalid blueprint rejects cleanly with 400
-    await expect(
-      createPageFromBlueprint(env, ownerAccount, { blueprint: { format: 'wrong' } }),
-    ).rejects.toMatchObject({ status: 400, code: 'invalid_blueprint' });
   });
 
   it('only shows the fork confirmation title to an account allowed to copy the source', async () => {

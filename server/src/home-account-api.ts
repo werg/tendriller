@@ -1,4 +1,3 @@
-import { BLUEPRINT_IMPORT_BODY_BYTES } from '../../contract/blueprint-codec.mjs';
 /**
  * Same-origin account management API served ONLY on an account's canonical Personal Home Tendril
  * (`/_tendril/account/*`). Lets the Home Tendril act as the user's complete E2EE Dashboard
@@ -9,7 +8,7 @@ import { BLUEPRINT_IMPORT_BODY_BYTES } from '../../contract/blueprint-codec.mjs'
  * - Granted account agent (`principal.kind === 'agent'` granted to this canonical Personal Home
  *   and owned by the same account): read access (`host:read`) to overview, billing/quotas,
  *   domains, connections, and page activity; non-financial host management (`host:manage`) for
- *   domains, subdomains, page lifecycle, forks, blueprints, and settings. Financial actions
+ *   domains, subdomains, page lifecycle, forks, and settings. Financial actions
  *   (checkout, portal, PAYG), agent credential management, Home pointer reassignment, OAuth/MCP
  *   revocation, and account deletion remain strictly owner-browser-only.
  */
@@ -26,12 +25,12 @@ import {
 import { clearHomeTendril, getAccountHomes, homeInboxKey, isCanonicalPersonalHome, listVerifiedOrgs, setHomeInboxKey, setHomeTendril } from './home-tendrils';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { mcpListExternalConnections, revokeOutboundConnection } from './oauth-outbound/routes';
-import { allocateFork, createPageFromBlueprint, forkLifetime } from './owner-pages';
+import { allocateFork, forkLifetime } from './owner-pages';
 import {
   bulkLifecycle, lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_MAX, runQuotaCheck,
 } from './page-lifecycle';
 import { accountLimits, requireWritesOpen } from './service-state';
-import { provisionHomeWithSteward, type StewardMode } from './steward';
+import { provisionHomeWithSteward } from './steward';
 import { dispatchTeamsAction, listAccountTeams, transferPageToTeam } from './teams';
 import { checkSubdomainAvailability, isSemanticPageSubdomain, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
 import type { Tendril } from './tendril';
@@ -393,16 +392,6 @@ export async function handleHomeAccountRequest(
     return json({ action, results, usage: await lifecycleUsage(t.env, accountId) }, 200, HEADERS);
   }
 
-  if (sub === 'account/pages/from-blueprint' && m === 'POST') {
-    const body = await readJson(req, BLUEPRINT_IMPORT_BODY_BYTES);
-    const blueprint = body.blueprint ?? body;
-    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
-    const sourcePageId = typeof body.sourcePageId === 'string' && body.sourcePageId.trim() ? body.sourcePageId.trim() : undefined;
-    const visibility = typeof body.visibility === 'string' ? body.visibility as 'private' | 'public-read' | 'public-write' : undefined;
-    const created = await createPageFromBlueprint(t.env, accountId, { blueprint, sourcePageId, name, visibility });
-    return json(created, 201, HEADERS);
-  }
-
   if (sub === 'account/settings' && (m === 'PATCH' || m === 'POST')) {
     const body = await readJson(req, 4096);
     const autoDelete = body.autoDeleteArchived;
@@ -543,9 +532,8 @@ export async function handleHomeAccountRequest(
     const body = await readJson(req, 4096).catch(() => ({}));
     const name = isPlainObject(body) && typeof body.name === 'string' ? body.name.trim() : undefined;
     const org = isPlainObject(body) && typeof body.org === 'string' && body.org.trim() ? body.org.trim() : null;
-    const mode: StewardMode = isPlainObject(body) && body.mode === 'exit-after-first' ? 'exit-after-first' : 'stay';
     const replaceExisting = isPlainObject(body) && (body.replace === true || body.replaceExisting === true);
-    const created = await provisionHomeWithSteward(t.env, { accountId, name, org, mode, replaceExisting });
+    const created = await provisionHomeWithSteward(t.env, { accountId, name, org, replaceExisting });
     return json(created, 201, HEADERS);
   }
 

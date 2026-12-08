@@ -20,7 +20,7 @@ import { serviceSession } from './accounts/auth';
 import { renderAuthControls } from './accounts/local-auth';
 import { servicePage } from './accounts/ui';
 import { requireWritesOpen } from './service-state';
-import { provisionTeamHomeWithSteward, type StewardMode } from './steward';
+import { provisionTeamHomeWithSteward } from './steward';
 import { PUBLIC_CORS_HEADERS } from './upstream-hints';
 import { pageOriginForLabel, publicBase } from './urls';
 
@@ -139,7 +139,7 @@ export async function accountCanManageTeamPage(env: Env, accountId: string, page
 export async function createTeam(
   env: Env,
   accountId: string,
-  input: { slug: string; name?: string; description?: string; mode?: StewardMode; externalOrgScope?: string | null },
+  input: { slug: string; name?: string; description?: string; externalOrgScope?: string | null },
 ): Promise<TeamSummary> {
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured.');
   const slug = validateTeamSlug(input.slug);
@@ -159,7 +159,6 @@ export async function createTeam(
     teamId,
     teamSlug: slug,
     name: `${name} Home`,
-    mode: input.mode === 'exit-after-first' ? 'exit-after-first' : 'stay',
   });
 
   // Lookup creator's personal Home log_id (optional, for 2-hop delegation bootstrap).
@@ -932,7 +931,6 @@ export async function dispatchTeamsAction(env: Env, req: Request, sub: string, a
       slug: String(body.slug ?? ''),
       name: typeof body.name === 'string' ? body.name : undefined,
       description: typeof body.description === 'string' ? body.description : undefined,
-      mode: body.mode === 'exit-after-first' ? 'exit-after-first' : 'stay',
       externalOrgScope: typeof body.externalOrgScope === 'string' ? body.externalOrgScope : null,
     });
     return json({ team: created }, 201, HEADERS);

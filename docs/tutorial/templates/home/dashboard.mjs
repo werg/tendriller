@@ -806,50 +806,6 @@ const addSheet = mountSheet({
     });
     stack.append(linkSection);
 
-    // 3. Import portable app template / blueprint JSON
-    if (scopeParam === 'account') {
-      const bpName = el('input.ds-input', { type: 'text', placeholder: 'Page name (optional)' });
-      const bpVis = el('select.ds-input', { 'aria-label': 'Visibility' },
-        el('option', { value: 'preserve' }, 'Keep blueprint privacy (Recommended)'),
-        el('option', { value: 'private' }, 'Private · E2EE'),
-        el('option', { value: 'public-read' }, 'Public · Read-only'),
-        el('option', { value: 'public-write' }, 'Public · Open write'),
-      );
-      const bpJson = el('textarea.ds-input', { rows: 4, placeholder: '{"format":"tendriller-page-blueprint/v2",...}' });
-      const bpBtn = el('button.ds-btn.secondary.sm', {
-        type: 'button',
-        onclick: async () => {
-          let parsed;
-          try { parsed = JSON.parse(bpJson.value.trim()); }
-          catch { toast('Paste valid blueprint JSON first.', { tone: 'danger' }); return; }
-          bpBtn.disabled = true;
-          try {
-            const created = await accountPost('./_tendril/account/pages/from-blueprint', {
-              blueprint: parsed,
-              ...(bpName.value.trim() ? { name: bpName.value.trim() } : {}),
-              ...(bpVis.value === 'preserve' ? {} : { visibility: bpVis.value }),
-            });
-            toast('Created page from blueprint');
-            await refreshAccountOverview();
-            addSheet.close();
-            if (created.open_url || created.page_url) window.open(created.open_url || created.page_url, '_blank', 'noopener');
-          } catch (err) {
-            toast(err?.message || 'Could not import blueprint', { tone: 'danger' });
-            bpBtn.disabled = false;
-          }
-        },
-      }, icon('sparkles'), el('span', 'Import app template'));
-      stack.append(el('div.sheet-kv',
-        el('details.home-disclosure',
-          el('summary', 'Import a portable app template (.json)'),
-          el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
-            el('div.home-inline-form', bpName, bpVis),
-            bpJson,
-            bpBtn,
-          ),
-        ),
-      ));
-    }
 
     body.append(stack);
     return () => editor?.destroy?.();
