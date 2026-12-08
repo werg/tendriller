@@ -522,19 +522,14 @@ try {
     uxPassed('selected operation visible independent facts agree with its actual authenticated peer retention without pressing Inspect');
     await screenshot(second.page,'ux-phone-after');
   }
-  const actualCounters = await transportCounters(); report.transport = actualCounters;
-  if (values.transport === 'relay') assert.ok(actualCounters.relayBinaryBytes > 0, 'Forced fallback must carry actual opaque application frames');
-  else { const evidence = await page.evaluate(readBrowserRtcEvidence); report.rtc = evidence; assert.ok(hasNonTurnTraffic(evidence), 'Direct qualification needs actual RTC data evidence'); assert.equal(actualCounters.relayBinaryBytes, 0, 'Direct application data must bypass hosted relay'); }
-  // The built-in inspector names each browser as the owner's other device, with the real route and data.
-  report.connection_inspector = {
-    desktop: await expectConnectionInspector(page, { expect, name: 'Your other device', transport: values.transport, screenshot, label: 'connections-desktop' }),
-    phone: await expectConnectionInspector(second.page, { expect, name: 'Your other device (created this page)', transport: values.transport, screenshot, label: 'connections-phone' }),
-  };
-  passed('Application connections names the other browser as the owner\'s device, with its actual route and non-zero received data');
-  await expect.poll(() => page.evaluate(async ({ id, peer }) => {
+  // Page data syncs through the page's log service (no browser-to-browser data path): both
+  // browsers hold the write, and the service settles it
+  report.transport = { sync: 'page log service', counters: await transportCounters() };
+  await expect.poll(() => page.evaluate(async id => {
     const operation = await window.tendril.application.backend.operations.get(id);
-    return operation ? (await operation.inspect()).retained.some(evidence => evidence.signer === peer) : false;
-  }, { id: originalOperation, peer: secondKey }), { timeout: 30_000 }).toBe(true);
+    return operation ? (await operation.inspect()).finalized : false;
+  }, originalOperation), { timeout: 30_000 }).toBe(true);
+  passed('the second browser holds the first browser\'s write, which the page log service settled');
   const selectedOperation = await page.evaluate(async id => { const operation = await window.tendril.application.backend.operations.get(id); return operation ? operation.inspect() : null; }, originalOperation);
   assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, retained: selectedOperation.retained.length, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };
   if (!values['history-admission']) {

@@ -178,6 +178,16 @@ Each lands green and committed; the exit test names what proves it.
   channel `evaluateDerivation` goes with milestone 4). Removed with the commands they drove:
   attached `publish` publication tests (`hot-publish-logs`, `shutdown`, all of
   `transport-causes.test.mjs`), `forks select`, and `builders`.
+- 2026-12-08, CI qualifications on the log. Pages open offline from what their last open kept
+  (page info and genesis); a removed device reads its removal from the authority's settled
+  `revoke_device` and the runtime wipes it; writes are found by fact id (note receipts); page
+  sessions scope write inspections to the page's application; the devices view announces devices
+  that join while the owner runs. Chaos: friends' signed-in devices join on the host's
+  attestation (no approval step), tabs read notes through the app's query. The first-app
+  qualification no longer asks for browser-to-browser RTC data or the connection inspector's
+  route: page data syncs through the page's log service, which settles every write (its
+  `--transport` variants now check the same log sync). `FINALITY_UNSUPPORTED` is gone: open
+  pages settle.
 
 ### Old session members on the log session
 
