@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:workers';
 import {
   LogSession,
   admitPrincipal,
@@ -200,6 +201,69 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     // The owner's device learns which agent accounts the page grants
     const asOwner = await (await req(`${logBase(h)}/page`)).json() as { agents?: string[] };
     expect(asOwner.agents).toEqual([`agent:${h.agent.id}`]);
+  });
+
+  it('opens the page for an email-bound log invite only to that address, and leaves the role to the log', async () => {
+    const h = await create();
+    const owner = createLogIdentity({ accountId: h.account! });
+    const genesis = await createLog(client(h), { creator: owner });
+    const app = await LogApplicationSession.open({ genesis, identity: owner, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0,
+      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+    try {
+      const invite = await app.createInvite({ role: 'reader', maxUses: 1, expiresAtMs: Date.now() + 86_400_000 });
+      await app.setRoute(`invite:${invite.inviteId}`, 'supervisor');
+      const bind = (body: unknown, anonymous = false) => req(`${logBase(h)}/invite-email`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...(anonymous ? { Origin: new URL(h.page_url).origin } : {}) },
+        body: JSON.stringify(body), anonymous,
+      });
+      expect((await bind({ inviteId: invite.inviteId, email: 'boss@acme.test' }, true)).status).toBe(401);
+      expect((await bind({ inviteId: 'ab'.repeat(32), email: 'boss@acme.test' })).status).toBe(404);
+      expect((await bind({ inviteId: invite.inviteId, email: 'not-an-address' })).status).toBe(400);
+      const bound = await bind({ inviteId: invite.inviteId, email: 'Boss@Acme.test' });
+      expect(bound.status).toBe(200);
+      expect((await bound.json() as { link: string }).link).toMatch(new RegExp(`/invite/${h.id}/${invite.inviteId}$`, 'u'));
+      expect((await bind({ inviteId: invite.inviteId, email: 'other@acme.test' })).status).toBe(409);
+      // A managing agent binds through its own route
+      expect((await api(h, 'POST', 'log/invite-email', { inviteId: invite.inviteId, email: 'boss@acme.test' })).status).toBe(200);
+
+      const account = async (email: string) => {
+        const id = crypto.randomUUID();
+        await env.ACCOUNTS!.prepare('INSERT INTO accounts(id, created_at, email) VALUES(?, ?, ?)').bind(id, Date.now(), email).run();
+        return id;
+      };
+      const claim = (accountId: string, secret = invite.token, inviteId = invite.inviteId) => inDO(h.id, async t => {
+        const res = await t.fetch(new Request('https://tendril.internal/claim/invite', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ account_id: accountId, invite_id: inviteId, secret }),
+        }));
+        return { status: res.status, body: await res.json() as any };
+      });
+      const intruder = await account('intruder@evil.test');
+      expect((await claim(intruder)).body.error.code).toBe('invite_email_mismatch');
+      const boss = await account('boss@acme.test');
+      expect((await claim(boss, 'cd'.repeat(32))).body.error.code).toBe('invite_link_invalid');
+      const first = await claim(boss);
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ role: 'guest', branch: 'supervisor' });
+      // The guest's page tells its Worker to redeem the invite on the log, not to self-admit
+      const guestPage = await inDO(h.id, t => t.db.get<string | null>(`link_invite:${t.db.get<string>(`invite_link:${invite.inviteId}`, '')}`, null));
+      expect(guestPage).toBe(invite.inviteId);
+      // The device redeems it with the invite's role; the account that used it may open the page again
+      const device = createLogIdentity();
+      const guest = await LogApplicationSession.open({ genesis, identity: device, host: client(h, true), store: new MemoryBytesStore(), syncIntervalMs: 0,
+        sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+      try {
+        await guest.join({ inviteToken: invite.token });
+        expect(guest.can('write')).toBe(false);
+        expect(guest.can('read')).toBe(true);
+      } finally { await guest.close(); }
+      expect((await claim(boss)).status).toBe(200);
+      expect((await claim(await account('boss@acme.test'))).body.error.code).toBe('invite_exhausted');
+      await app.sync();
+      const second = await app.createInvite({ role: 'writer', maxUses: 1, expiresAtMs: Date.now() + 86_400_000 });
+      await app.revokeInvite(second.inviteId);
+      expect((await claim(boss, second.token, second.inviteId)).body.error.code).toBe('invite_revoked');
+    } finally { await app.close(); }
   });
 
   it('serves the release the page log settles, from files stored ahead of it', async () => {

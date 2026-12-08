@@ -465,39 +465,8 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(await failure(await enrollRaw((await page.participant()).api, await device(), revokedInv.redemption))).toEqual({ status: 410, code: 'invite_revoked' });
   });
 
-  it('the invite route checks the signed invite, records one use atomically and opens the page gate for that account', async () => {
-    const page = await createTestPage();
-    const { root, fixture } = await ownerRooted(page);
-    const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-    const inviteId = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    const meta = await body(await page.ownerApi('GET', 'application'));
-    const pageId = (await body(await page.api('GET', ''))).id as string;
-    expect(meta.inviteBase).toMatch(new RegExp(`/invite/${pageId}/$`, 'u'));
-    const invOp = await signControlOp(fixture.logIdBytes, root.identity, [{
-      topic: '$admission',
-      input: { action: 'createInvite', invite: { inviteId, role: 'writer', binding: { kind: 'open' }, maxUses: 1, expiresAtMs: Date.now() + 86_400_000, secretDigest: await sha256Hex(hexToBytes(secret)) } },
-    }]);
-    await syncOps(page.ownerSync, [invOp]);
-    const accounts = [crypto.randomUUID(), crypto.randomUUID()];
-    for (const account of accounts) await env.ACCOUNTS.prepare('INSERT INTO accounts(id,created_at,email) VALUES(?,?,?)').bind(account, Date.now(), `${account}@example.test`).run();
-    const redeem = (account: string, value = secret) => inDO(pageId, async t => {
-      const res = await t.fetch(new Request('https://tendril.internal/claim/invite', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ account_id: account, invite_id: inviteId, secret: value }) }));
-      return { status: res.status, body: await res.json() as any };
-    });
-    expect((await redeem(accounts[0], 'ff'.repeat(32))).body.error.code).toBe('invite_secret_invalid');
-    const first = await redeem(accounts[0]);
-    expect(first.status).toBe(200);
-    expect(first.body.role).toBe('guest');
-    expect((await redeem(accounts[0])).status).toBe(200); // the same account again (another device) is not a further use
-    expect((await redeem(accounts[1])).body.error.code).toBe('invite_redeemed');
-    const gate = await inDO(pageId, t => t.db.one<{ n: number }>(`SELECT COUNT(*) AS n FROM guest_accounts g JOIN links l ON l.id = g.link_id
-      WHERE g.account_id = ? AND g.approved = 1 AND l.key = ?`, accounts[0], first.body.key)?.n ?? 0);
-    expect(gate).toBe(1);
-  });
-
   it('the invite page ships its redemption code as an executable script, never as visible text', async () => {
-    const url = new URL(`${BASE}/invite/abcdefghijkm/${'ab'.repeat(16)}`);
+    const url = new URL(`${BASE}/invite/abcdefghijkm/${'ab'.repeat(32)}`);
     const html = await (await routeInvite(new Request(url), env as never, url)).text();
     expect(html).toMatch(/<script>\(\(\)=>\{const c=document\.getElementById\('invite-context'\)/u);
     const visible = html.replace(/<script[\s\S]*?<\/script>/gu, '');

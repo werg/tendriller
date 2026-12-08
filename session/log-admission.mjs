@@ -167,7 +167,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
  * The `LogOwnerExtensions` a page Worker serves beside its log application session.
  * `onJoined` runs after this device redeemed an invite (the Worker binds topics then, when it may).
  */
-export function admissionExtensions(app, { onJoined = async () => {} } = {}) {
+export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null } = {}) {
   // Devices that join while this owner runs are announced ("New device signed in")
   let known = null;
   const notices = [];
@@ -194,10 +194,26 @@ export function admissionExtensions(app, { onJoined = async () => {} } = {}) {
     'admission.state': state,
     'admission.refresh': async () => { await app.sync().catch(() => {}); return state(); },
     'admission.invite': async ({ role, expiresInMs = 7 * 86_400_000, binding = { kind: 'open' } } = {}) => {
-      if (binding.kind === 'email') throw refused('ADMISSION_EMAIL_INVITE_HOST', 'Email invites are sent by the page host: use `tendril page invite --email`');
+      const email = binding.kind === 'email' ? String(binding.email ?? '').trim().toLowerCase() : null;
+      if (email !== null && !/^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{1,63}$/u.test(email)) throw refused('ADMISSION_EMAIL_INVALID', 'Enter the invitee\'s email address');
+      if (email !== null && !inviteEmail) throw refused('ADMISSION_EMAIL_UNAVAILABLE', 'This page cannot bind invites to an email address');
       const maxUses = binding.kind === 'public' ? (Number.isSafeInteger(binding.max) && binding.max > 0 ? binding.max : 1000) : 1;
       const invite = await app.createInvite({ role: roleOf(role ?? 'writer'), maxUses, expiresAtMs: Date.now() + expiresInMs });
-      return { inviteId: invite.inviteId, role: VIEW_ROLE[invite.role] ?? invite.role, maxUses: invite.maxUses, expiresAtMs: invite.expiresAtMs, fragment: `invite=${invite.token}` };
+      const fragment = `invite=${invite.token}`;
+      // An email invite opens through the service's invite route, which checks the signed-in address
+      // (the host keeps the binding; the log keeps role, uses and expiry). Withdraw it if binding fails.
+      let link = null;
+      if (email !== null) {
+        try { link = `${(await inviteEmail({ inviteId: invite.inviteId, email })).link}#${fragment}`; } catch (error) {
+          await app.revokeInvite(invite.inviteId).catch(() => {});
+          throw error;
+        }
+      }
+      return {
+        inviteId: invite.inviteId, role: VIEW_ROLE[invite.role] ?? invite.role, maxUses: invite.maxUses, expiresAtMs: invite.expiresAtMs, fragment,
+        binding: email !== null ? { kind: 'email', email } : binding.kind === 'public' ? { kind: 'public', max: maxUses } : { kind: 'open' },
+        ...(link ? { link } : {}),
+      };
     },
     'admission.revokeInvite': async inviteId => { await app.revokeInvite(inviteId); return state(); },
     'admission.redeem': async fragment => {
@@ -335,8 +351,8 @@ export function admissionExtensions(app, { onJoined = async () => {} } = {}) {
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined } = {}) {
-  const admission = admissionExtensions(app, { onJoined });
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail } = {}) {
+  const admission = admissionExtensions(app, { onJoined, inviteEmail });
   const bindings = bindingExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   return {

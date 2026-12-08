@@ -92,7 +92,7 @@ describe('page sign-in prompt', () => {
     expect(matchBare?.[1]?.replaceAll('&amp;', '&')).toBe(`/auth/page?tendril=${h.id}&bare=1&choose=1`);
 
     // 3. On-log invitation screen preserves /invite/<page>/<inviteId> on Sign out & switch account.
-    const inviteId = 'a'.repeat(32);
+    const inviteId = 'a'.repeat(64);
     const inviteRes = await route(new Request(`${BASE}/invite/${h.id}/${inviteId}`, {
       headers: { Cookie: wrongCookie, Accept: 'text/html' },
     }), withProviders);

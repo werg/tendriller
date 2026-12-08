@@ -198,12 +198,22 @@ Each lands green and committed; the exit test names what proves it.
   socket, large reads); removed with the old owner: publication controls and their transport
   causes, witnesses, collaboration references, derivations, `$reducers` changes, the forwarded
   method table, CLI watch over projections, and native wire types (bigint/bytes query values).
-  Marked `fixme`/skipped until their feature is on the log (each listed below): email invites
-  and restricted branch invites (`agentic-and-multiuser-live`), Personal Home and recovery
+  Marked `fixme`/skipped until their feature is on the log (each listed below): restricted
+  branch invites (`agentic-and-multiuser-live`), Personal Home and recovery
   (`dashboard-pages`), declared groups and encrypted publications
   (`declared-groups-and-privacy`), source publication and published branch views
   (`git-dx-and-branches`, `offline-branches-and-removal`), re-seeding a deleted host copy
   (`page-restore`). Passkey keyrings (`passkey-unlock`) are back on the log (below).
+- 2026-12-08, email invites on the log. `admission.invite` with `{ kind: 'email', email }`
+  creates the invite on the log and binds the address on the host (`POST _tendril/log/invite-email`
+  for the owner, `log/invite-email` for a managing agent; the address never goes on the log), and
+  returns the service's invite link. The invite route (`/invite/<page>/<inviteId>#invite=<token>`,
+  64-hex invite id) and `/api/invites/redeem` (`{ tendril, invite, fragment }`) check the token,
+  revocation, uses, expiry and the binding against the page log (`checkLogInvite`); the account
+  that used it may come back. `log/page` tells a guest who came through an invite (`invite`), and
+  its Worker redeems the token on the log (`admission.redeem`) instead of self-admitting with the
+  attestation, so the invite's role holds. Removed: the control-plane invite check and redemption
+  records in `claimInvite`.
 - 2026-12-08, release qualifications on the log. The first-app feedback qualification runs on
   the log: the agent finds the browser's writes in its settled history (`settled`, author times
   compared as decimal strings), waits for log sync (`sync-wait`) instead of RTC routes, publishes
@@ -261,7 +271,9 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
 `app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
 Not yet on the log (each is a next step, none is dropped): `admission.quarantine`,
-home unlock/sharing and recovery, email invites through the host's invite route, declared groups,
+home unlock/sharing and recovery, declared groups, branch read policies and per-participant
+branch delivery (the host still resolves `P` and `~branch` from control state; the log has
+`release` and `route` registers but no branch read policy),
 forks (`forkInfo`, `enableForks`, merges), private publications, source publication (`tendril source
 publish`: it reads `$keys`/`$reducers`/`$publications` and the owner's raw CAS), re-seeding a page
 whose host copy was deleted (`tendril page restore`),

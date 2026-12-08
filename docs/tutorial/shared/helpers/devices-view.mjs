@@ -605,7 +605,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         element('div', { className: 'row' }, field, copyButton(href, { label: 'Copy link', className: 'ds-btn sm' }), shareBtn),
         element('p', { className: 'hint', textContent: 'Send it only to them: the link is the key. This page won’t show it again.' }));
       field.focus(); field.select(); email.value = '';
-    }).catch(() => {});
+    }).catch(error => toast(error?.message ? `Invite not created: ${error.message}` : 'Invite not created. Try again.', { tone: 'danger' }));
   });
   const stop = observeAdmission(session, render, error => { status.textContent = `Device list unavailable: ${error.message}`; });
   // An invite link's secret lives in the fragment; present it once to this page's host, then drop it from the address bar.

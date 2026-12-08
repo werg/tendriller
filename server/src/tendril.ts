@@ -5,11 +5,11 @@ import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeD
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot, versionTreeRoot } from './release-tree';
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { applicationPrepared, withControlMutation } from './control/engine';
-import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './attestation-issuer';
+import { accountEmails, attestGrantedAgent, issueAgentAttestation, ownerAdmissionEmail } from './attestation-issuer';
 import {controlMirrorDeadline, syncControlMirror} from './control/mirror';
 import { persistControlReplica, readControlState, takeReplicaBuilds } from './control/replay';
 import { historyDeadline, historyMaintenance } from './history-archive';
-import { activeLogId, isParanoid, publicationsBranches, resolveBranchDeliveryForAccount, versionFinalized } from './control/state';
+import { activeLogId, isParanoid, resolveBranchDeliveryForAccount, versionFinalized } from './control/state';
 import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { EXPIRES as LIFETIME_EXPIRES, ephemeralExpiry, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
@@ -45,7 +45,7 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
-import { closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, isLogSignalSocket } from './log-service';
+import { checkLogInvite, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, isLogSignalSocket } from './log-service';
 import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -1366,17 +1366,18 @@ export class Tendril extends DurableObject<Env> {
   private async claimInvite(req: Request): Promise<Response> {
     const b = await readJson(req, 8192);
     const accountId = b.account_id, inviteId = b.invite_id, secret = b.secret;
-    if (typeof accountId !== "string" || typeof inviteId !== "string" || !/^[0-9a-f]{32}$/.test(inviteId) ||
+    if (typeof accountId !== "string" || typeof inviteId !== "string" || !/^[0-9a-f]{64}$/.test(inviteId) ||
       typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) throw new HttpError(400, "invite_link_invalid", "This invite link is incomplete; ask for a new one.");
     if (!this.db.get<string | null>("owner_account", null)) throw new HttpError(403, "forbidden", "Waiting for the owner to claim this page");
-    const state = await readControlState(this);
-    const { invite } = await checkInvite(this, state, { inviteId, secret }, accountId, (await accountEmails(this, accountId)).all);
+    // The invite as the page log holds it (and its email binding); the device redeems it on the log
+    const linkKey = `invite_link:${inviteId}`;
+    let link = await this.inviteLink(linkKey);
+    const redeemed = link !== null && this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = ? AND approved = 1", accountId, link.id) !== null;
+    const invite = await checkLogInvite(this, inviteId, secret, (await accountEmails(this, accountId)).all, redeemed);
     // The owner's own account (a new device of theirs) opens through the owner link.
     const main = this.mainLink();
     if (main && accountId === this.db.get<string | null>("owner_account", null)) return json({ key: main.key, role: "owner" });
-    const linkKey = `invite_link:${inviteId}`;
-    const inviteBranch = state ? (publicationsBranches(state).routes[`invite:${inviteId}`] ?? null) : null;
-    let link = await this.inviteLink(linkKey);
+    const inviteBranch = invite.branch;
     if (!this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND approved = 1", accountId)) await this.requireGuestRoom(accountId);
     if (!link) {
       const created = await this.createLink("guest", `Invite ${inviteId.slice(0, 8)}`, Math.max(1, Math.ceil((invite.expiresAtMs - this.now()) / 1000)), false, () => {
@@ -1390,7 +1391,6 @@ export class Tendril extends DurableObject<Env> {
     }
     const linkId = link.id;
     this.transaction(() => {
-      recordInviteRedemption(this, invite, accountId, null);
       this.db.run(
         "INSERT INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, ?, 1, ?) ON CONFLICT(account_id, link_id) DO UPDATE SET approved = 1",
         accountId, linkId, this.now(),
