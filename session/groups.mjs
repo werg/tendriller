@@ -19,65 +19,14 @@
 // materializes it on its next visit. A removal that needs a group the remover does not hold goes
 // the same way.
 import { keyedMapKeys, matchesPolicy, ownerAccountsOf, policyHolders, controlFamilyTopic } from '@chronolog/peer-session';
+import { declaredGroups, groupedTopics, normalizeGroupDeclaration, normalizeSelector } from './log-groups.mjs';
+
+export { declaredGroups, groupedTopics, normalizeGroupDeclaration, normalizeSelector };
+const HEX = /^[0-9a-f]{64}$/u;
+const failure = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 
 export const GROUP_REQUESTS_TOPIC = 'groups.requests';
 export const GROUP_REQUESTS_BINDING = Object.freeze({ module: 'chronolog/groups', export: 'groupRequests' });
-const LABEL = /^[a-z][a-z0-9-]{0,63}$/u;
-const SELECTOR = /^(?:owner|agents|home-recovery|role:(?:admin|writer|reader)|account:[A-Za-z0-9._:@+-]{1,128}|pk:[0-9a-f]{3904})$/u;
-const SIGNING = /^[0-9a-f]{3904}$/u;
-const WRAP = /^[0-9a-f]{2368}$/u;
-const HEX = /^[0-9a-f]{64}$/u;
-const failure = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
-const ROLE_ALIASES = Object.freeze({ admin: 'role:admin', writer: 'role:writer', reader: 'role:reader', administrator: 'role:admin' });
-
-/** One member selector: `owner`, `agents`, `role:admin|writer|reader` (or `admin`...), `account:<id>`, `pk:<hex>` (or a bare key). */
-export function normalizeSelector(value) {
-  const raw = typeof value === 'string' ? value.trim() : '';
-  const selector = SIGNING.test(raw) ? `pk:${raw}` : ROLE_ALIASES[raw] ?? raw.replace(/^role:administrator$/u, 'role:admin');
-  if (!SELECTOR.test(selector)) throw failure('group_member_invalid', `Group member "${raw}" is not owner, agents, role:admin|writer|reader, account:<id> or a public key.`);
-  return selector;
-}
-
-/**
- * A group declaration as written in `tendril.json` (`groups.<label>`): members, topics, whether
- * agents are included (default true: agents see what their person sees) and an optional key
- * policy (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRemove`, `history`).
- */
-export function normalizeGroupDeclaration(label, raw) {
-  if (!LABEL.test(label ?? '')) throw failure('group_label_invalid', `Group label "${label}" must be lowercase letters, digits and dashes.`);
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw failure('group_declaration_invalid', `groups.${label} must be an object with members and topics.`);
-  if (!Array.isArray(raw.members) || raw.members.length === 0) throw failure('group_declaration_invalid', `groups.${label}.members lists who reads it (owner, account:<id>, role:reader, ...).`);
-  const topics = raw.topics ?? [];
-  if (!Array.isArray(topics) || topics.some(t => typeof t !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_/-]{0,63}$/u.test(t))) {
-    throw failure('group_declaration_invalid', `groups.${label}.topics lists topic names of this page's domain.`);
-  }
-  if (raw.agents !== undefined && typeof raw.agents !== 'boolean') throw failure('group_declaration_invalid', `groups.${label}.agents is true or false.`);
-  return {
-    label,
-    members: [...new Set(raw.members.map(normalizeSelector))].sort(),
-    ...(raw.agents === false ? { agents: false } : {}),
-    topics: [...new Set(topics)].sort(),
-    ...(raw.policy && typeof raw.policy === 'object' ? { keysPolicy: { ...raw.policy } } : {}),
-  };
-}
-
-/** Every declared group of a manifest (`{ [label]: declaration }`), validated, with no topic in two groups. */
-export function declaredGroups(manifest) {
-  const raw = manifest?.groups ?? {};
-  if (typeof raw !== 'object' || Array.isArray(raw)) throw failure('group_declaration_invalid', '"groups" maps labels to { members, topics }.');
-  const out = {}, owner = new Map();
-  for (const [label, decl] of Object.entries(raw)) {
-    out[label] = normalizeGroupDeclaration(label, decl);
-    for (const topic of out[label].topics) {
-      if (owner.has(topic)) throw failure('group_topic_conflict', `Topic ${topic} is declared in both groups.${owner.get(topic)} and groups.${label}; a topic belongs to one group.`);
-      owner.set(topic, label);
-    }
-  }
-  return out;
-}
-
-/** Topic names any declared group owns (they stay out of the page's default partition). */
-export const groupedTopics = groups => new Set(Object.values(groups ?? {}).flatMap(group => group.topics));
 
 /** Resolve the authored reducer sources each partition needs, including transitive imports. */
 export async function partitionGroupReducers({ imports = {}, topics = {}, groups, wasmModule }) {

@@ -173,16 +173,17 @@ test('browser-first init prepares publication only: no agent device, data root o
   assert.equal((await context.readPrivate('initialized.json')).creator, 'browser', 'the agent program opens the page and waits for admission');
 });
 
-test('a page with declared groups is refused until the page log takes them, agent-first or browser-first', { timeout: 60_000 }, async t => {
+test('a browser-first page with declared groups prepares publication and leaves its log, groups included, to the first browser', { timeout: 60_000 }, async t => {
   const directory = await kit(t), slug = 'journal';
   const { context } = await pageContext(directory, slug);
   const { initializePageData } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/kit/helpers/page-data.mjs')).href);
   const imports = { 'app/journal': 'export default { query() { return "grouped"; } };' };
   const topics = { journal: { module: 'app/journal' } };
   const groups = { declarations: { journal: { label: 'journal', members: ['owner'], topics: ['journal'] } }, imports, bindings: topics };
-  for (const browserFirst of [true, false]) {
-    await assert.rejects(initializePageData(context, { imports, topics, groups, browserFirst }), { code: 'page_setting_unported' });
-  }
+  const initialized = await initializePageData(context, { imports, topics, groups, browserFirst: true });
+  assert.equal(initialized.dataInitialized, false);
+  // Settings the page log does not take yet are still refused
+  await assert.rejects(initializePageData(context, { imports, topics, groups, browserFirst: true, seals: [] }), { code: 'page_setting_unported' });
   await assert.rejects(access(join(context.page.directory, 'log.sqlite')), { code: 'ENOENT' });
 });
 

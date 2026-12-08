@@ -182,10 +182,10 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   admission [status] | admission op <opId> | admission notarize | admission close --through MS | admission submit <record>
   admission schedule --kind open|signed-frontier|threshold-quorum|member-quorum [--signer PK] [--validators PK,PK] [--threshold N] [--effective-after MS] --operation ID
   admission members | set-member <member-json> | remove-member <pk> (always rotates the epoch key) | invite|revoke-invite|set-open|set-admin|set-antispam|block-author|unblock-author|vouch-author|multisig-propose|multisig-approve|multisig-cancel|recovery-status|recovery-setup|recovery-request|recovery-approve|recovery-complete <json|id> [--operation ID]
-  groups [list] | status | get <label|id> | of <topic> | create <json> | rotate <id> [json] | add-member <label|id> <member> [--admin]
-         | remove-member <label|id> <member> [--apply] [--registry TOPIC] [--operation ID]
-                                        Key groups. create {label, members, agents?, topics} declares one by label;
-                                        members are owner, agents, role:admin|writer|reader, account:<id> or a key
+  groups [list] | status | get <label|id> | of <topic> | add-member <label|id> <member> | remove-member <label|id> <member>
+                                        Key groups (declared in tendril.json "groups", fixed when the page log is
+                                        created): who holds each; members are owner, agents, role:admin|writer|reader,
+                                        account:<id> or pk:<key>. Leaving a group rotates its key
   seals [inspect|audit] | seals seal <json> --operation ID | seals spec <json> --operation ID
                                                Inspect/audit $seals, irreversibly freeze reducers/paths, or install/tighten $seals.specs verification gates
   simulate <topic> <json> | simulate <updates-json-array>   Dry-run against the current state without signing

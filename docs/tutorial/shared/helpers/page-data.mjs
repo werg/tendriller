@@ -7,12 +7,15 @@ import { openNativePage } from '../native-page.mjs';
 
 // Genesis settings of the old page session that the page log does not take yet. A page that
 // names one is refused rather than created without it (see docs/design/CUTOVER.md).
-const UNPORTED = ['groups', 'agentGrant', 'authority', 'homeGovernance', 'runtime', 'interpretation',
+const UNPORTED = ['agentGrant', 'authority', 'homeGovernance', 'runtime', 'interpretation',
   'executionEnvironment', 'consensus', 'admissionSchedule', 'seals', 'signalPolicy', 'minClientVersion', 'fuel'];
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
 const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owner', writer: 'writer', reader: 'reader' };
 
-export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, privateReducers, paranoid = false, ownerGrant, ...settings } = {}) {
+export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, privateReducers, paranoid = false, ownerGrant, groups: givenGroups, ...settings } = {}) {
+  // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
+  const groups = givenGroups?.declarations ?? givenGroups ?? null;
+  const declaredLabels = Object.keys(groups ?? {});
   const named = UNPORTED.filter(name => settings[name] !== undefined && settings[name] !== null);
   if (named.length) {
     throw Object.assign(Error(`The page log does not take ${named.join(', ')} yet; initialize without ${named.length === 1 ? 'it' : 'them'}.`), { code: 'page_setting_unported', settings: named });
@@ -33,9 +36,15 @@ export async function initializePageData(context, { imports, topics, browserFirs
   let created = false;
   let dataInitialized = typeof page?.logId === 'string';
   if (!browserFirst || dataInitialized) {
-    const owner = await openNativePage(context, { imports, topics, ...(privateLog === undefined ? {} : { privateLog }) });
+    const owner = await openNativePage(context, { imports, topics, ...(groups ? { groups } : {}), ...(privateLog === undefined ? {} : { privateLog }) });
     try {
       created = owner.created;
+      // Key groups are domains of the log's genesis: a log made without a declared group cannot gain it
+      const present = new Set(owner.app.genesis.domains.map(d => d.domain));
+      const missing = declaredLabels.filter(label => !present.has(`g-${label}`));
+      if (missing.length) {
+        throw Object.assign(Error(`The page log was created without groups ${missing.join(', ')}; key groups are fixed when a page log is created.`), { code: 'page_groups_fixed', groups: missing });
+      }
       // The agent created the log, so it holds the owner role these settings need
       if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
       if (grantRole && owner.app.ownerGrant !== grantRole) await owner.app.setOwnerGrant(grantRole);

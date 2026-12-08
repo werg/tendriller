@@ -11,7 +11,7 @@ import {
   createSqliteCasDriver,
 } from '@chronolog/peer-session/log-service';
 import { openLogPage, watchAccountRoles } from '../../session/log-page.mjs';
-import { admissionExtensions } from '../../session/log-admission.mjs';
+import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
 
 const BASE = 'https://page.test/';
 
@@ -169,6 +169,62 @@ test('an email invite from the page: the host binds the address, and the invited
   assert.equal(joined.phase, 'admitted');
   assert.ok(boss.app.isReader() && !boss.app.isWriter(), 'the invite\'s role, not the default writer role of a signed-in account');
   for (const s of [boss, owner]) await s.app.close();
+});
+
+test('declared groups: an owner-only journal an agent-created log leaves to the owner, beside the shared notes', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
+  const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
+  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const open = (fetchAs, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, sqliteDriver, syncIntervalMs: 0, ...fetchAs, ...extra });
+  // The agent creates the log: it may not key the owner-only group
+  host.agents.add('agent:maker');
+  const agent = await open({ fetch: host.fetchAs(null) }, { identity: createLogIdentity(), ...host.agentRoutes('maker') });
+  assert.equal(agent.created, true);
+  assert.deepEqual(agent.app.genesis.domains.map(d => d.domain), ['app', 'g-journal']);
+  const journalGroup = agent.app.groupOfTopic('journal');
+  assert.equal(agent.app.holdsGroup(journalGroup), false);
+  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'from the agent' } })).finalized();
+  await assert.rejects(agent.app.write('journal', 'add', { command: 'add', arguments: { text: 'no' } }), { code: 'GROUP_NOT_HELD' });
+  // The owner claims the page; its first device keys the journal
+  host.claim('acct:owner');
+  await agent.refreshRoles();
+  const owner = await open({ fetch: host.fetchAs('acct:owner') });
+  await agent.app.sync();
+  await owner.app.sync();
+  assert.equal(owner.app.holdsGroup(journalGroup), true);
+  await (await owner.app.write('journal', 'add', { command: 'add', arguments: { text: 'dear diary' } })).finalized();
+  assert.deepEqual(owner.app.topic('journal').map(n => n.text), ['dear diary']);
+  assert.deepEqual(owner.app.topic('notes').map(n => n.text), ['from the agent']);
+  // The agent reads the notes, never the journal, and is not left waiting for its key
+  await agent.app.sync();
+  assert.deepEqual(agent.app.topic('journal'), []);
+  assert.equal(agent.app.status.awaitingKeys, false);
+  // A guest account: the notes, not the journal
+  const guest = await open({ fetch: host.fetchAs('acct:guest') });
+  await owner.app.sync();
+  await guest.app.sync();
+  assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['from the agent']);
+  assert.deepEqual(guest.app.topic('journal'), []);
+  // The owner's devices view of groups; widening the journal to the guest's account
+  const ext = groupExtensions(owner.app);
+  const status = ext.methods['groups.status']();
+  assert.deepEqual(status.map(g => [g.id === 'default' ? 'default' : 'group', g.label, g.held, g.exists]), [['default', 'page', true, true], ['group', 'journal', true, true]]);
+  assert.equal(groupExtensions(agent.app).methods['groups.status']().find(g => g.label === 'journal').held, false);
+  const seen = ext.methods['groups.visibility']('journal');
+  assert.equal(seen.canRead, true);
+  assert.deepEqual(seen.members.map(m => [m.self, m.owner, m.agent]), [[true, true, false]], 'only the owner device holds it');
+  assert.equal(ext.methods['groups.visibility']('notes').everyone, true);
+  const outside = groupExtensions(guest.app).methods['groups.visibility']('journal');
+  assert.equal(outside.canRead, false);
+  assert.deepEqual(outside.members, [], 'a viewer outside the group learns nothing about its holders');
+  const wider = { label: 'journal', members: ['owner', 'account:acct:guest'], agents: false, topics: ['journal'] };
+  assert.equal((await ext.methods['groups.declare'](wider)).status, 'planned');
+  assert.equal((await ext.methods['groups.declare'](wider, { apply: true })).status, 'updated');
+  await guest.app.sync();
+  assert.deepEqual(guest.app.topic('journal').map(n => n.text), ['dear diary']);
+  for (const s of [guest, owner, agent]) await s.app.close();
 });
 
 test('a granted agent is an admin on the log and delivers the page key while the owner is away', { timeout: 120_000 }, async () => {
