@@ -27,6 +27,8 @@ test('a page status listener hears the current status first, then each change, a
   assert.equal(heard[0].canAuthor, true);
   assert.equal(heard[0].keyState, 'ready');
   assert.equal(heard[0].extensions.history, 'current');
+  // The page's log service is the session's one peer: 1 while it is reached, 0 offline
+  assert.equal(heard[0].connectedPeers, 1);
   log.emit({ online: false });
   assert.equal(heard.length, 2);
   assert.equal(heard[1].connectedPeers, 0);

@@ -102,44 +102,24 @@ function scopedOperationId(applicationId, bindingId, value, publication = false)
   if (/^np?_[a-f0-9]{32}_[a-f0-9]{64}$/u.test(value)) throw failure('OPERATION_BINDING_MISMATCH');
   return prefix + digest(value);
 }
-// Every forwarded owner method that authors an operation (Chronolog's `raw` OWNER_FORWARDED_METHODS),
-// by the index of its options argument (null: it takes no options, so the owner picks the ID). The
-// supervisor scopes their operation IDs exactly as it scopes command and submit: an attached client
-// chooses plain IDs, the owner stores the binding-scoped one, and `operation.*` (wait, inspect,
-// retry) through the same binding finds it. A method left unscoped authored an ID its own client
-// could never wait on (OPERATION_BINDING_MISMATCH). collaboration/test/native.test.mjs fails when
-// Chronolog adds an authoring method missing here; any other method's `operationId` option is
-// scoped too (by default, wherever it appears).
-export const OWNER_OPERATION_OPTIONS = Object.freeze({
-  enableForks: 0, setLogTargets: 1, registerFork: 1, setForkStatus: 1,
-  initializeForkKeys: 1, cherryPick: 1, mergeFork: 1, includeHistory: 1,
-  updateReducers: 0, updatePrivateReducers: 0, publishRelease: 0, installPackage: 1, mountLog: 2,
-  seal: 0, setKeysPolicy: 1, quarantine: 1, rotateEpoch: 0, rotateTreeEpoch: 0, rotateWrapKey: 0,
-  setupSocialRecovery: 0, requestSocialRecovery: 0, approveSocialRecovery: 1,
-  admitMember: 0, removeMember: 1,
-  prepareInvitation: null, acceptInvitation: null, revokeInvitation: null,
-  prepareReceiveBridge: null, openReceiveBridge: null, acceptReceiveBridge: null, revokeReceiveBridge: null,
-  'groups.create': 0, 'groups.rotate': 1, 'groups.addMember': 2, 'groups.removeMember': 2, 'groups.setPolicy': 2, 'groups.reconcile': 0,
-  'admission.schedulePolicy': 0, 'admission.pinCheckpoint': 0, 'admission.activateConsensus': 1,
-  'authority.endorse': 0, 'authority.join': 0, 'authority.trust': null,
-  'outbox.send': 0, 'outbox.sendToGroup': 0, 'outbox.retry': null,
-  'observations.connect': null, 'observations.disconnect': null, 'observations.defineExport': null, 'observations.withdrawExport': null,
-  backfillMissingEpochBoxes: 0, completeSocialRecovery: null,
-});
+// The log owner protocol's methods (`serveLogApplication` in @chronolog/peer-session) that author an
+// operation under a caller-chosen ID, by the index of the options argument carrying it. Only
+// `submit` does: authority changes (`admitMember`, `removeMember`, invites, releases, routes) carry
+// no operation ID. The supervisor scopes the ID per binding: an attached client chooses plain IDs,
+// the owner stores the binding-scoped one, and `operation.*` (get, retry, inspect) through the same
+// binding finds it; another binding's ID is refused (OPERATION_BINDING_MISMATCH). Any other
+// method's `operationId` option (an owner extension's) is scoped too, wherever it appears.
+export const OWNER_OPERATION_OPTIONS = Object.freeze({ submit: 0 });
 async function scopedOperations(frame, applicationId, bindingId, ownerSession, policy) {
   if (!frame || frame.protocol !== OWNER_PROTOCOL || !Number.isSafeInteger(frame.id) || frame.id < 1) throw failure('SUPERVISOR_PROTOCOL_INVALID');
   if (!Array.isArray(frame.args) || typeof frame.method !== 'string') throw failure('SUPERVISOR_PROTOCOL_INVALID');
   if (policy.preserveOperationId === true) return frame;
   const operation = value => scopedOperationId(applicationId, bindingId, value ?? randomUUID());
   const args = [...frame.args];
-  if (frame.method === 'command') args[2] = { ...args[2], operationId: operation(args[2]?.operationId) };
-  else if (frame.method === 'submit') args[0] = { ...args[0], operationId: operation(args[0]?.operationId) };
-  else if (Number.isSafeInteger(OWNER_OPERATION_OPTIONS[frame.method])) {
-    if (['outbox.send', 'outbox.sendToGroup', 'authority.endorse', 'authority.join'].includes(frame.method) && typeof args[0]?.operationId !== 'string') throw failure('OPERATION_ID_REQUIRED');
+  if (Object.hasOwn(OWNER_OPERATION_OPTIONS, frame.method)) {
     const index = OWNER_OPERATION_OPTIONS[frame.method];
     args[index] = { ...args[index], operationId: operation(args[index]?.operationId) };
   }
-  else if (frame.method === 'outbox.retry') args[0] = operation(args[0]);
   else if (frame.method.startsWith('operation.')) {
     if (typeof args[0] !== 'string') throw failure('OPERATION_ID_INVALID');
     if (/^[a-f0-9]{64}$/u.test(args[0])) {

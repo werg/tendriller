@@ -11,7 +11,7 @@ import {
   createSqliteCasDriver,
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
-import { deviceLogIdentity, openLogPage, watchAccountRoles } from '../../session/log-page.mjs';
+import { bindPageTopics, deviceLogIdentity, openLogPage, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { forkExtensions, openForkSeed } from '../../session/log-forks.mjs';
 import { openPublicLog } from '../../session/log-public-reader.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
@@ -1037,4 +1037,38 @@ test('an agent granted without host:manage is a key courier: it writes and deliv
   assert.ok(agent.app.can('write') && agent.app.can('deliver_keys'));
   assert.ok(!agent.app.can('admit') && !agent.app.can('bind'));
   for (const s of [agent, owner, roles]) await s.app.close();
+});
+
+test('binding the same sources again writes nothing: the comparison ignores the key order the log keeps', { timeout: 120_000 }, async () => {
+  assert.equal(sameStringMap({ b: '2', a: '1' }, { a: '1', b: '2' }), true);
+  assert.equal(sameStringMap({ a: '1' }, { a: '1', b: '2' }), false);
+  assert.equal(sameStringMap({ a: '1', b: '3' }, { a: '1', b: '2' }), false);
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const ownerStore = new MemoryBytesStore();
+  const first = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const bound = first.app.session.authority.latest().registers.bindings.get('notes');
+  assert.ok(bound, 'the open bound the topic');
+  // Count every authority fact the device signs from here on
+  const counting = app => {
+    const facts = [];
+    const submit = app.session.submitAuthority.bind(app.session);
+    app.session.submitAuthority = async assertions => { facts.push(...assertions); return submit(assertions); };
+    return facts;
+  };
+  const facts = counting(first.app);
+  assert.equal(await bindPageTopics(first.app, { cas: first.app.cas, imports, topics }), 0);
+  assert.equal(await bindPageTopics(first.app, { cas: first.app.cas, imports, topics }), 0);
+  await first.bindTopics();
+  assert.deepEqual(facts, []);
+  await first.app.close();
+  // Reopening from the store binds nothing either; changed sources do bind
+  const again = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  assert.equal(again.app.session.authority.latest().registers.bindings.get('notes').programHash, bound.programHash);
+  const later = counting(again.app);
+  assert.equal(await bindPageTopics(again.app, { cas: again.app.cas, imports, topics }), 0);
+  const changed = { ...imports, 'app/notes': `${imports['app/notes']}\n// changed` };
+  assert.equal(await bindPageTopics(again.app, { cas: again.app.cas, imports: changed, topics }), 1);
+  assert.deepEqual(later.map(a => a.relation), ['bind']);
+  await again.app.close();
 });
