@@ -17,6 +17,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
 import { seedForkLog } from './log-forks.mjs';
+import { linkPageToHome } from './log-home-keyring.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -225,6 +226,9 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  * - `definition`, `stateDefinition`: the app's commands and queries, which the owner's device (or
  *   an agent that manages the page) states to the host for hosted MCP (default route: the page
  *   origin's `_tendril/log/definition`).
+ * - `homeSeal(body?)`: reads (no body) or stores the page's Home seal (session/log-home-keyring.mjs;
+ *   default route: the page origin's `_tendril/log/home-seal`). An administrator links a private
+ *   page to the owner's Home with it when the host names the Home's inbox key (`homeInbox`).
  *
  * Returns `{ app, created, joined, page, bindTopics }`. A signed-in device that is not a member yet
  * joins with the host's sign-in attestation; a visitor without an account opens outside the log
@@ -233,7 +237,7 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  */
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
-  identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail,
+  identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   groups: givenGroups, forkSeed,
 } = {}) {
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
@@ -332,6 +336,29 @@ export async function openLogPage({
     await seeding?.finish?.();
     if (page.agents) await syncAgentRoles(app, page.agents, page.hosted);
     if (page.owner) await syncOwnerRole(app, page.owner);
+    // Link a private page to the owner's Home, so a new device of the account opens it through Home
+    const homeSeal = givenHomeSeal ?? (async body => {
+      const res = await pageFetch(new URL('_tendril/log/home-seal', base), body === undefined ? {} : {
+        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      if (!res.ok) throw Object.assign(Error(`The page's Home seal failed (${res.status})`), { code: 'PAGE_HOME_SEAL_FAILED' });
+      return body === undefined ? (await res.json()).seal ?? null : null;
+    });
+    // A device that joined a moment ago links once its own keys arrive (it seals them to Home's keyring)
+    let linkRetry = null;
+    const linkHome = async info => {
+      if (!info?.homeInbox) return;
+      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal }).catch(() => null);
+      if ((await link())?.pending !== true || linkRetry) return;
+      linkRetry = (async () => {
+        for (let tries = 0; tries < 200 && app.status.phase !== 'closed'; tries++) {
+          await new Promise(resolve => setTimeout(resolve, 3_000));
+          if (app.status.phase === 'closed' || (await link())?.pending !== true) break;
+        }
+        linkRetry = null;
+      })();
+    };
+    await linkHome(page);
     if (definition && (page.role === 'owner' || page.role === 'agent')) {
       // Best effort: an agent without the manage scope is refused, and hosted MCP then has none
       const plain = interfaceOf(definition);
@@ -347,6 +374,7 @@ export async function openLogPage({
       const now = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
       if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);
+      await linkHome(now);
     };
     return { app, created, joined, identity, page, bindTopics, refreshRoles, inviteEmail };
   } catch (error) {

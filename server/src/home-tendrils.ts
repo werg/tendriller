@@ -165,7 +165,8 @@ export async function setHomeTendril(env: Env, { accountId, agentId, pageId, org
        AND ${managesScope} AND (? IS NULL OR EXISTS (SELECT 1 FROM agent_grants g, json_each(g.scopes) s
          WHERE g.agent_id = ? AND g.page_id = t.id AND s.value = 'host:manage'))
      ON CONFLICT(scope_kind, scope_id) DO UPDATE SET tendril_id = excluded.tendril_id,
-       set_by_account = excluded.set_by_account, updated_at = excluded.updated_at
+       set_by_account = excluded.set_by_account, updated_at = excluded.updated_at,
+       inbox_key = CASE WHEN home_tendrils.tendril_id = excluded.tendril_id THEN home_tendrils.inbox_key END
      WHERE ${managesPage} RETURNING tendril_id`,
   ).bind(scope.kind, scope.id, accountId, Date.now(), pageId, accountId, scope.kind, scope.id, expected, scope.kind, scope.id, accountId, Date.now(), agentId, agentId, agentId, agentId).first();
   if (!result) await refusedHomeChange(env, scope, expected);
@@ -189,6 +190,28 @@ export function personalHomeId(env: Env, accountId: string): Promise<string | nu
   return env.ACCOUNTS.prepare(
     `SELECT h.tendril_id FROM home_tendrils h JOIN tendrils t ON t.id = h.tendril_id WHERE h.scope_kind = 'account' AND h.scope_id = ?`,
   ).bind(accountId).first<string>('tendril_id');
+}
+
+const WRAP_KEY_RE = /^[0-9a-f]{2368}$/u;
+
+/**
+ * Home's inbox key (an ML-KEM-768 public key; Home keeps its private key in its owner-only access
+ * group): set by the account's canonical Personal Home, read by the creators of the account's private pages.
+ */
+export async function setHomeInboxKey(env: Env, accountId: string, pageId: string, wrapKeyHex: unknown): Promise<void> {
+  if (typeof wrapKeyHex !== 'string' || !WRAP_KEY_RE.test(wrapKeyHex)) throw new HttpError(400, 'invalid_inbox_key', 'wrapKeyHex must be an ML-KEM-768 public key in hex');
+  const row = await env.ACCOUNTS.prepare(
+    `UPDATE home_tendrils SET inbox_key = ? WHERE scope_kind = 'account' AND scope_id = ? AND tendril_id = ? RETURNING tendril_id`,
+  ).bind(wrapKeyHex, accountId, pageId).first();
+  if (!row) throw new HttpError(403, 'personal_home_required', 'Only your canonical Personal Home sets its inbox key.');
+}
+
+/** The inbox key of an account's Personal Home, if Home has published one. */
+export async function homeInboxKey(env: Env, accountId: string): Promise<string | null> {
+  const key = await env.ACCOUNTS.prepare(
+    `SELECT h.inbox_key FROM home_tendrils h JOIN tendrils t ON t.id = h.tendril_id WHERE h.scope_kind = 'account' AND h.scope_id = ?`,
+  ).bind(accountId).first<string | null>('inbox_key').catch(() => null);
+  return typeof key === 'string' && WRAP_KEY_RE.test(key) ? key : null;
 }
 
 /** True when `pageId` is registered as `accountId`'s canonical Personal Home Tendril. */

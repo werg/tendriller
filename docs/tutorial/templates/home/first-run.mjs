@@ -66,6 +66,13 @@ export async function startSetup(flow, destination, resume = null) {
         configuration:current.configuration || {serviceOrigin:finish.origin},
         onComplete:method => accountPost('./_tendril/account/access/complete', {method}),
       });
+      // Publish Home's inbox key before leaving, so the page the visitor came for links to Home on
+      // its own. Best effort and bounded: the destination never waits long on it.
+      status.textContent = 'Finishing setup…';
+      await Promise.race([
+        device.then(admitted => admitted?.session.extensions.call('homeInbox.ensure', [])).catch(() => {}),
+        new Promise(resolve => setTimeout(resolve, 8000)),
+      ]);
     }
     await leave();
   } catch (error) { failed(error); }

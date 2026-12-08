@@ -166,6 +166,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     keyringEnroll: privateLog && administrator && !paranoid,
     keyringUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope !== 'recovery'),
     passkeyUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope === 'account' || k.scope === 'page'),
+    /** This member waits for keys and the page is linked to the owner's Home: Home opens it now (session/home-link.mjs). */
+    homeUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope === 'home'),
     error: app.status.syncError,
   };
 }

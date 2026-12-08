@@ -37,11 +37,11 @@ test('Home recovery makes account storage explicit and keeps a saved code usable
         };
         window.openRecovery('settings',false);
       });
-      const account = page.getByRole('button',{name:'Store recovery with my account'});
+      const account = page.getByRole('button',{name:'Sign in and it opens'});
       await account.waitFor();
       assert.deepEqual(await page.evaluate(()=>window.actions),[]);
       assert.equal(await page.getByLabel('Home recovery code').count(),0);
-      await page.getByRole('button',{name:'Keep my recovery key private'}).click();
+      await page.getByRole('button',{name:'Only I hold the key'}).click();
       assert.equal(await page.getByLabel('Home recovery code').count(),0);
       await page.getByRole('button',{name:'Use a recovery code'}).click();
       const code = await page.getByLabel('Home recovery code').inputValue();

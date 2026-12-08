@@ -87,12 +87,20 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     body.append(action('Use a recovery code', showCode, canPasskey));
     if (methods.accountStorage) body.append(back(chooseMethod));
   }
+  // One choice, two options, each with its trade-off in one line; the details wait behind a disclosure
+  const option = (heading, line, work, badge = null) => el('button.home-access-option', {type:'button', onclick:work},
+    el('span.home-access-option-title', heading, ...(badge ? [el('span.home-access-badge', badge)] : [])),
+    el('span.home-access-option-line', line));
   function chooseMethod() {
     if (!methods.accountStorage) return privateMethods();
-    screen('How would you like to open Home on a new device?',
-      el('p', 'Use your Tendriller sign-in for the simplest recovery. Tendriller will store your recovery key and can restore Home management and read private content connected to it.'),
-      action('Store recovery with my account', () => enable('hosted', {hosted:true})),
-      action('Keep my recovery key private', privateMethods, true));
+    screen('How should your other devices open Home?',
+      el('p', 'Your Home holds the keys to your private pages. It opens them on any device you sign in on, even when nothing else is running.'),
+      option('Sign in and it opens', 'Easiest. Tendriller keeps a recovery copy, so the service could open your Home.', () => enable('hosted', {hosted:true}), 'Recommended'),
+      option('Only I hold the key', 'Use a passkey or a recovery code. If you lose both, nobody can recover your Home.', privateMethods),
+      el('details.home-access-more', el('summary', 'What’s the difference?'),
+        el('p', 'With a recovery copy, a new device opens Home as soon as you sign in. Tendriller stores the copy encrypted and releases it only to your signed-in devices, but the service itself could use it.'),
+        el('p', 'With a passkey or recovery code, only you can open Home on a new device. Tendriller can’t read your private pages, and can’t help if you lose them.'),
+        el('p', 'You can change this later in Home’s settings.')));
   }
   async function load() {
     screen('Choose your Home recovery', el('p', 'Checking available methods…'));

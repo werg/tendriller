@@ -265,6 +265,14 @@
     .home-access-body input { width:100%; min-width:0; }
     .home-access-setup [role=status]:empty { display:none; }
     .home-access-setup > button { margin-top:1rem; }
+    .home-access-option { display:grid; gap:.3rem; width:100%; padding:.9rem 1rem; text-align:start; font:inherit; color:inherit; background:var(--ds-surface); border:1px solid var(--ds-line); border-radius:.9rem; cursor:pointer; }
+    .home-access-option:hover { border-color:var(--ds-accent, currentColor); }
+    .home-access-option:focus-visible { outline:2px solid var(--ds-accent, currentColor); outline-offset:2px; }
+    .home-access-option-title { display:flex; align-items:center; gap:.5rem; font-weight:650; }
+    .home-access-option-line { color:var(--ds-muted, inherit); font-size:.92rem; line-height:1.4; }
+    .home-access-badge { padding:.05rem .5rem; font-size:.75rem; font-weight:600; border-radius:999px; background:var(--ds-accent-soft, var(--ds-line)); }
+    .home-access-more summary { cursor:pointer; color:var(--ds-muted, inherit); font-size:.92rem; }
+    .home-access-more p { font-size:.92rem; margin:.5rem 0 0; }
     .home-bounce-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
     .home-disclosure { font-size: .88rem; }
     .home-disclosure summary { cursor: pointer; color: var(--ds-muted); font-weight: 600; }

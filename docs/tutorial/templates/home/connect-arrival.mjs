@@ -1,7 +1,36 @@
 import {answerHomeLink} from '@tendriller/core/home-link';
 import {adoptDesign, el} from '@tendriller/kit/ui/design';
+import {observeAdmission} from '@tendriller/kit/connection';
 import {accountGet} from './account-api.mjs';
 import {openHome} from './home-session.mjs';
+
+/** Home's admission on this device once it is known (the first state past opening). */
+function admission(session) {
+  return new Promise((resolve, reject) => {
+    let stop;
+    stop = observeAdmission(session, state => {
+      if (!state?.phase) return;
+      queueMicrotask(() => stop?.());
+      resolve(state);
+    }, reject);
+  });
+}
+
+/**
+ * Open Home itself on this device if it is new here: with the account's recovery copy at once,
+ * else with the owner's passkey or recovery code. Returns when this device holds Home's keys.
+ */
+async function holdHome(session, configuration, status) {
+  let state = await admission(session);
+  if (state.phase === 'waiting-approval') throw Error('Approve this device from another Home device first, then try again.');
+  if (state.phase === 'admitted' && !state.waitingForKeys) return;
+  status.textContent = 'Opening your Home on this device…';
+  const {openHomeRecoveryDialog} = await import('@tendriller/kit/helpers/home-recovery');
+  const opened = await openHomeRecoveryDialog({mode:'inbox', configuration, session, logId:state.logId});
+  if (opened === false) throw Error('Open your Home on this device to continue.');
+  state = await session.extensions.call('admission.state', []);
+  if (state.waitingForKeys) throw Error('Home is still opening on this device. Try again in a moment.');
+}
 
 /**
  * A page opened Home in a pop-up to connect itself to Home (`connect`) or to open itself on this
@@ -15,7 +44,8 @@ export async function connectArrival(request) {
   document.getElementById('boot')?.replaceWith(el('main.ds-card.home-first-run', title, status,
     el('button.ds-btn.secondary', {type:'button', onclick:() => window.close()}, 'Close')));
   try {
-    const {session} = await openHome();
+    const {session, configuration} = await openHome();
+    await holdHome(session, configuration, status);
     const call = (name, ...args) => session.extensions.call(name, args);
     if (connect) {
       // The host confirms the page is this account's, at this origin, with this log
@@ -30,7 +60,18 @@ export async function connectArrival(request) {
       status.textContent = 'Connected to Home. You can close this window.';
     } else {
       status.textContent = 'Opening the page on this device…';
-      await answerHomeLink(window, request, () => call('homeLink.secret', {logId:request.logId, origin:request.origin}));
+      await answerHomeLink(window, request, async () => {
+        try { return await call('homeLink.secret', {logId:request.logId, origin:request.origin}); } catch (unlinked) {
+          // Linked while Home was closed: the page keeps its secret sealed to Home's inbox key.
+          // The host confirms the page is this account's, at this origin, with this log.
+          const item = await accountGet('./_tendril/account/access/target?' + new URLSearchParams({id:request.pageId, origin:request.origin})).catch(() => null);
+          if (!item || item.logId !== request.logId || new URL(item.url).origin !== request.origin) throw unlinked;
+          const response = await fetch(new URL('_tendril/log/home-seal', item.url), {credentials:'omit', cache:'no-store'}).catch(() => null);
+          const seal = response?.ok ? (await response.json()).seal : null;
+          if (!seal) throw unlinked;
+          return call('homeLink.secret', {logId:request.logId, origin:request.origin, pageId:request.pageId, seal});
+        }
+      });
       status.textContent = 'Opened. You can close this window.';
     }
     window.opener?.focus?.();

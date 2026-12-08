@@ -9,7 +9,7 @@ import { accessFeedback } from './access-feedback.mjs';
 // passkey lets the owner's new devices open the page with no other device online). All actions run in the owner
 // (its signer and keys); this page only calls them and re-renders the next coherent state.
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
-import { requestHomeUnlock } from '@tendriller/core/home-link';
+import { pageHome, requestHomeUnlock } from '@tendriller/core/home-link';
 import { adoptDesign, icon, avatar, toast, copyButton, badge } from '../ui/design.mjs';
 const short = key => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const roleOf = member => member.administrator ? 'Administrator' : member.writer ? 'Can edit' : 'Can read';
@@ -299,8 +299,10 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     renderList(members, value.members, member => member.publicKey, member => {
       const kindWord = member.subject === 'agent' ? 'agent' : 'device';
       const recoveryKit = isKeyring(member) && member.scopes?.includes('keyring:recovery');
-      const remove = value.administrator && !member.self ? button(recoveryKit ? 'Turn off Home recovery' : isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove browser group' : `Remove ${kindWord}`, async () => {
+      const homeLink = isKeyring(member) && member.scopes?.includes('keyring:home');
+      const remove = value.administrator && !member.self ? button(recoveryKit ? 'Turn off Home recovery' : homeLink ? 'Disconnect from Home' : isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove browser group' : `Remove ${kindWord}`, async () => {
         const message = recoveryKit ? 'Turn off all Home recovery methods, including the account copy, and rotate their Home keys?'
+          : homeLink ? 'Disconnect this page from your Home? Your new devices then wait for your agent or another device to open it.'
           : isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
           : configuration?.homeSetup ? `Remove ${member.label} from Home and retire all its grouped page entries? Other managers may also need to approve. Separate browsers and independent page grants are not included. Previously downloaded content cannot be recalled.`
             : `Remove ${member.label}? It stops getting new changes; the page key is rotated.`;
@@ -329,7 +331,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
       return person({ key: member.publicKey, name: member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
         badges: [member.administrator ? adminBadge() : null],
-        detail: recoveryKit ? 'Home recovery · restores Home management and connected-page access' : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
+        detail: recoveryKit ? 'Home recovery · restores Home management and connected-page access' : homeLink ? `Opens this page on your new devices · key ${short(member.publicKey)}` : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
             : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject}${member.creator ? ' · created this page' : ''} · key ${short(member.publicKey)}${member.email ? ` · ${member.email}` : ''}`,
         acts: [remove, removeAll], dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } });
     });
@@ -384,8 +386,11 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     stuckCard.replaceChildren(icon('alert'), element('p', { textContent: value.administrator ? 'One data update is stuck on this device, so later ones are waiting. You can skip it.' : 'A data update is stuck; an administrator can skip it.' }), ...(skip ? [skip] : []));
   }
   const cardHead = (iconName, title, sub) => element('div', { className: 'card-head' }, element('span', { className: 'bubble' }, icon(iconName)), element('div', {}, element('b', { textContent: title }), sub ? element('span', { textContent: sub }) : null));
+  // The owner's Home as the host names it for this page (its address and this page's id)
+  let knownHome;
   function readSavedHomeUrl() {
     if (configuration?.homeUrl) return configuration.homeUrl;
+    if (knownHome?.homeUrl) return knownHome.homeUrl;
     try { return storage?.getItem?.(HOME_URL_STORAGE_KEY) || localStorage.getItem(HOME_URL_STORAGE_KEY) || ''; }
     catch { return ''; }
   }
@@ -397,10 +402,16 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const hasHome = value.homeSharing === true;
     // A device of the account that joined but holds no key yet: Home can open the page for it
     const waiting = (value.waitingForKeys === true || ['waiting-admission', 'removed'].includes(value.phase)) && hasHome;
+    if (waiting && knownHome === undefined && configuration?.page_url) {
+      knownHome = null;
+      void pageHome(configuration).then(home => { knownHome = home; if (home) { homeUnlockShown = null; renderHomeUnlock(state); } }, () => {});
+    }
     const savedHome = readSavedHomeUrl();
     const kind = waiting ? `unlock:${savedHome && !homeUnlockEditing ? 'saved' : 'input'}`
       : value.phase === 'admitted' && hasHome ? 'on' : 'none';
     if (kind === homeUnlockShown) return;
+    // Bring the view forward once: this is how this device opens the page
+    if (kind.startsWith('unlock:') && !homeUnlockShown?.startsWith('unlock:')) attention();
     homeUnlockShown = kind;
     homeUnlockCard.dataset.homeUnlock = kind.split(':')[0];
     homeUnlockCard.classList.toggle('card', kind !== 'none');
@@ -416,7 +427,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         let parsed;
         try { parsed=new URL(rawUrl.trim()); } catch { note.textContent='Enter the address of your Home, starting with https://.';return; }
         try {
-          const connection=requestHomeUnlock(session,parsed.href,{onState:phase=>{
+          const connection=requestHomeUnlock(session,parsed.href,{pageId:knownHome?.pageId,onState:phase=>{
             const messages={opening:'Opening Home…', 'waiting-approval':'Approve this request in the Home window. This page will open automatically.',checking:'Checking your access…'};
             if(messages[phase])note.textContent=messages[phase];
           }});
@@ -429,8 +440,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         const openBtn = button('Open via Home', () => launchBounce(savedHome), { className: 'ds-btn sm', iconName: 'key', dataset: { action: 'home-unlock' } });
         const changeBtn = button('Use another Home', () => { homeUnlockEditing = true; homeUnlockShown = null; renderHomeUnlock(state); }, { className: 'ds-btn ghost sm' });
         homeUnlockCard.replaceChildren(
-          cardHead('key', 'Open via your Home Tendril', 'Approve this browser without copying codes or keys.'),
-          element('p', { textContent: 'Approve this browser in Home. This page will open automatically once access is confirmed.' }),
+          cardHead('key', 'Open this page with your Home', 'No codes to copy, and no other device needs to be on.'),
+          element('p', { textContent: 'Your Home holds this page’s key. It opens in a new window, opens the page here, and you can close it.' }),
           element('div', { className: 'row' }, openBtn, changeBtn),
           note, cancel,
         );

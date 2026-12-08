@@ -23,7 +23,7 @@ import { listActiveBroadcasts } from './broadcasts';
 import {
   connectAccountCustomDomain, deleteAccountCustomDomain, listAccountDomainsData, verifyAccountCustomDomain,
 } from './custom-domains';
-import { clearHomeTendril, getAccountHomes, isCanonicalPersonalHome, listVerifiedOrgs, setHomeTendril } from './home-tendrils';
+import { clearHomeTendril, getAccountHomes, homeInboxKey, isCanonicalPersonalHome, listVerifiedOrgs, setHomeInboxKey, setHomeTendril } from './home-tendrils';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { mcpListExternalConnections, revokeOutboundConnection } from './oauth-outbound/routes';
 import { allocateFork, createPageFromBlueprint, forkLifetime } from './owner-pages';
@@ -128,6 +128,15 @@ export async function handleHomeAccountRequest(
     const settings = await t.env.ACCOUNTS.prepare('SELECT access_mode, default_paranoid FROM accounts WHERE id = ?')
       .bind(accountId).first<{access_mode:string; default_paranoid:number}>();
     return homeRecoveryBackup(t, req, accountId, {accessMode:settings?.access_mode ?? null, privateRecoveryOnly:settings?.default_paranoid !== 0});
+  }
+  if (sub === 'account/home-inbox') {
+    // Home publishes the public half of its inbox key; its private half stays in Home's access group
+    requireOwnerBrowser();
+    if (m === 'GET') return json({ wrapKeyHex: await homeInboxKey(t.env, accountId) }, 200, HEADERS);
+    if (m !== 'PUT') throw new HttpError(405, 'method_not_allowed');
+    const { wrapKeyHex } = await readJson<{ wrapKeyHex?: unknown }>(req, 8192);
+    await setHomeInboxKey(t.env, accountId, t.tid, wrapKeyHex);
+    return json({ ok: true }, 200, HEADERS);
   }
   if (sub === 'account/recovery-backup') {
     requireOwnerBrowser();

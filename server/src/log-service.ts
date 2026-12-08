@@ -38,6 +38,7 @@ import { admitPageTraffic } from './traffic-budget';
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
 import { hostedLogAccounts, mirroredAgents } from './agent-grants';
 import { handleDefinition } from './log-definition';
+import { homeInboxKey } from './home-tendrils';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
@@ -380,7 +381,14 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
       ...(owner ? { owner } : {}),
       agents: mirroredAgents(tendril).map(id => `${AGENT_ACCOUNT_PREFIX}${id}`),
       hosted: hostedLogAccounts(tendril),
+      ...(owner ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
     });
+  }
+  if (rest === 'log/home-seal') {
+    if (req.method === 'GET') return json({ seal: tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null) });
+    if (req.method !== 'PUT') throw new HttpError(405, 'method_not_allowed');
+    if (!agent.manage) throw new HttpError(403, 'forbidden', "Storing the page's Home seal needs the host:manage scope");
+    return storeHomeSeal(tendril, req);
   }
   if (rest === 'log/definition') {
     if (!agent.manage) throw new HttpError(403, 'forbidden', 'Stating the application definition needs the host:manage scope');
@@ -439,6 +447,28 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
     hosts.set(tendril, host);
   }
   return host;
+}
+
+const HOME_SEAL_KEY = 'home_seal';
+interface HomeSeal { keyring: string; inbox: string; box: Record<string, unknown> }
+
+async function storeHomeSeal(tendril: Tendril, req: Request): Promise<Response> {
+  await requireWritesOpen(tendril.env);
+  const body = await readJson<{ keyring?: unknown; inbox?: unknown; box?: unknown }>(req, 16 * 1024);
+  if (typeof body.keyring !== 'string' || !/^[0-9a-f]{3904}$/u.test(body.keyring)
+    || typeof body.inbox !== 'string' || !/^[0-9a-f]{64}$/u.test(body.inbox)
+    || !body.box || typeof body.box !== 'object' || Array.isArray(body.box) || JSON.stringify(body.box).length > 8192) {
+    throw new HttpError(400, 'bad_request', 'keyring (ML-DSA-65 key), inbox (sha256 of the inbox key) and box (a key envelope) are required');
+  }
+  const seal: HomeSeal = { keyring: body.keyring, inbox: body.inbox, box: body.box as Record<string, unknown> };
+  tendril.db.set(HOME_SEAL_KEY, seal);
+  return json({ ok: true });
+}
+
+/** The page owner's Home inbox key, if Home published one. */
+async function ownerHomeInbox(tendril: Tendril): Promise<string | null> {
+  const owner = tendril.db.get<string | null>('owner_account', null);
+  return owner ? homeInboxKey(tendril.env, owner) : null;
 }
 
 async function requirePageLink(tendril: Tendril, req: Request) {
@@ -522,7 +552,20 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(principal?.role === 'guest' && inviteOfLink(tendril, principal.linkId) ? { invite: inviteOfLink(tendril, principal.linkId) } : {}),
       // The page's granted agents, for the owner's device to keep their log roles in step
       ...(principal?.role === 'owner' ? { agents: mirroredAgents(tendril).map(id => `${AGENT_ACCOUNT_PREFIX}${id}`), hosted: hostedLogAccounts(tendril) } : {}),
+      // The owner's Home inbox key: an administrator seals the page's Home keyring secret to it
+      ...(principal?.role === 'owner' ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
     });
+  }
+
+  // The page's Home keyring secret sealed to the owner's Home inbox key: public ciphertext Home
+  // fetches (from its own origin) to open the page on a new device of the account
+  if (subPath === '/home-seal') {
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    if (req.method === 'GET') return json({ seal: tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null) }, 200, { 'Cache-Control': 'no-store' });
+    if (req.method !== 'PUT') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use GET or PUT' });
+    const principal = await pagePrincipal(tendril, req);
+    if (principal.role !== 'owner') throw new HttpError(403, 'forbidden', "Only the page's owner (or its agent) stores its Home seal");
+    return storeHomeSeal(tendril, req);
   }
 
   // The page's application definition (its commands and queries, routed to topics), which the

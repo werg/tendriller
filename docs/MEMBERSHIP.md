@@ -103,7 +103,7 @@ Every page chooses its Datalog authority preset at genesis (`attestedAdmission`,
 
 ## Getting into a private page with every other device offline
 
-**Personal Home** opens pages with nobody else online. Home's recovery code (kept privately, with a passkey, or with the account) is a keyring `keyring:recovery` on Home's log, so a new device of the account opens Home with it; a page linked to Home holds a keyring `keyring:home` whose secret Home keeps, so a device of the account opens the page through Home ([Passkey unlock](PASSKEY_UNLOCK.md#home-authorization-and-encrypted-key-access)). An approval-required page or Home has no account or passkey copies and no Home links.
+**Personal Home** opens pages with nobody else online. Home's recovery code (kept privately, with a passkey, or with the account) is a keyring `keyring:recovery` on Home's log, so a new device of the account opens Home with it; every private page links itself to Home (a keyring `keyring:home` whose secret its creator seals to Home's inbox key, and Home keeps), so a device of the account opens the page through Home with no agent or other device running ([Passkey unlock](PASSKEY_UNLOCK.md#home-authorization-and-encrypted-key-access)). An approval-required page or Home has no account or passkey copies and no Home links.
 
 Removing a device withdraws host access and rotates every held group; unheld groups suspend writes under the exposed epoch via `minWriteEpoch` until an authorized browser completes rotation (rewrapping retained private release keys without changing revisions or mirror URLs).
 
