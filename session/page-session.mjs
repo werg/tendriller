@@ -93,7 +93,16 @@ export function pageSession(session, { applicationId = session.applicationId, de
     if (definition === null) throw Object.assign(Error('This page has no application definition: its commands and queries are not declared'), { code: 'APPLICATION_DEFINITION_MISSING' });
     return describeDefinition(definition);
   };
-  const signals = unavailableSignals(session);
+  // A log's signals are scoped to the log: a received signal names the page's application
+  // identity as its scope, as a page helper checks
+  const signals = session.signals ? Object.freeze({
+    available: session.signals.available, delivery: session.signals.delivery,
+    send: (topic, payload, options) => session.signals.send(topic, payload, options),
+    subscribe: options => {
+      const source = session.signals.subscribe(options);
+      return { async *[Symbol.asyncIterator]() { for await (const signal of source) yield { ...signal, scope: applicationId }; } };
+    },
+  }) : unavailableSignals(session);
   const methods = new Map();
   // A write's inspection names the page's application identity, as the session does (the log
   // reports its own id): page helpers check that a write belongs to the session they read
@@ -114,7 +123,7 @@ export function pageSession(session, { applicationId = session.applicationId, de
       if (property === 'identity') return identity;
       if (property === 'applicationId') return applicationId;
       if (property === 'operations') return operations;
-      if (property === 'signals') return target.signals ?? signals;
+      if (property === 'signals') return signals;
       if (property === 'changes') return (options = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return listener => target.onStatus(status => listener(pageStatus(target, status)));

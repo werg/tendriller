@@ -1,9 +1,9 @@
 // Test-only qualification participant for the first-app workspace. The harness
 // writes qualificationPageSource() over one page's pages/<slug>/agent.mjs in the
 // private downloaded application. `tendril agent run` imports it like any page
-// module: the same shared native composition (control, peer participation, setup
-// notices and automatic page admission) runs inside the one agent program, plus a private
-// JSON-lines control socket through which the harness asks for evidence.
+// module: the same shared native composition (the page's log session, its sync with the
+// page's log service and automatic page admission) runs inside the one agent program, plus a
+// private JSON-lines control socket through which the harness asks for evidence.
 import { once } from 'node:events';
 import { connect } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -15,50 +15,25 @@ export const QUALIFICATION_SOCKET_ENV = 'FIRST_APP_QUALIFICATION_SOCKET';
 // even when the required scratchpad/TMPDIR has a long pathname. No file escapes it.
 export function qualificationSocketPath(directory,slug){return directory.startsWith('@')?'\0'+directory.slice(1)+'-'+slug:directory+'/'+slug+'.sock';}
 
-export async function authenticatedTransportSnapshot(participation, peerId, session, { allowOverlap = false } = {}) {
-  // Reliable counters come from authenticated application links, never from the
-  // rendezvous controller. Transport kind is the selected live adapter's fact.
-  const pending = (session??participation).diagnostics();
-  const connectionRevision = (session??participation).status.connectionRevision;
-  const links = (await pending).map(link=>({...link}));
-  if(session){const routes=await participation.diagnostics();for(const link of links){const route=routes.find(value=>value.peerId===link.peerId);if(route?.kind)link.kind=route.kind;}}
-  const browserLinks = links.filter(link => link.peerId === peerId).length;
-  const otherLinks = links.length - browserLinks;
-  if (otherLinks !== 0 || (!allowOverlap && browserLinks > 1)) throw Error('NETWORK_QUALIFICATION_UNEXPECTED_LINK_SET');
-  if (browserLinks > 1) return { connectionRevision, browserLinks, otherLinks, kind: 'overlapping' };
-  const link = links.find(link => link.peerId === peerId);
-  return { connectionRevision, browserLinks, otherLinks,
-    ...(link ? Object.fromEntries(['kind', 'sentReliableBytes', 'receivedReliableBytes', 'sentLiveBytes', 'receivedLiveBytes'].map(key => [key, link[key]])) : { kind: 'unknown' }) };
-}
-
-export function authenticatedRouteMatches(value, kind, afterRevision) {
-  return value.kind === kind && (afterRevision === undefined || value.connectionRevision > afterRevision);
+/** The page owner's sync with the page's log service: the one data path a log page has. */
+export function logSyncSnapshot(session) {
+  const status = session.status;
+  return { online: status.online === true, pendingOperations: status.pendingOperations ?? 0,
+    lastSyncAtMs: status.lastSyncAtMs ?? null, syncError: status.syncError ?? null };
 }
 
 /** Serialized into the participant; intentionally contains no module-local references.
- * The snapshot joins two owners: the session's authenticated link set, whose
- * revision changes as soon as a link authenticates, and the participation
- * controller's route kind, which it records only after that link is handed back.
- * Re-check on either owner's change, or a route recorded after the session's last
- * change (e.g. a relay that is slower to finish its first facts) is never seen. */
-export function awaitAuthenticatedRoute({ session, participation, snapshot, matches, timeoutMs }) {
+ * Resolves with the first sync snapshot `matches` accepts, re-checking on each status change. */
+export function awaitLogSync({ session, snapshot, matches, timeoutMs }) {
   return new Promise((resolve, reject) => {
-    let stopped = false, checking = false, again = false, revision = -1, participationRevision = -1;
-    const removers = [];
-    const finish = (error, value) => { if (stopped) return; stopped = true; clearTimeout(timer); for (const remove of removers) remove(); error ? reject(error) : resolve(value); };
-    const check = async () => {
-      if (stopped) return;
-      if (checking) { again = true; return; }
-      checking = true;
-      try { const value = await snapshot(); if (matches(value)) finish(null, value); }
-      catch (error) { finish(error); }
-      finally { checking = false; if (again) { again = false; void check(); } }
-    };
-    const timer = setTimeout(() => finish(Error('NETWORK_QUALIFICATION_ROUTE_TIMEOUT')), timeoutMs);
-    removers.push(session.onStatus(status => { if (status.connectionRevision !== revision) { revision = status.connectionRevision; void check(); } }));
-    const unsubscribe = participation.onStatus?.(status => { if (status.connectionRevision !== participationRevision) { participationRevision = status.connectionRevision; void check(); } });
-    if (typeof unsubscribe === 'function') removers.push(unsubscribe);
-    void check();
+    let stopped = false, off = () => {};
+    const finish = (error, value) => { if (stopped) return; stopped = true; clearTimeout(timer); off(); error ? reject(error) : resolve(value); };
+    const check = () => { try { const value = snapshot(); if (matches(value)) finish(null, value); } catch (error) { finish(error); } };
+    const timer = setTimeout(() => finish(Error('LOG_SYNC_TIMEOUT')), timeoutMs);
+    const unsubscribe = session.onStatus(check);
+    if (typeof unsubscribe === 'function') off = unsubscribe;
+    if (stopped) off();
+    check();
   });
 }
 
@@ -106,21 +81,20 @@ export async function installStateSignalObservers() {
 }
 
 /**
- * Optional native participant for harnesses that need a second authoring peer. It
- * uses only the tutorial's workspace shared/native-page composition, the application
- * session (`query`, `command`, `operations`, `signals`, `status`) and its separate
- * participation controller. Nothing here creates a root, an epoch key or a
- * membership: an online member admits it from its signed host grant, and the
+ * Optional native participant for harnesses that need a second authoring device. It
+ * uses only the tutorial's workspace shared/native-page composition and the application
+ * session (`query`, `command`, `operations`, `signals`, `status`). Nothing here creates a
+ * log or a membership: an online member admits it from its signed host grant, and the
  * ordinary application browser never depends on this process.
  *
- * Local durability (the command resolves once signed and stored), local
- * materialization, peer retention and finality are reported as independent facts.
- * No action waits for the network or a finalizer, and there is no second queue.
+ * Local durability (the command resolves once signed and stored), local materialization
+ * and settlement by the page's log service are reported as independent facts. No action
+ * waits for the network, and there is no second queue.
  */
 /**
  * Source of a page module (pages/<slug>/agent.mjs) for the private test workspace.
  * `qualificationSources` are serialized `async owned => ({ actions, close })`
- * factories. `owned` is { session, slug, ownerInstanceId() }.
+ * factories. `owned` is { session, slug }.
  */
 export function qualificationPageSource({ evidenceBase64, networkQualification = false, qualificationSources = [] }) {
   return `// Private first-app qualification page module, written by the test harness.
@@ -143,7 +117,7 @@ export async function openPage(context) {
   const socketDirectory = process.env.${QUALIFICATION_SOCKET_ENV};
   if (!socketDirectory) throw Error('The private qualification page needs ${QUALIFICATION_SOCKET_ENV}.');
 
-  const lifecycleLog = [], participationLog = [], statusLog = [], qualifications = [], actions = Object.create(null);
+  const lifecycleLog = [], statusLog = [], qualifications = [], actions = Object.create(null);
   let session, owner, server, inference, inferenceCalls = 0, inferenceSource = null;
   let requestTask, requestFailure, closing;
   const requestsStopped = new AbortController();
@@ -168,7 +142,7 @@ export async function openPage(context) {
     owner=await openNativePage(context,{definition});session=owner.session;
     const setupReadiness=observeLocalReadiness(session);
     ownerClose=owner.close.bind(owner);
-    const owned = { session, slug: context.page.slug, ownerInstanceId: () => owner.ownerInstanceId };
+    const owned = { session, slug: context.page.slug };
     for (const create of [${qualificationSources.map(source => '(' + source + ')').join(',')}]) {
       const qualification = await create(owned); qualifications.push(qualification);
       for (const [action, handler] of Object.entries(qualification.actions)) {
@@ -176,9 +150,8 @@ export async function openPage(context) {
       }
     }
     session.onStatus?.(status => { const last = statusLog.at(-1);
-      if (statusLog.length < 500 && (!last || last.phase !== status.phase || last.canAuthor !== status.canAuthor || last.database !== status.database))
-        statusLog.push({ at: Date.now(), phase: status.phase, canAuthor: status.canAuthor, database: status.database }); });
-    owner.participation.onStatus(status => { if (participationLog.length < 5000) participationLog.push({ at: Date.now(), phase: status.phase, peers: [...status.connectedPeers].sort(), error: status.error }); });
+      if (statusLog.length < 500 && (!last || last.online !== status.online || last.canAuthor !== status.canAuthor || last.syncError !== status.syncError))
+        statusLog.push({ at: Date.now(), online: status.online, canAuthor: status.canAuthor, syncError: status.syncError ?? null }); });
     requestTask = serveSignalRequests(session, { signal: requestsStopped.signal, handle: async (q, input) => {
       if (q !== 'rows') throw Object.assign(Error('Unknown request'), { code: 'unknown' });
       assert.ok(Number.isSafeInteger(input?.count) && input.count >= 0 && input.count <= 1024);
@@ -186,7 +159,7 @@ export async function openPage(context) {
       return { rows: Array.from({ length: input.count }, (_value, index) => ({ index, label: 'row "' + index + '"', text: 'x'.repeat(input.width) })) };
     } }).catch(error => { requestFailure = Object.assign(Error('Signal reply service failed'), { code: error?.code || 'SIGNAL_REQUEST_FAILED' }); });
     let browserDeviceId = null;
-    const snapshot = opts => (${authenticatedTransportSnapshot.toString()})(owner.participation, browserDeviceId, session, opts);
+    const snapshot = () => (${logSyncSnapshot.toString()})(session);
     async function handle(request) {
       if (Object.hasOwn(actions, request.action)) return actions[request.action](request);
       switch (request.action) {
@@ -203,32 +176,29 @@ export async function openPage(context) {
               return { text: 'Suggested fixture observation' };
             } });
           return { configured: true };
-        case 'self': return { publicKey: session.identity.publicKey, ownerInstanceId: owner.ownerInstanceId };
+        case 'self': return { publicKey: session.identity.publicKey };
         case 'query': return session.query('notes', null);
         case 'operation': {const operation=await session.operations.get(request.operationId);return operation?operation.inspect():null;}
         case 'command': {
           const operation = await session.command('putNote', {noteId:request.noteId??request.operationId,text:request.text}, {operationId:request.operationId});
           return operation.materialized({ signal: AbortSignal.timeout(30000) });
         }
-        case 'transport-snapshot': return snapshot();
-        case 'transport-wait': {
-          assert.ok(['direct', 'relay', 'unknown'].includes(request.kind));
-          assert.ok(request.afterRevision === undefined || Number.isSafeInteger(request.afterRevision) && request.afterRevision >= 0);
-          const matches = ${authenticatedRouteMatches.toString()};
-          return (${awaitAuthenticatedRoute.toString()})({ session, participation: owner.participation,
-            snapshot: () => snapshot({ allowOverlap: true }),
-            matches: value => matches(value, request.kind, request.afterRevision), timeoutMs: 55000 });
+        case 'sync-status': return snapshot();
+        case 'sync-wait': {
+          // Online with the page's log service, and synced after afterMs when given
+          assert.ok(request.afterMs === undefined || Number.isSafeInteger(request.afterMs));
+          return (${awaitLogSync.toString()})({ session, snapshot,
+            matches: value => value.online && value.syncError === null && (request.afterMs === undefined || (value.lastSyncAtMs ?? 0) > request.afterMs),
+            timeoutMs: 55000 });
         }
         case 'setup-ready': {
           const before = setupReadiness.snapshot(), started = performance.now();
           const after = await setupReadiness.wait({ signal: session.signal });
           return { before, after, elapsedMs: performance.now() - started };
         }
-        case 'diagnostics': return { status: session.status, participation: owner.participation.status,
+        case 'diagnostics': return { status: session.status, sync: snapshot(),
           setupReadiness: setupReadiness.snapshot(), statusLog, lifecycleLog,
           signalRequests: { state: requestFailure ? 'failed' : requestsStopped.signal.aborted ? 'closed' : 'running', code: requestFailure?.code ?? null } };
-        case 'participation-log': return { entries: participationLog.splice(0),
-          current: { phase: owner.participation.status.phase, peers: [...owner.participation.status.connectedPeers].sort() } };
         case 'inference-status': return { ...(inference?.snapshot() ?? {}), calls: inferenceCalls, source: inferenceSource };
         default: throw Error('Unknown test action');
       }

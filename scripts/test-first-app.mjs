@@ -11,7 +11,6 @@ import { parseArgs, promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
 import { chromium, expect } from '@playwright/test';
 import { measureDetailNavigation } from './harness/detail-navigation.mjs';
-import { expectConnectionInspector } from './first-app-connections.mjs';
 import { TUTORIAL_FILES } from './onboarding.mjs';
 import { readBrowserRtcEvidence, hasNonTurnTraffic } from './first-app-rtc-evidence.mjs';
 import { createFirstAppWebsocketProxyWorker } from './first-app-websocket-host.mjs';
