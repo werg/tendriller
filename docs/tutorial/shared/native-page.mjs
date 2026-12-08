@@ -141,6 +141,15 @@ export async function openNativePage(context, { definition, imports, topics, pri
     onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
   });
   const extensions = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics });
+  // Report each device (or passkey) that joins while the agent runs; it seals them the page keys
+  const reported = new Set();
+  const stopNotices = extensions.subscribe(({ state }) => {
+    for (const notice of state?.notices ?? []) {
+      if (reported.has(notice.id)) continue;
+      reported.add(notice.id);
+      context.report({ admission: notice.kind, subject: notice.subject, publicKey: notice.publicKey });
+    }
+  });
   const paged = pageSession(app, { applicationId: context.page.applicationId, definition: definition ?? null });
   const session = definition ? bindApplicationSession(paged, definition) : paged;
   let closing;
@@ -153,6 +162,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
     attach: (port, policy) => serveLogApplication(app, port, { access: attachAccess(policy), extensions }),
     close: () => closing ??= (async () => {
       stopRoles();
+      stopNotices?.();
       try { await app.close(); } finally { await store.close?.(); }
     })(),
   };

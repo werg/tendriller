@@ -114,6 +114,13 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     keyrings,
     /** This member holds no key for some of the page yet: a passkey this page knows opens it now. */
     waitingForKeys,
+    /** Where reading stopped for want of a key: each domain and the group epoch it waits for. */
+    awaitingKeys: [...(app.session.awaitingKeys ?? new Map())].map(([domain, k]) => ({ domain, group: k.group.slice(0, 12), epoch: k.epoch })),
+    /** Each key group's current epoch and the epochs this device holds a key for. */
+    keyEpochs: [...(app.session.authority?.latest().registers.groups ?? new Map())].map(([group, g]) => ({
+      group: group.slice(0, 12), current: g.currentEpoch,
+      held: Array.from({ length: g.currentEpoch }, (_, i) => i + 1).filter(e => app.session.getGroupKey(group, e) !== null),
+    })),
     keyringEnroll: privateLog && administrator,
     keyringUnlock: privateLog && waitingForKeys && keyrings.some(k => k.scope !== 'recovery'),
     passkeyUnlock: privateLog && waitingForKeys && keyrings.some(k => k.scope !== 'recovery'),
