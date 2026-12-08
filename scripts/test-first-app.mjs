@@ -13,7 +13,6 @@ import { chromium, expect } from '@playwright/test';
 import { measureDetailNavigation } from './harness/detail-navigation.mjs';
 import { TUTORIAL_FILES } from './onboarding.mjs';
 import { readBrowserRtcEvidence, hasNonTurnTraffic } from './first-app-rtc-evidence.mjs';
-import { createFirstAppWebsocketProxyWorker } from './first-app-websocket-host.mjs';
 import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
   fixtureBrowserOptions } from './first-app-fixture.mjs';
 import { verifyFirstAppComposition } from './first-app-composition.mjs';
@@ -157,18 +156,11 @@ try {
   // Decode only the actual canonical publication envelope in this private
   // qualifier. Bundle the exact selected PUBLIC authority archive, not host or
   // kernel sources. The raw/dev proxy remains dependency-free and gate-inert.
-  const gateCodecRoot=join(directory,'publication-gate-authority');await mkdir(gateCodecRoot);
-  await run('tar',['-xzf',archives.authority,'-C',gateCodecRoot]);
-  const gatePackage=await jsonFile(join(gateCodecRoot,'package/package.json'));
-  assert.equal(gatePackage.name,'@chronolog/authority');assert.equal(gatePackage.exports?.['.']?.import,'./index.mjs');
-  const {build:bundleProxy}=await import('esbuild');
-  const proxyBundle=await bundleProxy({stdin:{contents:`import {decodeFirstAppPublication} from ${JSON.stringify(join(root,'scripts/first-app-publication-codec.mjs'))};\n${createFirstAppWebsocketProxyWorker({decodePublicationExpression:'decodeFirstAppPublication'})}`,resolveDir:root,sourcefile:'first-app-publication-proxy.mjs'},absWorkingDir:root,bundle:true,write:false,platform:'browser',format:'esm',target:'es2022',alias:{'@chronolog/authority':join(gateCodecRoot,'package/index.mjs')}});
-  const qualificationProxy=proxyBundle.outputFiles[0].text;
   checkpoint('start isolated packed host');
   let existing;
   try { existing = await fetch(`${SERVICE}/health`, { signal: AbortSignal.timeout(1_000) }); } catch {}
   if (existing) { await existing.body?.cancel(); throw Error(`Port ${PORT} already serves a host. Choose an unused FIRST_APP_PORT for this isolated test; do not stop another session’s process.`); }
-  host = await startPackedHost({ root, engine, directory, kit, port: PORT, proxyScript: qualificationProxy });
+  host = await startPackedHost({ root, engine, directory, kit, port: PORT });
   const { ownerToken, oauthToken } = host;
   if (kit) {
     const readiness = await (await fetch(SERVICE + '/api/readiness')).json();
