@@ -22,12 +22,21 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
   let logId = null;
   const agents = new Set();
+  // Email bindings of invites, and the invite a guest account came through (the service's invite route)
+  const emailBindings = new Map();
+  const invitedGuests = new Map();
   const fetchAs = (account, { role } = {}) => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
       return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
-        ...(account === owner ? { agents: [...agents] } : {}) });
+        ...(account === owner ? { agents: [...agents] } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
+    }
+    if (url.pathname === '/_tendril/log/invite-email') {
+      if (account !== owner) return Response.json({ error: 'forbidden' }, { status: 403 });
+      const { inviteId, email } = await request.json();
+      emailBindings.set(inviteId, email);
+      return Response.json({ inviteId, email, link: `https://service.test/invite/page/${inviteId}` });
     }
     if (url.pathname === '/_tendril/log/attest') {
       if (!account) return Response.json({ error: 'unauthorized' }, { status: 401 });
@@ -55,7 +64,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       return result;
     },
   });
-  return { fetchAs, agents, agentRoutes, claim: account => { claimedBy = account; }, get logId() { return logId; } };
+  return { fetchAs, agents, agentRoutes, emailBindings, invitedGuests, claim: account => { claimedBy = account; }, get logId() { return logId; } };
 }
 
 const imports = {
@@ -136,6 +145,30 @@ test('the owner creates the page log, a second device of the account joins, a vi
   assert.equal(again.joined, false);
   assert.deepEqual(again.app.topic('notes').map(n => n.text), ['hello', 'from guest']);
   for (const s of [again, second, guest]) await s.app.close();
+});
+
+test('an email invite from the page: the host binds the address, and the invited account joins with the invite\'s role', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const sqliteDriver = await createSqliteCasDriver();
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const ownerAdmission = admissionExtensions(owner.app, { inviteEmail: owner.inviteEmail });
+  await assert.rejects(ownerAdmission.methods['admission.invite']({ role: 'reader', binding: { kind: 'email', email: 'nope' } }), { code: 'ADMISSION_EMAIL_INVALID' });
+  await assert.rejects(admissionExtensions(owner.app).methods['admission.invite']({ binding: { kind: 'email', email: 'boss@acme.test' } }), { code: 'ADMISSION_EMAIL_UNAVAILABLE' });
+  const invite = await ownerAdmission.methods['admission.invite']({ role: 'reader', binding: { kind: 'email', email: 'Boss@Acme.test' } });
+  assert.deepEqual(invite.binding, { kind: 'email', email: 'boss@acme.test' });
+  assert.equal(host.emailBindings.get(invite.inviteId), 'boss@acme.test');
+  // The link opens through the service's invite route, the secret in the fragment
+  assert.equal(invite.link, `https://service.test/invite/page/${invite.inviteId}#${invite.fragment}`);
+
+  // The account came through the invite route: its device redeems the invite, not the sign-in attestation
+  host.invitedGuests.set('acct:boss', invite.inviteId);
+  const boss = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:boss'), sqliteDriver, syncIntervalMs: 0 });
+  assert.equal(boss.joined, false);
+  assert.equal(boss.app.isMember(), false);
+  const joined = await admissionExtensions(boss.app, { onJoined: boss.bindTopics }).methods['admission.redeem'](invite.fragment);
+  assert.equal(joined.phase, 'admitted');
+  assert.ok(boss.app.isReader() && !boss.app.isWriter(), 'the invite\'s role, not the default writer role of a signed-in account');
+  for (const s of [boss, owner]) await s.app.close();
 });
 
 test('a granted agent is an admin on the log and delivers the page key while the owner is away', { timeout: 120_000 }, async () => {

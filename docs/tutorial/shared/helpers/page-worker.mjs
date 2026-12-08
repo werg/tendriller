@@ -130,7 +130,7 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
             return {
               session: opened.app,
-              extensions: pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics }),
+              extensions: pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail }),
               onWake() { void opened.app.sync().catch(() => {}); },
               async close() { stopRoles(); store.close?.(); },
             };

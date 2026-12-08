@@ -39,6 +39,7 @@ function agentPageRoutes(context) {
     pageInfo: () => host.request('/log/page'),
     attest: deviceHex => host.request('/log/attest', { method: 'POST', body: { deviceHex } }),
     stateDefinition: body => host.request('/log/definition', { method: 'PUT', body }),
+    inviteEmail: body => host.request('/log/invite-email', { method: 'POST', body }),
     async openLog(param) {
       const response = await host.fetch(`${host.base}/log/openLog`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]),
@@ -140,7 +141,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
   const stopRoles = watchAccountRoles(app, opened.refreshRoles, {
     onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
   });
-  const extensions = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics });
+  const extensions = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys
   const reported = new Set();
   const stopNotices = extensions.subscribe(({ state }) => {

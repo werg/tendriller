@@ -376,8 +376,10 @@ export async function redeemPageSession(env: Env, id: string, key: string, code:
   return { target: resolvedPageBase(env, id, key, customHost, bare), cookie: pageSessionCookieHeader(token, env) };
 }
 
-const INVITE_PATH_RE = /^\/invite\/([a-z2-7]{12})\/([0-9a-f]{32})$/;
-const INVITE_FRAGMENT_RE = /^invite=([0-9a-f]{32})\.([0-9a-f]{64})$/;
+// A page log invite: `/invite/<page>/<inviteId>`, its secret token in the fragment (`invite=<token>`)
+const INVITE_PATH_RE = /^\/invite\/([a-z2-7]{12})\/([0-9a-f]{64})$/;
+const INVITE_FRAGMENT_RE = /^invite=([0-9a-f]{64})$/;
+const INVITE_ID_RE = /^[0-9a-f]{64}$/;
 
 /**
  * On-log invites: `GET /invite/<page>/<invite>#invite=<id>.<secret>` is the only link an
@@ -395,13 +397,14 @@ export async function routeInvite(req: Request, env: Env, url: URL): Promise<Res
     if (req.headers.get("Origin") !== url.origin) return errorResponse(403, "bad_origin", "Request must originate from this service");
     const session = await serviceSession(req, env);
     if (!session) return errorResponse(401, "unauthorized", "Sign in first");
-    const body = await req.json().catch(() => null) as { tendril?: unknown; fragment?: unknown } | null;
+    const body = await req.json().catch(() => null) as { tendril?: unknown; invite?: unknown; fragment?: unknown } | null;
     const id = typeof body?.tendril === "string" ? body.tendril : "";
+    const inviteId = typeof body?.invite === "string" && INVITE_ID_RE.test(body.invite) ? body.invite : null;
     const match = typeof body?.fragment === "string" ? INVITE_FRAGMENT_RE.exec(body.fragment) : null;
-    if (!TENDRIL_ID_RE.test(id) || !match) return errorResponse(400, "invite_link_invalid", "This invite link is incomplete; ask for a new one.");
+    if (!TENDRIL_ID_RE.test(id) || !inviteId || !match) return errorResponse(400, "invite_link_invalid", "This invite link is incomplete; ask for a new one.");
     const res = await stub(env, id).fetch(new Request("https://tendril.internal/claim/invite", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ account_id: session.accountId, invite_id: match[1], secret: match[2] }),
+      body: JSON.stringify({ account_id: session.accountId, invite_id: inviteId, secret: match[1] }),
     }));
     if (!res.ok) return res;
     const { key, role } = await res.json() as { key: string; role: "owner" | "guest" };
@@ -423,12 +426,12 @@ export async function routeInvite(req: Request, env: Env, url: URL): Promise<Res
 <p class="lead" id="invite-status" role="status">${session ? "Checking your invitation…" : "Sign in to accept this invitation. Use the account the invitation was sent to."}</p>${signedInNote}${controls}${switchActions}
 <span hidden id="invite-context" data-tendril="${id}" data-invite="${inviteId}" data-signed-in="${session ? "1" : "0"}"></span></section>`;
   const script = `<script>(()=>{const c=document.getElementById('invite-context').dataset,s=document.getElementById('invite-status'),sw=document.getElementById('invite-switch'),k='tendril-invite:'+c.invite;
-let f=location.hash.slice(1);const ok=v=>/^invite=[0-9a-f]{32}\\.[0-9a-f]{64}$/.test(v||'')&&v.slice(7,39)===c.invite;
+let f=location.hash.slice(1);const ok=v=>/^invite=[0-9a-f]{64}$/.test(v||'');
 if(ok(f)){try{sessionStorage.setItem(k,f)}catch{}if(c.signedIn==='1')history.replaceState(null,'',location.pathname)}else{try{f=sessionStorage.getItem(k)||''}catch{f=''}}
 if(!ok(f)){s.textContent='This invitation link is incomplete. Ask the person who invited you for a new link.';if(sw)sw.hidden=false;return}
 if(c.signedIn!=='1')return;
 const fail=m=>{s.textContent=m;if(sw)sw.hidden=false};
-let n=0;const go=()=>{fetch('/api/invites/redeem',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({tendril:c.tendril,fragment:f})})
+let n=0;const go=()=>{fetch('/api/invites/redeem',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({tendril:c.tendril,invite:c.invite,fragment:f})})
 .then(r=>r.json().catch(()=>null).then(d=>{
 if(r.ok&&d&&d.url){try{sessionStorage.removeItem(k)}catch{}location.replace(d.url+'#'+f);return}
 const code=d&&d.error&&d.error.code;

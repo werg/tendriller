@@ -136,8 +136,7 @@ test('join-code agent pairing works with the exact host-generated `--service` co
   }
 });
 
-// Email invites through the host and restricted branch invites are not on the page log yet (docs/design/CUTOVER.md)
-test.fixme('multi-user on-log invite, live two-user + agent Chronolog convergence, and atomic restricted hidden branch invite', async ({ browser }) => {
+test('multi-user email invite on the page log and live two-user + agent convergence', async ({ browser }) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-multiuser-live-');
   const pageIds: string[] = [];
@@ -171,6 +170,7 @@ test.fixme('multi-user on-log invite, live two-user + agent Chronolog convergenc
     // Agent issues an email-bound on-log writer invite for other@example.test.
     const invite = await ws.tendril('page', 'invite', 'notes', '--email', OTHER_OWNER, '--role', 'writer');
     expect(invite.link).toContain(`/invite/${pageId}/${invite.inviteId}#invite=`);
+    expect(invite.binding).toEqual({ kind: 'email', email: OTHER_OWNER });
 
     // Collaborator (other@example.test) signs in and redeems the on-log invite link -> auto-enrolls and gets admitted by the running agent!
     await signInFixture(collabCtx, OTHER_TOKEN);
@@ -178,7 +178,7 @@ test.fixme('multi-user on-log invite, live two-user + agent Chronolog convergenc
     const fragment = inviteUrl.hash.slice(1);
     const redeemRes = await collabCtx.request.post(`${SERVICE}/api/invites/redeem`, {
       headers: { Origin: SERVICE, 'Content-Type': 'application/json' },
-      data: { tendril: pageId, fragment },
+      data: { tendril: pageId, invite: invite.inviteId, fragment },
     });
     expect(redeemRes.status(), await redeemRes.text()).toBe(200);
     const redeemed = await redeemRes.json() as { url: string };
@@ -188,7 +188,8 @@ test.fixme('multi-user on-log invite, live two-user + agent Chronolog convergenc
     const collabPage = await collabCtx.newPage();
     await collabPage.goto(collabPageUrl);
 
-    // Collaborator is admitted by the running agent and sees the agent's encrypted note!
+    // The collaborator's device redeems the invite on the log (writer) and the running agent delivers the page key
+
     await expect(collabPage.locator('#notes')).toContainText('Note from the agent', { timeout: 90_000 });
 
     // Collaborator writes a note from Browser 2 -> converges live to Owner's Browser 1!
@@ -198,12 +199,6 @@ test.fixme('multi-user on-log invite, live two-user + agent Chronolog convergenc
     await expect(collabPage.locator('#notes')).toContainText(collabNote, { timeout: 30_000 });
     await expect(ownerPage.locator('#notes')).toContainText(collabNote, { timeout: 60_000 });
 
-    // Verify atomic single-command `--branch --restricted --hidden` invite creates a restricted hidden branch policy + route!
-    const hiddenInvite = await ws.tendril('page', 'invite', 'notes', '--email', OTHER_OWNER, '--role', 'reader', '--branch', 'supervisor', '--restricted', '--hidden');
-    expect(hiddenInvite.branch).toBe('supervisor');
-    expect(hiddenInvite.restricted).toBe(true);
-    expect(hiddenInvite.hidden).toBe(true);
-    expect(hiddenInvite.readLinkToken).toBe(`invite:${hiddenInvite.inviteId}`);
     await Promise.all([ownerPage.goto('about:blank'), collabPage.goto('about:blank')]);
   } finally {
     await agent?.stop().catch(() => {});
@@ -213,5 +208,21 @@ test.fixme('multi-user on-log invite, live two-user + agent Chronolog convergenc
       try { await collabCtx.close(); }
       finally { await ws.cleanup(pageIds); }
     }
+  }
+});
+
+// Restricted branch invites need branch read policies on the page log (docs/design/CUTOVER.md)
+test.fixme('atomic restricted hidden branch invite', async () => {
+  const ws = await createAgentWorkspace('e2e-branch-invite-');
+  try {
+    await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', `branch-${Date.now().toString(36).slice(-6)}`);
+    await ws.tendril('page', 'new', 'notes', '--template', 'notes', '--handle', 'branch-notes-bot', '--param', 'title=Team Notes');
+    const hiddenInvite = await ws.tendril('page', 'invite', 'notes', '--email', OTHER_OWNER, '--role', 'reader', '--branch', 'supervisor', '--restricted', '--hidden');
+    expect(hiddenInvite.branch).toBe('supervisor');
+    expect(hiddenInvite.restricted).toBe(true);
+    expect(hiddenInvite.hidden).toBe(true);
+    expect(hiddenInvite.readLinkToken).toBe(`invite:${hiddenInvite.inviteId}`);
+  } finally {
+    await ws.cleanup();
   }
 });

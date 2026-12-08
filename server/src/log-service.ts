@@ -28,6 +28,7 @@ import type { Db } from './db';
 import { HttpError, json, readJson } from './http';
 import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
+import { publicBase } from './urls';
 import type { Tendril } from './tendril';
 import { admitPageTraffic } from './traffic-budget';
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
@@ -234,6 +235,69 @@ export function pageLogId(tendril: Tendril): string | null {
 /** A granted agent's account on the page log: its devices join attested as it. */
 export const AGENT_ACCOUNT_PREFIX = 'agent:';
 
+const INVITE_ID_RE = /^[0-9a-f]{64}$/;
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{1,63}$/u;
+
+/** The host-side email binding of a log invite (`invite_email:<inviteId>`), when it has one. */
+export function inviteEmail(tendril: Tendril, inviteId: string): string | null {
+  return tendril.db.get<string | null>(`invite_email:${inviteId}`, null);
+}
+
+/** The log invite a guest page link was made for (`claimInvite`), when it was. */
+export function inviteOfLink(tendril: Tendril, linkId: string | null | undefined): string | null {
+  return linkId ? tendril.db.get<string | null>(`link_invite:${linkId}`, null) : null;
+}
+
+/**
+ * Check a page log invite presented to the service's invite route: the token is the invite's
+ * secret seed (its public key hashes to `inviteId`), the invite is on the log, not withdrawn,
+ * expired or used up (unless `redeemed`: this account already came through it), and an
+ * email-bound invite meets an account with that address. The log itself enforces the same when
+ * the device redeems it; this decides whether to hand out the page.
+ */
+export async function checkLogInvite(tendril: Tendril, inviteId: string, token: string, emails: readonly string[], redeemed = false): Promise<{ role: string; expiresAtMs: number; branch: string | null }> {
+  const logId = tendril.db.get<string | null>(LOG_KEY, null);
+  if (logId === null) throw new HttpError(404, 'invite_unknown', 'This page has no log yet');
+  const seed = Uint8Array.from(token.match(/../gu) ?? [], b => parseInt(b, 16));
+  const id = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', createLogIdentity({ signingSeed: seed }).publicKey)), b => b.toString(16).padStart(2, '0')).join('');
+  seed.fill(0);
+  if (id !== inviteId) throw new HttpError(400, 'invite_link_invalid', 'This invite link is incomplete; ask for a new one.');
+  const registers = await logServiceHost(tendril).service.authorityRegisters(logId);
+  const invite = registers.invites.get(inviteId);
+  if (!invite) throw new HttpError(404, 'invite_unknown', 'This invitation is not on the page yet.');
+  if (invite.revoked) throw new HttpError(410, 'invite_revoked', 'This invitation was withdrawn.');
+  if (invite.expiresAtMs <= tendril.now()) throw new HttpError(410, 'invite_expired', 'This invitation has expired.');
+  // The account that used it may open the page through it again
+  if (invite.uses >= invite.maxUses && !redeemed) throw new HttpError(410, 'invite_exhausted', 'This invitation was already used.');
+  const bound = inviteEmail(tendril, inviteId);
+  if (bound !== null && !emails.some(e => e.trim().toLowerCase() === bound)) {
+    throw new HttpError(403, 'invite_email_mismatch', 'This invitation was sent to another email address. Sign in with that account.');
+  }
+  return { role: invite.role, expiresAtMs: invite.expiresAtMs, branch: registers.routes.get(`invite:${inviteId}`) ?? null };
+}
+
+/**
+ * Bind a log invite to an email address (the page owner or a managing agent): the service's invite
+ * route then hands the page link only to a signed-in account with that address. It only narrows
+ * who can use the invite; the log still decides the role, uses and expiry. Returns the invite's
+ * URL on the service origin (`/invite/<page>/<inviteId>`), without the secret fragment.
+ */
+async function handleInviteEmail(tendril: Tendril, req: Request): Promise<Response> {
+  if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
+  const body = await readJson<{ inviteId?: unknown; email?: unknown }>(req, 4096);
+  const inviteId = typeof body.inviteId === 'string' && INVITE_ID_RE.test(body.inviteId) ? body.inviteId : null;
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  if (!inviteId || email.length > 254 || !EMAIL_RE.test(email)) throw new HttpError(400, 'bad_request', 'An invite id and a valid email address are required');
+  const logId = tendril.db.get<string | null>(LOG_KEY, null);
+  if (logId === null) throw new HttpError(404, 'not_found', 'This page has no log yet');
+  const invite = (await logServiceHost(tendril).service.authorityRegisters(logId)).invites.get(inviteId);
+  if (!invite || invite.revoked) throw new HttpError(404, 'invite_unknown', 'That invite is not on the page log');
+  const existing = inviteEmail(tendril, inviteId);
+  if (existing !== null && existing !== email) throw new HttpError(409, 'invite_bound', 'That invite is bound to another address');
+  tendril.db.set(`invite_email:${inviteId}`, email);
+  return json({ inviteId, email, link: `${publicBase(tendril.env)}/invite/${tendril.tid}/${inviteId}` });
+}
+
 /**
  * A granted agent's `log/page`, `log/attest` and `log/openLog` (through `/api/agent/pages/<id>/`):
  * what its page opener needs, the host's sign-in attestation for its device as account
@@ -259,6 +323,11 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
   if (rest === 'log/definition') {
     if (!agent.manage) throw new HttpError(403, 'forbidden', 'Stating the application definition needs the host:manage scope');
     return handleDefinition(tendril, req);
+  }
+  if (rest === 'log/invite-email') {
+    if (!agent.manage) throw new HttpError(403, 'forbidden', 'Email invites need the host:manage scope');
+    await requireWritesOpen(tendril.env);
+    return handleInviteEmail(tendril, req);
   }
   if (rest === 'log/assets') {
     if (!agent.publish) throw new HttpError(403, 'forbidden', 'Uploading release files needs the publication:write scope');
@@ -387,6 +456,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex,
       accountId: principal?.accountId ?? null,
       role: principal?.role ?? null,
+      // A guest who came through an invite redeems it on the log (its role), not the sign-in check
+      ...(principal?.role === 'guest' && inviteOfLink(tendril, principal.linkId) ? { invite: inviteOfLink(tendril, principal.linkId) } : {}),
       // The page's granted agents, for the owner's device to keep their log roles in step
       ...(principal?.role === 'owner' ? { agents: mirroredAgents(tendril).map(id => `${AGENT_ACCOUNT_PREFIX}${id}`), hosted: hostedLogAccounts(tendril) } : {}),
     });
@@ -408,6 +479,12 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner uploads release files here');
     await requireWritesOpen(tendril.env);
     return handleLogAssets(tendril, req);
+  }
+  if (subPath === '/invite-email') {
+    const principal = await pagePrincipal(tendril, req);
+    if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner sends email invites from the page');
+    await requireWritesOpen(tendril.env);
+    return handleInviteEmail(tendril, req);
   }
   if (subPath === '/attest') {
     if (req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });

@@ -204,9 +204,13 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  */
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
-  identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition,
+  identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail,
 } = {}) {
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
+  // Bind a log invite to an email address on the host (`admission.invite` with an email binding)
+  const inviteEmail = givenInviteEmail ?? (async body => readJson(await pageFetch(new URL('_tendril/log/invite-email', base), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })));
   const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(webSocket !== undefined ? { webSocket } : {}) });
   // Offline, the page opens from what its last open kept, and syncs once the host is back
   const retained = async () => {
@@ -265,12 +269,13 @@ export async function openLogPage({
       // Opened from the device: its state is here; the background sync catches up once online
       await app.sync().catch(() => {});
       const noop = async () => {};
-      return { app, created, joined, identity, page, offline: true, bindTopics: noop, refreshRoles: noop };
+      return { app, created, joined, identity, page, offline: true, bindTopics: noop, refreshRoles: noop, inviteEmail };
     }
     await app.sync();
     await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
-    if (!app.isMember() && page.accountId) {
+    // A guest who came through an invite redeems it on the log instead (`admission.redeem`): its role holds
+    if (!app.isMember() && page.accountId && !page.invite) {
       const attestation = attest ? await attest(identity.publicKeyHex) : await readJson(await pageFetch(new URL('_tendril/log/attest', base), {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
       }));
@@ -298,7 +303,7 @@ export async function openLogPage({
       if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);
     };
-    return { app, created, joined, identity, page, bindTopics, refreshRoles };
+    return { app, created, joined, identity, page, bindTopics, refreshRoles, inviteEmail };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;
