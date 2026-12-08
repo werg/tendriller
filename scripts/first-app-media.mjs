@@ -7,7 +7,8 @@ export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicK
   const before=await rows(),calls=(await peer.request('inference-status')).calls;
   await page.goto(new URL('#/attach/photo',page.url()).href);await expect(page.locator('#media-file')).toBeAttached();
   await page.locator('#media-file').setInputFiles({name:'reviewed-fixture.png',mimeType:'image/png',buffer:evidencePng});
-  await expect(page.locator('#media-preview')).toBeVisible();
+  try { await expect(page.locator('#media-preview')).toBeVisible(); }
+  catch (error) { throw Object.assign(Error(`The photo preview did not appear; the panel says: ${await page.locator('#media-result').textContent().catch(() => '?')}; file input disabled: ${await page.locator('#media-file').isDisabled().catch(() => '?')}`), { cause: error }); }
   assert.match(await page.locator('#media-preview').getAttribute('src'),/^blob:/u);
   assert.equal(await page.locator('#media-share').isChecked(),false);
   await page.locator('#media-analyze').click();
