@@ -17,7 +17,8 @@ import { claim, localPageUrl, requester, signInFixture, OWNER, OWNER_TOKEN, SERV
 const execute = promisify(execFile);
 const SLUG = 'notes', NOTE = 'Kept on the agent through archive, host deletion and restore';
 
-test('an archived page whose host copy was deleted is re-seeded by tendril page restore and the running agent', async ({ browser }) => {
+// Re-seeding a deleted host copy of a page log is not ported yet (docs/design/CUTOVER.md)
+test.fixme('an archived page whose host copy was deleted is re-seeded by tendril page restore and the running agent', async ({ browser }) => {
   test.setTimeout(240_000);
   const directory = await mkdtemp(join(tmpdir(), 'page-restore-')), app = join(directory, 'workspace');
   const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));

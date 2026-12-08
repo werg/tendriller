@@ -232,7 +232,7 @@ async function buildUnifiedUxBundle(): Promise<string> {
                 initialBindings: [{ domain: 'paranoid', topic: 'notes', programHash: notesProg.hash, initialState: [] }],
                 hideMetadata: true,
               });
-              pSession.authorCommand({ domain: 'paranoid', topic: 'notes', command: 'add', input: { text: 'paranoid-hidden-time' }, authorTimeMs: Date.now() });
+              await pSession.authorCommand({ domain: 'paranoid', topic: 'notes', command: 'add', input: { text: 'paranoid-hidden-time' }, authorTimeMs: Date.now() });
               const synced = await pSession.syncWithHost();
               const pulled = await api.pullAfter(genesis.logId, 'paranoid', 0);
 
@@ -322,24 +322,24 @@ async function buildUnifiedUxBundle(): Promise<string> {
             // Step A: v1 add +5 => total=15
             const f1 = signFact({ v: 1, author: actor.publicKey, authorTime: 1000, target: { kind: 'log', logId }, label: 'public', epoch: 0,
               parts: [{ kind: 'command', topic: 'ledger', command: 'add', input: { n: 5 } }] }, actor.signingSeed);
-            engine.applyBatch({ facts: [f1], authorityPosition: 1, authority: oracle, statementTimeMs: 1000, isSettled: true, height: 1 });
+            await engine.applyBatch({ facts: [f1], authorityPosition: 1, authority: oracle, statementTimeMs: 1000, isSettled: true, height: 1 });
 
             // Step B: failed atomic upgrade to hV2Bad -> MUST preserve BOTH hV1 binding AND total=15!
             const fBadUp = signFact({ v: 1, author: actor.publicKey, authorTime: 1001, target: { kind: 'log', logId }, label: 'public', epoch: 0,
               parts: [{ kind: 'upgrade', topic: 'ledger', newProgramHash: hV2Bad, migrationInput: {} }] }, actor.signingSeed);
-            const badRes = engine.applyBatch({ facts: [fBadUp], authorityPosition: 2, authority: oracle, statementTimeMs: 1001, isSettled: true, height: 2 }).outcomes[0];
+            const badRes = (await engine.applyBatch({ facts: [fBadUp], authorityPosition: 2, authority: oracle, statementTimeMs: 1001, isSettled: true, height: 2 })).outcomes[0];
             const bindingAfterBad = engine.getBinding('ledger');
             const stateAfterBad = engine.getTopicState('ledger');
 
             // Step C: valid atomic upgrade to hV2Good (+100 bonus) -> atomically switches binding & state!
             const fGoodUp = signFact({ v: 1, author: actor.publicKey, authorTime: 1002, target: { kind: 'log', logId }, label: 'public', epoch: 0,
               parts: [{ kind: 'upgrade', topic: 'ledger', newProgramHash: hV2Good, migrationInput: { bonus: 100 } }] }, actor.signingSeed);
-            const goodRes = engine.applyBatch({ facts: [fGoodUp], authorityPosition: 3, authority: oracle, statementTimeMs: 1002, isSettled: true, height: 3 }).outcomes[0];
+            const goodRes = (await engine.applyBatch({ facts: [fGoodUp], authorityPosition: 3, authority: oracle, statementTimeMs: 1002, isSettled: true, height: 3 })).outcomes[0];
 
             // Step D: subsequent add(2) executes under v2 (x10 => +20 => total=135, ops=1)
             const f2 = signFact({ v: 1, author: actor.publicKey, authorTime: 1003, target: { kind: 'log', logId }, label: 'public', epoch: 0,
               parts: [{ kind: 'command', topic: 'ledger', command: 'add', input: { n: 2 } }] }, actor.signingSeed);
-            engine.applyBatch({ facts: [f2], authorityPosition: 4, authority: oracle, statementTimeMs: 1003, isSettled: true, height: 4 });
+            await engine.applyBatch({ facts: [f2], authorityPosition: 4, authority: oracle, statementTimeMs: 1003, isSettled: true, height: 4 });
             const finalState = engine.getTopicState('ledger');
 
             // 2. Cross-log verified Prolly proof from Page A's live Worker DO + relayed Page B's live Worker DO
@@ -422,7 +422,7 @@ async function buildUnifiedUxBundle(): Promise<string> {
               hideMetadata: true,
             });
             const booted = await session.bootFromHost();
-            session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'hello-from-node-fallback-ui' }, authorTimeMs: 1_700_000_050_000 });
+            await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'hello-from-node-fallback-ui' }, authorTimeMs: 1_700_000_050_000 });
             await session.syncWithHost();
             const pulled = await api.pullAfter(genesis.logId, 'feed', 0);
             const bundle = await api.proveGroupEpoch(genesis.logId, group, 1);

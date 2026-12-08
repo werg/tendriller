@@ -188,6 +188,22 @@ Each lands green and committed; the exit test names what proves it.
   route: page data syncs through the page's log service, which settles every write (its
   `--transport` variants now check the same log sync). `FINALITY_UNSUPPORTED` is gone: open
   pages settle.
+- 2026-12-08, browser and native suites on the log. Chronolog fixes found by them: domain engines
+  apply one batch at a time (concurrent writes dropped each other), log reducers get an effect
+  identity (`ctx.effectId` refused every write: session approvals), and an agent account's
+  devices hold the `agent` word (`ctx.can('agent')` was false for everyone: agents could approve
+  their own requests, runners could not claim launches). Tunnels authorize peers from the log's
+  authority. The native supervisor suite runs over a log owner (two clients, terminal processes,
+  crash and successor, revocation and rotation, private paths, page admissions, workspace
+  socket, large reads); removed with the old owner: publication controls and their transport
+  causes, witnesses, collaboration references, derivations, `$reducers` changes, the forwarded
+  method table, CLI watch over projections, and native wire types (bigint/bytes query values).
+  Marked `fixme`/skipped until their feature is on the log (each listed below): email invites
+  and restricted branch invites (`agentic-and-multiuser-live`), Personal Home and recovery
+  (`dashboard-pages`), declared groups and encrypted publications
+  (`declared-groups-and-privacy`), source publication and published branch views
+  (`git-dx-and-branches`, `offline-branches-and-removal`), re-seeding a deleted host copy
+  (`page-restore`), passkey keyrings (`passkey-unlock`).
 
 ### Old session members on the log session
 
@@ -198,7 +214,9 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
 Not yet on the log (each is a next step, none is dropped): `admission.paranoid|ownerGrant|quarantine|keyring.*`,
 home unlock/sharing and recovery, email invites through the host's invite route, declared groups,
-forks (`forkInfo`, `enableForks`, merges), private publications,
+forks (`forkInfo`, `enableForks`, merges), private publications, source publication (`tendril source
+publish`: it reads `$keys`/`$reducers`/`$publications` and the owner's raw CAS), re-seeding a page
+whose host copy was deleted (`tendril page restore`),
 `connectedPeers` (always 0: the service is the only peer), private-label modules.
 The agent program on the log does not yet run release retention (`attachReleaseRetainer`,
 `attachPrivateReleaseKeeper`) or close signed frontiers (`attachFrontierCloser`): they come back

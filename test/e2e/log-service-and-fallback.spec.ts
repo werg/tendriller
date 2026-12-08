@@ -106,7 +106,7 @@ async function buildBrowserLogBundle(): Promise<string> {
           const bBoot = await bobS.bootFromHost();
 
           // Bob queues an offline epoch-1 edit before rotation
-          bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'bob-rewrapped' }, authorTimeMs: 1_700_000_001_000 });
+          await bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'bob-rewrapped' }, authorTimeMs: 1_700_000_001_000 });
 
           // Rotate epoch to 2
           const k2 = generateEpochKey();
@@ -123,8 +123,8 @@ async function buildBrowserLogBundle(): Promise<string> {
 
           // Alice writes at epoch 2 + public feed; Bob syncs and auto-rewraps his offline epoch-1 edit
           await aliceS.bootFromHost();
-          aliceS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'alice-e2' }, authorTimeMs: 1_700_000_002_000 });
-          aliceS.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'pub-msg' }, authorTimeMs: 1_700_000_003_000 });
+          await aliceS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'alice-e2' }, authorTimeMs: 1_700_000_002_000 });
+          await aliceS.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'pub-msg' }, authorTimeMs: 1_700_000_003_000 });
 
           await aliceS.syncWithHost();
           await bobS.syncWithHost();

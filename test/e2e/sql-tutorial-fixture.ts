@@ -108,10 +108,11 @@ export async function prepareSqlTutorial(consumer?: string) {
     }
     const { publishPage } = await load('node_modules/@tendriller/kit/publish.mjs');
     const receipt = await publishPage(context, { root: pathToFileURL(built.endsWith('/') ? built : built + '/') });
-    const peers = context.host.peers, served = await peers.publication();
-    if (!served || served.version !== receipt.version || !Number.isSafeInteger(receipt.version))
-      throw Error('Host did not retain the exact signed tutorial graph and host version mapping');
-    const publication = served, publicationVersion = served.version;
+    // Browser-first: the page has no log yet, so the host keeps a bootstrap release (a host version
+    // naming the release tree) until the first browser opens the log
+    if (!/^cas:sha256-[0-9a-f]{64}$/u.test(receipt.treeRoot ?? '') || receipt.bootstrap !== true || !Number.isSafeInteger(receipt.version))
+      throw Error('Host did not retain the exact release tree and host version mapping');
+    const publication = receipt, publicationVersion = receipt.version;
     const devicePath = context.devicePath;
     async function exists(path: string) {
       try { await access(path); return true; }

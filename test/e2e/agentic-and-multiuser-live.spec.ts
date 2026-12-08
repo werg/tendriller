@@ -136,7 +136,8 @@ test('join-code agent pairing works with the exact host-generated `--service` co
   }
 });
 
-test('multi-user on-log invite, live two-user + agent Chronolog convergence, and atomic restricted hidden branch invite', async ({ browser }) => {
+// Email invites through the host and restricted branch invites are not on the page log yet (docs/design/CUTOVER.md)
+test.fixme('multi-user on-log invite, live two-user + agent Chronolog convergence, and atomic restricted hidden branch invite', async ({ browser }) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-multiuser-live-');
   const pageIds: string[] = [];
