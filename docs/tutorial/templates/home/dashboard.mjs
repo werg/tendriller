@@ -3,6 +3,7 @@ import {openHome} from './home-session.mjs';
 import {accountGet, accountPost, pageApiUrl} from './account-api.mjs';
 import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
+import { mountCentralAccess, mountConnectedPageAccess, mountGovernance } from '@tendriller/kit/helpers/home-access';
 import { mountTeamDeviceGrantHelper } from '@tendriller/kit/helpers/team-access';
 import { createSourceRepo } from '@tendriller/core/source';
 import { openHomeRecoveryDialog } from '@tendriller/kit/helpers/home-recovery';
@@ -203,6 +204,8 @@ function buildShellMenu(origin) {
   const items = [
     { section: 'This Home' },
     { label: 'Devices & access', hint: 'Invite people, add your phone, passkeys', icon: 'devices', run: () => systemSheet.open('devices') },
+    { label: 'Access to connected pages', hint: 'Who can open each page, requests, central access', icon: 'shield', run: () => systemSheet.open('access') },
+    { label: 'Approvals for access changes', hint: 'Roles, or require several approvers', icon: 'shield', run: () => systemSheet.open('governance') },
     { label: 'Page forks & lineage', hint: 'Fork or inspect fork history', icon: 'branch', run: () => systemSheet.open('forks') },
   ];
   if (origin) {
@@ -231,7 +234,7 @@ const shell = mountAppShell(document.body, {
   menu: buildShellMenu(''),
 });
 
-const systemTitles = { devices: 'Devices & access', forks: 'Page forks & lineage', diagnostics: 'Diagnostics' };
+const systemTitles = { devices: 'Devices & access', access: 'Access to connected pages', governance: 'Approvals for access changes', forks: 'Page forks & lineage', diagnostics: 'Diagnostics' };
 const systemSheet = mountSheet({
   path: '/system',
   title: id => systemTitles[id] || 'Home settings',
@@ -245,6 +248,15 @@ const systemSheet = mountSheet({
       return () => {
         if (eagerDevicesHost.parentNode === body) body.removeChild(eagerDevicesHost);
       };
+    }
+    if (id === 'access') {
+      // Each of the account's pages, managed as the page's Home keyring (homePages.*)
+      const handle = mountConnectedPageAccess(session, { root: body, pages: connectedPages, onApprove: request => approveHomeDevice(session, request) });
+      return () => handle.close();
+    }
+    if (id === 'governance') {
+      const handle = mountGovernance(session, { root: body, organization: configuration?.homeSetup?.kind === 'organization' });
+      return () => handle.close();
     }
     if (id === 'forks') {
       const handle = mountPageForks({ root: body, session, pageUrl: configuration?.page_url || location.href, configuration });
@@ -547,8 +559,8 @@ const pageSheet = mountSheet({
       const inviteLabelIn = el('input.ds-input', { type: 'text', placeholder: 'Label (e.g. Alex, Kitchen tablet)', 'aria-label': 'Invite label' });
       const inviteEmailIn = el('input.ds-input', { type: 'email', placeholder: 'Restrict to email (optional)', 'aria-label': 'Restrict invite to email' });
       const inviteRoleSel = el('select.ds-input', { 'aria-label': 'Invite role' },
-        el('option', { value: 'guest' }, 'Guest (interactive)'),
-        el('option', { value: 'display' }, 'Display (read-only screen)'),
+        el('option', { value: 'writer' }, 'Can edit'),
+        el('option', { value: 'reader' }, 'Can read'),
       );
       const inviteOut = el('div.home-code-row', { hidden: true });
       const inviteBtn = el('button.ds-btn.secondary.sm', {
@@ -557,11 +569,15 @@ const pageSheet = mountSheet({
         onclick: async () => {
           inviteBtn.disabled = true;
           try {
-            const res = await accountPost(`./_tendril/account/t/${pid}/invite`, {
-              role: inviteRoleSel.value,
-              ...(inviteLabelIn.value.trim() ? { label: inviteLabelIn.value.trim() } : {}),
-              ...(inviteEmailIn.value.trim() ? { email: inviteEmailIn.value.trim() } : {}),
-            });
+            // A page with a log: an invite on its log, made by Home as the page's keyring, that
+            // carries the page keys (email-bound through the host when an address is given)
+            const res = item.accountPage?.summary?.log_id && session
+              ? await pageLogInvite(item, pid, { role: inviteRoleSel.value, email: inviteEmailIn.value.trim() || null })
+              : await accountPost(`./_tendril/account/t/${pid}/invite`, {
+                role: inviteRoleSel.value === 'reader' ? 'display' : 'guest',
+                ...(inviteLabelIn.value.trim() ? { label: inviteLabelIn.value.trim() } : {}),
+                ...(inviteEmailIn.value.trim() ? { email: inviteEmailIn.value.trim() } : {}),
+              });
             const link = res.open_url || res.url || '';
             inviteOut.hidden = false;
             inviteOut.replaceChildren(
@@ -1213,7 +1229,10 @@ const updatesSheet = mountSheet({
 });
 
 const connectionsSlot = el('div');
+// Central access (the host as a key courier on Home's log), mounted once Home's session is open
+const centralAccessSlot = el('div');
 unlockWrap.append(
+  centralAccessSlot,
   el('section.ds-card',
     el('div.ds-section-head',
       el('div', { style: 'display:flex;align-items:center;gap:.45rem' },
@@ -2534,14 +2553,24 @@ async function refreshTeamOverview() {
   } catch { /* offline or standalone test */ }
 }
 
-async function getPageBridge(origin, logId) {
-  if (!enrolledChildren.some(row => row.origin === origin && row.logId === logId && !row.pending)) return null;
-  const { value } = await session.query('homeAccess', {query:'entry',arguments:{origin,logId}});
-  return value && !value.pending ? { bridgeId: value.bridgeId, sourceGroup: value.sourceGroup } : null;
+/** The account's pages Home lists in its access sheet (its own pages with a log, Home aside). */
+function connectedPages() {
+  return mergedPages.filter(p => p.accountPage?.id && !p.isCurrentHome && p.accountPage.summary?.log_id)
+    .map(p => ({ id: p.accountPage.id, title: p.title, url: p.url }));
 }
 
-function requestDeviceAuthorization(request) {
-  return approveHomeDevice(session, request);
+/** An invite on a page's log from Home: its link carries the page keys; a page Home does not manage says how to invite. */
+async function pageLogInvite(item, pid, { role, email }) {
+  try {
+    const invite = await session.extensions.call('homePages.invite', [pid, { role, ...(email ? { email } : {}) }]);
+    const link = invite.link ?? Object.assign(new URL(item.url || item.accountPage?.summary?.page_url), { hash: invite.fragment }).href;
+    return { url: link, carriesKeys: invite.carriesKeys };
+  } catch (error) {
+    if (['HOME_PAGE_UNLINKED', 'HOME_PAGE_PARANOID', 'HOME_PAGE_LINK_OUTDATED', 'HOME_ACCESS_REQUIRED'].includes(error?.code)) {
+      throw Object.assign(Error(`${error.message} Or invite from the page itself: Devices & access.`), { code: error.code });
+    }
+    throw error;
+  }
 }
 
 let inboxEnsured = false;
@@ -2637,6 +2666,22 @@ function recoveryHref(reason = 'locked') {
   const origin = String(accountOverview?.serviceOrigin || configuration?.serviceOrigin || '').replace(/\/+$/u, '');
   if (!origin) return pageApiUrl(`./_tendril/recovery?reason=${encodeURIComponent(reason)}`);
   return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
+}
+
+/**
+ * An organization Home governs by roles (each manager acts alone). Once, after setup, offer to
+ * require several managers' approval instead (an M-of-N quorum on Home's log).
+ */
+function offerOrganizationApprovals() {
+  if (configuration?.homeSetup?.kind !== 'organization') return;
+  const key = `tendril:home-approvals-offer:${configuration?.page_url ?? ''}`;
+  try { if (localStorage.getItem(key)) return; } catch {}
+  const dismiss = value => { try { localStorage.setItem(key, value); } catch {} setupSlot.replaceChildren(); };
+  setupSlot.replaceChildren(el('strong', 'Who approves access changes?'),
+    el('p.ds-muted', { style: 'margin:0' }, 'Each manager can change who has access on their own. You can require several managers to approve instead, for example 2 of 3. You can change this later in Home settings.'),
+    el('div.home-bounce-actions',
+      el('button.ds-btn.sm', { type: 'button', dataset: { action: 'setup-approvals' }, onclick: () => { dismiss('opened'); systemSheet.open('governance'); } }, 'Require several approvers'),
+      el('button.ds-btn.ghost.sm', { type: 'button', onclick: () => dismiss('roles') }, 'Keep: each manager acts alone')));
 }
 
 function updateAccessSetup() {
@@ -2761,6 +2806,9 @@ try {
   void renderDirectory();
   void refreshAccountOverview();
   void refreshTeamOverview();
+  // Central access for Home itself (the host keeps Home's keys for new devices; on by default unless paranoid)
+  mountCentralAccess(session, { root: centralAccessSlot });
+  offerOrganizationApprovals();
   rollbackControl = mountRollbackControl(rollbackControlSlot, {
     session,
     configuration,
