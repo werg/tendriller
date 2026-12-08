@@ -2,7 +2,7 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
-import { configureHomeAuthority } from '@tendriller/kit/helpers/home-setup';
+import { requireHomeSetup } from '@tendriller/kit/helpers/home-setup';
 
 let opening;
 export function openHome(onRetry) {
@@ -12,7 +12,7 @@ export function openHome(onRetry) {
 
 async function attach(onRetry) {
   const configuration = await loadPublicConfiguration({url:new URL('./configuration.json', import.meta.url)});
-  await configureHomeAuthority(configuration);
+  requireHomeSetup(configuration);
   const profileId = browserProfileId(configuration.applicationId);
   const pageStorage = openPageStorage({profileId});
   const {session} = await openBrowserOwner({

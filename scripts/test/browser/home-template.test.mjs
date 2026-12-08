@@ -47,13 +47,6 @@ async function buildMockedHomeBundle() {
     export async function openBrowserOwner() {
       const session = {
         logId: 'd'.repeat(64),
-        authority: { query: async input => {
-          if (input.kind !== 'controllers') return null;
-          if (window.__HOLD_AUTHORITY__) await new Promise(resolve => {
-            window.__TEST_HOME__.releaseAuthority = () => { window.__HOLD_AUTHORITY__ = false; resolve(); };
-          });
-          return {epoch:'root',controllers:['a'.repeat(3904)],threshold:1};
-        } },
         onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         onStatus(fn) { fn({ extensions: { history: 'current' }, pendingOperations: 0 }); return () => {}; },
         groups: {
@@ -307,7 +300,6 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
   ]) {
     const context = await browser.newContext({ viewport, colorScheme });
     const page = await context.newPage();
-    await page.addInitScript(() => { window.__HOLD_AUTHORITY__ = true; });
     const errors = [];
     page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
     page.on('pageerror', err => errors.push(err.message));
@@ -316,8 +308,6 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.waitForSelector('text=Project Roadmap', {timeout: 5000});
-    assert.equal(await page.evaluate(() => typeof window.__TEST_HOME__.releaseAuthority), 'function', `${label}: access panel is still waiting while pages are usable`);
-    await page.evaluate(() => window.__TEST_HOME__.releaseAuthority());
 
     const pageIcon = page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon img');
     assert.equal(await pageIcon.getAttribute('src'), new URL('/_tendril/icon-blob/roadmap/authored', iconServiceOrigin).href, `${label}: icon uses service origin, not Home path`);
@@ -325,7 +315,6 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     assert.equal(await pageIcon.evaluate(img => img.naturalWidth), 64, `${label}: published image renders`);
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForSelector('text=Project Roadmap', {timeout: 5000});
-    await page.evaluate(() => window.__TEST_HOME__.releaseAuthority());
     await pageIcon.evaluate(img => img.decode());
     assert.equal(await pageIcon.evaluate(img => img.naturalWidth), 64, `${label}: image survives reload`);
 
@@ -333,18 +322,15 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     assert.equal(overflow, false, `${label}: no horizontal overflow`);
 
     await page.evaluate(()=>{location.hash='#/system/devices';});
-    await page.getByRole('heading',{name:'Access to connected pages',exact:true}).waitFor();
-    assert.equal(await page.getByRole('button',{name:'Open authority',exact:true}).count(),0,'membership and connected access share one screen');
+    await page.getByRole('heading',{name:'Devices & access',exact:true}).waitFor();
+    assert.equal(await page.getByRole('heading',{name:'Access to connected pages',exact:true}).count(),0,'Home governance is the page log\'s roles: no controller panel');
     assert.equal(await page.getByRole('button',{name:'Set up Home recovery',exact:true}).isVisible(),true,'Home offers full recovery even without passkey support');
     assert.equal(await page.locator('.passkey-unlock').getAttribute('data-passkey'),'home-recovery','Home uses its full-management recovery flow');
     assert.equal(await page.getByText('Open this page instantly on new devices',{exact:true}).count(),0,'Home does not offer a parallel page-only passkey flow');
-    assert.equal(await page.getByLabel('Import an access request').isVisible(),false,'routine access does not require JSON');
     await page.locator('dialog[open]').evaluate(async node=>{await Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{})));});
     if(process.env.UX_SCREENSHOT_DIR) await page.screenshot({path:join(process.env.UX_SCREENSHOT_DIR,`home-access-${label}.png`)});
-    await page.getByRole('heading',{name:'Access to connected pages',exact:true}).scrollIntoViewIfNeeded();
-    if(process.env.UX_SCREENSHOT_DIR) await page.screenshot({path:join(process.env.UX_SCREENSHOT_DIR,`home-requests-${label}.png`)});
     await page.evaluate(()=>{location.hash='';});
-    await page.getByRole('heading',{name:'Access to connected pages',exact:true}).waitFor({state:'hidden'});
+    await page.getByRole('heading',{name:'Devices & access',exact:true}).waitFor({state:'hidden'});
 
     if (label === 'desktop-light') {
       assert.equal(await page.getByText('Cloud Steward').count(), 0, 'Home offers no cloud steward');
