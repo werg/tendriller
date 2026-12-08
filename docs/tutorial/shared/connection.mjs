@@ -1,4 +1,5 @@
 // Optional presentation controller for local owner opening, not a peer or history-admission authoring gate.
+import { pageHome, requestHomeUnlock } from '@tendriller/core/home-link';
 const codeOf = error => String(error?.code ?? error?.message ?? error?.name ?? 'OPEN_FAILED');
 
 export function describeConnectionError(error, { appName = 'this app' } = {}) {
@@ -52,9 +53,11 @@ function describeAccess(status, admission) {
     return {phase:'key-required', admissionPhase:phase, title:'Waiting for device access', detail: detail + waitingProgress(status, admission)};
   }
   if (phase === 'waiting-approval') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for approval', detail: 'This page uses paranoid mode. An administrator must approve this browser in Devices and access on an admitted device.' + waitingProgress(status, admission) };
+  if (phase === 'waiting-keys' && admission.homeUnlock) return { phase: 'key-required', admissionPhase: phase, homeUnlock: true, title: 'Open this page with your Home', detail: 'This browser is signed in to your account. Your Home holds this page’s key and opens it here, even when no other device is online.' };
   if (phase === 'waiting-keys') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for page keys', detail: 'This browser was approved. Keep an admitted device or agent that holds the key online so it can share the key.' + waitingProgress(status, admission) };
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
-  if ((!phase || phase === 'admitted') && (status?.keyState === 'missing-keys' || status?.phase === 'awaiting-keys' || status?.keyState === 'pending-unseal')) {
+  if ((!phase || phase === 'admitted') && (admission?.waitingForKeys === true || status?.keyState === 'missing-keys' || status?.phase === 'awaiting-keys' || status?.keyState === 'pending-unseal')) {
+    if (admission?.homeUnlock) return { phase: 'key-required', admissionPhase: 'waiting-keys', homeUnlock: true, title: 'Open this page with your Home', detail: 'This browser is signed in to your account. Your Home holds this page’s key and opens it here, even when no other device is online.' };
     return { phase: 'key-required', admissionPhase: 'waiting-keys', title: 'Waiting for page keys', detail: (admission?.passkeyUnlock
       ? 'This browser is admitted. Open Devices and access to open the page with your passkey now, or keep an admitted device or agent online.'
       : 'This browser is admitted. Keep an admitted device or agent that holds the latest page key online.') + waitingProgress(status, admission) };
@@ -103,7 +106,25 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
         const session = connected?.session ?? connected;
         let lastStatus = session?.status, admission = null;
         let awaitingAdmission = typeof session?.extensions?.call === 'function';
-        const render = () => { if (!awaitingAdmission) emit(describeAdmissionStatus(lastStatus, admission)); };
+        // A page linked to the owner's Home: one click opens it through Home (a pop-up, so on a click)
+        let home, homeAsk, homeError = null;
+        const openWithHome = async () => {
+          home ??= await pageHome(configuration).catch(() => null);
+          if (!home) { homeError = 'Open your Home on this device first, then try again.'; render(); return; }
+          homeAsk?.close();
+          homeAsk = requestHomeUnlock(session, home.homeUrl, { pageId: home.pageId, onState: phase => {
+            homeError = null;
+            emit({ ...describeAdmissionStatus(lastStatus, admission), detail: { opening: 'Opening your Home…', 'waiting-approval': 'Confirm in the Home window.', checking: 'Opening the page keys…' }[phase] ?? state.detail });
+          } });
+          try { await homeAsk.ready; homeError = null; } catch (error) { homeError = error?.message || 'Home could not open this page.'; render(); } finally { homeAsk = null; }
+        };
+        const render = () => {
+          if (awaitingAdmission) return;
+          const described = describeAdmissionStatus(lastStatus, admission);
+          if (!described.homeUnlock) return emit(described);
+          if (home === undefined) void pageHome(configuration).then(value => { home = value; }, () => {});
+          emit({ ...described, ...(homeError ? { detail: homeError } : {}), action: { label: 'Open with Home', run: openWithHome } });
+        };
         stopStatus(); stopAdmission();
         stopStatus = session?.onStatus?.(status => { lastStatus = status; render(); }) ?? (() => {});
         stopAdmission = observeAdmission(session, next => {

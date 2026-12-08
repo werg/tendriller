@@ -465,7 +465,17 @@ function renderCount() {
   // Machine-readable for test and chaos harnesses; people read the subtitle.
   Object.assign($('#count').dataset, { sync: sync.kind, snapshot: lastSnapshot.revision?.digest?.slice(0, 12) ?? '', current: String(!stale) });
 }
+// Admitted, but this device holds no key for the notebook yet: its notes cannot be read here yet
+const waitingForKeys = () => admissionState?.waitingForKeys === true;
 function renderEmpty() {
+  if (waitingForKeys()) {
+    notesBox.hidden = true; emptyBox.hidden = false; emptyBox.dataset.state = 'waiting-keys';
+    emptyBox.replaceChildren(emptyState({ icon: '🔑', title: admissionState.homeUnlock ? 'Open this notebook with your Home' : 'Waiting for this notebook’s key',
+      body: admissionState.homeUnlock ? 'Your Home holds its key and opens it on this device, even when no other device is on.'
+        : 'Another device or your agent shares the key once it is online. Your notes appear then.',
+      action: { label: admissionState.homeUnlock ? 'Open with Home' : 'Devices & access', icon: 'key', run: () => system.open('devices') } }));
+    return;
+  }
   const effectiveHistory = history === 'current' && awaitingCurrentSnapshot ? 'catching-up' : history;
   const zero = zeroRecordState(effectiveHistory, { empty: 'Your notebook is empty' });
   const none = hasSnapshot && notes.length === 0;
@@ -495,7 +505,7 @@ function renderConnection() {
   else if (retryNotice) { text = retryNotice; tone = 'warn'; }
   else if (submission.snapshot.admissionPhase === 'checking') { text = 'Checking this device’s access…'; tone = 'info'; }
   else if (submission.snapshot.readOnly) { text = 'You can read this notebook, but not edit it.'; tone = 'info'; }
-  else if (lastStatus && (!lastStatus.canAuthor || lastStatus.phase === 'awaiting-keys' || (admissionState && admissionState.phase !== 'admitted'))) {
+  else if (lastStatus && (!lastStatus.canAuthor || lastStatus.phase === 'awaiting-keys' || waitingForKeys() || (admissionState && admissionState.phase !== 'admitted'))) {
     needsAccess = true; tone = 'warn';
     const access = describeAdmissionStatus(lastStatus, admissionState);
     text = access.phase === 'key-required' ? access.detail : 'This browser cannot write to the notebook yet. Check Devices and access.';
@@ -503,7 +513,7 @@ function renderConnection() {
   connectionStatus.textContent = text;
   // Machine-readable for test and chaos harnesses: who may write, peers, database phase.
   Object.assign(connectionStatus.dataset, {
-    ready: openError || !lastStatus || lastStatus.phase === 'awaiting-keys' || (submission.snapshot.admissionPhase && submission.snapshot.admissionPhase !== 'admitted') ? '' : submission.snapshot.readOnly ? 'read' : lastStatus.canAuthor ? 'author' : '',
+    ready: openError || !lastStatus || lastStatus.phase === 'awaiting-keys' || waitingForKeys() || (submission.snapshot.admissionPhase && submission.snapshot.admissionPhase !== 'admitted') ? '' : submission.snapshot.readOnly ? 'read' : lastStatus.canAuthor ? 'author' : '',
     peers: String(lastStatus?.connectedPeers ?? 0), database: String(lastStatus?.database ?? '') });
   connectionBanner.hidden = !tone; connectionBanner.dataset.tone = tone ?? '';
   accessButton.hidden = !needsAccess; reconnect.hidden = !openError;
@@ -554,9 +564,11 @@ async function connect() {
     });
     stopAdmission?.();
     stopAdmission = observeAdmission(session, next => {
+      const wasWaiting = waitingForKeys();
       admissionState = next;
       submission.admission(next);
       renderConnection();
+      if (wasWaiting !== waitingForKeys()) renderEmpty();
     }, () => { submission.admission(null); renderConnection(); });
 
     window.tendril.application.install(createApplicationBackend(session));

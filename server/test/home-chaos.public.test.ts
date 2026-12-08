@@ -335,6 +335,41 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     expect((await getAccountHomes(env, owner.accountId)).account).toBeNull();
   });
 
+  it('H8: Home publishes its inbox key; a page\'s agent sees it and stores the page\'s Home seal, which anyone may fetch as ciphertext', async () => {
+    const owner = await createAccountSession('home-inbox@example.test', 'gh-inbox-1');
+    const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Inbox Home', mode: 'stay' });
+    const { pageCookie, pageOrigin } = await openOwnerPageSession(owner.cookie, home.open_url);
+    const api = pageOrigin + '/_tendril/account/home-inbox';
+    const headers = { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' };
+    expect(await (await req(api, { headers })).json()).toEqual({ wrapKeyHex: null });
+    expect((await req(api, { method: 'PUT', headers, body: JSON.stringify({ wrapKeyHex: 'ab'.repeat(32) }) })).status).toBe(400);
+    expect((await req(api, { method: 'PUT', headers: { ...headers, Origin: 'https://evil.example.test' }, body: JSON.stringify({ wrapKeyHex: testWrapKey() }) })).status).toBe(403);
+    const inbox = testWrapKey();
+    const put = await req(api, { method: 'PUT', headers, body: JSON.stringify({ wrapKeyHex: inbox }) });
+    expect(put.status, await put.clone().text()).toBe(200);
+    expect(await (await req(api, { headers })).json()).toEqual({ wrapKeyHex: inbox });
+
+    // A page of the account, run by its agent: the agent sees Home's inbox key and stores the seal
+    const agent = await createClaimedAgent(owner.accountId, 'inbox-bot');
+    const page = await (await agentReq(agent.token, 'POST', '/api/agent/pages', { name: 'Linked notes' })).json() as { id: string };
+    await inDO(page.id, t => { t.db.set('owner_account', owner.accountId); });
+    const info = await (await agentReq(agent.token, 'GET', `/api/agent/pages/${page.id}/log/page`)).json() as { homeInbox?: string | null };
+    expect(info.homeInbox).toBe(inbox);
+    const seal = { keyring: 'cd'.repeat(1952), inbox: 'ef'.repeat(32), box: { v: 1, alg: 'ML-KEM-768/HKDF-SHA256/AES-256-GCM', enc: '00'.repeat(1088), ct: 'AAAAAAAAAAAAAAAAAAAAAA' } };
+    expect((await agentReq(agent.token, 'PUT', `/api/agent/pages/${page.id}/log/home-seal`, { ...seal, keyring: 'zz' })).status).toBe(400);
+    const stored = await agentReq(agent.token, 'PUT', `/api/agent/pages/${page.id}/log/home-seal`, seal);
+    expect(stored.status, await stored.clone().text()).toBe(200);
+    expect(await (await agentReq(agent.token, 'GET', `/api/agent/pages/${page.id}/log/home-seal`)).json()).toEqual({ seal });
+    // Home fetches it from its own origin with no credentials
+    const pageUrl = await inDO(page.id, t => t.barePageUrl());
+    const fetched = await req(new URL('_tendril/log/home-seal', pageUrl).href, { anonymous: true, headers: { Origin: pageOrigin } });
+    expect(fetched.status, await fetched.clone().text()).toBe(200);
+    expect(fetched.headers.get('Access-Control-Allow-Origin')).toBe(pageOrigin);
+    expect(await fetched.json()).toEqual({ seal });
+    // Nobody but the page's owner or agent stores it
+    expect((await req(new URL('_tendril/log/home-seal', pageUrl).href, { anonymous: true, method: 'PUT', headers: { Origin: new URL(pageUrl).origin, 'Content-Type': 'application/json' }, body: JSON.stringify(seal) })).status).toBeGreaterThanOrEqual(400);
+  });
+
   it('H7: Home shell queues concurrent enrollments, accepts only owner-signed authority genesis, and preserves pointer CAS', async () => {
     const owner = await createAccountSession('home-steward-chaos@example.test', 'gh-sc-1');
     const intruder = await createAccountSession('home-steward-intruder@example.test', 'gh-sc-2');

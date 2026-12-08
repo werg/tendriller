@@ -55,20 +55,33 @@ with keyrings: members admitted under `keyring:<scope>` whose keys derive from a
 (`contract/keyring.mjs`), sealed every key of the page like any member and holding the page's
 owner-only declared groups.
 
-- **Linking a page** (`keyring:home`): an administrator's tab of a private page offers **Connect
-  to Home** and opens Home in a pop-up. The host confirms the page is the account's, at that origin,
+- **Linking a page, automatically** (`keyring:home`): Home keeps an inbox key in its `access`
+  group (an ML-KEM-768 key pair; `homeInbox.ensure` publishes its public half to the account at
+  first setup, `_tendril/account/home-inbox`). The host names it to a private page's owner and
+  agents (`homeInbox` in `_tendril/log/page`). Whoever administers the page and holds its keys (the
+  agent that created it, or the owner's browser) makes the page's keyring secret, seals it to the
+  inbox key for the host to keep (`_tendril/log/home-seal`, public ciphertext), and admits the
+  keyring it derives (`session/log-home-keyring.mjs`). Home need not be open, and nobody clicks.
+- **Linking a page by hand**: when Home has no inbox key yet, an administrator's tab of a private
+  page offers **Connect to Home** and opens Home in a pop-up. The host confirms the page is the account's, at that origin,
   with that log. Home makes a secret for the page log, keeps it with the page's origin in its
   encrypted `access` group (the owner accounts and the recovery code; `agents: false`), and posts it
   to that exact origin after the page confirms the request; the page's Worker enrolls the keyring.
 - **Opening a linked page**: a device of the account that joined the page but holds no key yet
   chooses **Open via Home**. Home posts the page's secret only to the origin it linked for that page
-  log, and the device opens the keys sealed to the keyring (`admission.keyring.unlock`).
+  log, and the device opens the keys sealed to the keyring (`admission.keyring.unlock`). For a
+  page linked automatically, Home first confirms with the host that the page is the account's at
+  that origin and log, fetches its seal, opens it with the inbox key, checks the keyring it derives,
+  and keeps the secret in its `access` group. On a new device Home opens itself first (the
+  account's copy at once, else a passkey or the recovery code).
 - **Recovering Home** (`keyring:recovery`): see [Passkey unlock](PASSKEY_UNLOCK.md#home-authorization-and-encrypted-key-access).
 
 Consequences: the secret opens only its page; anyone holding Home's access keys (the owner's
 devices, the recovery code, and the host if recovery is kept with the account) can open every
-linked page. Agents never hold Home's access group, so `tendril home link` sends agents to the
-browser. Removing the page's `keyring:home` member rotates its keys and ends the link; removing
+linked page. Agents never hold Home's access group: they link the pages they create through the
+inbox key, and `tendril home link` sends them to the browser otherwise. The host could hand a
+creator a key of its own instead of Home's inbox key; in the default mode the host already vouches
+for the account's devices, so this adds no trust in it. Removing the page's `keyring:home` member rotates its keys and ends the link; removing
 Home's bookmark does not. Paranoid pages have no keyrings and cannot be linked.
 
 ## Proof-backed projections

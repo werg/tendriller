@@ -69,11 +69,28 @@ function askHome(win, { homeUrl, purpose, logId, pageId, onSecret, onState = () 
   return { ready, close() { try { popup.close(); } catch {} finish(Object.assign(Error('Cancelled.'), { code: 'HOME_CANCELLED' })); } };
 }
 
-/** Ask Home to open this page on this device (it waits for keys; the page is linked to Home). */
-export function requestHomeUnlock(session, homeUrl, { onState, win = globalThis } = {}) {
+/**
+ * The owner's Home for this page (`{ homeUrl, pageId }`), as the host names it to the page's
+ * signed-in owner once Home is set up, or null.
+ */
+export async function pageHome(configuration, win = globalThis) {
+  if (!configuration?.page_url) return null;
+  const pageBase = win.tendril?.identity?.base || new URL(configuration.page_url, win.location.href).pathname;
+  const endpoint = new URL('_tendril/home-connection', new URL(pageBase.replace(/\/?$/u, '/'), win.location.origin));
+  if (endpoint.origin !== win.location.origin) return null;
+  const response = await win.fetch(endpoint, { credentials: 'same-origin', cache: 'no-store' });
+  const home = response.ok ? await response.json() : null;
+  return home?.homeUrl ? home : null;
+}
+
+/**
+ * Ask Home to open this page on this device (it waits for keys; the page is linked to Home).
+ * `pageId`: this page's id, which Home checks with the host for a page linked while Home was closed.
+ */
+export function requestHomeUnlock(session, homeUrl, { onState, pageId, win = globalThis } = {}) {
   const asked = (async () => {
     const state = await session.extensions.call('admission.state', []);
-    return askHome(win, { homeUrl, purpose: 'unlock', logId: state.logId, onState,
+    return askHome(win, { homeUrl, purpose: 'unlock', logId: state.logId, pageId, onState,
       onSecret: secret => session.extensions.call('admission.keyring.unlock', [secret]) });
   })();
   let current;
@@ -87,9 +104,6 @@ export function requestHomeUnlock(session, homeUrl, { onState, win = globalThis 
 export function offerHomeConnection(session, configuration, win = globalThis) {
   const doc = win.document;
   if (!doc?.body || !configuration?.page_url || configuration.homeSetup || !session.extensions?.subscribe) return;
-  const pageBase = win.tendril?.identity?.base || new URL(configuration.page_url, win.location.href).pathname;
-  const endpoint = new URL('_tendril/home-connection', new URL(pageBase.replace(/\/?$/u, '/'), win.location.origin));
-  if (endpoint.origin !== win.location.origin) return;
   let panel, attempted = false, disposed = false, connected = false, asking = null, state;
   const key = () => `tendril:home-offer:${state.logId}`;
   const savedChoice = () => { try { return win.localStorage.getItem(key()); } catch { return null; } };
@@ -102,8 +116,7 @@ export function offerHomeConnection(session, configuration, win = globalThis) {
     }
     if (attempted || panel || win.navigator?.onLine === false || savedChoice() === 'dismissed') return;
     attempted = true;
-    const response = await win.fetch(endpoint, { credentials: 'same-origin' });
-    const offer = response.ok && await response.json();
+    const offer = await pageHome(configuration, win);
     if (!offer || disposed || !state?.canConnectHome || state.homeSharing) return;
     const button = doc.createElement('button'), dismiss = doc.createElement('button'), status = doc.createElement('span');
     button.type = dismiss.type = 'button';

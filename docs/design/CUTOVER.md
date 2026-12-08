@@ -222,6 +222,14 @@ Each lands green and committed; the exit test names what proves it.
   via Home"). The receive bridges, evidence exchange, controller grants and the dashboard's
   responders are removed, and `tendril home link|rotate` sends agents to the browser (agents never
   hold Home's access group).
+- 2026-12-08, Home as every private page's keyring (`docs/design/HOME_KEYRING.md`): Home publishes
+  an inbox key (`homeInbox.ensure`, `_tendril/account/home-inbox`, migration 0025); a private page's
+  administrator that holds its keys (the creating agent or the owner's browser) seals the page's
+  `keyring:home` secret to it (`_tendril/log/home-seal`) and admits the keyring, with Home closed;
+  Home opens the seal when a new device asks. A new device's page says it waits for its key and
+  offers **Open with Home**; the Home pop-up opens Home itself first. Chronolog adds
+  `member_wrap_key` (an admitter states an offline member's wrap key). Invite-carried keys are not
+  done.
 - 2026-12-08, page forks on the log as independent copies (`session/log-forks.mjs`). The source
   device captures each topic it can read (JSON state as is; a SQLite topic as its schema and rows;
   topics of groups it does not hold start empty; attachments are refused), seals it to the target

@@ -43,6 +43,7 @@ function agentPageRoutes(context) {
     attest: deviceHex => host.request('/log/attest', { method: 'POST', body: { deviceHex } }),
     stateDefinition: body => host.request('/log/definition', { method: 'PUT', body }),
     inviteEmail: body => host.request('/log/invite-email', { method: 'POST', body }),
+    homeSeal: async body => body === undefined ? (await host.request('/log/home-seal')).seal ?? null : (await host.request('/log/home-seal', { method: 'PUT', body }), null),
     async openLog(param) {
       const response = await host.fetch(`${host.base}/log/openLog`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]),

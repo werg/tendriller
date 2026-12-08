@@ -7,11 +7,25 @@
 // is online. The code may also be kept by the account (sealed by the host, opened only to a device
 // of the account on Home's log) or by a passkey (sealed with the passkey's PRF output); both
 // copies belong to one enrollment, the keyring's key hash, so a new code retires them.
-import { bytesToHex, createLogIdentity, hexToBytes } from '@chronolog/peer-session';
+import { bytesToHex, createLogIdentity, createWrapKeyPair, hexToBytes } from '@chronolog/peer-session';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { deriveKeyringSeeds, recoveryEnrollmentId } from '../contract/keyring.mjs';
+import { openHomeSeal } from './log-home-keyring.mjs';
 
 const RECOVERY_ACCOUNT = 'keyring:recovery';
+/**
+ * Home's inbox key is kept as a reserved entry of its access directory (`homeAccess`): its "secret"
+ * is the inbox seed. Its log id is SHA-256("tendriller/home-inbox/v1"); no page log has it.
+ */
+export const HOME_INBOX_ENTRY = '9fcf7afba0ae29a3735ac9174a11e58eced830845a2d4fcd804cebf4bf01960e';
+export const HOME_INBOX_PAGE = 'home-inbox';
+/** The inbox key pair a 32-byte inbox seed derives; the caller zeroes `privateKey`. */
+async function inboxKeyPair(seedHex) {
+  const material = await crypto.subtle.importKey('raw', hexToBytes(seedHex), 'HKDF', false, ['deriveBits']);
+  const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0),
+    info: new TextEncoder().encode('tendriller/home-inbox/v1/ML-KEM-768') }, material, 512));
+  try { return await createWrapKeyPair(seed); } finally { seed.fill(0); }
+}
 const HEX64 = /^[0-9a-f]{64}$/u;
 const refused = (code, message) => Object.assign(new Error(message), { code });
 
@@ -44,7 +58,7 @@ async function passkeyCipher(prf, logId, enrollment) {
  * opens the account's copy); `backup(input?)` reads (no input) or changes the account's recovery
  * copies (`_tendril/account/recovery-backup`).
  */
-export function homeExtensions(app, { identity, backup }) {
+export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null }) {
   /** The active recovery keyring on the log, if any: its key and enrollment id. */
   const active = async () => {
     const found = app.members().filter(m => m.accountId === RECOVERY_ACCOUNT).at(-1);
@@ -106,6 +120,24 @@ export function homeExtensions(app, { identity, backup }) {
     const group = app.groupOfTopic('homeAccess');
     if (group === null || !app.holdsGroup(group) || !app.can('admin')) throw refused('HOME_ACCESS_REQUIRED', 'Open Home on a device that holds its access keys to link or open pages.');
   };
+  /** Home's inbox key pair: made once (kept in the access directory), its public half published to the account. */
+  async function inbox({ publish = false } = {}) {
+    accessHolder();
+    let entry = links()[HOME_INBOX_ENTRY];
+    if (!entry) {
+      const origin = new URL(globalThis.location?.href ?? 'https://localhost').origin;
+      const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin, pageId: HOME_INBOX_PAGE, secret } })).finalized();
+      entry = links()[HOME_INBOX_ENTRY];
+      if (!entry) throw refused('HOME_INBOX_UNAVAILABLE', 'Home could not keep its inbox key.');
+    }
+    const pair = await inboxKeyPair(entry.secret);
+    if (publish && inboxRoute) {
+      const published = await inboxRoute().catch(() => null);
+      if (published?.wrapKeyHex !== pair.publicKey) await inboxRoute({ wrapKeyHex: pair.publicKey });
+    }
+    return pair;
+  }
   const removeRecoveryKeyrings = async (except = null) => {
     for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) await app.removeMember(m.principalHex);
   };
@@ -159,12 +191,36 @@ export function homeExtensions(app, { identity, backup }) {
         }
         return { secret };
       },
-      /** The secret Home keeps for a page log, only for the origin it was linked at. */
-      'homeLink.secret': async ({ logId, origin }) => {
+      /**
+       * The secret Home keeps for a page log, only for the origin it was linked at. A page its
+       * administrator linked while Home was closed has a `seal` (its secret sealed to Home's inbox
+       * key, `_tendril/log/home-seal`): Home opens it and keeps the secret for later devices.
+       */
+      'homeLink.secret': async ({ logId, origin, pageId = null, seal = null }) => {
         accessHolder();
+        if (logId === HOME_INBOX_ENTRY) throw refused('HOME_LINK_UNKNOWN', 'This page is not linked to your Home.');
         const entry = links()[logId];
-        if (!entry || entry.origin !== origin) throw refused('HOME_LINK_UNKNOWN', 'This page is not linked to your Home. Connect it from the page first.');
-        return { secret: entry.secret, pageId: entry.pageId };
+        if (entry && entry.origin === origin && !seal) return { secret: entry.secret, pageId: entry.pageId };
+        if (!seal || typeof pageId !== 'string') {
+          throw refused('HOME_LINK_UNKNOWN', entry ? 'This page is linked to your Home at another address.' : 'This page is not linked to your Home yet. Open it once on a device that can manage it.');
+        }
+        const pair = await inbox();
+        let bytes;
+        try { bytes = await openHomeSeal({ logId, seal, inbox: pair }); } finally { pair.privateKey.fill(0); }
+        try {
+          const secret = bytesToHex(bytes);
+          if (entry?.secret !== secret || entry.origin !== origin || entry.pageId !== pageId) {
+            await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).finalized();
+          }
+          return { secret, pageId };
+        } finally { bytes.fill(0); }
+      },
+      /** Make (once) and publish Home's inbox key, so the account's private pages link to Home on their own. */
+      'homeInbox.ensure': async () => {
+        if (!app.can('admin') || app.admissionMode === 'approval') return { inbox: null };
+        const pair = await inbox({ publish: true });
+        pair.privateKey.fill(0);
+        return { inbox: pair.publicKey };
       },
       'homeLink.unlink': async logId => {
         accessHolder();
@@ -184,8 +240,20 @@ export function homeExtensions(app, { identity, backup }) {
     access: {
       'homeRecovery.methods': 'read', 'homeRecovery.open': 'read', 'homeRecovery.openHosted': 'read', 'homeRecovery.openPasskey': 'read',
       'homeRecovery.enable': 'write', 'homeRecovery.saveMethod': 'write', 'homeRecovery.removeHosted': 'write', 'homeRecovery.disable': 'write',
-      'homeLink.prepare': 'write', 'homeLink.secret': 'write', 'homeLink.unlink': 'write',
+      'homeLink.prepare': 'write', 'homeLink.secret': 'write', 'homeLink.unlink': 'write', 'homeInbox.ensure': 'write',
     },
+  };
+}
+
+/** Home's inbox key at the account (`_tendril/account/home-inbox`): read it (no input) or publish `{ wrapKeyHex }`. */
+export function homeInboxRoute(base, fetcher = globalThis.fetch) {
+  return async input => {
+    const response = await fetcher(new URL('_tendril/account/home-inbox', base), input
+      ? { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
+      : { credentials: 'same-origin', cache: 'no-store' });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(Error(data?.error?.message || `Home's inbox key failed (${response.status})`), { code: data?.error?.code ?? 'home_inbox' });
+    return data;
   };
 }
 

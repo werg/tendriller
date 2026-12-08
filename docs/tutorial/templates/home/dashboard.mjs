@@ -2744,6 +2744,7 @@ function requestDeviceAuthorization(request) {
   return approveHomeDevice(session, request);
 }
 
+let inboxEnsured = false;
 let directoryRead;
 let directoryChanged = false;
 function renderDirectory() {
@@ -2762,15 +2763,23 @@ function renderDirectory() {
 async function readDirectory() {
   if (!session) return;
   try {
+    let holdsAccess = false;
     const [{value}, entries] = await Promise.all([
       session.query('directory', {}),
       (async () => {
         const visibility = await session.groups?.visibility?.('homeAccess').catch(() => null);
+        holdsAccess = Boolean(visibility?.canRead && !visibility.everyone);
         // No access rows yet (the group's topic has no state) is an empty list
-        return visibility?.canRead && !visibility.everyone ? ((await session.query('homeAccess', {query:'list',arguments:{}}))?.value ?? []) : [];
+        return holdsAccess ? ((await session.query('homeAccess', {query:'list',arguments:{}}))?.value ?? []) : [];
       })(),
     ]);
-    enrolledChildren = entries;
+    // Home's own inbox key is kept in the same directory; it is not a page
+    enrolledChildren = entries.filter(row => row.pageId !== 'home-inbox');
+    if (holdsAccess && !inboxEnsured && session.extensions?.call) {
+      // Publish Home's inbox key, so the account's private pages link to Home on their own
+      inboxEnsured = true;
+      void session.extensions.call('homeInbox.ensure', []).catch(error => { inboxEnsured = false; console.warn('Home inbox key', error); });
+    }
     const active = new Set(entries.filter(row => !row.pending).map(row => row.origin + '/' + row.logId));
     cachedLinks = (value?.links ?? []).map(item => ({...item,
       log_id:active.has(item.origin + '/' + item.log_id) ? item.log_id : '',
