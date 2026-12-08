@@ -116,8 +116,11 @@ export declare function readPublicSourceTree(cas: ApplicationSession['cas'], tre
 export interface SourceRepo {
   readonly privateLog: boolean;
   isPrivateLog(): Promise<boolean>;
+  /** The session's public CAS; null on a page log once known (its content goes through the log). */
   readonly cas: Pick<ApplicationSession['cas'], 'put' | 'get' | 'has'> | null;
-  /** Bind the `source` topic (an administrator's `$reducers` update); writes call it first. Reads of an unbound page return an empty repository. */
+  /** The CAS a build is recorded in for a derivation; null on a page log, whose releases name none. */
+  buildCas(): Promise<Pick<ApplicationSession['cas'], 'put' | 'get' | 'has'> | null>;
+  /** Bind the `source` topic (on a page log: the page owner's `source.init`, needing `bind`); writes call it first. Reads of an unbound page return an empty repository. */
   init(options?: { readonly operationId?: string }): Promise<{ readonly topic: string; readonly bound: true; readonly created: boolean; readonly opId?: string }>;
   initialized(): boolean;
   isInitialized(): Promise<boolean>;
@@ -130,11 +133,11 @@ export interface SourceRepo {
     readonly params?: Readonly<Record<string, JsonValue>>;
     /** Further named public inputs (`deps`, `lock`). */
     readonly inputs?: Readonly<Record<string, string>>;
-  }): Promise<{ readonly commitSha: string; readonly treeHash: string; readonly derivation: string; readonly verifiable: boolean }>;
+  }): Promise<{ readonly commitSha: string; readonly treeHash: string; readonly derivation: string | null; readonly verifiable: boolean }>;
   /** The served release's provenance against `ref` (or `branch`): `drift` is true when its source tree is not `ref`'s (null when unknown, with `reason`). */
   publication(options?: { readonly ref?: string; readonly branch?: string }): Promise<SourcePublication>;
   /** List published branches & policies from `$publications` together with source branch heads. */
-  branches(): Promise<{ readonly defaultBranch: string; readonly routes: Readonly<Record<string, string>>; readonly branches: readonly { readonly name: string; readonly sourceSha: string | null; readonly published: { readonly revision: number; readonly opId: string; readonly timestampMs: number; readonly derivation: string | null; readonly treeRoot: string | null } | null; readonly policy: Record<string, unknown> | null }[] }>;
+  branches(): Promise<{ readonly defaultBranch: string; readonly routes: Readonly<Record<string, string>>; readonly branches: readonly { readonly name: string; readonly sourceSha: string | null; readonly published: { readonly branch?: string; readonly revision?: number; readonly opId?: string; readonly timestampMs?: number; readonly derivation: string | null; readonly treeRoot: string | null; readonly visibility?: 'public' | 'private'; readonly group?: string } | null; readonly policy: Record<string, unknown> | null }[] }>;
   /** All verified regular files of `ref` (skipping symlinks & submodules). */
   readAllFiles(ref?: string): Promise<{ readonly commit: SourceCommit; readonly files: Map<string, { readonly mode: string; readonly bytes: Uint8Array }> }>;
   summary(): Promise<{ readonly initialized: boolean; readonly format: string; readonly defaultBranch: string; readonly head: string | null; readonly refCount: number; readonly commitCount: number; readonly mirror: { readonly url: string; readonly lastSha?: string } | null }>;

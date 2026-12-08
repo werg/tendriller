@@ -30,9 +30,10 @@ export async function readNoteReceipt(page, expect, text) {
 
 /**
  * Save a note through the composer. Returns the write as the program and every reader see it
- * (`tx.operationId`, the receipt and the agent's rows): its fact id. The form's own intent id stays
- * on the authoring device and is not part of the signed fact.
+ * (`tx.operationId`, the receipt and the agent's rows: the signed fact's intent id), checked to
+ * name the fact the form's own operation id stored, and the one saved before it on this page.
  */
+const lastSaved = new WeakMap();
 async function saveNote(page, expect, text) {
   const priorIntent = await page.locator('#form').getAttribute('data-last-operation') ?? '';
   if (await page.locator('#new').isVisible()) await page.locator('#new').click();
@@ -43,9 +44,13 @@ async function saveNote(page, expect, text) {
   assert.ok(intent);
   await expect(page.locator('#notes')).toContainText(text, { timeout: 30_000 });
   const factOf = id => id ? page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id))?.inspect())?.opId ?? '', id) : '';
-  const operationId = await factOf(intent);
-  assert.match(operationId, /^[0-9a-f]{64}$/u, 'The saved intent names its signed fact');
-  return { priorOperation: await factOf(priorIntent), operationId };
+  const factId = await factOf(intent);
+  assert.match(factId, /^[0-9a-f]{64}$/u, 'The saved intent names its signed fact');
+  const { operationId } = await readNoteReceipt(page, expect, text);
+  assert.equal(await factOf(operationId), factId, 'The receipt names the saved write');
+  const priorOperation = priorIntent ? lastSaved.get(page) ?? '' : '';
+  lastSaved.set(page, operationId);
+  return { priorOperation, operationId, factId };
 }
 
 export async function qualifyFirstAppNetwork({ page, peer, expect, transportCounters,
@@ -156,7 +161,7 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
       await page.bringToFront();
       const before = await nativeRows();
       const nativeText = `Network native ${randomUUID()}`;
-      const { opId: nativeOperation } = await peer.request('command', { text: nativeText, operationId: randomUUID() });
+      const { programId: nativeOperation } = await peer.request('command', { text: nativeText, operationId: randomUUID() });
       await expect(page.locator('#notes li').filter({ hasText: nativeText })).toHaveCount(1, { timeout: 15_000 });
       await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 30_000 });
       const text = `Network browser ${randomUUID()}`;

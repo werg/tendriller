@@ -67,6 +67,9 @@ export async function fetchPageLog(base, { fetch: doFetch = fetch, signal } = {}
  * unless the page is public, and each declared group's topics in a domain of their own
  * (`g-<label>`), encrypted under the group's key group (`groupIds[label]`).
  */
+/** The page log's Git source topic (contract/source.mjs `SOURCE_TOPIC`). */
+export const PAGE_SOURCE_TOPIC = 'source';
+
 export function pageLogDomains({ topics, privateLog, group, groups = {}, groupIds = {} }) {
   const names = Object.keys(topics ?? {}).sort();
   if (names.length === 0) throw Object.assign(Error('A page log needs at least one topic'), { code: 'PAGE_LOG_NO_TOPICS' });
@@ -78,8 +81,11 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
     }
   }
   const grouped = groupedTopics(groups);
+  // Every page log has a `source` topic for its Git repository (contract/source.mjs), bound on
+  // first use: public on a public page, under the page's key on a private one
+  const defaults = [...new Set([...names.filter(n => !grouped.has(n)), PAGE_SOURCE_TOPIC])].sort();
   return [
-    { domain: 'app', label: privateLog ? group : 'public', isDefaultDomain: true, topics: names.filter(n => !grouped.has(n)), order: 'authored' },
+    { domain: 'app', label: privateLog ? group : 'public', isDefaultDomain: true, topics: defaults, order: 'authored' },
     ...declared.map(decl => ({ domain: groupDomainName(decl.label), label: groupIds[decl.label], isDefaultDomain: false, topics: decl.topics, order: 'authored' })),
   ];
 }

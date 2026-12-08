@@ -134,8 +134,8 @@ Each lands green and committed; the exit test names what proves it.
   disconnect) and in Chromium (the owner's Worker states its definition).
   `read_application_events` reads the log's settled commands (Chronolog `7416bb6`,
   `LogApplicationSession.history`). Still to port: `query_as_of`, `propose_sql_branch`,
-  `audit_verifications`, and the `source_*` tools (with the source topic). They are not advertised
-  and answer `mcp_tool_unported` / `source_unported`.
+  and `audit_verifications`. They are not advertised and answer `mcp_tool_unported`. The `source_*`
+  tools are on the log (2026-12-08, below).
   When paranoid mode is ported, hosted MCP must refuse paranoid pages again
   (`paranoid_hosted_mcp`, as the connect-chatgpt cookbook says).
 
@@ -237,6 +237,20 @@ Each lands green and committed; the exit test names what proves it.
   up. `admission.quarantine` is not ported, by decision: it skipped a write an unmetered fold hung
   on, and the log meters every fold (`fuel` is not a log setting), so a runaway write is rejected
   alike on every replica and nothing waits behind it. It returns with unmetered folds, if ever.
+- 2026-12-08, the page's Git source on the log. Every new page log has a `source` topic in its
+  default domain (`PAGE_SOURCE_TOPIC`, public on a public page, under the page key on a private
+  one), bound to `chronolog/source` (`sourceRepo`) on first push by a device that may `bind`; a log
+  created before this has none and says `source_unavailable`. Who may push is the module's
+  `publisher`, which the log answers for whoever holds `bind` (Chronolog: `ACTION_WORDS.bind`).
+  The page owner serves `source.meta|init` (`session/log-source.mjs`); `createSourceRepo` stores
+  commits through the topic and trees and files as the page's content (`content.put`, private
+  content on a private page), with no linking CAS node. Published branches are the log's
+  releases, routes and read policies (`branches.*`); a release on the log names no derivation, so
+  `source publish` builds into a scratch store, and `publication()` reports `reason:
+  'no_derivation'` with `drift: null` (verifiable provenance returns with derivations on the log).
+  Hosted MCP serves the `source_*` tools over its log session again (`hostedSourceSession`): it reads
+  private source once keyed, and pushes only where the log lets its account publish. Removed:
+  `source_unported`.
 - 2026-12-08, page forks on the log as independent copies (`session/log-forks.mjs`). The source
   device captures each topic it can read (JSON state as is; a SQLite topic as its schema and rows;
   topics of groups it does not hold start empty; attachments are refused), seals it to the target
@@ -352,8 +366,7 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
 Not yet on the log (each is a next step, none is dropped):
 row-level private groups (`session.groups.seal`),
-copies that follow their parent, fork announcements and merges, source publication (`tendril source
-publish` and the MCP `source_*` tools such as `source_branch_policy`: they read `$keys`/`$reducers`/`$publications` and the owner's raw CAS), re-seeding a page
+copies that follow their parent, fork announcements and merges, re-seeding a page
 whose host copy was deleted (`tendril page restore`),
 `connectedPeers` (always 0: the service is the only peer), private-label modules.
 The agent program on the log does not yet run release retention (`attachReleaseRetainer`,

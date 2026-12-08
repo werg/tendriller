@@ -7,6 +7,7 @@ import { createLogIdentity } from '@chronolog/peer-session/log-service';
 import { deriveKeyringSeeds, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
 import { groupLabelOfDomain, logGroupPolicy, normalizeGroupDeclaration } from './log-groups.mjs';
+import { sourceExtensions } from './log-source.mjs';
 import { attachInviteKeys, inviteKeyrings, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
@@ -371,7 +372,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
 }
 
 /**
- * Everything a page Worker serves beside its session: the `admission.*` and `log.*` methods and, when the
+ * Everything a page Worker serves beside its session: the `admission.*`, `log.*`, `groups.*` and `source.*` methods and, when the
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
  */
@@ -379,10 +380,11 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
   const admission = admissionExtensions(app, { onJoined, inviteEmail });
   const bindings = bindingExtensions(app);
   const groups = groupExtensions(app);
+  const source = sourceExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   return {
-    methods: { ...admission.methods, ...bindings.methods, ...groups.methods, 'app.definition': () => plain },
-    access: { ...admission.access, ...bindings.access, ...groups.access, 'app.definition': 'read' },
+    methods: { ...admission.methods, ...bindings.methods, ...groups.methods, ...source.methods, 'app.definition': () => plain },
+    access: { ...admission.access, ...bindings.access, ...groups.access, ...source.access, 'app.definition': 'read' },
     subscribe: admission.subscribe,
   };
 }

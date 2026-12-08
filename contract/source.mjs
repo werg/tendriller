@@ -312,6 +312,19 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     has: (hash, partition = 'public') => session.extensions.call('cas.has', [hash, partition]),
   } : null);
 
+  // On a page log the page's owner answers for the repository's binding (`source.meta|init`,
+  // session/log-source.mjs) and its published branches (`branches.*`, the log's releases, routes
+  // and read policies); releases there name no derivation.
+  let logMetaRead = null, logKnown = false, logBound = false;
+  const ownerCall = (name, args = []) => session.extensions.call(name, args);
+  const logMeta = async () => {
+    if (typeof session.extensions?.call !== 'function') return null;
+    logMetaRead ??= ownerCall('source.meta').then(meta => (meta?.log === true ? meta : null), () => null);
+    const meta = await logMetaRead;
+    if (meta) { logKnown = true; logBound ||= meta.bound === true; }
+    return meta;
+  };
+
   // The binding is added on first write (`init`), so pages without source never load SQLite.
   // Direct sessions return topic state synchronously; attached WorkerApplicationSessions return a Promise.
   const PRIVATE_REDUCERS_DEFAULT = 'chronolog.reducers.default';
@@ -339,6 +352,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return 'default';
   };
   const syncBound = () => {
+    if (logKnown) return logBound ? true : null;
     const grp = syncGroup();
     if (grp === null) return null;
     if (grp !== 'default') return true;
@@ -350,6 +364,10 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return Boolean(priv?.topics?.[topic]);
   };
   const isBound = async () => {
+    if (await logMeta()) {
+      if (!logBound) logBound = (await ownerCall('source.meta'))?.bound === true;
+      return logBound;
+    }
     const sync = syncBound();
     if (sync !== null) return sync;
     const grp = await sourceGroup();
@@ -361,10 +379,20 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   };
   const EMPTY = { summary: { format: SOURCE_FORMAT, defaultBranch: 'main', head: null, refCount: 0, commitCount: 0, mirror: null },
     refs: { defaultBranch: 'main', refs: [], cursor: null }, log: { head: null, commits: [], cursor: null }, commits: { commits: [] }, tags: { tags: [] }, has: { present: [] } };
-  const query = async input => (await isBound()) ? (await session.query(topic, input)).value : (EMPTY[input.kind] ?? null);
+  // A page log's session answers a query with its value; earlier sessions wrapped it (`{ value }`)
+  const query = async input => {
+    if (!(await isBound())) return EMPTY[input.kind] ?? null;
+    const answer = await session.query(topic, input);
+    return logKnown ? answer ?? null : answer.value;
+  };
   /** Bind the `source` topic (encrypted `chronolog.reducers.default` on private pages, public `$reducers` on public pages). */
   async function init({ operationId = `source-init-${topic}` } = {}) {
     if (await isBound()) return { topic, bound: true, created: false };
+    if (await logMeta()) {
+      const done = await ownerCall('source.init');
+      logBound = true;
+      return done;
+    }
     const isPriv = await isPrivateLog();
     const op = isPriv
       ? await session.submit({ operationId, updates: [{ topic: PRIVATE_REDUCERS_DEFAULT, input: { topics: { [topic]: SOURCE_BINDING } } }] })
@@ -390,7 +418,8 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   const takeFreshObjects = async () => {
     const links = [...fresh].sort();
     fresh = new Set();
-    if (!links.length || typeof publicCas?.put !== 'function') return undefined;
+    // A page log keeps the page's content at its service already: no linking node there
+    if (!links.length || typeof publicCas?.put !== 'function' || (await logMeta())) return undefined;
     return publicCas.put(encoder.encode('chronolog-source-objects/v1'), links, 'public');
   };
 
@@ -663,6 +692,11 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
    * key group's current epoch, so the public node reveals nothing about private source.
    */
   async function derivation(options = {}) {
+    if (await logMeta()) {
+      const commit = await commitOf(options.ref ?? null);
+      if (!commit) throw failure('source_ref_not_found', `This page's source has no commit at ${options.ref ?? 'its default branch'}.`);
+      return { commitSha: commit.sha, treeHash: commit.treeHash, derivation: null, verifiable: false };
+    }
     if (!session.cas && typeof session.extensions?.call === 'function') {
       return session.extensions.call('source.derivation', [{ ...options, topic }]);
     }
@@ -710,6 +744,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
    * preferring an encrypted release over a generic boot shell (`shell.mjs`).
    */
   async function publication(options = {}) {
+    if (await logMeta()) return logPublication(options);
     if (!session.cas && typeof session.extensions?.call === 'function') {
       return session.extensions.call('source.publication', [{ ...options, topic }]);
     }
@@ -760,6 +795,35 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return { branch: resolvedBranch, published, head, source, drift: head === null || source !== head.treeHash };
   }
 
+  /** The page log's published branches, with each branch's private release (on a private page) beside its public one. */
+  async function logBranches() {
+    const listed = await ownerCall('branches.list');
+    const meta = await logMeta();
+    const privateReleases = new Map();
+    if (meta?.privateLog) {
+      const byGroup = (await ownerCall('privatePub.list').catch(() => null))?.publicationsByGroup ?? {};
+      for (const [group, state] of Object.entries(byGroup)) {
+        for (const [name, entry] of Object.entries(state?.branches ?? {})) {
+          const existing = privateReleases.get(name);
+          if (entry?.current && (!existing || (existing.group === 'default' && group !== 'default'))) privateReleases.set(name, { group, entry });
+        }
+      }
+    }
+    return { listed, privateReleases };
+  }
+  const logPublished = (name, release, privateRelease) => privateRelease
+    ? { branch: name, revision: privateRelease.entry.revision ?? 0, treeRoot: privateRelease.entry.current.treeRoot ?? null, derivation: null, visibility: 'private', group: privateRelease.group }
+    : release?.treeRoot ? { branch: name, treeRoot: release.treeRoot, derivation: null, visibility: 'public' } : null;
+  async function logPublication({ ref, branch } = {}) {
+    const { listed, privateReleases } = await logBranches();
+    const resolvedBranch = branch ?? listed.defaultBranch ?? 'main';
+    const commit = await commitOf(ref ?? (branch ? `refs/heads/${branch}` : null));
+    const head = commit ? { commitSha: commit.sha, treeHash: commit.treeHash } : null;
+    const published = logPublished(resolvedBranch, listed.branches.find(b => b.name === resolvedBranch), privateReleases.get(resolvedBranch));
+    if (!published) return { branch: resolvedBranch, published: null, head, source: null, drift: head !== null };
+    return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'no_derivation' };
+  }
+
   async function treeHashOf(tree) {
     if (tree.body) return `cas:sha256-${computeBlobDagHash(tree.body)}`;
     return `cas:sha256-${computeBlobDagHash(await fetchVerified(tree.ref, 'tree', tree.sha))}`;
@@ -768,7 +832,9 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   return Object.freeze({
     get privateLog() { return cachedPrivateLog === true; },
     isPrivateLog,
-    cas: publicCas,
+    get cas() { return logKnown ? null : publicCas; },
+    /** The public CAS a build is recorded in (null on a page log: its releases name no derivation). */
+    buildCas: async () => ((await logMeta()) ? null : publicCas),
     init,
     initialized: () => syncBound() ?? false,
     isInitialized: isBound,
@@ -783,6 +849,28 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     publication,
     /** List published branches & policies from `$publications` and encrypted `chronolog.publications.<group>` together with source branch heads. */
     async branches() {
+      if (await logMeta()) {
+        const { listed, privateReleases } = await logBranches();
+        const heads = new Map();
+        let next;
+        do {
+          const page = await query({ kind: 'refs', prefix: 'refs/heads/', ...(next ? { cursor: next } : {}) });
+          for (const r of page?.refs ?? []) heads.set(r.name.slice('refs/heads/'.length), r.sha);
+          next = page?.cursor;
+        } while (next);
+        const released = new Map(listed.branches.map(b => [b.name, b]));
+        const names = [...new Set([...released.keys(), ...privateReleases.keys(), ...heads.keys()])].sort();
+        return {
+          defaultBranch: listed.defaultBranch ?? 'main',
+          routes: listed.routes ?? {},
+          branches: names.map(name => ({
+            name,
+            sourceSha: heads.get(name) ?? null,
+            published: logPublished(name, released.get(name), privateReleases.get(name)),
+            policy: released.get(name)?.policy ?? null,
+          })),
+        };
+      }
       const pub = (await session.query('$publications', { kind: 'branches' }))?.value ?? { defaultBranch: 'main', branches: [], routes: {} };
       const privateReleases = await readPrivateReleases();
       const privMap = new Map();
@@ -1057,10 +1145,12 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
      * who may: administrators for anything, a branch writer for its label and description only.
      */
     async configureBranch(branch, policy, { operationId } = {}) {
+      if (await logMeta()) return { ...(await ownerCall('branches.setPolicy', [branch, policy])), accepted: true };
       return publications(operationId, { action: 'configureBranch', branch, policy });
     },
     /** Route `target` (`account:<id>`, `pk:<hex>`, `invite:<id>`, `link:<id>`) to `branch` at the page address, or clear it (`branch: null`). */
     async route(target, branch, { operationId } = {}) {
+      if (await logMeta()) return { ...(await ownerCall('branches.route', [target, branch])), accepted: true };
       return publications(operationId, branch === null ? { action: 'deleteRoute', target } : { action: 'setRoute', target, branch });
     },
     /** Record the mirror remote (credentials, query and fragment are stripped first). */

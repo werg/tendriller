@@ -875,6 +875,12 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
   return { ...published, build: { mode: 'encrypted-two-layer', group, branch, paranoid, publicShellUpdated: publishPublicShell } };
 }
 
+/** A throwaway CAS: a page log's release names no derivation, so its build inputs are kept nowhere. */
+async function scratchCas() {
+  const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/log-service');
+  return new ContentAddressedStore({ store: new MemoryBytesStore() });
+}
+
 /**
  * Build pages/<slug> from the commit just pushed (`commitFiles`: its regular files) and publish it
  * naming that build's derivation. On private pages (`privateLog !== false`), bundle builds default
@@ -902,7 +908,9 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
       return publishEncryptedPlan(workspace, context, plan, { session, target, privacy, skipPublicShell, derivation });
     }
     const { pinnedPageBuild, writePageOutput, PAGE_BUILD_PROTOCOL } = await import('./page-derivation.mjs');
-    const build = await pinnedPageBuild({ cas: session?.cas ?? repo.cas, commitFiles, mode: plan.mode, collect: plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }, params: plan.params });
+    // On a page log a release names no derivation: the build is recorded in a scratch store only
+    const buildCas = session?.cas ?? await repo.buildCas() ?? await scratchCas();
+    const build = await pinnedPageBuild({ cas: buildCas, commitFiles, mode: plan.mode, collect: plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }, params: plan.params });
     const { derivation } = await repo.derivation({ ref: commitSha, fn: build.fn, params: build.params, inputs: build.inputs });
     await writePageOutput(plan.source.output, build.files);
     const published = await publishWorkspacePage(workspace, slug, { context, plan, source: plan.source, session, derivation, branch, runtime: PAGE_BUILD_PROTOCOL, publicationMode, group, signal });

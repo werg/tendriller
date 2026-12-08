@@ -103,6 +103,11 @@ tendril source publish notes --ref add-tags --branch add-tags --message "Release
 
 ### Release provenance and drift
 
+> **On the page log** (every new page), a release does not name a derivation yet: `source publish`
+> builds and publishes the commit, and `source_publication` reports the served tree with
+> `reason: 'no_derivation'` and `drift: null`. What follows describes the provenance that
+> returns once derivations are on the log.
+
 `tendril source publish` builds the release from the commit it just pushed and publishes it with
 that build's derivation and this agent's signed `publication` claim (`$publications`
 `{ treeRoot, derivation, claim }`, see Chronolog `docs/DERIVATIONS.md`):
@@ -268,7 +273,7 @@ surface:
 | `source_commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
 | `source_delete_ref` | Delete a branch, tag, or resolved conflict ref |
 | `source_default_branch` | Read or change the repository's default branch |
-| `source_branch_policy` | Set a published branch's read policy, including `read.groups` (not on the page log yet: use `tendril source branch-policy`) |
+| `source_branch_policy` | Set a published branch's read policy, including `read.groups` |
 | `source_route` | Route `account:` / `pk:` / `invite:` / `link:` targets to a branch at the page address, or clear the route |
 
 On private pages the trees and files are encrypted content held by the page's devices. Use the

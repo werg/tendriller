@@ -180,9 +180,13 @@ export async function openPage(context) {
         case 'query': return session.query('notes', null);
         case 'operation': {const operation=await session.operations.get(request.operationId);return operation?operation.inspect():null;}
         case 'command': {
-          const operation = await session.command('putNote', {noteId:request.noteId??request.operationId,text:request.text}, {operationId:request.operationId});
-          // The write as programs and readers name it (tx.operationId): its signed fact id
-          return { ...await operation.materialized({ signal: AbortSignal.timeout(30000) }), opId: operation.id };
+          const noteId = request.noteId ?? request.operationId;
+          const operation = await session.command('putNote', {noteId,text:request.text}, {operationId:request.operationId});
+          const materialized = await operation.materialized({ signal: AbortSignal.timeout(30000) });
+          // opId: the signed fact. programId: the write as programs and readers name it (tx.operationId, the
+          // fact's intent id), as the note row keeps it
+          const row = materialized.outcome === 'accepted' ? ((await session.query('notes', null))?.value ?? []).find(r => r?.id === noteId) : null;
+          return { ...materialized, opId: operation.id, programId: row?.operationId ?? null };
         }
         case 'settled': {
           // Another device's write, as this device holds it in the log's settled history

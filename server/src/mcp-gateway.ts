@@ -286,9 +286,9 @@ const tools = [
     'applications:read', app, ['applicationId']),
 ];
 
-/** A tool hosted MCP refuses until the page log offers what it needs (the source topic, history, branches). */
+/** A tool hosted MCP refuses until the page log offers what it needs. */
 function hostedToolUnported(name: string): boolean {
-  return Object.hasOwn(UNPORTED_TOOLS, name) || sourceTool(name) !== null;
+  return Object.hasOwn(UNPORTED_TOOLS, name);
 }
 
 /** The hosted tool table (tests compare its source tools with the stdio server's). */
