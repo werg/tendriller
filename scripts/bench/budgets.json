@@ -56,7 +56,7 @@
         "hostRssMiB": 1024
       },
       "counters": {
-        "cbor.decode": 125,
+        "cbor.decode": 242,
         "cbor.encode": 3824,
         "kernel.materialize": 59,
         "reducer.metered.attestedAdmission.calls": 56,
@@ -134,7 +134,7 @@
         "cbor.encode": 3368,
         "mldsa65.memo": 83,
         "mldsa65.sign": 53,
-        "mldsa65.verify": 122,
+        "mldsa65.verify": 207,
         "kernel.materialize": 68,
         "kernel.publicEvaluation.shared": 86,
         "reducer.metered.attestedAdmission.calls": 170,
