@@ -40,6 +40,7 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
     case 'route': return `Route ${a.key} to ${a.branch ?? 'the default branch'}`;
     case 'quorum': return a.quorum ? `Require ${a.quorum.threshold} approvals for access changes` : 'Let each owner device change access alone';
     case 'seal': return `Seal ${a.action ?? 'a setting'} for good`;
+    case 'delegate': return a.maxRole === null ? `Stop following ${a.alias === 'home' ? "Home's" : `${a.alias}'s`} list of people` : `Let ${a.alias === 'home' ? "Home's" : `${a.alias}'s`} list give roles up to ${roleWord[a.maxRole] ?? a.maxRole}`;
     default: return `Change ${a?.relation ?? 'governance'}`;
   }
 }

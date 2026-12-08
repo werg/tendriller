@@ -40,6 +40,7 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
+import { handleHomeDelegationInternal } from "./home-delegation";
 import { checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket } from './log-service';
 import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
@@ -199,6 +200,8 @@ export class Tendril extends DurableObject<Env> {
       if (kind === "upstream" && url.pathname === "/upstream/subscribe" && req.method === "POST") {
         return await handleUpstreamSubscribe(this, req);
       }
+      // Between a Personal Home's object and its account's pages' objects (home-delegation.ts)
+      if (kind === "home-delegation") return await handleHomeDelegationInternal(this, req, url);
       if (kind === "upstream" && url.pathname === "/upstream/notify" && req.method === "POST") {
         return await handleUpstreamNotify(this, req);
       }

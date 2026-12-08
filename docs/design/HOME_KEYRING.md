@@ -52,14 +52,62 @@ mode keeps none of what follows.
    keys, email-bound through the host when an address is given), and central access. A paranoid page
    has no keyring: Home lists its requests and sends the owner to the page.
 7. **Home's list is the source of truth.** `homeRoster` (`homeDevices.roster`) lists the people's
-   accounts on Home, their Home role, the role it maps to on pages and their Home devices, and the
-   pages Home links. A device's key is its own on each page (each page keeps its identity in its own
-   store), so the page side is by account. Removing a device in Home (`admission.removeHomeDevice`)
-   removes it from Home and, on every page Home manages, the same key and, once its account has no
-   device left on Home, every device of that account; the page access sheet leaves those accounts to
-   Home. Cross-log delegation will make this an import: `linkPageToHome` is where a page will declare
-   its import of Home's exported roster and the `delegate` cap. Delegation grants roles; the keyring
-   and central access carry the keys.
+   accounts on Home that hold a Home device, their Home role, the role it maps to on pages and their
+   Home devices, and the pages Home links. A device's key is its own on each page (each page keeps
+   its identity in its own store), so the page side is by account. Home publishes that list as a
+   Chronolog delegation view and each linked page follows it (**Access through Home**, below).
+   Removing a device in Home (`admission.removeHomeDevice`) removes it from Home; once its account has
+   no device left on Home, Home publishes its list without the account at once, and pages that follow
+   Home take its roles away. A page that does not follow Home has the account's devices removed one
+   by one, as Home's keyring. On every page Home reaches it also removes the same device key (one key
+   kept across pages: an agent's or a native app's). Delegation grants roles; the keyring and central
+   access carry the keys.
+
+## Access through Home
+
+`session/log-home-delegation.mjs`, `server/src/home-delegation.ts`, Chronolog's
+`chronolog-delegation-view/v1`.
+
+- **Home publishes.** Home's Worker publishes its delegation view (`delegation`, entries
+  `account:<accountId>` → `{ role }`) whenever its roster changes (`watchHomeDelegation`; a burst of
+  changes is one cut; nothing is published when the list is unchanged; `homeDelegation.publish` /
+  `homeDelegation.status`). Only an owner's or administrator's device can (`bind`). At most 256
+  people (the strongest roles are kept beyond that).
+- **Roles.** `PAGE_ROLE_OF`: a Home owner or administrator → `admin` on pages, a writer → `writer`,
+  a reader → `reader`. A delegation never gives `owner`: the owner's account administers its pages
+  through Home, and the device that created a page stays its owner. Keyrings, agents and devices
+  without an account are not listed. The per-page override is the cap: a page follows Home up to
+  `admin` by default, or lower (`homePages.follow(page, true, { maxRole })`).
+- **Pages follow.** `linkPageToHome` (run by `openLogPage` on an administrator's device, given
+  `homeLogId` in `log/page`) imports Home's view under `home` through the page's own host
+  (`_tendril/log/home/*`, which forwards `genesisOf`, `readExportedView` and `takeoversOf` to Home's
+  object) and delegates to it up to `admin`. A paranoid page follows too (no keyring needed). The
+  page's log checks every cut against Home's sequencer signature. Turned off from Home's sheet
+  (`homePages.follow(page, false)`, or unlinking the page), the import stays declared and the page
+  stays off: opening it again does not turn following back on.
+- **No staleness bound.** The delegation sets no `maxStalenessMs`. Home publishes only when its list
+  changes and no Home device stays online to republish, so any bound would lapse everyone's roles on
+  a quiet Home. Removals travel by push instead: the host moves pages at once, members as they open.
+- **The host moves pages.** A following page subscribes with its owner's Personal Home object. After
+  Home publishes, Home's object tells each follower; the page's object reads Home's cut and relays it
+  as its central-access keyring (a member may relay a cut), so a removal reaches the page with no
+  device online. Paranoid pages and pages with central access off are moved by any member device as
+  it opens (`followHomeDelegation`), and by an administrator's `refreshRoles`.
+- **What a dropped account loses.** Its delegated role goes with the next cut. A paranoid page's
+  listed account still waits for approval (paranoid trusts no host sign-in, `approval_scope:
+  every`), and a page that admits signed-in devices gives every attested device its default role; so
+  the host tracks the accounts a page's delegation listed and no longer lists (and that the page
+  names no other way: no account role, not the owner, no approved guest link). It stops serving them
+  on the page's log at once (`suspendedAccount`, as for a revoked agent), keeps them out of the
+  page's sign-in, and names them to the owner's device (`homeDropped` in `log/page`), which removes
+  their devices (`revokeHomeDropped`), rotating the page keys. A page's own removal always wins.
+- **Privacy.** Home's view is its roster. On Home's origin `readExportedView` and
+  `proveExportedViewLookup` of the `delegation` view answer only Home's owner and the accounts the
+  latest cut lists; pages read it through their host, which answers only pages the same account owns
+  (their owner always, others while the page follows that Home). Other exported views stay public.
+- **Home's sheet.** **Access to connected pages** shows per page whether it follows Home's list, its
+  cap, and as of which cut (and whether Home has published a later one), with **Follow Home's list** /
+  **Stop following** (`homePages.access` `followsHome`, `homePages.follow`).
 
 ## Central access
 

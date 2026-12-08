@@ -132,6 +132,18 @@ export async function deliverCentralKeys(t: Tendril): Promise<number> {
 }
 
 /**
+ * The central keyring's secret while it holds its role on the page log (`regs`: the log's current
+ * registers), for the host to act as the keyring (home-delegation.ts moves a page to Home's latest
+ * cut with it). Never leaves this object.
+ */
+export function centralKeyringSecret(t: Tendril, regs: { readonly roles: ReadonlyMap<string, string>; readonly revoked: ReadonlySet<string>; readonly admissionMode?: string }): string | null {
+  const current = record(t);
+  if (!current?.secret || current.state !== 'on' || current.logId !== pageLogId(t) || !current.keyring) return null;
+  if (regs.admissionMode === 'approval' || regs.roles.get(current.keyring) !== CENTRAL_KEYRING_ROLE || regs.revoked.has(current.keyring)) return null;
+  return current.secret;
+}
+
+/**
  * `GET|PUT|DELETE /log/central-access` for the page's owner (on the page origin, or from Home):
  * its status, turning it on (`PUT`), or off (`DELETE`). The owner's device or Home changes the log.
  */

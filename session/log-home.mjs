@@ -16,20 +16,20 @@ import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
 import { HOME_KEYRING_ROLE, homeKeyringIdentity, openHomeSeal } from './log-home-keyring.mjs';
+import { PAGE_ROLE_OF, delegateToHome, homeDelegationGrants, readHomeDelegation, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 
 const RECOVERY_ACCOUNT = 'keyring:recovery';
-/** The role a device holds on each page Home links, from its role on Home (the cap a delegation grants). */
-const PAGE_ROLE_OF = Object.freeze({ owner: 'owner', admin: 'admin', writer: 'writer', reader: 'reader' });
 
 /**
  * Home's one list of who holds access through Home: the people's accounts on Home (keyrings and
- * agents aside), each with its role on Home, the role it maps to on the pages Home links, and its
- * Home devices; and the linked pages. This is the view Home will export to its pages (a cross-log
- * delegation: each page imports it and lets it grant roles up to a cap; when Home drops an entry
- * the page revokes it). A device's key is its own on each page (a page keeps its identity in its
- * own store), so the page-side entries are accounts. Until delegation lands Home applies the list
- * itself: `admission.removeHomeDevice` removes a device from Home and, once its account has no
- * device left on Home, that account from every page Home manages.
+ * agents aside) that hold a device there, each with its role on Home, the role it maps to on the
+ * pages Home links (`PAGE_ROLE_OF`: an owner or administrator of Home administers the pages), and
+ * its Home devices; and the linked pages. Home publishes the accounts and page roles as its
+ * delegation view (session/log-home-delegation.mjs); each linked page imports the view and lets it
+ * give roles up to a cap, so a page's log, not Home, verifies who holds a role through Home. A
+ * device's key is its own on each page (a page keeps its identity in its own store), so the
+ * entries are accounts. An account whose last Home device leaves drops out of the view, and with it
+ * out of every page that follows Home.
  */
 export function homeRoster(app, links = {}) {
   const people = m => m.role && !String(m.accountId ?? '').startsWith('keyring:') && !String(m.accountId ?? '').startsWith('agent:');
@@ -172,6 +172,8 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     await app.sync();
   }
   const links = () => app.topic('homeAccess') ?? {};
+  // Home's delegation view follows its roster: published whenever the list of people changes
+  const delegation = watchHomeDelegation(app, () => homeDelegationGrants(homeRoster(app)));
   const accessHolder = () => {
     const group = app.groupOfTopic('homeAccess');
     if (group === null || !app.holdsGroup(group) || !app.can('admin')) throw refused('HOME_ACCESS_REQUIRED', 'Open Home on a device that holds its access keys to link or open pages.');
@@ -260,7 +262,11 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     'homePages.access': async pageId => {
       requirePages();
       const summary = await pages.json(pageId, 'access');
-      return { ...summary, managedByHome: Boolean(summary.homeLinked && summary.admissionMode !== 'approval') };
+      // Whether the page follows Home's list, and how far behind Home's latest cut it is
+      const d = summary.homeDelegation ?? null;
+      const latest = d?.sourceLogId === app.logId ? await readHomeDelegation(app.session.host, app.logId).catch(() => null) : null;
+      const followsHome = d?.sourceLogId === app.logId ? { ...d, homeHeight: latest?.height ?? null, current: latest ? d.height >= latest.height : null } : null;
+      return { ...summary, managedByHome: Boolean(summary.homeLinked && summary.admissionMode !== 'approval'), followsHome };
     },
     /** Let a device that asked to join in (with its account's role, or `role`). */
     'homePages.approve': (pageId, publicKey, role) => actOn(pageId, ({ adm }) => adm['admission.approve'](publicKey, role)).then(r => (r?.proposed ? { proposed: r.proposed } : true)),
@@ -275,13 +281,28 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     'homePages.revokeInvite': (pageId, inviteId) => actOn(pageId, ({ adm }) => adm['admission.revokeInvite'](inviteId)).then(() => true),
     /** Turn the page's central access on or off (removing it rotates the page keys). */
     'homePages.central': (pageId, on) => actOn(pageId, ({ page, route }) => setCentralAccess(page, route, on === true)),
+    /**
+     * Let Home's list give roles on the page (up to `maxRole`, administrator by default), or stop:
+     * the page then keeps only the access its own log grants.
+     */
+    'homePages.follow': (pageId, on, { maxRole } = {}) => actOn(pageId, async ({ page }) => {
+      if (on !== true) return stopFollowingHome(page);
+      await delegation.flush();
+      const outcome = await delegateToHome(page, { homeLogId: app.logId, source: app.session.host, ...(maxRole ? { maxRole } : {}), force: true });
+      if (outcome?.pending) throw refused('HOME_DELEGATION_UNPUBLISHED', 'Open Home on a device that manages it once, so it can publish its list, then try again.');
+      return outcome;
+    }),
   };
   /**
    * Remove a device from Home: Home's list is the source of truth for who holds access through
-   * Home. On every page Home links it removes the same device key, and, once the device's account
-   * has no device left on Home, every device of that account (its page devices have their own
-   * keys). A page Home cannot act on (paranoid, not linked yet) or that must approve by quorum is
-   * listed in `pendingAccess`.
+   * Home. Once the device's account has no device left on Home, Home publishes its list without the
+   * account: every page that follows Home (`followsHome`) takes the account's roles away as soon as
+   * it moves to that cut (the host moves it at once; any member device does as it opens), so Home
+   * removes nothing there by hand. A page that does not follow Home still gets the account's devices
+   * removed one by one. On every page Home reaches it also removes the same device key (one key kept
+   * across pages: an agent's or a native app's; a page's own removal always wins). A page Home
+   * cannot act on (paranoid, not linked yet) or that must approve by quorum is listed in
+   * `pendingAccess`; pages that follow Home are listed in `followingHome`.
    */
   async function removeHomeDevice(publicKey) {
     if (!app.can('admit')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
@@ -291,6 +312,9 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       && !app.members().some(m => m.accountId === accountId && m.role);
     const pendingAccess = [];
     const removedFrom = [];
+    const followingHome = [];
+    // Publish the list without the account now: following pages move to it right after
+    if (accountGone) await delegation.flush();
     if (pages) {
       // The pages Home linked, and the account's other pages with a log (linked while Home was closed)
       const pageIds = new Set();
@@ -300,7 +324,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         try {
           const summary = await pages.json(pageId, 'access');
           if (summary.logId === app.logId) continue;
-          const targets = (summary.members ?? []).filter(m => m.publicKey === publicKey || (accountGone && m.accountId === accountId && !m.creator)).map(m => m.publicKey);
+          const follows = summary.homeDelegation?.sourceLogId === app.logId;
+          if (follows && accountGone) followingHome.push(pageId);
+          // A page that follows Home drops the account with Home's list; only the same device key is removed by hand
+          const targets = (summary.members ?? []).filter(m => m.publicKey === publicKey || (!follows && accountGone && m.accountId === accountId && !m.creator)).map(m => m.publicKey);
           if (!targets.length) continue;
           let proposed = false;
           for (const key of targets) {
@@ -311,7 +338,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         } catch { pendingAccess.push(pageId); }
       }
     }
-    return { removed: home.applied, ...(home.applied ? {} : { proposed: home.proposed }), removedFrom, pendingAccess };
+    return { removed: home.applied, ...(home.applied ? {} : { proposed: home.proposed }), removedFrom, pendingAccess, followingHome };
   }
   const removeRecoveryKeyrings = async (except = null) => {
     for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) await app.removeMember(m.principalHex);
@@ -321,6 +348,13 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       ...pageMethods,
       /** Home's devices and the role each holds on the pages Home links (the view Home will export to its pages). */
       'homeDevices.roster': () => { accessHolder(); return homeRoster(app, links()); },
+      /** Publish Home's delegation view now if the roster changed since its last cut (it also does so on its own). */
+      'homeDelegation.publish': async () => (await delegation.flush()) ?? { published: false },
+      /** Home's latest published cut: its height, source time and grants (null before the first). */
+      'homeDelegation.status': async () => {
+        const cut = await readHomeDelegation(app.session.host, app.logId);
+        return cut ? { height: cut.height, cutTimeMs: cut.cutTimeMs, grants: cut.grants } : null;
+      },
       'admission.removeHomeDevice': publicKey => removeHomeDevice(publicKey),
       /** Home's own central access: the host keeps Home's keys and opens Home on new devices of the account. */
       'homeCentral.status': async () => {
@@ -419,8 +453,12 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       },
       'homeLink.unlink': async logId => {
         accessHolder();
+        // The page stops following Home's list first (best effort: Home may not reach it)
+        const pageId = links()[logId]?.pageId;
+        let following = null;
+        if (pages && pageId) following = await actOn(pageId, ({ page }) => stopFollowingHome(page)).then(() => false, () => null);
         await (await app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId } })).finalized();
-        return { unlinked: true };
+        return { unlinked: true, ...(following === false ? { following: false } : {}) };
       },
       /** Turn recovery off: the keyring leaves (Home's keys rotate) and the account forgets its copies. */
       'homeRecovery.disable': async () => {
@@ -436,6 +474,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       ...Object.fromEntries(Object.keys(pageMethods).map(name => [name, name === 'homePages.access' ? 'read' : 'write'])),
       'homeCentral.status': 'read', 'homeCentral.set': 'write',
       'homeDevices.roster': 'read', 'admission.removeHomeDevice': 'write',
+      'homeDelegation.publish': 'write', 'homeDelegation.status': 'read',
       'homeRecovery.methods': 'read', 'homeRecovery.open': 'read', 'homeRecovery.openHosted': 'read', 'homeRecovery.openPasskey': 'read',
       'homeRecovery.enable': 'write', 'homeRecovery.saveMethod': 'write', 'homeRecovery.removeHosted': 'write', 'homeRecovery.disable': 'write',
       'homeLink.prepare': 'write', 'homeLink.secret': 'write', 'homeLink.unlink': 'write', 'homeInbox.ensure': 'write',
