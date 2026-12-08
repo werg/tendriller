@@ -17,38 +17,32 @@ window.ready = (async () => {
     history.replaceState(null, '', retained);
   }
   window.ownerStage = 'attachment';
-  const ownerOptions = {
-    workerUrl,
-    profileId,
-    applicationId: '91'.repeat(32),
-    context: {
-      viewId: sessionStorage.getItem('fixture-view') || query.get('view') || crypto.randomUUID(),
-      documentPath: location.pathname,
-      publicationId: 'fixture-publication',
-    },
-  };
+  // This document's view of the page (its drafts), kept across reloads of the tab
+  const viewId = sessionStorage.getItem('fixture-view') || query.get('view') || crypto.randomUUID();
+  const ownerOptions = { workerUrl, profileId };
   const attachment = await openBrowserOwner(ownerOptions);
-  sessionStorage.setItem('fixture-view', attachment.session.endpoint.context.viewId);
+  sessionStorage.setItem('fixture-view', viewId);
   window.attachment = attachment;
   window.session = attachment.session;
   window.viewStore = createViewStore({
     storage: localStorage,
     applicationId: '91'.repeat(32),
     profileId,
-    viewId: attachment.session.endpoint.context.viewId,
+    viewId,
   });
   window.reattach = async () => {
     await window.attachment.detach();
     const next = await openBrowserOwner(ownerOptions);
     window.attachment = next;
     window.session = next.session;
-    return next.session.endpoint;
+    return next.ownerInstanceId;
   };
   window.ownerProfile = profileId;
   window.ownerStage = 'ready';
   return {
     mode: attachment.mode,
-    endpoint: attachment.session.endpoint,
+    ownerInstanceId: attachment.ownerInstanceId,
+    viewId,
     publicKey: attachment.session.identity.publicKey,
     status: attachment.session.status,
   };

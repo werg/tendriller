@@ -224,6 +224,14 @@ Each lands green and committed; the exit test names what proves it.
   sync, and a zero-request idle window); removed with RTC: the `relay-upgrade` profile, the
   direct-route waits (`wait-direct.mjs`), the connection inspector qualification
   (`first-app-connections.mjs`), and the participation route helpers of the qualification agent.
+  Status events now come only on change, so `pageSession`'s `onStatus` hands a new listener the
+  current status first (a page attaching to a ready session never learned it could save). A
+  stored lockbox notifies like a new fact (Chronolog `8a7f4a8`), and a session still waiting
+  (unsent writes, a missing key, a failed sync) keeps its interval timer while pushed
+  (`53c1eb0`): CI showed an agent that wrote before its key arrived and never synced again.
+  The collaboration browser qualification runs its fixture Worker on a page log against a real
+  Log Service on the test origin (`openLogPage`); the tab attachment exposes `ownerInstanceId`
+  where the fixture used the old session endpoint.
 
 ### Old session members on the log session
 

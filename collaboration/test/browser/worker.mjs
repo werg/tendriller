@@ -1,11 +1,10 @@
-import {
-  createApplicationSession, createLogGenesis, decodeRecord, defineApplication,
-  defineCommand, defineQuery, encodeRecord,
-} from '@chronolog/peer-session';
-import { openBrowserDevice } from '@chronolog/peer-session/worker';
+import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
+import { IndexedDbBytesStore, QuickJsSandbox, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
 import quickjsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { serveBrowserOwner } from '../../../session/worker.mjs';
+import { deviceLogIdentity, openLogPage } from '../../../session/log-page.mjs';
+import { pageOwnerExtensions } from '../../../session/log-admission.mjs';
 import { RETAINED_FEED_IMPORTS } from '../../../docs/tutorial/shared/helpers/retained-feed.mjs';
 
 function wasmLoader(url) {
@@ -52,61 +51,48 @@ const definition = defineApplication({
   },
 });
 
+// The page log this profile opened, kept beside its device state: the fixture host has no page record
+const LOG_ID_KEY = 'fixture/log-id';
+const IMPORTS = { ...RETAINED_FEED_IMPORTS, 'app/messages': MSG_REDUCER };
+const TOPICS = { messages: { module: 'app/messages' } };
+
 serveBrowserOwner({
   async load() {
     // Exercise first-message delivery while configuration performs real async work.
     await new Promise(resolve => setTimeout(resolve, 30));
+    const openStore = () => IndexedDbBytesStore.open(profileId);
     return {
       profileId,
       async createIdentity() {
-        const device = await openBrowserDevice({ name: profileId, create: true });
-        try { return device.identity.publicKey; }
-        finally { await device.close(); }
+        const store = await openStore();
+        try { return (await deviceLogIdentity(store)).publicKeyHex; } finally { store.close?.(); }
       },
-      async openSession() {
-        const device = await openBrowserDevice({ name: profileId, create: true });
-        let session;
+      async openSession({ signal }) {
+        const store = await openStore();
         try {
-          let genesisBytes = await device.store.get('test/genesis-v3');
-          let casRaw = await device.store.get('test/cas-v3');
-          let key = await device.store.get('test/epoch-v3');
-          let casNodes = [];
-          if (!genesisBytes) {
-            const created = await createLogGenesis({
-              creator: {
-                publicKey: device.identity.publicKey,
-                wrapKey: device.wrapKey?.publicKey,
-                reader: true,
-                writer: true,
-                administrator: true,
-                publisher: true,
-              },
-              imports: { ...RETAINED_FEED_IMPORTS, 'app/messages': MSG_REDUCER },
-              topics: { messages: { module: 'app/messages' } },
-            });
-            genesisBytes = created.genesisBytes;
-            casNodes = created.casNodes;
-            key = created.epoch0Key;
-            await device.store.put('test/genesis-v3', genesisBytes);
-            await device.store.put('test/cas-v3', encodeRecord(casNodes));
-            await device.store.put('test/epoch-v3', key);
-          } else if (casRaw) {
-            casNodes = decodeRecord(casRaw);
-          }
-          if (!(key instanceof Uint8Array) || key.length !== 32) throw Error('RETAINED_FIXTURE_EPOCH_KEY_MISSING');
-          session = await createApplicationSession({
-            device,
-            applicationId: '91'.repeat(32),
-            definition,
-            genesis: genesisBytes,
-            casNodes,
-            epochKeys: new Map([[0, key]]),
-            wasmModule: await loadQuickJsWasm(),
-            sqliteWasmLoader: loadSqliteWasm,
+          const [quickJs, sqliteWasm] = await Promise.all([loadQuickJsWasm(), loadSqliteWasm()]);
+          const sqliteDriver = await createSqliteCasDriver({ wasmModule: sqliteWasm });
+          const sandbox = new QuickJsSandbox({ wasmModule: quickJs, sqliteDriver });
+          const kept = await store.get(LOG_ID_KEY);
+          const { sequencerPublicKeyHex } = await (await fetch(new URL('/fixture/sequencer', self.location.href), { signal })).json();
+          const opened = await openLogPage({
+            base: new URL('/', self.location.href).href,
+            store, imports: IMPORTS, topics: TOPICS, sandbox, signal, definition,
+            // The page's owner device; the first open creates its log
+            pageInfo: async () => ({ role: 'owner', logId: kept ? new TextDecoder().decode(kept) : null, accountId: null, sequencerPublicKeyHex }),
+            stateDefinition: async () => {},
+            // Signals and notices by long-poll: the fixture origin serves no signal socket
+            webSocket: false,
           });
-          return { session };
+          if (!kept) await store.put(LOG_ID_KEY, new TextEncoder().encode(opened.app.logId));
+          return {
+            session: opened.app,
+            extensions: pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics }),
+            onWake() { void opened.app.sync().catch(() => {}); },
+            async close() { store.close?.(); },
+          };
         } catch (error) {
-          if (session) await session.close(); else await device.close();
+          store.close?.();
           throw error;
         }
       },

@@ -1,4 +1,5 @@
-// Actual browser/storage qualification of the single-active-tab dedicated Worker owner composition, without a hosted service.
+// Actual browser/storage qualification of the single-active-tab dedicated Worker owner composition over a
+// page log: the test origin serves a real Log Service at `/_tendril/log/*`, as a page's host does.
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
@@ -6,6 +7,7 @@ import {launchNetworkBrowser} from '../test/e2e/network-qualification/browser-la
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
+import { createNodeLogServiceHandler } from '../server/node-service.mjs';
 
 const qualifyLifecycle = process.env.TENDRILLER_BROWSER_LIFECYCLE === '1';
 const root = resolve(import.meta.dirname, '..');
@@ -24,10 +26,23 @@ await build({
   bundle: true, format: 'esm', platform: 'browser', target: 'es2022', outfile: join(out, 'passive.mjs'),
 });
 
+// The page's log service, in memory for this run
+const logService = await createNodeLogServiceHandler();
+const sequencerPublicKeyHex = logService.host.service.identity.publicKeyHex;
+const body = req => new Promise((done, fail) => { const parts = []; req.on('data', part => parts.push(part)); req.on('end', () => done(Buffer.concat(parts))); req.on('error', fail); });
+
 // Transient host faults: the next N requests for the owner Worker script answer 503.
 const workerFaults = { remaining: 0, requests: 0 };
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
+  if (path === '/fixture/sequencer') { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify({ sequencerPublicKeyHex })); return; }
+  if (path.startsWith('/_tendril/log/')) {
+    const payload = req.method === 'POST' ? await body(req) : undefined;
+    const response = await logService.handle(new Request(`http://localhost/log/${path.slice('/_tendril/log/'.length)}`, { method: req.method, headers: { 'content-type': 'application/json' }, ...(payload ? { body: payload } : {}) }));
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(Buffer.from(await response.arrayBuffer()));
+    return;
+  }
   if (path === '/worker.mjs') {
     workerFaults.requests++;
     if (workerFaults.remaining > 0) { workerFaults.remaining--; res.writeHead(503, { 'cache-control': 'no-store' }); res.end('unavailable'); return; }
@@ -165,10 +180,11 @@ try {
   });
 
   await stage('suspend-resume', async () => {
-    const before = await one.evaluate(() => window.session.endpoint.endpointIncarnation);
+    const before = await one.evaluate(() => window.attachment.ownerInstanceId);
     await one.evaluate(() => window.attachment.suspend());
     await one.evaluate(() => window.attachment.resume());
-    assert.equal(await one.evaluate(() => window.session.endpoint.endpointIncarnation), before);
+    assert.equal(await one.evaluate(async () => !window.session.signal.aborted && (await window.session.query('messages', null)).value.events.length), 1, 'the session reads on after resume');
+    assert.equal(await one.evaluate(() => window.attachment.ownerInstanceId), before, 'and the same Worker owner');
   });
 
   if (qualifyLifecycle) {
@@ -180,7 +196,7 @@ try {
         for (const type of ['freeze', 'resume']) document.addEventListener(type, () => window.freezeEvents.push(type));
         return {
           marker: window.freezeMarker,
-          endpoint: window.session.endpoint,
+          owner: window.attachment.ownerInstanceId,
           publicKey: window.session.identity.publicKey,
         };
       });
@@ -203,14 +219,14 @@ try {
         const after = await one.evaluate(async () => ({
           marker: window.freezeMarker,
           events: window.freezeEvents,
-          endpoint: window.session.endpoint,
+          owner: window.attachment.ownerInstanceId,
           publicKey: window.session.identity.publicKey,
           aborted: window.session.signal.aborted,
           eventsRead: (await window.session.query('messages', null)).value.events.length,
         }));
         assert.equal(after.marker, before.marker);
         assert.deepEqual(after.events, ['freeze', 'resume']);
-        assert.deepEqual(after.endpoint, before.endpoint);
+        assert.equal(after.owner, before.owner);
         assert.equal(after.publicKey, before.publicKey);
         assert.equal(after.aborted, false);
         assert.equal(after.eventsRead, 1);
@@ -270,5 +286,6 @@ try {
   if (lifecycleBrowser) await lifecycleBrowser.close();
   else await browser?.close();
   await new Promise(done => server.close(done));
+  logService.close();
   await writeFile(join(reportRoot, 'collaboration-browser.json'), JSON.stringify(evidence, null, 2) + '\n');
 }
