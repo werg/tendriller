@@ -1,7 +1,11 @@
 // SQLite storage for the Tendril Durable Object (PROTOCOL section 3).
 
-/** Persistent host storage identity, independent of runtime and application releases. */
-export const STORAGE_SCHEMA_REVISION = 21;
+/**
+ * Persistent host storage identity, independent of runtime and application releases. Adding or
+ * changing a table bumps it (a fresh Durable Object namespace); dropping a table the release no
+ * longer reads keeps it: storage made by the revision keeps the unused table, which nothing reads.
+ */
+export const STORAGE_SCHEMA_REVISION = 20;
 
 export class StorageSchemaError extends Error {
   readonly code = 'storage_schema_mismatch';
