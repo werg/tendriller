@@ -21,8 +21,6 @@ const authorityImports = new Set([
 // share one implementation. They may use only these portable Chronolog entry points; the
 // `.d.mts` declarations may also name the types of those entry points.
 const contractCodecImports = new Map([
-  ['contract/blueprint-codec.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/settlement'])],
-  ['contract/blueprint-codec.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/settlement'])],
   ['contract/keyring.mjs', new Set(['@chronolog/peer-session'])],
   ['contract/keyring.d.mts', new Set(['@chronolog/peer-session'])],
   ['contract/source.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],

@@ -1,7 +1,5 @@
-import { assertPageBlueprintScope, validatePageBlueprint } from '../../contract/blueprint-codec.mjs';
-import type { PageBlueprint } from '../../contract/blueprint-codec.mjs';
 /**
- * Owner-direct page allocation: forks (`allocateFork`) and blueprints.
+ * Owner-direct page allocation: forks (`allocateFork`).
  *
  * Keeps the Tendriller host application-neutral: copies ONLY immutable public publication
  * files (by content hash) + optional host configuration into a fresh owner-claimed page
@@ -90,7 +88,6 @@ export async function createOwnerPage(
     theme_color?: string | null;
     copyFrom?: CopySource;
     authorityHint?: { mode: 'attested' | 'open'; openRead?: boolean; openWrite?: boolean } | null;
-    blueprint?: Record<string, unknown> | null;
     activitySummary?: string;
     lifetime?: ForkLifetime;
   } = {},
@@ -161,7 +158,6 @@ export async function createOwnerPage(
           ...(options.copyFrom ? { copyFrom: { sourceId: options.copyFrom.id, entry: options.copyFrom.entry, files: options.copyFrom.files, ...(options.copyFrom.upstream ? { upstream: options.copyFrom.upstream } : {}) } } : {}),
           defaultParanoid: Boolean(acctPref?.default_paranoid),
           authorityHint: options.authorityHint ?? null,
-          ...(options.blueprint ? { blueprint: options.blueprint } : {}),
           ...(ephemeral ? { lifetime: 'ephemeral', expiresAt } : {}),
           activitySummary: options.activitySummary ?? null,
         }),
@@ -239,70 +235,4 @@ export async function findAllocatedPage(env: Env, accountId: string, application
   return { id, name: summary.name, page_url: summary.page_url, ...(summary.open_url ? { open_url: summary.open_url } : {}),
     version: summary.version, application: summary.application,
     lifetime: summary.lifetime === 'ephemeral' ? 'ephemeral' : 'ad_hoc', expires_at: summary.expires_at ?? null };
-}
-
-function visibilityAuthorityHint(vis: string): { mode: 'open'; openRead: boolean; openWrite: boolean } | null {
-  if (!['private', 'public-read', 'public-write'].includes(vis)) {
-    throw new HttpError(400, 'invalid_visibility', 'Choose visibility private, public-read, or public-write.');
-  }
-  return vis === 'public-write'
-    ? { mode: 'open', openRead: true, openWrite: true }
-    : vis === 'public-read'
-      ? { mode: 'open', openRead: true, openWrite: false }
-      : null;
-}
-
-/**
- * Launch a fresh, isolated page directly from a portable
- * `tendriller-page-blueprint/v2` JSON document. Verifies canonical CAS bytes and
- * preserves the pinned interpreter, runtime, imports, and schema metadata. Optionally clones UI assets from
- * `sourcePageId` (owned or public), rewriting `configuration.json` with the
- * validated blueprint and fresh `applicationId`.
- */
-export async function createPageFromBlueprint(
-  env: Env,
-  accountId: string,
-  options: {
-    blueprint: unknown;
-    sourcePageId?: string;
-    name?: string;
-    visibility?: 'private' | 'public-read' | 'public-write';
-  },
-): Promise<AllocatedOwnerPage> {
-  try { validatePageBlueprint(options.blueprint); }
-  catch (error) { throw new HttpError(400, 'invalid_blueprint', error instanceof Error ? error.message : 'Invalid page blueprint.'); }
-  const bp = options.blueprint as PageBlueprint;
-  const privateLog = options.visibility === undefined ? bp.meta.privateLog : options.visibility === 'private';
-  const authorityHint = options.visibility === undefined ? null : visibilityAuthorityHint(options.visibility);
-  try { assertPageBlueprintScope(bp, privateLog); }
-  catch (error) { throw new HttpError(400, 'invalid_blueprint',
-    error instanceof Error && error.message
-      ? error.message
-      : 'This blueprint uses a custom interpreter, which requires a public log. Keep its original privacy or choose a public page; encrypted pages require the canonical chronological interpreter.'); }
-  const cleanBlueprint = {
-    format: bp.format,
-    createdAt: bp.createdAt,
-    meta: { ...structuredClone(bp.meta), privateLog,
-      ...(options.visibility === undefined ? {} : { authorityHint: authorityHint ?? { mode: 'attested' as const } }) },
-    interpretation: structuredClone(bp.interpretation),
-    limits: structuredClone(bp.limits),
-    fuel: bp.fuel,
-    reducers: structuredClone(bp.reducers),
-    schemas: structuredClone(bp.schemas),
-    publication: bp.publication === null ? null : structuredClone(bp.publication),
-    ...(bp.seals !== undefined ? { seals: structuredClone(bp.seals) } : {}),
-    ...(bp.consensus !== undefined ? { consensus: structuredClone(bp.consensus) } : {}),
-    ...(bp.executionEnvironment !== undefined ? { executionEnvironment: bp.executionEnvironment } : {}),
-  };
-
-  const source = options.sourcePageId ? await copySource(env, accountId, options.sourcePageId) : null;
-
-  const pageName = (options.name?.trim() || cleanBlueprint.meta.title || 'Blueprint Page').slice(0, 80);
-  return createOwnerPage(env, accountId, {
-    name: pageName,
-    ...(source ? { copyFrom: source } : {}),
-    authorityHint,
-    blueprint: cleanBlueprint,
-    activitySummary: `Created page from portable PageBlueprint "${cleanBlueprint.meta.title}"`,
-  });
 }

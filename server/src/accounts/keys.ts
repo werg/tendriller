@@ -1,4 +1,3 @@
-import { BLUEPRINT_IMPORT_BODY_BYTES } from '../../../contract/blueprint-codec.mjs';
 import { accessPage, accountLanding } from "./access";
 import type { Env } from "../env";
 import { errorResponse, HttpError, isPlainObject, json, readBody, toErrorResponse } from "../http";
@@ -10,12 +9,12 @@ import { accountNav, icon, renderShell, servicePage } from "./ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
 import { brandBase, brandMark } from "../brand";
 import { checkSubdomainAvailability, setPageSubdomain } from "../subdomains";
-import { allocateFork, createPageFromBlueprint, forkLifetime } from "../owner-pages";
+import { allocateFork, forkLifetime } from "../owner-pages";
 import { createJoinCode, revokeAgent, setAgentGrant, setPagePrimaryAgent } from "../agents";
 import { dashboardPagesForm, removeOwnedPage } from "./pages-api";
 import { bulkLifecycle, listAccountPages } from "../page-lifecycle";
 import { clearHomeTendril, getAccountHomes, listVerifiedOrgs, setHomeTendril, type AccountHomes } from "../home-tendrils";
-import { provisionHomeWithSteward, type StewardMode } from "../steward";
+import { provisionHomeWithSteward } from "../steward";
 
 export interface DashboardPageSummary {
   name: string;
@@ -244,38 +243,6 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
     return new Response(null, { status: 303, headers: { Location: "/dashboard", "Cache-Control": "no-store" } });
   }
 
-  if (url.pathname === "/dashboard/pages/from-blueprint" && req.method === "POST") {
-    try {
-      sameOrigin();
-      await requireWritesOpen(env);
-      const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
-      let blueprint: unknown, name: string | undefined, sourcePageId: string | undefined, visibility: "private" | "public-read" | "public-write" | undefined;
-      if (isJson) {
-        const body = JSON.parse(new TextDecoder().decode(await readBody(req, BLUEPRINT_IMPORT_BODY_BYTES)) || "{}") as Record<string, unknown>;
-        blueprint = body.blueprint ?? body;
-        if (typeof body.name === "string" && body.name.trim()) name = body.name.trim();
-        if (typeof body.sourcePageId === "string" && body.sourcePageId.trim()) sourcePageId = body.sourcePageId.trim();
-        if (typeof body.visibility === "string") visibility = body.visibility as typeof visibility;
-      } else {
-        const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, BLUEPRINT_IMPORT_BODY_BYTES)));
-        const rawBp = form.get("blueprint") ?? "";
-        try { blueprint = JSON.parse(rawBp); }
-        catch { throw new HttpError(400, "bad_json", "PageBlueprint must be valid JSON."); }
-        const rawName = form.get("name")?.trim();
-        if (rawName) name = rawName;
-        const rawSrc = form.get("sourcePageId")?.trim();
-        if (rawSrc) sourcePageId = rawSrc;
-        const rawVis = form.get("visibility");
-        if (rawVis) visibility = rawVis as typeof visibility;
-      }
-      const created = await createPageFromBlueprint(env, session.accountId, { blueprint, sourcePageId, name, visibility });
-      if (isJson || req.headers.get("Accept")?.includes("application/json")) {
-        return json(created, 201, { "Cache-Control": "no-store" });
-      }
-      return new Response(null, { status: 303, headers: { Location: `/dashboard/t/${created.id}`, "Cache-Control": "no-store" } });
-    } catch (error) { return toErrorResponse(error); }
-  }
-
   const forkMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/fork$/.exec(url.pathname);
   if (forkMatch && req.method === "POST") {
     try {
@@ -370,23 +337,20 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
       let name: string | undefined;
       let org: string | null = null;
-      let mode: StewardMode = "stay";
       let replaceExisting = false;
       if (isJson) {
         const body = await jsonBody();
         if (typeof body.name === "string" && body.name.trim()) name = body.name.trim();
         if (typeof body.org === "string" && body.org.trim()) org = body.org.trim();
-        if (body.mode === "exit-after-first") mode = "exit-after-first";
         if (body.replace === true || body.replaceExisting === true) replaceExisting = true;
       } else {
         const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
         const rawName = form.get("name")?.trim();
         if (rawName) name = rawName;
         org = form.get("org")?.trim() || null;
-        if (form.get("mode") === "exit-after-first") mode = "exit-after-first";
         if (form.get("replace") === "1" || form.get("replace") === "true") replaceExisting = true;
       }
-      const created = await provisionHomeWithSteward(env, { accountId: session.accountId, name, org, mode, replaceExisting });
+      const created = await provisionHomeWithSteward(env, { accountId: session.accountId, name, org, replaceExisting });
       if (isJson || req.headers.get("Accept")?.includes("application/json")) {
         return json(created, 201, { "Cache-Control": "no-store" });
       }

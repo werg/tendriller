@@ -1,5 +1,5 @@
 // End-to-end integration tests for public service surfaces, authentication, dashboard IA & UX,
-// blueprints, Pro billing & named subdomains, Team custom domains, admin signed broadcasts,
+// Pro billing & named subdomains, Team custom domains, admin signed broadcasts,
 // suspended account & page-hold appeals, and GDPR data export + account deletion.
 import { test, expect } from '@playwright/test';
 import {
@@ -69,7 +69,7 @@ test('/auth/test strips token fragment, signs in, and offers the account access 
   }
 });
 
-test('Pro Home Tendril: pages-first IA, Account settings, PAYG billing, named subdomains, page activity & blueprint import', async ({ browser }) => {
+test('Pro Home Tendril: pages-first IA, Account settings, PAYG billing, named subdomains & page activity', async ({ browser }) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
   const handle = await createPage(PRO_OWNER);
   try {

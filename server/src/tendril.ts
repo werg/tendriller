@@ -632,9 +632,9 @@ export class Tendril extends DurableObject<Env> {
 
   /**
    * Owner-direct page creation with zero agent required (`allocatePage` in owner-pages.ts:
-   * forks, remixes, blueprints). `copyFrom` names another page's current publication files;
+   * forks, remixes). `copyFrom` names another page's current publication files;
    * they are copied by content hash (R2 to R2) and `configuration.json` is rewritten to bind
-   * the new `applicationId`, `page_url`, optional authority hint, blueprint and fork handoff.
+   * the new `applicationId`, `page_url`, optional authority hint and fork handoff.
    */
   private async createOwned(req: Request): Promise<Response> {
     if (this.exists()) throw new HttpError(409, "exists");
@@ -737,7 +737,6 @@ export class Tendril extends DurableObject<Env> {
           ...(forkUpstream ? { params: { ...existingParams, upstream: forkUpstream } } : {}),
           ...(expiresAt !== null ? { expiresAt } : {}),
           ...(authorityHint ? { authority: authorityHint } : {}),
-          ...(body.blueprint && typeof body.blueprint === "object" ? { blueprint: body.blueprint } : {}),
           ...(body.forkHandoff ? { forkHandoff: body.forkHandoff } : {}),
         }, null, 2) + "\n");
         const stored = await storeContent(this, bytes.slice().buffer, file.type, { pageLimit });
@@ -762,7 +761,6 @@ export class Tendril extends DurableObject<Env> {
         }, { paranoid: body.defaultParanoid === true }).catch(() => {});
       }
     } else {
-      if (body.blueprint && typeof body.blueprint === "object") this.db.set("pending_blueprint", body.blueprint);
       if (authorityHint) this.db.set("pending_authority_hint", authorityHint);
     }
     this.recordAccess();
