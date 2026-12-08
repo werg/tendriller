@@ -151,15 +151,21 @@ export async function syncOwnerRole(app, owner) {
 
 /**
  * Keep the page's agents' log roles in step with the host's grants (an admin's device does
- * this): a granted agent's account is an admin, so its always-on device delivers page keys to
- * new members when no person's device is online; a hosted MCP connection's account is a writer
- * or a reader. Devices of an agent or connection that is gone are removed (the host no longer
- * attests them, so they cannot come back).
+ * this). An agent's role follows its scopes: `host:manage` makes it an admin, any other grant a
+ * key courier (it writes, and its always-on device delivers page keys to new members when no
+ * person's device is online). A hosted MCP connection's account is a writer or a reader. Devices
+ * of an agent or connection that is gone are removed (the host no longer attests them, so they
+ * cannot come back) — except the log's creator, which only the creator can remove.
  */
 export async function syncAgentRoles(app, agents, hosted = []) {
   if (!Array.isArray(agents) || !app.can('admin')) return { granted: 0, removed: 0 };
-  // Agents are admins; a hosted MCP connection (`mcp:<grant>`) is a writer or a reader
-  const want = new Map(agents.filter(a => typeof a === 'string' && AGENT_ACCOUNT.test(a)).map(a => [a, 'admin']));
+  const want = new Map();
+  for (const a of agents) {
+    // `{ accountId, role }` from the host; a bare account id (an older host) gets the narrow role
+    const accountId = typeof a === 'string' ? a : a?.accountId;
+    const role = typeof a === 'string' ? 'key-courier' : a?.role;
+    if (typeof accountId === 'string' && AGENT_ACCOUNT.test(accountId) && (role === 'admin' || role === 'key-courier')) want.set(accountId, role);
+  }
   for (const h of Array.isArray(hosted) ? hosted : []) {
     if (typeof h?.accountId === 'string' && HOSTED_ACCOUNT.test(h.accountId) && (h.role === 'writer' || h.role === 'reader')) want.set(h.accountId, h.role);
   }
@@ -173,10 +179,10 @@ export async function syncAgentRoles(app, agents, hosted = []) {
   }
   let removed = 0;
   for (const member of await app.members()) {
-    if (member.accountId && (AGENT_ACCOUNT.test(member.accountId) || HOSTED_ACCOUNT.test(member.accountId)) && !want.has(member.accountId)) {
-      await app.removeMember(member.principalHex);
-      removed += 1;
-    }
+    if (!member.accountId || want.has(member.accountId) || member.accountId === app.genesis.creatorAccountId) continue;
+    if (!AGENT_ACCOUNT.test(member.accountId) && !HOSTED_ACCOUNT.test(member.accountId)) continue;
+    // One removal the log refuses (say, a device of a higher role) does not stop the others
+    await app.removeMember(member.principalHex).then(() => { removed += 1; }, () => {});
   }
   return { granted: assertions.length, removed };
 }
@@ -334,8 +340,10 @@ export async function openLogPage({
     const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports }) : null;
     await bindTopics();
     await seeding?.finish?.();
-    if (page.agents) await syncAgentRoles(app, page.agents, page.hosted);
-    if (page.owner) await syncOwnerRole(app, page.owner);
+    // Keeping roles in step is housekeeping: a refusal (a role only the creator may change) never
+    // keeps the page from opening; the next open, or `refreshRoles`, tries again
+    if (page.agents) await syncAgentRoles(app, page.agents, page.hosted).catch(() => {});
+    if (page.owner) await syncOwnerRole(app, page.owner).catch(() => {});
     // Link a private page to the owner's Home, so a new device of the account opens it through Home
     const homeSeal = givenHomeSeal ?? (async body => {
       const res = await pageFetch(new URL('_tendril/log/home-seal', base), body === undefined ? {} : {

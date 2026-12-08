@@ -36,7 +36,7 @@ import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
 import { readControlState } from './control/replay';
 import { admitPageTraffic } from './traffic-budget';
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
-import { hostedLogAccounts, mirroredAgents } from './agent-grants';
+import { agentLogAccounts, hostedLogAccounts } from './agent-grants';
 import { handleDefinition } from './log-definition';
 import { homeInboxKey } from './home-tendrils';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
@@ -379,7 +379,7 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
       logId, sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex, accountId, role: 'agent',
       mayCreate: logId === null && agent.manage,
       ...(owner ? { owner } : {}),
-      agents: mirroredAgents(tendril).map(id => `${AGENT_ACCOUNT_PREFIX}${id}`),
+      agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX),
       hosted: hostedLogAccounts(tendril),
       ...(owner ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
     });
@@ -551,7 +551,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       // A guest who came through an invite redeems it on the log (its role), not the sign-in check
       ...(principal?.role === 'guest' && inviteOfLink(tendril, principal.linkId) ? { invite: inviteOfLink(tendril, principal.linkId) } : {}),
       // The page's granted agents, for the owner's device to keep their log roles in step
-      ...(principal?.role === 'owner' ? { agents: mirroredAgents(tendril).map(id => `${AGENT_ACCOUNT_PREFIX}${id}`), hosted: hostedLogAccounts(tendril) } : {}),
+      ...(principal?.role === 'owner' ? { agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX), hosted: hostedLogAccounts(tendril) } : {}),
       // The owner's Home inbox key: an administrator seals the page's Home keyring secret to it
       ...(principal?.role === 'owner' ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
     });

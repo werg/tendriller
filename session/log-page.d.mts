@@ -15,7 +15,7 @@ export interface PageLogInfo {
   readonly mayCreate?: boolean;
   readonly owner?: string;
   /** For an admin device: the page's granted agent accounts (`agent:<id>`). */
-  readonly agents?: readonly string[];
+  readonly agents?: readonly (string | { readonly accountId: string; readonly role: 'admin' | 'key-courier' })[];
   /** For an admin device: the page's hosted MCP accounts and their roles. */
   readonly hosted?: readonly { readonly accountId: string; readonly role: 'writer' | 'reader' }[];
 }
@@ -69,7 +69,7 @@ export function pageLogDomains(options: { readonly topics: Readonly<Record<strin
 export function contentImports(cas: ContentAddressedStore, imports?: Readonly<Record<string, string>>): Promise<Record<string, string>>;
 export function bindPageTopics(app: LogApplicationSession, options: { readonly cas: ContentAddressedStore; readonly imports?: Readonly<Record<string, string>>; readonly topics?: Readonly<Record<string, PageTopicBinding>> }): Promise<number>;
 export function syncOwnerRole(app: LogApplicationSession, owner: string): Promise<boolean>;
-export function syncAgentRoles(app: LogApplicationSession, agents: readonly string[], hosted?: PageLogInfo['hosted']): Promise<{ readonly granted: number; readonly removed: number }>;
+export function syncAgentRoles(app: LogApplicationSession, agents: NonNullable<PageLogInfo['agents']>, hosted?: PageLogInfo['hosted']): Promise<{ readonly granted: number; readonly removed: number }>;
 export function watchAccountRoles(app: LogApplicationSession, refreshRoles: () => Promise<void>, options?: { readonly delayMs?: number; readonly onError?: (error: unknown) => void }): () => void;
 export function openLogPage(options: OpenLogPageOptions): Promise<OpenedLogPage>;
 /** The serializable interface of an application definition: its id, version, commands and queries. */
