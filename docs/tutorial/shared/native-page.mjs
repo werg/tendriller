@@ -114,7 +114,7 @@ export function publicationControl(context, definition) {
 
 export async function openNativePage(context, { definition, imports, topics, privateLog } = {}) {
   context.signal?.throwIfAborted();
-  const store = await NativeBytesStore.open(join(context.page.directory, 'log.sqlite'));
+  const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
   let opened;
   try {
     const identity = await agentLogIdentity(context);
