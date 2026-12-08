@@ -136,13 +136,14 @@ test('Home manages a linked private page as its keyring: invites that carry the 
 test('a page\'s administrator device keeps the host\'s central-access keyring in step with what the host offers', { timeout: 120_000 }, async () => {
   const sqliteDriver = await createSqliteCasDriver();
   const host = pageHost();
-  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
-  const central = () => laptop.app.members().filter(m => m.accountId === 'keyring:central').map(m => m.principalHex);
-  assert.equal(await syncCentralAccess(laptop.app, undefined), null, 'the host said nothing');
+  // The host offers its keyring from the start: the owner's device admits it as it opens the page
   host.putCentral();
   const first = host.central.publicKeyHex;
-  assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: first, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: true, removed: [] });
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const central = () => laptop.app.members().filter(m => m.accountId === 'keyring:central').map(m => m.principalHex);
   assert.deepEqual(central(), [first]);
+  assert.equal(await syncCentralAccess(laptop.app, undefined), null, 'the host said nothing');
+  assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: first, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: false, removed: [] });
   // Members seal it the page keys: a device that later holds its secret could open them
   assert.equal(laptop.app.members().find(m => m.principalHex === first)?.role, 'key-courier');
   // A replaced keyring retires the old one

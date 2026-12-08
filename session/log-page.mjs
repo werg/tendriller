@@ -18,6 +18,7 @@ import {
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
+import { syncCentralAccess } from './log-central-access.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
@@ -243,6 +244,9 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   default route: the page origin's `_tendril/log/home-seal`). An administrator links a private
  *   page to the owner's Home with it when the host names the Home's inbox key (`homeInbox`).
  *
+ * - Central access: when the host offers its keyring (`centralAccess` in `log/page`), an
+ *   administrator admits it as a key courier (session/log-central-access.mjs); `null` removes it.
+ *
  * Returns `{ app, created, joined, page, bindTopics }`. A signed-in device that is not a member yet
  * joins with the host's sign-in attestation; a visitor without an account opens outside the log
  * (`app.isMember()` false) and joins by redeeming an invite. A device that already holds the page
@@ -381,6 +385,8 @@ export async function openLogPage({
       })();
     };
     await linkHome(page);
+    // Central access: admit the host's keyring the owner is offered (or remove a withdrawn one)
+    await syncCentralAccess(app, page.centralAccess).catch(() => null);
     // Invites that were withdrawn, expired or used up no longer carry the page keys
     await retireInviteKeyrings(app).catch(() => {});
     if (definition && (page.role === 'owner' || page.role === 'agent')) {
@@ -399,6 +405,7 @@ export async function openLogPage({
       if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);
       await linkHome(now);
+      await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
     return { app, created, joined, identity, page, bindTopics, refreshRoles, inviteEmail };
