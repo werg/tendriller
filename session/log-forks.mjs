@@ -16,6 +16,7 @@
 // keep their writes on their own log, so a private page's copies neither follow nor merge.
 import { bytesToHex, decodeSignedFact, encodeSignedFact, hexToBytes } from '@chronolog/peer-session';
 import { decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
+import { openPublicLog } from './log-public-reader.mjs';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 
 export const FORK_SEED_MODULE = 'tendriller/fork-seed';
@@ -237,8 +238,10 @@ export async function seedForkLog(app, store, seed, { contentImports } = {}) {
  * The fork methods of a page's owner (`forks.describe`, `page.branch.prepare`): this page's
  * lineage (from its fork handoff) and sealing a copy of it to a target device.
  */
-export function forkExtensions(app, { configuration = null, sqliteDriver } = {}) {
+export function forkExtensions(app, { configuration = null, sqliteDriver, store, fetch: doFetch } = {}) {
   const prepared = new Map();
+  const follower = store && configuration?.forkHandoff?.mode === 'open' && configuration.forkHandoff.parentUrl
+    ? parentFollower(app, { handoff: configuration.forkHandoff, store, ...(doFetch ? { fetch: doFetch } : {}) }) : null;
   return {
     methods: {
       'forks.describe': () => {
@@ -246,7 +249,7 @@ export function forkExtensions(app, { configuration = null, sqliteDriver } = {})
         return { logId: app.logId, parentLogId: app.genesis.origin?.parentLogId ?? handoff?.parentLogId ?? null,
           familyRootLogId: app.familyRootLogId, label: handoff?.label ?? null, starter: handoff?.starter ?? null,
           // Following and merging carry public commands; a private page's writes stay on its own log
-          canFollow: app.genesis.domains.some(d => d.label === 'public'), forks: [] };
+          canFollow: app.genesis.domains.some(d => d.label === 'public') && (!configuration || configuration.privateLog === false), follows: follower !== null, forks: [] };
       },
       /** This page's settled family commands after `after` (a previous call's `next`), as signed. */
       'forks.familyFacts': (input = {}) => {
@@ -263,23 +266,16 @@ export function forkExtensions(app, { configuration = null, sqliteDriver } = {})
         if (!Array.isArray(input?.facts) || input.facts.length > FAMILY_PAGE || !input.facts.every(f => typeof f === 'string' && /^[0-9a-f]+$/u.test(f))) {
           throw refused('PAGE_FORK_IMPORT_INVALID', 'Send up to 256 encoded family facts.');
         }
-        if (input.admitAuthors === true && !app.can('admit')) throw refused('PAGE_FORK_ADMIT_REQUIRED', 'Admitting the parent page\'s writers needs an administrator of this copy.');
-        const facts = input.facts.map(hex => decodeSignedFact(hexToBytes(hex)));
-        let results = await app.importFamilyFacts(facts);
-        if (input.admitAuthors === true) {
-          const retry = [];
-          for (const [i, res] of results.entries()) {
-            if (res.ok || res.code !== 'UNAUTHORIZED') continue;
-            const author = bytesToHex(facts[i].author);
-            if (!app.isMember(author)) await app.admitMember({ principalHex: author, role: 'writer' });
-            retry.push(i);
-          }
-          if (retry.length) {
-            const again = await app.importFamilyFacts(retry.map(i => facts[i]));
-            results = results.map((res, i) => (retry.includes(i) ? again[retry.indexOf(i)] : res));
-          }
-        }
+        const results = await importFamily(app, input.facts.map(hex => decodeSignedFact(hexToBytes(hex))), { admitAuthors: input.admitAuthors === true });
         return { results: results.map(r => ({ factId: r.factId, ok: r.ok, ...(r.known ? { known: true } : {}), ...(r.code ? { code: r.code } : {}) })) };
+      },
+      /**
+       * A browser copy that follows its parent (`forkHandoff.mode` 'open'): take the parent's family
+       * commands that came after the last ones this device took, from the parent's page log.
+       */
+      'forks.followParent': async () => {
+        if (!follower) throw refused('PAGE_FORK_NOT_FOLLOWING', 'This page does not follow another page.');
+        return follower.follow();
       },
       'page.branch.prepare': async request => {
         if (!REQUEST.test(request?.requestId ?? '') || !SIGNING.test(request.publicKey ?? '') || !WRAP.test(request.wrapKey ?? '')) {
@@ -303,6 +299,79 @@ export function forkExtensions(app, { configuration = null, sqliteDriver } = {})
         return prepared.get(key);
       },
     },
-    access: { 'forks.describe': 'read', 'page.branch.prepare': 'read', 'forks.familyFacts': 'read', 'forks.importFamily': 'admin' },
+    access: { 'forks.describe': 'read', 'page.branch.prepare': 'read', 'forks.familyFacts': 'read', 'forks.importFamily': 'admin', 'forks.followParent': 'admin' },
+    follower,
+  };
+}
+
+/**
+ * Admit another family page's commands with their signatures (follow, merge). This page's rules
+ * decide each one. With `admitAuthors` (a copy following its parent's writers) an author this page
+ * refuses is first admitted as a writer, from the facts its administrator chose to import.
+ */
+export async function importFamily(app, facts, { admitAuthors = false } = {}) {
+  if (admitAuthors && !app.can('admit')) throw refused('PAGE_FORK_ADMIT_REQUIRED', 'Admitting the parent page\'s writers needs an administrator of this copy.');
+  let results = await app.importFamilyFacts(facts);
+  if (!admitAuthors) return results;
+  const retry = [];
+  for (const [i, res] of results.entries()) {
+    if (res.ok || res.code !== 'UNAUTHORIZED') continue;
+    const author = bytesToHex(facts[i].author);
+    if (!app.isMember(author)) await app.admitMember({ principalHex: author, role: 'writer' });
+    retry.push(i);
+  }
+  if (!retry.length) return results;
+  const again = await app.importFamilyFacts(retry.map(i => facts[i]));
+  return results.map((res, i) => (retry.includes(i) ? again[retry.indexOf(i)] : res));
+}
+
+const followKey = logId => `tendriller/fork-follow/${logId}`;
+
+/**
+ * Where a copy that follows its parent stands in the parent's family commands: what the copy was
+ * made from (`seed.familyPlace`), kept on the device that made it, and moved on by each follow.
+ */
+export async function keepFollowPlace(store, logId, familyPlace) {
+  await store.put(followKey(logId), textEncoder.encode(encodeLogWire({ v: 1, place: familyCursor(familyPlace) })));
+}
+
+/**
+ * Follow a public parent from a copy: read the parent's log as anyone may (session/log-public-reader.mjs,
+ * which verifies it) and import the commands its authors signed for the family after the copy's
+ * place. The copy's own log decides each one under the copy's rules. The place is the device's:
+ * another device of the copy's owner does not follow until it makes one.
+ */
+export function parentFollower(app, { handoff, store, fetch: doFetch = globalThis.fetch, openReader = openPublicLog }) {
+  let reader = null, running = null;
+  const round = async () => {
+    const kept = await store.get(followKey(app.logId));
+    if (!kept) return { following: false, reason: 'PAGE_FORK_FOLLOW_PLACE_MISSING', imported: 0, refused: 0 };
+    const state = decodeLogWire(new TextDecoder().decode(kept));
+    reader ??= openReader(handoff.parentUrl, handoff.parentLogId, { fetch: doFetch }).catch(error => { reader = null; throw error; });
+    const parent = await reader;
+    await parent.sync();
+    let place = familyCursor(state.place), imported = 0, refusedCount = 0;
+    const codes = {};
+    for (;;) {
+      const { facts, next } = parent.familyFacts(place, FAMILY_PAGE);
+      if (facts.length) {
+        const signed = facts.map(f => f.fact);
+        for (const res of await importFamily(app, signed, { admitAuthors: handoff.keepParentWriters === true && app.can('admit') })) {
+          if (res.ok) { if (!res.known) imported++; } else { refusedCount++; codes[res.code] = (codes[res.code] ?? 0) + 1; }
+        }
+      }
+      place = next;
+      await store.put(followKey(app.logId), textEncoder.encode(encodeLogWire({ v: 1, place })));
+      if (facts.length < FAMILY_PAGE) break;
+    }
+    return { following: true, imported, refused: refusedCount, ...(refusedCount ? { codes } : {}) };
+  };
+  return {
+    /** One follow round at a time; a call during one waits for it. */
+    follow() {
+      running ??= round().finally(() => { running = null; });
+      return running;
+    },
+    async close() { const opened = await reader?.catch(() => null); reader = null; await opened?.close(); },
   };
 }

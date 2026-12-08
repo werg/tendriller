@@ -36,6 +36,8 @@ interface ForkIntent {
   readonly handoff: {
     requestId: string; sourceOrigin: string; parentLogId: string; mode: 'closed' | 'open'; label: string;
     keepParentWriters: boolean; lifetime: ForkLifetime; starter: Starter;
+    /** A copy that follows (`open`): the parent's public address, whose page log it pulls from. */
+    parentUrl?: string;
   };
   readonly dispatched?: boolean;
   readonly result?: AllocatedOwnerPage;
@@ -57,9 +59,6 @@ function parseRequest(input: Record<string, unknown>): ForkRequest {
   // One policy: following the parent is `open`; a tryout or clean start is a closed copy.
   if ((starter === 'follow') !== (mode === 'open') || (lifetime === 'ephemeral' && mode !== 'closed') ||
       (input.keepParentWriters === true && mode !== 'open')) throw new HttpError(400, 'fork_request_invalid');
-  // Following takes the parent's later commands into the copy, which needs both pages' participants:
-  // an agent workspace does that (`tendril page fork --follow-parent`, `tendril page follow`)
-  if (mode === 'open') throw new HttpError(409, 'fork_follow_workspace', 'A browser copy is independent. To keep a copy following this page, fork it from an agent workspace: tendril page fork SOURCE NEW-SLUG --follow-parent.');
   return { requestId: input.requestId as string, name: input.name.trim(), mode, announce: input.announce as boolean,
     keepParentWriters: input.keepParentWriters as boolean, lifetime, starter };
 }
@@ -137,6 +136,9 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
     const logId = pageLogId(t);
     if (!logId) throw new HttpError(409, 'application_uninitialized', 'Open this page’s data before forking it.');
     if (!isOwner && !t.db.get<boolean>('open_readers', false)) throw new HttpError(403, 'owner_required');
+    // A copy that follows pulls the parent's public commands from its page log, which anyone may read
+    // on a public page only: a private page's writes stay under its own keys
+    if (request.mode === 'open' && !t.db.get<boolean>('open_readers', false)) throw new HttpError(409, 'fork_follow_private', 'A copy of a private page cannot follow it. Make an independent copy.');
     let intent = t.db.get<ForkIntent | null>(key, null);
     if (intent && intent.createdAt + FORK_INTENT_TTL <= t.now()) { t.db.del(key); intent = null; }
     if (intent && (intent.accountId !== accountId || JSON.stringify(intent.request) !== JSON.stringify(request))) throw new HttpError(409, 'fork_intent_mismatch', 'Retry the original name, mode and announcement choice.');
@@ -144,7 +146,8 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
       admitIntent(t, accountId);
       intent = { accountId, request, createdAt: t.now(), applicationId: Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join(''),
         handoff: { requestId: request.requestId, sourceOrigin, parentLogId: logId, mode: request.mode, label: request.name,
-          keepParentWriters: request.keepParentWriters, lifetime: request.lifetime, starter: request.starter } };
+          keepParentWriters: request.keepParentWriters, lifetime: request.lifetime, starter: request.starter,
+          ...(request.mode === 'open' ? { parentUrl: `${pageOriginForLabel(t.env, t.tid)}/` } : {}) } };
     }
     const wasDispatched = intent.dispatched === true;
     if (!intent.result && !wasDispatched) intent = { ...intent, dispatched: true };

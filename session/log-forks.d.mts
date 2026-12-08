@@ -8,18 +8,40 @@ export declare const FORK_MAX_BYTES: number;
 export interface ForkSeed {
   readonly v: 1;
   readonly parentLogId: string;
+  readonly familyRootLogId: string;
+  /** Where the parent's family commands stood when it was copied: a copy that follows takes what comes after. */
+  readonly familyPlace: FamilyPlace;
   readonly starter: 'state' | 'clean';
   readonly seeds: Readonly<Record<string, unknown>>;
   /** Topics of key groups the source device does not hold: they start empty. */
   readonly skipped: readonly string[];
 }
+/** A place in a log's family commands: per public domain, the last settled one taken. */
+export type FamilyPlace = Readonly<Record<string, { readonly height: number; readonly position: number }>>;
 export interface SealedForkSeed { readonly v: 1; readonly key: unknown; readonly iv: string; readonly ct: Uint8Array }
 type LogIdentity = { readonly publicKeyHex: string; readonly wrapPublicKey: Uint8Array; readonly wrapSecretKey: Uint8Array };
 export declare function captureForkSeed(app: LogApplicationSession, options?: { readonly starter?: 'state' | 'clean'; readonly sqliteDriver?: unknown }): Promise<ForkSeed>;
 export declare function sealForkSeed(seed: ForkSeed, wrapKeyHex: string, context: string): Promise<SealedForkSeed>;
 export declare function openForkSeed(sealed: SealedForkSeed, identity: LogIdentity, context: string): Promise<ForkSeed>;
 export declare function seedForkLog(app: LogApplicationSession, store: unknown, seed: ForkSeed | null, options: { readonly contentImports: (cas: unknown, imports: Record<string, string>) => Promise<Record<string, string>> }): Promise<{ readonly seeded: readonly string[]; readonly finish?: () => Promise<void> }>;
-export declare function forkExtensions(app: LogApplicationSession, options?: { readonly configuration?: unknown; readonly sqliteDriver?: unknown }): {
+export declare function familyPlace(app: LogApplicationSession): FamilyPlace;
+/** The genesis `origin` of a copy made from `seed`: its parent and fork family. */
+export declare function forkOrigin(seed: ForkSeed): Promise<{ readonly parentLogId: string; readonly familyRootLogId?: string; readonly parentHeight: 0; readonly bootstrapDerivationHash: string; readonly forkMode: 'clean-fork' }>;
+export type FamilyImportResult = { readonly factId: string; readonly ok: true; readonly known: boolean } | { readonly factId: string; readonly ok: false; readonly code: string; readonly reason: string };
+/** Admit another family page's signed commands; `admitAuthors` first admits a refused author as a writer. */
+export declare function importFamily(app: LogApplicationSession, facts: readonly unknown[], options?: { readonly admitAuthors?: boolean }): Promise<readonly FamilyImportResult[]>;
+export declare function keepFollowPlace(store: unknown, logId: string, familyPlace: FamilyPlace): Promise<void>;
+export interface FollowRound { readonly following: boolean; readonly reason?: string; readonly imported: number; readonly refused: number; readonly codes?: Readonly<Record<string, number>> }
+export interface ParentFollower { follow(): Promise<FollowRound>; close(): Promise<void> }
+/** Follow a public parent by reading its page log (`openPublicLog`) and importing its later family commands. */
+export declare function parentFollower(app: LogApplicationSession, options: {
+  readonly handoff: { readonly parentUrl: string; readonly parentLogId: string; readonly keepParentWriters?: boolean };
+  readonly store: unknown;
+  readonly fetch?: typeof fetch;
+}): ParentFollower;
+export declare function forkExtensions(app: LogApplicationSession, options?: { readonly configuration?: unknown; readonly sqliteDriver?: unknown; readonly store?: unknown; readonly fetch?: typeof fetch }): {
   readonly methods: Record<string, (...args: any[]) => unknown>;
-  readonly access: Record<string, 'read' | 'write'>;
+  readonly access: Record<string, 'read' | 'write' | 'admin'>;
+  /** Set on a copy that follows its parent (`forkHandoff.mode` 'open'), given the device's store. */
+  readonly follower: ParentFollower | null;
 };

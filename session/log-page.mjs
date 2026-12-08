@@ -16,7 +16,7 @@ import {
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
-import { forkOrigin, seedForkLog } from './log-forks.mjs';
+import { forkOrigin, keepFollowPlace, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 
@@ -312,6 +312,8 @@ export async function openLogPage({
       ...(keys.length ? { initialGroups: keys.map(k => groupEpoch(k.group, k.key)) } : {}),
     });
     if (keys.length) await store.put(`${PAGE_GROUP_KEY}/${genesis.logId}`, textEncoder.encode(encodeLogWire(keys)));
+    // Where the parent stood when it was copied: a copy that follows takes what came after
+    if (seed?.familyPlace) await keepFollowPlace(store, genesis.logId, seed.familyPlace);
     created = true;
   }
   const app = await LogApplicationSession.open({

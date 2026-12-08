@@ -127,20 +127,41 @@ it('bounds fork intents per account, expires them, and only names a routed page 
   }
 });
 
-it('refuses a browser copy that follows its parent: following runs from an agent workspace', async () => {
+it('a browser copy follows a public parent from its page log; a private page refuses, and only its owner keeps its writers', async () => {
   const handle = await create();
-  const res = await inDO(handle.id, async t => {
+  const endpoint = `${handle.page_url}_tendril/forks`;
+  const headers = { ...ownerHeaders(handle.page_url), 'Content-Type': 'application/json' };
+  const send = (body: object) => req(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
+  await openPageLog(handle);
+  const follow = { name: 'Follows', mode: 'open', starter: 'follow', announce: false, keepParentWriters: true };
+  // A private page's writes stay under its own keys
+  const refused = await send({ ...follow, requestId: 'owner-follows-private' });
+  expect(refused.status).toBe(409);
+  expect(((await refused.json()) as any).error.code).toBe('fork_follow_private');
+  await inDO(handle.id, async t => {
     t.db.set('open_readers', true);
+    const bytes = new TextEncoder().encode('<!doctype html><h1>Follow test</h1>'), hash = await sha256Hex(bytes);
+    await storeContent(t, bytes.slice().buffer, 'text/html');
+    await createVersion(t, new Map([['index.html', { path: 'index.html', hash, type: 'text/html', size: bytes.length }]]), null, 'test', { entry: 'index.html', beforeCommit: async () => {}, commit() {} });
+  });
+  const allowed = await send({ ...follow, requestId: 'owner-follows-public' });
+  expect(allowed.status).toBe(201);
+  const { forkHandoff } = await json<any>(allowed);
+  expect(forkHandoff).toMatchObject({ mode: 'open', starter: 'follow', keepParentWriters: true });
+  // The copy pulls from the parent's public address, never its keyed link
+  expect(new URL(forkHandoff.parentUrl).pathname).toBe('/');
+  expect(forkHandoff.parentUrl).toContain(handle.id);
+  const visitor = await inDO(handle.id, async t => {
     const principal = { kind: 'page' as const, name: 'visitor', role: 'guest' as const, accountId: 'acct_some_visitor', linkId: 'l_main', sessionHash: null };
     const origin = new URL(handle.page_url).origin;
     try {
       await handlePageForks(t, new Request('https://tendril.internal/page', { method: 'POST',
         headers: { 'x-tendril-origin': origin, Origin: origin, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId: 'visitor-follows', name: 'Mine', mode: 'open', starter: 'follow', announce: false, keepParentWriters: true }) }), principal as any);
+        body: JSON.stringify({ ...follow, requestId: 'visitor-follows' }) }), principal as any);
       return null;
     } catch (error) { return (error as { code?: string }).code; }
   });
-  expect(res).toBe('fork_follow_workspace');
+  expect(visitor).toBe('owner_required');
 });
 
 it('lists announced copies on their parent: id, name and origin, never the keyed link', async () => {

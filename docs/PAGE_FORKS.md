@@ -2,8 +2,9 @@
 
 A copy of a page (a fork) is a new page with its own log, keys and members. It runs the same app
 and starts either with the data its creator can read on the source page or clean. By default later
-changes on either page do not reach the other. On public pages an agent workspace can keep a copy
-following its parent and merge a copy's changes back ([Follow and merge](#follow-and-merge)), and
+changes on either page do not reach the other. A copy of a page with a public log can keep
+following its parent, in the browser or from an agent workspace, and an agent workspace can merge
+a copy's changes back ([Follow and merge](#follow-and-merge)), and
 a copy can be listed on its parent ([Announce](#announce-a-copy-on-its-parent)).
 
 ## Copy in the browser
@@ -16,8 +17,10 @@ mountPageForks({ root: document.querySelector('#forks'), session, configuration 
 ```
 
 The page's owner (or, on a public page, any signed-in visitor) names the copy, chooses its
-starting data (**Copy current data** or **Start clean (keep app and source)**) and whether to
-**list the copy on this page**. The panel then:
+starting data (**Copy current data**, **Start clean (keep app and source)**, or, on a page with a
+public log, **Copy current data and keep following this page**) and whether to **list the copy on
+this page**. A following copy may also **let this page's writers write in the copy** (the parent's
+owner only). The panel then:
 
 1. asks the host for the new page (`POST _tendril/forks`). The host keeps one retryable intent per
    request id, copies the app's published files (never private state, keys or other devices'
@@ -110,9 +113,31 @@ tendril page merge notes-next notes [--operations ID,…] [--dry-run]   # merge 
 - Both run through the pages' owners (`tendril agent run`): `forks.familyFacts` on the source and
   `forks.importFamily` on the destination (session/log-forks.mjs).
 
+### Follow in the browser
+
+A browser copy made with **Copy current data and keep following this page** (`mode: 'open'`) gets
+the parent's public address in its `forkHandoff` (`parentUrl`). While the copy is open on the
+device that made it, its Worker follows the parent once on open, every minute and when the page
+wakes, and the copy's panel has **Get the original's changes** (`forks.followParent`).
+
+The copy reads the parent's log as anyone may read a public log: `openPublicLog`
+(`@tendriller/core/log-public-reader`) calls the parent's `/_tendril/log/<method>` across origins
+with credentials omitted, as a Chronolog session with a throwaway device key that never joins. The
+session verifies the genesis against the log id, every statement against the sequencer chain and
+every fact's signature, so the parent's host can hold back later commands but cannot alter or
+forge one. The copy then imports the family commands after its place, as `page follow` does.
+
+- The place is the device's (kept in its store from the copy's seed): another device of the
+  copy's owner does not follow (`following: false`).
+- Without **let this page's writers write in the copy**, only commands by authors the copy lets
+  write get in; the others are counted as refused and passed.
+- Merging a browser copy back runs from an agent workspace (`tendril page merge`).
+
 Only public domains follow and merge: a private page's writes stay under its own keys, so its
-copies are independent (`PAGE_FORK_FOLLOW_PRIVATE`). A browser copy is independent too: the
-host answers `fork_follow_workspace` and the panel points to the workspace command.
+copies are independent (the host answers `fork_follow_private`; a workspace copy,
+`PAGE_FORK_FOLLOW_PRIVATE`). A page made with `--authority open` keeps a private log with open
+roles, so its copies do not follow it either; following needs a page log created with public
+domains (`privateLog: false`).
 
 ## Announce a copy on its parent
 
