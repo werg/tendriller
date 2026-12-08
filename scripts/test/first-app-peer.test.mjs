@@ -13,8 +13,8 @@ const APPLICATION = 'f'.repeat(64);
 
 // The qualification page module is imported the way `tendril agent run` imports a page module. Its
 // shared modules are stubs of the CURRENT public surface: openNativePage returns the workspace owner
-// (public session with identity.publicKey, status/onStatus, query, command/materialized) plus the
-// separate participation controller. Cleanup order is recorded so close semantics are observed.
+// (the page log session with identity.publicKey, status/onStatus, query, command/materialized,
+// history). Cleanup order is recorded so close semantics are observed.
 const files = {
   'node_modules/@tendriller/kit/package.json': JSON.stringify({
     name: '@tendriller/kit',
@@ -26,7 +26,7 @@ const files = {
     },
   }),
   'node_modules/@tendriller/kit/native-page.mjs': `export async function openNativePage(context) {
-  const calls = globalThis.__qualificationCalls, status = { canAuthor: true, phase: 'ready', database: 'ready', materializationError: null, connectionRevision: 3 };
+  const calls = globalThis.__qualificationCalls, status = { canAuthor: true, phase: 'ready', database: 'ready', online: true, pendingOperations: 0, lastSyncAtMs: 1000, syncError: null };
   if (globalThis.__qualificationFailOpen) throw Error('open failed');
   const signal = new AbortController().signal;
   const operation = (operationId, input) => ({ id: 'p'.repeat(64), operationId,
@@ -36,14 +36,12 @@ const files = {
   const session = { applicationId: ${JSON.stringify(APPLICATION)}, identity: { publicKey: ${JSON.stringify(native)} }, signal, get status() { return status; },
     onStatus(listener) { listener(status); return () => {}; },
     query: async (name, input) => ({ applicationId: ${JSON.stringify(APPLICATION)}, revision: { digest: 'd', view: 'local' }, value: [{ text: 'retained' }, name, input] }),
-    // Reliable and live byte counters come from the authenticated application links of the session itself.
-    diagnostics: async () => [{ peerId: ${JSON.stringify(browser)}, sentReliableBytes: 1, receivedReliableBytes: 2, sentLiveBytes: 3, receivedLiveBytes: 4 }],
+    // The log's settled history: another device's write as this device holds it
+    history: ({ cursor } = {}) => cursor ? { commands: [{ factId: 'f'.repeat(64), authorHex: ${JSON.stringify(browser)} }], next: 'c2', more: false }
+      : { commands: [], next: 'c1', more: true },
     command: async (name, input, options) => { globalThis.__qualificationCommands.push({ name, input, options }); return operation(options.operationId, input); },
     close: async () => { throw Error('The page owner closes the session, never the qualification page directly'); } };
-  const participation = { status: { phase: 'connected', connectedPeers: [${JSON.stringify(browser)}], connectionRevision: 3 },
-    // The rendezvous controller reports only the selected live route kind, never application byte counters.
-    onStatus: () => () => {}, diagnostics: async () => [{ peerId: ${JSON.stringify(browser)}, kind: 'direct' }] };
-  return { session, participation, ownerInstanceId: 'owner-instance', async close() { calls.push('owner'); } };
+  return { session, async close() { calls.push('owner'); } };
 }`,
   'node_modules/@tendriller/kit/media/inference-service.mjs': `export function servePeerInference({ allowedDevices, maxRequests }) {
   return { snapshot: () => ({ admitted: 0, allowedDevices, maxRequests }), async close() { globalThis.__qualificationCalls.push('inference'); } };
@@ -88,9 +86,8 @@ test('the qualification page serves evidence actions over its private socket ins
   const f = await fixture(t);
   const owner = await f.module.openPage(f.context);
   t.after(() => owner.close());
-  assert.equal(owner.ownerInstanceId, 'owner-instance');
   const peer = connectQualificationPeer(f.socket);
-  assert.deepEqual(await peer.request('self'), { publicKey: native, ownerInstanceId: 'owner-instance' });
+  assert.deepEqual(await peer.request('self'), { publicKey: native });
   assert.deepEqual((await peer.request('query')).value.slice(0, 1), [{ text: 'retained' }]);
   const stored = await peer.request('command', { text: 'fixture', operationId: 'op-1' });
   assert.equal(stored.outcome, 'accepted');
@@ -99,10 +96,12 @@ test('the qualification page serves evidence actions over its private socket ins
   assert.deepEqual(await peer.request('configure', { browserDeviceId: browser }), { configured: true });
   assert.deepEqual(await peer.request('configure', { browserDeviceId: browser }), { configured: true }, 'Configuration is idempotent.');
   await assert.rejects(peer.request('configure', { browserDeviceId: native }), /One qualified browser device/);
-  assert.deepEqual(await peer.request('transport-snapshot'), { connectionRevision: 3, browserLinks: 1, otherLinks: 0,
-    kind: 'direct', sentReliableBytes: 1, receivedReliableBytes: 2, sentLiveBytes: 3, receivedLiveBytes: 4 });
-  assert.equal((await peer.request('transport-wait', { kind: 'direct' })).kind, 'direct');
-  assert.deepEqual((await peer.request('participation-log')).current, { phase: 'connected', peers: [browser] });
+  // The page's data path is its log service: the agent reports its sync with it
+  assert.deepEqual(await peer.request('sync-status'), { online: true, pendingOperations: 0, lastSyncAtMs: 1000, syncError: null });
+  assert.equal((await peer.request('sync-wait', { afterMs: 999 })).online, true);
+  // Another device's write is found in the settled history, a page at a time
+  assert.equal((await peer.request('settled', { factId: 'f'.repeat(64) })).authorHex, browser);
+  assert.equal(await peer.request('settled', { factId: 'e'.repeat(64) }), null);
   assert.equal((await peer.request('inference-status')).calls, 0);
   await assert.rejects(peer.request('unknown-action'), /Unknown test action/);
   await owner.close();
@@ -124,7 +123,7 @@ test('the qualification page models only the current session API and reports pub
   await owner.close();
 });
 
-test('local readiness and diagnostics use local status only and expose separate participation', async t => {
+test('local readiness and diagnostics use local status only and report the log sync', async t => {
   const f = await fixture(t);
   const owner = await f.module.openPage(f.context);
   t.after(() => owner.close());
@@ -134,7 +133,7 @@ test('local readiness and diagnostics use local status only and expose separate 
   assert.equal(ready.after.ready, true, 'no connected peer or finalizer is needed');
   const diagnostics = await peer.request('diagnostics');
   assert.equal(diagnostics.status.canAuthor, true);
-  assert.equal(diagnostics.participation.phase, 'connected');
+  assert.equal(diagnostics.sync.online, true);
   assert.equal(diagnostics.setupReadiness.ready, true);
   assert.equal(diagnostics.signalRequests.state, 'running');
   await owner.close();
