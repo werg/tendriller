@@ -57,6 +57,8 @@ remain bounded independently of transport discovery.
 
 Use `test:contract` for wire filters and SDK semantics; `test:runtime-unit` for inert composition, capability/sensor lifecycle and immutable publication caching; `test:server` for real workerd authorization, controls, signed releases, storage CAS and restart. `test:tools` exercises public-session tooling and extracted artifacts. Browser tests cover actual runtime behavior, owner claim/origin boundaries, signed code serving and explicit speech use.
 
+Suites size their worker pools by the memory the process may still use (`scripts/lib/test-workers.mjs`: the server suite up to 4 workers at 1.5 GiB each, the runtime browser suite up to 2 at 1 GiB), so a `systemd-run --user --scope -p MemoryMax=…` cap shrinks them; `TENDRILLER_TEST_WORKERS=<n>` sets the count. On a shared host run one heavy suite at a time.
+
 The optional wake-word pipeline has separate real-model, PCM/AudioWorklet, consent,
 and cross-tab lifetime checks. `scripts/qualify-speech-node.mjs` can run the exact
 pinned WASM and fixtures without a browser; it cannot establish browser microphone

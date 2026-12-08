@@ -1,5 +1,7 @@
 // Optional presentation controller for local owner opening, not a peer or history-admission authoring gate.
-import { pageHome, requestHomeUnlock } from '@tendriller/core/home-link';
+// Loaded when first needed: the connection view stays importable without the runtime (Node tests)
+const homeLink = () => import('@tendriller/core/home-link');
+const pageHome = async configuration => (await homeLink()).pageHome(configuration);
 const codeOf = error => String(error?.code ?? error?.message ?? error?.name ?? 'OPEN_FAILED');
 
 export function describeConnectionError(error, { appName = 'this app' } = {}) {
@@ -111,6 +113,7 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
         const openWithHome = async () => {
           home ??= await pageHome(configuration).catch(() => null);
           if (!home) { homeError = 'Open your Home on this device first, then try again.'; render(); return; }
+          const { requestHomeUnlock } = await homeLink();
           homeAsk?.close();
           homeAsk = requestHomeUnlock(session, home.homeUrl, { pageId: home.pageId, onState: phase => {
             homeError = null;

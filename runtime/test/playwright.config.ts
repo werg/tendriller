@@ -1,5 +1,6 @@
 // Runtime tests: npx playwright test --config runtime/test/playwright.config.ts  (after npm run build)
 import { defineConfig, devices } from "@playwright/test";
+import { testWorkers } from "../../scripts/lib/test-workers.mjs";
 
 export default defineConfig({
   testDir: ".",
@@ -7,7 +8,8 @@ export default defineConfig({
   testIgnore: ["**/tts/**"],
   timeout: 30_000,
   fullyParallel: false,
-  workers: 2,
+  // Each worker runs a browser: as many as memory allows, at most two
+  workers: testWorkers({ max: 2, perWorkerGiB: 1 }),
   reporter: [["list"]],
   outputDir: "../../test-results/runtime",
   use: { launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined }, ...devices["Desktop Chrome"], headless: true,
