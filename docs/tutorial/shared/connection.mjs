@@ -55,7 +55,9 @@ function describeAccess(status, admission) {
   if (phase === 'waiting-keys') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for page keys', detail: 'This browser was approved. Keep an admitted device or agent that holds the key online so it can share the key.' + waitingProgress(status, admission) };
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
   if ((!phase || phase === 'admitted') && (status?.keyState === 'missing-keys' || status?.phase === 'awaiting-keys' || status?.keyState === 'pending-unseal')) {
-    return { phase: 'key-required', admissionPhase: 'waiting-keys', title: 'Waiting for page keys', detail: 'This browser is admitted. Keep an admitted device or agent that holds the latest page key online.' + waitingProgress(status, admission) };
+    return { phase: 'key-required', admissionPhase: 'waiting-keys', title: 'Waiting for page keys', detail: (admission?.passkeyUnlock
+      ? 'This browser is admitted. Open Devices and access to open the page with your passkey now, or keep an admitted device or agent online.'
+      : 'This browser is admitted. Keep an admitted device or agent that holds the latest page key online.') + waitingProgress(status, admission) };
   }
   const self = admission?.members?.find(member => member.self);
   if (phase === 'admitted' && ((self && self.writer === false) || status?.canAuthorData === false)) {

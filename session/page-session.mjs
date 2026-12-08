@@ -15,7 +15,8 @@ export function pageStatus(session, status = session.status) {
   const member = session.isMember();
   return Object.freeze({
     ...status,
-    keyState: member ? 'ready' : 'missing-keys',
+    // A member that stopped at a fact it holds no key for waits for a key (a passkey or a member online)
+    keyState: member && !status.awaitingKeys ? 'ready' : 'missing-keys',
     canAuthorData: status.canAuthor,
     // The page's log service is its one peer: counted while the session reaches it
     connectedPeers: status.online ? 1 : 0,

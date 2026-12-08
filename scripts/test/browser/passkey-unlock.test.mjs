@@ -171,16 +171,36 @@ test('a new device opens the page with the account passkey while no member is on
   await devices(phoneTab).screenshot({ path: join(shots, 'waiting-phone.png') });
   const started = Date.now();
   await phoneBroker.locator('#passkey').click();
-  await canAuthor(phoneTab).catch(async error => { throw Object.assign(error, { message: `${error.message}\n${await devices(phoneTab).innerText()}` }); });
+  // Opened: the card turns to "Passkey unlock is on" once this device holds the page keys
+  // (the composer was usable all along: writes made while waiting are sent once a key arrives)
+  await devices(phoneTab).locator('.passkey-unlock[data-passkey="on"]').waitFor({ timeout: 60_000 })
+    .catch(async error => { throw Object.assign(error, { message: `${error.message}\n${await devices(phoneTab).innerText()}` }); });
+  await canAuthor(phoneTab);
   const admittedMs = Date.now() - started;
+  // Close the Devices sheet: focus back on the page first (the passkey frame would keep Escape)
+  await phoneTab.evaluate(() => { document.activeElement?.blur(); window.focus(); });
   await phoneTab.keyboard.press('Escape');
-  await notes(phoneTab).filter({ hasText: 'Written on the laptop' }).waitFor({ timeout: 60_000 });
+  await devices(phoneTab).waitFor({ state: 'hidden', timeout: 10_000 });
+  await notes(phoneTab).filter({ hasText: 'Written on the laptop' }).waitFor({ timeout: 60_000 }).catch(async error => {
+    await phoneTab.screenshot({ path: join(shots, 'phone-notes-failure.png'), fullPage: true });
+    const seen = await phoneTab.evaluate(async () => {
+      const s = window.tendril?.application?.backend;
+      const a = await s?.extensions?.call('admission.state', []).catch(e => String(e));
+      return { status: s?.status, notes: document.querySelector('#notes')?.innerText, waiting: a?.waitingForKeys, awaiting: a?.awaitingKeys, epochs: a?.keyEpochs, keyrings: a?.keyrings, passkeyNote: document.querySelector('.passkey-status')?.textContent };
+    }).catch(e => String(e));
+    throw Object.assign(error, { message: `${error.message}\n${JSON.stringify(seen)}` });
+  });
+  // On a phone the composer opens from its New button
+  if (await phoneTab.locator('#new').isVisible()) await phoneTab.locator('#new').click();
   await phoneTab.locator('#note').fill('Written on the phone');
-  await phoneTab.locator('#submit').click();
+  await phoneTab.locator('#submit').click({ timeout: 30_000 }).catch(async error => {
+    await phoneTab.screenshot({ path: join(shots, 'phone-composer-failure.png'), fullPage: true });
+    throw Object.assign(error, { message: `${error.message}\ncomposer: ${await phoneTab.locator('.composer').getAttribute('class')}` });
+  });
   await notes(phoneTab).filter({ hasText: 'Written on the phone' }).waitFor({ timeout: 30_000 });
   await phoneTab.evaluate(() => { location.hash = '#/system/devices'; });
   await devices(phoneTab).screenshot({ path: join(shots, 'admitted-phone.png') });
-  console.log(`# passkey unlock: admitted ${admittedMs} ms after the tap, with no member online`);
+  console.log(`# passkey unlock: page keys ${admittedMs} ms after the tap, with no member online`);
   assert.deepEqual(phone.errors, []);
 
   // 3. Fallback: a browser without PRF never sees a passkey button; the agent program admits it.

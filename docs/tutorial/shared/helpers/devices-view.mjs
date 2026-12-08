@@ -27,7 +27,9 @@ function waitingText(value) {
     ? `This is a new device of an account that already uses this page. Waiting for a member to come online to let it in (${ROLE_WORDS[value.accountRole]}). Keep this page open; it continues on its own.`
     : value.accountRole && value.phase === 'waiting-approval'
       ? `This is a new device of an account that already uses this page. An administrator must approve it (this page requires approval); it then joins ${ROLE_WORDS[value.accountRole]}. Keep this page open; it continues on its own.`
-      : WAITING[value.phase] ?? '';
+      : value.phase === 'admitted' && value.waitingForKeys
+        ? `${WAITING['waiting-keys']}${value.passkeyUnlock ? ` ${PASSKEY_PITCH}` : ''}`
+        : WAITING[value.phase] ?? '';
   return base && (value.phase === 'waiting-admission' || value.phase === 'waiting-approval') && value.fingerprint
     ? `${base} Device fingerprint: ${value.fingerprint}.` : base;
 }
