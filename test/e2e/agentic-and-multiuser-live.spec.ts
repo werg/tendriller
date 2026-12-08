@@ -211,18 +211,26 @@ test('multi-user email invite on the page log and live two-user + agent converge
   }
 });
 
-// Restricted branch invites need branch read policies on the page log (docs/design/CUTOVER.md)
-test.fixme('atomic restricted hidden branch invite', async () => {
+// The invite's route and the branch's restriction land in one page log authority fact
+test('atomic restricted hidden branch invite', async () => {
   const ws = await createAgentWorkspace('e2e-branch-invite-');
+  let pageId = '';
   try {
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', `branch-${Date.now().toString(36).slice(-6)}`);
-    await ws.tendril('page', 'new', 'notes', '--template', 'notes', '--handle', 'branch-notes-bot', '--param', 'title=Team Notes');
+    const created = await ws.tendril('page', 'new', 'notes', '--template', 'notes', '--handle', 'branch-notes-bot', '--param', 'title=Team Notes');
+    pageId = created.id ?? created.page?.id;
+    // The agent program creates the page log and serves the owner methods the invite uses
+    ws.startAgent();
+    await ws.waitFor(e => e.page === pageId && e.canAuthor === true, 'notes page can author', 90_000);
     const hiddenInvite = await ws.tendril('page', 'invite', 'notes', '--email', OTHER_OWNER, '--role', 'reader', '--branch', 'supervisor', '--restricted', '--hidden');
     expect(hiddenInvite.branch).toBe('supervisor');
     expect(hiddenInvite.restricted).toBe(true);
     expect(hiddenInvite.hidden).toBe(true);
     expect(hiddenInvite.readLinkToken).toBe(`invite:${hiddenInvite.inviteId}`);
+    // The page log holds the route and the restriction
+    const branches = await ws.tendril('source', 'branch-policy', 'notes', 'supervisor', '--read', 'restricted', '--read-links', hiddenInvite.readLinkToken, '--hidden');
+    expect(branches.policy).toEqual({ read: { mode: 'restricted', links: [hiddenInvite.readLinkToken], hidden: true } });
   } finally {
-    await ws.cleanup();
+    await ws.cleanup(pageId ? [pageId] : []);
   }
 });

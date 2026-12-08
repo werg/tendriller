@@ -63,7 +63,7 @@ Workspace (one agent credential and signing key for many pages):
   source status|refs|tree|log|diff <slug> [--branch B] [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated); status reports the served release's source and drift
   source read <slug> <path> [--ref REF] Read one verified file of the page's Git source
   source branches <slug>                List published UI branches, access policies, participant routes, and source branch heads
-  source branch-policy <slug> <branch> [--kind shared|personal] [--read all|members|restricted] [--write admins|publishers|restricted] [--owner-account ID] [--owner-key PK] [--read-accounts CSV] [--read-links CSV] [--read-keys CSV] [--read-groups CSV] [--write-keys CSV] [--write-scopes CSV] [--hidden] [--label TEXT] [--description TEXT]
+  source branch-policy <slug> <branch> [--kind shared|personal] [--read all|members|restricted] [--owner-account ID] [--owner-key PK] [--read-accounts CSV] [--read-links CSV] [--read-keys CSV] [--read-groups CSV] [--hidden] [--clear]
   source delete-branch <slug> <branch>  Delete a non-default published UI branch from $publications
   source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id>, pk:<3904-hex>, invite:<32-hex>, or link:<id>)
   source delete-ref <slug> <ref>        Delete a non-default Git ref (e.g. a resolved refs/conflicts/... ref)
@@ -220,7 +220,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
@@ -595,12 +595,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     };
     const csvFlag = name => typeof flags[name] === 'string' && flags[name].trim() ? flags[name].split(',').map(s => s.trim()).filter(Boolean) : undefined;
     const pick = keys => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, '--limit', 1, 10_000) : flags[key]]));
-    // This agent's branch is the page's participant route for its key (`$publications.routes`,
-    // `tendril source route <slug> pk:<key> <branch>`), the same route root `P` follows.
+    // This agent's branch is the page log's participant route for its key (`tendril source route
+    // <slug> pk:<key> <branch>`), the same route root `P` follows.
     const agentDefaultBranch = async session => {
       try {
-        const pub = (await session.query('$publications', { kind: 'branches' }))?.value;
-        const routed = pub?.routes?.[`pk:${session.identity.publicKey}`];
+        const routed = (await session.routes())?.[`pk:${session.identity.publicKey}`];
         return typeof routed === 'string' && routed ? routed : undefined;
       } catch { return undefined; }
     };
@@ -629,16 +628,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         };
       }
       if (action === 'branch-policy') {
-        if (!maybeArg) throw invalid('Use source branch-policy <slug> <branch> [--kind shared|personal] [--read ...] [--write ...]');
+        if (!maybeArg) throw invalid('Use source branch-policy <slug> <branch> [--kind shared|personal] [--read ...] [--hidden] [--clear]');
         const kind = flags.kind ?? 'shared';
         const owner = {
           ...(flags['owner-account'] ? { accountId: String(flags['owner-account']) } : {}),
           ...(flags['owner-key'] ? { publicKey: String(flags['owner-key']) } : {}),
-        };
-        const write = {
-          mode: flags.write ?? (kind === 'personal' ? 'restricted' : 'publishers'),
-          ...(csvFlag('write-keys') ? { keys: csvFlag('write-keys') } : {}),
-          ...(csvFlag('write-scopes') ? { scopes: csvFlag('write-scopes') } : {}),
         };
         const read = {
           mode: flags.read ?? (kind === 'personal' ? 'restricted' : 'all'),
@@ -651,44 +645,27 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const policy = {
           kind,
           ...(Object.keys(owner).length ? { owner } : {}),
-          ...(flags.label ? { label: String(flags.label) } : {}),
-          ...(flags.description ? { description: String(flags.description) } : {}),
-          write,
           read,
         };
-        const op = await session.submit({
-          visibility: 'public',
-          ...(flags.operation ? { operationId: flags.operation } : {}),
-          updates: [{ topic: '$publications', input: { action: 'configureBranch', branch: maybeArg, policy } }],
-        });
-        const settled = await op.materialized({ signal });
-        if (settled.outcome !== 'accepted') throw Object.assign(Error(`Branch policy rejected: ${settled.rejectionCode ?? 'rejected'}`), { code: settled.rejectionCode ?? 'branch_policy_rejected' });
-        return { slug, branch: maybeArg, policy, opId: op.id };
+        // The page log's `branch_policy` (who the host serves the branch to)
+        const set = await session.extensions.call('branches.setPolicy', [maybeArg, flags.clear ? null : policy], { timeoutMs: 120_000 });
+        return { slug, branch: maybeArg, policy: set.policy };
       }
       if (action === 'delete-branch') {
         if (!maybeArg) throw invalid('Use source delete-branch <slug> <branch>');
-        const op = await session.submit({
-          visibility: 'public',
-          ...(flags.operation ? { operationId: flags.operation } : {}),
-          updates: [{ topic: '$publications', input: { action: 'deleteBranch', branch: maybeArg } }],
-        });
-        const settled = await op.materialized({ signal });
-        if (settled.outcome !== 'accepted') throw Object.assign(Error(`Delete branch rejected: ${settled.rejectionCode ?? 'rejected'}`), { code: settled.rejectionCode ?? 'delete_branch_rejected' });
-        return { slug, branch: maybeArg, deleted: true, opId: op.id };
+        // Withdraw the branch's release and its read policy from the page log
+        await session.unpublishRelease(maybeArg);
+        if ((await session.extensions.call('branches.list', [], { timeoutMs: 60_000 })).branches.some(b => b.name === maybeArg))
+          await session.extensions.call('branches.setPolicy', [maybeArg, null], { timeoutMs: 120_000 });
+        return { slug, branch: maybeArg, deleted: true };
       }
       if (action === 'route') {
         if (!maybeArg) throw invalid('Use source route <slug> <account:ID|pk:HEX|invite:HEX|link:ID> <branch | --clear>');
         const clear = Boolean(flags.clear);
         const targetBranch = extraArg ?? flags.branch;
         if (!clear && !targetBranch) throw invalid('Supply a branch name or --clear');
-        const op = await session.submit({
-          visibility: 'public',
-          ...(flags.operation ? { operationId: flags.operation } : {}),
-          updates: [{ topic: '$publications', input: clear ? { action: 'deleteRoute', target: maybeArg } : { action: 'setRoute', target: maybeArg, branch: targetBranch } }],
-        });
-        const settled = await op.materialized({ signal });
-        if (settled.outcome !== 'accepted') throw Object.assign(Error(`Route update rejected: ${settled.rejectionCode ?? 'rejected'}`), { code: settled.rejectionCode ?? 'route_rejected' });
-        return { slug, target: maybeArg, branch: clear ? null : targetBranch, opId: op.id };
+        await session.extensions.call('branches.route', [maybeArg, clear ? null : targetBranch], { timeoutMs: 120_000 });
+        return { slug, target: maybeArg, branch: clear ? null : targetBranch };
       }
       if (action === 'delete-ref') {
         if (!maybeArg) throw invalid('Use source delete-ref <slug> <ref>');
@@ -698,12 +675,12 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       if (action === 'default-branch') {
         if (!maybeArg) throw invalid('Use source default-branch <slug> <branch>');
         await repo.setDefaultBranch(maybeArg, ...(flags.operation ? [{ operationId: flags.operation }] : []));
-        // Also switch $publications default branch if that branch exists in $publications.
-        const pub = (await session.query('$publications', { kind: 'branches' }))?.value;
+        // Also serve that branch at the page's root when the page publishes it (the log's `default` route)
+        const listed = await session.extensions.call('branches.list', [], { timeoutMs: 60_000 });
         let publicationsUpdated = false;
-        if (pub?.branches?.some(b => b.name === maybeArg)) {
-          const op = await session.submit({ visibility: 'public', updates: [{ topic: '$publications', input: { action: 'setDefaultBranch', branch: maybeArg } }] });
-          publicationsUpdated = (await op.materialized({ signal })).outcome === 'accepted';
+        if (listed.branches.some(b => b.name === maybeArg && b.treeRoot)) {
+          await session.extensions.call('branches.route', ['default', maybeArg], { timeoutMs: 120_000 });
+          publicationsUpdated = true;
         }
         return { slug, defaultBranch: maybeArg, publicationsUpdated };
       }
@@ -1160,35 +1137,10 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   const restrictBranch = Boolean(flags.restricted || flags.hidden);
   if (restrictBranch && !branch) throw invalid('--restricted and --hidden require --branch <name>');
   if (branch) {
-    // Store the invite -> branch route (and optional restricted/hidden read ACL) atomically in `$publications`.
+    // Route the invite to the branch (and restrict the branch's reads to it) in one page log fact
     const owned = await attachPage(workspace, slug, { signal });
     try {
-      const pub = (await owned.session.query('$publications', { kind: 'branches' }))?.value;
-      const existingBranch = pub?.branches?.find(b => b.name === branch);
-      const updates = [];
-      if (!existingBranch || restrictBranch) {
-        const prevPolicy = existingBranch?.policy ?? { kind: 'shared', write: { mode: 'publishers' }, read: { mode: 'all' } };
-        let readPolicy = prevPolicy.read ?? { mode: 'all' };
-        if (restrictBranch) {
-          const prevLinks = Array.isArray(readPolicy.links) ? readPolicy.links : [];
-          readPolicy = {
-            ...readPolicy,
-            mode: 'restricted',
-            links: [...new Set([...prevLinks, readLinkToken])],
-            ...(flags.hidden ? { hidden: true } : {}),
-          };
-        }
-        updates.push({
-          topic: '$publications',
-          input: { action: 'configureBranch', branch, policy: { ...prevPolicy, read: readPolicy } },
-        });
-      }
-      updates.push({ topic: '$publications', input: { action: 'setRoute', target: readLinkToken, branch } });
-      const op = await owned.session.submit({ visibility: 'public', updates });
-      const settled = await op.materialized({ signal });
-      if (settled.outcome !== 'accepted') {
-        throw Object.assign(Error(`Invite branch route rejected: ${settled.rejectionCode ?? 'rejected'}`), { code: settled.rejectionCode ?? 'route_rejected' });
-      }
+      await owned.session.extensions.call('branches.inviteRoute', [{ branch, inviteId: created.inviteId, restricted: restrictBranch, hidden: Boolean(flags.hidden) }], { timeoutMs: 120_000 });
     } finally {
       await owned.detach();
     }
@@ -1279,7 +1231,9 @@ export async function main(argv, { attach } = {}) {
     || (cmd === 'session' && args[0] === 'wait')
     || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
     || (cmd === 'tunnel' && args[0] === 'start');
-  const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : 30);
+  // A page build bundles the app with esbuild-wasm (and its pinned rebuild): give it minutes, not seconds
+  const builds = (cmd === 'page' && ['new', 'publish', 'build', 'sync-template', 'fork'].includes(args[0])) || (cmd === 'source' && args[0] === 'publish');
+  const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : builds ? 300 : 30);
   if (seconds < 0 || seconds > 3600) throw invalid('--timeout must be between 0 and 3600 seconds');
   const workspaceDir = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || undefined);
   const lifetime = new AbortController();

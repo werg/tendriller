@@ -290,8 +290,9 @@ Each lands green and committed; the exit test names what proves it.
   `admission.keyring.enroll` admits a reader `keyring:<scope>` that publishes its own wrap key,
   `admission.keyring.unlock` lets a signed-in device take the keys sealed to it with nobody
   online, and `admission.keyring.remove` removes it and rotates (`docs/PASSKEY_UNLOCK.md`).
-  The network lab refuses a Node that loads a shared libnode (a distribution build cannot start
-  in its container); pass an official build with `--node-binary`. Its notes adapter names writes
+  The network lab mounts an official Linux Node into its container: when the running Node loads a
+  shared libnode (a distribution build) or is not a Linux build, it uses the Node pinned in
+  `scripts/sea-node.json`, downloaded once and checked against its pinned SHA-256 on every run. Its notes adapter names writes
   by their signed fact id (`tx.operationId`), as the receipt and the agent do.
 - 2026-12-08, paranoid mode and the owner grant on the log (Chronolog `f6c82ea`). The log
   authority takes `admission_mode` (`approval` keeps a signed-in device's valid attestation as a
@@ -302,6 +303,30 @@ Each lands green and committed; the exit test names what proves it.
   `waiting-approval`, and turning paranoid on removes passkey keyrings. `tendril page init
   --paranoid|--owner-grant` applies them when the agent creates the log; a browser-first page
   sets them after its first open.
+- 2026-12-08, private releases on the log. A private page's app files are sealed under a key
+  group's epoch key (`app.content.put` with private visibility) and published as ciphertext CAS
+  nodes on the log service; a reserved encrypted topic per private domain
+  (`tendriller.releases[.<domain>]`, program `tendriller/releases`, administrators only) keeps
+  each branch's current release record (entry, CSS, params, tree root, each file's content
+  reference). It is bound on the first publish, so no genesis change is needed, and the host
+  keeps only ciphertext. Members list and open releases through owner extensions
+  (`privatePub.meta|publish|list|open|readFile`); a branch of a declared group is invisible to
+  devices outside it. Removed: `chronolog.publications.<group>` private publications, the
+  `private-app-loader`'s direct session reads, and `publishEncryptedPage`'s derivation provenance
+  (`publish_provenance_unported`).
+- 2026-12-08, branch read rules and per-participant delivery on the log (Chronolog `abd4f80`).
+  The log authority takes `branch_policy` (admin only): who a page host serves a published branch
+  to, in the shape `evaluateBranchRead` reads (`all`, `members` or `restricted` with accounts,
+  device keys, links such as `invite:<id>` and org groups; `hidden`; a personal branch's owner).
+  The host builds its branch view from the log's `release`, `route` and `branch_policy`
+  registers and members (`logBranchState`) and serves `P`, `P~branch/`, pinned assets, the
+  publication watch and page info through it, so root `P` follows each participant's route.
+  Owner extensions `branches.list|setPolicy|route|inviteRoute` write them; `tendril page invite
+  --branch B --restricted --hidden` routes the invite and restricts the branch in one fact.
+  Removed: branch write policies (`--write`, `--write-keys`, `--write-scopes`: the log's `bind`
+  capability decides who publishes) and branch labels and descriptions. Page builds keep a
+  dependency's dynamic `node:` import external (Chronolog's WASI isolation), and the CLI gives
+  page builds a 300 s default deadline.
 
 ### Old session members on the log session
 
@@ -311,11 +336,9 @@ routes), `query`, `topic`, `readView`, `onChange`, `changes`, `status`/`onStatus
 `extensions.call|subscribe` (`admission.state|refresh|invite|revokeInvite|redeem|approve|remove|removeAccount`,
 `app.definition`, `log.bindings|bind`), `signals.send|subscribe`, `history`, `describe`.
 Not yet on the log (each is a next step, none is dropped): `admission.quarantine`,
-row-level private groups (`session.groups.seal`), branch read policies and per-participant
-branch delivery (the host still resolves `P` and `~branch` from control state; the log has
-`release` and `route` registers but no branch read policy),
-copies that follow their parent, fork announcements and merges, private publications, source publication (`tendril source
-publish`: it reads `$keys`/`$reducers`/`$publications` and the owner's raw CAS), re-seeding a page
+row-level private groups (`session.groups.seal`),
+copies that follow their parent, fork announcements and merges, source publication (`tendril source
+publish` and the MCP `source_*` tools such as `source_branch_policy`: they read `$keys`/`$reducers`/`$publications` and the owner's raw CAS), re-seeding a page
 whose host copy was deleted (`tendril page restore`),
 `connectedPeers` (always 0: the service is the only peer), private-label modules.
 The agent program on the log does not yet run release retention (`attachReleaseRetainer`,

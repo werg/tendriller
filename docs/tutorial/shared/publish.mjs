@@ -1,5 +1,4 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { publishPrivateRelease } from '@tendriller/core/private-publication';
 import { preparePublication } from '@tendriller/core/publication';
 
 /** Raw bytes per asset upload request (base64 in JSON stays under the host's 8 MiB). */
@@ -82,12 +81,12 @@ export async function publishPage(context, { root, session, derivation, branch }
 
 /**
  * Two-layer private publication:
- * 1. Publishes the generic public shell and preloaded shared dependencies (`publicRoot`) through
- *    `$publications` (when given).
+ * 1. Publishes the generic public shell and preloaded shared dependencies (`publicRoot`) as the
+ *    page's public release (when given).
  * 2. Publishes the bespoke app (files, CSS, private params, on-demand `externalBlobs`) as a private
- *    release of the target key group (`default` or a restricted branch group): its files are that
- *    group's private content, its record goes to `chronolog.publications.<group>`, and the host
- *    keeps the opaque ciphertext for the page's readers because public `$publications` retains it
+ *    release of the target key group (`default` or a declared group): the page's owner (the agent
+ *    program or the page Worker, `privatePub.publish`) seals each file as the group's private
+ *    content and writes the release to the group's encrypted releases topic
  *    (`@tendriller/core/private-publication`).
  */
 export async function publishEncryptedPage(context, {
@@ -101,39 +100,28 @@ export async function publishEncryptedPage(context, {
   group = 'default',
   branch = 'main',
   derivation,
-  runtime = 'external',
 } = {}) {
-  if (!session) throw Error('publishEncryptedPage requires an open Chronolog session with the target group key.');
-  let publicResult = null;
-  if (publicRoot) {
-    publicResult = await publishPage(context, { root: publicRoot, session });
+  if (!session?.extensions?.call) throw Error('publishEncryptedPage requires the page’s session (start tendril agent run).');
+  if (derivation) {
+    throw Object.assign(Error('Release provenance (a derivation claim) is not on the page log yet; publish without it.'), { code: 'publish_provenance_unported' });
   }
-  const { createCasMirrorClient } = await import('@chronolog/peer-session/mirror');
-  const mirror = context.host?.base && context.host?.fetch
-    ? createCasMirrorClient(context.host.base, { fetch: context.host.fetch })
-    : null;
-  const published = await publishPrivateRelease(session, {
-    files: [...encryptedFiles, ...externalBlobs],
-    entry,
-    css,
-    params: params ?? {},
-    group,
-    branch,
-    ...(derivation ? { derivation, runtime, signer: context.signer } : {}),
-    ...(mirror ? { mirror } : {}),
-  });
+  let publicResult = null;
+  if (publicRoot) publicResult = await publishPage(context, { root: publicRoot, session });
+  const files = [...encryptedFiles, ...externalBlobs].map(file => ({
+    path: file.path, bytes: file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes), ...(file.type ? { type: file.type } : {}),
+  }));
+  const published = await session.extensions.call('privatePub.publish', [{ files, entry, css, params: params ?? {}, group, branch }], { timeoutMs: 300_000 });
   const pageUrl = context.page.pageUrl;
   const branchUrl = branch && branch !== 'main' && pageUrl ? `${pageUrl.replace(/\/+$/u, '')}/#~${branch}` : pageUrl;
   return {
     page_url: pageUrl,
     url: branchUrl,
     encrypted: true,
-    group,
+    group: published.group,
     branch,
-    opId: published.opId,
     revision: published.revision,
     treeRoot: published.treeRoot,
-    retainOpId: published.retainOpId,
+    ...(published.unchanged ? { unchanged: true } : {}),
     ...(publicResult ? { publicTreeRoot: publicResult.treeRoot } : {}),
   };
 }

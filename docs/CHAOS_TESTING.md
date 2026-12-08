@@ -384,7 +384,7 @@ Its runner can start chaos in place of a qualification profile:
 
 ```sh
 node test/e2e/network-qualification/run.mjs --output NEW_DIR --artifact-root . \
-  --node-binary /path/to/static/node --memory-mib 4096 --cpus 2 "--chaos=--seed 7 --steps 40 --browsers 2"
+  --memory-mib 4096 --cpus 2 "--chaos=--seed 7 --steps 40 --browsers 2"
 ```
 
 The report is written to `NEW_DIR/chaos.json`. The Node binary is mounted into the container, so it

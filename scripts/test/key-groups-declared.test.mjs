@@ -283,26 +283,5 @@ test('source topic in a declared non-default group encrypts blobs under that gro
     assert.equal(updated.status, 'updated');
     assert.equal(agent.session.groups.get(ownerGroup.id)?.policy?.history, 'from-join');
 
-    // source.publication() and source.branches() recognize encrypted private releases + derivation provenance.
-    const { publishPrivateRelease } = await import('../../session/private-publication.mjs');
-    const { derivation } = await repo.derivation({ ref: committed.sha });
-    const privRel = await publishPrivateRelease(agent.session, {
-      files: [{ path: 'app.mjs', bytes: new TextEncoder().encode('export default 1;\n') }],
-      entry: 'app.mjs',
-      group: ownerGroup.id,
-      branch: 'main',
-      derivation,
-      runtime: 'tendriller-private-page-build/v1',
-    });
-    const pubStatus = await repo.publication({ branch: 'main' });
-    assert.equal(pubStatus.published?.visibility, 'private');
-    assert.equal(pubStatus.published?.group, ownerGroup.id);
-    assert.equal(pubStatus.published?.treeRoot, privRel.treeRoot);
-    assert.equal(pubStatus.published?.derivation, derivation);
-    assert.equal(pubStatus.drift, false);
-    const branchList = await repo.branches();
-    const mainEntry = branchList.branches.find(b => b.name === 'main');
-    assert.equal(mainEntry?.published?.visibility, 'private');
-    assert.equal(mainEntry?.published?.group, ownerGroup.id);
   } finally { await w.close(); }
 });

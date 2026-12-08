@@ -2413,7 +2413,7 @@ async function refreshAccountOverview() {
     if (accountOverview?.serviceOrigin && upstreamBanner) {
       upstreamBanner.setServiceOrigin(accountOverview.serviceOrigin);
     }
-  } catch { /* offline or standalone test */ }
+  } catch (error) { console.warn('Home account overview did not render', error); }
 }
 
 function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDeleted } = {}) {
@@ -2766,7 +2766,8 @@ async function readDirectory() {
       session.query('directory', {}),
       (async () => {
         const visibility = await session.groups?.visibility?.('homeAccess').catch(() => null);
-        return visibility?.canRead && !visibility.everyone ? (await session.query('homeAccess', {query:'list',arguments:{}})).value : [];
+        // No access rows yet (the group's topic has no state) is an empty list
+        return visibility?.canRead && !visibility.everyone ? ((await session.query('homeAccess', {query:'list',arguments:{}}))?.value ?? []) : [];
       })(),
     ]);
     enrolledChildren = entries;

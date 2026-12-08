@@ -6,7 +6,6 @@ import { createApplicationSession, openApplicationDevice, controlFamilyTopic } f
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
 import { buildTwoLayerPrivatePage, generatePrivateShellHtml } from '../../tools/cli/lib/page-derivation.mjs';
-import { openPrivateRelease, publishPrivateRelease } from '../../session/private-publication.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -25,7 +24,7 @@ export default {
 `;
 
 describe('Tendriller private reducers + private releases', () => {
-  it('keeps app reducers off public genesis and publishes encrypted UI + confidential branch views', async () => {
+  it('keeps app reducers off public genesis and builds the generic public shell', async () => {
     const admin = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const hostKey = 'f'.repeat(3904);
     const created = await createPageGenesis({
@@ -65,33 +64,7 @@ describe('Tendriller private reducers + private releases', () => {
       assert.equal((await addOp.materialized()).outcome, 'accepted');
       assert.deepEqual((await session.query('journal')).value, ['encrypted entry']);
 
-      // Publish the private release; the host (a mirror stand-in) receives only ciphertext nodes.
-      const hostNodes = new Map();
-      const mirror = { async pushSubgraph(_root, nodes) { for (const n of nodes) hostNodes.set(n.hash, n.bytes); return true; } };
-      await session.rotateEpoch();
-      await publishPrivateRelease(session, {
-        files: [
-          { path: 'app.mjs', bytes: new TextEncoder().encode('export function mount(root){ root.textContent = "Private App"; }'), type: 'text/javascript; charset=utf-8' },
-          { path: 'app.css', bytes: new TextEncoder().encode('body{background:#111}'), type: 'text/css; charset=utf-8' },
-        ],
-        entry: 'app.mjs',
-        css: ['app.css'],
-        params: { title: 'My Private Journal' },
-        mirror,
-      });
-      assert.ok(hostNodes.size >= 3);
-      for (const bytes of hostNodes.values()) {
-        const raw = new TextDecoder().decode(bytes);
-        assert.equal(raw.includes('Private App'), false);
-        assert.equal(raw.includes('My Private Journal'), false);
-      }
-
-      // A reader opens it from `chronolog.publications.default`.
-      const pubState = (await session.query(controlFamilyTopic('publications', 'default'), { branch: 'main' })).value;
-      const opened = await openPrivateRelease(session, pubState.current);
-      assert.equal(opened.params.title, 'My Private Journal');
-      assert.ok(new TextDecoder().decode(opened.files.get('app.mjs').bytes).includes('Private App'));
-
+      // Private releases on the page log: scripts/test/log-page.test.mjs
       // Generic shell HTML leaks zero bespoke content when publicBranding is false.
       const genericShell = generatePrivateShellHtml({ publicBranding: false, importMap: { '@tendriller/kit': './kit.mjs' }, preloads: ['shell.mjs', 'kit.mjs'] });
       assert.ok(genericShell.includes('<title>Tendril</title>'));

@@ -11,7 +11,8 @@ import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
 import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal, type Principal } from "./access";
-import { canReadBranch, isAdministrator, principalKeys, publicationsBranches, resolveBranchDelivery } from "./control/state";
+import { branchesOf, canReadBranch, isAdministrator, principalKeys, publicationsBranches, resolveBranchDelivery } from "./control/state";
+import { readBranchSource } from "./log-service";
 import { readControlState } from "./control/replay";
 import { handleManagement } from "./management";
 import { handlePageForks } from './page-forks';
@@ -531,7 +532,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (requestedBranch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
       throw new HttpError(400, "bad_request", "Invalid branch name");
     }
-    const decision = resolveBranchDelivery(t, await readControlState(t), principal, requestedBranch);
+    const decision = resolveBranchDelivery(t, await readBranchSource(t), principal, requestedBranch);
     if (!decision.allowed) {
       throw new HttpError(decision.status, decision.code, decision.message);
     }
@@ -540,7 +541,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
 
   if (sub === "info" && m === "GET") {
-    const control = await readControlState(t);
+    const control = await readBranchSource(t);
     const requestedBranch = url.searchParams.get("branch")?.trim() || null;
     if (requestedBranch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
       throw new HttpError(400, "bad_request", "Invalid branch name");
@@ -551,9 +552,9 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     }
     const activeBranch = decision.branch;
     const v = servedVersion(t, activeBranch);
-    const defBranch = control ? publicationsBranches(control).defaultBranch : defaultBranch(t);
+    const defBranch = control ? branchesOf(control).defaultBranch : defaultBranch(t);
     const branchMap: Record<string, { version: number; publication: ReturnType<typeof publicationManifest> }> = {};
-    const candidateBranches = control ? Object.keys(publicationsBranches(control).branches) : [activeBranch];
+    const candidateBranches = control ? Object.keys(branchesOf(control).branches) : [activeBranch];
     for (const b of candidateBranches) {
       if (!canReadBranch(t, control, principal, b).allowed) continue;
       const bv = servedVersion(t, b);

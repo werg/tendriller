@@ -12,6 +12,8 @@ import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authorit
 import { openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
+import { privateReleaseExtensions } from '@tendriller/core/private-publication';
+import { branchExtensions } from '@tendriller/core/publication';
 import { pageSession } from '@tendriller/core/page-session';
 import { createHash } from 'node:crypto';
 
@@ -148,8 +150,8 @@ export async function openNativePage(context, { definition, imports, topics, pri
     onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
   });
   const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
-  const forks = forkExtensions(app, { sqliteDriver });
-  const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods }, access: { ...owned.access, ...forks.access } };
+  const forks = forkExtensions(app, { sqliteDriver }), releases = privateReleaseExtensions(app), branches = branchExtensions(app);
+  const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...owned.access, ...forks.access, ...releases.access, ...branches.access } };
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys
   const reported = new Set();
   const stopNotices = extensions.subscribe(({ state }) => {

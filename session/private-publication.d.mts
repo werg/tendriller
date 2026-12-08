@@ -1,132 +1,67 @@
-import type { CasMirrorClient } from '@chronolog/peer-session/mirror';
-import type { SignedClaim } from '@chronolog/peer-session/kernel';
+import type { LogApplicationSession } from '@chronolog/peer-session';
 
-interface ReleaseProvenanceOptions {
-  readonly derivation?: string;
-  readonly runtime?: string;
-  readonly signer?: { readonly publicKey: string; readonly privateKey: import('@chronolog/authority').SigningPrivateKey };
-}
-
-export declare const PRIVATE_RELEASE_META: 'tendril-release.json';
-export declare const PRIVATE_RELEASE_META_FORMAT: 'tendriller-private-release/v1';
+export declare const RELEASES_MODULE: 'tendriller/releases';
+export declare const RELEASES_SOURCE: string;
 export declare const EAGER_FILE_BYTES: number;
-
-/** A Chronolog private content reference (`content.put(..., { visibility: 'private', group })`). */
-export interface PrivateContentReference {
-  readonly profile: 'authored-content-v1';
-  readonly applicationId: string;
-  readonly id: string;
-  readonly epoch: number;
-  readonly releaseKey: string;
-  readonly bytes: number;
-  readonly mediaType: string;
-  readonly group?: string;
-}
+export declare const PRIVATE_RELEASE_MAX_FILES: number;
 
 export interface PrivateReleaseFile {
   readonly path: string;
-  /** SHA-256 of the plaintext bytes. */
   readonly hash: string;
   readonly size: number;
   readonly type: string;
-  readonly content: PrivateContentReference;
+  readonly content: { readonly id: string; readonly [key: string]: unknown };
 }
 
-/** A `chronolog.publications.<group>` release record. */
 export interface PrivateRelease {
-  readonly revision?: number;
-  readonly branch?: string;
-  readonly opId?: string;
-  readonly author?: string;
-  readonly timestampMs?: number;
   readonly entry: string;
+  readonly css: readonly string[];
+  readonly params: Record<string, unknown>;
+  readonly treeRoot: string;
+  readonly timestampMs: number;
   readonly files: readonly PrivateReleaseFile[];
-  readonly treeRoot: string;
-  readonly derivation?: string;
-  readonly claim?: SignedClaim<'publication'>;
 }
 
-export interface PrivateReleaseInputFile {
-  readonly path: string;
-  readonly bytes: Uint8Array | ArrayBuffer;
-  readonly type?: string;
+export interface PrivateReleasesState {
+  readonly branches: Readonly<Record<string, { readonly current: PrivateRelease; readonly revision: number }>>;
+  readonly routes?: Readonly<Record<string, string>>;
+  readonly defaultBranch?: string;
 }
 
-export declare function sha256Hex(bytes: Uint8Array | ArrayBuffer): Promise<string>;
-export declare function privateReleaseTreeRoot(files: readonly PrivateReleaseFile[]): Promise<string>;
-export declare function privateReleaseRoots(release: { readonly files?: readonly PrivateReleaseFile[] } | null | undefined): string[];
-
-export declare function preparePrivateRelease(session: unknown, options: ReleaseProvenanceOptions & {
-  readonly files: readonly PrivateReleaseInputFile[];
+export interface PublishPrivateReleaseOptions {
+  readonly files: readonly { readonly path: string; readonly bytes: Uint8Array; readonly type?: string }[];
   readonly entry: string;
   readonly css?: readonly string[];
-  readonly params?: Readonly<Record<string, unknown>>;
+  readonly params?: Record<string, unknown>;
+  /** `default` (the page's own key group), a declared group's id, or its label. */
   readonly group?: string;
   readonly branch?: string;
-  readonly retainKey?: string | null;
-  readonly expectedRevision?: number;
+  readonly timestampMs?: number;
   readonly signal?: AbortSignal;
-}): Promise<{
-  readonly input: { readonly action: 'publish'; readonly branch?: string; readonly entry: string; readonly files: readonly PrivateReleaseFile[]; readonly treeRoot: string; readonly expectedRevision?: number; readonly derivation?: string; readonly claim?: SignedClaim<'publication'> };
-  readonly retain: { readonly key: string; readonly roots: readonly string[] };
-}>;
-
-export interface PublishedPrivateRelease {
-  readonly opId: string;
-  readonly retainOpId: string | null;
-  readonly revision: number;
-  readonly treeRoot: string;
-  readonly retainKey: string;
-  readonly roots: readonly string[];
-  readonly group: string;
-  readonly branch: string;
 }
-
-export declare function publishPrivateRelease(session: unknown, options: ReleaseProvenanceOptions & {
-  readonly files: readonly PrivateReleaseInputFile[];
-  readonly entry: string;
-  readonly css?: readonly string[];
-  readonly params?: Readonly<Record<string, unknown>>;
-  readonly group?: string;
-  readonly branch?: string;
-  readonly mirror?: Pick<CasMirrorClient, 'pushSubgraph'>;
-  readonly operationId?: string;
-  readonly expectedRevision?: number;
-  /** Retain this opaque key with an exact first-publication intent for deterministic retries. */
-  readonly retainKey?: string;
-}): Promise<PublishedPrivateRelease>;
 
 export interface OpenedPrivateRelease {
   readonly treeRoot: string;
-  readonly group: string;
   readonly entry: string;
   readonly css: readonly string[];
-  readonly params: Readonly<Record<string, unknown>>;
-  readonly retainKey: string | null;
-  readonly files: ReadonlyMap<string, { readonly bytes: Uint8Array; readonly type: string; readonly sha256: string }>;
+  readonly params: Record<string, unknown>;
+  readonly files: readonly { readonly path: string; readonly bytes: Uint8Array; readonly type: string }[];
   readonly lazy: readonly { readonly path: string; readonly size: number; readonly type: string }[];
-  readFile(path: string): Promise<{ readonly bytes: Uint8Array; readonly type: string; readonly sha256: string } | null>;
+  readFile(path: string): Promise<{ readonly path: string; readonly bytes: Uint8Array; readonly type: string } | null>;
 }
 
-export declare function openPrivateRelease(session: unknown, release: PrivateRelease, options?: { readonly signal?: AbortSignal; readonly eagerBytes?: number }): Promise<OpenedPrivateRelease>;
-
-export interface ResolvedEncryptedBranch {
-  readonly group: string;
-  readonly branch: string;
-  readonly isDefaultGroup: boolean;
-  readonly isDefaultBranch: boolean;
-  readonly record: PrivateRelease;
-  readonly routes: Readonly<Record<string, string>>;
-  readonly available: readonly { readonly group: string; readonly branch: string }[];
-}
-
-export declare function resolveEncryptedBranch(options: {
-  readonly publicationsByGroup: Readonly<Record<string, unknown>>;
-  readonly selfPublicKey?: string;
+export declare function releasesTopic(domain: string): string;
+export declare function sha256Hex(bytes: Uint8Array | ArrayBuffer): Promise<string>;
+export declare function privateReleaseTreeRoot(files: readonly PrivateReleaseFile[]): Promise<string>;
+export declare function resolveEncryptedBranch(input: {
+  readonly publicationsByGroup: Readonly<Record<string, PrivateReleasesState>> | null | undefined;
+  readonly selfPublicKey?: string | null;
   readonly fragmentBranch?: string | null;
-}): ResolvedEncryptedBranch | null;
-
-export declare function attachPrivateReleaseKeeper(session: unknown, options?: {
-  readonly signal?: AbortSignal;
-  readonly report?: (value: Record<string, unknown>) => void;
-}): { keepNow(): Promise<{ pinned: number; unpinned: number }>; close(): void };
+}): (Record<string, unknown> & { readonly group: string; readonly branch: string; readonly record: PrivateRelease; readonly available: readonly { readonly group: string; readonly branch: string }[] }) | null;
+export declare function publishPrivateRelease(app: LogApplicationSession, options: PublishPrivateReleaseOptions): Promise<{
+  readonly branch: string; readonly group: string; readonly treeRoot: string; readonly revision: number; readonly unchanged?: true; readonly opId?: string | null;
+}>;
+export declare function readPrivateReleases(app: LogApplicationSession): Record<string, PrivateReleasesState>;
+export declare function openPrivateRelease(app: LogApplicationSession, release: PrivateRelease, options?: { readonly eagerBytes?: number }): Promise<OpenedPrivateRelease>;
+export declare function isPrivatePage(app: LogApplicationSession): boolean;
+export declare function privateReleaseExtensions(app: LogApplicationSession): { readonly methods: Record<string, (...args: any[]) => unknown>; readonly access: Record<string, 'read' | 'write'> };

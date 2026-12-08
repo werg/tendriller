@@ -23,7 +23,8 @@ import { cachedAccountEntitlements } from "./billing/entitlements";
 import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
 import { readControlState } from "./control/replay";
-import { canReadBranch, publicationsBranches, resolveBranchDelivery, versionFinalized, type ControlState } from "./control/state";
+import { branchesOf, canReadBranch, resolveBranchDelivery, versionFinalized, type BranchSource } from "./control/state";
+import { logBranchState } from "./log-service";
 
 function scanContent(body: ArrayBuffer): number {
   const text = new TextDecoder().decode(body.slice(0, 1024 * 1024));
@@ -426,12 +427,18 @@ export function servedVersion(t: Tendril, branch?: string): number {
  */
 export function withdrawnVersions(t: Tendril): readonly number[] { return t.db.get<number[]>('withdrawn_versions', []); }
 
+/** Who reads a branch (`all`, `members` or `restricted`): `all` when it has no policy. */
+function branchReadMode(source: BranchSource, branch: string): string {
+  const policy = branchesOf(source).branches[branch]?.policy as { read?: { mode?: string } } | undefined;
+  return policy?.read?.mode ?? 'all';
+}
+
 /**
  * A pinned `_publications/<n>/<path>` request resolved to its immutable file, or `document` when
  * the full page path must answer it (HTML injection, directory index, owner review, archived page).
  */
 export function pinnedPublicationFile(t: Tendril, version: number, path: string, role: string, finalized = false,
-  control?: ControlState | null, principal?: Principal):
+  control?: BranchSource | null, principal?: Principal):
   { file: VersionFile; finalized: boolean; branchPublic: boolean } | { document: true } | { missing: true } | { restricted: true } | { branchForbidden: true } {
   const index = Number.isSafeInteger(version) && !withdrawnVersions(t).includes(version) ? publicationIndex(t, version) : null;
   if (!index) return { missing: true };
@@ -442,7 +449,7 @@ export function pinnedPublicationFile(t: Tendril, version: number, path: string,
   if (index.riskScore >= 5) return role === "owner" ? { document: true } : { restricted: true };
   const file = path === "" || path.endsWith("/") ? null : index.files.get(path) ?? null;
   if (!file || isHtmlType(file.type)) return path === "" || path.endsWith("/") || file ? { document: true } : { missing: true };
-  const branchPublic = !control || (publicationsBranches(control).branches[index.branch]?.policy?.read?.mode ?? 'all') === 'all';
+  const branchPublic = !control || branchReadMode(control, index.branch) === 'all';
   return { file, finalized, branchPublic };
 }
 
@@ -456,7 +463,7 @@ export type PinnedGrant = { missing: true } | { restricted: true } | { branchFor
 export const MAX_PINNED_GRANT_FILES = 4_000;
 
 export function pinnedPublicationGrant(t: Tendril, version: number, role: string, finalized = false,
-  control?: ControlState | null, principal?: Principal): PinnedGrant | null {
+  control?: BranchSource | null, principal?: Principal): PinnedGrant | null {
   const index = Number.isSafeInteger(version) && !withdrawnVersions(t).includes(version) ? publicationIndex(t, version) : null;
   if (!index) return { missing: true };
   if (control && principal) {
@@ -467,7 +474,7 @@ export function pinnedPublicationGrant(t: Tendril, version: number, role: string
   if (index.files.size > MAX_PINNED_GRANT_FILES) return null;
   const files: Record<string, VersionFile> = {};
   for (const [path, file] of index.files) files[path] = file;
-  const branchPublic = !control || (publicationsBranches(control).branches[index.branch]?.policy?.read?.mode ?? 'all') === 'all';
+  const branchPublic = !control || branchReadMode(control, index.branch) === 'all';
   return { files, finalized, branchPublic };
 }
 
@@ -521,17 +528,17 @@ function rememberInjected(t: Tendril, tag: string, html: string): void {
 /** Build runtime branch metadata for `window.__TENDRIL__.branch`. */
 function buildBranchInfo(
   t: Tendril,
-  control: ControlState | null,
+  control: BranchSource | null,
   principal: Principal | undefined,
   base: string,
   activeBranch: string,
 ): BranchRuntimeInfo {
-  const defBranch = control ? publicationsBranches(control).defaultBranch : defaultBranch(t);
+  const defBranch = control ? branchesOf(control).defaultBranch : defaultBranch(t);
   let readable: string[];
   let isPersonal = false;
   if (control) {
-    const { branches } = publicationsBranches(control);
-    isPersonal = branches[activeBranch]?.policy?.kind === "personal";
+    const { branches } = branchesOf(control);
+    isPersonal = (branches[activeBranch]?.policy as { kind?: string } | undefined)?.kind === "personal";
     readable = Object.keys(branches).filter(name =>
       (!principal || canReadBranch(t, control, principal, name).allowed)
       && (servedVersion(t, name) > 0 || name === activeBranch),
@@ -551,7 +558,9 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // A display link has no peer-introduction permission. Application capabilities
   // remain independently authenticated by Chronolog after connection setup.
   const introductions = () => role !== "display" ? peerBootstrap(t) : undefined;
-  const control = await readControlState(t);
+  const controlState = await readControlState(t);
+  // A page log's branch rules (its releases, routes and read policies), else the old control state's
+  const control: BranchSource | null = controlState ?? await logBranchState(t);
 
   // Explicit branch bare path `P~<branch>` (missing trailing slash) -> 302 redirect to `P~<branch>/`.
   const bareBranch = /^~([a-z0-9][a-z0-9_-]{0,47})$/.exec(rest);
@@ -582,7 +591,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
       throw new HttpError(decision.status, decision.code, decision.message);
     }
     version = servedVersion(t, activeBranch);
-    if (version === 0 && control && !publicationsBranches(control).branches[activeBranch] && activeBranch !== defaultBranch(t)) {
+    if (version === 0 && control && !branchesOf(control).branches[activeBranch] && activeBranch !== defaultBranch(t)) {
       return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" } });
     }
   } else if (pinned) {
@@ -633,7 +642,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     file = index.files.get(path) ?? null;
   }
   // Only a finalized release is `immutable` (`pinnedAssetResponse`); an open-scope one can be rolled back.
-  const finalized = pinned !== null && control !== null && versionFinalized(t, control, version);
+  const finalized = pinned !== null && controlState !== null && versionFinalized(t, controlState, version);
   const pinnedCache = finalized ? "private, max-age=31536000, immutable" : `private, max-age=${PROVISIONAL_ASSET_MAX_AGE_S}`;
   const headers = new Headers({ "Cache-Control": pinned ? pinnedCache : "private, no-cache", "X-Tendril-Version": String(version), "X-Tendril-Publication": String(version), "X-Tendril-Branch": activeBranch, "X-Content-Type-Options": "nosniff" });
   const branding = () => ({ name: t.db.get("name", "Tendril"), shortName: t.db.get<string | null>("short_name", null),

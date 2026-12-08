@@ -1,6 +1,6 @@
 import { currentPrincipal, pagePolicy, type PagePrincipal } from './access';
 import { pageAgents } from './agent-grants';
-import { readControlState } from './control/replay';
+import { readBranchSource } from './log-service';
 import { canReadBranch } from './control/state';
 import { servedVersion } from './files';
 import { HttpError } from './http';
@@ -47,7 +47,7 @@ export async function watchPublication(t: Tendril, req: Request, principal: Page
     if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
       throw new HttpError(400, 'bad_request', 'Invalid branch name');
     }
-    const access = canReadBranch(t, await readControlState(t), principal, requestedBranch);
+    const access = canReadBranch(t, await readBranchSource(t), principal, requestedBranch);
     if (!access.allowed) {
       throw new HttpError(access.hidden ? 404 : 403, access.hidden ? 'not_found' : 'branch_forbidden');
     }
@@ -72,14 +72,14 @@ export function notifyPublicationWatchers(t: Tendril): void {
     const policies = new Map<string | null, ReturnType<typeof pagePolicy>>();
     const watchers = t.ctx.getWebSockets(tag).filter(socket => socket.readyState === WebSocket.READY_STATE_OPEN);
     if (!watchers.length) return;
-    let controlPromise: ReturnType<typeof readControlState> | null = null;
+    let controlPromise: ReturnType<typeof readBranchSource> | null = null;
     await Promise.all(watchers.map(async socket => {
       const value = attachment(socket);
       if (!value) { socket.close(4003, 'Publication watch expired'); return; }
       try {
         if (!currentPrincipal(t, value.principal, value.key)) { socket.close(4003, 'Page access ended'); return; }
         if (value.branch) {
-          const control = await (controlPromise ??= readControlState(t));
+          const control = await (controlPromise ??= readBranchSource(t));
           if (!canReadBranch(t, control, value.principal, value.branch).allowed) {
             socket.close(4003, 'Branch access ended');
             return;
