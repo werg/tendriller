@@ -34,10 +34,12 @@ function ownerGrantRole(input) {
 // A passkey keyring is a reader member admitted under the account id `keyring:<scope>`
 // (contract/keyring.mjs derives its keys from the passkey's per-page secret); an invite that carries
 // keys has one under `keyring:invite:<inviteId>` (session/log-invite-keyring.mjs)
-const KEYRING_ACCOUNT = /^keyring:(account|page|recovery|home)$/u;
+// and the host's central access keyring `keyring:central` (session/log-central-access.mjs)
+const KEYRING_ACCOUNT = /^keyring:(account|page|recovery|home|central)$/u;
 const keyringScopeOfAccount = accountId => KEYRING_ACCOUNT.exec(accountId ?? '')?.[1] ?? (inviteOfKeyring(accountId) ? 'invite' : null);
-const KEYRING_LABELS = { recovery: 'Home recovery kit', home: 'Personal Home', invite: 'Invite link' };
+const KEYRING_LABELS = { recovery: 'Home recovery kit', home: 'Personal Home', invite: 'Invite link', central: 'Central access (host)' };
 const HEX64 = /^[0-9a-f]{64}$/u;
+const hexOf = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 
 /** A copy of a keyring secret given as bytes or 64-hex (CLI and Worker RPC); the caller zeroes it. */
 function secretBytes(secret) {
@@ -157,6 +159,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     homeRecoveryEnabled: keyrings.some(k => k.scope === 'recovery'),
     /** The page is linked to the owner's Personal Home: Home can open it on a device of the account. */
     homeSharing: keyrings.some(k => k.scope === 'home'),
+    /** The host keeps a key for this page (central access): it seals the keys to new devices of signed-in accounts. */
+    centralAccess: keyrings.some(k => k.scope === 'central'),
     /** An administrator may link this private page to the owner's Home (not in paranoid mode: no keyrings there). */
     canConnectHome: privateLog && administrator && !paranoid,
     /** This member holds no key for some of the page yet: a passkey this page knows opens it now. */
@@ -170,7 +174,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     })),
     // Paranoid mode has no passkey keyrings: every key holder was approved by an administrator
     keyringEnroll: privateLog && administrator && !paranoid,
-    keyringUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope !== 'recovery' && k.scope !== 'invite'),
+    keyringUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope !== 'recovery' && k.scope !== 'invite' && k.scope !== 'central'),
     passkeyUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope === 'account' || k.scope === 'page'),
     /** This member waits for keys and the page is linked to the owner's Home: Home opens it now (session/home-link.mjs). */
     homeUnlock: privateLog && !paranoid && waitingForKeys && keyrings.some(k => k.scope === 'home'),
@@ -311,7 +315,9 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
           return { keyring: keyring.publicKeyHex, scope: which, created: false };
         }
         if (!(await state()).keyringEnroll) throw refused('KEYRING_ENROLL_UNAVAILABLE', 'Only an administrator of a private page sets up passkey unlock.');
-        await app.enrollKeyring(keyring, `keyring:${which}`);
+        // Home's keyring is one of the page's owners: Home manages the page's access through it
+        if (which === 'home') await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'owner', accountId: 'keyring:home', wrapKeyHex: hexOf(keyring.wrapPublicKey) });
+        else await app.enrollKeyring(keyring, `keyring:${which}`);
         return { keyring: keyring.publicKeyHex, scope: which, created: true };
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },
