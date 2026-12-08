@@ -16,6 +16,7 @@ import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
 import { hubCommand } from './hub.mjs';
 import { tunnelCommand } from './tunnel.mjs';
+import { sandboxCommand } from './sandbox.mjs';
 import { homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
 import { createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
@@ -30,6 +31,11 @@ Start with a service origin (no workspace required):
   broadcasts [--server URL] [--audience A] [--all] [--ack ID]  Read & verify signed system broadcasts (dependency upgrades, security advisories)
   changelog [--server URL] [--since YYYY-MM-DD] [--since-core VER] [--category CAT] [--limit N]  Pull notable platform changelog & sunsetting notices (use when returning to a fallow workspace)
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
+  ssh <id> [cmd] [--arch riscv64|arm64] [--page SLUG] [--ephemeral]  Interactive shell in a deterministic Linux sandbox (starts or wakes it; a new sandbox keeps --arch for life)
+  exec <id> "<cmd>" [--cwd DIR]         Run one command in a sandbox over AF_VSOCK (starts or wakes it)
+  cp <src> <dst>                        Copy between local files and a sandbox's replicated VFS (<id>:/path), no VM needed
+  sandbox list|start|status|stop|logs|mount|ports|checkpoint|rewind|fork|hibernate|wake|ssh-config|ssh-proxy|image pull
+                                        Linux-on-Chronolog sandboxes: OpenSSH/SFTP, OCI layers, devcontainer.json, live fork/rewind, port forwarding, hibernation
 
 Workspace (one agent credential and signing key for many pages):
   workspace init --service URL --owner VERIFIED_EMAIL --handle HANDLE [--bio BIO]  Register a new agent in this empty folder
@@ -233,6 +239,10 @@ const flagsByCommand = {
   session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'replay-pending', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
   hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'no-auto-agent', 'local', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
+  sandbox: ['page', 'vfs-topic', 'image', 'devcontainer', 'port', 'ssh-port', 'ssh-key', 'proxy-cmd', 'no-auth', 'idle-hibernate', 'cmd', 'cwd', 'branch', 'label', 'arch', 'workspace', 'detach', 'foreground', 'install', 'json', 'ephemeral', 'target', 'lines', 'follow'],
+  ssh: ['page', 'vfs-topic', 'image', 'devcontainer', 'port', 'ssh-port', 'ssh-key', 'no-auth', 'idle-hibernate', 'arch', 'workspace', 'ephemeral', 'target'],
+  exec: ['page', 'vfs-topic', 'image', 'arch', 'cmd', 'cwd', 'workspace'],
+  cp: ['page', 'vfs-topic', 'workspace'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   activity: ['after'], remove: ['yes'],
 };
@@ -242,13 +252,18 @@ const arity = { self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0
   blueprint: [1, 2], forks: [0, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
   'publication-operation': [1, 1], 'publication-recover': [1, 2], 'publication-rollback': [1, 1],
   publish: [1, 1], guide: [0, 0], probe: [0, 0], handoff: [2, 2], checkpoint: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], sandbox: [0, 64], ssh: [0, 64], exec: [1, 64], cp: [2, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0] };
-const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'registry']);
+const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'registry', 'sandbox', 'ssh', 'exec', 'cp']);
 const invalid = message => Object.assign(Error(message), { exit: 64 });
 const checkedName = value => { if (!value) throw invalid('Supply an identity'); return encodeURIComponent(value); };
 
-async function publicCommand(command, args, flags, signal) {
+async function publicCommand(command, args, flags, signal, emit) {
+  if (command === 'sandbox' || command === 'ssh' || command === 'exec' || command === 'cp') {
+    const workspaceDir = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || findWorkspace({ cwd: process.cwd() }) || null);
+    const subArgs = command === 'sandbox' ? args : [command, ...args];
+    return sandboxCommand(subArgs, flags, { workspaceDir, signal, emit });
+  }
   if (command === 'guide') return onboardingGuide(flags);
   if (command === 'probe') {
     const server = flags.server || process.env.TENDRIL_SERVER;
@@ -914,6 +929,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       },
       changelog: async ({ since, sinceCore, category, limit, signal: requestSignal } = {}) =>
         fetchChangelog(workspace.config.service, { since, sinceCore, category, limit, signal: requestSignal ?? signal }),
+      // sandbox tools share `tendril ssh`'s state directory for this workspace
+      workspaceDir: workspace.paths.root,
       list: async () => {
         const local = await workspace.pages();
         const remoteById = new Map();
@@ -1239,7 +1256,9 @@ export async function main(argv, { attach } = {}) {
   const unbounded = ['watch', 'logs', 'mcp-stdio', 'agent'].includes(cmd)
     || (cmd === 'session' && args[0] === 'wait')
     || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
-    || (cmd === 'tunnel' && args[0] === 'start');
+    || (cmd === 'tunnel' && args[0] === 'start')
+    || cmd === 'ssh'
+    || (cmd === 'sandbox' && (['start', 'run', 'ssh', 'ssh-proxy', 'shell', 'mount'].includes(args[0]) || (args[0] === 'logs' && Boolean(flags.follow))));
   // A page build bundles the app with esbuild-wasm (and its pinned rebuild): give it minutes, not seconds
   const builds = (cmd === 'page' && ['new', 'publish', 'build', 'sync-template', 'fork'].includes(args[0])) || (cmd === 'source' && args[0] === 'publish');
   const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : builds ? 300 : 30);
@@ -1289,7 +1308,10 @@ export async function main(argv, { attach } = {}) {
       if (cmd === 'watch' && !combined) console.error(jsonText({ watch: completedResult }));
       else if (cmd === 'logs') console.error(jsonText({ logs: completedResult }));
       else if (cmd !== 'watch') await emit(completedResult);
-    } else if (workspaceFree.has(cmd)) await emit(await publicCommand(cmd, args, flags, lifetime.signal));
+    } else if (workspaceFree.has(cmd)) {
+      const result = await publicCommand(cmd, args, flags, lifetime.signal, emit);
+      if (result !== undefined) await emit(result);
+    }
     else {
       const result = await workspaceCommand(cmd, args, flags, lifetime.signal, emit, { workspaceDir });
       if (result !== undefined) await emit(result);
