@@ -64,9 +64,6 @@ export function createMediaRoom({
   agentAudio = 'ask', // 'ask' | 'allow' | 'deny'
   allowSyntheticGesture = false,
   resendAfterMs = RESEND_AFTER_MS,
-  // Above ~9 online devices each links only its overlay neighbours, so a call asks the session to
-  // also link the other joined members directly (full-mesh media); `[]` clears it on Leave.
-  preferPeers = ids => session?.extensions?.call?.('participation.preferPeers', [ids]),
   loadVoice = () => (typeof runtime?.loadVoice === 'function' ? runtime.loadVoice() : import(runtime.assetUrl('voice.mjs'))),
   onChange,
   onUtterance,
@@ -407,16 +404,6 @@ export function createMediaRoom({
   // connections; asked from the lower-keyed side only) every 30 s, and once a minute anyway so
   // peers it stopped dialing are found again.
   let lastUpgradeAt = 0, lastRediscoverAt = 0;
-  // The call members this device asked the session to link directly (`preferPeers`), as a key.
-  let preferredKey = '';
-  const syncPreferredPeers = () => {
-    if (transport?.kind === 'cloudflare-sfu') return;
-    const ids = joined && !lifetime.aborted ? roster.current().filter(inCall).map(info => info.authorId).filter(id => id !== myKey).sort() : [];
-    const key = ids.join(',');
-    if (key === preferredKey) return;
-    preferredKey = key;
-    try { void Promise.resolve(preferPeers?.(ids)).catch(() => {}); } catch {}
-  };
   // A participant whose presence says its camera is on but whose video has not played here for
   // resendAfterMs (a renegotiated or re-added transceiver whose receiver stays muted, which fires
   // no new track event) is asked to send again, like a track that never started.
@@ -436,7 +423,6 @@ export function createMediaRoom({
   const tick = () => {
     if (lifetime.aborted) return;
     if (roster.membershipKey() !== shownMembership) emitChange();
-    syncPreferredPeers();
     checkMissingVideo();
     if (!joined || typeof transport?.reconsider !== 'function') return;
     const now = Date.now();
@@ -576,7 +562,6 @@ export function createMediaRoom({
   const leave = async () => {
     if (!joined) return;
     joined = false;
-    syncPreferredPeers();
     if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null; }
     await stopHardware();
     await publishPresence({ joined: false, mode: 'left', muted: true, cameraOn: false, screenSharing: false });
@@ -633,8 +618,7 @@ export function createMediaRoom({
       joined = true;
       lastRediscoverAt = Date.now();
       syncAllPeers();
-      syncPreferredPeers();
-      await publishPresence();
+        await publishPresence();
       presenceTimer = setInterval(() => { void publishPresence(); }, PRESENCE_EVERY_MS);
 
       // Start continuous on-device per-person transcription on the local AEC mic track.

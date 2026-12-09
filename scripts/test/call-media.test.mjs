@@ -600,42 +600,6 @@ test('createMediaRoom: a renegotiation Chronolog gave up on is counted, and a re
   }
 });
 
-test('createMediaRoom asks the session to link the other joined call members directly, and clears it on Leave', async () => {
-  const bus = makeSignalBus();
-  const me = '1'.repeat(3904), bob = '2'.repeat(3904), carol = '3'.repeat(3904);
-  const stop = new AbortController();
-  const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
-  globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
-  const calls = [];
-  // The tab's owner session: `participation.preferPeers` is a participation owner extension.
-  const extensions = { async call(name, args) { calls.push([name, ...args]); return {}; } };
-  try {
-    const audio = fakeTrack('audio');
-    const local = { id: 'local', getAudioTracks: () => [audio], getVideoTracks: () => [], getTracks: () => [audio] };
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return local; } } } });
-    const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), extensions },
-      transport: { peers: () => [], getPeer: () => undefined, onPeer: () => () => {} }, transcription: 'off', allowSyntheticGesture: true });
-    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: true });
-    await new Promise(r => setTimeout(r, 20));
-    assert.deepEqual(calls, [], 'nothing is preferred before this device joins');
-    await room.join({ isTrusted: true }, { video: false });
-    assert.deepEqual(calls.at(-1), ['participation.preferPeers', [bob]]);
-    await bus.createPort(carol).send(callSignalTopics.presence, { callId: 'main', kind: 'agent', mode: 'audio', joined: true, direct: true });
-    await new Promise(r => setTimeout(r, 1_200));
-    assert.deepEqual(calls.at(-1), ['participation.preferPeers', [bob, carol]], 'a member who joins later is linked too');
-    const before = calls.length;
-    await new Promise(r => setTimeout(r, 1_100));
-    assert.equal(calls.length, before, 'an unchanged membership asks nothing again');
-    await room.leave();
-    assert.deepEqual(calls.at(-1), ['participation.preferPeers', []], 'Leave clears it');
-    await room.dispose();
-  } finally {
-    stop.abort();
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
-    globalThis.MediaStream = origStream;
-  }
-});
-
 test('createMediaRoom asks a participant whose camera is on but whose video never plays here to send again', async () => {
   const bus = makeSignalBus();
   const me = '1'.repeat(3904), bob = '2'.repeat(3904);

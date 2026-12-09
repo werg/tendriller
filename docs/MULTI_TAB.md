@@ -25,8 +25,9 @@ never depend on another tab. Detaching a tab closes only its own session; the ot
 
 ## Identity: one device key, one instance per tab
 
-Peer links between page sessions are not on the page log yet; the per-tab network address below
-applies to the host's peer primitives (discovery, invitations, relay), which page data does not use.
+No page opens peer links yet (a page log's direct link is `connectLogPeer`, see [WebRTC
+media](WEBRTC_MEDIA.md)); the per-tab network address below applies to the host's peer primitives
+(discovery, invitations, relay), which page data does not use.
 
 Each tab draws a random **instance** id at start (`crypto.randomUUID()`, never persisted). A
 tab's place on the host's peer network is its **address**, `identity` plus `instance`:

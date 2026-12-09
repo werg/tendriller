@@ -1,6 +1,6 @@
 # Inspect application connections
 
-> **Status:** Peer links between page sessions are not on the page log yet, so on a page log `diagnostics.peers` reports no direct or relayed links and the route and counter rows below do not appear. Page data syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)). The rows describe what a participant that opens peer links reports.
+> **Status:** No page opens peer links yet, so on a page log `diagnostics.peers` reports no direct or relayed links and the route and counter rows below do not appear. Page data syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)). The rows describe what a participant that opens peer links reports.
 
 Open **Page options → Application connections** to see who this page is syncing
 with. The panel leads with a plain-language summary (announced politely to

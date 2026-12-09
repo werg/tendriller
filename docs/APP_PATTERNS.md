@@ -476,7 +476,7 @@ These are optional presentation/live-signal consumers, not a second persistence 
 
 ## Real-time WebRTC calls, media & binary streams
 
-For video/audio calls, screen sharing, or low-latency binary streams (`app:*` DataChannels) over Chronolog's existing direct WebRTC peer links, check the [template catalog](https://cookbooks.tendriller.dev/) for optional starters or compose `shared/ui/call-room.mjs`, `shared/media/call-room.mjs`, and `shared/media/call-agent.mjs` (see the full [WebRTC media cookbook](WEBRTC_MEDIA.md)):
+For video/audio calls, screen sharing, or low-latency binary streams (`app:*` DataChannels) over direct WebRTC links between members (Chronolog's `connectLogPeer`; no page opens one yet), check the [template catalog](https://cookbooks.tendriller.dev/) for optional starters or compose `shared/ui/call-room.mjs`, `shared/media/call-room.mjs`, and `shared/media/call-agent.mjs` (see the full [WebRTC media cookbook](WEBRTC_MEDIA.md)):
 
 ```js
 // Browser: drop-in call UI with hair-check lobby, video grid, screen share,
