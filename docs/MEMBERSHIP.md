@@ -7,7 +7,7 @@ In Chronolog, cryptographic membership, capabilities, invites, key groups, bindi
 - **One authority language:** Chronolog's standard presets (`attestedAdmission`, `openAdmission`, `multisigAdmission`, settlement verifiers, publishing/routing, builder trust, notifications) compile to both the general **SQL/DBSP + DRed** incremental evaluator (recursive deletion on revocations and rewinds) and the statically bundled 75 KB pure-WASM Rust **`authority-jet.wasm`**, committing bit-identical **prolly-tree** `authorityRoot`s (`@chronolog/prolly`) with per-height CAS snapshots (`@ position`) and on-demand provenance. A page log's administrators are its owners and admins, and it takes open roles (`--access`) but not the `multisigAdmission` preset.
 - **A zero-key host is a participant:** Under the flow rule, a zero-key host is simply a participant holding `{ 'public' }`. It evaluates public assertions with the exact same Datalog semantics as every other peer, while labelled assertions inside a key group are evaluated only by holders of that group. (Two options make the host key-holding: hosted MCP, see the [MCP agent guide](MCP_AGENT_GUIDE.md), and central access, below.)
 - **Selective-disclosure authority proofs:** Proof-relevant relations declare `hash-keyed` proof keys by default (`H(domain_sep || key)`, so non-membership proofs of revocations or grants bracket opaque 256-bit hashes with zero plaintext identifier leakage) or `order-keyed` keys for range queries, verified in kilobytes of pure JS without SQLite WASM.
-- **Seals & key groups:** Chronolog's irreversible `seal` facts pin program hashes and domain path invariants. Pages cannot create them yet: `--seals` is refused with `page_setting_unported`. A page log's key groups are domains of its genesis, each under its own key group (the page's own, plus one per declared group); their epochs and lockboxes are facts on the authority domain.
+- **Seals & key groups:** Chronolog's irreversible `seal` facts pin program hashes and domain path invariants. Pages cannot create them. A page log's key groups are domains of its genesis, each under its own key group (the page's own, plus one per declared group); their epochs and lockboxes are facts on the authority domain.
 
 ## Roles and `can`
 
@@ -71,7 +71,7 @@ Chronolog and Tendriller are **pure post-quantum** — zero classical-only Ed255
 
 ## Settlement
 
-A page log's service is its sequencer: it sequences and settles every write, and every device folds in settled order. Committees and history admission schedules are not on the page log: `init` refuses `--consensus` and `--admission-schedule` with `page_setting_unported`. See [CLI](tools/CLI.md).
+A page log's service is its sequencer: it sequences and settles every write, and every device folds in settled order. Committees and history admission schedules are not on the page log. See [CLI](tools/CLI.md).
 
 ## A-la-carte governance & sovereign 3-layer fuel / gas
 

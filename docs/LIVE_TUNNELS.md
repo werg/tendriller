@@ -42,9 +42,8 @@ tendril tunnel start client-demo --port 5173 --allow-readers
 tendril tunnel list homelab
 ```
 
-Reader access also needs a signal policy that allows readers to send requests. On a
-Tendriller-managed page, an administrator can enable that with
-`tendril page signals client-demo readers`.
+A reader's requests travel as signed live signals relayed by the page's log service (see
+[Security scenarios](SECURITY_SCENARIOS.md#signal-policy)).
 
 ### Embed a live tunnel inside any custom Tendril app
 

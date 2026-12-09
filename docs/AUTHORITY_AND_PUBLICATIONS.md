@@ -12,7 +12,7 @@ Every authority, membership, routing, publishing, builder-trust, and `fuel_budge
 
 ## Height-stratified clocks, settlement statements, and takeover fences
 
-Every domain's clock (hosted sequencer, Raft CFT, Tendermint BFT, external notary, or clockless author-time) is an on-log **settlement contract** verified by Datalog rules. A page log runs on its log service's hosted sequencer; the other clocks (`consensus`) and history admission schedules (`admissionSchedule`) are not on the page log yet, and `tendril page init` refuses them with `page_setting_unported`. Because contracts and committees are themselves authority assertions, authority-clock verification is **height-stratified**: statement `h + 1` is checked strictly against authority state settled at height `h`.
+Every domain's clock (hosted sequencer, Raft CFT, Tendermint BFT, external notary, or clockless author-time) is an on-log **settlement contract** verified by Datalog rules. A page log runs on its log service's hosted sequencer; the other clocks (`consensus`) and history admission schedules (`admissionSchedule`) are not on the page log. Because contracts and committees are themselves authority assertions, authority-clock verification is **height-stratified**: statement `h + 1` is checked strictly against authority state settled at height `h`.
 
 Each settlement statement commits:
 

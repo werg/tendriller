@@ -19,7 +19,7 @@ Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted
 | Small, bounded settings or document state, custom reducer logic | Declarative ES Module via `defineReducer` (`chronolog/reducer`) |
 | Multiple independent SQL databases or zero-trust cross-page SQL `JOIN`s | Bind multiple topics to `{ module: 'chronolog/sql' }`; join across separately encrypted local pages with `queryFederatedSql` |
 | Governance and cross-topic invariants | The log's roles (`ctx.can`, owners and admins hold `bind`), invites, approvals and the optional M-of-N quorum ([Membership](MEMBERSHIP.md)); a reducer enforces its own invariants. Custom admission programs and history admission schedules are not on the page log yet |
-| Irreversible rule locks or frozen/append-only JSON subtrees | Not on the page log yet (seals: `chronolog/seals` `monotonicSeals`, `session.seal()`, `--seals`) |
+| Irreversible rule locks or frozen/append-only JSON subtrees | Not on the page log yet (seals: `chronolog/seals` `monotonicSeals`, `session.seal()`) |
 | Multi-participant tasks, claims, fan-in | An ordinary reducer on the page log that records `tx.author` and `tx.opId` ([Multi-participant composition](MULTIPARTICIPANT.md)) |
 | Disposable presence, typing, telemetry | Ephemeral [signals](APPLICATION_SIGNALS.md) (relayed by the page's log service to the log's readers) |
 
@@ -234,14 +234,14 @@ Neither Chronolog nor Tendriller forces a single governance model. On a page log
 
 - **Roles and admission on the page log:** `owner`, `admin`, `writer` and `reader`; owners and admins hold `bind`. A device joins with the host's join attestation (the default), an invite, or an approval (`--paranoid`). `--owner-grant` sets the role of the owner account's devices, `--access read|write|write-anonymous` (and later `tendril page access`) opens the page to everyone: anyone reads, signed-in visitors write as guests at `write` (no join; programs see `tx.guest`), anyone writes as a guest at `write-anonymous`, and an optional M-of-N quorum (`governance.setQuorum`) gates access changes.
 - **Membership checks (`ctx.can`)**: reducers call `ctx.can('writer')` or `ctx.can('administrator', pk)`; SQL calls `chronolog_can(...)`.
-- **Not on the page log:** admission presets and custom admission programs, history admission schedules, kernel-enforced seals (`--seals`) and per-topic trusted-authority upgrades. A binding names its module by content address and only a holder of `bind` changes it, but nothing freezes it irreversibly.
+- **Not on the page log:** admission presets and custom admission programs, history admission schedules, kernel-enforced seals and per-topic trusted-authority upgrades. A binding names its module by content address and only a holder of `bind` changes it, but nothing freezes it irreversibly.
 - **Pre-flight dry runs (`session.simulate`)**: `await session.simulate({ updates })` returns `{ outcomes, states }` against live state without signing or writing to the log: for each update its `topic`, `command`, `outcome` (`accepted` or `rejected`), `reason` and `fuel`, and the resulting topic states. Run it before a destructive command (`tendril simulate` on the CLI).
 
 Personal Home governs its pages by roles and access: its own `homeAccess` program refuses agents with `ctx.can('agent')`, and `homeGovernance` (controller keys and an approval threshold at setup) is gone. See `docs/design/HOME_KEYRING.md` in the repository.
 
 ## Pinned interpretation and portable blueprints
 
-A pinned interpretation (a custom ordering or derivation program: `interpretation: { module, export, mode, primary, config }`, with its `order-key`, `append-only` and `derive` modes) is not on the page log yet: the genesis settings `interpretation`, `runtime` and `executionEnvironment` are refused with `page_setting_unported`. A page log orders and settles its facts through its log service.
+A pinned interpretation (a custom ordering or derivation program: `interpretation: { module, export, mode, primary, config }`, with its `order-key`, `append-only` and `derive` modes) is not on the page log yet. A page log orders and settles its facts through its log service.
 
 `tendril --page <slug> blueprint export [out.json]` writes `tendriller-log-blueprint/v1`: the application definition, the log's domains, and each topic's module, export and imports. It carries no application rows, signed facts, roster or keys. Importing a blueprint into a new log (**Import app template**, `createGenesisFromBlueprint`) is not restored yet; `exportPageBlueprint(session)` and the v2 `PageBlueprint` format are gone.
 
@@ -255,6 +255,6 @@ For optimistic concurrency, `createGuardedTx(session, options)` records what a c
 
 The page's log service sequences and settles every write, and `op.finalized()` resolves once it has. Local saves and ordinary views do not wait for settlement.
 
-The optional partition-scoped settlement of the previous session stack is not on the page log yet: genesis `consensus` contracts (`--consensus`, `--execution-environment on-log`; both are refused with `page_setting_unported`), `session.admission.activateConsensus`, `session.settledReadView()`, Raft/BFT drivers and replayable query witnesses (`session.createWitness`).
+The optional partition-scoped settlement of the previous session stack is not on the page log yet: genesis `consensus` contracts, `session.admission.activateConsensus`, `session.settledReadView()`, Raft/BFT drivers and replayable query witnesses (`session.createWitness`).
 
 Sealed external effects are. A page program names an irreversible action by `ctx.effectId(slot, generation)` (the request identity: a request retried under its operation ID names the same effect) and records the intention a query of its topic returns. The page owner binds the sealed effects program beside it (`bindLogEffects(app, { format: 'chronolog-effect-program/v1', source: { topic, query }, capability, destinations })` from `@chronolog/peer-session/effects`; the effect config is the binding's `ctx.config`). A member holding `capability` reviews and records the release (`app.effects().request({ effectId, payloadDigest, destination })`); `app.effects().release(effectId)` returns it only from the log's final prefix, and `app.deliverEffects({ sink })` delivers final releases once each, resuming after a crash from its records in the device store. The sink still needs a receipt lookup and a durable duplicate key (`createTransactionalEffectSink` is one), since a lost reply leaves the outcome unknown.

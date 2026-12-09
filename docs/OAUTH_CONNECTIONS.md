@@ -174,7 +174,7 @@ await session.command('setPageConnectionKey', {
 ```
 Any admitted page member (including org-admitted guests) reads `K_conn` via `session.query('pageConnectionKeys', null)` and calls `conns.invoke(connectionId, kConn, ...)`.
 
-4. **Org admission rules** (Team plan or self-hosted) are the page log's `org_group_role` rules, which an administrator sets (`github-team:acme/eng` as `writer`, `google-domain:acme.com` as `reader`). `tendril page group` is not served by the page owner yet, so there is no CLI command for them; the host reads the rules the log has settled (`GET _tendril/groups` lists them with pending departures).
+4. **Org admission rules** (Team plan or self-hosted) are the page log's `org_group_role` rules, which an administrator sets (`github-team:acme/eng` as `writer`, `google-domain:acme.com` as `reader`). No CLI command sets them; the host reads the rules the log has settled (`GET _tendril/groups` lists them with pending departures).
 
 ---
 

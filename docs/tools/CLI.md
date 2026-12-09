@@ -130,12 +130,9 @@ tendril page withdraw notes --by account:acct_123                # withdraw ever
 tendril page retention notes [all|auto] [--min-age-days 30]      # how much history the page's service keeps
 tendril page paranoid notes [on|off]             # off only from one of your own signed-in devices
 tendril page owner-grant notes admin|writer|reader   # rights your own signed-in devices get
-tendril page agent-grant notes admin|writer|reader   # not on the page log yet: a granted agent gets the log's admin role
 tendril page invite notes --email friend@example.com | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
 tendril page revoke-invite notes INVITE_ID
-tendril page signals notes [writers|readers|open]   # not on the page log yet (signalPolicy)
 tendril page passkey notes [status|account|page|off|remove] [--no-publish]   # passkey unlock for your new devices (default account)
-tendril page group notes [--add github-team:acme/eng --role writer] [--remove RULE_ID]   # not served by the page owner yet
 tendril connection providers [--server https://YOUR_HOST]
 tendril connection connect github --tier agent-held|host-brokered [--custody personal|page] [--scopes s1,s2] [--page notes]
 tendril connection list | pull | revoke CONNECTION_ID
@@ -183,10 +180,7 @@ tendril page init|build|publish|eject <slug>
 (template, version, digest, params, session), opens the page's log as the agent
 and creates it, builds `pages/<slug>/dist/` from the template's source and
 publishes it, reporting per-step `timings`; it takes `npm run init`'s settings
-(`--owner-grant`, `--paranoid`, `--access`, `--browser-first`). The ones
-the page log does not take yet (`--admission-schedule`, `--seals`, `--consensus`,
-`--signal-policy`, `--fuel`, `--execution-environment`
-and `--authority multisig`) are refused with `page_setting_unported`. An instance's
+(`--owner-grant`, `--paranoid`, `--access`, `--browser-first`). An instance's
 `agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
 providing the standard defaults when shims are omitted).
 `sync-template` republishes instances whose template digest changed and, through
@@ -296,10 +290,8 @@ so the invitee opens the page with nobody online. The fragment is the only copy 
 share it only with the invitee. `revoke-invite` withdraws it (and retires its keyring). On a
 log with a quorum (`governance.setQuorum`), `approve`, `remove-device`, `remove-account`,
 `paranoid` and `owner-grant` answer `{proposed}` and wait for endorsements instead of applying
-the change. `page agent-grant`, `page signals` and `page group` are not on the
-page log yet: the page owner serves no matching extension, so they fail. Presence and live
-signals go through the log service, which relays them between the log's readers; their
-policy (`signalPolicy`) is not a log setting yet.
+the change. Presence and live signals go through the log service, which relays them between
+the log's readers.
 `builders` and its per-topic policies are not on the log either (see below).
 
 The Chronolog runtime manifest is separate from the advisory minimum. The

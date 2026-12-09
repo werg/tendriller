@@ -22,7 +22,7 @@ It holds one hub connection to the host for every page's control traffic (setup 
 
 Report the program's PID/process manager, start command, retained state location and stop/resume behavior only when actually established. A detached child may die when the execution environment ends. Do not call it permanent, resident or resumable merely because an adapter is installed. Root locks protect one physical profile, not global data order.
 
-The page's log service settles every write; `operation.finalized()` resolves with the settled outcome. History admission schedules are not on the page log: `init` refuses `--admission-schedule` with `page_setting_unported`. An unreachable log service delays settlement, never local authoring or provisional reads.
+The page's log service settles every write; `operation.finalized()` resolves with the settled outcome. History admission schedules are not on the page log. An unreachable log service delays settlement, never local authoring or provisional reads.
 
 The page owner, request worker and conversation receiver have separate lifetimes,
 even when they share a machine or signer. Bind `announceAgentPresence` and any
