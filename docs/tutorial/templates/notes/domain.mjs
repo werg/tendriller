@@ -48,10 +48,13 @@ const COLUMNS = 'id, text, author, op_id, operation_id, author_ts, source_json, 
 // The keyset cursor's order (author time, then id), so a page reads only its own rows.
 const INDEX = 'CREATE INDEX IF NOT EXISTS notes_by_time ON notes (author_ts, id)';
 const PAGE = 200, MAX_PAGE = 500;
+// The name a signed-in guest wrote its latest note under (tx.guest.displayName), by key; none: anonymous
+const GUEST_NAMES = 'CREATE TABLE IF NOT EXISTS guest_names (author TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)';
 
 function noteOf(row) {
   const note = { id: String(row[0]), text: String(row[1]), author: String(row[2]), opId: String(row[3]), operationId: String(row[4]), authorTimestampMs: String(row[5]) };
   if (row[6] !== null && row[6] !== undefined) { note.source = JSON.parse(String(row[6])); note.capturedRevision = String(row[7] ?? ''); }
+  if (row[8] !== null && row[8] !== undefined) note.authorName = String(row[8]);
   return note;
 }
 
@@ -68,10 +71,15 @@ const implementation = {
       const owner = withDb(cur.dbRoot, db => db.query('SELECT author FROM notes WHERE id = ?', [input.noteId]).rows[0]?.[0]);
       if (owner !== undefined && owner !== null && String(owner) !== tx.author) return { ok: false, code: 'not_your_note' };
     }
+    // A guest's write keeps the name it wrote under (or forgets it: it wrote anonymously)
+    const guestName = tx.guest === undefined ? [] : typeof tx.guest.displayName === 'string'
+      ? [['INSERT INTO guest_names (author, name) VALUES (?, ?) ON CONFLICT(author) DO UPDATE SET name = excluded.name', [tx.author, tx.guest.displayName]]]
+      : [['DELETE FROM guest_names WHERE author = ?', [tx.author]]];
     const write = statements => withDb(cur.dbRoot ?? null, db => {
       if (!cur.dbRoot) db.exec(SCHEMA, [], { mode: 'admin' });
       db.exec(INDEX, [], { mode: 'admin' });
-      for (const [sql, params] of statements) db.exec(sql, params, { mode: 'admin' });
+      if (guestName.length) db.exec(GUEST_NAMES, [], { mode: 'admin' });
+      for (const [sql, params] of [...statements, ...guestName]) db.exec(sql, params, { mode: 'admin' });
       return db.commit();
     });
     if (input.action === 'putNote' || input.action === 'addEvidence') {
@@ -104,7 +112,12 @@ const implementation = {
     const before = options.before && typeof options.before === 'object' ? options.before : null;
     const where = before ? ' WHERE author_ts < ? OR (author_ts = ? AND id < ?)' : '';
     const params = before ? [Number(before.authorTimestampMs), Number(before.authorTimestampMs), String(before.id)] : [];
-    const rows = withDb(dbRoot, db => db.query('SELECT ' + COLUMNS + ' FROM notes' + where + ' ORDER BY author_ts DESC, id DESC LIMIT ' + limit, params).rows);
+    const rows = withDb(dbRoot, db => {
+      // Guests' names, where a guest ever wrote
+      const named = db.query("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'guest_names'", []).rows[0][0] > 0;
+      const name = named ? ', (SELECT name FROM guest_names WHERE guest_names.author = notes.author)' : ', NULL';
+      return db.query('SELECT ' + COLUMNS + name + ' FROM notes' + where + ' ORDER BY author_ts DESC, id DESC LIMIT ' + limit, params).rows;
+    });
     return rows.reverse().map(noteOf);
   },
 

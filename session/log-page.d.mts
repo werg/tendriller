@@ -18,6 +18,8 @@ export interface PageLogInfo {
   readonly agents?: readonly (string | { readonly accountId: string; readonly role: 'admin' | 'key-courier' })[];
   /** For an admin device: the page's hosted MCP accounts and their roles. */
   readonly hosted?: readonly { readonly accountId: string; readonly role: 'writer' | 'reader' }[];
+  /** The signed-in person's name for the page (server/src/page-names.ts); an agent's is its handle. */
+  readonly name?: import('./log-names.mjs').PageNameInfo | null;
 }
 
 export interface PageTopicBinding {
@@ -48,6 +50,8 @@ export interface OpenLogPageOptions {
   /** Declared key groups (`tendril.json` "groups"), fixed when the log is created. */
   readonly groups?: Readonly<Record<string, unknown>>;
   /** A copy of another page: its seed (session/log-forks.mjs), asked for once, before the log is created. */
+  /** The host's `_tendril/log/name` route (GET without a body; POST a choice). */
+  readonly fetchName?: (body?: { readonly choice: 'account' | 'page' | 'anonymous'; readonly name?: string }) => Promise<import('./log-names.mjs').PageNameInfo>;
   readonly forkSeed?: (context: { readonly identity: { readonly publicKeyHex: string; readonly wrapPublicKey: Uint8Array; readonly wrapSecretKey: Uint8Array } }) => Promise<import('./log-forks.mjs').ForkSeed | null>;
 }
 
@@ -63,6 +67,8 @@ export interface OpenedLogPage {
   refreshRoles(): Promise<void>;
   /** The host's fresh sign-in attestation for this device and the page's account (signed-in pages only). */
   signIn?(): Promise<unknown>;
+  /** The name this person shows on the page (session/log-names.mjs). */
+  readonly names: import('./log-names.mjs').PageNames;
 }
 
 export function deviceLogIdentity(store: BytesStore, options?: { readonly accountId?: string }): Promise<LogPrincipalIdentity>;

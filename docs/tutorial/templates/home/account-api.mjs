@@ -23,3 +23,15 @@ export async function accountGet(path) {
   if (!res.ok) throw new Error(data?.error?.message || `Request failed (${res.status})`);
   return data;
 }
+
+/**
+ * The account's name (docs/MEMBERSHIP.md "Names") as the name line reads it
+ * (`mountNameLine(container, { call: accountNameCall, account: true })`): the name its devices
+ * carry into pages it joins, the last one confirmed anywhere.
+ */
+export async function accountNameCall(method, choice) {
+  const { confirmed, suggested } = method === 'name.choose'
+    ? await accountPost('./_tendril/account/name', { name: choice?.name })
+    : await accountGet('./_tendril/account/name');
+  return { mode: 'member', signedIn: true, name: confirmed ?? suggested ?? null, suggested, confirmed, choice: confirmed ? 'account' : null, acknowledged: confirmed !== null, alias: '' };
+}

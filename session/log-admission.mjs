@@ -11,6 +11,7 @@ import { attachInviteKeys, inviteKeyrings, inviteOfKeyring, openWithInvite } fro
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
+import { nameExtensions } from './log-names.mjs';
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
@@ -18,6 +19,8 @@ const ROLES = new Map([['administrator', 'admin'], ['admin', 'admin'], ['writer'
 const VIEW_ROLE = { owner: 'administrator', admin: 'administrator', writer: 'writer', reader: 'reader' };
 
 const refused = (code, message) => Object.assign(Error(message), { code });
+/** How a member without a name shows: "Anonymous · 3f2a" (helpers/member-names.mjs `anonymousLabel`). */
+const anonymousLabel = keyHex => `Anonymous · ${String(keyHex).slice(0, 4)}`;
 
 /**
  * Page access levels (`admission.access`): the log's open roles, the role a signed-in account the
@@ -182,8 +185,11 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       publicKey: m.principalHex,
       self: m.principalHex === self,
       subject: keyringScopeOfAccount(m.accountId) || m.principalHex === contactsKeyring ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
-      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : KEYRING_LABELS[keyringScopeOfAccount(m.accountId)] ?? (keyringScopeOfAccount(m.accountId) ? KEYRING_LABEL : m.accountId ?? null),
+      // Keyrings by what they are; people by the name they chose, else anonymous (an alias of the key, never the account)
+      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : KEYRING_LABELS[keyringScopeOfAccount(m.accountId)] ?? (keyringScopeOfAccount(m.accountId) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
       accountId: m.accountId ?? null,
+      // The name the member chose (`display_name`); null: anonymous (shown by its key's alias)
+      displayName: m.displayName ?? null,
       role: VIEW_ROLE[m.role] ?? null,
       // The devices view's administrators let devices in (the log's `admin` role); the owner also holds `admin`
       administrator: m.capabilities.includes('admit'),
@@ -212,6 +218,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       publicKey: r.principalHex,
       accountId: r.accountId,
       label: r.accountId,
+      // The name its join carried (null: it asked anonymously)
+      displayName: r.displayName ?? null,
       // Paranoid mode holds every device back; a page that follows Home, accounts its list does not name
       reason: paranoid ? 'paranoid_mode' : 'not_on_home_list',
       requestedAtMs: r.requestedAtMs,
@@ -269,7 +277,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
  * The `LogOwnerExtensions` a page Worker serves beside its log application session.
  * `onJoined` runs after this device redeemed an invite (the Worker binds topics then, when it may).
  */
-export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null } = {}) {
+export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, joinName = async () => undefined } = {}) {
   // Devices that join while this owner runs are announced ("New device signed in")
   let known = null;
   const notices = [];
@@ -330,7 +338,9 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       const match = INVITE_FRAGMENT.exec(String(fragment ?? ''));
       if (!match) throw refused('ADMISSION_INVITE_MALFORMED', 'This invite link is not valid');
       if (!app.isMember()) {
-        await app.join({ inviteToken: match[1] });
+        // The join carries the name chosen on the invite screen (`name.choose` first), or none
+        const displayName = await joinName();
+        await app.join({ inviteToken: match[1], ...(displayName !== undefined ? { displayName } : {}) });
         await onJoined();
       }
       // A link that carries the page keys opens them now, with nobody else online
@@ -536,8 +546,9 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn } = {}) {
-  const admission = admissionExtensions(app, { onJoined, inviteEmail });
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null } = {}) {
+  const admission = admissionExtensions(app, { onJoined, inviteEmail, ...(names ? { joinName: names.joinName } : {}) });
+  const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);
   const groups = groupExtensions(app);
@@ -546,8 +557,8 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
   const recovery = recoveryExtensions(app, { signIn });
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, ...recovery.methods, 'app.definition': () => plain },
-    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, 'app.definition': 'read' },
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, ...recovery.methods, ...naming.methods, 'app.definition': () => plain },
+    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, ...naming.access, 'app.definition': 'read' },
     subscribe: admission.subscribe,
   };
 }

@@ -6,7 +6,7 @@ import callProgram from './programs/call-source.mjs';
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
 
 export const callTopics = Object.freeze(['call']);
-export const callEventTopics = Object.freeze(['call/profile', 'call/utterance', 'call/note']);
+export const callEventTopics = Object.freeze(['call/utterance', 'call/note']);
 
 export const callSignalTopics = Object.freeze({
   presence: 'call/presence',
@@ -19,19 +19,6 @@ export const callSignalTopics = Object.freeze({
 });
 
 export const callCommands = Object.freeze({
-  callProfileSet: defineCommand({
-    description: 'Set the authenticated participant display name for this call page.',
-    input: {
-      type: 'object',
-      properties: {
-        displayName: str(1, 80),
-        avatar: str(0, 200),
-      },
-      required: ['displayName'],
-      additionalProperties: false,
-    },
-    topic: 'call', command: 'callProfileSet',
-  }),
   callTranscriptAppend: defineCommand({
     description: 'Persist a speaker-attributed meeting transcript utterance (opt-in transcript saving).',
     input: {
@@ -83,14 +70,17 @@ export function mergeUtterances(durable = [], live = []) {
   return [...byId.values()].sort(compareUtterances);
 }
 
-/** Read one coherent materialized snapshot of call profiles, persisted utterances, and shared notes. */
+/**
+ * Read one coherent materialized snapshot of persisted utterances and shared notes. Each carries its
+ * author's key; label it with the page's member names (`helpers/member-names.mjs`).
+ */
 export function readCallState(view, input = null) {
   return view.query('call', { query: 'callState', arguments: input ?? {} });
 }
 
 export const callQueries = Object.freeze({
   callState: defineQuery({
-    description: 'Read participant profiles, persisted per-person transcript, and meeting notes.',
+    description: 'Read the persisted per-person transcript and meeting notes, each by author key (speakers are named by the page\'s members).',
     input: {
       type: 'object',
       properties: {

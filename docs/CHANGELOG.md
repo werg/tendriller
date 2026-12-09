@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-09-names"></a>
+
+### 2026-12-09 · [Feature] One name per person, shown on every page they join, or none
+
+Core `0.3.0-rc.17` · Slug `2026-12-09-names` · Agent broadcast `announcement/info`
+
+Pages say, editably, how others will see a person (their account's name, a name for that page only, or anonymous), joins carry that name, and members lists, chat, the Project Hub, notes and call rooms show it.
+
+An account keeps one name: the last one confirmed anywhere, pre-filled from the sign-in profile's name or GitHub handle (never an email address). The first time a signed-in device is a member of a page, a quiet line says "You'll appear here as Ada Lovelace · Edit · Stay anonymous"; Edit changes the name everywhere or, with "Only on this page", just there. Stay anonymous is one click: others see "Anonymous · 3f2a", a short alias of the device key. Invite and approval screens show the line before the join, and the join fact carries the name (Chronolog `display_name`), so screenless joins are named too; a device puts a changed name on the log when it opens the page. Signed-in guests post anonymously unless they keep their name (`tx.guest.displayName`); visitors without an account are never asked and publish no name. Call rooms no longer keep their own names (`callProfileSet` is gone): speakers are labelled from page members. Agents keep their handle (`tendril admission name`). Pages read the choice at `GET`/`POST _tendril/log/name`; Home's settings show it as Profile. See `docs/MEMBERSHIP.md` (Names).
+
+Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
+
 <a id="2026-12-08-page-fork-follow-merge"></a>
 
 ### 2026-12-08 · [Feature] Page copies follow their parent and merge back with the authors' signed commands

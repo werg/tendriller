@@ -1,6 +1,7 @@
 import type { InstallationStatus, RuntimeLocalCopy, RuntimeInstallation } from "../../contract/index.mjs";
 import type { Bus, TendrilConfig } from "./types";
 import { runtimeMark } from "./perf";
+import { watchNameNotice } from "./name-notice";
 
 /** Query parameter of a navigation that must reach the host (the service worker never answers it from a saved copy). */
 export const SIGN_IN_PARAM = "_tendril_signin";
@@ -484,6 +485,8 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
         // The initial read must not overwrite a newer pushed count.
         void Promise.resolve(extensions.call?.("delivery.pending", [])).then(value => { if (!pushed) setPending((value as { pending?: unknown } | null)?.pending); }, () => {});
       } catch { /* An owner without admission has no removal to observe. */ }
+      // The first time this person is a member here: how others see them, editably (name-notice.ts)
+      try { watchNameNotice(extensions); } catch { /* No notice. */ }
     },
   };
 }

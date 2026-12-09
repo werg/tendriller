@@ -502,6 +502,8 @@ const agent = createCallAgent({
 });
 ```
 
+Call speakers (tiles, captions, notes, `utterance.displayName` in agents) are labelled with the page's member names (`session.members()[].displayName`); the call stores only author keys, and a member without a name shows as `Anonymous · <alias>`.
+
 Direct peer links negotiate mid-session RTP tracks and `app:*` DataChannels in-band via W3C Perfect Negotiation; peers on the encrypted WebSocket relay keep CRDT sync, chat, and on-device per-person transcripts running while honestly reporting A/V media unavailable.
 
 ## On-device speech recognition from page code

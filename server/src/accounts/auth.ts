@@ -5,6 +5,7 @@ import type { Env } from "../env";
 import { errorResponse, json } from "../http";
 import { safeEqual, sha256Hex } from "../ids";
 import { publicBase } from "../urls";
+import { validName } from "./names";
 import { routeTestAccess, testAccountEnabled } from './test-access';
 import { authFormAction, lastProviderCookieHeader, readSessionCookie, renderAuthControls, routeLocalAuth, sessionCookieHeader } from "./local-auth";
 import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from "../groups/org-groups";
@@ -238,12 +239,12 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
       accountId = pending.link_account ?? crypto.randomUUID();
       await db.batch([
         ...(pending.link_account ? [] : [db.prepare("INSERT INTO accounts (id, created_at, email) VALUES (?, ?, ?)").bind(accountId, Date.now(), profile.email)]),
-        db.prepare("INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-          .bind(provider, profile.subject, accountId, profile.login, profile.email, Date.now()),
+        db.prepare("INSERT INTO identities (provider, subject, account_id, login, email, created_at, profile_name) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .bind(provider, profile.subject, accountId, profile.login, profile.email, Date.now(), profile.name),
       ]);
     } else {
-      await db.prepare("UPDATE identities SET login = ?, email = ? WHERE provider = ? AND subject = ?")
-        .bind(profile.login, profile.email, provider, profile.subject).run();
+      await db.prepare("UPDATE identities SET login = ?, email = ?, profile_name = ? WHERE provider = ? AND subject = ?")
+        .bind(profile.login, profile.email, profile.name, provider, profile.subject).run();
     }
     await db.batch([
       db.prepare("DELETE FROM identity_emails WHERE provider = ? AND subject = ?").bind(provider, profile.subject),
@@ -288,7 +289,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
   return errorResponse(404, "not_found", "Unknown auth route");
 }
 
-async function providerProfile(provider: Provider, token: string): Promise<{ subject: string; login: string; email: string | null; emails: string[]; hostedDomain?: string | null } | null> {
+async function providerProfile(provider: Provider, token: string): Promise<{ subject: string; login: string; name: string | null; email: string | null; emails: string[]; hostedDomain?: string | null } | null> {
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/json", "User-Agent": "Tendriller" };
   if (provider === "github") {
     const [userRes, emailRes] = await Promise.all([
@@ -296,12 +297,12 @@ async function providerProfile(provider: Provider, token: string): Promise<{ sub
       fetch("https://api.github.com/user/emails", { headers }),
     ]);
     if (!userRes.ok || !emailRes.ok) return null;
-    const user = await userRes.json() as { id?: number; login?: string };
+    const user = await userRes.json() as { id?: number; login?: string; name?: string | null };
     const emails = await emailRes.json() as { email: string; verified: boolean; primary: boolean }[];
     if (!Number.isSafeInteger(user.id) || !user.login || !Array.isArray(emails)) return null;
     const verified = emails.filter((e) => e.verified && typeof e.email === "string").map((e) => e.email);
     const email = emails.find((e) => e.verified && e.primary)?.email ?? verified[0] ?? null;
-    return { subject: String(user.id), login: user.login, email, emails: verified };
+    return { subject: String(user.id), login: user.login, name: profileName(user.name), email, emails: verified };
   }
   const res = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers });
   if (!res.ok) return null;
@@ -309,5 +310,10 @@ async function providerProfile(provider: Provider, token: string): Promise<{ sub
   if (!user.sub) return null;
   const email = user.email_verified ? user.email ?? null : null;
   const hostedDomain = user.email_verified && typeof user.hd === "string" ? user.hd : null;
-  return { subject: user.sub, login: user.name ?? user.email ?? user.sub, email, emails: email ? [email] : [], hostedDomain };
+  return { subject: user.sub, login: user.name ?? user.email ?? user.sub, name: profileName(user.name), email, emails: email ? [email] : [], hostedDomain };
+}
+
+/** A provider profile's name, as a page name may be (accounts/names.ts `validName`), else null. */
+function profileName(name: unknown): string | null {
+  return typeof name === "string" && validName(name.trim()) ? name.trim() : null;
 }

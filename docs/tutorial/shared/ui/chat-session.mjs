@@ -10,6 +10,7 @@ import {
   watchAgentStreams,
 } from '../helpers/agent-requests.mjs';
 import { enableHostedMcp } from '../helpers/hosted-mcp.mjs';
+import { memberLabel } from '../helpers/member-names.mjs';
 
 /** Stored is not the same as received. Only an addressed live worker or
  * a durable receipt/reply can clear this conservative UI notice. */
@@ -110,8 +111,8 @@ export async function mountConnectedAgentChat({
         if (!pk) continue;
         const accountId = member.accountId ?? null;
         const subject = member.capabilities?.includes('agent') || accountId?.startsWith('agent:') ? 'agent' : 'device';
-        // The name the member gave itself on the log (`display_name`), else a short account label
-      const label = typeof member.displayName === 'string' ? member.displayName : accountId ? `Member ${String(accountId).slice(-6)}` : null;
+        // The name the member chose on the log (`display_name`), else anonymous: an alias of its key
+      const label = memberLabel(member);
         next.set(pk, { subject, accountId, label });
         if (myKey && pk === myKey.toLowerCase() && accountId) myAccountId = accountId;
       }

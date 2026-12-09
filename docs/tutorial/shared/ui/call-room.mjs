@@ -130,11 +130,10 @@ export function renderTabTakeoverBanner(container, { message = 'This page is alr
   return box;
 }
 
-const NAME_KEY = 'tendriller.call.displayName';
 const KINDS = [{ id: 'note', label: 'Note', mark: '📝' }, { id: 'decision', label: 'Decision', mark: '✅' }, { id: 'action', label: 'Action', mark: '🎯' }];
-const looksLikeKey = name => !name || /^[0-9a-f]{8}$/i.test(name);
 const clockTime = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-const agentName = a => `@${a.handle || a.displayName}`;
+// An agent's label: its page member name, else `@handle` (see `room.labelFor`).
+const agentName = a => a.displayName || (a.handle ? `@${a.handle}` : 'Agent');
 const ctl = ({ name, iconName, className = '', pressed, onClick }) => {
   const label = el('span.lbl', name);
   const button = el(`button.tr-ctl${className ? `.${className}` : ''}`, { type: 'button', title: name }, el('span.ring', icon(iconName)), label);
@@ -275,12 +274,11 @@ export async function mountCallRoom({
     for (const t of previewStream?.getTracks() ?? []) { try { t.stop(); } catch {} }
     previewStream = null;
   };
-  const storedName = () => { try { return localStorage.getItem(NAME_KEY) ?? ''; } catch { return ''; } };
-  const storeName = name => { try { localStorage.setItem(NAME_KEY, name); } catch {} };
 
   // ───────────────────────────────────────── lobby
-  // Built once per visit to the lobby, then updated in place (so typing your name is never interrupted).
-  const buildLobby = snap => {
+  // Built once per visit to the lobby, then updated in place. You appear under your name on this page
+  // (the one you chose as a member), or as "Anonymous · <alias>" without one.
+  const buildLobby = () => {
     const wants = { audio: true, video: true };
     const face = el('div.tr-face');
     const video = el('video', { autoplay: true, muted: true, playsInline: true });
@@ -288,8 +286,8 @@ export async function mountCallRoom({
     const tile = el('div.tr-tile.mirror', video, face);
     const paintTile = () => {
       tile.classList.toggle('no-video', !previewStream || !wants.video);
-      const name = nameInput.value.trim();
-      face.replaceChildren(name ? avatar(name, { name }) : el('span.ds-avatar', { 'aria-hidden': 'true' }, icon('user')));
+      const { selfKey, displayName } = room.snapshot();
+      if (face.dataset.name !== displayName) { face.dataset.name = displayName; face.replaceChildren(avatar(selfKey || displayName, { name: displayName })); }
     };
     const check = el('button.ds-btn.sm.secondary.tr-check', { type: 'button' }, icon('camera'), el('span', previewStream ? 'Stop preview' : 'Check camera'));
     check.addEventListener('click', async event => {
@@ -310,21 +308,17 @@ export async function mountCallRoom({
     } });
     tile.append(check, el('div.tr-preview-ctl', mic, cam));
 
-    const nameInput = el('input.ds-input', { type: 'text', id: 'tr-call-name', placeholder: 'Enter your display name', maxlength: 80, autocomplete: 'name' });
-    nameInput.value = storedName() || (looksLikeKey(snap.displayName) ? '' : snap.displayName);
-    nameInput.addEventListener('input', paintTile);
+    const you = el('p.tr-status');
     const here = el('div.tr-here', { 'aria-live': 'polite' });
     const status = el('p.tr-status', { role: 'status' });
     const setStatus = (text, error = false) => { status.textContent = text; status.classList.toggle('err', error); };
     const join = el('button.ds-btn.tr-join', { type: 'button' }, icon('camera'), 'Join call');
     const doJoin = async event => {
       join.disabled = true;
-      const name = nameInput.value.trim();
-      if (name) storeName(name);
       stopPreview();
       setStatus('Joining…');
       try {
-        await room.join(event, { audio: true, video: true, displayName: name || undefined });
+        await room.join(event, { audio: true, video: true });
         if (!wants.audio) room.setAudioEnabled(false);
         if (!wants.video) room.setVideoEnabled(false);
       } catch (err) {
@@ -333,16 +327,18 @@ export async function mountCallRoom({
       }
     };
     join.addEventListener('click', doJoin);
-    nameInput.addEventListener('keydown', event => { if (event.key === 'Enter') join.click(); });
 
     const lobby = el('section.tr-lobby', tile, el('div.tr-side',
       el('h2', title),
       here,
-      el('div.ds-field', el('label', { for: 'tr-call-name' }, 'Your name'), nameInput),
+      you,
       join, status,
       el('p.tr-status', 'Video goes straight between devices when it can. ', whatsThis('Calls connect people’s devices directly. When a network blocks that, an encrypted relay keeps captions, notes and chat going. Captions are made on each person’s own device.', { title: 'How calls connect' }))));
     paintTile();
     const update = next => {
+      const youText = `You’ll appear as ${next.displayName}.`;
+      if (you.textContent !== youText) you.textContent = youText;
+      paintTile();
       const people = next.humans.filter(p => p.joined);
       here.replaceChildren(
         ...(people.length || next.agents.length ? [el('span', people.length ? 'Already here:' : 'Ready to help:')] : [el('span', 'Nobody else is here yet. Share this page to invite someone.')]),
@@ -439,8 +435,8 @@ export async function mountCallRoom({
       foot.replaceChildren(el('span', snap.savingTranscript ? 'Saving for everyone on this page.' : 'Captions stay on screen and aren’t saved.'),
         whatsThis('Each person’s device turns their own speech into captions. Nothing is saved unless someone turns on “Save transcript”, and everyone sees a red “Saving transcript” pill while it’s on.', { title: 'Captions and privacy' }));
       const sig = tab === 'captions'
-        ? `c|${snap.transcript.length}|${snap.transcript.at(-1)?.utteranceId ?? ''}|${snap.transcript.at(-1)?.text?.length ?? 0}|${snap.transcript.filter(u => u.persisted).length}|${notesEnabled}`
-        : `n|${sharedNotes.length}|${sharedNotes.at(-1)?.id ?? ''}`;
+        ? `c|${snap.namesKey}|${snap.transcript.length}|${snap.transcript.at(-1)?.utteranceId ?? ''}|${snap.transcript.at(-1)?.text?.length ?? 0}|${snap.transcript.filter(u => u.persisted).length}|${notesEnabled}`
+        : `n|${snap.namesKey}|${sharedNotes.length}|${sharedNotes.at(-1)?.id ?? ''}`;
       if (sig === feedSignature) return;
       feedSignature = sig;
       const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
@@ -457,7 +453,7 @@ export async function mountCallRoom({
         feed.replaceChildren(...(sharedNotes.length === 0
           ? [el('div.tr-empty', el('span.tr-big', '📝'), el('b', 'Nothing noted yet'), el('span', 'Add a note, a decision or an action below. Everyone on this page sees it, during and after the call.'))]
           : groups.map(([k, items]) => el('div.tr-notes', el('div.tr-utt-meta', el('b', `${k.label}s`), el('span', String(items.length))),
-            ...items.slice(-40).map(n => el('div.tr-note', { dataset: { kind: n.kind } }, el('span.k', k.mark), el('span.t', n.text), el('span.m', `${n.displayName ?? 'Someone'} · `, timeAgo(n.atMs))))))));
+            ...items.slice(-40).map(n => el('div.tr-note', { dataset: { kind: n.kind } }, el('span.k', k.mark), el('span.t', n.text), el('span.m', `${room.labelFor(n.author)} · `, timeAgo(n.atMs))))))));
       }
       if (atBottom || tab === 'captions') feed.scrollTop = feed.scrollHeight;
     };
@@ -504,7 +500,7 @@ export async function mountCallRoom({
       const selfHostHref = quotaInfo?.selfHostUrl || 'https://tendriller.dev/self-host';
       const showRelayTip = relayCount > 0 && snap.transportKind !== 'cloudflare-sfu' && !dismissedConnectivityTip;
       const showMeshTip = !showRelayTip && snap.humans.length >= 4 && snap.videoEnabled && snap.transportKind !== 'cloudflare-sfu' && !dismissedMeshTip;
-      const nextNoticeSig = JSON.stringify([showRelayTip, quotaInfo?.exhausted, showMeshTip, snap.humans.length, [...audioConsentPrompts.keys()]]);
+      const nextNoticeSig = JSON.stringify([showRelayTip, quotaInfo?.exhausted, showMeshTip, snap.humans.length, [...audioConsentPrompts.keys()], snap.namesKey]);
       if (nextNoticeSig !== noticeSig) {
         noticeSig = nextNoticeSig;
         const link = (href, text, primary) => el(`a.ds-btn.sm${primary ? '' : '.secondary'}`, { href, target: '_blank', rel: 'noopener' }, text);
@@ -521,7 +517,7 @@ export async function mountCallRoom({
             el('div.tr-acts', el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => { void room.setVideoEnabled(false); } }, icon('camera-off'), 'Audio-only'), link(upgradeHref, 'Use the HD relay', true),
               dismiss(() => { dismissedMeshTip = true; noticeSig = ''; update(room.snapshot()); })))] : []),
           ...[...audioConsentPrompts.values()].map(req => el('div.tr-toast', { role: 'alert', dataset: { tone: 'ask' } },
-            el('span', icon('mic'), el('span', el('b', `@${req.handle || req.agentKey.slice(0, 8)} wants to hear the call. `), 'It reads captions now; allowing audio lets it listen live.')),
+            el('span', icon('mic'), el('span', el('b', `${room.labelFor(req.agentKey, { handle: req.handle })} wants to hear the call. `), 'It reads captions now; allowing audio lets it listen live.')),
             el('div.tr-acts',
               el('button.ds-btn.sm', { type: 'button', onclick: () => { audioConsentPrompts.delete(req.agentKey); room.approveAgentAudio(req.agentKey, true); } }, 'Allow audio'),
               el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => { audioConsentPrompts.delete(req.agentKey); room.approveAgentAudio(req.agentKey, false); } }, 'Transcript only')))));
@@ -530,7 +526,7 @@ export async function mountCallRoom({
       // Tiles: you first, then everyone else, in roster order.
       const keep = new Set(['self']);
       const self = tileFor('self');
-      paintTile(self, { stream: snap.screenSharing && snap.screenStream ? snap.screenStream : snap.localStream, key: snap.displayName, name: snap.displayName,
+      paintTile(self, { stream: snap.screenSharing && snap.screenStream ? snap.screenStream : snap.localStream, key: snap.selfKey || snap.displayName, name: snap.displayName,
         label: `${snap.displayName} (You)${snap.audioEnabled ? '' : ' · Muted'}`, speaking: snap.speakingLevel > 0.08, muted: !snap.audioEnabled,
         showVideo: Boolean(snap.localStream) && (snap.videoEnabled || snap.screenSharing), mirror: !snap.screenSharing });
       const order = [self.tile];
@@ -563,7 +559,7 @@ export async function mountCallRoom({
     syncReloadHold(snap.joined);
     if (!active || activeJoined !== snap.joined) {
       active?.destroy();
-      active = snap.joined ? buildActive() : buildLobby(snap);
+      active = snap.joined ? buildActive() : buildLobby();
       activeJoined = snap.joined;
       callLayer.replaceChildren(active.element);
     }

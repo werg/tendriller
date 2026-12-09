@@ -16,6 +16,7 @@ import { completeHomeAccess, homeRecoveryBackup } from './home-recovery';
 import { handleGuardianAccountRequest } from './home-guardians';
 import { hasAgentScope, type Principal } from './access';
 import { deleteAccountWithChecks } from './accounts/data';
+import { MAX_NAME, accountName, setAccountName, validName } from './accounts/names';
 import { removeOwnedPage, setAutoDeleteArchived, setDefaultParanoid } from './accounts/pages-api';
 import { accountGrants, createJoinCode, listAccountAgents, revokeAgent, setAgentGrant } from './agents';
 import { getAccountBillingData, startAccountCheckout, startAccountPortal, updateAccountPayg } from './billing/routes';
@@ -398,6 +399,17 @@ export async function handleHomeAccountRequest(
     const results = await bulkLifecycle(t.env, accountId, action, body.ids, actor,
       id => removeOwnedPage(t.env, accountId, id));
     return json({ action, results, usage: await lifecycleUsage(t.env, accountId) }, 200, HEADERS);
+  }
+
+  // The account's name (docs/MEMBERSHIP.md "Names"): what its devices carry into pages it joins
+  if (sub === 'account/name') {
+    if (m === 'POST') {
+      requireOwnerBrowser('Only you change your name, from a signed-in browser.');
+      const body = await readJson(req, 4096);
+      if (!validName(body.name)) throw new HttpError(400, 'PAGE_NAME_INVALID', `A name is 1 to ${MAX_NAME} characters, not only spaces.`);
+      await setAccountName(t.env, accountId, body.name);
+    } else if (m !== 'GET') throw new HttpError(405, 'method_not_allowed', 'GET or POST.');
+    return json(await accountName(t.env, accountId), 200, HEADERS);
   }
 
   if (sub === 'account/settings' && (m === 'PATCH' || m === 'POST')) {

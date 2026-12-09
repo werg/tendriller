@@ -567,8 +567,8 @@ test('multi-device unified human identity, channel isolation, selective @handle 
   // Laptop AND phone messages of the same accountId both render as `msg user`; teammate renders as `msg member`!
   assert.equal(await page.locator('.msg.user').count(), 2, 'laptop + phone of same accountId unified as user');
   assert.equal(await page.locator('.msg.member').count(), 1, 'different accountId human renders as member');
-  // Page-log members carry an account, not a display name
-  assert.equal(await page.locator('.msg.member .msg-tag').textContent(), 'Member ada123');
+  // A member with no name on the page is anonymous: a short alias of its key, never its account
+  assert.match(await page.locator('.msg.member .msg-tag').textContent(), /^Anonymous · [0-9a-f]{4}$/u);
   assert.equal(await page.locator('.msg.agent').count(), 1);
   assert.equal(await page.locator('.msg.agent .msg-tag').textContent(), '@claude-auth');
 

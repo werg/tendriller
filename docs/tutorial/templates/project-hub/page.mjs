@@ -6,6 +6,7 @@ import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-elemen
 import { liveViewKey, liveViewStorage, persistedSnapshot, syncState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
+import { memberLabel } from '@tendriller/kit/helpers/member-names';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountBranchSwitcher } from '@tendriller/kit/helpers/branch-view';
 import { createPageRouter } from '@tendriller/kit/helpers/router';
@@ -209,8 +210,8 @@ async function refreshAdmissionMembers() {
       if (!pk) continue;
       const accountId = member.accountId ?? null;
       const subject = member.capabilities?.includes('agent') || accountId?.startsWith('agent:') ? 'agent' : 'device';
-      // The name the member gave itself on the log (`display_name`), else a short account label
-      const label = typeof member.displayName === 'string' ? member.displayName : accountId ? `Member ${String(accountId).slice(-6)}` : null;
+      // The name the member chose on the log (`display_name`), else anonymous: an alias of its key
+      const label = memberLabel(member);
       next.set(pk, { subject, accountId, label });
       if (myKey && pk === myKey && accountId) myAccountId = accountId;
     }

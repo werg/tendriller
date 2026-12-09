@@ -51,6 +51,7 @@ import { accountVerifiedGroups, GROUP_ID_RE, type GroupRole, type PageGroupRule 
 const ATTESTED_GROUPS_MAX = 64;
 import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
 import { agentLogAccounts, hostedLogAccounts } from './agent-grants';
+import { agentNameInfo, handlePageName, pageNameInfo } from './page-names';
 import { handleDefinition, statedDefinitionDigest } from './log-definition';
 import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
@@ -872,6 +873,8 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     catchUpTeamRoster(tendril);
     return json({
       logId, sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex, accountId, role: 'agent',
+      // An agent appears under its handle on the page, with no prompt
+      name: agentNameInfo(tendril, agent.agentId),
       // A lost log is restored from a device that holds it, never replaced by a new one
       mayCreate: logId === null && agent.manage && toRestore === null,
       ...(toRestore !== null ? { restoreLogId: toRestore } : {}),
@@ -1103,6 +1106,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex,
       accountId: principal?.accountId ?? null,
       role: principal?.role ?? null,
+      // The name the signed-in person shows here (page-names.ts): joins carry it, the name line offers it
+      ...(principal?.accountId ? { name: await pageNameInfo(tendril, principal.accountId).catch(() => null) } : {}),
       // A guest who came through an invite redeems it on the log (its role), not the sign-in check
       ...(principal?.role === 'guest' && inviteOfLink(tendril, principal.linkId) ? { invite: inviteOfLink(tendril, principal.linkId) } : {}),
       // The page's granted agents, for the owner's device to keep their log roles in step
@@ -1162,6 +1167,13 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner sends email invites from the page');
     await requireWritesOpen(tendril.env);
     return handleInviteEmail(tendril, req);
+  }
+  // The name the signed-in person shows on this page, and their choice (page-names.ts)
+  if (subPath === '/name') {
+    const principal = await pagePrincipal(tendril, req);
+    if (!principal.accountId) throw new HttpError(401, 'unauthorized', 'Sign in to choose a name');
+    if (req.method !== 'GET') await requireWritesOpen(tendril.env);
+    return handlePageName(tendril, req, principal.accountId);
   }
   if (subPath === '/attest') {
     if (req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });

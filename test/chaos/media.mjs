@@ -76,7 +76,7 @@ export const MEDIA_EXECUTORS = {
     const page = callPage(runtime, params.profile);
     if (!page) throw Error(`No call tab for ${params.profile}`);
     const started = Date.now();
-    await page.getByPlaceholder('Enter your display name').fill(participantName(params.profile));
+    // No name to type: the call shows the name this profile's member chose on the page.
     await click(page, 'Join call');
     const joined = await poll(async () => (await page.getByRole('button', { name: 'Leave call' }).count()) > 0, Boolean, { timeoutMs: 30_000, intervalMs: 250 });
     if (!joined.ok) {
@@ -179,7 +179,6 @@ export const MEDIA_EXECUTORS = {
     const lobby = await poll(async () => (await page.getByRole('button', { name: 'Join call' }).count()) > 0, Boolean, { timeoutMs: 15_000, intervalMs: 500 });
     let joined = false;
     if (lobby.ok) {
-      await page.getByPlaceholder('Enter your display name').fill(participantName(params.profile)).catch(() => {});
       await page.getByRole('button', { name: 'Join call' }).click({ timeout: 5_000 }).catch(() => {});
       joined = (await poll(async () => (await page.getByRole('button', { name: 'Leave call' }).count()) > 0, Boolean, { timeoutMs: 10_000 })).ok;
     }

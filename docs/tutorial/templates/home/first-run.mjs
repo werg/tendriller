@@ -1,6 +1,7 @@
 import {adoptDesign, el} from '@tendriller/kit/ui/design';
 import {observeAdmission} from '@tendriller/kit/connection';
-import {accountGet, accountPost} from './account-api.mjs';
+import {accountGet, accountNameCall, accountPost} from './account-api.mjs';
+import {mountNameLine} from '@tendriller/kit/helpers/name-line';
 
 export async function startSetup(flow, destination, resume = null) {
   adoptDesign(document);
@@ -16,8 +17,11 @@ export async function startSetup(flow, destination, resume = null) {
   leaveLink.onclick = event => { event.preventDefault(); void leave().catch(failed); };
   const status = el('p.ds-muted', {role:'status'}, 'Opening your Home on this device…');
   const controls = el('div.home-bounce-actions');
-  const card = el('main.ds-card.home-first-run', el('h1', 'Set up your Personal Home'), status, controls, leaveLink);
+  // How pages you join will show you; change it here or later (not required)
+  const name = el('div.home-first-run-name');
+  const card = el('main.ds-card.home-first-run', el('h1', 'Set up your Personal Home'), status, name, controls, leaveLink);
   document.getElementById('boot')?.replaceWith(card);
+  mountNameLine(name, {call: accountNameCall, account: true, keep: true});
   async function leave() {
     if (left) return;
     left = true;

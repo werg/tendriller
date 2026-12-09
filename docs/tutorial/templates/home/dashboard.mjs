@@ -1,6 +1,7 @@
 import {observeAdmission} from '@tendriller/kit/connection';
 import {openHome} from './home-session.mjs';
-import {accountGet, accountPost, pageApiUrl} from './account-api.mjs';
+import {accountGet, accountNameCall, accountPost, pageApiUrl} from './account-api.mjs';
+import { mountNameLine } from '@tendriller/kit/helpers/name-line';
 import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
 import { mountCentralAccess, mountConnectedPageAccess, mountGovernance } from '@tendriller/kit/helpers/home-access';
@@ -1943,11 +1944,19 @@ function renderAccountTab() {
     ? previousDeletion : accountDeletionPanel(acct.id, origin);
   const deletionFocus = deletion.contains(document.activeElement) ? document.activeElement : null;
 
+  // Profile: the name pages you join show (each page also offers "Stay anonymous"). Kept across
+  // refreshes so an edit in progress survives them
+  const previousProfile = accountWrap.querySelector('[data-profile-row]');
+  const profileRow = previousProfile ?? el('div', { style: 'display:grid;gap:.1rem', dataset: { profileRow: '' } },
+    el('span', el('strong', { style: 'display:block' }, 'Profile'), el('small.ds-muted', 'Your name on pages you join. Each page also lets you stay anonymous.')));
+  if (!previousProfile) mountNameLine(profileRow, { call: accountNameCall, account: true });
+
   const accountCard = el('section.ds-card',
     el('div.ds-section-head',
       el('strong', `Account · ${acct.planName}`),
       badge(acct.email || acct.id, 'neutral'),
     ),
+    profileRow,
     identityLinks.childElementCount ? el('div', { style: 'display:grid;gap:.35rem' }, el('small.ds-muted', 'Sign-in identities'), identityLinks) : null,
     el('label', { style: 'display:flex;align-items:center;justify-content:space-between;gap:1rem' },
       el('span', el('strong', { style: 'display:block' }, 'Default Paranoid mode'), el('small.ds-muted', 'Require manual approval for every new device on new pages.')),
