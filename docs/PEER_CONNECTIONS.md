@@ -11,9 +11,9 @@ another: the log service is the only peer (`session.status.connectedPeers` is 1 
 reachable, 0 otherwise). See [Session bootstrap](SESSION_BOOTSTRAP.md) and
 [Local-first page loading](LOCAL_FIRST.md).
 
-The previous participation controller (`participateApplication`, `participateNativeApplication`,
-the overlay ring of neighbour links, peer-to-peer replication of facts and relay fallback for
-application data) is not on the page log. Nothing in a page's setup opens peer links for its data.
+A page log has no peer-to-peer replication of facts: no overlay ring of neighbour links, no
+device-to-device relay and no relay fallback for application data. Nothing in a page's setup opens
+peer links for its data.
 
 ## The peer transport primitives
 

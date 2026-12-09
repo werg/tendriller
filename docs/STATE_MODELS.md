@@ -43,7 +43,7 @@ The standard `chronolog/sql` component below also exposes a low-level SQL interf
 
 Who may do what on a page is the log's roles and capabilities, held as facts on its authority (see [Membership](MEMBERSHIP.md)); a reducer reads them with `ctx.can`. An organization can require M of N approver accounts for access changes with `governance.setQuorum` (`session/log-governance.mjs`): a gated change becomes a proposal until enough approvers endorse it.
 
-The controller-endorsement and outbox programs of the previous session stack (`createLogGenesis({authority, outbox})`, `session.authority.endorse`, `session.outbox.send`, `authorityPolicyOf`, `outboxPolicyOf`) are not on the page log, and neither is the Home controller panel built on them.
+The controller-endorsement and outbox programs (`createLogGenesis({authority, outbox})`, `session.authority.endorse`, `session.outbox.send`, `authorityPolicyOf`, `outboxPolicyOf`) are not on the page log, and neither is the Home controller panel built on them.
 
 ## Model 1: First-class declarative SQL (`chronolog/sql`) + crypto RLS
 
@@ -255,6 +255,6 @@ For optimistic concurrency, `createGuardedTx(session, options)` records what a c
 
 The page's log service sequences and settles every write, and `op.finalized()` resolves once it has. Local saves and ordinary views do not wait for settlement.
 
-The optional partition-scoped settlement of the previous session stack is not on the page log yet: genesis `consensus` contracts, `session.admission.activateConsensus`, `session.settledReadView()`, Raft/BFT drivers and replayable query witnesses (`session.createWitness`).
+Optional partition-scoped settlement is not on the page log yet: genesis `consensus` contracts, `session.admission.activateConsensus`, `session.settledReadView()`, Raft/BFT drivers and replayable query witnesses (`session.createWitness`).
 
 Sealed external effects are. A page program names an irreversible action by `ctx.effectId(slot, generation)` (the request identity: a request retried under its operation ID names the same effect) and records the intention a query of its topic returns. The page owner binds the sealed effects program beside it (`bindLogEffects(app, { format: 'chronolog-effect-program/v1', source: { topic, query }, capability, destinations })` from `@chronolog/peer-session/effects`; the effect config is the binding's `ctx.config`). A member holding `capability` reviews and records the release (`app.effects().request({ effectId, payloadDigest, destination })`); `app.effects().release(effectId)` returns it only from the log's final prefix, and `app.deliverEffects({ sink })` delivers final releases once each, resuming after a crash from its records in the device store. The sink still needs a receipt lookup and a durable duplicate key (`createTransactionalEffectSink` is one), since a lost reply leaves the outcome unknown.
