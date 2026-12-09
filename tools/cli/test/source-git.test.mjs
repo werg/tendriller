@@ -198,6 +198,8 @@ test('two writers pushing from the same base keep both commits: the later push i
     const base = await repoA.commit({ files: { 'a.txt': 'base\n' }, message: 'Base', operationId: 'base' });
     // A writer of the page (not an administrator) opens it at `base` and pushes concurrently
     const { app: appB, session: b } = await open(other);
+    // B starts from `base`: opening may answer before the base commit reaches B's replica
+    await appB.sync();
     const repoB = createSourceRepo(b);
     const mine = await repoA.commit({ patch: { 'a.txt': 'mine\n' }, message: 'Mine', operationId: 'mine', expectedOldSha: base.commitSha });
     const theirs = await repoB.commit({ patch: { 'b.txt': 'theirs\n' }, message: 'Theirs', operationId: 'theirs', expectedOldSha: base.commitSha,
