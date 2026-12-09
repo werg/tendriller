@@ -113,13 +113,16 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
       }, { setup, program });
       expect(alice).toEqual({ minWriteEpoch: 2, pushed: 3 });
 
-      // Bob reconnects: his epoch-1 writes are refused, he takes the epoch-2 lockbox, rewraps and pushes them
+      // Bob reconnects and syncs before reading his notices, so he still holds only epoch 1: the service
+      // refuses his epoch-1 writes, he takes the epoch-2 lockbox, rewraps the same signed facts and pushes
+      // them. (A device that reads the rotation notice first seals its offline writes under epoch 2 at once.)
+      // The rotation notice then refreshes his subscription's tags for epoch 2.
       await bobCtx.setOffline(false);
       const bob = await bobPage.evaluate(async () => {
         const session = (window as any).__bob;
         session.setOnline(true);
-        const notices = await session.pollAndVerifyNotices();
         const sync = await session.syncWithHost();
+        const notices = await session.pollAndVerifyNotices();
         await session.reconcileWithHost('app');
         return {
           epochRotations: notices.epochRotationsHandled,
@@ -160,9 +163,11 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         };
       }, { setup, program });
       expect(carolCheck.pushed).toBe(0);
-      // Carol only sees her own unpushed local draft, ZERO of Alice/Bob's 6 epoch-2 notes!
-      expect(carolCheck.visibleNotes).toEqual(['carol-intrusion']);
       expect(carolCheck.rejectedCodes.length).toBeGreaterThanOrEqual(1);
+      // Carol reads none of Alice and Bob's 6 epoch-2 notes. Her own write does not show either: the
+      // authority she booted from says she was removed, so her fold leaves it out, and the service
+      // refused it for good (no ghost note only she sees)
+      expect(carolCheck.visibleNotes).toEqual([]);
     } finally {
       if (bobCtx) await bobCtx.close();
       await aliceCtx.close();
