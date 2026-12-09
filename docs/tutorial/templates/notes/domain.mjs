@@ -170,7 +170,7 @@ const applicationProgram = {
 // join the notes' own photos.
 const pipe = agentPipe();
 /** Notes per query page (the reducer caps a page at 500). */
-export const NOTES_PAGE = 200;
+const NOTES_PAGE = 200;
 
 /**
  * The newest `limit` notes (in author-time order) and the total, read page by page from one

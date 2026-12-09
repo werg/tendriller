@@ -13,6 +13,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { declaredGroups, groupedTopics } from '@tendriller/core/log-groups';
+import { assertPageDomain } from './page-domain.mjs';
 import { PAGE_MANIFEST_FILE, pageSource } from './templates.mjs';
 
 const failure = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
@@ -31,7 +32,7 @@ export async function pageGroupDeclarations(root, slug) {
   if (!Object.keys(groups).length) return { groups, bindings: {}, imports: {} };
   const domainPath = join(source.directory, 'domain.mjs');
   if (!existsSync(domainPath)) throw failure('group_domain_missing', `pages/${slug} declares groups but has no domain.mjs defining their topics.`);
-  const domain = await import(pathToFileURL(domainPath).href);
+  const domain = assertPageDomain(await import(pathToFileURL(domainPath).href), { slug });
   const bindings = {};
   for (const decl of Object.values(groups)) {
     for (const topic of decl.topics) {

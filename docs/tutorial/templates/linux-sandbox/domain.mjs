@@ -141,13 +141,13 @@ export const definition = defineApplication({
     ...pipe.queries,
     state: defineQuery({
       description: 'Read current sandbox metadata, active image, lockstep driver, and latest checkpoint.',
-      input: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false }] },
+      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }] },
       topic: 'sandbox',
       query: 'state',
     }),
     checkpoints: defineQuery({
       description: 'List recorded machine checkpoints for rewind and live branching.',
-      input: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false }] },
+      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }] },
       topic: 'sandbox',
       query: 'checkpoints',
     }),

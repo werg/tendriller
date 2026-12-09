@@ -250,6 +250,9 @@ test('sync-template binds changed reducers through the owner\'s log.bind in one 
   const root = await workspaceFolder();
   const { workspace } = stubWorkspace(root);
   globalThis.calls = [];
+  // The page is created from a template with no domain yet; the domain arrives with the template's next version
+  // (creating a page reads an existing domain.mjs, and a module is cached by its URL)
+  await rm(join(root, 'templates', 'tiny', 'domain.mjs'));
   await createPageFromTemplate(workspace, { template: 'tiny', slug: 'one' });
   await mkdir(join(root, '.tendriller', 'pages', workspace.config.pages.one.id), { recursive: true });
   await writeFile(join(root, '.tendriller', 'pages', workspace.config.pages.one.id, 'initialized.json'), '{}');
@@ -324,6 +327,43 @@ test('initializeWorkspacePage supports declarative domain-only pages without set
   await writeFile(join(kitDir, 'helpers', 'page-data.mjs'), 'export async function initializePageData(ctx, opts) { return { creator: opts.browserFirst ? "browser" : "agent", topics: Object.keys(opts.topics) }; }\n');
   const result = await initializeWorkspacePage(workspace, 'decl', { genesis: { browserFirst: false } });
   assert.deepEqual(result, { hostPrepared: 'decl', slug: 'decl', creator: 'agent', topics: ['x'] });
+});
+
+test('initializeWorkspacePage refuses a domain.mjs export no page log reads, with or without setup.mjs, and names it', async () => {
+  const root = await workspaceFolder();
+  const { workspace } = stubWorkspace(root);
+  const kitDir = join(root, 'node_modules', '@tendriller', 'kit');
+  await mkdir(join(kitDir, 'helpers'), { recursive: true });
+  await writeFile(join(kitDir, 'package.json'), JSON.stringify({ name: '@tendriller/kit', type: 'module', exports: { './helpers/*': './helpers/*.mjs' } }));
+  await writeFile(join(kitDir, 'helpers', 'prepare-host.mjs'), 'export async function prepareHost() { return {}; }\n');
+  await writeFile(join(kitDir, 'helpers', 'page-data.mjs'), 'export async function initializePageData() { return { initialized: true }; }\n');
+  const domain = extra => `export const definition = { id: "kept" }; export const imports = { "app/x": "export default {};" }; export const topics = { x: { module: "app/x" } };\n${extra}\n`;
+  // (a module is cached by its URL, so each case is its own page)
+  for (const [slug, withSetup, extra] of [
+    ['helpers-only', false, 'export const deriveView = () => null; export const VIEW_SOURCE = "export default {};";'],
+    ['helpers-setup', true, 'export const deriveView = () => null;'],
+    ['seals-only', false, 'export const seals = { frozen: ["x"] };'],
+    ['seals-setup', true, 'export const seals = { frozen: ["x"] };'],
+  ]) {
+    await workspace.createPage(slug, { name: slug });
+    const dir = join(root, 'pages', slug);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: slug, title: slug, entry: 'page.mjs', html: 'index.html' }));
+    if (withSetup) await writeFile(join(dir, 'setup.mjs'), 'export async function initializePage() { return { setupRan: true }; }\n');
+    await writeFile(join(dir, 'domain.mjs'), domain(extra));
+    if (slug.startsWith('helpers')) {
+      // Helpers the page's own files import are fine
+      assert.ok(await initializeWorkspacePage(workspace, slug, { genesis: {} }), `${slug} initializes`);
+      continue;
+    }
+    // A setting nothing reads fails by name, before anything is created
+    await assert.rejects(initializeWorkspacePage(workspace, slug, { genesis: {} }), error => {
+      assert.equal(error.code, 'DOMAIN_EXPORT_UNKNOWN');
+      assert.equal(error.exit, 64);
+      assert.match(error.message, new RegExp(`^pages/${slug}/domain\\.mjs exports 'seals', which page logs do not support\\.`, 'u'));
+      return true;
+    });
+  }
 });
 
 test('a declarative page\'s declared groups reach page creation with their topic bindings', async () => {

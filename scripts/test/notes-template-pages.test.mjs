@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { definition, imports, topics, NOTES_PAGE, readNotes } from '../../docs/tutorial/templates/notes/domain.mjs';
+import { definition, imports, topics, readNotes } from '../../docs/tutorial/templates/notes/domain.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
+
+// The starter's query page: `readNotes` reads this many notes when no limit is given
+const NOTES_PAGE = 200;
 
 // The starter notes query never returns the whole collection (a VM result is at most 16,384 JSON
 // nodes, which the full list passed at ~2,340 notes): a page by keyset cursor, plus a count.

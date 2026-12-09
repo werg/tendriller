@@ -16,7 +16,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { fixtureBrowserOptions, FIXTURE_OWNER } from '../first-app-fixture.mjs';
 
-/** Notes the starter's list shows before "Show older notes" (`NOTES_PAGE`, docs/tutorial/templates/notes/domain.mjs). */
+/** Notes the starter's list shows before "Show older notes" (the notes template's `NOTES_PAGE`, docs/tutorial/templates/notes/page.mjs). */
 export const NOTES_SHOWN = 200;
 
 export const MILESTONES = ['runtimeDefined', 'applicationReady', 'sessionStatus', 'canAuthor', 'tendrilReady', 'firstItem', 'dataRendered', 'usable'];
