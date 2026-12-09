@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
+import { parse } from 'acorn';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { diagnosticFinding } from '../../session/diagnostics.mjs';
-import { EXACT, FAMILIES, SUFFIXES, specificNextAction } from '../../session/diagnostic-actions.mjs';
+import { EXACT, FAMILIES, OUTCOME_CODE, SUFFIXES, specificNextAction } from '../../session/diagnostic-actions.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const GENERIC = /Inspect the original error locally and reconnect the retained owner/u;
@@ -52,13 +53,54 @@ test('named codes say what happened and what to do', () => {
 });
 
 test('the tables are well formed: no exact text duplicates the generic action, and suffix and family text stays code-derived', () => {
-  for (const [code, text] of Object.entries(EXACT)) { assert.match(code, /^[A-Z][A-Z0-9_]+$/u); assert.doesNotMatch(text, GENERIC, code); }
+  for (const [code, text] of Object.entries(EXACT)) { assert.ok(/^[A-Z][A-Z0-9_]+$/u.test(code) || OUTCOME_CODE.test(code), code); assert.doesNotMatch(text, GENERIC, code); }
   assert.ok(FAMILIES.length > 20 && Object.keys(SUFFIXES).length > 20);
   assert.notEqual(specificNextAction('PEER_WEBSOCKET_ERROR'), specificNextAction('PEER_WEBSOCKET_ENDED'));
   assert.match(specificNextAction('APPLICATION_TOOL_KIND_INVALID'), /application tool kind was rejected as invalid/u);
   assert.match(specificNextAction('ENDPOINT_REQUEST_TIMEOUT'), /timed out/u, 'the state word wins over a broad subsystem family');
 });
 
+
+test('a fold that waits says it waits and retries on its own; refused content and runs say what to declare or publish', () => {
+  const action = code => diagnosticFinding(Object.assign(Error(code), { code })).nextAction;
+  // Raised by Chronolog in messages and outcome codes the catalog scan does not see
+  for (const code of ['FOLD_INTERRUPTED', 'FOLD_INTERRUPTION_INVALID_HASH', 'HOST_FAULT', 'CONTENT_UNAVAILABLE', 'content:undeclared',
+    'DERIVATION_AWAITING_ATTESTATION', 'DERIVATION_DISPUTED', 'DERIVATION_RUN_FAILED', 'MACHINE_9P_NOT_PENDING', 'MACHINE_EMULATOR_NOT_GRANTED',
+    'DECRYPTED_FACT_CONTENT_MISMATCH']) {
+    assert.doesNotMatch(action(code), GENERIC, code);
+    assert.equal(diagnosticFinding(Error(code)).nextAction, action(code), code);
+  }
+  assert.match(action('FOLD_INTERRUPTED'), /waiting|lacks content/u); assert.match(action('FOLD_INTERRUPTED'), /nothing was refused/u);
+  assert.match(action('FOLD_INTERRUPTED'), /tries again on every sync/u);
+  assert.match(action('HOST_FAULT'), /This device failed the program/u); assert.match(action('HOST_FAULT'), /tries the write again/u);
+  assert.match(action('DECRYPTED_FACT_CONTENT_MISMATCH'), /does not take it/u);
+  assert.match(action('content:undeclared'), /declare/u); assert.match(action('CONTENT_UNAVAILABLE'), /Publish the content first/u);
+  assert.equal(diagnosticFinding({ code: 'content:undeclared' }).code, 'content:undeclared');
+  // An outcome code with no entry of its own keeps the generic action, as any unknown code does
+  assert.match(action('vm:no_such_outcome'), GENERIC);
+});
+
+test('no table names a code twice: a repeated key would silently replace the earlier entry', () => {
+  for (const file of ['session/diagnostic-actions.mjs', 'session/diagnostics.mjs']) {
+    const repeated = [];
+    const visit = node => {
+      if (Array.isArray(node)) return node.forEach(visit);
+      if (!node || typeof node.type !== 'string') return;
+      if (node.type === 'ObjectExpression') {
+        const seen = new Set();
+        for (const prop of node.properties) {
+          if (prop.type !== 'Property' || prop.computed) continue;
+          const key = prop.key.type === 'Identifier' ? prop.key.name : String(prop.key.value);
+          if (seen.has(key)) repeated.push(key);
+          seen.add(key);
+        }
+      }
+      for (const [field, value] of Object.entries(node)) if (field !== 'loc' && value && typeof value === 'object') visit(value);
+    };
+    visit(parse(readFileSync(join(root, file), 'utf8'), { ecmaVersion: 'latest', sourceType: 'module' }));
+    assert.deepEqual(repeated, [], `${file} repeats keys`);
+  }
+});
 
 test('unqualified proofs remain rejected without an automatic privacy downgrade', () => {
   const finding = diagnosticFinding({code:'OBSERVATION_AUTHORITY_PROOF_UNQUALIFIED'});

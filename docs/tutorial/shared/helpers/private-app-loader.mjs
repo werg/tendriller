@@ -128,7 +128,7 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
   });
 }
 
-const rootHashOf = treeRoot => String(treeRoot).replace(/^cas:sha256-/u, '');
+const rootHashOf = treeRoot => String(treeRoot).replace(/^tree:sha256-/u, '');
 
 async function openReleaseViaSession({ session, release }) {
   const toBytes = value => (value instanceof Uint8Array ? value : new Uint8Array(value));

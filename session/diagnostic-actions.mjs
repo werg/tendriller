@@ -31,11 +31,6 @@ export const EXACT = Object.freeze({
   PAGE_NAME_CHOICE: "The name line takes one of three choices: 'account' (your name everywhere), 'page' (a name for this page only) or 'anonymous'. Send one of those.",
   DISPLAY_NAME_INVALID: 'A join or guest write carried a name that is empty, longer than 64 characters or has control characters. Fix the name in the name line and join or post again.',
   LOG_RTC_SELF: 'A device cannot open a direct connection to itself. Pick another member of the page to connect to.',
-  // The pinned machine emulator a reducer steps (chronolog:machine)
-  MACHINE_EMULATOR_NOT_GRANTED: 'The program opened a machine with an emulator its machine grant does not list. Open it with one of the granted emulator roots, or ask whoever maintains the page to add that emulator to the topic\'s grant.',
-  MACHINE_9P_NOT_PENDING: 'The program answered a machine 9P request when none was waiting. Answer only after a step stops with kind virtioMmio9p, once per request, then step again.',
-  // A page-log fold that stopped at a fact before committing anything of it (Chronolog's FoldInterruptedError)
-  FOLD_INTERRUPTED: 'This device stopped at a fact it cannot fold yet, because it lacks content the fact reads or hit a fault of its own; nothing was refused, and its later writes wait in order. Keep the page open and online: it fetches the content and tries again on every sync and on the next open. If it stays stuck, reload; if it is still stuck, report the fact id in the message to whoever maintains the page (content a write reads must be published with the write).',
   LOG_RTC_CLOSED: 'The page closed before the other member answered, so no direct connection was made. Open the page again; the call asks for the connection again by itself.',
   LOG_RTC_NOT_A_MEMBER: 'Direct connections are only between current members of the page. Ask an administrator to let that device in, or connect to someone who is a member.',
   AUTHORITY_RECOVERY_NOT_SET: 'This log names no trusted contacts, so there is nothing to recover with. Use another recovery method, or set trusted contacts from a device that manages the log (Home settings, Recovery).',
@@ -230,6 +225,19 @@ export const EXACT = Object.freeze({
   INDEXEDDB_VALUE_CORRUPT: 'A stored browser record is corrupt. Do not clear site data blindly: reload to re-derive it, and export drafts first.',
   LOCAL_REFERENCE_CORRUPT: 'A locally retained reference is corrupt. Inspect the original operation by ID; it can be re-announced from peers.',
   CACHE_TRUNCATED: 'A cache record was cut short and could not be read. It holds nothing that is not in the signed history, so reload to rebuild it; if it repeats, keep a copy of the profile and report the page ID.',
+  // Page-log folds that wait instead of refusing (Chronolog's FoldInterruptedError), and what a write may read.
+  FOLD_INTERRUPTED: 'This device stopped at a fact it cannot fold yet, because it lacks content the fact reads or hit a fault of its own; nothing was refused, and its later writes wait in order. Keep the page open and online: it fetches the content and tries again on every sync and on the next open. If it stays stuck, reload; if it is still stuck, report the fact id in the message to whoever maintains the page (content a write reads must be published with the write).',
+  FOLD_INTERRUPTION_INVALID_HASH: 'The page\'s program said it waits for content but named it with something other than a 64-character lowercase hex hash, so the wait could not be recorded. The program needs fixing: it must name the content by the hash in its cas: reference. Report it to whoever maintains the page.',
+  HOST_FAULT: 'This device failed the program, not the other way round: a storage read or write failed, or it could not give the program the memory it is allowed. Nothing was refused, and the page tries the write again on its next sync. Free disk space or memory (close other tabs or apps) and reload; if it repeats, keep this device\'s data and report it.',
+  CONTENT_UNAVAILABLE: 'The content was not there to use: the page log host refuses a write that declares a file, release or module it does not hold in full, and a peer answers this for content it lacks. Publish the content first (a session does this for content it holds), or fetch it from the device that wrote it, then write or request it again.',
+  DECRYPTED_FACT_CONTENT_MISMATCH: 'A private write names, inside its encryption, other content than its envelope declares in clear (what the host checked it holds), so this device does not take it. The writer\'s client is faulty or the write was altered on the way. Nothing on this device needs fixing: report the fact to whoever maintains the page, and have the writer update Tendriller and write again.',
+  'content:undeclared':'The page\'s program read content that the write did not declare and its state does not reach, so every device refuses the write alike. Pass the content\'s reference in the command\'s input, or keep it in the topic\'s state, so the write declares it, then write again. If the program builds references itself, the program needs fixing.',
+  DERIVATION_AWAITING_ATTESTATION: 'This device takes derivation results only from trusted claims (claims-only), and no valid claim for this run has reached it yet, so the page waits at that fact. It tries again on its own as claims arrive. To stop waiting, let this device run derivations itself (derive policy execute), or ask a trusted signer to publish its claim.',
+  DERIVATION_DISPUTED: 'Trusted signers published claims for the same derivation run that disagree, so this device takes none of them and the page waits at that fact. It tries again on its own. Run the derivation on this device (derive policy execute) to settle it, and report the disagreeing signers to whoever maintains the page.',
+  DERIVATION_RUN_FAILED: 'A derivation this device ran stopped on a fault of the device or the run, not with an answer, so nothing was refused and the page waits at that fact. It tries again on the next sync. Keep the page open; if it repeats, reload, and report the code after DERIVATION_RUN_FAILED to whoever maintains the page.',
+  // The pinned machine emulator a derivation steps (chronolog:machine).
+  MACHINE_EMULATOR_NOT_GRANTED: 'The program opened a machine with an emulator other than the one its derivation pins. A machine opens only inside a derivation run, and only with the emulator root that derivation\'s descriptor names: open that one, or pin the emulator you need in a new derivation.',
+  MACHINE_9P_NOT_PENDING: 'The program answered a machine 9P request when none was waiting. Answer only after a step stops with kind virtioMmio9p, once per request, then step again.',
   // Reducers, VM and WASM.
   REPLAY_REDUCER_STUCK: 'A reducer did not finish during replay (it loops or exceeds fuel). The operation is rejected deterministically on every replica; fix the reducer and publish a new version.',
   VM_CALL_UNBOUND: 'Reducer code called a host function that is not bound for this topic. Check the package\'s builtins attenuation.',
@@ -407,7 +415,11 @@ export const SUFFIXES = Object.freeze({
  * The specific next action for a known code, or `null` when the code is unknown.
  * Never returns the generic "inspect the original error" text.
  */
+/** A sandbox outcome code of the Chronolog runtime (`content:undeclared`, `vm:fuel_exhausted`): answered only by an exact entry. */
+export const OUTCOME_CODE = /^[a-z]{2,24}:[a-z0-9_]{1,64}$/u;
+
 export function specificNextAction(code) {
+  if (typeof code === 'string' && OUTCOME_CODE.test(code)) return Object.hasOwn(EXACT, code) ? EXACT[code] : null;
   if (typeof code !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(code)) return null;
   if (Object.hasOwn(EXACT, code)) return EXACT[code];
   for (const { pattern, text, broad } of FAMILIES) if (!broad && pattern.test(code)) return text(code);

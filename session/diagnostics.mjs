@@ -1,5 +1,5 @@
 import { transportCauseSummary } from './transport-causes.mjs';
-import { specificNextAction } from './diagnostic-actions.mjs';
+import { OUTCOME_CODE, specificNextAction } from './diagnostic-actions.mjs';
 export { transportCauseSummary } from './transport-causes.mjs';
 /** Inert, redacted observations. Diagnostics never submit work or activate data. */
 export const DIAGNOSTIC_PROTOCOL = 'tendriller.diagnostics.v1';
@@ -60,7 +60,7 @@ const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpoint
 export function diagnosticFinding(error, { scope = {}, state = {}, severity = 'error' } = {}) {
   const known = value => Object.hasOwn(actions, value) || Object.hasOwn(aliases, value) || specificNextAction(value) !== null;
   const candidate = typeof error === 'string' ? error : error?.code ?? (typeof error?.message === 'string' && known(error.message) ? error.message : undefined);
-  const code = typeof candidate === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(candidate) ? candidate : 'DIAGNOSTIC_UNAVAILABLE';
+  const code = typeof candidate === 'string' && (/^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(candidate) || OUTCOME_CODE.test(candidate)) ? candidate : 'DIAGNOSTIC_UNAVAILABLE';
   const mapped = aliases[code] ?? code;
   const transportCauses = transportCauseSummary(error);
   // An attachment that lacks authority names exactly what it lacks (`error.missingCapabilities`, set by the
