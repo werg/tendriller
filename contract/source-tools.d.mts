@@ -18,3 +18,5 @@ export declare const SOURCE_TOOL_NAMES: readonly string[];
 export declare function sourceTool(name: string): SourceTool | null;
 export declare function sourceToolDescriptors(selector: Readonly<Record<string, unknown>>, required?: readonly string[]): readonly { readonly name: string; readonly description: string; readonly inputSchema: SourceTool['inputSchema'] }[];
 export declare function runSourceTool(name: string, repo: SourceRepoLike, args: Record<string, unknown>, context?: SourceToolContext): Promise<unknown>;
+export declare function checkReducerModule(options: { readonly specifier: string; readonly source: string; readonly exportName?: string; readonly sandbox?: import('@chronolog/peer-session/log-service').QuickJsSandbox }):
+  Promise<{ readonly ok: true } | { readonly ok: false; readonly code: string; readonly error: string }>;

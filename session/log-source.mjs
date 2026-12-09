@@ -4,9 +4,9 @@
 // `PAGE_SOURCE_TOPIC`): public on a public page, under the page's key on a private one. It is bound
 // to the standard `chronolog/source` module (`sourceRepo`) on first use by a device that may bind.
 // The repository client (contract/source.mjs `createSourceRepo`) asks the page's owner for its
-// state here; it stores commits through the topic and trees and files as the page's content. Who
-// may push is the log's `bind` capability (the module's `publisher`); published branches are the
-// log's releases, routes and read policies (`branches.*`).
+// state here; it stores commits through the topic and trees and files as the page's content.
+// Writers push (the module's `writer`; the first push binds the topic, which needs `bind`); published
+// branches are the log's releases, routes and read policies (`branches.*`), which need `bind`.
 import { bindLogTopics } from './log-bindings.mjs';
 import { PAGE_SOURCE_TOPIC } from './log-page.mjs';
 
@@ -17,13 +17,14 @@ const refused = (code, message) => Object.assign(Error(message), { code });
 export function sourceState(app) {
   const available = app.genesis.domains.some(d => d.topics.includes(PAGE_SOURCE_TOPIC));
   const binding = app.session.authority?.latest().registers.bindings?.get(PAGE_SOURCE_TOPIC);
+  const bound = Boolean(binding && binding.exportName === SOURCE_BINDING.export);
   return {
     log: true,
     available,
-    bound: Boolean(binding && binding.exportName === SOURCE_BINDING.export),
+    bound,
     privateLog: (app.session.authority?.latest().registers.groups.size ?? 0) > 0 || app.genesis.domains.some(d => d.label !== 'public'),
     paranoid: app.admissionMode === 'approval',
-    canPush: app.can('bind'),
+    canPush: app.can('writer') && (bound || app.can('bind')),
   };
 }
 
