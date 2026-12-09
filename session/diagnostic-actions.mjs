@@ -11,6 +11,9 @@
 const words = value => value.toLowerCase().replaceAll('_', ' ');
 
 export const EXACT = Object.freeze({
+  // Page-log topic assumptions and SQL branches (log-sql-branch.d.ts)
+  ASSUMPTION_CROSS_DOMAIN: 'A write can assume only the current state of topics in its own domain, and the topic it assumed belongs to another. Drop that assumption, or assume a topic bound in the same domain as the one you write.',
+  SQL_BRANCH_REFUSED: 'The page\'s reducer refused that statement, so the branch did not take it. Read the reason in the error (a constraint, a permission or a limit), change the statement and run it again; the statements the branch already accepted are kept.',
   // Recovery with trusted contacts (guardian recovery, session/log-recovery.mjs)
   LOG_RTC_SELF: 'A device cannot open a direct connection to itself. Pick another member of the page to connect to.',
   LOG_RTC_NOT_A_MEMBER: 'Direct connections are only between current members of the page. Ask an administrator to let that device in, or connect to someone who is a member.',
