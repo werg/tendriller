@@ -227,7 +227,7 @@ same API directly:
 ```js
 import { createCompanion } from './shared/helpers/session-companion.mjs';
 
-const c = createCompanion(session);         // an attached page session or an ApplicationSession
+const c = createCompanion(session);         // an attached page session
 await c.status('Running tests', { phase: 'working' });
 await c.todos.set([{ id: 'a', title: 'Reproduce', estimate: 1 }, { id: 'b', title: 'Fix', estimate: 3 }]);
 await c.metrics.push('cpu', 42, { unit: '%' }); // batched: at most one operation per 5 s

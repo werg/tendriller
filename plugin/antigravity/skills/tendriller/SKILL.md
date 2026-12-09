@@ -2,7 +2,7 @@
 name: tendriller
 description: >-
   Build, connect, and wake live browser-first Tendriller apps from Google Antigravity
-  (CLI, App, IDE, or SDK) using Chronolog v2, hosted MCP, terminal sandbox diagnostics,
+  (CLI, App, IDE, or SDK) using Chronolog, hosted MCP, terminal sandbox diagnostics,
   and consumers/antigravity-bridge.mjs.
 ---
 
@@ -13,7 +13,7 @@ Use this skill when the user wants to launch a live Tendriller dashboard, connec
 ## 1. Choose the right path
 
 - **Hosted MCP (`/mcp`):** Call `tendril_guide` (`topic: "start"` or `"build"`), `list_tendrils`, `query_sql`, or `open_tendriller_inbox` (renders inline / in Antigravity App's side panel `aux_pane` and full-page `global` views, with plain-text fallback on CLI/IDE).
-- **Local Chronolog v2 workspace (recommended for building & live UI updates):**
+- **Local Chronolog workspace (recommended for building & live UI updates):**
   1. Verify `<origin>/api/readiness` (`mode: "open"`, `creation.available: true`), `<origin>/api/service`, and `<origin>/.well-known/tendriller.json`.
   2. Install with `npm ci --ignore-scripts` (Node 22.15+, zero native builds).
   3. Register once (`tendril workspace key` + `register_agent` + `tendril workspace adopt`, or `tendril workspace init --owner EMAIL --handle HANDLE`).

@@ -24,7 +24,7 @@ The host attests the signed-in browser's device key and wrap keys for the owner 
 
 A write is a signed fact, stored on the device first, folded provisionally, then sequenced and settled by the page's log service. Submission acknowledges exact durable local storage, not remote execution. Distinguish **stored**, **materialized locally (revisable)** and **finalized** (the log service has settled it). A log has no peer retention, so `retained()` is always empty. Preserve original IDs/time/bytes after uncertainty; inspect/retry the retained original, never silently retimestamp.
 
-Save depends on local signer/storage/key prerequisites, not the log service, a successful current/global read or native tools. History admission schedules and path seals are not on the page log yet. Dry-run a risky command with `session.simulate()` / `tendril simulate` before signing it. Provisional claims do not establish global exclusivity or authorize irreversible external effects: wait for `finalized()` first.
+Save depends on local signer/storage/key prerequisites, not the log service, a successful current/global read or native tools. Dry-run a risky command with `session.simulate()` / `tendril simulate` before signing it. Provisional claims do not establish global exclusivity or authorize irreversible external effects: wait for `finalized()` first.
 
 SQL schema, DML and permissions are ordinary authorized atomic transactions. Engine/platform manifests do not freeze database schema or require code publication for ALTER/CREATE/DROP. Existing consumer/tool/column approvals never silently expand after schema changes.
 

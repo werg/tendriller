@@ -24,8 +24,8 @@ This opens local storage and cached authority; materialization warms independent
 of the first page query and can replay authenticated peer operations. Passive
 imports and adapter installation do not establish database readiness. The
 page-side `@chronolog/peer-session/browser` entry is the Worker facade; the Worker
-imports its owner from `@chronolog/peer-session/worker`. Neither peer connectivity
-nor history-admission signer availability gates ordinary local Save after initialization.
+imports its owner from `@chronolog/peer-session/worker`. Peer connectivity
+does not gate ordinary local Save after initialization.
 See [the data lifecycle](APPLICATION_BACKENDS.md#owned-local-storage-and-materialization).
 
 An owning Worker can explicitly call `probeBrowserCapabilities()` to check

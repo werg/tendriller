@@ -128,8 +128,8 @@ Trusted contacts are a further Home recovery method: other Tendriller accounts t
 
 None of these is on the page log yet.
 
-- **Seals.** `init` and `page new` refuse `--seals` with `page_setting_unported`, and the CLI has no `seals seal|spec|audit`. `tendril --page <slug> seals inspect` lists sealed actions and program hashes. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
-- **History admission schedules.** `--admission-schedule` (`signed-frontier`, `threshold-quorum`, `member-quorum`, ...) is refused with `page_setting_unported`, and the CLI has no `admission schedule|notarize|close|submit`: the page's log service sequences and settles every write, and `op.finalized()` resolves once it has, so there is no signed frontier to close.
+- **Seals.** `init` and `page new` refuse `--seals` with `page_setting_unported`. `tendril --page <slug> seals inspect` lists sealed actions and program hashes. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
+- **History admission schedules.** `--admission-schedule` is refused with `page_setting_unported`: the page's log service sequences and settles every write, and `op.finalized()` resolves once it has, so there is no signed frontier to close.
 - **Settlement consensus.** `--consensus` and `--execution-environment on-log` are refused with `page_setting_unported`. Sealed external effects and replayable query witnesses are not on the page log either.
 
 ### Hosted MCP
