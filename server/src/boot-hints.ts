@@ -92,8 +92,7 @@ export function bootLinks(hints: BootHints, publicationBase: string): string[] {
     ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch; crossorigin`] : []),
     ...hints.modules.map(path => `${url(path)}; rel=preload; as=script; crossorigin`),
     ...hints.wasm.map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
-    // Hints stored before `workerModules` existed have none.
-    ...(hints.workerModules ?? []).filter(path => !hints.modules.includes(path)).map(path => `${url(path)}; rel=prefetch`),
+    ...hints.workerModules.filter(path => !hints.modules.includes(path)).map(path => `${url(path)}; rel=prefetch`),
   ];
 }
 
