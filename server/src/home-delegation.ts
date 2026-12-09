@@ -35,7 +35,7 @@ import { isCanonicalPersonalHome, personalHomeId } from './home-tendrils';
 import { TENDRIL_ID_RE } from './ids';
 import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, type DelegationSource } from './log-service';
 import { centralKeyringSecret } from './central-access';
-import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamRosterLogId } from './team-roster';
+import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamOfHome, teamRosterLogId } from './team-roster';
 
 /** The view Home publishes (session/log-home-delegation.mjs `HOME_DELEGATION_VIEW`). */
 export const HOME_DELEGATION_VIEW = 'delegation';
@@ -220,6 +220,27 @@ async function ownPage(t: Tendril, pageId: unknown): Promise<'team' | 'personal'
   return row ? 'personal' : null;
 }
 
+/** A page's read of Home's delegation view (`logId`) or its team's roster (`rosterLogId`), and nothing else. */
+async function readDelegationSource(t: Tendril, body: { method?: unknown; args?: unknown }, logId: string | null, rosterLogId: string | null): Promise<Response> {
+  const method = String(body.method);
+  if (!HOME_LOG_METHODS.has(method) || typeof body.args !== 'string') throw new HttpError(400, 'bad_request', 'Unknown Home log method');
+  const args = logWire.decode(body.args) as unknown[];
+  if (!readsOnly(method, args, logId, HOME_DELEGATION_VIEW) && !readsOnly(method, args, rosterLogId, TEAM_ROSTER_VIEW)) {
+    return json({ wire: logWire.encode({ error: "FORBIDDEN: a page reads only its Home's delegation view and its team's roster" }) });
+  }
+  try {
+    return json({ wire: logWire.encode({ result: await logServiceHost(t).call(method as never, args) }) });
+  } catch (error) {
+    return json({ wire: logWire.encode({ error: error instanceof Error ? error.message : String(error) }) });
+  }}
+
+/** Page `pageId` followed this Home's roster log, and the team is gone (its roster lists nobody). */
+async function formerTeamFollower(t: Tendril, pageId: unknown): Promise<boolean> {
+  if (typeof pageId !== 'string' || teamRosterLogId(t) === null) return false;
+  if (!t.db.get<{ pageId: string }[]>(FOLLOWERS_KEY, []).some(f => f.pageId === pageId)) return false;
+  return (await teamOfHome(t)) === null;
+}
+
 /**
  * Internal routes between a Home's object and its pages' objects (`/home-delegation/*`): `info`
  * and `read` (Home's log id and its team's roster log id; their genesis, takeovers and views),
@@ -228,12 +249,17 @@ async function ownPage(t: Tendril, pageId: unknown): Promise<'team' | 'personal'
  */
 export async function handleHomeDelegationInternal(t: Tendril, req: Request, url: URL): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-  const body = await readJson(req, 128 * 1024) as { pageId?: unknown; method?: unknown; args?: unknown; sourceLogId?: unknown };
+  const body = await readJson(req, 128 * 1024) as { pageId?: unknown; method?: unknown; args?: unknown; sourceLogId?: unknown; from?: unknown };
   const sub = url.pathname.slice('/home-delegation/'.length);
-  if (sub === 'advance') return json(await advanceFollowedLog(t, body.sourceLogId));
+  if (sub === 'advance') return json(await advanceFollowedLog(t, body.sourceLogId, undefined, typeof body.from === 'string' ? body.from : undefined));
   if (sub === 'roster') return json(await teamRosterChanged(t));
   const kind = await ownPage(t, body.pageId);
-  if (!kind) throw new HttpError(403, 'forbidden', 'Not a page of this Home');
+  if (!kind) {
+    // A deleted team's pages are detached, yet still follow its roster log: they read its last,
+    // empty cut from the team's former Home
+    if (sub === 'read' && await formerTeamFollower(t, body.pageId)) return readDelegationSource(t, body, null, teamRosterLogId(t));
+    throw new HttpError(403, 'forbidden', 'Not a page of this Home');
+  }
   const logId = pageLogId(t);
   const rosterLogId = kind === 'team' ? await ensureTeamRosterLog(t) : null;
   if (sub === 'info') return json({ logId, rosterLogId });
@@ -245,19 +271,8 @@ export async function handleHomeDelegationInternal(t: Tendril, req: Request, url
     t.db.set(FOLLOWERS_KEY, followers.slice(-FOLLOWERS_MAX));
     return json({ subscribed: true, logId, rosterLogId });
   }
-  if (sub === 'read') {
-    const method = String(body.method);
-    if (!HOME_LOG_METHODS.has(method) || typeof body.args !== 'string') throw new HttpError(400, 'bad_request', 'Unknown Home log method');
-    const args = logWire.decode(body.args) as unknown[];
-    if (!readsOnly(method, args, logId, HOME_DELEGATION_VIEW) && !readsOnly(method, args, rosterLogId, TEAM_ROSTER_VIEW)) {
-      return json({ wire: logWire.encode({ error: "FORBIDDEN: a page reads only its Home's delegation view and its team's roster" }) });
-    }
-    try {
-      return json({ wire: logWire.encode({ result: await logServiceHost(t).call(method as never, args) }) });
-    } catch (error) {
-      return json({ wire: logWire.encode({ error: error instanceof Error ? error.message : String(error) }) });
-    }
-  }
+  if (sub === 'read') return readDelegationSource(t, body, logId, rosterLogId);
+
   throw new HttpError(404, 'not_found');
 }
 
@@ -267,7 +282,7 @@ async function pushToFollowers(t: Tendril, sourceLogId: string): Promise<void> {
   if (!followers.length) return;
   const gone = new Set<string>();
   await Promise.all(followers.map(async f => {
-    const res = await internal<{ following?: boolean }>(t, f.pageId, 'advance', { sourceLogId }).catch(() => null);
+    const res = await internal<{ following?: boolean }>(t, f.pageId, 'advance', { sourceLogId, from: t.tid }).catch(() => null);
     if (res && res.following === false) gone.add(f.pageId);
   }));
   if (gone.size) t.db.set(FOLLOWERS_KEY, t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []).filter(f => !gone.has(f.pageId)));
@@ -339,7 +354,7 @@ function scheduleSubscribe(t: Tendril, sources: string): void {
  * page; its members move it as they open). Answers `{ following }` (whether the page follows
  * either) so Home forgets pages that stopped.
  */
-export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, source?: DelegationSource): Promise<{ following: boolean; height?: number }> {
+export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, source?: DelegationSource, relayedBy?: string): Promise<{ following: boolean; height?: number }> {
   if (typeof sourceLogId !== 'string' || !LOG_ID_RE.test(sourceLogId)) throw new HttpError(400, 'bad_request', 'sourceLogId');
   const regs = await pageLogRegisters(t);
   if (regs === null) return { following: false };
@@ -351,8 +366,11 @@ export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, sourc
   let from = source;
   if (!from) {
     const home = await homeOfPage(t);
-    if (!home || (alias === 'home' ? home.logId : home.rosterLogId) !== sourceLogId) return { following };
-    from = homeSource(t, home);
+    const ours = !!home && (alias === 'home' ? home.logId : home.rosterLogId) === sourceLogId;
+    // A deleted team's former Home pushes the roster's last cut to its detached pages; the import
+    // pins the roster log, so whichever object relays it, only that log's signed cuts are taken
+    if (!ours && !(alias === TEAM_ROSTER_ALIAS && relayedBy)) return { following };
+    from = homeSource(t, ours ? home! : { tendrilId: relayedBy! });
   }
   const height = await advanceDelegationAsKeyring(t, secret, alias, from);
   return { following, ...(height !== null ? { height } : {}) };

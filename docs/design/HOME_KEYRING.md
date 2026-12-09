@@ -106,8 +106,9 @@ mode keeps none of what follows.
   object did not take (unreachable, failed) is retried with backoff (`roster_retry_at`, 15 seconds
   growing fourfold up to an hour): by the next request that touches the team, when a team page or
   the team's Home opens (`catchUpTeamRoster`, which also moves a page whose imported cut a push
-  missed), and by the scheduled sweep (`retryTeamRosters`). Deleting a team removes its row: if
-  that last, empty cut does not go out, the team's former Home publishes it when it next opens.
+  missed), and by the scheduled sweep (`retryTeamRosters`). Deleting a team keeps a tombstone
+  (`team_roster_tombstones`) until the Home publishes the roster log's last, empty cut; the sweep
+  retries it the same way, and the team's former Home also publishes it when it next opens.
 - **Trust.** Unchanged: the host's roster already drove page roles. Whoever controls the host's team
   records (the host, or a team owner or administrator through it) can give any account up to
   administrator on an organization's Home and on every page that follows the team's roster, at most
