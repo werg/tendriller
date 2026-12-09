@@ -1,4 +1,12 @@
-import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
+import type { RemoteLogApplication } from '@chronolog/peer-session/log-service';
+
+/** The page's log application session as page code sees it (`session/page-session.mjs`), with its definition bound. */
+export type BrowserPageSession = RemoteLogApplication & {
+  readonly applicationId: string;
+  readonly identity: { readonly publicKey: string };
+  command(name: string, input?: unknown, options?: { readonly operationId?: string }): Promise<unknown>;
+  describe(): Promise<unknown>;
+};
 import type { RtcPeerConnection, WorkerWebRtcServer } from '@chronolog/peer-session/webrtc';
 
 export interface BrowserOwnerOptions {
@@ -8,7 +16,7 @@ export interface BrowserOwnerOptions {
   context?: { viewId?: string; documentPath?: string; publicationId?: string; runId?: string };
   /** Optional inline page configuration forwarded to the Worker in `boot` (skips fetching `configuration.json`). */
   configuration?: unknown;
-  /** Optional client-side ApplicationDefinition (used with generic public Workers on two-layer encrypted pages). */
+  /** The page's application definition (else the one its Worker states, `app.definition`), bound onto the session. */
   definition?: unknown;
   createPeerConnection?: (configuration: RTCConfiguration) => RtcPeerConnection;
   signal?: AbortSignal;
@@ -29,17 +37,17 @@ export interface BrowserOwnerOptions {
 }
 
 export interface BrowserOwnerAttachment {
-  readonly session: WorkerApplicationSession;
+  readonly session: BrowserPageSession;
   readonly mode: 'dedicated';
   /** Direct tab-owned WebRTC peer handles (media tracks + custom `app:*` DataChannels, zero Worker hop). */
   readonly rtc: WorkerWebRtcServer;
   /** Boot/admission timeline of this page and its session Worker (see `@tendriller/core/timeline`). */
   timeline(): import("./timeline.d.mts").TimelineEntry[];
-  /** Ask the Worker to resync from the shared store and reconsider its peer connections. */
+  /** Ask the Worker to resync from the shared store and sync with the page's log service. */
   wake(): void;
   suspend(): Promise<void>;
   /** Resume after `suspend()`; the owner re-sends status and one change notice, so live views re-derive. */
-  resume(): Promise<WorkerApplicationSession>;
+  resume(): Promise<BrowserPageSession>;
   detach(): Promise<void>;
   /** Detach, then delete this browser profile's local keys, journal and persisted views on this device. */
   wipe(): Promise<void>;
@@ -50,7 +58,6 @@ export declare function transientOpenError(error: unknown): boolean;
 /** Jittered backoff for open attempt `attempt` (1 s doubling to 30 s), never shorter than the host's Retry-After. */
 export declare function openRetryDelay(attempt: number, error?: unknown, random?: () => number): number;
 export declare const TAB_OWNER_PROTOCOL: 'tendriller/tab-owner';
-export { bindApplicationSession } from '@chronolog/peer-session/browser';
 export declare function openBrowserOwner(options: BrowserOwnerOptions): Promise<BrowserOwnerAttachment>;
 export declare function createBrowserIdentity(options: Pick<BrowserOwnerOptions, 'workerUrl' | 'profileId' | 'configuration' | 'signal' | 'timeoutMs'>): Promise<string>;
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile } from '@chronolog/peer-session/browser';

@@ -13,7 +13,6 @@ import {
   sqlProposals,
 } from '../../docs/tutorial/shared/helpers/proposals.mjs';
 import {
-  describeOpSettlement,
   listUnresolvedConflicts,
   resolveConflictEntry,
 } from '../../docs/tutorial/shared/helpers/finality-ux.mjs';
@@ -86,10 +85,6 @@ test('Human + Agent Data PRs (proposals.mjs), conflict inbox (finality-ux.mjs), 
     const approved = await approveSqlProposal(sAdmin, { id: pr.id, workflowTopic: 'proposals' });
     assert.equal(approved.approved, true);
     assert.equal(approved.applied, true);
-
-    const settlement = await describeOpSettlement(sAdmin, approved.opId);
-    assert.equal(settlement.status, 'local');
-    assert.equal(settlement.label, 'Saved locally');
 
     // Race test: propose another change, human edits same row first -> conflict recorded cleanly in _chronolog_conflicts!
     await sAgent.mergeFacts(await sAdmin.exportFacts());

@@ -1,5 +1,4 @@
-import type { ApplicationSession } from '@chronolog/peer-session';
-import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
+import type { LogApplicationSession, RemoteLogApplication } from '@chronolog/peer-session/log-service';
 export declare const DIAGNOSTIC_PROTOCOL:'tendriller.diagnostics.v1';
 export interface TransportCauseSummary {
   readonly codes:readonly string[];readonly truncated:boolean;
@@ -27,4 +26,4 @@ export interface DiagnosticReport {
   readonly capabilities:readonly string[]|null;readonly endpoints?:readonly (DiagnosticEndpoint|null)[];readonly findings:readonly DiagnosticFinding[];
 }
 export declare function diagnosticFinding(error:unknown,options?:{scope?:Record<string,unknown>;state?:Record<string,unknown>;severity?:'info'|'warning'|'error'}):DiagnosticFinding;
-export declare function diagnoseApplicationSession(session:ApplicationSession|WorkerApplicationSession,options?:{mode?:'attach'|'own'|'independent';signal?:AbortSignal}):Promise<DiagnosticReport>;
+export declare function diagnoseApplicationSession(session:LogApplicationSession|RemoteLogApplication,options?:{mode?:'attach'|'own'|'independent';signal?:AbortSignal}):Promise<DiagnosticReport>;
