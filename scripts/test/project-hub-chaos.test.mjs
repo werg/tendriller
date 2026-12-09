@@ -1,7 +1,7 @@
 // Project Hub Chaos, Convergence & Stress Suite:
-// Drives 5+ real encrypted Chronolog peers (multi-device human, teammate, multi-handle local agents
-// sharing one workspace key, remote machine agent, and cold-replay observer) through partitioned
-// concurrent bursts, out-of-order merges, duplicate retries, adversarial agent writes, dense
+// Drives 5+ devices of one private Hub page log (multi-device human, teammate, multi-handle local
+// agents sharing one workspace key, remote machine agent, and cold-replay observer) through
+// concurrent bursts synced in shuffled orders, duplicate retries, adversarial agent writes, dense
 // 64-worktree batches, large plans, and event-limit eviction — asserting exact convergence,
 // zero FTS5 ghost rows, ACL enforcement, selective @handle wakeup isolation, and fuel safety.
 //
@@ -10,8 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import * as p from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { defineApplication } from '@chronolog/peer-session';
 import { createRng, parseSeed } from '../../test/chaos/prng.mjs';
 import { shouldAgentRespond } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import {
@@ -22,144 +21,61 @@ import {
   projectHubTopics,
   resolveHubIdentity,
 } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
+import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
-const definition = p.defineApplication({
+const definition = defineApplication({
   id: 'project-hub-chaos',
   version: '1',
   commands: projectHubCommands,
   queries: projectHubQueries,
 });
 
-function framedPair() {
-  const stop = new AbortController(), queues = [[], []], wakes = [[], []];
-  let closed = false;
-  const side = idx => ({
-    signal: stop.signal,
-    async send(frame) {
-      if (closed || stop.signal.aborted) return;
-      queues[1 - idx].push(frame.slice());
-      wakes[1 - idx].splice(0).forEach(fn => fn());
-    },
-    async *frames(sig) {
-      const combined = sig ? AbortSignal.any([stop.signal, sig]) : stop.signal;
-      while (!combined.aborted) {
-        if (queues[idx].length) { yield queues[idx].shift(); continue; }
-        await new Promise(resolve => {
-          const wake = () => { combined.removeEventListener('abort', wake); resolve(); };
-          wakes[idx].push(wake);
-          combined.addEventListener('abort', wake, { once: true });
-        });
-      }
-    },
-    async close() {
-      if (closed) return;
-      closed = true;
-      if (!stop.signal.aborted) stop.abort();
-      wakes.flat().forEach(fn => fn());
-    },
-  });
-  return [side(0), side(1)];
-}
-
-async function syncPair(sessionA, sessionB) {
-  const [a, b] = framedPair();
-  const [linkA, linkB] = await Promise.all([
-    sessionA.connectPeer({ connection: a }),
-    sessionB.connectPeer({ connection: b }),
-  ]);
-  try {
-    await Promise.all([linkA.synchronize(), linkB.synchronize()]);
-  } finally {
-    await Promise.allSettled([linkA.close(), linkB.close(), a.close(), b.close()]);
-  }
+/** Devices exchange through the page's log service: each syncs, in the order given, twice. */
+async function syncPair(...sessions) {
+  for (let round = 0; round < 2; round++) for (const session of sessions) await session.sync();
 }
 
 async function syncMesh(sessions, rng) {
-  // Two shuffled star/ring passes guarantee transitive closure across all peers in randomized order.
+  // Two shuffled passes: every device sends what it wrote and takes what the others did.
   const indices = sessions.map((_, i) => i);
   for (let pass = 0; pass < 2; pass++) {
     for (let i = indices.length - 1; i > 0; i--) {
       const j = rng.int(0, i);
       [indices[i], indices[j]] = [indices[j], indices[i]];
     }
-    const hubIdx = indices[0];
-    for (let k = 1; k < indices.length; k++) {
-      await syncPair(sessions[hubIdx], sessions[indices[k]]);
-    }
+    for (const index of indices) await sessions[index].sync();
   }
   // Wait for every peer's materializer to settle cleanly.
   await Promise.all(sessions.map(s => s.query('hubAudit', null)));
 }
 
+/**
+ * One private Hub page log: the owner's laptop and phone, a teammate, two agent machines (agent
+ * accounts, so their devices hold the `agent` capability) and, later, cold devices that join.
+ */
 async function createCluster(t) {
-  const devLaptop = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const devPhone = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const devTeammate = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const devMachineA = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const devMachineB = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const devCold = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const devCold2 = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-
-  const memberEntry = (dev, extra = {}) => ({
-    publicKey: dev.identity.publicKey,
-    wrapKey: dev.wrapKey.publicKey,
-    reader: true,
-    writer: true,
-    ...extra,
-  });
-
-  const created = await p.createLogGenesis({
-    creator: memberEntry(devLaptop, { administrator: true, publisher: true }),
-    members: [
-      memberEntry(devPhone, { administrator: true }),
-      memberEntry(devTeammate),
-      memberEntry(devMachineA, { subject: 'agent' }),
-      memberEntry(devMachineB, { subject: 'agent' }),
-      memberEntry(devCold),
-      memberEntry(devCold2),
-    ],
-    privateLog: true,
-    imports: projectHubImports,
-    topics: projectHubTopics,
-  });
-
-  const open = dev => p.createApplicationSession({
-    device: dev,
-    definition,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key]]),
-  });
-
-  const laptop = await open(devLaptop);
-  const phone = await open(devPhone);
-  const teammate = await open(devTeammate);
-  const machineA = await open(devMachineA);
-  const machineB = await open(devMachineB);
-
-  const openSessions = [laptop, phone, teammate, machineA, machineB];
-  t.after(async () => {
-    await Promise.allSettled(openSessions.map(s => s.close()));
-  });
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const open = async account => pageClient(await host.open({ account, imports: projectHubImports, topics: projectHubTopics, definition, sql: true }), definition);
+  const laptop = await open('acct:owner');
+  const phone = await open('acct:owner');
+  const teammate = await open('acct:teammate');
+  const machineA = await open('agent:machine-a');
+  const machineB = await open('agent:machine-b');
+  // The laptop seals the page key to every device that joined
+  await host.syncAll();
 
   const openCold = async (which = 1) => {
-    const s = await open(which === 2 ? devCold2 : devCold);
-    openSessions.push(s);
-    return s;
+    const cold = await open(`acct:cold-${which}`);
+    await laptop.sync();
+    await cold.sync();
+    return cold;
   };
 
   return {
-    created,
-    open,
     openCold,
     peers: { laptop, phone, teammate, machineA, machineB },
-    keys: {
-      laptop: devLaptop.identity.publicKey,
-      phone: devPhone.identity.publicKey,
-      teammate: devTeammate.identity.publicKey,
-      machineA: devMachineA.identity.publicKey,
-      machineB: devMachineB.identity.publicKey,
-    },
+    keys: Object.fromEntries(Object.entries({ laptop, phone, teammate, machineA, machineB }).map(([name, session]) => [name, session.identity.publicKey])),
   };
 }
 
@@ -465,22 +381,10 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
 // and their SQL/FTS commits. The budget permits its measured ~203-second run;
 // operation fuel and the exact population/eviction assertions remain below.
 test('busy-codebase scale flood: 64 worktrees, 30 large plans, 80 sessions & 1560 events stay within fuel, size & FTS5 invariants', { timeout: 300_000 }, async t => {
-  const dev = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await p.createLogGenesis({
-    creator: { publicKey: dev.identity.publicKey, wrapKey: dev.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-    members: [],
-    privateLog: true,
-    imports: projectHubImports,
-    topics: projectHubTopics,
-  });
-  const session = await p.createApplicationSession({
-    device: dev,
-    definition,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key]]),
-  });
-  t.after(() => session.close());
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const session = pageClient(await host.open({ imports: projectHubImports, topics: projectHubTopics, definition, sql: true }), definition);
+  const dev = { identity: session.identity };
   const hub = createProjectHub(session);
 
   // 1. Dense 64-worktree batch sync + unchanged no-op re-sync + prune back to 40.
