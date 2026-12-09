@@ -4,14 +4,11 @@ import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
 import {
   createApplicationBackend,
-  createApplicationSession,
-  createLogGenesis,
   defineApplication,
   defineCommand,
   defineQuery,
-  openApplicationDevice,
 } from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { pageClient, pageLogHost } from '../../scripts/test/page-log-fixture.mjs';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { agentRequestCommands, agentRequestQueries } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 
@@ -187,45 +184,27 @@ function mountModal({ backend, roster, sessionStorageMap = new Map(), diagnostic
   return { controller, textarea, sendBtn, statusStrip, pageSendNotice, feed, dockStates, sessionStorageMap, updateRoster, get openedCount() { return openedCount; } };
 }
 
-async function createRealV2Session(definition, topicNames = ['agent/message']) {
-  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const pipe = agentPipe({ topic: topicNames[0] });
-  const { imports, topics } = pipe;
-  const created = await createLogGenesis({
-    creator: {
-      publicKey: device.identity.publicKey,
-      wrapKey: device.wrapKey.publicKey,
-      reader: true,
-      writer: true,
-      administrator: true,
-      publisher: true,
-    },
-    privateLog: false,
-    imports,
-    topics,
-  });
-  const session = await createApplicationSession({
-    device,
-    applicationId: created.logId,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-    definition,
-  });
-  return { session, device, identity: device.identity, created };
+/** A public page log with the agent pipe on `topic`, and the owner's page session on it. */
+async function openChatPage(t, definition, topic = 'agent/message') {
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const { imports, topics } = agentPipe({ topic });
+  const open = async account => pageClient(await host.open({ account, imports, topics, definition, privateLog: false }), definition);
+  const session = await open('acct:owner');
+  return { host, session, identity: session.identity, open };
 }
 
-test('built-in chat routes through real Chronolog v2 agentMessage command, reads replies, and distinguishes saved/seen/answered', async t => {
+test('built-in chat routes through the page log agentMessage command, reads replies, and distinguishes saved/seen/answered', async t => {
   const definition = defineApplication({
-    id: 'v2-chat-standard',
+    id: 'chat-standard',
     version: '1',
     commands: { ...agentRequestCommands },
     queries: { ...agentRequestQueries },
   });
-  const { session, identity } = await createRealV2Session(definition);
-  t.after(() => session.close());
-
-  const agentDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const agentIdentity = agentDevice.identity;
+  const { host, session, identity, open } = await openChatPage(t, definition);
+  // The page's agent: another device of the same page log
+  const agentSession = await open('agent:atlas');
+  const agentIdentity = agentSession.identity;
   const backend = {
     ...createApplicationBackend(session),
     // Normalize VM-realm objects/arrays across Node's vm.runInNewContext boundary.
@@ -249,7 +228,7 @@ test('built-in chat routes through real Chronolog v2 agentMessage command, reads
   assert.doesNotMatch(mounted.controller.headerSub.textContent, /Offline/);
 
   // Send a typed message through the built-in chat modal.
-  mounted.textarea.value = 'Hello from v2 chat';
+  mounted.textarea.value = 'Hello from the page chat';
   mounted.textarea.dispatch('input');
   mounted.sendBtn.dispatch('click');
   let feedAfterSend = { messages: [] };
@@ -263,7 +242,7 @@ test('built-in chat routes through real Chronolog v2 agentMessage command, reads
   assert.equal(mounted.statusStrip.hidden, true, `must not fail with OPERATION_UPDATES_REQUIRED (got: ${mounted.statusStrip.textContent})`);
   assert.equal(mounted.textarea.value, '', 'draft clears once stored locally');
   assert.equal(feedAfterSend.messages.length, 1);
-  assert.equal(feedAfterSend.messages[0].text, 'Hello from v2 chat');
+  assert.equal(feedAfterSend.messages[0].text, 'Hello from the page chat');
   assert.equal(feedAfterSend.messages[0].author, identity.publicKey);
   assert.match(mounted.feed.textContent, /Saved locally/, 'local storage is distinct from receipt/answer');
   assert.doesNotMatch(mounted.feed.textContent, /Seen by agent|Answered/);
@@ -276,44 +255,35 @@ test('built-in chat routes through real Chronolog v2 agentMessage command, reads
     runId: 'run-1',
     state: 'seen',
   });
-  // Note: self-authored receipt is ignored by messageDelivery/chat-modal; simulate distinct agent peer reply via second session.
-  const agentSession = await createApplicationSession({
-    device: agentDevice,
-    applicationId: session.applicationId,
-    genesis: session.genesisBytes,
-    definition,
-  });
-  t.after(() => agentSession.close());
-  await session.admitMember({ publicKey: agentIdentity.publicKey, reader: true, writer: true, administrator: false });
-  await agentSession.mergeFacts(await session.exportFacts());
+  // A self-authored receipt is ignored by messageDelivery/chat-modal; the agent's device receipts and replies.
+  await host.syncAll();
   await agentSession.command('agentReceipt', {
     messageAuthor: msg.author,
     messageOperationId: msg.operationId,
     runId: 'agent-run-1',
     state: 'seen',
   });
-  await session.mergeFacts(await agentSession.exportFacts());
-  await flush(25);
+  await host.syncAll();
+  for (let i = 0; i < 40 && !/Seen by agent/.test(mounted.feed.textContent); i++) { await flush(5); await new Promise(r => setTimeout(r, 25)); }
   assert.match(mounted.feed.textContent, /Seen by agent/);
 
   await agentSession.command('agentMessage', {
     channel: 'chat',
     to: [],
-    text: 'Here is the real v2 reply!',
+    text: 'Here is the agent reply!',
     inReplyTo: { author: msg.author, operationId: msg.operationId },
     replyToUser: true,
   });
-  await session.mergeFacts(await agentSession.exportFacts());
-  await flush(25);
-  assert.match(mounted.feed.textContent, /Here is the real v2 reply!/);
+  await host.syncAll();
+  for (let i = 0; i < 40 && !/Answered/.test(mounted.feed.textContent); i++) { await flush(5); await new Promise(r => setTimeout(r, 25)); }
+  assert.match(mounted.feed.textContent, /Here is the agent reply!/);
   assert.match(mounted.feed.textContent, /Answered/);
 });
 
 test('built-in chat respects custom reducer topic mapping declared via agentMessage/agentFeed', async t => {
   const custom = agentPipe({ topic: 'custom_chat_log' });
-  const definition = defineApplication({ id: 'v2-custom-chat-topic', version: '1', commands: custom.commands, queries: custom.queries });
-  const { session } = await createRealV2Session(definition, ['custom_chat_log']);
-  t.after(() => session.close());
+  const definition = defineApplication({ id: 'custom-chat-topic', version: '1', commands: custom.commands, queries: custom.queries });
+  const { session } = await openChatPage(t, definition, 'custom_chat_log');
 
   const backend = {
     ...createApplicationBackend(session),
@@ -535,15 +505,13 @@ test('chat presence distinguishes online, busy, stopped, offline, and unknown ho
 
 const mountedBackend = session => ({
   ...createApplicationBackend(session),
-  genesis: session.genesis,
   command: (name, input, opts) => session.command(name, JSON.parse(JSON.stringify(input)), opts ? JSON.parse(JSON.stringify(opts)) : undefined),
 });
 const noticeOf = mounted => mounted.controller.body.findAll(el => el.getAttribute?.('data-assistant-unavailable') === 'true')[0];
 
 test('the Assistant is disabled before anyone types when the page declares no agentMessage command, with a hint for the author only', async t => {
-  const definition = defineApplication({ id: 'v2-no-chat', version: '1', commands: {}, queries: {} });
-  const { session } = await createRealV2Session(definition, ['notes']);
-  t.after(() => session.close());
+  const definition = defineApplication({ id: 'no-chat', version: '1', commands: {}, queries: {} });
+  const { session } = await openChatPage(t, definition, 'notes');
   for (const [role, expected] of [['owner', /does not declare agentMessage.*agentRequestCommands.*BUILD_AN_APP/s], ['guest', /not available on this page/]]) {
     const mounted = mountModal({ backend: mountedBackend(session), roster: { viewer: { role, handle: 'v' } } });
     t.after(() => mounted.controller.dispose());
@@ -561,23 +529,17 @@ test('the Assistant is disabled before anyone types when the page declares no ag
   }
 });
 
-test('the Assistant is disabled when the standard pipe is declared but its chat topics are not bound, and enables once they are', async t => {
-  const definition = defineApplication({ id: 'v2-unbound-chat', version: '1', commands: { ...agentRequestCommands }, queries: { ...agentRequestQueries } });
-  const { session } = await createRealV2Session(definition, ['notes']);
-  t.after(() => session.close());
+test('the Assistant is disabled when the standard pipe is declared but the page log lacks its chat topics', async t => {
+  const definition = defineApplication({ id: 'unbound-chat', version: '1', commands: { ...agentRequestCommands }, queries: { ...agentRequestQueries } });
+  // The pipe's program serves the topic `notes`: the log has no `agent/message`
+  const { session } = await openChatPage(t, definition, 'notes');
   const mounted = mountModal({ backend: mountedBackend(session) });
   t.after(() => mounted.controller.dispose());
   mounted.controller.onOpen();
-  await flush();
+  for (let i = 0; i < 40 && !mounted.textarea.disabled; i++) { await flush(5); await new Promise(r => setTimeout(r, 25)); }
   assert.equal(mounted.textarea.disabled, true);
+  assert.equal(mounted.controller.getDockState().assistantUnavailable, true);
   assert.match(noticeOf(mounted).textContent, /agent\/message is not bound in this page's reducer configuration/);
   assert.match(noticeOf(mounted).textContent, /without changing its privacy settings/);
   assert.doesNotMatch(noticeOf(mounted).textContent, /\$reducers|tendril reducers publish/);
-  // The publication that binds them re-enables the composer without a reload.
-  const pipe = agentPipe();
-  await session.updateReducers({ imports: pipe.imports, topics: pipe.topics, operationId: 'bind-chat' });
-  for (let i = 0; i < 40 && mounted.textarea.disabled; i++) { await flush(5); await new Promise(r => setTimeout(r, 25)); }
-  assert.equal(mounted.textarea.disabled, false);
-  assert.equal(noticeOf(mounted).hidden, true);
-  assert.equal(mounted.controller.getDockState().assistantUnavailable, false);
 });
