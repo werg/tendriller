@@ -5,12 +5,11 @@ import { interfaceOf } from '@tendriller/core/log-page';
  * State the page's application definition (its commands and queries) to the host for hosted MCP
  * (`/log/definition`, needs the agent's `host:manage` scope). The page log itself (its genesis,
  * key groups and topic bindings) is created when the agent first opens it (`initializePageData`).
- * `executionProfile`, `admissionSchedule` and `seals` are retained beside the configuration only
- * so a retry with different genesis choices is refused.
+ * `admissionSchedule` and `seals` are retained beside the configuration only so a retry with
+ * different genesis choices is refused.
  */
-export async function prepareHost(context, { definition, executionProfile = 'chronolog-v2', admissionSchedule, seals } = {}) {
+export async function prepareHost(context, { definition, admissionSchedule, seals } = {}) {
   const configuration = {
-    executionProfile,
     publisherKeys: [context.signer.publicKey],
     tools: describeApplication(definition),
   };
@@ -21,8 +20,9 @@ export async function prepareHost(context, { definition, executionProfile = 'chr
     ...(admissionSchedule === undefined ? {} : { admissionSchedule }),
     ...(seals === undefined ? {} : { seals }),
   };
-  const previous = await context.readPrivate('host-configuration.json', true);
-  if (previous && JSON.stringify(previous) !== JSON.stringify(retained)) {
+  // A configuration saved before pages ran on the page log also names its execution profile
+  const { executionProfile: _profile, ...previous } = await context.readPrivate('host-configuration.json', true) ?? {};
+  if (Object.keys(previous).length && JSON.stringify(previous) !== JSON.stringify(retained)) {
     throw Error('Retained preparation differs. Preserve the original workspace signer, application description and genesis choices.');
   }
   await context.savePrivate('host-configuration.json', retained);

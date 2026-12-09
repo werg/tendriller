@@ -677,8 +677,7 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
     import(pathToFileURL(domainScript).href),
   ]);
   const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, minClientVersion, fuel, paranoid, consensus, executionEnvironment, interpretation } = genesis;
-  const executionProfile = domain.executionProfile ?? 'chronolog-v2-sqlite';
-  const prepared = await prepareHost(page, { definition: domain.definition, executionProfile, admissionSchedule, seals });
+  const prepared = await prepareHost(page, { definition: domain.definition, admissionSchedule, seals });
   const resolvedConsensus = consensus ?? domain.consensus;
   const resolvedExecutionEnvironment = executionEnvironment ?? domain.executionEnvironment;
   const resolvedInterpretation = interpretation ?? domain.interpretation;
