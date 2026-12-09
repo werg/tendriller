@@ -1,31 +1,14 @@
-import type { ApplicationSession, ApplicationSessionOwner, ApplicationOwnerOptions, ApplicationOwnerExtensions } from '@chronolog/peer-session';
+import type { TabWorkerOwnedSession, TabWorkerOwnerHandle } from '@chronolog/peer-session/worker';
 import type { WebRtcOptions, WorkerWebRtcConnection } from '@chronolog/peer-session/webrtc';
-
-/** A status value the owner publishes as the session's `history` status extension. */
-export interface HistoryTracker {
-  readonly value: unknown;
-  subscribe?(listener: (value: unknown) => void): () => void;
-}
 
 export interface BrowserOwnerConfiguration {
   profileId: string;
+  /** Open the page's log application session (`openLogPage`) and what the Worker serves beside it. */
   openSession: (options: {
     signal: AbortSignal;
-    /** False when another tab of this profile owns the network at boot. */
-    initialNetworkActive: boolean;
     openDirectConnection: (options: Omit<WebRtcOptions, 'createPeerConnection'>) => Promise<WorkerWebRtcConnection>;
-  }) => Promise<{
-    session: ApplicationSession;
-    close?: () => Promise<void>;
-    extensions?: ApplicationOwnerExtensions;
-    setNetworkActive?: (active: boolean) => void;
-    /** Runs after the Worker wakes (network change, tab resume), after a store resync started. */
-    onWake?: () => void | Promise<void>;
-    /** Published as the `history` status extension (`session.status.extensions.history` in the tab); a change is a status notice. */
-    history?: HistoryTracker;
-  }>;
+  }) => Promise<TabWorkerOwnedSession>;
   createIdentity?: (options: { signal: AbortSignal }) => Promise<string>;
-  ownerOptions?: ApplicationOwnerOptions;
 }
 
 export interface BrowserOwnerScope extends EventTarget {
@@ -37,11 +20,8 @@ export interface BrowserOwnerScope extends EventTarget {
 export declare function serveBrowserOwner(options: (BrowserOwnerConfiguration | {
   load: (options: { signal: AbortSignal; configuration: unknown }) => BrowserOwnerConfiguration | Promise<BrowserOwnerConfiguration>;
 }) & { scope?: BrowserOwnerScope }): {
-  readonly owner: ApplicationSessionOwner | undefined;
-  /** Resync from the shared store and run the session's wake hooks. */
+  readonly owner: TabWorkerOwnerHandle['owner'];
+  /** Resync from the shared store and run the session's `onWake`. */
   wake(): void;
   close(): Promise<void>;
 };
-
-/** Publish `history` as the session's `history` status extension until the returned function runs (which removes it). */
-export declare function publishHistory(session: ApplicationSession, history?: HistoryTracker): () => void;

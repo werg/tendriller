@@ -2,7 +2,8 @@
 // "who can see this" label.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeGroupDeclaration, declaredGroups, partitionGroupReducers } from '../../session/groups.mjs';
+import { normalizeGroupDeclaration, declaredGroups } from '../../session/log-groups.mjs';
+import { partitionGroupReducers } from '../../session/groups.mjs';
 import { visibilityLabel, visibilityTarget } from '../../docs/tutorial/shared/helpers/visibility.mjs';
 
 const names = { acct_owner: 'Alice', acct_reader: 'Bob' };

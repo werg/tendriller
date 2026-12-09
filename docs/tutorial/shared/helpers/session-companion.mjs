@@ -495,7 +495,7 @@ const operation = name => `${name}-${globalThis.crypto.randomUUID()}`;
 
 /**
  * The agent-side API over any session that runs this domain: an attached page session
- * (`tendril` attach, `attachPage`) or an `ApplicationSession`. Every call signs one
+ * (`tendril` attach, `attachPage`) or a native page session (`openNativePage`). Every call signs one
  * operation with a fresh operation ID and resolves once it is stored locally.
  * `metrics.push` batches points and writes at most one operation per `flushMs`.
  */

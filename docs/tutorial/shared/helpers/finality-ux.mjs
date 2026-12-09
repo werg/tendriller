@@ -1,28 +1,5 @@
-// Calm Pending -> Confirmed -> Needs Attention settlement & conflict inbox helpers.
-
-const SETTLEMENT_LABELS = Object.freeze({
-  local: Object.freeze({ label: 'Saved locally', tone: 'neutral', settled: false }),
-  synced: Object.freeze({ label: 'Pending confirmation', tone: 'pending', settled: false }),
-  finalized: Object.freeze({ label: 'Confirmed', tone: 'confirmed', settled: true }),
-  excluded: Object.freeze({ label: 'Needs attention', tone: 'warning', settled: false }),
-  equivocated: Object.freeze({ label: 'Witness conflict detected', tone: 'danger', settled: false }),
-});
-
-/**
- * Translate a Chronolog operation's finality status into calm, jargon-free UI copy.
- * Works identically on both Node ApplicationSession and browser WorkerApplicationSession.
- */
-export async function describeOpSettlement(session, opId) {
-  const status = await session.admission.opStatus(opId);
-  const meta = SETTLEMENT_LABELS[status] ?? SETTLEMENT_LABELS.local;
-  const admStatus = await session.admission?.status?.();
-  const proofs = Array.isArray(admStatus?.equivocations) ? admStatus.equivocations : [];
-  return {
-    status,
-    ...meta,
-    equivocationCount: proofs.length,
-  };
-}
+// Conflict inbox helpers over a `chronolog/sql` topic. Whether a write is settled is
+// `(await op.inspect()).finalized` on the page log.
 
 /**
  * List unresolved assumption/precondition conflicts recorded in a chronolog/sql topic.

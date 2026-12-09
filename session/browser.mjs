@@ -40,17 +40,11 @@ const WIPE_ATTEMPTS = 8, WIPE_RETRY_MS = 25;
  * device that already holds the page opens from its local copy without the host at all.
  * Permanent causes (sign-in, removal, missing page, local storage) reject at once.
  */
-/**
- * Attach a client-side `ApplicationDefinition` (commands + queries) onto a browser
- * `WorkerApplicationSession` so a generic public Worker (`servePageWorker({ sqliteWasmUrl })`)
- * never needs to bundle private `domain.mjs` code, schemas, or command names.
- */
-export { bindApplicationSession };
-
 export async function openBrowserOwner(options) {
   // Two-layer encrypted private pages already opened and synced the generic Worker in
   // the boot shell; hand that live attachment directly to the decrypted app with zero
-  // second Worker boot or WASM recompile, binding the app's decrypted `definition` here.
+  // second Worker boot or WASM recompile, binding the app's decrypted `definition` here
+  // (`bindApplicationSession` routes its commands and queries onto the log session's topics).
   const priv = globalThis.__TENDRIL_PRIVATE__;
   if (typeof priv?.takeOwner === 'function') {
     const handed = priv.takeOwner(options);

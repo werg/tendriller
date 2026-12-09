@@ -1,4 +1,4 @@
-import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
+import type { BrowserPageSession } from './browser.d.mts';
 import type { ForkSeed } from './log-forks.mjs';
 
 export interface BrowserForkRequest {
@@ -22,7 +22,7 @@ export interface BrowserForkConfiguration {
   readonly forkReceiverPresent?: boolean;
 }
 export declare function createBrowserPageForkProvider(options: {
-  readonly session: WorkerApplicationSession;
+  readonly session: BrowserPageSession;
   readonly configuration: BrowserForkConfiguration;
   readonly fetch?: typeof fetch;
   readonly openWindow?: typeof window.open;

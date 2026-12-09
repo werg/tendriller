@@ -1,6 +1,6 @@
 // Signed browser page: it opens its own retained identity/keys/storage and never requires the native participant.
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createLiveView, createApplicationBackend } from '@chronolog/peer-session';
+import { createLiveView, createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from './support/browser-profile.mjs';
 import { mountDevices } from './support/devices-view.mjs';
 import { enableHostedMcp } from './support/hosted-mcp.mjs';
