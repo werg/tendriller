@@ -19,7 +19,7 @@ export const SOURCE_TREE_MEDIA_TYPE = 'application/vnd.chronolog.source-tree+jso
 export const PAGE_MANIFEST_FILE = 'tendril.json';
 export const PAGE_MANIFEST_FORMAT = 'tendriller-page/v1';
 /** The reducer's per-operation commit bound; longer pushes are split into storing chunks. */
-export const MAX_COMMITS_PER_PUSH = 256;
+export const MAX_COMMITS_PER_PUSH = 64;
 export const MAX_SOURCE_PAGE = 256;
 /** The program a page log binds its `source` topic to. */
 export const SOURCE_BINDING = Object.freeze({ module: 'chronolog/source', export: 'sourceRepo' });
