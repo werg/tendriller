@@ -1,11 +1,11 @@
 // SQLite storage for the Tendril Durable Object (PROTOCOL section 3).
 
 /**
- * Persistent host storage identity, independent of runtime and application releases. Adding or
- * changing a table bumps it (a fresh Durable Object namespace); dropping a table the release no
- * longer reads keeps it: storage made by the revision keeps the unused table, which nothing reads.
+ * Persistent host storage identity, independent of runtime and application releases. Any schema
+ * change bumps it, and a release with a new revision deploys to a fresh Durable Object namespace
+ * (`docs/OPERATIONS.md`). Storage of any other revision is rejected, never read or converted.
  */
-export const STORAGE_SCHEMA_REVISION = 20;
+export const STORAGE_SCHEMA_REVISION = 21;
 
 export class StorageSchemaError extends Error {
   readonly code = 'storage_schema_mismatch';
@@ -39,9 +39,6 @@ CREATE TABLE IF NOT EXISTS stored_files (hash TEXT PRIMARY KEY, size INTEGER NOT
 CREATE TABLE IF NOT EXISTS trusted_versions (account_id TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY (account_id, version));
 CREATE TABLE IF NOT EXISTS page_sessions (hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, role TEXT NOT NULL,
   expires_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS device_pairings (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS device_pairings_account ON device_pairings (account_id, created_at);
 CREATE TABLE IF NOT EXISTS visitor_signals (kind TEXT NOT NULL, value_hash TEXT NOT NULL,
   first_seen INTEGER NOT NULL, PRIMARY KEY (kind, value_hash));
 CREATE INDEX IF NOT EXISTS visitor_signals_time ON visitor_signals (kind, first_seen);
