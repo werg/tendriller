@@ -12,22 +12,21 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { declaredGroups, groupedTopics } from '@tendriller/core/log-groups';
 import { PAGE_MANIFEST_FILE, pageSource } from './templates.mjs';
 
 const failure = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
 
-async function groupsModule() {
-  return import('@tendriller/core/groups');
-}
-
-/** The page's declared groups (`{ [label]: declaration }`), its domain topic bindings and module sources. */
+/**
+ * The page's declared groups (`{ [label]: declaration }`), the domain's bindings of their topics,
+ * its module sources and the topics no group holds (`defaultTopics`).
+ */
 export async function pageGroupDeclarations(root, slug) {
   const source = await pageSource(root, slug);
   const manifestPath = join(source.directory, PAGE_MANIFEST_FILE);
   // A declarative page's tendril.json, its template's tendril.json, or the template.json of an instance.
   const manifest = source.manifest ?? (existsSync(manifestPath) ? JSON.parse(await readFile(manifestPath, 'utf8')) : null) ??
     (source.template?.manifest?.groups ? { groups: source.template.manifest.groups } : null);
-  const { declaredGroups, partitionGroupReducers } = await groupsModule();
   const groups = declaredGroups(manifest);
   if (!Object.keys(groups).length) return { groups, bindings: {}, imports: {} };
   const domainPath = join(source.directory, 'domain.mjs');
@@ -41,9 +40,9 @@ export async function pageGroupDeclarations(root, slug) {
       bindings[topic] = binding;
     }
   }
-  const imports = domain.imports ?? {};
-  const partition = await partitionGroupReducers({ imports, topics: domain.topics, groups });
-  return { groups, bindings, imports, ...partition };
+  const grouped = groupedTopics(groups);
+  const defaultTopics = Object.fromEntries(Object.entries(domain.topics ?? {}).filter(([topic]) => !grouped.has(topic)));
+  return { groups, bindings, imports: domain.imports ?? {}, defaultTopics };
 }
 
 /**
@@ -53,7 +52,7 @@ export async function pageGroupDeclarations(root, slug) {
 export async function reconcilePageGroups(session, declared, { apply = false } = {}) {
   const results = [];
   for (const decl of Object.values(declared.groups)) {
-    results.push(await session.extensions.call('groups.declare', [decl, { ...declared.groupReducers?.[decl.label], apply }]));
+    results.push(await session.extensions.call('groups.declare', [decl, { apply }]));
   }
   return results;
 }

@@ -1,9 +1,7 @@
-// Declared key groups: labels, person/role members, reducer partitioning and the
-// "who can see this" label.
+// Declared key groups: labels, person/role members and the "who can see this" label.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeGroupDeclaration, declaredGroups } from '../../session/log-groups.mjs';
-import { partitionGroupReducers } from '../../session/groups.mjs';
 import { visibilityLabel, visibilityTarget } from '../../docs/tutorial/shared/helpers/visibility.mjs';
 
 const names = { acct_owner: 'Alice', acct_reader: 'Bob' };
@@ -32,26 +30,6 @@ test('visibility labels name people, never hidden members', () => {
   assert.equal(visibilityLabel({ canRead: false, everyone: false, members: [] }), 'Not shared with you');
   assert.equal(visibilityLabel({ canRead: true, everyone: true, members: [me] }), 'Everyone on this page');
   assert.deepEqual(visibilityTarget({ format: 'chronolog-group-box/v1', registry: '$keys', group: 'e'.repeat(64) }), { group: 'e'.repeat(64) });
-});
-
-test('declared groups receive just their reducer imports, including dependencies shared with default topics', async () => {
-  const groups = declaredGroups({ groups: {
-    journal: { members: ['owner'], topics: ['journal'] },
-    stats: { members: ['owner'], topics: ['stats'] },
-  } });
-  const imports = {
-    'app/shared': 'export const value = true;',
-    'app/dependency': 'export const privateSchema = 1;',
-    'app/public': 'import { value } from "app/shared"; export default { query() { return value; } };',
-    'app/journal': 'import { value } from "app/shared"; import { privateSchema } from "app/dependency"; export default { query() { return value ? privateSchema : null; } };',
-    'app/stats': 'export default { query() { return 7; } };',
-  };
-  const topics = { shared: { module: 'app/public' }, journal: { module: 'app/journal' }, stats: { module: 'app/stats' } };
-  const split = await partitionGroupReducers({ imports, topics, groups });
-  assert.deepEqual(split.defaultTopics, { shared: topics.shared });
-  assert.deepEqual(Object.keys(split.defaultImports).sort(), ['app/public', 'app/shared']);
-  assert.deepEqual(Object.keys(split.groupReducers.journal.imports), ['app/dependency', 'app/journal', 'app/shared']);
-  assert.deepEqual(Object.keys(split.groupReducers.stats.imports), ['app/stats']);
 });
 
 test('shipped knowledge template declares the owner-only personal group (agents: false)', async () => {
