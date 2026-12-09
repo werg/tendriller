@@ -1,0 +1,374 @@
+#!/usr/bin/env node
+// Home and team-roster scale bench: what a membership change, a page open and a trusted contact's
+// listing cost at 10x more members, pages and Homes.
+//
+// Session side (in process, Chronolog's log service in memory; every host call counted):
+//   - home-publish: Home's list of N people changes by one person. Entries Home publishes, bytes
+//     sent, and what a following page reads and writes to move to the new cut (or reads when its cut
+//     is current, as every open does).
+//   - home-roster: building Home's roster (`homeRoster`) and its grants with N people on Home.
+//   - page-open: a page that follows Home and its team's roster, with central access and Home's
+//     keyring, opened again on the same device (warm): host requests by route.
+//   - guardians: a trusted contact's status with K guarded Homes and no recovery request: host requests.
+// Server side (`server/test/bench/home-scale.bench.ts` under workerd, unless --no-server):
+//   - roster: one member leaves a team of N members whose roster M pages follow: Durable Object
+//     requests, D1 statements and signature checks of the announce, the scheduled sweep, and the
+//     page owner's `log/page` answer.
+//   - delivery: the host's central keyring seals page keys to N members (cold, nothing missing,
+//     one newcomer): Log Service calls, lockboxes sealed, signature checks.
+//
+// Counters are deterministic; each budget is an absolute ceiling or a ratio between N and 10N, so
+// the gate holds on a loaded machine. Wall times are reported, and gated only under generous bounds.
+//
+//   node scripts/bench/home-scale.mjs [--assert] [--out FILE] [--no-server] [--quick]
+import { spawnSync } from 'node:child_process';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { bytesToHex } from '@chronolog/peer-session';
+import {
+  LogApplicationSession,
+  LogService,
+  LogSession,
+  MemoryBytesStore,
+  createLog,
+  createLogIdentity,
+  createLogServiceHandler,
+  encodeLogWire,
+  generateEpochKey,
+  groupEpoch,
+} from '@chronolog/peer-session/log-service';
+import { openLogPage } from '../../session/log-page.mjs';
+import { followHomeDelegation, homeDelegationGrants, watchHomeDelegation } from '../../session/log-home-delegation.mjs';
+import { homeRoster } from '../../session/log-home.mjs';
+import { homeGuardianExtensions } from '../../session/log-home-guardians.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const { values } = parseArgs({
+  options: {
+    assert: { type: 'boolean', default: false },
+    out: { type: 'string' },
+    server: { type: 'boolean', default: true },
+    quick: { type: 'boolean', default: false },
+  },
+  allowNegative: true,
+});
+
+/** A log service whose every call is counted, with the wire bytes of its arguments and answers. */
+function countedService(label = 'service') {
+  const service = new LogService({ identity: createLogIdentity({ accountId: label }), store: new MemoryBytesStore() });
+  const calls = {};
+  const api = new Proxy(service, {
+    get(target, prop) {
+      const value = target[prop];
+      if (typeof value !== 'function' || typeof prop !== 'string') return value;
+      return async (...args) => {
+        const out = await value.apply(target, args);
+        const c = (calls[prop] ??= { n: 0, sent: 0, received: 0 });
+        c.n += 1;
+        c.sent += encodeLogWire(args).length;
+        c.received += out === undefined ? 0 : encodeLogWire(out).length;
+        return out;
+      };
+    },
+  });
+  return { service, api, calls, reset: () => { for (const k of Object.keys(calls)) delete calls[k]; } };
+}
+
+const total = (calls, key) => Object.values(calls).reduce((n, c) => n + c[key], 0);
+const ids = n => Array.from({ length: n }, (_, i) => `acct${String(i).padStart(6, '0')}`);
+
+/** A log on `service` with one public domain whose owner may bind (a Home, a page): its owner's application session. */
+async function ownedLog(service, { accountId = 'acct:owner', domain = 'home' } = {}) {
+  const owner = createLogIdentity({ accountId });
+  const genesis = await createLog(service, {
+    creator: owner, domains: [{ domain, label: 'public', isDefaultDomain: true, topics: [domain], order: 'arrival' }],
+    admissionPreset: 'attestedAdmission', defaultSelfAdmitRole: 'writer',
+  });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+  await app.sync();
+  return { app, owner };
+}
+
+// --- home-publish: one person more and one fewer on a Home of N people ---
+
+async function homePublish(n) {
+  const home = countedService('home');
+  const { app: homeApp } = await ownedLog(home.api);
+  let grants = ids(n).map((accountId, i) => ({ accountId, role: i % 7 === 0 ? 'admin' : 'writer' }));
+  const watch = watchHomeDelegation(homeApp, () => grants, { delayMs: 3_600_000 });
+  await watch.flush();
+  // A page that follows Home (imports its view, delegates to it)
+  const page = countedService('page');
+  const { app: pageApp } = await ownedLog(page.api, { domain: 'notes' });
+  await pageApp.importView({ alias: 'home', sourceHost: home.api, sourceLogId: homeApp.logId, viewName: 'delegation' });
+  await pageApp.setDelegation('home', 'admin');
+
+  grants = [...grants.slice(1), { accountId: 'acct:newcomer', role: 'writer' }].sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
+  home.reset();
+  const t0 = performance.now();
+  await watch.flush();
+  const publishMs = performance.now() - t0;
+  const publish = { ...structuredClone(home.calls) };
+  home.reset();
+  page.reset();
+  const t1 = performance.now();
+  const moved = await followHomeDelegation(pageApp, home.api);
+  const followMs = performance.now() - t1;
+  const follow = { source: structuredClone(home.calls), page: structuredClone(page.calls) };
+  home.reset();
+  const current = await followHomeDelegation(pageApp, home.api);
+  const idle = structuredClone(home.calls);
+  const imported = pageApp.delegations().find(d => d.alias === 'home');
+  watch.stop();
+  await homeApp.close();
+  await pageApp.close();
+  return {
+    n,
+    publish: { calls: publish, bytesSent: total(publish, 'sent'), bytesReceived: total(publish, 'received'), ms: Math.round(publishMs) },
+    follow: { moved: moved?.moved === true, grants: imported?.grants.length ?? 0, bytesRead: total(follow.source, 'received'), factBytes: follow.page.submitAuthorityFact?.sent ?? 0, facts: follow.page.submitAuthorityFact?.n ?? 0, ms: Math.round(followMs) },
+    current: { moved: current?.moved === true, bytesRead: total(idle, 'received'), calls: Object.values(idle).reduce((a, c) => a + c.n, 0) },
+  };
+}
+
+// --- home-roster: Home's roster and grants with N people holding a Home device ---
+
+async function homeRosterCost(n) {
+  const { service } = countedService('home');
+  const { app } = await ownedLog(service);
+  const people = ids(n);
+  for (let i = 0; i < people.length; i += 40) {
+    const res = await app.session.submitAuthority(people.slice(i, i + 40).flatMap(accountId => [
+      { relation: 'admit', principalHex: createLogIdentity().publicKeyHex, role: 'writer', accountId },
+    ]));
+    if (!res.ok) throw new Error(`admit refused: ${res.code}`);
+  }
+  await app.sync();
+  const runs = [];
+  let grants = [];
+  for (let i = 0; i < 5; i++) {
+    const t0 = performance.now();
+    grants = homeDelegationGrants(homeRoster(app, {}));
+    runs.push(performance.now() - t0);
+  }
+  await app.close();
+  runs.sort((a, b) => a - b);
+  return { n, grants: grants.length, medianMs: Math.round(runs[2] * 100) / 100 };
+}
+
+// --- page-open: a page that follows Home and its team's roster, opened warm ---
+
+const imports = { 'app/notes': 'export default { reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload.arguments] }; }, query(state) { return state; } };' };
+const topics = { notes: { module: 'app/notes', initialState: [] } };
+
+async function pageOpen() {
+  // Home's log and the team's roster log, on Home's service
+  const home = countedService('home');
+  const { app: homeApp } = await ownedLog(home.api);
+  await homeApp.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'delegation' });
+  const rosterKeyring = createLogIdentity({ accountId: 'host:team-roster' });
+  const rosterLogId = (await createLog(home.api, { creator: rosterKeyring, domains: [{ domain: 'roster', label: 'public', isDefaultDomain: true, topics: ['roster'], order: 'arrival' }], defaultSelfAdmitRole: 'reader' })).logId;
+  const roster = new LogSession({ logId: rosterLogId, identity: rosterKeyring, host: home.api, domains: [] });
+  await roster.bootFromHost();
+  await roster.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'roster', domain: 'roster' });
+
+  // The page's host: its log service, its answers for the owner, and its routes to Home's logs
+  const owner = 'acct:owner';
+  const sequencer = createLogIdentity({ accountId: 'page-sequencer' });
+  const service = new LogService({ identity: sequencer, store: new MemoryBytesStore() });
+  const handler = createLogServiceHandler({ call: (m, a) => service[m](...a) }, { prefix: '/_tendril/log' });
+  const homeRoute = createLogServiceHandler({ call: (m, a) => home.api[m](...a) }, { prefix: '/_tendril/log/home' });
+  const rosterRoute = createLogServiceHandler({ call: (m, a) => home.api[m](...a) }, { prefix: '/_tendril/log/roster' });
+  const central = createLogIdentity({ accountId: 'keyring:central' });
+  const inbox = bytesToHex(createLogIdentity().wrapPublicKey);
+  let logId = null, seal = null, definition = null;
+  const requests = {};
+  const fetch = async (input, init = {}) => {
+    const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
+    const path = new URL(request.url).pathname.replace(/^\/_tendril\/log\/?/u, '') || 'page';
+    requests[path] = (requests[path] ?? 0) + 1;
+    if (path === 'page') {
+      return Response.json({ logId, sequencerPublicKeyHex: sequencer.publicKeyHex, accountId: owner, role: 'owner', agents: [], hosted: [], homeInbox: inbox,
+        homeLogId: homeApp.logId, rosterLogId, centralAccess: { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) },
+        ...(seal ? { homeSeal: { keyring: seal.keyring, inbox: seal.inbox } } : {}),
+        ...(definition ? { definitionDigest: definition } : {}) });
+    }
+    if (path === 'home-seal') return Response.json({ seal: request.method === 'PUT' ? ((seal = await request.json()), null) : seal });
+    // As server/src/log-definition.ts keeps it: the digest of the stated definition's JSON
+    if (path === 'definition') { definition = await digest(JSON.stringify((await request.json()).definition)); return Response.json({ stated: true }); }
+    if (path === 'attest') return Response.json(service.issueJoinAttestation(logId, { deviceHex: (await request.json()).deviceHex, accountId: owner, issuedAtMs: Date.now() }));
+    if (path.startsWith('home/')) return homeRoute(request);
+    if (path.startsWith('roster/')) return rosterRoute(request);
+    const res = await handler(request);
+    if (path === 'openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    return res;
+  };
+  const store = new MemoryBytesStore();
+  const open = () => openLogPage({ base: 'https://page.test/', store, imports, topics, fetch, webSocket: false, syncIntervalMs: 0, definition: { id: 'bench', version: '1', commands: {}, queries: {} } });
+  const first = await open();
+  const following = first.app.delegations().map(d => d.alias).sort();
+  await first.app.close();
+  for (const k of Object.keys(requests)) delete requests[k];
+  const t0 = performance.now();
+  const warm = await open();
+  const ms = performance.now() - t0;
+  await warm.app.close();
+  await homeApp.close();
+  return { following, warm: { requests: { ...requests }, total: Object.values(requests).reduce((a, b) => a + b, 0), ms: Math.round(ms) } };
+}
+
+async function digest(text) {
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))));
+}
+
+// --- guardians: a contact's status with K guarded Homes, none asking for help ---
+
+async function guardians(k) {
+  const homes = [];
+  const services = new Map();
+  for (let i = 0; i < k; i++) {
+    const service = new LogService({ identity: createLogIdentity({ accountId: `home-${i}` }), store: new MemoryBytesStore() });
+    const owner = createLogIdentity({ accountId: `owner-${i}` });
+    const group = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+    const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'home', label: group, isDefaultDomain: true, topics: ['homeAccess'], order: 'arrival' }], admissionPreset: 'attestedAdmission', defaultSelfAdmitRole: 'writer', initialGroups: [groupEpoch(group, generateEpochKey())] });
+    const homeId = `home${String.fromCharCode(97 + (i % 26))}${'abcdefg'.slice(0, 7)}${String.fromCharCode(97 + Math.floor(i / 26) % 26)}`.slice(0, 12);
+    services.set(homeId, createLogServiceHandler({ call: (m, a) => service[m](...a) }, { prefix: `/_tendril/account/guarding/${homeId}/log` }));
+    homes.push({ homeId, owner: `owner-${i}@example.com`, acceptedAt: i, logId: genesis.logId, listed: false, pending: 0 });
+  }
+  const { service } = countedService('own-home');
+  const { app } = await ownedLog(service);
+  const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+  const requests = {};
+  const route = {
+    fetch: async (input, init = {}) => {
+      const request = new Request(typeof input === 'string' ? input : input.url, init);
+      const path = new URL(request.url).pathname;
+      requests.log = (requests.log ?? 0) + 1;
+      const homeId = /guarding\/([a-z]{12})\//u.exec(path)?.[1];
+      return services.get(homeId)(request);
+    },
+    logUrl: homeId => `https://own.home.test/_tendril/account/guarding/${homeId}/log`,
+    async json(path) {
+      requests[path] = (requests[path] ?? 0) + 1;
+      if (path === 'guardians') return { contacts: [], incoming: [], guarding: homes, key: null };
+      return {};
+    },
+  };
+  const ext = homeGuardianExtensions(app, {
+    links: () => ({ '36edb4ddf7fe57c6a3afebc49219e834fab2ac0b8650ed5388219a5b0b33de10': { secret } }),
+    accessHolder: () => {}, route,
+  });
+  const t0 = performance.now();
+  const status = await ext.methods['homeGuardians.status']();
+  const ms = performance.now() - t0;
+  app.signal?.dispatchEvent?.(new Event('abort'));
+  await app.close();
+  return { k, homes: status.guarding.length, requests: { ...requests }, total: Object.values(requests).reduce((a, b) => a + b, 0), ms: Math.round(ms) };
+}
+
+// --- Server side: the workerd bench ---
+
+async function serverBench(scenarios) {
+  const out = join(root, 'test-results', 'bench', `home-scale-server-${process.pid}.json`);
+  await mkdir(dirname(out), { recursive: true });
+  const run = spawnSync('npx', ['vitest', 'run', '--config', 'vitest.bench.config.ts', '--reporter=json', `--outputFile=${out}`], {
+    cwd: join(root, 'server'), env: { ...process.env, BENCH_SCENARIOS: scenarios.join(',') }, stdio: ['ignore', 'ignore', 'inherit'], timeout: 3_600_000,
+  });
+  const report = JSON.parse(await readFile(out, 'utf8').catch(() => '{"testResults":[]}'));
+  await rm(out, { force: true });
+  const results = [], failures = [];
+  for (const file of report.testResults ?? []) {
+    for (const a of file.assertionResults ?? []) {
+      if (a.status !== 'passed') failures.push(`${a.title}: ${(a.failureMessages ?? []).join('\n').slice(0, 2000)}`);
+      results.push(...(a.meta?.bench ?? []));
+    }
+  }
+  if (run.status !== 0 && failures.length === 0) failures.push(`vitest exited ${run.status}`);
+  return { results, failures };
+}
+
+// --- Budgets ---
+
+const ratio = (big, small) => big / Math.max(small, 1);
+
+function gate(r) {
+  const v = [];
+  const check = (ok, message) => { if (!ok) v.push(message); };
+  const [p100, p1000] = [r.homePublish[0], r.homePublish.at(-1)];
+  for (const p of r.homePublish) {
+    // One person in, one out: Home publishes the change, not its list
+    check(p.publish.bytesSent < 16_000, `home-publish N=${p.n}: Home sent ${p.publish.bytesSent} bytes for a change of two people (budget 16,000)`);
+    check(p.follow.moved && p.follow.facts === 1, `home-publish N=${p.n}: a following page moved in ${p.follow.facts} facts (budget 1)`);
+    check(p.follow.factBytes < 32_000, `home-publish N=${p.n}: the page's import fact is ${p.follow.factBytes} bytes (budget 32,000)`);
+    check(p.follow.bytesRead < 48_000, `home-publish N=${p.n}: the page read ${p.follow.bytesRead} bytes of Home's view to move (budget 48,000)`);
+    check(!p.current.moved && p.current.calls <= 1 && p.current.bytesRead < 24_000, `home-publish N=${p.n}: a current page read ${p.current.bytesRead} bytes in ${p.current.calls} calls (budget 1 call, 24,000 bytes)`);
+  }
+  check(ratio(p1000.publish.bytesSent, p100.publish.bytesSent) < 1.5, `home-publish: Home's bytes grow ${ratio(p1000.publish.bytesSent, p100.publish.bytesSent).toFixed(1)}x from N=${p100.n} to N=${p1000.n} (budget 1.5x)`);
+  check(ratio(p1000.follow.bytesRead, p100.follow.bytesRead) < 1.5, `home-publish: a page's read grows ${ratio(p1000.follow.bytesRead, p100.follow.bytesRead).toFixed(1)}x (budget 1.5x)`);
+  const [h100, h1000] = [r.homeRoster[0], r.homeRoster.at(-1)];
+  check(h1000.grants === h1000.n + 1, `home-roster N=${h1000.n}: ${h1000.grants} grants (every person and the owner expected)`);
+  check(h1000.medianMs < 2_000, `home-roster N=${h1000.n}: ${h1000.medianMs} ms (budget 2,000 ms)`);
+  check(ratio(h1000.medianMs, h100.medianMs) < 40, `home-roster: ${ratio(h1000.medianMs, h100.medianMs).toFixed(1)}x from N=${h100.n} to N=${h1000.n} (budget 40x, linear is 10x)`);
+  check(r.pageOpen.following.join(',') === 'home,roster', `page-open: the page follows ${r.pageOpen.following.join(',') || 'nothing'}`);
+  check(r.pageOpen.warm.total <= 12, `page-open: a warm open made ${r.pageOpen.warm.total} host requests (budget 12): ${JSON.stringify(r.pageOpen.warm.requests)}`);
+  for (const route of ['home-seal', 'definition']) check(!r.pageOpen.warm.requests[route], `page-open: a warm open asked ${route} (the log/page answer tells whether it changed)`);
+  const [g10, g100] = [r.guardians[0], r.guardians.at(-1)];
+  check(g100.total <= 2 && g10.total <= 2, `guardians: a status with ${g100.k} guarded Homes made ${g100.total} host requests (budget 2)`);
+  for (const s of r.server?.roster ?? []) {
+    check(s.moved === s.pages, `roster ${s.members}x${s.pages}: ${s.moved} of ${s.pages} pages moved to the new cut`);
+    check(!s.announce.doRequests['/home-delegation/read'], `roster ${s.members}x${s.pages}: pages called Home back ${s.announce.doRequests['/home-delegation/read']} times (the push carries the change)`);
+    check(s.announce.doRequestsTotal <= 4 + 2 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.doRequestsTotal} object requests (budget 4 + 2 per page: the advance and the session revocation)`);
+    check(s.announce.d1 <= 40 + 3 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.d1} D1 statements (budget 40 + 3 per page: the session revocation's)`);
+    check(s.announce.ms < 60_000 + s.pages * 1_000, `roster ${s.members}x${s.pages}: ${s.announce.ms} ms (budget ${60_000 + s.pages * 1_000} ms)`);
+    check(s.sweep.d1 <= 2 && s.sweep.doRequestsTotal === 0, `roster ${s.members}x${s.pages}: an idle sweep made ${s.sweep.d1} D1 statements, ${s.sweep.doRequestsTotal} object requests`);
+    check(s.logPage.d1 <= 8, `roster ${s.members}x${s.pages}: log/page made ${s.logPage.d1} D1 statements (budget 8)`);
+  }
+  const rosters = r.server?.roster ?? [];
+  const byScale = (m, p) => rosters.find(s => s.members === m && s.pages === p);
+  const [small, wide, deep] = [byScale(100, 10), byScale(1000, 10), byScale(100, 100)];
+  if (small && wide) {
+    check(ratio(wide.announce.d1, small.announce.d1) < 1.5, `roster: D1 statements grow ${ratio(wide.announce.d1, small.announce.d1).toFixed(1)}x from 100 to 1,000 members (budget 1.5x)`);
+    check(ratio(wide.announce.verifications, small.announce.verifications) < 1.5, `roster: signature checks grow ${ratio(wide.announce.verifications, small.announce.verifications).toFixed(1)}x from 100 to 1,000 members (budget 1.5x)`);
+  }
+  if (small && deep) check(ratio(deep.announce.verifications, small.announce.verifications) < 15, `roster: signature checks grow ${ratio(deep.announce.verifications, small.announce.verifications).toFixed(1)}x from 10 to 100 pages (budget 15x)`);
+  for (const d of r.server?.delivery ?? []) {
+    check(d.cold.sealed === d.members, `delivery N=${d.members}: sealed ${d.cold.sealed} of ${d.members} missing lockboxes`);
+    check(d.idle.sealed === 0 && d.join.sealed === 1, `delivery N=${d.members}: sealed ${d.idle.sealed} with nothing missing, ${d.join.sealed} for one newcomer`);
+    const asks = c => (c.fetchLockbox ?? 0) + (c.lockboxPresence ?? 0);
+    check(asks(d.cold.calls) <= 2 && asks(d.idle.calls) <= 1 && asks(d.join.calls) <= 1, `delivery N=${d.members}: ${asks(d.cold.calls)}/${asks(d.idle.calls)}/${asks(d.join.calls)} lockbox lookups (cold/idle/newcomer; budget 2/1/1)`);
+    check(!d.idle.calls.boot && !d.idle.calls.pullAfter, `delivery N=${d.members}: a run with nothing missing booted a session`);
+  }
+  const deliveries = r.server?.delivery ?? [];
+  if (deliveries.length >= 2) {
+    const [d100, d1000] = [deliveries[0], deliveries.at(-1)];
+    check(ratio(d1000.join.verifications, d100.join.verifications) < 2, `delivery: a newcomer's signature checks grow ${ratio(d1000.join.verifications, d100.join.verifications).toFixed(1)}x from ${d100.members} to ${d1000.members} members (budget 2x)`);
+  }
+  for (const f of r.server?.failures ?? []) v.push(`server bench: ${f}`);
+  return v;
+}
+
+// --- Run ---
+
+const scales = values.quick ? [10, 100] : [100, 1000];
+const result = { startedAt: new Date().toISOString(), homePublish: [], homeRoster: [], guardians: [] };
+for (const n of scales) result.homePublish.push(await homePublish(n));
+for (const n of scales) result.homeRoster.push(await homeRosterCost(n));
+result.pageOpen = await pageOpen();
+for (const k of values.quick ? [3, 10] : [10, 100]) result.guardians.push(await guardians(k));
+if (values.server) {
+  const scenarios = values.quick ? ['roster:10x3', 'roster:100x3', 'delivery:20', 'delivery:100']
+    : ['roster:100x10', 'roster:1000x10', 'roster:100x100', 'delivery:100', 'delivery:1000'];
+  const { results, failures } = await serverBench(scenarios);
+  result.server = { roster: results.filter(x => x.scenario === 'roster'), delivery: results.filter(x => x.scenario === 'delivery'), failures };
+}
+const violations = gate(result);
+result.violations = violations;
+console.log(JSON.stringify(result, null, 2));
+if (values.out) {
+  await mkdir(dirname(resolve(values.out)), { recursive: true });
+  await writeFile(resolve(values.out), JSON.stringify(result, null, 2));
+}
+if (violations.length) console.error(`HOME_SCALE_BUDGETS:\n${violations.join('\n')}`);
+if (values.assert && violations.length) process.exit(1);

@@ -55,6 +55,7 @@
     "bench": "node scripts/bench/run.mjs",
     "bench:hub": "node scripts/bench/project-hub.mjs --assert",
     "bench:log-service": "node scripts/bench/log-service.mjs",
+    "bench:home-scale": "node scripts/bench/home-scale.mjs",
     "bench:gate": "node scripts/bench/gate.mjs",
     "bench:compare": "node scripts/bench/compare.mjs",
     "programs:generate": "node scripts/compile-program-sources.mjs",

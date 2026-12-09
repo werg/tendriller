@@ -440,14 +440,23 @@ export async function openLogPage({
     // keeps the page from opening; the next open, or `refreshRoles`, tries again
     if (page.agents) await syncAgentRoles(app, page.agents, page.hosted).catch(() => {});
     if (page.owner) await syncOwnerRole(app, page.owner).catch(() => {});
-    // Link a private page to the owner's Home, so a new device of the account opens it through Home
-    const homeSeal = givenHomeSeal ?? (async body => {
+    // Link a private page to the owner's Home, so a new device of the account opens it through Home.
+    // The host's `log/page` answer names the stored seal's keyring and inbox (`homeSeal`), which is
+    // all linking checks: reading it then needs no request of its own
+    let sealKnown;
+    const sealRoute = givenHomeSeal ?? (async body => {
       const res = await pageFetch(new URL('_tendril/log/home-seal', base), body === undefined ? {} : {
         method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
       });
       if (!res.ok) throw Object.assign(Error(`The page's Home seal failed (${res.status})`), { code: 'PAGE_HOME_SEAL_FAILED' });
       return body === undefined ? (await res.json()).seal ?? null : null;
     });
+    const homeSeal = async body => {
+      if (body === undefined && sealKnown !== undefined) return sealKnown;
+      const out = await sealRoute(body);
+      if (body !== undefined) sealKnown = { keyring: body.keyring, inbox: body.inbox };
+      return out;
+    };
     // The owner's Home log through the page's host (`_tendril/log/home/*`; an agent's own route to
     // it, `homeSource`): the page follows its list. A team's page and the team's Home follow the
     // team's roster log too (`_tendril/log/roster/*`, `rosterSource`)
@@ -456,6 +465,7 @@ export async function openLogPage({
     // A device that joined a moment ago links once its own keys arrive (it seals them to Home's keyring)
     let linkRetry = null;
     const linkHome = async info => {
+      sealKnown = info && 'homeSeal' in info ? info.homeSeal : undefined;
       if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
       const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource } : null;
@@ -483,13 +493,14 @@ export async function openLogPage({
     // Invites that were withdrawn, expired or used up no longer carry the page keys
     await retireInviteKeyrings(app).catch(() => {});
     if (definition && (page.role === 'owner' || page.role === 'agent')) {
-      // Best effort: an agent without the manage scope is refused, and hosted MCP then has none
+      // Best effort: an agent without the manage scope is refused, and hosted MCP then has none.
+      // The host names the digest of the definition it holds (`definitionDigest`): the same one is not sent again
       const plain = interfaceOf(definition);
       const state = stateDefinition ?? (async body => {
         const res = await pageFetch(new URL('_tendril/log/definition', base), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
         if (!res.ok) throw Object.assign(Error(`Stating the application definition failed (${res.status})`), { code: 'PAGE_DEFINITION_REFUSED' });
       });
-      await state({ definition: plain }).catch(() => {});
+      if (!page.definitionDigest || page.definitionDigest !== await definitionDigest(plain)) await state({ definition: plain }).catch(() => {});
     }
     // Ask the host again whom the page's roles belong to (after a claim, or a change of grants)
     const refreshRoles = async () => {
@@ -507,6 +518,15 @@ export async function openLogPage({
     await app.close().catch(() => {});
     throw error;
   }
+}
+
+/**
+ * The digest the host keeps of a stated definition (server/src/log-definition.ts): SHA-256 of its
+ * JSON, in hex, as the device sends it.
+ */
+async function definitionDigest(plain) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', textEncoder.encode(JSON.stringify(plain))));
+  return bytesHex(bytes);
 }
 
 /** The serializable interface of an application definition: its id, version, commands and queries. */

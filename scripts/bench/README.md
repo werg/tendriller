@@ -219,6 +219,23 @@ npm run build
 cd /path/to/tendriller && npm run bench -- --root /tmp/tendriller-baseline
 ```
 
+## Home and team roster scale
+
+`npm run bench:home-scale` (`scripts/bench/home-scale.mjs`) measures what one membership change,
+a page open and a trusted contact's listing cost as members, pages and guarded Homes grow tenfold:
+Home publishing a change of its list, a page following it, building Home's roster, a warm page
+open's host requests, a contact's status, and under workerd
+(`server/test/bench/home-scale.bench.ts`) a team member leaving a team whose roster many pages
+follow and the host's central keyring delivering page keys. Every budget is a deterministic
+counter (Durable Object requests, D1 statements, host calls, bytes, signature checks, lockboxes)
+or its ratio between N and 10N; wall time is gated only under generous bounds.
+
+```sh
+npm run bench:home-scale -- --assert            # every scenario, budgets enforced
+npm run bench:home-scale -- --no-server --quick # session side only, small scales
+(cd server && BENCH_SCENARIOS=roster:1000x200 npx vitest run --config vitest.bench.config.ts)  # one server scenario
+```
+
 ## Limits
 
 - Loopback only: real-world RTTs dominate far more than here; use `--throttle`.

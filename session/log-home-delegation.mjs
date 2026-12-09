@@ -24,7 +24,7 @@
 // Who moves a page to the latest cut: the host, as the page's central-access keyring, right after a
 // cut is published (server/src/home-delegation.ts), and any member device of the page as it opens
 // (`followHomeDelegation`): on paranoid pages, or with central access off, that is the only way.
-import { connectLogService, parseDelegationViewEntries } from '@chronolog/peer-session/log-service';
+import { connectLogService, delegationViewRoot, parseDelegationViewEntries } from '@chronolog/peer-session/log-service';
 
 /** The alias a page log imports Home's delegation view under. */
 export const HOME_DELEGATION_ALIAS = 'home';
@@ -50,7 +50,7 @@ const FOLLOWED = Object.freeze({
  */
 export const PAGE_ROLE_OF = Object.freeze({ owner: 'admin', admin: 'admin', writer: 'writer', reader: 'reader' });
 /** Entries one delegation view holds at most (Chronolog's `MAX_DELEGATION_GRANTS`). */
-export const MAX_HOME_GRANTS = 256;
+export const MAX_HOME_GRANTS = 100_000;
 const ROLE_RANK = { admin: 3, 'key-courier': 2, writer: 1, reader: 0 };
 const DELEGABLE = new Set(Object.keys(ROLE_RANK));
 const refused = (code, message) => Object.assign(new Error(message), { code });
@@ -80,37 +80,102 @@ export function cutGrants(cut) {
 }
 
 const grantKey = g => (g.accountId !== undefined ? `account:${g.accountId}` : g.deviceHex);
-const sameGrants = (a, b) => JSON.stringify(a.map(g => [grantKey(g), g.role, g.expiresAtMs ?? null]).sort())
-  === JSON.stringify(b.map(g => [grantKey(g), g.role, g.expiresAtMs ?? null]).sort());
+const sameGrant = (a, b) => a.role === b.role && (a.expiresAtMs ?? null) === (b.expiresAtMs ?? null);
+const notFound = error => /EXPORT_VIEW_NOT_FOUND/u.test(String(error?.message ?? error));
 
-/** The latest published cut (`{ height, grants, raw }`) of a log's delegation view, or null before its first. */
+/** Every page of a view's cut (the latest, or with `since` what changed since that height: `value` null is a removal). */
+async function readPages(host, logId, view, { since } = {}) {
+  const extra = since !== undefined ? { since } : {};
+  let page = await host.readExportedView(logId, view, extra);
+  const first = page, entries = [];
+  for (;;) {
+    entries.push(...page.entries);
+    if (page.next === null) return { cut: first, entries };
+    page = await host.readExportedView(logId, view, { ...extra, atHeight: first.height, after: page.next });
+  }
+}
+
+/** The latest published cut (`{ height, cutTimeMs, grants }`) of a log's delegation view, read whole; null before its first. */
 async function readCut(host, logId, view) {
   try {
-    const cut = await host.readExportedView(logId, view);
-    return { height: cut.height, cutTimeMs: cut.statement?.time ?? null, grants: cutGrants(cut), raw: cut };
+    const { cut, entries } = await readPages(host, logId, view);
+    return { height: cut.height, cutTimeMs: cut.statement?.time ?? null, grants: cutGrants({ entries }) };
   } catch (error) {
-    if (/EXPORT_VIEW_NOT_FOUND/u.test(String(error?.message ?? error))) return null;
+    if (notFound(error)) return null;
     throw error;
   }
 }
 
-/** Home's latest published cut of its view (`{ height, grants, statement }`), or null before its first. */
+/** The height of a log's latest cut of its delegation view (one entry read), or null before its first. */
+async function cutHeight(host, logId, view) {
+  try {
+    return (await host.readExportedView(logId, view, { limit: 1 })).height;
+  } catch (error) {
+    if (notFound(error)) return null;
+    throw error;
+  }
+}
+
+/** Home's latest published cut of its view (`{ height, cutTimeMs, grants }`), or null before its first. */
 export function readHomeDelegation(host, homeLogId) {
   return readCut(host, homeLogId, HOME_DELEGATION_VIEW);
 }
 
+/** The height of Home's latest cut, or null before its first. */
+export function homeDelegationHeight(host, homeLogId) {
+  return cutHeight(host, homeLogId, HOME_DELEGATION_VIEW);
+}
+
 // --- Home's side ---
+
+/** Home's view as this device last published or read it, per session: `{ height, grants: Map<key, grant> }`. */
+const known = new WeakMap();
+
+/**
+ * Home's latest cut as `{ height, grants }` (a map by grant key): what this device knew, brought up
+ * to date with what changed since (another Home device may have published), else read whole.
+ */
+async function latestCut(app, host) {
+  const held = known.get(app);
+  if (held) {
+    try {
+      const { cut, entries } = await readPages(host, app.logId, HOME_DELEGATION_VIEW, { since: held.height });
+      const grants = new Map(held.grants);
+      for (const e of entries) {
+        if (e.value === null) grants.delete(new TextDecoder().decode(e.key));
+        else for (const g of cutGrants({ entries: [e] })) grants.set(grantKey(g), g);
+      }
+      return { height: cut.height, grants };
+    } catch (error) {
+      // The held cut is no longer served: read the latest whole
+      if (!/EXPORT_VIEW_HEIGHT_NOT_FOUND/u.test(String(error?.message ?? error))) throw error;
+    }
+  }
+  const cut = await readCut(host, app.logId, HOME_DELEGATION_VIEW);
+  return cut && { height: cut.height, grants: new Map(cut.grants.map(g => [grantKey(g), g])) };
+}
 
 /**
  * Publish Home's view when it differs from the last cut (needs `bind` on Home: an owner's or
- * administrator's device). Returns `{ published, height }`; `height` is null before the first cut.
+ * administrator's device): only what changed (`{ set, removed }`), so Home and every page that
+ * follows it do work in proportion to the change, not to Home's list. Returns `{ published, height }`;
+ * `height` is null before the first cut.
  */
 export async function publishHomeDelegation(app, grants) {
   if (!app.can('bind')) return { published: false, height: null };
   const host = app.session.host;
-  const current = await readHomeDelegation(host, app.logId);
-  if (current && sameGrants(current.grants, grants)) return { published: false, height: current.height };
-  const view = await app.publishDelegationView(grants, { viewName: HOME_DELEGATION_VIEW });
+  const current = await latestCut(app, host);
+  const wanted = new Map(grants.map(g => [grantKey(g), g]));
+  const set = grants.filter(g => { const had = current?.grants.get(grantKey(g)); return !had || !sameGrant(had, g); });
+  const removed = current ? [...current.grants.keys()].filter(key => !wanted.has(key)) : [];
+  if (current && set.length === 0 && removed.length === 0) {
+    known.set(app, current);
+    return { published: false, height: current.height };
+  }
+  let view = await app.publishDelegationView(current ? { set, removed } : grants, { viewName: HOME_DELEGATION_VIEW });
+  // Another Home device published in between: its cut plus these changes may differ, so the whole list goes out
+  if (current && view.viewRoot !== delegationViewRoot(HOME_DELEGATION_VIEW, grants)) view = await app.publishDelegationView(grants, { viewName: HOME_DELEGATION_VIEW });
+  known.set(app, { height: view.height, grants: wanted });
   return { published: true, height: view.height };
 }
 
@@ -207,14 +272,14 @@ async function delegateTo(app, alias, { sourceLogId, source, maxRole = FOLLOWED[
     return { following: true, height: current.height };
   }
   if (declared?.sourceLogId === sourceLogId && !current && !force) return { following: false, off: true };
-  const cut = await readCut(source, sourceLogId, FOLLOWED[alias].view);
-  if (cut === null) return { pending: true };
+  const height = await cutHeight(source, sourceLogId, FOLLOWED[alias].view);
+  if (height === null) return { pending: true };
   // Another source's delegation ends first: an import is never re-pointed while it gives roles
   if (current && current.sourceLogId !== sourceLogId) await app.setDelegation(alias, null);
   const sameSource = declared?.sourceLogId === sourceLogId;
-  const imported = sameSource && declared.height >= cut.height
+  const imported = sameSource && declared.height >= height
     ? { height: declared.height }
-    : await app.importView({ alias, sourceHost: replay(source, cut.raw), ...(sameSource ? {} : { sourceLogId, viewName: FOLLOWED[alias].view }) });
+    : await app.importView({ alias, sourceHost: source, ...(sameSource ? {} : { sourceLogId, viewName: FOLLOWED[alias].view }) });
   // No staleness bound: a source publishes only when its list changes, so an old cut is a current one
   await app.setDelegation(alias, maxRole);
   // The source's list decides from now on: a sign-in nothing names waits for approval. Devices
@@ -303,15 +368,17 @@ export function approvalRole(app, request, fallback = 'writer') {
 
 /**
  * Move this log's delegation `alias` to its source's latest cut, as any member device (it only
- * relays what the source's sequencer signed). Nothing is written while the log is already at that
- * cut. Returns `{ height, moved }`, or null when the log does not follow that source.
+ * relays what the source's sequencer signed). One entry is read to learn the latest height, and
+ * nothing is written while the log is already at that cut; a move reads and writes only what
+ * changed since the cut the log holds. Returns `{ height, moved }`, or null when the log does not
+ * follow that source.
  */
 async function followDelegation(app, alias, source) {
   const d = delegationOf(app, alias);
   if (!d || !app.isMember?.()) return null;
-  const raw = await source.readExportedView(d.sourceLogId, FOLLOWED[alias].view);
-  if (raw.height <= d.height) return { height: d.height, moved: false };
-  const moved = await app.importView({ alias, sourceHost: replay(source, raw) });
+  const height = await cutHeight(source, d.sourceLogId, FOLLOWED[alias].view);
+  if (height === null || height <= d.height) return { height: d.height, moved: false };
+  const moved = await app.importView({ alias, sourceHost: source });
   return { height: moved.height, moved: true };
 }
 
@@ -323,18 +390,4 @@ export function followHomeDelegation(app, source) {
 /** Move this log's roster delegation to the roster's latest cut (`source`: `rosterDelegationSource`). */
 export function followRosterDelegation(app, source) {
   return followDelegation(app, ROSTER_DELEGATION_ALIAS, source);
-}
-
-/** A source answering the first unpinned `readExportedView` with `raw` (already read), then going to the host. */
-function replay(source, raw) {
-  let pending = raw;
-  return new Proxy(source, {
-    get(target, prop) {
-      if (prop !== 'readExportedView') return typeof target[prop] === 'function' ? target[prop].bind(target) : target[prop];
-      return async (logId, view, atHeight) => {
-        if (pending && (atHeight === undefined || atHeight === pending.height)) { const r = pending; pending = null; return r; }
-        return target.readExportedView(logId, view, atHeight);
-      };
-    },
-  });
 }

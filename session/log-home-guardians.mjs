@@ -109,9 +109,15 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
     }
     return open;
   }
-  /** One guarded Home as this contact sees it on its log (verified by its own session, not the host's word). */
+  /**
+   * One guarded Home as this contact sees it on its log (verified by its own session, not the
+   * host's word). The host names the Homes with a pending recovery request (`pending`); only those
+   * are opened, so a contact of many Homes lists them in one request. A Home without one shows
+   * whether its log names this contact as the host read it: nothing there to approve.
+   */
   async function guardedView(home) {
     if (!home.logId) return { ...home, listed: false, requests: [] };
+    if (home.pending === 0) return { ...home, listed: home.listed === true, requests: [] };
     const { session, identity } = await guardedSession(home);
     await session.sync().catch(() => {});
     const regs = session.session.authority?.latest().registers;

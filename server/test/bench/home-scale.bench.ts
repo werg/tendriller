@@ -1,0 +1,369 @@
+// Home and team-roster scale bench (scripts/bench/home-scale.mjs runs it; budgets live there).
+//
+// Each scenario builds its world inside the page objects (page logs made on their own services, so
+// hundreds of pages set up in seconds), then measures one operation with deterministic counters: the
+// host's Durable Object requests (by internal path), D1 statements, Chronolog's ML-DSA signatures and
+// verifications, lockboxes sealed and the Log Service calls a keyring makes. Wall times ride along.
+// Each test's results are its `meta.bench` in the JSON reporter's output, which the script gates.
+import { env } from 'cloudflare:workers';
+import { inject, it } from 'vitest';
+import {
+  LogSession,
+  activateForeignImport,
+  createLog,
+  createLogIdentity,
+  generateEpochKey,
+  groupEpoch,
+  parseDelegationViewEntries,
+  perfCounters,
+  resetPerfCounters,
+  sealGroupLockbox,
+  type LogPrincipalIdentity,
+} from '@chronolog/peer-session/log-service';
+import { create, createPage, inDO, req, type Handle } from '../helpers';
+import { sha256Hex } from '../../src/ids';
+import type { Tendril } from '../../src/tendril';
+
+declare module 'vitest' {
+  interface ProvidedContext { benchScenarios: string }
+}
+
+const HEX = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+const LOG_KEY = 'log_service_log';
+const FOLLOWERS_KEY = 'home_delegation_followers';
+
+// --- Counters: every D1 statement and every Durable Object request, wherever it runs ---
+
+const counts = { d1: 0, d1Sql: new Map<string, number>(), doRequests: new Map<string, number>() };
+const INSTRUMENTED = Symbol('bench-instrumented');
+
+const SQL = Symbol('sql');
+const tally = (sql: string) => {
+  counts.d1 += 1;
+  const key = sql.replace(/\s+/gu, ' ').trim().slice(0, 72);
+  counts.d1Sql.set(key, (counts.d1Sql.get(key) ?? 0) + 1);
+};
+function countedD1(db: D1Database): D1Database {
+  const statement = (s: D1PreparedStatement, sql: string): D1PreparedStatement => new Proxy(s, { get(target, key) {
+    if (key === SQL) return sql;
+    if (key === 'bind') return (...values: unknown[]) => statement(target.bind(...values), sql);
+    if (key === 'first' || key === 'all' || key === 'run' || key === 'raw') return (...args: unknown[]) => { tally(sql); return Reflect.apply(target[key] as (...a: unknown[]) => unknown, target, args); };
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  return new Proxy(db, { get(target, key) {
+    if (key === INSTRUMENTED) return true;
+    if (key === 'prepare') return (sql: string) => statement(target.prepare(sql), sql);
+    if (key === 'batch') return (list: D1PreparedStatement[]) => { for (const st of list) tally(String((st as unknown as Record<symbol, unknown>)[SQL] ?? 'batch')); return target.batch(list); };
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+}
+
+function countedObjects(ns: DurableObjectNamespace): DurableObjectNamespace {
+  return new Proxy(ns, { get(target, key) {
+    if (key === INSTRUMENTED) return true;
+    if (key === 'get') return (id: DurableObjectId) => {
+      // The stub itself (runInDurableObject needs a real one), its fetch counted
+      const stub = target.get(id);
+      const fetch = stub.fetch.bind(stub);
+      Object.defineProperty(stub, 'fetch', { configurable: true, value: (input: RequestInfo, init?: RequestInit) => {
+        const path = new URL(input instanceof Request ? input.url : String(input)).pathname.replace(/\/[a-z2-7]{12}(?=\/|$)/u, '/:id');
+        // `/` is runInDurableObject's own call (the bench looking inside an object), not the service's
+        if (path !== '/') counts.doRequests.set(path, (counts.doRequests.get(path) ?? 0) + 1);
+        return fetch(input as Request, init);
+      } });
+      return stub;
+    };
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+}
+
+/** Count `e`'s D1 and Durable Object traffic from now on (once per env object). */
+function instrument(e: { ACCOUNTS: D1Database; TENDRIL: DurableObjectNamespace }): void {
+  if (!(e.ACCOUNTS as unknown as Record<symbol, unknown>)[INSTRUMENTED]) e.ACCOUNTS = countedD1(e.ACCOUNTS);
+  if (!(e.TENDRIL as unknown as Record<symbol, unknown>)[INSTRUMENTED]) e.TENDRIL = countedObjects(e.TENDRIL);
+}
+
+function snapshot() {
+  const perf = perfCounters();
+  return {
+    d1: counts.d1,
+    // The statements run most, for finding where D1 work goes
+    d1Top: Object.fromEntries([...counts.d1Sql].sort((a, b) => b[1] - a[1]).slice(0, 8)),
+    doRequests: Object.fromEntries([...counts.doRequests].sort()),
+    doRequestsTotal: [...counts.doRequests.values()].reduce((a, b) => a + b, 0),
+    signatures: perf['mldsa65.sign'] ?? 0,
+    verifications: perf['mldsa65.verify'] ?? 0,
+  };
+}
+function reset() { counts.d1 = 0; counts.d1Sql.clear(); counts.doRequests.clear(); resetPerfCounters(); }
+
+async function measure<T>(fn: () => Promise<T>): Promise<{ value: T; ms: number } & ReturnType<typeof snapshot>> {
+  reset();
+  const t0 = performance.now();
+  const value = await fn();
+  const ms = Math.round(performance.now() - t0);
+  return { value, ms, ...snapshot() };
+}
+
+/** The running bench's results: each lands in its test's `meta.bench` (the JSON reporter carries it to the script). */
+let results: Record<string, unknown>[] = [];
+const report = (scenario: string, data: Record<string, unknown>) => { results.push({ scenario, ...data }); };
+
+async function insertAccounts(ids: readonly string[], now: number) {
+  for (let i = 0; i < ids.length; i += 50) {
+    await env.ACCOUNTS.batch(ids.slice(i, i + 50).map(id => env.ACCOUNTS.prepare('INSERT INTO accounts (id, created_at, email) VALUES (?, ?, ?)').bind(id, now, `${id}@example.com`)));
+  }
+}
+
+/** A Log Service method counter on a page's own service and host (what a keyring's session calls). */
+async function countServiceCalls(id: string) {
+  return inDO(id, async t => {
+    const { logServiceHost } = await import('../../src/log-service');
+    const host = logServiceHost(t) as unknown as Record<string, unknown> & { service: Record<string, unknown> };
+    const calls: Record<string, number> = {};
+    const undo: (() => void)[] = [];
+    for (const target of [host, host.service]) {
+      for (const name of ['boot', 'pullAfter', 'fetchLockbox', 'listLockboxes', 'lockboxPresence', 'storeLockboxes', 'submitAuthorityFact', 'readExportedView', 'publishExportedView', 'authorityRegisters', 'proveGroupEpoch']) {
+        const original = target[name];
+        if (typeof original !== 'function' || Object.hasOwn(target, name)) continue;
+        target[name] = (...args: unknown[]) => { calls[name] = (calls[name] ?? 0) + 1; return (original as (...a: unknown[]) => unknown).apply(target, args); };
+        undo.push(() => { delete target[name]; });
+      }
+    }
+    (globalThis as Record<string, unknown>)[`benchCalls:${id}`] = { calls, undo };
+    return true;
+  });
+}
+const serviceCalls = (id: string) => inDO(id, () => {
+  const entry = (globalThis as Record<string, unknown>)[`benchCalls:${id}`] as { calls: Record<string, number>; undo: (() => void)[] };
+  const out = { ...entry.calls };
+  for (const key of Object.keys(entry.calls)) delete entry.calls[key];
+  return out;
+});
+
+/** A private page log made on the page's own service, as its owner's device would (no HTTP round trips). */
+async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity) {
+  const { logServiceHost } = await import('../../src/log-service');
+  const service = logServiceHost(t).service;
+  const group = HEX(crypto.getRandomValues(new Uint8Array(32)));
+  const key = generateEpochKey();
+  const sequencer = (await service.info()) as { sequencerPublicKeyHex?: string };
+  const genesis = await createLog(service, {
+    creator: owner,
+    domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
+    admissionPreset: 'attestedAdmission', trustedIssuers: [sequencer.sequencerPublicKeyHex!], defaultSelfAdmitRole: 'writer',
+    initialGroups: [groupEpoch(group, key)],
+  });
+  t.db.set(LOG_KEY, genesis.logId);
+  const session = new LogSession({ logId: genesis.logId, identity: owner, host: service, domains: [] });
+  await session.bootFromHost();
+  return { service, session, logId: genesis.logId, group, key };
+}
+
+async function submit(session: LogSession, assertions: Record<string, unknown>[], lockboxes?: unknown[]) {
+  const res = await session.submitAuthority(assertions as never, lockboxes ? { lockboxes: lockboxes as never } : undefined);
+  if (!res.ok) throw new Error(`${res.code}: ${'reason' in res ? res.reason : ''}`);
+}
+
+// --- Team roster: one membership change, announced to every page that follows the roster ---
+
+async function rosterScenario(members: number, pages: number) {
+  const home = await create();
+  const owner = home.account!;
+  const now = Date.now();
+  const teamId = `team${crypto.randomUUID().replace(/-/gu, '').slice(0, 12)}`;
+  const slug = `b-${teamId.slice(4, 12)}`;
+  const others = Array.from({ length: members - 1 }, () => crypto.randomUUID());
+  await insertAccounts(others, now);
+  await env.ACCOUNTS.prepare("INSERT INTO teams (id, slug, name, home_tendril_id, created_by_account, created_at, updated_at) VALUES (?, ?, 'Bench', ?, ?, ?, ?)")
+    .bind(teamId, slug, home.id, owner, now, now).run();
+  const roster = [[owner, 'owner'], ...others.map((id, i) => [id, i % 10 === 0 ? 'admin' : 'member'])] as const;
+  for (let i = 0; i < roster.length; i += 50) {
+    await env.ACCOUNTS.batch(roster.slice(i, i + 50).map(([id, role]) => env.ACCOUNTS.prepare('INSERT INTO team_members (team_id, account_id, role, joined_at) VALUES (?, ?, ?, ?)').bind(teamId, id, role, now)));
+  }
+  // The roster log and its first cut (every member)
+  const first = await measure(() => inDO(home.id, async t => (await import('../../src/team-roster')).ensureTeamRosterLog(t)));
+  const rosterLogId = first.value!;
+  const source = await inDO(home.id, async t => {
+    const service = (await import('../../src/log-service')).logServiceHost(t).service;
+    const entries = [];
+    let page = await service.readExportedView(rosterLogId, 'roster');
+    const cut = page;
+    for (;;) {
+      entries.push(...page.entries.filter(e => e.value !== null));
+      if (page.next === null) break;
+      page = await service.readExportedView(rosterLogId, 'roster', { atHeight: cut.height, after: page.next });
+    }
+    return { genesis: await service.genesisOf(rosterLogId), statement: cut.statement, takeovers: cut.takeovers, height: cut.height, grants: parseDelegationViewEntries(entries as never) };
+  });
+  // Pages of the team, each following the roster with the host's central keyring
+  const follower = createLogIdentity({ accountId: owner });
+  const pageIds: string[] = [];
+  const handles: Handle[] = [];
+  const setup0 = performance.now();
+  // An account keeps at most 20 active pages: a fresh agent's account every 18
+  let maker: Handle = home, made = 1;
+  for (let i = 0; i < pages; i++) {
+    if (made >= 18) { maker = await create(); made = 1; }
+    const p = await createPage({ token: maker.token, agent: maker.agent });
+    made += 1;
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id = ? WHERE id = ?').bind(teamId, p.id).run();
+    await inDO(p.id, async t => {
+      const { centralAccessOffer } = await import('../../src/central-access');
+      const { service, session, logId } = await ownPrivateLog(t, follower);
+      const offer = (await centralAccessOffer(t))!;
+      await submit(session, [
+        { relation: 'admit', principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central' },
+        { relation: 'member_wrap_key', principalHex: offer.keyring, wrapKeyHex: offer.wrapKey },
+      ]);
+      await activateForeignImport(service, logId, {
+        activator: follower, alias: 'roster', sourceLogId: rosterLogId, viewName: 'roster', sourceGenesis: source.genesis,
+        statement: source.statement, takeovers: source.takeovers, grants: { set: source.grants, removed: [] },
+      });
+      await submit(session, [{ relation: 'delegate', alias: 'roster', maxRole: 'admin' }, { relation: 'default_join_role', role: null }]);
+      // Subscribed with Home below (as the page does once it follows)
+      t.db.set('home_delegation_subscribed', rosterLogId);
+      instrument(t.env);
+    });
+    pageIds.push(p.id);
+    handles.push(p);
+  }
+  const setupMs = Math.round(performance.now() - setup0);
+  await inDO(home.id, t => {
+    const known = new Set(t.db.get<{ pageId: string }[]>(FOLLOWERS_KEY, []).map(f => f.pageId));
+    t.db.set(FOLLOWERS_KEY, [...t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []), ...pageIds.filter(id => !known.has(id)).map(pageId => ({ pageId, at: t.now() }))]);
+    instrument(t.env);
+  });
+  instrument(env as never);
+
+  // One member leaves: the next cut reaches every page before the call returns
+  const leaving = others[1]!;
+  const { removeTeamMember } = await import('../../src/teams');
+  // The announce answers once the roster's cut is out and Home's own log moved; the pages move by
+  // push (in this test isolate every object shares one thread: in production they run side by side)
+  const movedNow = async () => {
+    const cut = await inDO(home.id, async t => (await (await import('../../src/log-service')).logServiceHost(t).service.readExportedView(rosterLogId, 'roster', { limit: 1 })).height);
+    const heights = await Promise.all(pageIds.map(id => inDO(id, async t => {
+      const service = (await import('../../src/log-service')).logServiceHost(t).service;
+      const regs = await service.authorityRegisters(t.db.get<string>(LOG_KEY, ''));
+      return { height: regs.imports.get('roster')?.height ?? null, listed: regs.imports.get('roster')?.grants?.has(`account:${leaving}`) ?? null };
+    })));
+    return heights.filter(h => h.height === cut && h.listed === false).length;
+  };
+  let answeredMs = 0, moved = 0;
+  const announce = await measure(async () => {
+    const t0 = performance.now();
+    await removeTeamMember(env, owner, slug, leaving);
+    answeredMs = Math.round(performance.now() - t0);
+    for (const until = performance.now() + 300_000; (moved = await movedNow()) < pages && performance.now() < until;) await new Promise(r => setTimeout(r, 250));
+  });
+
+  // The scheduled sweep with nothing due: what every cron run pays
+  const { retryTeamRosters } = await import('../../src/team-roster');
+  const sweep = await measure(() => retryTeamRosters(env));
+
+  // A team page's owner opening it: the host's `log/page` answer, once Home is known (warm)
+  const cookie = await ownerCookie(handles[0]!, owner);
+  const logPage = () => req(`${handles[0]!.page_url}_tendril/log/page`, { headers: { Cookie: cookie } }).then(async r => { if (!r.ok) throw new Error(`log/page ${r.status}`); return r.json(); });
+  await logPage();
+  const open = await measure(logPage);
+  report('roster', {
+    members, pages, setupMs,
+    firstCut: { ms: first.ms, d1: first.d1, signatures: first.signatures },
+    announce: { ms: announce.ms, answeredMs, d1: announce.d1, d1Top: announce.d1Top, doRequests: announce.doRequests, doRequestsTotal: announce.doRequestsTotal, signatures: announce.signatures, verifications: announce.verifications },
+    moved,
+    sweep: { d1: sweep.d1, doRequestsTotal: sweep.doRequestsTotal },
+    logPage: { ms: open.ms, d1: open.d1, doRequests: open.doRequests },
+  });
+  return { home, teamId, slug, pageIds, rosterLogId };
+}
+
+// --- Central access: the host's keyring seals page keys to the members that lack them ---
+
+async function deliveryScenario(members: number) {
+  const h = await create();
+  const owner = createLogIdentity({ accountId: h.account! });
+  const devices = Array.from({ length: members }, (_, i) => createLogIdentity({ accountId: `${i}-${crypto.randomUUID()}` }));
+  const setup0 = performance.now();
+  await inDO(h.id, async t => {
+    const { keyringPublicKeys } = await import('../../src/log-service');
+    const { session, logId, group, key } = await ownPrivateLog(t, owner);
+    session.setGroupKey(group, 1, key);
+    // The central keyring, with its lockbox, and the members (no lockboxes: the keyring seals them)
+    const secret = HEX(crypto.getRandomValues(new Uint8Array(32)));
+    const keys = await keyringPublicKeys(secret, logId);
+    const box = await sealGroupLockbox({ logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: keys.publicKeyHex, recipientWrapPublicKey: Uint8Array.from(keys.wrapKeyHex.match(/../gu)!, b => parseInt(b, 16)) });
+    await submit(session, [
+      { relation: 'admit', principalHex: keys.publicKeyHex, role: 'key-courier', accountId: 'keyring:central' },
+      { relation: 'member_wrap_key', principalHex: keys.publicKeyHex, wrapKeyHex: keys.wrapKeyHex },
+    ], [box]);
+    for (let i = 0; i < devices.length; i += 40) {
+      await submit(session, devices.slice(i, i + 40).flatMap(d => [
+        { relation: 'admit', principalHex: d.publicKeyHex, role: 'writer', accountId: d.accountId },
+        { relation: 'member_wrap_key', principalHex: d.publicKeyHex, wrapKeyHex: HEX(d.wrapPublicKey) },
+      ]));
+    }
+    t.db.set('central_access', { state: 'on', logId, secret, keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex });
+    (globalThis as Record<string, unknown>)[`benchOwner:${h.id}`] = session;
+  });
+  const setupMs = Math.round(performance.now() - setup0);
+  await countServiceCalls(h.id);
+  const deliver = () => inDO(h.id, async t => (await import('../../src/central-access')).deliverCentralKeys(t));
+  // Cold: every member lacks its lockbox
+  const cold = await measure(deliver);
+  const coldCalls = await serviceCalls(h.id);
+  // Nothing missing: an authority change that needs no key (what most changes are)
+  const idle = await measure(deliver);
+  const idleCalls = await serviceCalls(h.id);
+  // One more member joins
+  const newcomer = createLogIdentity({ accountId: 'newcomer' });
+  await inDO(h.id, async t => {
+    const record = t.db.get('central_access', null);
+    t.db.del('central_access');
+    await submit((globalThis as Record<string, unknown>)[`benchOwner:${h.id}`] as LogSession, [
+      { relation: 'admit', principalHex: newcomer.publicKeyHex, role: 'writer', accountId: 'newcomer' },
+      { relation: 'member_wrap_key', principalHex: newcomer.publicKeyHex, wrapKeyHex: HEX(newcomer.wrapPublicKey) },
+    ]);
+    t.db.set('central_access', record);
+  });
+  await serviceCalls(h.id);
+  const one = await measure(deliver);
+  const oneCalls = await serviceCalls(h.id);
+  report('delivery', {
+    members, setupMs,
+    cold: { sealed: cold.value, ms: cold.ms, signatures: cold.signatures, verifications: cold.verifications, calls: coldCalls },
+    idle: { sealed: idle.value, ms: idle.ms, signatures: idle.signatures, verifications: idle.verifications, calls: idleCalls },
+    join: { sealed: one.value, ms: one.ms, signatures: one.signatures, verifications: one.verifications, calls: oneCalls },
+  });
+}
+
+// --- A page's `log/page` answer for its owner (the host's part of every open) ---
+
+async function ownerCookie(p: Handle, account: string): Promise<string> {
+  const raw = `bench-${crypto.randomUUID()}`;
+  const now = Date.now();
+  await env.ACCOUNTS.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)').bind(await sha256Hex(raw), account, now, now + 86_400_000).run();
+  const key = new URL(p.page_url).pathname.split('/')[2];
+  const redirect = await req(`/auth/page?tendril=${p.id}&key=${key}`, { headers: { Cookie: `__Host-tendriller=${raw}` }, redirect: 'manual' });
+  const session = await req(redirect.headers.get('Location')!, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${raw}` } });
+  return session.headers.get('Set-Cookie')!.split(';')[0]!;
+}
+
+// A bench makes hundreds of pages a minute: the creation limits are the service's, not the bench's
+Object.assign(env, { CREATE_RATE: undefined, PUBLIC_CREATIONS_PER_HOUR: '100000', PUBLIC_UNCLAIMED_CAP: '100000' });
+
+const scenarios = (inject('benchScenarios') || 'roster:100x10').split(',');
+for (const spec of scenarios) {
+  const [kind, scale = ''] = spec.split(':');
+  const [a = 0, b = 0] = scale.split('x').map(Number);
+  const run = (name: string, fn: () => Promise<unknown>) => it(name, async ({ task }) => {
+    results = [];
+    await fn();
+    (task.meta as Record<string, unknown>).bench = results;
+  }, 1_800_000);
+  if (kind === 'roster') run(`roster announce, ${a} members, ${b} pages`, () => rosterScenario(a, b));
+  if (kind === 'delivery') run(`central key delivery, ${a} members`, () => deliveryScenario(a));
+}

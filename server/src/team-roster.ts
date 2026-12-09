@@ -37,7 +37,7 @@ const TEAM_ROSTER_ACCOUNT = 'host:team-roster';
 const RECORD_KEY = 'team_roster_log';
 const ROSTER_DOMAIN = 'roster';
 /** Entries one delegation view holds at most (Chronolog's `MAX_DELEGATION_GRANTS`). */
-const MAX_ROSTER_GRANTS = 256;
+const MAX_ROSTER_GRANTS = 100_000;
 const HEX = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 
 /** An organization member's role on the host's roster (`team_members.role`). */
@@ -130,7 +130,7 @@ export function ensureTeamRosterLog(t: Tendril): Promise<string | null> {
 }
 
 const publishing = new WeakMap<Tendril, Promise<unknown>>();
-async function publishLocked(t: Tendril): Promise<{ logId: string; height: number; published: boolean } | null> {
+async function publishLocked(t: Tendril): Promise<{ logId: string; height: number; published: boolean; since: number | null } | null> {
   const current = record(t);
   if (!current) return null;
   // The revision first: a change that lands while this publishes stays pending for the next run
@@ -157,7 +157,7 @@ async function publishLocked(t: Tendril): Promise<{ logId: string; height: numbe
  * Publish the team's roster as the roster log's next cut, when it differs from the last (one at a
  * time per object). Makes the log first. Null when this object keeps no roster log.
  */
-export async function publishTeamRoster(t: Tendril): Promise<{ logId: string; height: number; published: boolean } | null> {
+export async function publishTeamRoster(t: Tendril): Promise<{ logId: string; height: number; published: boolean; since: number | null } | null> {
   const before = await ensureTeamRosterLog(t);
   // No roster log here: a deleted team's tombstone has no cut to wait for
   if (before === null) { await dropTombstones(t); return null; }
@@ -231,12 +231,21 @@ export async function retryTeamRosters(env: Env, now = Date.now()): Promise<void
   if (!env.ACCOUNTS) return;
   const due = await env.ACCOUNTS.prepare(`SELECT id, home_tendril_id AS home FROM teams
     WHERE roster_retry_at IS NOT NULL AND roster_retry_at <= ? ORDER BY roster_retry_at LIMIT 25`).bind(now).all<{ id: string; home: string | null }>();
-  for (const team of due.results ?? []) {
+  await inTurn(due.results ?? [], async team => {
     if (team.home) await announceTeamRoster(env, team);
     // A team without a Home has no roster log: nothing to retry
     else await env.ACCOUNTS.prepare('UPDATE teams SET roster_retry_at = NULL, roster_retries = 0 WHERE id = ?').bind(team.id).run();
-  }
+  });
   const gone = await env.ACCOUNTS.prepare(`SELECT team_id AS id, home_tendril_id AS home FROM team_roster_tombstones
     WHERE retry_at <= ? ORDER BY retry_at LIMIT 25`).bind(now).all<{ id: string; home: string }>();
-  for (const team of gone.results ?? []) await announceTeamRoster(env, team);
+  await inTurn(gone.results ?? [], team => announceTeamRoster(env, team));
+}
+
+/** Announces a sweep makes at once: each Home's object answers after moving its pages, which takes a while. */
+const SWEEP_CONCURRENCY = 5;
+async function inTurn<T>(items: readonly T[], run: (item: T) => Promise<unknown>): Promise<void> {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: Math.min(SWEEP_CONCURRENCY, queue.length) }, async () => {
+    for (let item = queue.shift(); item !== undefined; item = queue.shift()) await run(item);
+  }));
 }

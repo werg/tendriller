@@ -109,7 +109,11 @@ async function overview(env: Env, accountId: string) {
   };
 }
 
-/** The Personal Homes `accountId` guards (accepted invitations), each with its log id (null if unreachable). */
+/**
+ * The Personal Homes `accountId` guards (accepted invitations), each with its log id (null if
+ * unreachable), whether its log names this contact (`listed`) and how many recovery requests it
+ * holds (`pending`), as its object reads them: a contact's Home opens only the logs with one.
+ */
 async function guardedHomes(env: Env, accountId: string) {
   const rows = await env.ACCOUNTS.prepare(
     `SELECT h.tendril_id AS home_id, a.email AS owner_email, g.accepted_at
@@ -120,21 +124,23 @@ async function guardedHomes(env: Env, accountId: string) {
      ORDER BY g.accepted_at ASC`,
   ).bind(accountId).all<{ home_id: string; owner_email: string | null; accepted_at: number }>();
   return Promise.all((rows.results ?? []).map(async r => {
-    let logId: string | null = null;
+    let info: { logId?: string | null; listed?: boolean; pending?: number } = {};
     try {
       const res = await env.TENDRIL.get(env.TENDRIL.idFromName(r.home_id)).fetch(new Request('https://tendril.internal/home-guardian/info', {
         method: 'POST', headers: { 'x-account-id': accountId }, signal: AbortSignal.timeout(3000),
       }));
-      if (res.ok) logId = ((await res.json()) as { logId?: string | null }).logId ?? null;
+      if (res.ok) info = await res.json() as typeof info;
     } catch { /* an unreachable Home is listed without its log */ }
-    return { homeId: r.home_id, owner: r.owner_email, acceptedAt: r.accepted_at, logId };
+    const logId = info.logId ?? null;
+    return { homeId: r.home_id, owner: r.owner_email, acceptedAt: r.accepted_at, logId, ...(logId !== null ? { listed: info.listed === true, pending: info.pending ?? null } : {}) };
   }));
 }
 
-/** The accepted contact row of `guardian` on `owner`'s Home, if any. */
+/** The accepted contact row of `guardian` on `owner`'s Home, if any, with the contact's guardian key (null before it has one). */
 function acceptedContact(env: Env, owner: string, guardian: string) {
-  return env.ACCOUNTS.prepare('SELECT id FROM home_guardians WHERE owner_account = ? AND guardian_account = ? AND accepted_at IS NOT NULL')
-    .bind(owner, guardian).first<{ id: string }>();
+  return env.ACCOUNTS.prepare(`SELECT g.id, k.public_key AS key FROM home_guardians g LEFT JOIN guardian_keys k ON k.account_id = g.guardian_account
+    WHERE g.owner_account = ? AND g.guardian_account = ? AND g.accepted_at IS NOT NULL`)
+    .bind(owner, guardian).first<{ id: string; key: string | null }>();
 }
 
 /**
@@ -259,18 +265,21 @@ export async function handleGuardianInternal(t: Tendril, req: Request, url: URL)
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   const guardian = req.headers.get('x-account-id') ?? '';
   const owner = t.db.get<string | null>('owner_account', null);
-  if (!owner || !guardian || !(await isCanonicalPersonalHome(t.env, owner, t.tid)) || !(await acceptedContact(t.env, owner, guardian))) {
-    throw new HttpError(403, 'guardian_not_contact', 'Not a trusted contact of this Home.');
-  }
+  const contact = owner && guardian && await isCanonicalPersonalHome(t.env, owner, t.tid) ? await acceptedContact(t.env, owner, guardian) : null;
+  if (!contact) throw new HttpError(403, 'guardian_not_contact', 'Not a trusted contact of this Home.');
   const logId = pageLogId(t);
   const sub = url.pathname.slice('/home-guardian/'.length);
-  if (sub === 'info') return json({ logId }, 200, HEADERS);
+  // The log decides who guards it: the contact's key must be one of its guardians now
+  const key = contact.key;
+  if (sub === 'info') {
+    const regs = logId === null ? null : await pageLogRegisters(t);
+    const listed = !!key && !!regs?.guardians?.guardians.some(g => g.principalHex === key);
+    return json({ logId, listed, pending: listed ? regs?.recoveryRequests?.size ?? 0 : 0 }, 200, HEADERS);
+  }
   if (!sub.startsWith('log/')) throw new HttpError(404, 'not_found');
   const method = sub.slice('log/'.length) as LogServiceMethod;
   if (!GUARDIAN_LOG_METHODS.includes(method)) return logWire.response(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
   if (logId === null) return logWire.response(404, { error: 'LOG_NOT_FOUND: this Home has no log yet' });
-  // The log decides who guards it: the contact's key must be one of its guardians now
-  const key = await t.env.ACCOUNTS.prepare('SELECT public_key FROM guardian_keys WHERE account_id = ?').bind(guardian).first<string>('public_key');
   const regs = await pageLogRegisters(t);
   if (!key || !regs?.guardians?.guardians.some(g => g.principalHex === key)) {
     throw new HttpError(403, 'guardian_not_listed', "This Home's log does not name you as a trusted contact.");
