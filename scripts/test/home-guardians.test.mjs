@@ -55,7 +55,7 @@ function pageHost(clock, { owner }) {
  */
 function accountDirectory() {
   const emails = new Map(), homes = new Map(), keys = new Map(), invites = [];
-  let serial = 0;
+  let serial = 0, proxied = 0;
   const error = (status, code) => Response.json({ error: { code, message: code } }, { status });
   const contactOf = (owner, guardian) => invites.find(i => i.owner === owner && i.guardian === guardian && i.acceptedAt);
   async function route(account, sub, request) {
@@ -69,7 +69,14 @@ function accountDirectory() {
       return Response.json({
         contacts: mine.map(i => ({ id: i.id, label: i.label, email: i.guardian ? emails.get(i.guardian) : i.email, state: i.guardian ? 'accepted' : 'invited', ...(i.guardian ? keys.get(i.guardian) : {}) })),
         incoming: invites.filter(i => !i.guardian && i.email === emails.get(account)).map(i => ({ id: i.id, from: emails.get(i.owner), label: i.label })),
-        guarding: invites.filter(i => i.guardian === account && i.acceptedAt).map(i => ({ homeId: homes.get(i.owner).homeId, owner: emails.get(i.owner), logId: homes.get(i.owner).host.logId })),
+        // As the guarded Home's object reads its log: whether it names this contact, and its pending requests
+        guarding: await Promise.all(invites.filter(i => i.guardian === account && i.acceptedAt).map(async i => {
+          const host = homes.get(i.owner).host;
+          const regs = await host.service.authorityRegisters(host.logId);
+          const key = keys.get(account)?.publicKeyHex;
+          const listed = !!key && !!regs.guardians?.guardians.some(g => g.principalHex === key);
+          return { homeId: homes.get(i.owner).homeId, owner: emails.get(i.owner), logId: host.logId, listed, pending: listed ? regs.recoveryRequests?.size ?? 0 : 0 };
+        })),
         key: keys.get(account) ?? null,
       });
     }
@@ -94,6 +101,7 @@ function accountDirectory() {
       const regs = await home.host.service.authorityRegisters(home.host.logId);
       if (!key || !regs.guardians?.guardians.some(g => g.principalHex === key)) return error(403, 'guardian_not_listed');
       if (!LOG_METHODS.has(proxy[2])) return error(404, 'not_found');
+      proxied += 1;
       const text = await request.text();
       if (proxy[2] === 'submitAuthorityFact') {
         const fact = decodeLogWire(text)[1];
@@ -105,6 +113,8 @@ function accountDirectory() {
   }
   return {
     keys,
+    /** Log calls contacts made to the Homes they guard. */
+    get proxied() { return proxied; },
     addAccount(account, email, home) { emails.set(account, email); if (home) homes.set(account, home); },
     fetchAs: account => async (input, init = {}) => {
       const url = new URL(typeof input === 'string' ? input : input.url);
@@ -211,6 +221,11 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
   await owner.methods['homeGuardians.cancel'](phone.app.publicKeyHex);
   await phone.app.sync();
   assert.equal((await phone.methods['recovery.status']()).self.request, null);
+  // Nothing to approve: the contact's status lists the Home from the host's answer without opening its log
+  const calls = directory.proxied;
+  const quiet = (await ana.methods['homeGuardians.status']()).guarding;
+  assert.deepEqual(quiet.map(h => [h.homeId, h.listed, h.requests.length]), [['homeownerabc', true, 0]]);
+  assert.equal(directory.proxied, calls);
 
   // The owner's devices are gone. A fresh tablet signed in as the owner holds Home's role but none of its keys
   await phone.app.close();

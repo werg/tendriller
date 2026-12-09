@@ -292,6 +292,8 @@ jobs:
         run: npm run bench:log-service -- --assert --out .results/performance/log-service.json
       - name: Bench Project Hub scale & FTS5 gate
         run: npm run bench:hub
+      - name: Bench Home and team roster scale (members, pages, guarded Homes at N and 10N)
+        run: npm run bench:home-scale -- --assert --out .results/performance/home-scale.json
       - name: Bench cold, warm and fresh-device loads
         run: npm run bench -- --runs 5 --scenarios cold,warm,fresh-large,cold-agent --out .results/performance/bench.json
       - name: Gate on the committed budgets (counters + memory ceilings; warn on wall-clock times)

@@ -33,7 +33,7 @@ import type { Tendril } from './tendril';
 import { HttpError, json, readJson } from './http';
 import { isCanonicalPersonalHome, personalHomeId } from './home-tendrils';
 import { TENDRIL_ID_RE } from './ids';
-import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, type DelegationSource } from './log-service';
+import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, readViewChanges, type DelegationChanges, type DelegationSource } from './log-service';
 import { centralKeyringSecret } from './central-access';
 import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamOfHome, teamRosterLogId } from './team-roster';
 
@@ -44,6 +44,14 @@ const HOME_LOG_METHODS = new Set(['genesisOf', 'readExportedView', 'takeoversOf'
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 const FOLLOWERS_KEY = 'home_delegation_followers';
 const FOLLOWERS_MAX = 1024;
+/** The height of each source log's cut last pushed to followers: the next push carries what changed since. */
+const PUSHED_KEY = (logId: string) => `home_delegation_pushed:${logId}`;
+/** Pushes in flight at once (an object keeps six connections open; more would wait out their timeout queued). */
+const PUSH_CONCURRENCY = 6;
+/** How long a roster announce waits for its pushes before answering (its caller gives up after 20 s). */
+const PUSH_ANSWER_MS = 10_000;
+/** Wire bytes of changes a push carries at most; a page moved by a larger change reads it itself. */
+const PUSH_CHANGES_MAX_BYTES = 96 * 1024;
 const HOME_CACHE_KEY = 'home_delegation_home';
 const HOME_CACHE_MS = 5 * 60_000;
 const SUBSCRIBED_KEY = 'home_delegation_subscribed';
@@ -249,9 +257,13 @@ async function formerTeamFollower(t: Tendril, pageId: unknown): Promise<boolean>
  */
 export async function handleHomeDelegationInternal(t: Tendril, req: Request, url: URL): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-  const body = await readJson(req, 128 * 1024) as { pageId?: unknown; method?: unknown; args?: unknown; sourceLogId?: unknown; from?: unknown };
+  const body = await readJson(req, 128 * 1024) as { pageId?: unknown; method?: unknown; args?: unknown; sourceLogId?: unknown; from?: unknown; changes?: unknown };
   const sub = url.pathname.slice('/home-delegation/'.length);
-  if (sub === 'advance') return json(await advanceFollowedLog(t, body.sourceLogId, undefined, typeof body.from === 'string' ? body.from : undefined));
+  if (sub === 'advance') {
+    let changes: DelegationChanges | undefined;
+    try { changes = typeof body.changes === 'string' ? logWire.decode(body.changes) as DelegationChanges : undefined; } catch { changes = undefined; }
+    return json(await advanceFollowedLog(t, body.sourceLogId, undefined, typeof body.from === 'string' ? body.from : undefined, changes));
+  }
   if (sub === 'roster') return json(await teamRosterChanged(t));
   const kind = await ownPage(t, body.pageId);
   if (!kind) {
@@ -276,36 +288,60 @@ export async function handleHomeDelegationInternal(t: Tendril, req: Request, url
   throw new HttpError(404, 'not_found');
 }
 
-/** Tell every page that follows this Home about a new cut of `sourceLogId` (Home's log or its roster log). */
-async function pushToFollowers(t: Tendril, sourceLogId: string): Promise<void> {
+/**
+ * Tell every page that follows `sourceLogId` (Home's log or its team's roster log) to move to its
+ * latest cut, a few at a time. Each push carries what changed since the cut last pushed, read once
+ * here: a page that holds that cut moves without calling back. Pages that stopped following are
+ * forgotten.
+ */
+async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string, changedFrom?: number | null): Promise<void> {
   const followers = t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []);
   if (!followers.length) return;
+  const service = logServiceHost(t).service;
+  // The cut the publish changed when it is known (followers that were current hold it), else the one pushed last
+  const since = changedFrom ?? t.db.get<number | null>(PUSHED_KEY(sourceLogId), null);
+  let changes: string | undefined;
+  let height: number | null = null;
+  try {
+    const read = since === null ? null : await readViewChanges(service, sourceLogId, viewName, since);
+    height = read?.pages[0]?.height ?? (await service.readExportedView(sourceLogId, viewName, { limit: 1 })).height;
+    const wire = read && height > since! ? logWire.encode(read) : '';
+    if (wire && wire.length <= PUSH_CHANGES_MAX_BYTES) changes = wire;
+  } catch { /* no cut held, or the last pushed one is gone: each page reads what it needs */ }
   const gone = new Set<string>();
-  await Promise.all(followers.map(async f => {
-    const res = await internal<{ following?: boolean }>(t, f.pageId, 'advance', { sourceLogId, from: t.tid }).catch(() => null);
-    if (res && res.following === false) gone.add(f.pageId);
+  const queue = [...followers];
+  await Promise.all(Array.from({ length: Math.min(PUSH_CONCURRENCY, queue.length) }, async () => {
+    for (let f = queue.shift(); f; f = queue.shift()) {
+      const res = await internal<{ following?: boolean }>(t, f.pageId, 'advance', { sourceLogId, from: t.tid, ...(changes ? { changes } : {}) }).catch(() => null);
+      if (res && res.following === false) gone.add(f.pageId);
+    }
   }));
+  if (height !== null) t.db.set(PUSHED_KEY(sourceLogId), height);
   if (gone.size) t.db.set(FOLLOWERS_KEY, t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []).filter(f => !gone.has(f.pageId)));
 }
 
 /** After Home published a cut of its view: tell every page that follows it (once the call returned). */
-export function scheduleHomeDelegationPush(t: Tendril): void {
+export function scheduleHomeDelegationPush(t: Tendril, changedFrom: number | null = null): void {
   const logId = pageLogId(t);
   if (logId === null) return;
-  t.ctx.waitUntil(new Promise<void>(resolve => setTimeout(resolve, 0)).then(() => pushToFollowers(t, logId)).then(() => undefined, () => undefined));
+  t.ctx.waitUntil(new Promise<void>(resolve => setTimeout(resolve, 0)).then(() => pushToFollowers(t, logId, HOME_DELEGATION_VIEW, changedFrom)).then(() => undefined, () => undefined));
 }
 
 /**
  * On a team's Home, after its roster changed (teams.ts): publish the roster log's next cut, move
- * Home's own log to it (as Home's central keyring) and every page that follows it, before
- * answering, so a departure takes effect with no device online.
+ * Home's own log to it (as Home's central keyring) and push it to every page that follows it, so a
+ * departure takes effect with no device online. The answer waits for the pushes up to a bound.
  */
-export async function teamRosterChanged(t: Tendril): Promise<{ logId: string | null; height?: number; published: boolean }> {
+export async function teamRosterChanged(t: Tendril): Promise<{ logId: string | null; height?: number; published: boolean; since?: number | null }> {
   const out = await publishTeamRoster(t);
   if (!out) return { logId: null, published: false };
   if (out.published) {
     await advanceFollowedLog(t, out.logId, localSource(t)).catch(() => null);
-    await pushToFollowers(t, out.logId);
+    // The pages move before the answer while that is quick; past a bound the push goes on after it
+    // (the announce's caller waits for at most 20 s), and a page it misses catches up as it opens
+    const push = pushToFollowers(t, out.logId, TEAM_ROSTER_VIEW, out.since).catch(() => undefined);
+    t.ctx.waitUntil(push);
+    await Promise.race([push, new Promise(resolve => setTimeout(resolve, PUSH_ANSWER_MS))]);
   }
   return out;
 }
@@ -354,7 +390,7 @@ function scheduleSubscribe(t: Tendril, sources: string): void {
  * page; its members move it as they open). Answers `{ following }` (whether the page follows
  * either) so Home forgets pages that stopped.
  */
-export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, source?: DelegationSource, relayedBy?: string): Promise<{ following: boolean; height?: number }> {
+export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, source?: DelegationSource, relayedBy?: string, pushed?: DelegationChanges): Promise<{ following: boolean; height?: number }> {
   if (typeof sourceLogId !== 'string' || !LOG_ID_RE.test(sourceLogId)) throw new HttpError(400, 'bad_request', 'sourceLogId');
   const regs = await pageLogRegisters(t);
   if (regs === null) return { following: false };
@@ -372,6 +408,7 @@ export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, sourc
     if (!ours && !(alias === TEAM_ROSTER_ALIAS && relayedBy)) return { following };
     from = homeSource(t, ours ? home! : { tendrilId: relayedBy! });
   }
-  const height = await advanceDelegationAsKeyring(t, secret, alias, from);
+  // What a push carries is checked like any relayed cut: the log takes it only against the source sequencer's signed root
+  const height = await advanceDelegationAsKeyring(t, secret, alias, from, pushed);
   return { following, ...(height !== null ? { height } : {}) };
 }
