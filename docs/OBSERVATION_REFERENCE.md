@@ -4,20 +4,16 @@ The optional [observation example source](https://github.com/werg/tendriller/tre
 
 Use [Sensors](SENSORS.md) for capability inspection and cooperative resource tracking, [Application signals](APPLICATION_SIGNALS.md) for disposable traffic, and [Session bootstrap](SESSION_BOOTSTRAP.md) for a real enrolled application. This example is an application-specific convention, not a mandatory sensor protocol.
 
-## Run the maintained qualification
+## Run the maintained tests
 
 From the Tendriller repository, with Node 22.15 or newer and its installed dependencies:
 
 ```sh
 npm ci
 node --test scripts/test/media-*.test.mjs
-node --test scripts/test/browser/observation-session.test.mjs
-node scripts/qualify-observation.mjs
 ```
 
-The browser test exercises Chromium and a native SQLite participant with distinct signing identities. The additional qualifier uses an actual Chromium Worker with the public page facade and current Tendriller runtime, verifies endpoint-bound stream identity, and writes `.results/observation.json` with completed stages and browser version. Both use installed Playwright Chromium; `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` can select an existing compatible Chromium. Each closes its own processes and temporary storage.
-
-The checks cover an inert remote request, trusted Start, producer coalescing, native validation and a correlated response, explicit review, native applied reads, visible and global Stop, the standard geolocation API with browser-emulated coordinates, stale/disconnected state, and native SQLite reopen. Deterministic tests additionally cover late grants/replies, bounded backpressure, and pending-journal reopen with exact-input/id retry or inspection of an already applied operation. Public sessions authenticate, sign and encrypt traffic over bounded test bridges with separate reliable and disposable lanes. These checks do not qualify production host delivery, Internet transports, physical GPS accuracy or mobile permission UX.
+The tests run the browser source, the native receiver and the review panel over page sessions whose signals the page log service relays (`{ topic, payload, authorId, sentAtMs }`, addressed with `to`). They cover an inert remote request, trusted Start, producer coalescing, native validation and a correlated response, explicit review, visible and global Stop, stale/disconnected state, late grants/replies, bounded backpressure, and pending-journal reopen with exact-input/id retry or inspection of an already applied operation. They do not qualify a real browser, production host delivery, physical GPS accuracy or mobile permission UX.
 
 ## Compose with an existing application
 
