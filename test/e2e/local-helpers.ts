@@ -129,3 +129,15 @@ export async function deletePage(handle: PageHandle, { revokeAgent = true } = {}
   await http.delete(handle.api, { headers });
   if (revokeAgent) await http.delete(`${SERVICE}/api/agent`, { headers });
 }
+
+/**
+ * Accept the invite a page opened with (`#invite=`): the invite screen shows how the person will
+ * appear, and the join is signed only when they click Join this page (the consent step).
+ */
+export async function joinWithInvite(page: Page): Promise<void> {
+  const banner = page.locator('.admission-banner').filter({ hasText: 'You are invited to this page.' });
+  const nameLine = banner.getByRole('group', { name: 'Your name on this page' });
+  await expect(nameLine).toBeVisible({ timeout: 60_000 });
+  await expect(nameLine).toContainText('You’ll appear here as');
+  await banner.getByRole('button', { name: 'Join this page' }).click();
+}

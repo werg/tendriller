@@ -21,6 +21,7 @@ import {
   requester,
   SERVICE,
   signInFixture,
+  joinWithInvite,
 } from './local-helpers';
 
 test('live user <-> agent session page loop: status, todo, approval decision, chat request & agent reply converge end to end', async ({ browser }) => {
@@ -187,6 +188,7 @@ test('multi-user email invite on the page log and live two-user + agent converge
     const collabPageUrl = localPageUrl({ page_url: sessionRes.headers().location }) + '#' + fragment;
     const collabPage = await collabCtx.newPage();
     await collabPage.goto(collabPageUrl);
+    await joinWithInvite(collabPage);
 
     // The collaborator's device redeems the invite on the log (writer) and the running agent delivers the page key
 
