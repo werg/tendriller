@@ -35,7 +35,7 @@ export function serveObservations({
           sampledAtMs: sample.fix.sampledAtMs,
           status,
         },
-        { ttlMs: 2000, signal: lifetime, stream: { streamId: 'observation-replies', target: authorId } },
+        { ttlMs: 2000, signal: lifetime, to: authorId },
       );
     } catch { /* Lost live replies are observed as stale, never retried as a command. */ }
   };
@@ -68,16 +68,16 @@ export function serveObservations({
         topics: [TOPICS.sample, TOPICS.stop], mode: 'all', signal: lifetime,
       })) {
         if (lifetime.aborted) break;
+        // Sent to this device alone (`to`); the payload names its recipient too
         const key = streamIdentity(envelope);
         if (envelope.scope !== session.applicationId
           || !allowed.has(envelope.authorId)
           || !key
-          || envelope.stream.target !== session.identity.publicKey
           || !connected(session)) continue;
 
         const input = envelope.payload;
         if (envelope.topic === TOPICS.stop) {
-          if (validStop(input) && input.recipient === session.identity.publicKey && envelope.stream.streamId === input.streamId) {
+          if (validStop(input) && input.recipient === session.identity.publicKey) {
             if (!streams.has(key) && streams.size >= 128) streams.delete(streams.keys().next().value);
             streams.set(key, { sequence: Infinity }); // Also fences Stop before the first sample.
             const current = states.get(envelope.authorId);
@@ -88,7 +88,7 @@ export function serveObservations({
           continue;
         }
 
-        if (!validSample(input) || input.recipient !== session.identity.publicKey || envelope.stream.streamId !== input.streamId) continue;
+        if (!validSample(input) || input.recipient !== session.identity.publicKey) continue;
 
         const previous = streams.get(key);
         if (previous && (input.sequence <= previous.sequence
@@ -116,7 +116,6 @@ export function serveObservations({
         streams.set(key, { sequence: input.sequence, source: input.fix.source, requestId: input.requestId });
         publish(envelope.authorId, {
           phase: 'fresh',
-          sessionId: envelope.sessionId,
           streamKey: key,
           sample: structuredClone(input),
         });
@@ -143,11 +142,7 @@ export function serveObservations({
       if (requests.size >= 32) throw Error('Too many pending observation requests.');
       const request = { recipient, requestId: crypto.randomUUID(), source, expiresAtMs: now() + 30_000 };
       requests.set(`${recipient}/${request.requestId}`, request);
-      await session.signals.send(TOPICS.request, request, {
-        ttlMs: 30_000,
-        signal: lifetime,
-        stream: { streamId: 'observation-requests', target: recipient },
-      });
+      await session.signals.send(TOPICS.request, request, { ttlMs: 30_000, signal: lifetime, to: recipient });
       return structuredClone(request);
     },
     async close() {

@@ -58,10 +58,9 @@ export function createObservationSource({
         topics: [TOPICS.reply, TOPICS.request], mode: 'all', signal: lifetime,
       })) {
         if (lifetime.aborted) break;
-        if (envelope.scope !== session.applicationId
-          || envelope.authorId !== nativeDeviceId
-          || envelope.stream?.target !== session.identity.publicKey) continue;
+        if (envelope.scope !== session.applicationId || envelope.authorId !== nativeDeviceId) continue;
 
+        // Sent to this device alone (`to`); the payload names its recipient too
         const value = envelope.payload;
         if (value?.recipient !== session.identity.publicKey) continue;
 
@@ -198,12 +197,7 @@ export function createObservationSource({
             await session.signals.send(
               TOPICS.stop,
               { recipient: nativeDeviceId, streamId: current.streamId },
-              {
-                ttlMs: 2000,
-                awaitDispatch: true,
-                signal: AbortSignal.any([lifetime, AbortSignal.timeout(2000)]),
-                stream: { streamId: current.streamId, target: nativeDeviceId },
-              },
+              { ttlMs: 2000, to: nativeDeviceId, signal: AbortSignal.any([lifetime, AbortSignal.timeout(2000)]) },
             );
           })().catch(() => {});
         },
@@ -255,8 +249,7 @@ export function createObservationSource({
         try {
           current.inFlight = session.signals.send(TOPICS.sample, sample, {
             ttlMs: Math.min(MAX_AGE_MS, 2000),
-            awaitDispatch: true,
-            stream: { streamId: current.streamId, target: nativeDeviceId },
+            to: nativeDeviceId,
             signal: AbortSignal.any([lifetime, AbortSignal.timeout(2000)]),
           });
           await current.inFlight;
