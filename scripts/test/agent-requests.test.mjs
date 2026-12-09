@@ -578,10 +578,8 @@ test('agentMessage accepts multi-recipient ML-DSA-65 payloads exceeding 16 KiB e
   assert.equal(feed.activity[0].inReplyTo.operationId, 'root-op-1');
 });
 
-// Page-log programs see `tx.updateIndex: 0` for every part of a write, so two updates of one topic
-// in one write emit events with the same effect slot and the write rolls back (ATOMIC_FACT_ROLLED_BACK).
-test('one atomic request retains exactly the kernel effect identities for repeated message updates', { timeout: 20_000,
-  todo: 'Chronolog page log: tx.updateIndex is 0 for every part of a multi-part write' }, async t => {
+// Each part of a write has its own `tx.updateIndex`: two updates of one topic in one write are two events
+test('one atomic request retains exactly the kernel effect identities for repeated message updates', { timeout: 20_000 }, async t => {
   const f = await fixture(t);
   const operation = await f.session.submit({ operationId: 'two-messages', updates: ['First', 'Second'].map(text => ({
     topic: 'agent/message', input: { command: 'agentMessage', arguments: { channel: 'chat', to: [], text } },
