@@ -17,7 +17,7 @@ inside the trust boundary; see [Post-quantum application security](POST_QUANTUM_
 
 ## How it works
 
-Pages run on their page log (`docs/design/CUTOVER.md`); the keyring is an ordinary member of it.
+Pages run on their page log ([Architecture](ARCHITECTURE.md)); the keyring is an ordinary member of it.
 
 1. **The keyring.** The passkey's PRF output yields a 32-byte secret per page. From it, `contract/keyring.mjs` (`deriveKeyringSeeds`) derives an ML-DSA-65 signing seed and an ML-KEM-768 seed: `seed = HKDF(secret, salt = logId, info = "tendriller/keyring/v1")`, then one HKDF per key. The same secret on another page yields unrelated keys.
 2. **Enrollment** (an administrator device, one tap): `admission.keyring.enroll(secretHex, { scope })` admits the keyring as a **reader** under the account id `keyring:<scope>`, publishes the keyring's wrap key as the keyring itself, and seals it every epoch's key the device holds (`LogApplicationSession.enrollKeyring`).

@@ -82,7 +82,7 @@ export async function resolveConnection(env: Env, account: string, grantId: stri
   return fromRow(row);
 }
 
-/** Built-in tools that need a primitive the page log does not offer yet (see docs/design/CUTOVER.md). */
+/** Built-in tools that need a primitive the page log does not offer yet (see docs/CLOUDFLARE_ASSISTANT.md). */
 export const UNPORTED_TOOLS: Readonly<Record<string, string>> = {
   query_as_of: 'Time-travel queries',
   propose_sql_branch: 'SQL branch proposals',
