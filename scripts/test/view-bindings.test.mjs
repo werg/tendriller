@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import * as p from '@chronolog/peer-session';
-import { genesisForDevices } from '../../collaboration/test/physical-fixture.mjs';
-import { openNativeDevice } from '@chronolog/peer-session/native';
+import { MemoryBytesStore } from '@chronolog/peer-session/log-service';
+import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 import {
   createViewBindingSource,
   resolveViewBinding,
@@ -22,26 +19,21 @@ const definition = p.defineApplication({
   queries: viewBindingQueries,
 });
 
+/** One device of a page log holding the bindings, which can close and open again from its store. */
 async function fixture(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'view-bindings-'));
-  const path = join(directory, 'device.sqlite');
-  let device = await openNativeDevice({ path, create: true }), session;
-  t.after(async () => {
-    try { if (session) await session.close(); else await device.close(); }
-    finally { await rm(directory, { recursive: true, force: true }); }
-  });
-  const { genesisBytes, casNodes, key: epoch0Key } = await genesisForDevices([device], {
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const store = new MemoryBytesStore();
+  const open = async () => pageClient(await host.open({
     imports: { 'app/view-binding': VIEW_BINDING_REDUCER_SOURCE },
     topics: { 'ui/view-binding': { module: 'app/view-binding' } },
-  });
-  const open = async () => p.createApplicationSession({ device, definition, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, epoch0Key]]) });
-  session = await open();
+    definition, store,
+  }), definition);
+  let session = await open();
   return {
     get session() { return session; },
     async reopen() {
       await session.close();
-      session = undefined;
-      device = await openNativeDevice({ path });
       session = await open();
     },
   };
