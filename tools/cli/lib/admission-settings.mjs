@@ -1,4 +1,4 @@
-// `tendril page signals|paranoid|min-client-version`: change a page admission setting and confirm it.
+// `tendril page signals|paranoid|access|min-client-version`: change a page admission setting and confirm it.
 //
 // The page owner's admission extension applies the administrator's change and returns whatever the
 // log reads afterwards. The CLI reads the setting back after every change and fails when the page
@@ -6,6 +6,7 @@
 const SETTINGS = {
   signals: { call: 'admission.signalPolicy', field: 'signalPolicy', code: 'signal_policy_unsupported', label: 'signal policy' },
   paranoid: { call: 'admission.paranoid', field: 'paranoid', code: 'paranoid_unsupported', label: 'paranoid mode' },
+  access: { call: 'admission.access', field: 'access', code: 'access_unsupported', label: 'page access' },
   'min-client-version': { call: 'admission.minClientVersion', field: 'minClientVersion', code: 'min_client_version_unsupported', label: 'minimum client version' },
 };
 

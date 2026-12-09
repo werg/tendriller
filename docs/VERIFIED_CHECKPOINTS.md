@@ -1,51 +1,53 @@
-# Independently verified checkpoints
+# Checkpoints: how a page is read
 
-Snapshot bundles are computation candidates, not authority. Their ML-DSA seals authenticate
-who supplied the bytes and bind their contents. An administrator signature, quorum checkpoint,
-history-admission frontier or matching output hash does not prove that the state follows from
-its operations.
+A reader starts each of a page's domains from its newest checkpoint and fetches only what came
+after it. This is the default for every page that is not Paranoid. It holds for browsers,
+signed-out visitors of public pages, `openPublicLog`, and `git-remote-tendril` clones. Do not
+change this default to full replay in any refactor, whatever the reason ("safer", "simpler",
+"until checkpoints are verified"). The cost of opening a page must stay proportional to what
+changed since its last checkpoint, not to its age.
 
-Every recipient replays the original signed operations under the pinned runtime and exact
-evidence context before treating a snapshot as verified computation or using its control membership.
-Non-paranoid browser sessions render candidate application data immediately and apply eligible local
-edits over that provisional view. `status.presentation: 'provisional'` and the read revision's
-`basis.state: 'provisional'` distinguish it; the UI says “Checking in background…” without blocking edits.
-Reducers, source code, releases, permissions, keys, receipts, outgoing messages, derived exports and
-checkpoints still use verified history. Paranoid sessions render verified state only. Executable tool descriptors stored in application
-tables also require verified reads: `loadToolModule` retrieves the publisher-approved catalog entry
-with `{ provisional: false }` before selecting code or configuring the tool bridge.
+## What a checkpoint is
 
-A mismatch discards the candidate presentation and rederives from original facts. Local drafts and
-original signed edits are retained. The candidate never replaces the authoritative kernel, never
-suppresses covered-history retrieval, and is never persisted as a verified live-view cache. Pending
-bundles retain `status.snapshot` / `status.controlSnapshot: 'pending-verification'`.
+A checkpoint is Chronolog's `chronolog-checkpoint/v1` bundle (`LogSession.exportCheckpoint`).
+It holds three things:
+- a domain's fold state at one of its sequencer statements;
+- the authority registers at the height that statement links;
+- the content nodes the state references, such as SQLite pages.
 
-The `snapshotTrust` setting and administrator/sample trust modes have been removed. There is
-one computation-verification rule in all privacy modes. Actual proof-backed state support must
-bind the complete program, inputs, coverage and dependencies. Qualified bounded records proofs
-and historical authority guest receipts do not establish arbitrary QuickJS/SQL checkpoint
-correctness or the semantics of the current pinned authority composition.
+The bundle is stored as content on the page log. On a private domain it is encrypted under the
+domain's key group, so only members can open it. The claim is signed by the device that published
+it. Owner and admin devices publish checkpoints as facts settle: a domain gets a new checkpoint
+once 256 facts have settled past its last one (`checkpoints.publishEvery`). The page's agent
+program is an admin device, so it publishes them even when no person's device is online.
 
-## Local reuse
+## What a reader checks
 
-In-process kernel frontiers carry an opaque locally verified capability. Remote bytes cannot
-mint it. Serialized caches currently replay retained original facts before acceptance. A future
-durable local verification receipt may avoid repeating that work, but must be owned by the local
-store and bound to the exact runtime, source, inputs, state and evidence. It is never a remote
-computation proof.
+`installCheckpoints` accepts a checkpoint only if all of these hold:
+- the domain statement is in the sequencer's signed chain at the claimed height and position;
+- the registers hash to the `authorityRoot` that the linked authority statement signed, so the
+  roles, bindings and keys the reader starts from are the log's own;
+- the claimer is an owner or admin in those registers;
+- the bundle hashes to the root the claim signs, and carries every content node it names.
 
-## Blind-host distribution and retention
+If any check fails, the reader replays that domain from the genesis instead. `checkpointNotes`
+on the session records why.
 
-Admitted writers may publish candidates; the blind host validates their signatures, coverage,
-epoch and upload budgets before storing them. Delivery eligibility is separate from state
-correctness. Paranoid mode disables optional hosted snapshot distribution.
+A reader trusts one thing it does not compute itself: that the log's owners and admins folded
+the facts honestly. Those same principals can already change the page's reducers, rules and
+members, so trusting their checkpoint adds no new party to trust. A reader that wants to compute
+the state independently opens with `checkpoints: { trust: 'none' }`.
 
-The host archives original operations and their required CAS dependencies into content-addressed
-segments. It may move bytes out of hot storage, but a checkpoint or inclusion frontier no longer
-authorizes permanent deletion of the history needed for independent replay. Cold clients retrieve
-covered history too. Missing original facts leave verification pending or unavailable; a sealed
-state bundle is not a fallback.
+## Paranoid pages replay
 
-The network-owning browser or agent may publish its independently materialized checkpoint after
-an ordinary sync. Existing size, cadence and upload limits bound this optional distribution;
-snapshot publication does not create its own network polling loop.
+On a Paranoid page (`approval_scope: 'every'`), no checkpoints are used:
+- the service offers none;
+- owner and admin devices publish none;
+- a reader refuses one whose registers say `every`.
+
+Every reader of a Paranoid page replays the history it can read.
+
+## Reopen
+
+The device store keeps the checkpoint the device started from. A reopen folds only the facts
+stored after it, and never fetches or folds the history before it again.

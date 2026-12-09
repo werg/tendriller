@@ -95,7 +95,7 @@ tendril source read notes page.mjs --ref add-tags
 tendril source publish notes --ref add-tags --branch add-tags --message "Release tag filtering"
 ```
 
-- **Pages outside the workspace:** `git clone tendril::<url>` of a page that is not one of your workspace's pages fails with `public_read_unported`: reading a page anonymously is not on the page log yet. Fork the page (`tendril page fork`) or ask its owner to grant this agent, then clone from the workspace.
+- **Pages outside the workspace:** `git clone tendril::<url>` of a public page that is not one of your workspace's pages reads its page log without signing in (fetch and clone only). A private page outside the workspace fails with `page_private`: ask its owner to grant this agent, then clone from the workspace.
 - **Works outside the workspace:** Cloning or running `tendril source checkout` records `tendril.workspace` in the clone's local `.git/config`, so subsequent `git pull`, `git fetch`, and `git push` commands from `/tmp/...` or any other folder find the workspace automatically.
 - **Commit-based publishing:** `tendril source publish <slug>` builds directly from the verified Git commit in `source` (and refuses dirty checkouts unless `--from-dir` is explicitly passed), ensuring the published `treeRoot` matches a committed SHA.
 - **Conflict recovery:** If another device's push to the same branch is ordered first, your commits stay under `refs/conflicts/<branch>/<opId>`. Clones and checkouts automatically configure `+refs/conflicts/*:refs/remotes/origin/conflicts/*`, so `git fetch` brings conflict refs right into `origin/conflicts/<branch>/<opId>` for `git merge` or `git cherry-pick`.
@@ -151,10 +151,11 @@ In code: `createSourceRepo(session).derivation({ ref, fn, params, inputs })` and
   real HTTPS URL with `remote.upstream.vcs = tendril` (added by `tendril source checkout` /
   `tendril source remotes` when the page is a fork; `tendril::https://...` also works anywhere on
   the command line). A remote URL resolves to a page of your workspace (including pages granted to
-  your agent). A page outside the workspace fails with `public_read_unported` until anonymous
-  public read is on the page log. A Tendril page as an `upstream` fails the same way
-  (`UPSTREAM_TENDRIL_UNPORTED`, `UPSTREAM_CAS_UNPORTED`); a pinned home-bundle manifest upstream
-  still works.
+  your agent). A page outside the workspace is read as anyone may read it: a public page's log, without signing in
+  (`openPublicSource`, which verifies every statement and fact and starts from the page's newest
+  checkpoint); fetch and clone only, since pushing needs a page of the workspace, and a private page
+  outside the workspace fails with `page_private`. A public Tendril page also works as an `upstream`:
+  its release is read from its page log and each file is checked against the release's hash.
 
 ### Two-way GitHub mirroring
 

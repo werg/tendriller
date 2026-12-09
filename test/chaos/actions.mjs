@@ -857,5 +857,5 @@ export function paramsStillValid(model, { name, params }) {
 
 /** Presets that need the fixture's media page (call template) and fake media devices. */
 export const MEDIA_PRESETS = Object.freeze(['media', 'features']);
-/** Presets that need the fixture's open-write page (agent-created, `--authority open`). */
+/** Presets that need the fixture's open-write page (agent-created, `--access write-anonymous`). */
 export const OPEN_PRESETS = Object.freeze(['open', 'hosted', 'forks']);

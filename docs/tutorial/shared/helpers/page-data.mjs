@@ -3,6 +3,7 @@
 // app's domain encrypted under a key group unless the page is public), holds the page's keys, and
 // gives the owner's account the owner role once someone claims the page. A browser-first page
 // (`browserFirst: true`) leaves the log to the owner's first browser.
+import { setAccess, accessOf } from '@tendriller/core/log-admission';
 import { openNativePage } from '../native-page.mjs';
 
 // Genesis settings of the old page session that the page log does not take yet. A page that
@@ -17,21 +18,31 @@ export async function initializePageData(context, { imports, topics, browserFirs
   const groups = givenGroups?.declarations ?? givenGroups ?? null;
   const declaredLabels = Object.keys(groups ?? {});
   const named = UNPORTED.filter(name => settings[name] !== undefined && settings[name] !== null);
-  // `--authority open`: the log's open roles (anyone with the link reads, writes, or both). The
-  // page log has no multisig authority: its administrators are its owners and admins
-  const { authority } = settings;
-  if (authority !== undefined && authority !== null && authority.mode !== 'open') named.push('authority');
+  // `--access`: who reads and writes without an invite (private, read, write = signed-in accounts
+  // write, write-anonymous), the same setting `tendril page access` changes later. A page log has
+  // no other authority presets: its administrators are its owners and admins
+  const { access = null, authority } = settings;
+  if (authority !== undefined && authority !== null) {
+    throw Object.assign(Error('--authority is gone: choose who reads and writes with --access private|read|write|write-anonymous.'), { code: 'page_setting_invalid' });
+  }
   if (named.length) {
     throw Object.assign(Error(`The page log does not take ${named.join(', ')} yet; initialize without ${named.length === 1 ? 'it' : 'them'}.`), { code: 'page_setting_unported', settings: named });
   }
   const grantRole = ownerGrant === undefined || ownerGrant === null ? null : OWNER_GRANT_ROLES[ownerGrant];
   if (grantRole === undefined) throw Object.assign(Error('--owner-grant takes admin, writer or reader.'), { code: 'page_setting_invalid' });
-  const openRoles = authority?.mode === 'open'
-    ? [...(authority.openRead !== false ? ['reader'] : []), ...(authority.openWrite !== false ? ['writer'] : [])]
-    : null;
-  if (browserFirst && (paranoid || grantRole || openRoles)) {
+  if (access !== null && !['private', 'read', 'write', 'write-anonymous'].includes(access)) {
+    throw Object.assign(Error('--access takes private, read, write or write-anonymous.'), { code: 'page_setting_invalid' });
+  }
+  // A page anyone may read keeps its data unencrypted: its log is made public. Encryption is fixed
+  // when the log is created; a private page is opened to everyone by publishing a public copy
+  const publicAccess = access !== null && access !== 'private';
+  if (publicAccess && privateLog === true) {
+    throw Object.assign(Error(`--access ${access} opens the page to everyone, so its log cannot be private: drop privateLog, or publish a public copy of a private page instead.`), { code: 'page_setting_invalid' });
+  }
+  if (publicAccess) privateLog = false;
+  if (browserFirst && (paranoid || grantRole || access !== null)) {
     // The owner's first browser creates a browser-first log: set these once it exists
-    throw Object.assign(Error('A browser-first page takes paranoid mode and the owner grant after its first open: run `tendril page paranoid <slug> on` or `tendril page owner-grant <slug> <role>` then.'), { code: 'page_setting_browser_first' });
+    throw Object.assign(Error('A browser-first page takes paranoid mode, the owner grant and its access level after its first open: run `tendril page paranoid <slug> on`, `tendril page owner-grant <slug> <role>` or `tendril page access <slug> <level>` then.'), { code: 'page_setting_browser_first' });
   }
   void privateReducers; // A private log's bindings are under its key group already
   const marker = { applicationId: context.page.applicationId, publicKey: context.signer.publicKey, creator: browserFirst ? 'browser' : 'agent' };
@@ -55,7 +66,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
       // The agent created the log, so it holds the owner role these settings need
       if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
       if (grantRole && owner.app.ownerGrant !== grantRole) await owner.app.setOwnerGrant(grantRole);
-      if (openRoles && JSON.stringify([...owner.app.openRoles].sort()) !== JSON.stringify(openRoles.sort())) await owner.app.setOpenRoles(openRoles);
+      if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access);
       dataInitialized = true;
     } finally {
       await owner.close();

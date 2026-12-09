@@ -135,9 +135,8 @@ forge one. The copy then imports the family commands after its place, as `page f
 
 Only public domains follow and merge: a private page's writes stay under its own keys, so its
 copies are independent (the host answers `fork_follow_private`; a workspace copy,
-`PAGE_FORK_FOLLOW_PRIVATE`). A page made with `--authority open` keeps a private log with open
-roles, so its copies do not follow it either; following needs a page log created with public
-domains (`privateLog: false`).
+`PAGE_FORK_FOLLOW_PRIVATE`). A page made with `--access read` or a `write` level has a public log, so its copies can follow it;
+a private page cannot be opened to everyone (`ACCESS_PRIVATE_LOG`): publish a public copy of it instead.
 
 ## Announce a copy on its parent
 

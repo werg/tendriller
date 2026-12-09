@@ -150,14 +150,19 @@ export async function captureForkSeed(app, { starter = 'state', sqliteDriver } =
   return { v: 1, parentLogId: app.logId, familyRootLogId: app.familyRootLogId, familyPlace: familyPlace(app), starter, seeds, skipped };
 }
 
-/** The place after this device's last settled family fact, per public domain (`app.familyFacts` `next`). */
+/**
+ * Where this device's settled history ends, per public domain (`app.familyFacts` `after`): its
+ * verified chain tip. A device that started from a checkpoint holds no facts before it, so the place
+ * is never derived from the facts it holds.
+ */
 export function familyPlace(app) {
-  let place = {};
-  for (;;) {
-    const { facts, next } = app.familyFacts(place, 1024);
-    place = next;
-    if (facts.length < 1024) return place;
+  const place = {};
+  for (const { domain, label } of app.genesis.domains) {
+    if (label !== 'public') continue;
+    const tip = app.session.chainTipOf(domain);
+    if (tip) place[domain] = { height: tip.height, position: tip.to };
   }
+  return place;
 }
 
 /**
@@ -252,9 +257,10 @@ export function forkExtensions(app, { configuration = null, sqliteDriver, store,
           canFollow: app.genesis.domains.some(d => d.label === 'public') && (!configuration || configuration.privateLog === false), follows: follower !== null, forks: [] };
       },
       /** This page's settled family commands after `after` (a previous call's `next`), as signed. */
-      'forks.familyFacts': (input = {}) => {
+      'forks.familyFacts': async (input = {}) => {
         const limit = Math.max(1, Math.min(FAMILY_PAGE, Number.isInteger(input?.limit) ? input.limit : FAMILY_PAGE));
-        const { facts, next } = app.familyFacts(familyCursor(input?.after), limit);
+        // Reaches before this device's checkpoint too (fetched from the page's log service)
+        const { facts, next } = await app.fetchFamilyFacts(familyCursor(input?.after), limit);
         return { familyRootLogId: app.familyRootLogId, facts: facts.map(f => ({ factId: f.factId, fact: bytesToHex(encodeSignedFact(f.fact)) })), next };
       },
       /**
@@ -353,7 +359,7 @@ export function parentFollower(app, { handoff, store, fetch: doFetch = globalThi
     let place = familyCursor(state.place), imported = 0, refusedCount = 0;
     const codes = {};
     for (;;) {
-      const { facts, next } = parent.familyFacts(place, FAMILY_PAGE);
+      const { facts, next } = await parent.familyFacts(place, FAMILY_PAGE);
       if (facts.length) {
         const signed = facts.map(f => f.fact);
         for (const res of await importFamily(app, signed, { admitAuthors: handoff.keepParentWriters === true && app.can('admit') })) {

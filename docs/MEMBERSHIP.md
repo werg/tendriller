@@ -4,7 +4,7 @@ Cross-log maintained admission and Home links are described in [verified informa
 
 In Chronolog, cryptographic membership, capabilities, invites, key groups, bindings, releases and routes are expressed in **one Datalog authority** (`@chronolog/datalog`, Biscuit-style surface syntax, specified in `DATALOG_SPEC.md`) over monotone sets and clock-stabilized registers. A page log keeps them as signed facts on its authority domain, which every device folds itself:
 
-- **One authority language:** Chronolog's standard presets (`attestedAdmission`, `openAdmission`, `multisigAdmission`, settlement verifiers, publishing/routing, builder trust, notifications) compile to both the general **SQL/DBSP + DRed** incremental evaluator (recursive deletion on revocations and rewinds) and the statically bundled 75 KB pure-WASM Rust **`authority-jet.wasm`**, committing bit-identical **prolly-tree** `authorityRoot`s (`@chronolog/prolly`) with per-height CAS snapshots (`@ position`) and on-demand provenance. A page log's administrators are its owners and admins, and it takes the `open` roles (`--authority open`) but not the `multisigAdmission` preset: `init` refuses any other `--authority` with `page_setting_unported`.
+- **One authority language:** Chronolog's standard presets (`attestedAdmission`, `openAdmission`, `multisigAdmission`, settlement verifiers, publishing/routing, builder trust, notifications) compile to both the general **SQL/DBSP + DRed** incremental evaluator (recursive deletion on revocations and rewinds) and the statically bundled 75 KB pure-WASM Rust **`authority-jet.wasm`**, committing bit-identical **prolly-tree** `authorityRoot`s (`@chronolog/prolly`) with per-height CAS snapshots (`@ position`) and on-demand provenance. A page log's administrators are its owners and admins, and it takes open roles (`--access`) but not the `multisigAdmission` preset.
 - **No `blindHostMode`:** Under the flow rule, a zero-key host is simply a participant holding `{ 'public' }`. It evaluates public assertions with the exact same Datalog semantics as every other peer, while labelled assertions inside a key group are evaluated only by holders of that group. (Two options make the host key-holding: hosted MCP, see the [MCP agent guide](MCP_AGENT_GUIDE.md), and central access, below.)
 - **Selective-disclosure authority proofs:** Proof-relevant relations declare `hash-keyed` proof keys by default (`H(domain_sep || key)`, so non-membership proofs of revocations or grants bracket opaque 256-bit hashes with zero plaintext identifier leakage) or `order-keyed` keys for range queries, verified in kilobytes of pure JS without SQLite WASM.
 - **Seals & key groups:** Chronolog's irreversible `seal` facts pin program hashes and domain path invariants. Pages cannot create them yet: `--seals` is refused with `page_setting_unported`. A page log's key groups are domains of its genesis, each under its own key group (the page's own, plus one per declared group); their epochs and lockboxes are facts on the authority domain.
@@ -67,14 +67,42 @@ A page log's service is its sequencer: it sequences and settles every write, and
 
 ## A-la-carte governance & sovereign 3-layer fuel / gas
 
-A page log is created private and attested by default; `--authority open` opens its roles, and an optional quorum can gate access changes. Chronolog's `multisigAdmission` preset, custom Datalog rulesets and predicate programs are not available to a page log: its administrators are its owners and admins, and any `--authority` other than `open` is refused with `page_setting_unported`.
+A page log is created private and attested by default. `--access` (at `init`) and `tendril page access <slug> <level>` (any time later) set who reads and writes without an invite: `private`, `read` (anyone reads; a signed-in stranger joins as a reader), `write` (anyone reads; signed-in visitors write as guests) or `write-anonymous` (anyone reads and writes as a guest, signed in or not). The level is authority registers (the log's open roles, its default join role and `guest_writes`), so it changes over the page's life; encryption does not, so a private page is opened to everyone by publishing a public copy of it. An optional quorum can gate access changes. Chronolog's `multisigAdmission` preset, custom Datalog rulesets and predicate programs are not available to a page log: its administrators are its owners and admins.
 
 | Mode | Setting | `privateLog` | Best for | Security UX requirement |
 | --- | --- | --- | --- | --- |
 | **Private attested (default)** | The host's join attestation, owner grant, invites | `true` (E2EE) | Personal & team pages with OAuth sign-in, self-admission, and on-log org-group rules (`groupPolicy`). | Default user expectation; no warning banner needed. |
-| **Zero-OAuth public read-only** | `--authority open --open-write false` (open `reader` role) | `false` | Public microsites, docs, live dashboards, embeds. | Show a "Public · Read-only (unencrypted)" banner. |
-| **Zero-OAuth public open-write** | `--authority open` (open `reader` and `writer` roles) | `false` | Guestbooks, polls, community boards (pair with `chronolog/rls` write predicates and Datalog tumbling rate windows). | Show an explicit warning: unencrypted public log, anyone with the link can submit signed entries. |
+| **Zero-OAuth public read-only** | `--access read` (open `reader` role) | `false` | Public microsites, docs, live dashboards, embeds. | Show a "Public · Read-only (unencrypted)" banner. |
+| **Public, signed-in writes** | `--access write` (open `reader` role; signed-in accounts join as writers) | `false` | Community boards and comments where every write has an account behind it. | Show a "Public · Sign in to contribute" banner. |
+| **Zero-OAuth public open-write** | `--access write-anonymous` (anyone writes as a guest) | `false` | Guestbooks, polls, community boards (pair with `tendril page guests` topics and limits, `chronolog/rls` write predicates, and `tendril page ban` / `withdraw`). | Show an explicit warning: unencrypted public log, anyone with the link can submit signed entries. |
 | **M-of-N approvals** | `governance.setQuorum` on the page owner (`session/log-governance.mjs`) | `true` | Shared workspaces where access changes require `M` of `N` approver accounts. | Show the active threshold and pending proposal count. |
+
+### Guests: writing without joining
+
+On a `write` or `write-anonymous` page, a visitor the page names nowhere never joins: it writes as a
+**guest**, and the log keeps no device record for it. Each guest fact is signed by the visitor's own
+key; on `write` it also carries the host's sign-in attestation for that key (a *credential*, renewed
+by the page while it is open), so replicas know which account wrote it. Every replica decides from
+the fact itself whether the log took it, and programs see `tx.guest` (`{ account }`, or
+`{ account: null }` for an anonymous write; absent for members), so an app can show "signed in as" or
+treat guests differently. Guests send commands only: they never bind programs, upgrade, or change the
+authority. People, agents and devices the page does name (an account role, an invite, an
+organization group, the owner's devices) still join with their role.
+
+- `tendril page guests <slug> [--topics a,b|all] [--per-key N] [--per-account N] [--per-log N] [--window-ms N] [--max-fact-bytes N]`
+  (MCP `page_guests`) narrows the topics guests may write and sets the service's intake limits per
+  window: per guest key, per signed-in account, and for all guests together (defaults 30, 60 and 600
+  facts a minute, 64 KiB a fact). The service refuses writes past them (`INGRESS_RATE_LIMITED`).
+- `tendril page ban <slug> <key-hex>|account:<id> [--lift]` (MCP `page_moderate`) stops a guest key or
+  a whole account from writing as a guest and from joining. A ban takes effect from the authority
+  position it settles at.
+- `tendril page withdraw <slug> <fact-id>,…` (or `--by <key>|account:<id>`, every fact of an author) withdraws facts (spam, abuse): they never happened.
+  Every device folds the page again without them, wherever they stood in history; the agent program
+  (or any owner or admin device) publishes a checkpoint without them at its next sync, which readers
+  that started from a checkpoint take; the service deletes their content (keeping only each entry's
+  place, so the history still verifies) and never sequences them again.
+
+All of it is authority registers, so it changes over the page's life, and an optional quorum can gate it.
 
 **Sovereign 3-layer fuel & gas policy:** Every fold on a page log is metered; `fuel` is not a page setting (see [Fuel tier](SECURITY_SCENARIOS.md#fuel-tier)). Chronolog meters through three composable on-log layers:
 1. Fixed deterministic **`UsageVector`** counters (`wasmOps`, `jsTicks`, `sqlSteps`, `pageReads`, `pageWrites`, `casBytes`, `bytesHashed`, `sigVerifies`) weighted by a sealable **`CostSchedule`** register parameterized into one native **`FuelMeter`** jet (zero runtime double-wrapping, identical units across native jets and WASM).

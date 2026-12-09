@@ -19,6 +19,65 @@ const VIEW_ROLE = { owner: 'administrator', admin: 'administrator', writer: 'wri
 
 const refused = (code, message) => Object.assign(Error(message), { code });
 
+/**
+ * Page access levels (`admission.access`): the log's open roles, the role a signed-in account the
+ * log names nowhere joins with, and who writes without joining (`guest_writes`).
+ * - `private`: members only. The host attests only its members' and invited guests' sign-ins, so
+ *   they join as writers (the page log's genesis default).
+ * - `read`: anyone reads; any signed-in account is attested, and joins as a reader.
+ * - `write`: anyone reads; signed-in visitors write as guests, under their account, without
+ *   joining (no device record on the log per visitor).
+ * - `write-anonymous`: anyone reads and anyone writes as a guest, signed in or not.
+ * People and agents the page names (an account role, an invite, an organization group) still join
+ * as members with their role. Guests write commands only, within the log's guest limits.
+ */
+export const ACCESS_LEVELS = Object.freeze({
+  private: Object.freeze({ openRoles: Object.freeze([]), defaultJoinRole: 'writer', guests: null }),
+  read: Object.freeze({ openRoles: Object.freeze(['reader']), defaultJoinRole: 'reader', guests: null }),
+  write: Object.freeze({ openRoles: Object.freeze(['reader']), defaultJoinRole: 'reader', guests: 'signed-in' }),
+  'write-anonymous': Object.freeze({ openRoles: Object.freeze(['reader']), defaultJoinRole: 'reader', guests: 'anyone' }),
+});
+
+/**
+ * Set the page's access level (`ACCESS_LEVELS`) on its log: no authority fact when the log already
+ * reads so, and a guest level keeps the topics and limits the page set for guests. Needs an owner
+ * or admin device. A private log takes only `private`.
+ */
+export async function setAccess(app, level) {
+  const plan = Object.hasOwn(ACCESS_LEVELS, level) ? ACCESS_LEVELS[level] : null;
+  if (!plan) throw refused('ACCESS_INPUT_INVALID', `Page access is ${Object.keys(ACCESS_LEVELS).join(', ')}.`);
+  if (level !== 'private' && !app.genesis.domains.some(d => d.label === 'public')) {
+    throw refused('ACCESS_PRIVATE_LOG', 'This page\'s data is encrypted for its members, so it cannot be opened to everyone. Publish a public copy of it instead (tendril page fork <slug> --public).');
+  }
+  if (JSON.stringify([...app.openRoles].sort()) !== JSON.stringify([...plan.openRoles].sort())) await app.setOpenRoles(plan.openRoles);
+  if (app.defaultJoinRole !== plan.defaultJoinRole) await app.setDefaultJoinRole(plan.defaultJoinRole);
+  const guests = app.guestWrites();
+  if ((guests?.who ?? null) !== plan.guests) {
+    await app.setGuestWrites(plan.guests === null ? null : { who: plan.guests, topics: guests?.topics ?? null, ...(guests?.limits ? { limits: guests.limits } : {}) });
+  }
+}
+
+/** The access level the log's registers give (`ACCESS_LEVELS`). */
+export function accessOf(app) {
+  const guests = app.guestWrites();
+  if (guests?.who === 'anyone') return 'write-anonymous';
+  if (guests?.who === 'signed-in') return 'write';
+  return new Set(app.openRoles).has('reader') ? 'read' : 'private';
+}
+
+/**
+ * Who may write without joining, where, and how much (`guest_writes`), as `admission.guests` reads
+ * and sets it: `topics` (null: every topic) and `limits` (per window: `perKey`, `perAccount`,
+ * `perLog`, `windowMs`; `maxFactBytes`). Who they are is the access level's (`setAccess`).
+ */
+export async function setGuestScope(app, { topics, limits } = {}) {
+  const guests = app.guestWrites();
+  if (!guests) throw refused('GUESTS_CLOSED', 'Nobody writes without joining here: set page access to write or write-anonymous first.');
+  const next = { who: guests.who, topics: topics === undefined ? guests.topics : topics, ...((limits === undefined ? guests.limits : limits) ? { limits: limits === undefined ? guests.limits : limits } : {}) };
+  await app.setGuestWrites(next);
+  return app.guestWrites();
+}
+
 // The rights the owner account's signed-in devices get (`ownerGrant`), as the devices view words
 // them and as the log's owner grant: Administrator is the log's default, the owner role.
 const GRANT_OF_ROLE = {
@@ -111,6 +170,14 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     accountRole: VIEW_ROLE[members.find(m => m.principalHex === self)?.role] ?? null,
     ownerGrant: GRANT_OF_ROLE[app.ownerGrant ?? 'owner'],
     paranoid,
+    /** Who reads and writes without an invite (`admission.access`): private, read, write or write-anonymous. */
+    access: accessOf(app),
+    /** Whether the page's data is unencrypted, so it can be opened to everyone (else: publish a public copy). */
+    canOpenAccess: app.genesis.domains.some(d => d.label === 'public'),
+    /** Who writes without joining, where and how much (`guest_writes`); null: nobody. */
+    guests: app.guestWrites(),
+    /** Banned guest keys and accounts. */
+    banned: [...app.banned()].sort(),
     members: members.map(m => ({
       publicKey: m.principalHex,
       self: m.principalHex === self,
@@ -308,6 +375,59 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       }
       return { paranoid: on, state: await state() };
     },
+    /**
+     * Who reads and writes the page without an invite, changeable over the page's life (two
+     * authority registers: the log's open roles and the role a signed-in stranger joins with):
+     * - `private`: members and invited accounts only;
+     * - `read`: anyone reads without signing in; a signed-in stranger joins as a reader;
+     * - `write`: anyone reads; any signed-in account writes (the open-write default);
+     * - `write-anonymous`: anyone reads and writes without signing in.
+     * Members, the owner grant and on-log invites keep the roles they name. A private log (its
+     * data encrypted) cannot be opened to everyone: publish a public copy of it instead.
+     */
+    'admission.access': async input => {
+      const current = () => accessOf(app);
+      if (input === undefined || input === null) return { access: current(), openRoles: [...app.openRoles], defaultJoinRole: app.defaultJoinRole };
+      await setAccess(app, input);
+      return { access: current(), openRoles: [...app.openRoles], defaultJoinRole: app.defaultJoinRole, guests: app.guestWrites(), state: await state() };
+    },
+    /** Where guests write and how much (`setGuestScope`): `{ topics?, limits? }`; no input reads it. */
+    'admission.guests': async input => {
+      if (input === undefined || input === null) return { guests: app.guestWrites() };
+      if (typeof input !== 'object' || Array.isArray(input)) throw refused('GUESTS_INPUT_INVALID', 'Guests take { topics, limits }.');
+      return { guests: await setGuestScope(app, input), state: await state() };
+    },
+    /**
+     * Ban a guest key (its hex) or an account (`account:<id>`) from writing as a guest and from
+     * joining, or lift it (`{ subject, banned: false }`); no input lists the bans.
+     */
+    'admission.ban': async input => {
+      if (input === undefined || input === null) return { banned: [...app.banned()].sort() };
+      const subject = typeof input === 'string' ? input : input?.subject;
+      if (typeof subject !== 'string' || subject.length === 0) throw refused('BAN_INPUT_INVALID', 'A ban names a key (hex) or an account (account:<id>).');
+      await app.ban(subject, input?.banned !== false);
+      return { banned: [...app.banned()].sort(), state: await state() };
+    },
+    /**
+     * Withdraw facts by id: no replica folds them after this, and the service stops serving them.
+     * What they changed already is undone by the next checkpoint the administrator's device
+     * publishes without them.
+     */
+    'admission.withdraw': async input => {
+      // { by: '<key hex>' | 'account:<id>' }: every settled fact of that author this device holds
+      if (input && typeof input === 'object' && !Array.isArray(input) && typeof input.by === 'string') {
+        const by = input.by.trim();
+        if (!by.startsWith('account:') && !/^[0-9a-f]{64,}$/u.test(by)) throw refused('WITHDRAW_INPUT_INVALID', 'Withdraw by a key (hex) or account:<id>.');
+        const ids = await app.withdrawBy(by);
+        return { withdrawn: ids.length, factIds: ids, state: await state() };
+      }
+      const ids = Array.isArray(input) ? input : input?.factIds;
+      if (!Array.isArray(ids) || ids.length === 0 || !ids.every(id => typeof id === 'string' && HEX64.test(id))) {
+        throw refused('WITHDRAW_INPUT_INVALID', 'Withdraw names fact ids (64 hex).');
+      }
+      await app.withdraw(ids);
+      return { withdrawn: ids.length, state: await state() };
+    },
     /** The rights the owner account's signed-in devices get: admin (default), writer or reader. */
     'admission.ownerGrant': async input => {
       if (input === undefined || input === null) return { ownerGrant: GRANT_OF_ROLE[app.ownerGrant] };
@@ -374,7 +494,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     },
   };
   // A log with a quorum (session/log-governance.mjs) turns these into proposals its approvers endorse
-  for (const name of ['admission.approve', 'admission.remove', 'admission.removeAccount', 'admission.paranoid', 'admission.ownerGrant']) {
+  for (const name of ['admission.approve', 'admission.remove', 'admission.removeAccount', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.ban', 'admission.withdraw']) {
     const direct = methods[name];
     methods[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
@@ -384,7 +504,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   const access = {
     'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
     'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write',
-    'admission.paranoid': 'write', 'admission.ownerGrant': 'write',
+    'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',
     'admission.keyring.status': 'read', 'admission.keyring.unlock': 'read',
     'admission.keyring.enroll': 'write', 'admission.keyring.remove': 'write',
   };

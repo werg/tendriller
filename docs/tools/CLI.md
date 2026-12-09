@@ -122,6 +122,11 @@ tendril page pin <slug> | unpin <slug>           # pinned pages are never archiv
 tendril page devices notes                       # members, pending sign-ins, invites, paranoid
 tendril page approve notes PUBLIC_KEY [--writer] [--admin]
 tendril page remove-device notes PUBLIC_KEY      # revoke and rotate the page key
+tendril page access notes [private|read|write|write-anonymous]   # who reads and writes without an invite; change any time
+tendril page guests notes --topics entries --per-account 20       # where guests write and how much per window
+tendril page ban notes account:acct_123 [--lift]                 # stop a guest key or account writing and joining
+tendril page withdraw notes <fact-id>,<fact-id>                  # withdraw facts (spam): they never happened; their content is deleted
+tendril page withdraw notes --by account:acct_123                # withdraw everything an author wrote
 tendril page paranoid notes [on|off]             # off only from one of your own signed-in devices
 tendril page owner-grant notes admin|writer|reader   # rights your own signed-in devices get
 tendril page agent-grant notes admin|writer|reader   # not on the page log yet: a granted agent gets the log's admin role
@@ -178,7 +183,7 @@ tendril page init|build|publish|eject <slug>
 (template, version, digest, params, session), opens the page's log as the agent
 and creates it, builds `pages/<slug>/dist/` from the template's source and
 publishes it, reporting per-step `timings`; it takes `npm run init`'s settings
-(`--owner-grant`, `--paranoid`, `--authority open`, `--browser-first`). The ones
+(`--owner-grant`, `--paranoid`, `--access`, `--browser-first`). The ones
 the page log does not take yet (`--admission-schedule`, `--seals`, `--consensus`,
 `--signal-policy`, `--min-client-version`, `--fuel`, `--execution-environment`
 and `--authority multisig`) are refused with `page_setting_unported`. An instance's

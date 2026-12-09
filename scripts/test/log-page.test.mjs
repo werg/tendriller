@@ -860,7 +860,7 @@ test('a browser copy of a public page follows it from the parent\'s page log, re
   await assert.rejects(openPublicLog(BASE, '0'.repeat(64), { fetch: anyone }));
   const reader = await openPublicLog(BASE, parent.app.logId, { fetch: anyone });
   assert.equal(reader.app.isMember(), false);
-  assert.equal(reader.familyFacts({}).facts.length, 4, 'Every family command of the parent, verified');
+  assert.equal((await reader.familyFacts({})).facts.length, 4, 'Every family command of the parent, verified');
   await reader.close();
 
   // Another device of the copy has no place in the parent: it does not follow
@@ -1084,4 +1084,148 @@ test('binding the same sources again writes nothing: the comparison ignores the 
   assert.equal(await bindPageTopics(again.app, { cas: again.app.cas, imports: changed, topics }), 1);
   assert.deepEqual(later.map(a => a.relation), ['bind']);
   await again.app.close();
+});
+
+// Readers start from checkpoints (docs/VERIFIED_CHECKPOINTS.md): never let opening a page go back to
+// replaying it from the genesis.
+test('a signed-out reader of a public page starts from the owner device\'s checkpoint and fetches only what came after', { timeout: 300_000 }, async () => {
+  const sqliteDriver = await createSqliteCasDriver();
+  const host = pageHost();
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const N = 300;
+  for (let i = 0; i < N; i++) {
+    await owner.app.write('notes', 'add', { command: 'add', arguments: { text: `note ${i}` } });
+    if ((i + 1) % 50 === 0) await owner.app.sync();
+  }
+  await owner.app.sync();
+  await owner.app.sync();
+  assert.deepEqual([...owner.app.checkpointNotes], [], 'The owner device published its checkpoint');
+
+  const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), sqliteDriver });
+  assert.deepEqual([...reader.app.checkpointNotes], []);
+  const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
+  assert.ok(base, 'The reader started from a checkpoint');
+  assert.equal(reader.app.topic('notes').length, N, 'With the whole state');
+  assert.ok(reader.app.familyFacts({}, 1000).facts.length < N - 200, 'Holding only the facts after the checkpoint');
+  // Following and merging still reach the facts before it, fetched on demand
+  assert.equal((await reader.familyFacts({}, 1000)).facts.length, N);
+  await reader.close();
+
+  // A reader that opts out replays, and agrees
+  const replay = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), sqliteDriver, checkpoints: { trust: 'none' } });
+  assert.equal(replay.app.session.checkpointBaseOf(replay.app.genesis.domains[0].domain), undefined);
+  assert.deepEqual(replay.app.topic('notes'), owner.app.topic('notes'));
+  await replay.close();
+  await owner.app.close();
+});
+
+test('page access: the owner opens a public page to readers, to signed-in guests, to anyone, and closes it again; a private page refuses', { timeout: 180_000 }, async () => {
+  const sqliteDriver = await createSqliteCasDriver();
+  const host = pageHost();
+  const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const access = admissionExtensions(page.app).methods['admission.access'];
+  assert.equal((await access(null)).access, 'private');
+  for (const [level, openRoles, defaultJoinRole, guests] of [['read', ['reader'], 'reader', null], ['write', ['reader'], 'reader', 'signed-in'], ['write-anonymous', ['reader'], 'reader', 'anyone'], ['private', [], 'writer', null]]) {
+    const set = await access(level);
+    assert.equal(set.access, level);
+    assert.deepEqual([...set.openRoles].sort(), openRoles);
+    assert.equal(set.defaultJoinRole, defaultJoinRole);
+    assert.equal(set.guests?.who ?? null, guests);
+    assert.equal(set.state.access, level);
+  }
+  // Setting the level the log already reads writes nothing
+  const before = page.app.session.authority.height;
+  await access('private');
+  assert.equal(page.app.session.authority.height, before);
+  await assert.rejects(access('everyone'), { code: 'ACCESS_INPUT_INVALID' });
+  await page.app.close();
+
+  const privateHost = pageHost();
+  const secret = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, fetch: privateHost.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  await assert.rejects(admissionExtensions(secret.app).methods['admission.access']('read'), { code: 'ACCESS_PRIVATE_LOG' });
+  assert.equal((await admissionExtensions(secret.app).methods['admission.access']('private')).access, 'private');
+  await secret.app.close();
+});
+
+test('a public page is another page\'s upstream: its release is read from its page log without signing in, its files checked by hash', { timeout: 180_000 }, async () => {
+  const { fetchUpstreamDescriptor, normalizeUpstreamSpec } = await import('../../session/upstream.mjs');
+  const { preparePublication, releaseFileRecord } = await import('../../session/publication.mjs');
+  const sqliteDriver = await createSqliteCasDriver();
+  const host = pageHost();
+  const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  await admissionExtensions(page.app).methods['admission.access']('read');
+  const prepared = await preparePublication([{ path: 'index.html', bytes: new TextEncoder().encode('<!doctype html><p>v1') }, { path: 'app.mjs', bytes: new TextEncoder().encode('export {}') }]);
+  await page.app.publishRelease({ branch: 'main', treeRoot: prepared.treeRoot, entry: 'index.html', files: releaseFileRecord(prepared.files) });
+  const anyone = host.fetchAs(null);
+  const spec = normalizeUpstreamSpec({ url: BASE, logId: page.app.logId, branch: 'main' });
+  const remote = await fetchUpstreamDescriptor(spec, { fetcher: anyone });
+  assert.equal(remote.kind, 'tendril');
+  assert.equal(remote.verified, true);
+  assert.deepEqual(remote.files.map(f => [f.path, f.hash]), prepared.files.map(f => [f.path, f.hash]).sort());
+  assert.equal(remote.files.find(f => f.path === 'index.html').url, `${BASE}index.html`);
+  // A branch the page never released, and a signer the follower does not trust, are refused
+  await assert.rejects(fetchUpstreamDescriptor(normalizeUpstreamSpec({ url: BASE, logId: page.app.logId, branch: 'beta' }), { fetcher: anyone }), { code: 'UPSTREAM_RELEASE_MISSING' });
+  await assert.rejects(fetchUpstreamDescriptor(normalizeUpstreamSpec({ url: BASE, logId: page.app.logId, branch: 'main', trustedSigners: ['b'.repeat(64)] }), { fetcher: anyone }), { code: 'UPSTREAM_SIGNER_UNTRUSTED' });
+  await page.app.close();
+});
+
+test('a public page\'s Git source is read without signing in (git clone tendril::https://…); writes are refused', { timeout: 180_000 }, async () => {
+  const { openPublicSource } = await import('../../session/log-public-source.mjs');
+  const { createSourceRepo } = await import('../../contract/source.mjs');
+  const sqliteDriver = await createSqliteCasDriver();
+  const host = pageHost();
+  const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  await admissionExtensions(page.app).methods['admission.access']('read');
+  const opened = await openPublicSource(BASE, { fetch: host.fetchAs(null), sqliteDriver });
+  assert.equal(opened.logId, page.app.logId);
+  const meta = await opened.session.extensions.call('source.meta');
+  assert.equal(meta.privateLog, false);
+  assert.equal(meta.canPush, false);
+  const repo = createSourceRepo(opened.session);
+  assert.equal((await repo.summary()).defaultBranch, 'main');
+  await assert.rejects(opened.session.extensions.call('source.init'), { code: 'PUBLIC_SOURCE_READ_ONLY' });
+  await assert.rejects(opened.session.content.put(new Uint8Array(1)), { code: 'PUBLIC_SOURCE_READ_ONLY' });
+  await opened.close();
+  await page.app.close();
+});
+
+test('a signed-in visitor of a write page writes as a guest under its account without joining; limits, bans and withdrawals hold', { timeout: 180_000 }, async () => {
+  const guestImports = { 'app/book': `export default {
+    reduce(state, tx) {
+      const entries = Array.isArray(state) ? state : [];
+      return { ok: true, state: [...entries, { text: String(tx.payload.text), by: tx.guest === undefined ? 'member' : (tx.guest.account ?? 'anyone') }] };
+    },
+    query(state) { return state; },
+  };` };
+  const guestTopics = { book: { module: 'app/book', initialState: [] } };
+  const sqliteDriver = await createSqliteCasDriver();
+  const host = pageHost();
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const admission = admissionExtensions(owner.app).methods;
+  await admission['admission.access']('write');
+  await admission['admission.guests']({ limits: { perAccount: 2 } });
+
+  const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:visitor'), sqliteDriver, syncIntervalMs: 0 });
+  assert.equal(visitor.joined, false);
+  assert.equal(visitor.app.isMember(), false);
+  await (await visitor.app.write('book', 'sign', { text: 'hello' })).finalized();
+  await owner.app.sync();
+  assert.deepEqual(await owner.app.query('book', null), [{ text: 'hello', by: 'acct:visitor' }]);
+  // No device record for the visitor on the log
+  assert.equal((await owner.app.members()).some(m => m.principalHex === visitor.identity.publicKeyHex), false);
+  // Past the account's limit the service refuses it
+  await (await visitor.app.write('book', 'sign', { text: 'two' })).finalized();
+  await visitor.app.write('book', 'sign', { text: 'three' });
+  await visitor.app.sync();
+  await owner.app.sync();
+  assert.equal((await owner.app.query('book', null)).length, 2);
+
+  // Banned: the account writes no more; withdrawn: its entries never happened
+  await admission['admission.ban']({ subject: 'account:acct:visitor' });
+  assert.deepEqual((await admission['admission.ban'](null)).banned, ['account:acct:visitor']);
+  const withdrawn = await admission['admission.withdraw']({ by: 'account:acct:visitor' });
+  assert.equal(withdrawn.withdrawn, 2);
+  assert.deepEqual(await owner.app.query('book', null), []);
+  assert.equal((await admission['admission.withdraw']({ by: 'account:acct:visitor' })).withdrawn, 0);
+  await Promise.all([visitor.app.close(), owner.app.close()]);
 });

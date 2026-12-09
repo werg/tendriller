@@ -4,7 +4,7 @@ import { accessFeedback } from './access-feedback.mjs';
 // the newcomer's waiting state, every admitted device and agent from signed page
 // state with an Administrator badge, "New device signed in" and security notices (a member's
 // snapshot that did not match the page history), a stuck data update (Skip, administrators), pending sign-ins
-// with Approve, Remove device, the paranoid-mode switch, the rights the owner's own
+// with Approve, Remove device, who can open the page (admission.access), the paranoid-mode switch, the rights the owner's own
 // signed-in devices join with (administrator by default), invites and passkey unlock (helpers/passkey.mjs: a
 // passkey lets the owner's new devices open the page with no other device online). All actions run in the owner
 // (its signer and keys); this page only calls them and re-renders the next coherent state.
@@ -158,7 +158,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   adoptDesign(document, { page: false });
   if (!document.getElementById('dv-style')) document.head.append(element('style', { id: 'dv-style', textContent: STYLE }));
   const prefix = root.id || 'devices';
-  const ids = { mode: `${prefix}-paranoid`, kind: `${prefix}-invite-kind`, role: `${prefix}-invite-role`, days: `${prefix}-invite-days`, owner: `${prefix}-owner-grant` };
+  const ids = { access: `${prefix}-access`, mode: `${prefix}-paranoid`, kind: `${prefix}-invite-kind`, role: `${prefix}-invite-role`, days: `${prefix}-invite-days`, owner: `${prefix}-owner-grant` };
   const PENDING_ATTENTION_KEY = `tendril:devices-pending-attention:${session.applicationId ?? pageUrl}:${prefix}`;
   const readPendingAttention = () => { try { return sessionStorage.getItem(PENDING_ATTENTION_KEY) === '1'; } catch { return false; } };
   const writePendingAttention = value => { try { if (value) sessionStorage.setItem(PENDING_ATTENTION_KEY, '1'); else sessionStorage.removeItem(PENDING_ATTENTION_KEY); } catch {} };
@@ -209,6 +209,16 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     element('span', {}, element('label', { htmlFor: ids.owner }, element('b', { textContent: 'Your own new devices join as' })),
       element('small', { textContent: 'When you sign in on another phone or computer. Administrators can remove any device.' })), ownerGrant);
 
+  // Who reads and writes without an invite (two signed registers, so it can change any time)
+  const access = element('select', { id: ids.access, className: 'ds-input' },
+    element('option', { value: 'private', textContent: 'Only people you invite' }),
+    element('option', { value: 'read', textContent: 'Anyone can read' }),
+    element('option', { value: 'write', textContent: 'Anyone reads, signed-in people edit' }),
+    element('option', { value: 'write-anonymous', textContent: 'Anyone reads and edits, no sign-in' }));
+  const accessHint = element('small', { textContent: 'Anyone with the address. People you invite keep the role their invite gives.' });
+  const accessRow = element('div', { className: 'setting' },
+    element('span', {}, element('label', { htmlFor: ids.access }, element('b', { textContent: 'Who can open this page' })), accessHint), access);
+
   // Invite: who (email, a one-time link, a public link), what they may do, and for how long.
   const inviteForm = element('form', { className: 'admission-invite', noValidate: true });
   const kind = segmented(ids.kind, [['email', 'By email'], ['open', 'One-time link'], ['public', 'Public link']], 'email', 'Kind of invite');
@@ -238,7 +248,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const adminTools = element('div', { className: 'dv' },
     element('section', {}, element('h3', {}, icon('send'), 'Invite someone'), inviteForm),
     element('section', {}, element('h3', {}, icon('inbox'), 'Invites'), invites),
-    element('section', {}, element('h3', {}, icon('shield'), 'Security'), modeLabel, ownerGrantRow));
+    element('section', {}, element('h3', {}, icon('shield'), 'Security'), accessRow, modeLabel, ownerGrantRow));
   root.classList.add('dv');
   root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, stuckCard, homeUnlockCard, passkeyCard, linkCard, notices,
     element('section', {}, element('h3', {}, icon('user'), 'Who has access'), summary, members), pendingSection, adminTools, selfKeyDetails, status);
@@ -366,6 +376,14 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     adminTools.hidden = !value.administrator;
     mode.checked = value.paranoid === true; mode.disabled = !value.administrator;
     if (document.activeElement !== ownerGrant) ownerGrant.value = grantRole(value.ownerGrant); ownerGrant.disabled = !value.administrator;
+    if (document.activeElement !== access) access.value = value.access ?? 'private';
+    // An encrypted page stays with its members: opening it to everyone is a public copy
+    for (const option of access.options) option.disabled = option.value !== 'private' && value.canOpenAccess === false;
+    access.disabled = !value.administrator;
+    accessHint.textContent = value.canOpenAccess === false
+      ? 'This page is encrypted for its members. To share it with everyone, publish a public copy.'
+      : value.access === 'write-anonymous' ? 'Anyone with the address can edit without signing in. Keep nothing private here.'
+        : 'Anyone with the address. People you invite keep the role their invite gives.';
     renderList(invites, value.invites, item => item.inviteId, item => {
       const stateWord = item.revoked ? 'revoked' : item.expired ? 'expired' : 'active';
       const who = item.binding.kind === 'email' ? `For ${item.binding.email}` : item.binding.kind === 'open' ? 'One-time link' : `Public link${item.maxUses ? ` (up to ${item.maxUses})` : ''}`;
@@ -606,6 +624,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     } finally { delete banner.dataset.busy; }
   }
   mode.addEventListener('change', () => void call('admission.paranoid', mode.checked).then(() => toast(mode.checked ? 'New devices will need approval' : 'Normal device sign-in restored')).catch(() => { mode.checked = state?.paranoid === true; }));
+  access.addEventListener('change', () => void call('admission.access', access.value).then(() => toast({ private: 'Only people you invite can open the page', read: 'Anyone can read this page', write: 'Anyone can read; signed-in people can edit', 'write-anonymous': 'Anyone can read and edit this page' }[access.value] ?? 'Saved')).catch(() => { access.value = state?.access ?? 'private'; }));
   ownerGrant.addEventListener('change', () => void call('admission.ownerGrant', ownerGrant.value).then(() => toast('Saved')).catch(() => { ownerGrant.value = grantRole(state?.ownerGrant); }));
   inviteForm.addEventListener('submit', event => {
     event.preventDefault();
