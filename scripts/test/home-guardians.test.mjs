@@ -1,0 +1,256 @@
+// Trusted contacts for a Personal Home (session/log-home-guardians.mjs, session/log-recovery.mjs):
+// the owner invites contacts who accept in their own Homes and names them on Home's log; a fresh
+// device of the account asks, a live device can cancel, and after the delay two contacts approve
+// through their own Homes so the device takes Home's role and keys with no owner device online.
+// The recovered Home then opens a linked private page. The host's routes are faked here as
+// server/src/home-guardians.ts serves them (server/test/home-guardians.public.test.ts tests those).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createSqliteCasDriver, decodeLogWire,
+} from '@chronolog/peer-session/log-service';
+import { bytesToHex } from '@chronolog/peer-session';
+import { openLogPage } from '../../session/log-page.mjs';
+import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
+import { homeExtensions, homeGuardianRoutes } from '../../session/log-home.mjs';
+import { HOME_GUARDIAN_ENTRY, guardianIdentity } from '../../session/log-home-guardians.mjs';
+
+const DAY = 24 * 60 * 60 * 1000;
+const PAGE = 'https://notes.test/';
+const LOG_METHODS = new Set(['info', 'genesisOf', 'takeoversOf', 'boot', 'pullAfter', 'getStatement', 'getLatestCheckpoint', 'getEntriesByFactIds', 'getContent', 'submitAuthorityFact']);
+
+/** A page host (Home or a private page) on a shared fake clock: its log service and the page routes. */
+function pageHost(clock, { owner }) {
+  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const service = new LogService({ identity, store: new MemoryBytesStore(), now: () => clock.now });
+  const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  let logId = null, homeInbox = null, homeSeal = null;
+  const fetchAs = account => async (input, init = {}) => {
+    const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
+    const request = new Request(url, init);
+    if (url.pathname === '/_tendril/log/page') {
+      return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
+        ...(account === owner ? { homeInbox } : {}) });
+    }
+    if (url.pathname === '/_tendril/log/home-seal') {
+      if (request.method === 'GET') return Response.json({ seal: homeSeal });
+      homeSeal = await request.json();
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === '/_tendril/log/attest') {
+      const { deviceHex } = await request.json();
+      return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: clock.now }));
+    }
+    const res = await handler(request);
+    if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    return res;
+  };
+  return { service, handler, fetchAs, setHomeInbox: key => { homeInbox = key; }, get logId() { return logId; }, get homeSeal() { return homeSeal; } };
+}
+
+/**
+ * The host's account directory as server/src/home-guardians.ts keeps it: guardian keys, invitations
+ * and acceptances, and a contact's route to the Homes it guards, answered only while the Home's log
+ * lists the contact's key, and for submitted facts only its own `recovery_share`.
+ */
+function accountDirectory() {
+  const emails = new Map(), homes = new Map(), keys = new Map(), invites = [];
+  let serial = 0;
+  const error = (status, code) => Response.json({ error: { code, message: code } }, { status });
+  const contactOf = (owner, guardian) => invites.find(i => i.owner === owner && i.guardian === guardian && i.acceptedAt);
+  async function route(account, sub, request) {
+    const body = request.method === 'GET' ? {} : await request.clone().json().catch(() => ({}));
+    if (sub === 'guardian-key') {
+      if (request.method === 'PUT') { keys.set(account, { publicKeyHex: body.publicKeyHex, wrapKeyHex: body.wrapKeyHex }); return Response.json({ ok: true }); }
+      return Response.json(keys.get(account) ?? { publicKeyHex: null, wrapKeyHex: null });
+    }
+    if (sub === 'guardians') {
+      const mine = invites.filter(i => i.owner === account);
+      return Response.json({
+        contacts: mine.map(i => ({ id: i.id, label: i.label, email: i.guardian ? emails.get(i.guardian) : i.email, state: i.guardian ? 'accepted' : 'invited', ...(i.guardian ? keys.get(i.guardian) : {}) })),
+        incoming: invites.filter(i => !i.guardian && i.email === emails.get(account)).map(i => ({ id: i.id, from: emails.get(i.owner), label: i.label })),
+        guarding: invites.filter(i => i.guardian === account && i.acceptedAt).map(i => ({ homeId: homes.get(i.owner).homeId, owner: emails.get(i.owner), logId: homes.get(i.owner).host.logId })),
+        key: keys.get(account) ?? null,
+      });
+    }
+    if (sub === 'guardians/invite') {
+      const invite = { id: `g${++serial}`, owner: account, email: body.email ?? null, label: body.label ?? '', token: `token-${serial}-${'x'.repeat(16)}`, guardian: null, acceptedAt: null };
+      invites.push(invite);
+      return Response.json({ contact: { id: invite.id, state: 'invited' }, link: `https://service.test/home#guardian-invite=${invite.token}` }, { status: 201 });
+    }
+    if (sub === 'guardians/accept') {
+      const invite = invites.find(i => !i.guardian && (body.token ? i.token === body.token : i.id === body.id && i.email === emails.get(account)));
+      if (!invite || invite.owner === account) return error(410, 'invite_unavailable');
+      if (invite.email && invite.email !== emails.get(account)) return error(403, 'wrong_invite_email');
+      if (!keys.has(account)) return error(409, 'guardian_key_required');
+      Object.assign(invite, { guardian: account, acceptedAt: Date.now() });
+      return Response.json({ accepted: true });
+    }
+    const proxy = /^guarding\/([a-z]{12})\/log\/([a-zA-Z]+)$/u.exec(sub);
+    if (proxy) {
+      const [owner, home] = [...homes].find(([, h]) => h.homeId === proxy[1]) ?? [];
+      if (!home || !contactOf(owner, account)) return error(403, 'guardian_not_contact');
+      const key = keys.get(account)?.publicKeyHex;
+      const regs = await home.host.service.authorityRegisters(home.host.logId);
+      if (!key || !regs.guardians?.guardians.some(g => g.principalHex === key)) return error(403, 'guardian_not_listed');
+      if (!LOG_METHODS.has(proxy[2])) return error(404, 'not_found');
+      const text = await request.text();
+      if (proxy[2] === 'submitAuthorityFact') {
+        const fact = decodeLogWire(text)[1];
+        if (bytesToHex(fact.author) !== key || fact.parts.some(p => p.relation !== 'recovery_share')) return error(403, 'forbidden');
+      }
+      return home.host.handler(new Request(new URL(`/_tendril/log/${proxy[2]}`, PAGE), { method: 'POST', headers: { 'content-type': 'application/json' }, body: text }));
+    }
+    return error(404, 'not_found');
+  }
+  return {
+    keys,
+    addAccount(account, email, home) { emails.set(account, email); if (home) homes.set(account, home); },
+    fetchAs: account => async (input, init = {}) => {
+      const url = new URL(typeof input === 'string' ? input : input.url);
+      return route(account, url.pathname.replace(/^\/_tendril\/account\//u, ''), new Request(url, init));
+    },
+  };
+}
+
+const imports = {
+  'app/notes': `export default {
+    reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), { text: String(tx.payload.arguments.text) }] }; },
+    query(state) { return state; },
+  };`,
+};
+const topics = { notes: { module: 'app/notes', initialState: [] } };
+
+test('trusted contacts: set up from accepted invitations, a live device cancels, two contacts recover Home on a fresh device with no owner device online, which then opens a linked private page', { timeout: 300_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const sqliteDriver = await createSqliteCasDriver();
+  const clock = { now: Date.now() };
+  const directory = accountDirectory();
+  /** A Home device of `account` on `host`, with Home's methods and the page owner methods (recovery.*). */
+  const openHome = async (host, account, base) => {
+    const opened = await openLogPage({ base, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+      definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+    let published = null;
+    const methods = {
+      ...pageOwnerExtensions(opened.app, { definition: home.definition, onJoined: opened.bindTopics, signIn: opened.signIn }).methods,
+      ...homeExtensions(opened.app, { identity: opened.identity, backup: async () => ({}),
+        inbox: async input => { if (input) published = input.wrapKeyHex; return { wrapKeyHex: published }; },
+        guardians: homeGuardianRoutes(base, directory.fetchAs(account)) }).methods,
+    };
+    return { ...opened, methods };
+  };
+
+  // The owner's Home and the Homes of Ana and Ben, who will help; Chris has a key but no Home open here
+  const ownerHost = pageHost(clock, { owner: 'acct:owner' }), anaHost = pageHost(clock, { owner: 'acct:ana' }), benHost = pageHost(clock, { owner: 'acct:ben' });
+  directory.addAccount('acct:owner', 'owner@example.test', { homeId: 'homeownerabc', host: ownerHost });
+  directory.addAccount('acct:ana', 'ana@example.test', { homeId: 'homeanaabcde', host: anaHost });
+  directory.addAccount('acct:ben', 'ben@example.test', { homeId: 'homebenabcde', host: benHost });
+  directory.addAccount('acct:chris', 'chris@example.test');
+  const owner = await openHome(ownerHost, 'acct:owner', 'https://owner.home.test/');
+  const ana = await openHome(anaHost, 'acct:ana', 'https://ana.home.test/');
+  const ben = await openHome(benHost, 'acct:ben', 'https://ben.home.test/');
+  ownerHost.setHomeInbox((await owner.methods['homeInbox.ensure']()).inbox);
+
+  // Invitations: Ana and Ben by email, Chris by link
+  await owner.methods['homeGuardians.invite']({ email: 'ana@example.test', label: 'Ana' });
+  await owner.methods['homeGuardians.invite']({ email: 'ben@example.test', label: 'Ben' });
+  const chrisLink = await owner.methods['homeGuardians.invite']({ label: 'Chris' });
+  const pending = await owner.methods['homeGuardians.status']();
+  assert.deepEqual(pending.contacts.map(c => [c.label, c.state, c.onLog]), [['Ana', 'invited', false], ['Ben', 'invited', false], ['Chris', 'invited', false]]);
+  await assert.rejects(owner.methods['homeGuardians.setup']({ threshold: 2 }), { code: 'RECOVERY_GUARDIANS_REQUIRED' }, 'nobody accepted yet');
+
+  // Each contact accepts in its own Home, which makes (once) its guardian key in its owner-only access directory
+  const anaStatus = await ana.methods['homeGuardians.status']();
+  assert.deepEqual(anaStatus.incoming.map(i => i.from), ['owner@example.test']);
+  await ana.methods['homeGuardian.accept']({ id: anaStatus.incoming[0].id });
+  assert.equal(ana.app.topic('homeAccess')[HOME_GUARDIAN_ENTRY].pageId, 'home-guardian');
+  const anaKey = (await ana.methods['homeGuardian.ensure']()).publicKeyHex;
+  assert.equal(anaKey, directory.keys.get('acct:ana').publicKeyHex, 'one key per account, published once');
+  await ben.methods['homeGuardian.accept']({ id: (await ben.methods['homeGuardians.status']()).incoming[0].id });
+  const chris = guardianIdentity('c4'.repeat(32));
+  directory.keys.set('acct:chris', { publicKeyHex: chris.publicKeyHex, wrapKeyHex: bytesToHex(chris.wrapPublicKey) });
+  const accepted = await directory.fetchAs('acct:chris')('https://chris.home.test/_tendril/account/guardians/accept', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: chrisLink.link.split('guardian-invite=')[1] }) });
+  assert.equal(accepted.status, 200);
+  // Home's reserved entries never show as linked pages
+  assert.equal((await ana.methods['homeDevices.roster']()).pages.some(p => p.pageId === 'home-guardian'), false);
+
+  // Any 2 of the 3 contacts: Home's log names their keys and the owner's account
+  const set = await owner.methods['homeGuardians.setup']({ threshold: 2 });
+  assert.equal(set.guardians.threshold, 2);
+  assert.equal(set.guardians.accountId, 'acct:owner');
+  assert.equal(set.guardians.delayMs, DAY);
+  assert.deepEqual(set.guardians.contacts.map(c => c.label), ['Ana', 'Ben', 'Chris']);
+  const status = await owner.methods['homeGuardians.status']({ guarding: false });
+  assert.deepEqual(status.contacts.map(c => c.onLog), [true, true, true]);
+  // The guardians' recovery keyring holds what a device of the owner's account holds: Home's owner-only access group too
+  const groups = [...owner.app.session.authority.latest().registers.groupPolicies.keys()];
+  assert.ok(groups.length > 0 && groups.every(g => owner.app.holdsGroup(g, set.guardians.keyringHex)), 'the keyring holds the access group');
+
+  // A private page of the account, linked to Home while the owner's laptop has it open
+  const pageHostA = pageHost(clock, { owner: 'acct:owner' });
+  pageHostA.setHomeInbox((await owner.methods["homeInbox.ensure"]()).inbox);
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: pageHostA.fetchAs('acct:owner') });
+  await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { text: 'private' } })).finalized();
+  assert.ok(pageHostA.homeSeal, 'the page sealed its Home keyring secret to Home');
+  await laptop.app.close();
+
+  // A stranger's device (not signed in as the owner) cannot ask the contacts
+  const stranger = await openLogPage({ base: 'https://owner.home.test/', store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: ownerHost.fetchAs('acct:eve') });
+  await assert.rejects(pageOwnerExtensions(stranger.app, { signIn: stranger.signIn }).methods['recovery.request']({ label: 'not mine' }), /AUTHORITY_RECOVERY_ACCOUNT/u);
+  await stranger.app.close();
+
+  // A fresh device of the owner asks; the owner's live device sees it and cancels it
+  const phone = await openHome(ownerHost, 'acct:owner', 'https://owner.home.test/');
+  const asked = await phone.methods['recovery.request']({ label: 'new phone' });
+  assert.match(asked.matchCode, /^\d{6}$/u);
+  await owner.app.sync();
+  const seen = await owner.methods['homeGuardians.status']({ guarding: false });
+  assert.deepEqual(seen.recovery.requests.map(r => [r.principalHex, r.label, r.matchCode]), [[phone.app.publicKeyHex, 'new phone', asked.matchCode]]);
+  await owner.methods['homeGuardians.cancel'](phone.app.publicKeyHex);
+  await phone.app.sync();
+  assert.equal((await phone.methods['recovery.status']()).self.request, null);
+
+  // The owner's devices are gone. A fresh tablet signed in as the owner holds Home's role but none of its keys
+  await phone.app.close();
+  await owner.app.close();
+  const tablet = await openHome(ownerHost, 'acct:owner', 'https://owner.home.test/');
+  assert.equal(tablet.app.status.awaitingKeys, true);
+  const asked2 = await tablet.methods['recovery.request']({ label: 'tablet' });
+  assert.notEqual(asked2.matchCode, asked.matchCode, 'the code is the device\'s own');
+  // The contacts see the request with its code, on the Home's log
+  const view = (await ana.methods['homeGuardians.status']()).guarding;
+  assert.deepEqual(view.map(h => [h.homeId, h.listed, h.threshold, h.requests.length]), [['homeownerabc', true, 2, 1]]);
+  assert.deepEqual([view[0].requests[0].label, view[0].requests[0].matchCode], ['tablet', asked2.matchCode]);
+  assert.equal(view[0].requests[0].readyAtMs - view[0].requests[0].requestedAtMs, DAY);
+  // Before the day has passed a contact cannot approve
+  await assert.rejects(ana.methods['homeGuardian.approve']('homeownerabc', tablet.app.publicKeyHex), /AUTHORITY_RECOVERY_DELAY/u);
+
+  // A contact reaches only the Homes it guards
+  const outsider = directory.fetchAs('acct:chris');
+  const reach = await outsider('https://chris.home.test/_tendril/account/guarding/homeanaabcde/log/info', { method: 'POST', body: '[]' });
+  assert.equal(reach.status, 403);
+
+  // After the delay, Ana and Ben approve from their Homes; the tablet takes Home's role and keys
+  clock.now += DAY + 60_000;
+  const approved = await ana.methods['homeGuardian.approve']('homeownerabc', tablet.app.publicKeyHex);
+  assert.equal(approved.requests[0].answered, true);
+  await assert.rejects(tablet.methods['recovery.complete'](), /RECOVERY_SHARES_BELOW_THRESHOLD/u);
+  await ben.methods['homeGuardian.approve']('homeownerabc', tablet.app.publicKeyHex);
+  const done = await tablet.methods['recovery.complete']();
+  assert.equal(done.role, 'admin');
+  assert.ok(done.keys >= 1, 'the keyring held Home\'s owner-only access group');
+  assert.equal(tablet.app.status.awaitingKeys, false);
+  assert.deepEqual((await tablet.methods['recovery.status']()).requests, []);
+
+  // The recovered Home opens the linked private page's seal; a new page device unlocks with it
+  const { secret } = await tablet.methods['homeLink.secret']({ logId: pageHostA.logId, origin: new URL(PAGE).origin, pageId: 'notes', seal: pageHostA.homeSeal });
+  const pagePhone = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: pageHostA.fetchAs('acct:owner') });
+  const unlocked = await admissionExtensions(pagePhone.app).methods['admission.keyring.unlock'](secret);
+  assert.equal(unlocked.state.waitingForKeys, false);
+  assert.deepEqual(pagePhone.app.topic('notes').map(n => n.text), ['private']);
+
+  for (const s of [pagePhone, tablet, ana, ben]) await s.app.close();
+  chris.signingSeed.fill(0); chris.wrapSecretKey.fill(0);
+});

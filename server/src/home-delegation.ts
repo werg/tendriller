@@ -143,7 +143,7 @@ function homeSource(t: Tendril, home: { tendrilId: string }): DelegationSource {
   return {
     genesisOf: logId => call('genesisOf', [logId]),
     takeoversOf: logId => call('takeoversOf', [logId]),
-    readExportedView: (logId, viewName, atHeight) => call('readExportedView', atHeight === undefined ? [logId, viewName] : [logId, viewName, atHeight]),
+    readExportedView: (logId, viewName, options) => call('readExportedView', options === undefined ? [logId, viewName] : [logId, viewName, options]),
   } as DelegationSource;
 }
 
@@ -153,7 +153,7 @@ function localSource(t: Tendril): DelegationSource {
   return {
     genesisOf: logId => service.genesisOf(logId),
     takeoversOf: logId => service.takeoversOf(logId),
-    readExportedView: (logId, viewName, atHeight) => service.readExportedView(logId, viewName, atHeight),
+    readExportedView: (logId, viewName, options) => service.readExportedView(logId, viewName, options),
   } as DelegationSource;
 }
 

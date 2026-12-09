@@ -470,19 +470,13 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: st
   const host = logServiceHost(tendril);
   const declared = (await host.service.authorityRegisters(logId)).imports.get(alias);
   if (!declared) return null;
-  const cut = await source.readExportedView(declared.sourceLogId, declared.viewName);
+  const cut = await source.readExportedView(declared.sourceLogId, declared.viewName, { limit: 1 });
   if (cut.height <= declared.height) return declared.height;
   const keyring = await keyringOf(secretHex, logId, 'keyring:central');
   try {
     const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
     await session.bootFromHost();
-    // The cut just read, so the move reads the source once
-    let pending: typeof cut | null = cut;
-    const once = { ...source, readExportedView: (id: string, view: string, atHeight?: number) => {
-      if (pending && (atHeight === undefined || atHeight === pending.height)) { const r = pending; pending = null; return Promise.resolve(r); }
-      return source.readExportedView(id, view, atHeight);
-    } } as unknown as LogServiceApi;
-    return (await session.importExportedView({ sourceHost: once, alias })).height;
+    return (await session.importExportedView({ sourceHost: source as unknown as LogServiceApi, alias })).height;
   } finally { wipeIdentity(keyring); }
 }
 
@@ -514,8 +508,8 @@ export async function publishDelegationAsKeyring(
   grants: readonly { accountId: string; role: 'admin' | 'writer' | 'reader'; expiresAtMs?: number }[],
 ): Promise<{ height: number; published: boolean }> {
   const host = logServiceHost(tendril);
-  let cut: Awaited<ReturnType<typeof host.service.readExportedView>> | null = null;
-  try { cut = await host.service.readExportedView(log.logId, log.viewName); } catch (error) {
+  let cut: { height: number; entries: ViewEntry[] } | null = null;
+  try { cut = await readWholeView(host.service, log.logId, log.viewName); } catch (error) {
     if (!/EXPORT_VIEW_NOT_FOUND/u.test(String((error as Error)?.message ?? error))) throw error;
   }
   const key = (gs: readonly { accountId?: string; deviceHex?: string; role: string; expiresAtMs?: number }[]) =>
@@ -530,10 +524,23 @@ export async function publishDelegationAsKeyring(
   } finally { wipeIdentity(identity); }
 }
 
+type ViewEntry = { readonly key: Uint8Array; readonly value: Uint8Array };
+
+/** Every entry of exported view `viewName`'s latest cut, read page by page (`readExportedView` pages). */
+async function readWholeView(source: Pick<LogServiceApi, 'readExportedView'>, logId: string, viewName: string): Promise<{ height: number; entries: ViewEntry[] }> {
+  let page = await source.readExportedView(logId, viewName);
+  const entries: ViewEntry[] = [];
+  for (;;) {
+    for (const e of page.entries) if (e.value !== null) entries.push({ key: e.key, value: e.value });
+    if (page.next === null) return { height: page.height, entries };
+    page = await source.readExportedView(logId, viewName, { atHeight: page.height, after: page.next });
+  }
+}
+
 /** Whether `accountId` is listed in this log's own delegation view's latest cut (Home's list). */
 async function delegationViewLists(tendril: Tendril, logId: string, accountId: string): Promise<boolean> {
   try {
-    const cut = await logServiceHost(tendril).service.readExportedView(logId, HOME_DELEGATION_VIEW);
+    const cut = await readWholeView(logServiceHost(tendril).service, logId, HOME_DELEGATION_VIEW);
     return parseDelegationViewEntries(cut.entries).some(g => g.accountId === accountId);
   } catch { return false; }
 }
