@@ -154,10 +154,11 @@ test('website signup opens Home after private recovery setup and remembers the c
   expect(methods.passkey).toBe(false);
 });
 
-test('the requested private Tendril links itself to Home at first setup; a new device opens it with Home while nothing else runs', async ({page, browser}) => {
-  test.setTimeout(300_000);
+test('the requested private Tendril links itself to Home at first setup; a new device opens it through central access, or with Home once that is off, while nothing else runs', async ({page, browser}) => {
+  test.setTimeout(420_000);
   const ws = await createAgentWorkspace('e2e-home-arrival-');
   const ids: string[] = [];
+  const tablet = await browser.newContext({ignoreHTTPSErrors:true, viewport:{width:820, height:1180}});
   const phone = await browser.newContext({ignoreHTTPSErrors:true, viewport:{width:390, height:844}});
   try {
     const email = 'first-connect@example.test';
@@ -194,6 +195,37 @@ test('the requested private Tendril links itself to Home at first setup; a new d
     // Nothing else runs: the agent stops and the first device closes
     await agent.stop();
     await page.close();
+
+    // Central access is on by default: the host, as the page's key courier, seals the keys to a new
+    // device of the signed-in owner, so it opens the page at once without Home
+    const second = await tablet.newPage();
+    await second.goto(url);
+    await second.getByLabel('Local dev email (no password)').fill(email);
+    await second.getByRole('button', {name:'Continue locally'}).click();
+    await expect(second.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
+    await expect(second.locator('body')).toContainText(note, {timeout:60_000});
+    await expect(second.locator('[data-state="waiting-keys"]')).toHaveCount(0);
+    // The owner turns it off: the host forgets its secret and this device removes the keyring from
+    // the log as it reopens, replacing the page keys
+    const devices = async () => {
+      await second.getByRole('button', {name:'More'}).click();
+      await second.getByRole('menuitem', {name:/Devices/}).click();
+      await expect(second.getByText('Opens this page on your new devices')).toBeVisible({timeout:60_000});
+      await expect(second.getByText('Opens this page on your new devices')).toHaveCount(1);
+      await expect(second.getByRole('button', {name:'Disconnect from Home'})).toHaveCount(1);
+    };
+    await devices();
+    await expect(second.getByText('Central access (host)')).toBeVisible();
+    const central = new URL('_tendril/log/central-access', url).href;
+    expect((await (await second.request.delete(central)).json()).state).toBe('off');
+    await second.goto(url);
+    await expect(second.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
+    await devices();
+    await expect(second.getByText('Central access (host)')).toHaveCount(0, {timeout:30_000});
+    await expect.poll(async () => second.evaluate(() => (globalThis as any).tendril?.session?.status?.pendingOperations ?? 0), {timeout:30_000}).toBe(0);
+    await second.close();
+
+    // A new device now waits for keys, and Home opens the page for it
     const mobile = await phone.newPage();
     await mobile.goto(url);
     await mobile.getByLabel('Local dev email (no password)').fill(email);
@@ -211,6 +243,7 @@ test('the requested private Tendril links itself to Home at first setup; a new d
     await expect(mobile.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
     await expect(mobile.locator('body')).toContainText(note, {timeout:60_000});
   } finally {
+    await tablet.close();
     await phone.close();
     await ws.cleanup(ids);
   }
