@@ -9,12 +9,8 @@ import { maintainServiceAnalytics } from "./admin/analytics";
 import { runScheduledQuotaChecks } from "./page-lifecycle";
 import { retryTeamRosters } from "./team-roster";
 
-import { Tendril } from "./tendril";
-export { Tendril };
-export { Admission } from "./creation-gate";
-export { AgentHub } from "./agent-hub";
-// Staging and production bind the revision-named classes below. The unsuffixed names serve local development, the public test fixture and freshly provisioned Workers (`scripts/provision.mjs`); the deployed Workers' `storage-21-drop-old` migration deleted their earlier namespaces.
-export { Tendril as TendrilS21 };
+// Every Worker (staging, production, local development, the public test fixture and freshly provisioned ones from `scripts/provision.mjs`) binds these storage-revision classes; staging and production's `storage-21-drop-old` migration deleted their earlier namespaces.
+export { Tendril as TendrilS21 } from "./tendril";
 export { Admission as AdmissionS21 } from "./creation-gate";
 export { AgentHub as AgentHubS21 } from "./agent-hub";
 

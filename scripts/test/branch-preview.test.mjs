@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { cloudflareClient, deletePreview, findDatabase, previewConfig, previewIdentity, previewSecrets,
   provisionPreview, readPreviewRuntime, readPreviewTemplate, smokePreview, verifyPreview } from "../branch-preview.mjs";
 import { assetRouting, observability } from '../deployment-defaults.mjs';
+import { durableObjectClasses, requiredStorageSchema } from '../storage-schema.mjs';
 
 const account = "a".repeat(32), commit = "b".repeat(40), dbId = "11111111-2222-4333-8444-555555555555";
 const identity = previewIdentity("feat/branch-previews", commit);
@@ -56,10 +57,12 @@ test("preview config cannot carry staging resources, routes, or variables into d
   assert.deepEqual(config.d1_databases.map(d => [d.database_name, d.database_id]), [[identity.database, dbId]]);
   assert.deepEqual(config.r2_buckets.map(b => b.bucket_name), [identity.bucket]);
   assert.equal(config.main, '../dist/engine/worker.mjs');
-  assert.deepEqual(config.durable_objects.bindings, [
-    { name: 'TENDRIL', class_name: 'Tendril' }, { name: 'ADMISSION', class_name: 'Admission' }, { name: 'AGENT_HUB', class_name: 'AgentHub' },
-  ]);
-  assert.deepEqual(config.migrations, [{ tag: 'baseline', new_sqlite_classes: ['Tendril', 'Admission'] }, { tag: 'agent-hub', new_sqlite_classes: ['AgentHub'] }]);
+  // The source's current classes, created by their revision's one migration: no earlier class or tombstone
+  const revision = await requiredStorageSchema(), classes = durableObjectClasses(revision);
+  assert.deepEqual(config.durable_objects.bindings, Object.entries(classes).map(([name, class_name]) => ({ name, class_name })));
+  assert.deepEqual(config.migrations, [{ tag: `storage-${revision}`, new_sqlite_classes: Object.values(classes) }]);
+  assert.throws(() => previewConfig(identity, { ...template, migrations: template.migrations.filter(step => step.tag !== `storage-${revision}`) }, dbId, account, runtimeId),
+    /no migration that creates its bound Durable Object classes/);
   assert.equal(config.exports, undefined, 'canonical tombstones cannot enter a fresh preview Worker');
   assert.ok(template.triggers.crons.length > 0, "staging has scheduled maintenance");
   assert.deepEqual(config.triggers, { crons: [] }, "preview never consumes account-wide cron quota");

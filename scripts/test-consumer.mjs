@@ -217,8 +217,8 @@ application.inspectRecovery();
 operation.applied();
 `);
   writeFileSync(join(directory, 'worker.mts'), `
-import worker, {Admission, Tendril, AgentHub} from '@tendriller/engine';
-void AgentHub;
+import worker, {AdmissionS21, TendrilS21, AgentHubS21} from '@tendriller/engine';
+void AgentHubS21;
 import {initializeTestService, createTestPage} from '@tendriller/engine/testing';
 void initializeTestService([{name:'empty.sql',queries:[]}]);
 async function test() {
@@ -226,7 +226,7 @@ async function test() {
   await page.api('GET', ''); await page.asset('page.mjs'); await page.restart();
 }
 void test;
-export {Admission, Tendril};
+export {AdmissionS21, TendrilS21};
 export default {
   fetch(request, env, context) { return worker.fetch(request, env, context); },
   scheduled(event, env, context) { return worker.scheduled(event, env, context); },

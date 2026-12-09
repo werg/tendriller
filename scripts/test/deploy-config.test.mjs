@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deployConfigPath, writeDeployConfig } from '../deploy-config.mjs';
 import { assetRouting } from '../deployment-defaults.mjs';
+import { deploymentConfig } from '../provision.mjs';
+import { durableObjectClasses, requiredStorageSchema } from '../storage-schema.mjs';
 
 test('checked-in Wrangler configs carry no runtime ID; the generated deploy config routes the built one statically', t => {
   for (const name of ['wrangler.jsonc', 'wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc'])
@@ -28,11 +30,18 @@ test('checked-in Wrangler configs carry no runtime ID; the generated deploy conf
   assert.throws(() => assetRouting('not-an-id'), /runtime identity/);
 });
 
-test('staging and production bind only live, exported Durable Object classes; every other migrated class is deleted and unexported', () => {
+test('every Worker config binds exactly the live, exported Durable Object classes; every other migrated class is deleted and unexported', async () => {
   const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
   const exported = new Set([...entry.matchAll(/^export \{ (\w+)(?: as (\w+))? \}/gm)].map(match => match[2] ?? match[1]));
-  for (const file of ['wrangler.staging.jsonc', 'wrangler.production.jsonc']) {
-    const config = JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8'));
+  // The Worker exports the classes named for its storage revision, and the engine package declares them
+  // (the local dev host and branch previews bind the same names)
+  assert.deepEqual([...exported].sort(), Object.values(durableObjectClasses(await requiredStorageSchema())).sort());
+  const declared = readFileSync(new URL('../../contract/engine.d.mts', import.meta.url), 'utf8');
+  assert.deepEqual([...declared.matchAll(/^export declare const (\w+): typeof CloudflareWorkersModule\.DurableObject;/gm)].map(match => match[1]).sort(), [...exported].sort());
+  const configs = ['wrangler.jsonc', 'wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc']
+    .map(file => [file, JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''))]);
+  configs.push(['scripts/provision.mjs', deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account')]);
+  for (const [file, config] of configs) {
     const live = new Set(), tags = new Set();
     for (const step of config.migrations) {
       assert.ok(!tags.has(step.tag), `${file} repeats migration tag ${step.tag}`);
@@ -44,8 +53,7 @@ test('staging and production bind only live, exported Durable Object classes; ev
       assert.ok(live.has(binding.class_name), `${file} binds ${binding.class_name}, which no migration keeps alive`);
       assert.ok(exported.has(binding.class_name), `${file} binds ${binding.class_name}, which server/src/index.ts does not export`);
     }
-    for (const name of live) assert.ok(exported.has(name), `${file} keeps ${name} alive but server/src/index.ts does not export it (Cloudflare rejects that deploy)`);
-    for (const name of exported)
-      if (/^(Tendril|Admission|AgentHub)S\d+$/.test(name)) assert.ok(live.has(name), `server/src/index.ts still exports ${name}, which ${file} does not keep alive`);
+    // Cloudflare rejects a deploy that keeps a class alive without exporting it, or deletes one still exported
+    assert.deepEqual([...live].sort(), [...exported].sort(), `${file} keeps alive exactly the classes server/src/index.ts exports`);
   }
 });

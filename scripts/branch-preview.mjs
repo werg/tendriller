@@ -42,6 +42,15 @@ function validateTemplate(template) {
   if ((template.ratelimits?.length ?? 0) > 15) throw new Error("Too many preview rate limit bindings");
 }
 
+/** The source's current Durable Object bindings, and the migration of its template that created their classes. */
+function previewDurableObjects(template) {
+  const bindings = template.durable_objects.bindings.map(({ name, class_name }) => ({ name, class_name }));
+  const classes = bindings.map(binding => binding.class_name);
+  const created = template.migrations?.find(step => classes.every(name => step.new_sqlite_classes?.includes(name)));
+  if (!created) throw new Error("The deployment template has no migration that creates its bound Durable Object classes");
+  return { durable_objects: { bindings }, migrations: [{ tag: created.tag, new_sqlite_classes: classes }] };
+}
+
 export function previewConfig(identity, template, databaseId, accountId, runtimeId) {
   if (!UUID.test(databaseId) || !/^[a-f0-9]{32}$/.test(accountId)) throw new Error("Invalid Cloudflare resource ID");
   if (typeof runtimeId !== 'string') throw new Error('Preview deployment requires the selected source runtime identity');
@@ -56,10 +65,10 @@ export function previewConfig(identity, template, databaseId, accountId, runtime
     workers_dev: false,
     preview_urls: false,
     assets: { directory: "./public", binding: "ASSETS", run_worker_first: assetRouting(runtimeId) },
-    // Every preview Worker is new and uses the public generic engine classes.
-    // The canonical service's V4 aliases/tombstones belong only to its Worker.
-    durable_objects: { bindings: [{ name: 'TENDRIL', class_name: 'Tendril' }, { name: 'ADMISSION', class_name: 'Admission' }, { name: 'AGENT_HUB', class_name: 'AgentHub' }] },
-    migrations: [{ tag: 'baseline', new_sqlite_classes: ['Tendril', 'Admission'] }, { tag: 'agent-hub', new_sqlite_classes: ['AgentHub'] }],
+    // A preview Worker binds the classes the source's engine exports (its staging config's
+    // bindings), created by that storage revision's one migration. Earlier revisions' classes and
+    // the canonical service's tombstones belong only to the service's Workers.
+    ...previewDurableObjects(template),
     d1_databases: [{ binding: "ACCOUNTS", database_name: identity.database,
       database_id: databaseId, migrations_dir: "migrations" }],
     r2_buckets: [{ binding: "FILES", bucket_name: identity.bucket }],
