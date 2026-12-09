@@ -21,9 +21,10 @@ The host keeps its peer transport primitives (`contract/peers.mjs`, `contract/in
 bounded discovery, invitations, SDP rendezvous and the encrypted WebSocket relay, with the shared
 `PEER_TRANSPORT_POLICY` (RTC attempt budget, STUN configuration, relay fallback), and the browser
 Worker's direct-connection opener (`createWorkerRtcOpener` in `session/browser-rtc.mjs`, which each
-tab hosts for its own Worker, [multi-tab](MULTI_TAB.md)). Peer links between page sessions, and so
-calls, media and custom `app:*` streams over them ([WebRTC media, custom streams &
-calls](WEBRTC_MEDIA.md)), are not on the page log yet.
+tab hosts for its own Worker, [multi-tab](MULTI_TAB.md)). A page log's direct link is Chronolog's
+`connectLogPeer`: WebRTC between two current members, signalled over the log's own signed live
+signals, for media and custom `app:*` streams ([WebRTC media, custom streams &
+calls](WEBRTC_MEDIA.md)). No page opens one yet.
 
 The default STUN endpoint discovers usable addresses and does not relay data. Cloudflare documents
 that [its public STUN service is free and unlimited](https://developers.cloudflare.com/realtime/turn/faq/).
