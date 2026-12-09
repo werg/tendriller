@@ -301,7 +301,6 @@ function extractVerifiedTarGz(archiveBytes, targetDirectory, {
 
 // scripts/bootstrap/main.mjs
 var EXIT = Object.freeze({ READY: 0, CAPABILITY_MISSING: 2, INTEGRITY_FAILURE: 3, LOCK_CONFLICT: 4 });
-var PROFILES = /* @__PURE__ */ new Set(["events-relay-only", "events-full", "sql-portable-relay-only", "sql-full"]);
 var SHA256_RE2 = /^[a-f0-9]{64}$/u;
 var COMMIT_RE = /^[a-f0-9]{40}$/u;
 var sha256 = (bytes) => createHash2("sha256").update(bytes).digest("hex");
@@ -315,7 +314,6 @@ async function run() {
     options: {
       origin: { type: "string" },
       release: { type: "string" },
-      profile: { type: "string", default: "events-full" },
       project: { type: "string", default: process.cwd() },
       "archive-file": { type: "string" },
       "expected-sha256": { type: "string" },
@@ -323,16 +321,8 @@ async function run() {
       json: { type: "boolean", default: true }
     }
   });
-  if (!PROFILES.has(values.profile)) {
-    throw fail3(EXIT.CAPABILITY_MISSING, "profile_unsupported", `Unsupported profile ${values.profile}. Choose one of: ${[...PROFILES].join(", ")}`);
-  }
   const projectDir = resolve2(values.project);
   const wasmOk = typeof WebAssembly === "object" && typeof WebAssembly.compile === "function";
-  if (values.profile.startsWith("sql-") && !wasmOk) {
-    throw fail3(EXIT.CAPABILITY_MISSING, "SQL_ENGINE_UNAVAILABLE", "WebAssembly is unavailable in this runtime; SQL will not silently downgrade to events.", {
-      viableRoutes: ["remote-https-mcp-connector", "external-or-serverless-host"]
-    });
-  }
   let sqliteOk = false;
   try {
     await import("node:sqlite");
@@ -351,7 +341,7 @@ async function run() {
     tmpWritable: existsSync(tmpdir())
   };
   if (values["probe-only"]) {
-    process.stdout.write(JSON.stringify({ ok: true, readiness: "probe_complete", requestedProfile: values.profile, profile: null, profileConfigured: false, probe }) + "\n");
+    process.stdout.write(JSON.stringify({ ok: true, readiness: "probe_complete", probe }) + "\n");
     return;
   }
   if (!values["archive-file"] && (!values.origin || !values.release)) {
@@ -422,10 +412,7 @@ async function run() {
     ok: true,
     readiness: readinessState,
     readinessStates: ["project_prepared"],
-    requestedProfile: values.profile,
-    profile: null,
-    profileConfigured: false,
-    nextAction: "Install the verified kit packages and configure the requested profile before starting and verifying the participant.",
+    nextAction: "Follow the kit setup and verification steps to initialize the app and start and verify the participant.",
     serviceOrigin,
     projectDirectory: projectDir,
     retainedExistingIdentity: hasRetainedIdentity,

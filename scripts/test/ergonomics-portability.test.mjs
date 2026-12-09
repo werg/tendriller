@@ -43,8 +43,6 @@ import { probeCapabilities, detectProxyEnvironment } from '../../contract/transp
 import { resolveUnixSocketPath, resolveWindowsPipePath } from '../../session/ipc.mjs';
 import { openExclusiveSqliteFence } from '@chronolog/peer-session/native';
 import { connectOrStartNativeSession } from '../../session/native.mjs';
-import { buildCompositionV2, COMPOSITION_V2_PROFILES } from '../release-composition.mjs';
-import { CORE_RELEASE } from '../../contract/index.mjs';
 import { exportSourceHandoff } from '../../tools/cli/lib/handoff.mjs';
 import { createServerlessHostAdapter } from '../../contract/serverless.mjs';
 import { handleStdioMcpMessage } from '../../tools/cli/lib/mcp-stdio.mjs';
@@ -131,36 +129,20 @@ test('standalone zero-dependency bootstrapper probes, extracts nondestructively,
   writeFileSync(kitPath, bytes);
 
   const okOut = JSON.parse(execFileSync(process.execPath, [
-    bootstrap, '--archive-file', kitPath, '--expected-sha256', sha256(bytes), '--project', projectDir, '--profile', 'events-relay-only',
+    bootstrap, '--archive-file', kitPath, '--expected-sha256', sha256(bytes), '--project', projectDir,
   ], { encoding: 'utf8' }));
   assert.equal(okOut.ok, true);
   assert.equal(okOut.readiness, 'project_prepared');
-  assert.equal(okOut.profileConfigured, false);
+  assert.equal('profile' in okOut || 'requestedProfile' in okOut || 'profileConfigured' in okOut, false, 'There is one kit: no profile is requested, reported or configured');
   assert.equal(readFileSync(join(projectDir, '.tendriller/handle.json'), 'utf8'), '{"keep":true}');
+
+  // A profile option no longer exists, and an unknown option is refused, never ignored.
+  assert.throws(() => execFileSync(process.execPath, [bootstrap, '--probe-only', '--profile', 'events-full'], { encoding: 'utf8', stdio: 'pipe' }), error => error.status !== 0);
 
   // Tampered hash exits with semantic code 3 (INTEGRITY_FAILURE).
   assert.throws(() => execFileSync(process.execPath, [
     bootstrap, '--archive-file', kitPath, '--expected-sha256', '0'.repeat(64), '--project', projectDir,
   ], { encoding: 'utf8' }), error => error.status === 3);
-});
-
-test('composition v2 supports all four explicit profiles including relay-only', () => {
-  assert.deepEqual(Object.keys(COMPOSITION_V2_PROFILES).sort(), ['events-full', 'events-relay-only', 'sql-full', 'sql-portable-relay-only']);
-  const comp = buildCompositionV2({
-    version: CORE_RELEASE,
-    contract: 3,
-    runtime: 'a'.repeat(64),
-    core: { repository: 'werg/tendriller', source: 'b'.repeat(40), sourceTree: 'c'.repeat(40), dirty: false },
-    chronolog: { session: { source: 'd'.repeat(40) } },
-    profiles: {
-      'events-relay-only': { sql: false, nativeRtc: false, components: [] },
-      'sql-portable-relay-only': { sql: true, nativeRtc: false, wasmSql: true, components: [] },
-    },
-  });
-  assert.equal(comp.format, 'tendriller-release-composition-v2');
-  assert.match(comp.id, /^[a-f0-9]{64}$/);
-  assert.equal(comp.profiles['events-relay-only'].nativeRtc, false);
-  assert.equal(comp.profiles['sql-portable-relay-only'].wasmSql, true);
 });
 
 test('cross-platform IPC naming and exclusive SQLite owner fence', async t => {
