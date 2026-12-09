@@ -11,7 +11,7 @@ export class PeerDiscoveryWatchError extends Error {
   constructor(code, message) { super(message); this.name = 'PeerDiscoveryWatchError'; this.code = code; this.retryable = false; }
 }
 const fail = (code, message) => new PeerDiscoveryWatchError(code, message);
-const REVISION_VECTOR = /^[0-9a-f]{12}(?:\.(?:0|[1-9][0-9]{0,9})){4}$/;
+const REVISION_VECTOR = /^[0-9a-f]{12}(?:\.(?:0|[1-9][0-9]{0,9})){3}$/;
 const REVISION = /^[0-9a-f]{12}\.(?:0|[1-9][0-9]{0,9})$/;
 const HEX_BYTES = /^(?:[0-9a-f]{2})+$/u;
 const HASH = /^[0-9a-f]{64}$/u;
@@ -61,11 +61,11 @@ export function validatePeerDiscoveryNotification(value) {
 
 /**
  * Host invalidation scopes carried by discovery notifications: public control
- * (`control`), pending admissions (`admissions`), peer directory (`directory`)
- * and store-and-forward mailbox (`mailbox`). A notification is a hint to re-read
+ * (`control`), pending admissions (`admissions`) and peer directory (`directory`).
+ * A notification is a hint to re-read
  * host state and authorizes nothing; only `admitted` also carries public control facts.
  */
-export const HOST_REVISION_SCOPES = Object.freeze(['control', 'admissions', 'directory', 'mailbox']);
+export const HOST_REVISION_SCOPES = Object.freeze(['control', 'admissions', 'directory']);
 const parseVector = rev => {
   if (typeof rev !== 'string' || !REVISION_VECTOR.test(rev)) return null;
   const [nonce, ...counts] = rev.split('.');

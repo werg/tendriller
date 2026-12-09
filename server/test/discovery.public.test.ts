@@ -12,7 +12,7 @@ const advertisement = (label = 'peer-a', instance = INSTANCE) => ({ peerId: test
 const next = (ws: WebSocket) => new Promise<any>(resolve => ws.addEventListener('message', e => resolve(JSON.parse(e.data as string)), { once: true }));
 async function subscribe(h: Handle, peerId: string, instance = INSTANCE) {
   const response = await api(h, 'GET', `peers/discovery/watch?peerId=${testPeerId(peerId)}&instance=${instance}`, undefined, headers);
-  expect(response.status).toBe(101); const socket = response.webSocket!, ready = next(socket); socket.accept(); expect(await ready).toEqual({ type: 'ready', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){4}$/) }); return socket;
+  expect(response.status).toBe(101); const socket = response.webSocket!, ready = next(socket); socket.accept(); expect(await ready).toEqual({ type: 'ready', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){3}$/) }); return socket;
 }
 async function fixtureSocket(socket: ReturnType<Awaited<ReturnType<typeof createTestPage>>['discoverySocket']>) {
   await new Promise<void>((resolve, reject) => { socket.addEventListener('message', () => resolve(), { once: true }); socket.addEventListener('error', reject, { once: true }); }); return socket;
@@ -25,14 +25,14 @@ it('retains bounded socket presence beyond former leases without timers or dupli
   try {
     const beforeAlarm = await inDO(h.id, t => t.ctx.storage.getAlarm());
     const changed = next(observer), value = await peerApiJson(h, 'discovery/advertise', { advertisement: advertisement() });
-    expect(value).toEqual({ advertisement: advertisement() }); expect(await changed).toEqual({ type: 'changed', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){4}$/) });
+    expect(value).toEqual({ advertisement: advertisement() }); expect(await changed).toEqual({ type: 'changed', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){3}$/) });
     const before = await inDO(h.id, t => t.db.one('SELECT total_changes() AS n'));
     expect(await peerApiJson(h, 'discovery/advertise', { advertisement: advertisement() })).toEqual(value);
     expect(await inDO(h.id, t => t.db.one('SELECT total_changes() AS n'))).toEqual(before);
     await advance(h.id, 3600000);
     expect((await peerApiJson(h, 'discovery/read')).peers).toEqual([value]);
     expect(await inDO(h.id, t => t.ctx.storage.getAlarm())).toEqual(beforeAlarm);
-    const removed = next(observer); await peerApiJson(h, 'discovery/withdraw', { peerId: testPeerId('peer-a'), instance: INSTANCE }); expect(await removed).toEqual({ type: 'changed', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){4}$/) });
+    const removed = next(observer); await peerApiJson(h, 'discovery/withdraw', { peerId: testPeerId('peer-a'), instance: INSTANCE }); expect(await removed).toEqual({ type: 'changed', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){3}$/) });
     expect((await peerApiJson(h, 'discovery/read')).peers).toEqual([]);
   } finally { socket.close(); observer.close(); }
 });
@@ -108,13 +108,13 @@ it('restores socket-owned routing hints and notifications after actual object hi
       }
     });
     expect((await peerApiJson(h, 'discovery/read')).peers).toEqual([{ advertisement: advertisement() }]);
-    const withdrawn = next(observer); await peerApiJson(h, 'discovery/withdraw', { peerId: testPeerId('peer-a'), instance: INSTANCE }); expect(await withdrawn).toEqual({ type: 'changed', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){4}$/) });
+    const withdrawn = next(observer); await peerApiJson(h, 'discovery/withdraw', { peerId: testPeerId('peer-a'), instance: INSTANCE }); expect(await withdrawn).toEqual({ type: 'changed', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){3}$/) });
   } finally { socket.close(); observer.close(); }
 });
 
 it('carries a per-scope host revision vector so watchers re-read only the scopes that changed', async () => {
   const h = await create({ listener: false });
-  const vector = (rev: string) => { const [nonce, ...n] = rev.split('.'); return { nonce, c: +n[0], a: +n[1], d: +n[2], m: +n[3] }; };
+  const vector = (rev: string) => { const [nonce, ...n] = rev.split('.'); return { nonce, c: +n[0], a: +n[1], d: +n[2] }; };
   const response = await api(h, 'GET', `peers/discovery/watch?peerId=${testPeerId('peer-a')}&instance=${INSTANCE}`, undefined, headers);
   const socket = response.webSocket!, readyFrame = next(socket); socket.accept();
   const observer = await subscribe(h, 'observer');

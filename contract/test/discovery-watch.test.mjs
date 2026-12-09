@@ -282,22 +282,22 @@ test('regaining the network reconnects at once instead of waiting out the offlin
 
 test('revision vectors validate strictly and the tracker reports only scopes changed since their last read', async () => {
   const { createHostRevisionTracker } = await import('../discovery-watch.mjs');
-  const rev = 'a1b2c3d4e5f6.4.2.9.1';
+  const rev = 'a1b2c3d4e5f6.4.2.9';
   assert.deepEqual(validatePeerDiscoveryNotification({ type: 'changed', rev }), { type: 'changed', rev });
-  for (const bad of ['a1b2c3d4e5f6.4.2.9', 'A1B2C3D4E5F6.1.1.1.1', 'a1b2c3d4e5f6.01.1.1.1', 7])
+  for (const bad of ['a1b2c3d4e5f6.4.2', 'A1B2C3D4E5F6.1.1.1', 'a1b2c3d4e5f6.01.1.1', 7])
     assert.throws(() => validatePeerDiscoveryNotification({ type: 'changed', rev: bad }), { code: 'invalid_discovery_notification' });
   const tracker = createHostRevisionTracker();
   // Nothing read yet, or no vector at all: everything is stale.
-  assert.deepEqual(tracker.stale({ type: 'ready', rev }), ['control', 'admissions', 'directory', 'mailbox']);
+  assert.deepEqual(tracker.stale({ type: 'ready', rev }), ['control', 'admissions', 'directory']);
   tracker.observe('control', 'a1b2c3d4e5f6.4'); tracker.observe('admissions', 'a1b2c3d4e5f6.1');
-  tracker.observe('directory', 'a1b2c3d4e5f6.9'); tracker.observe('mailbox', 'a1b2c3d4e5f6.1');
+  tracker.observe('directory', 'a1b2c3d4e5f6.9');
   assert.deepEqual(tracker.stale({ type: 'changed', rev }), ['admissions']);
   assert.deepEqual(tracker.stale({ type: 'changed', rev }, ['control', 'directory']), []);
   assert.deepEqual(tracker.stale({ type: 'changed' }, ['control']), ['control']);
   // An older response never rolls a scope back; another host instance resets every scope.
   tracker.observe('admissions', 'a1b2c3d4e5f6.2'); tracker.observe('admissions', 'a1b2c3d4e5f6.0');
   assert.deepEqual(tracker.stale({ type: 'changed', rev }), []);
-  assert.deepEqual(tracker.stale({ type: 'ready', rev: '0123456789ab.0.0.0.0' }), ['control', 'admissions', 'directory', 'mailbox']);
+  assert.deepEqual(tracker.stale({ type: 'ready', rev: '0123456789ab.0.0.0' }), ['control', 'admissions', 'directory']);
 });
 
 test('changed frames queued behind a busy consumer collapse to the newest vector', async t => {
@@ -305,15 +305,15 @@ test('changed frames queued behind a busy consumer collapse to the newest vector
   const watcher = createPeerDiscoveryWatcher(() => (socket = new Socket()), { network: null });
   t.after(() => watcher.close());
   await flush();
-  socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'ready', rev: 'a1b2c3d4e5f6.0.0.0.0' }) }));
-  for (const n of [1, 2, 3]) socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'changed', rev: `a1b2c3d4e5f6.${n}.0.0.0` }) }));
+  socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'ready', rev: 'a1b2c3d4e5f6.0.0.0' }) }));
+  for (const n of [1, 2, 3]) socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'changed', rev: `a1b2c3d4e5f6.${n}.0.0` }) }));
   const iterator = watcher.notifications[Symbol.asyncIterator]();
   assert.equal((await iterator.next()).value.type, 'ready');
-  assert.deepEqual((await iterator.next()).value, { type: 'changed', rev: 'a1b2c3d4e5f6.3.0.0.0' });
+  assert.deepEqual((await iterator.next()).value, { type: 'changed', rev: 'a1b2c3d4e5f6.3.0.0' });
 });
 
 test('an admitted push carries bounded hex control facts and is never coalesced away by a later changed frame', async () => {
-  const rev = 'a1b2c3d4e5f6.7.0.0.0';
+  const rev = 'a1b2c3d4e5f6.7.0.0';
   const admitted = { type: 'admitted', rev, publicOps: ['ab'.repeat(300)], casNodes: [{ hash: 'cd'.repeat(32), bytes: 'ef01' }] };
   assert.deepEqual(validatePeerDiscoveryNotification(admitted), admitted);
   for (const bad of [{ ...admitted, publicOps: [] }, { ...admitted, publicOps: ['xyz'] }, { ...admitted, extra: 1 },
@@ -325,10 +325,10 @@ test('an admitted push carries bounded hex control facts and is never coalesced 
   assert.deepEqual(await reader.next(), { value: { type: 'ready' }, done: false });
   // Larger than an invalidation, within the admitted bound.
   f.sockets[0].receive(admitted);
-  f.sockets[0].receive({ type: 'changed', rev: 'a1b2c3d4e5f6.8.0.0.0' });
-  f.sockets[0].receive({ type: 'changed', rev: 'a1b2c3d4e5f6.9.0.0.0' });
+  f.sockets[0].receive({ type: 'changed', rev: 'a1b2c3d4e5f6.8.0.0' });
+  f.sockets[0].receive({ type: 'changed', rev: 'a1b2c3d4e5f6.9.0.0' });
   assert.deepEqual(await reader.next(), { value: admitted, done: false });
-  assert.deepEqual(await reader.next(), { value: { type: 'changed', rev: 'a1b2c3d4e5f6.9.0.0.0' }, done: false });
+  assert.deepEqual(await reader.next(), { value: { type: 'changed', rev: 'a1b2c3d4e5f6.9.0.0' }, done: false });
   // Only an admitted frame may exceed the invalidation bound.
   f.sockets[0].receive({ type: 'changed', rev, padding: 'x'.repeat(200) });
   assert.equal(f.sockets[0].closes.length, 1, 'an oversized invalidation closes the watch');

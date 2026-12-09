@@ -111,8 +111,8 @@ first reply), so the Worker keeps its chunks. The remaining cold time is admissi
 
 **Admission push** (branch `perf/perf-admission`, `npm run bench -- --runs 5`, before/after measured
 back to back on a shared loaded machine, load average 7–26): discovery notifications now carry a
-per-scope host revision vector (`{"type":"changed","rev":"<nonce>.<control>.<admissions>.<directory>.<mailbox>"}`);
-sync, admissions, directory and mailbox replies carry the revision they read at, so a push costs a
+per-scope host revision vector (`{"type":"changed","rev":"<nonce>.<control>.<admissions>.<directory>"}`);
+sync, admissions and directory replies carry the revision they read at, so a push costs a
 request only for the scopes it changed. This measured revision deduplicated independent boot control requests.
 The browser boot at that time used the inlined control bundle and the controllers shared a sync-v3 link afterward (both removed with the page log).
 Peer discovery no longer waits behind control, snapshot
