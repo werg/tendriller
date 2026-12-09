@@ -557,7 +557,13 @@ const lookupIdentity = (key, roster) => {
   const m = list.find(item => String(item.publicKey ?? item.public_key ?? item.key ?? '').toLowerCase() === k);
   return m ? { name: m.name ?? m.label ?? (m.handle ? '@' + m.handle : undefined), kind: m.kind ?? (m.handle ? 'agent' : 'person') } : null;
 };
-const initials = name => String(name).replace(/^@/, '').split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('') || '?';
+// Someone anonymous ("Anonymous · 3f2a", helpers/member-names.mjs) shows its alias ("3F"); words
+// that start with no letter or digit (a "·") give no initial
+const initials = name => {
+  const alias = /^Anonymous · ([0-9a-f]{2})/iu.exec(String(name));
+  if (alias) return alias[1].toUpperCase();
+  return String(name).replace(/^@/, '').split(/[\s._-]+/).filter(w => /^[\p{L}\p{N}]/u.test(w)).slice(0, 2).map(w => w[0]).join('') || '?';
+};
 /** Coloured avatar. `key` picks the colour; `name` the initials. */
 export function avatar(key, { name, kind, size } = {}) {
   const node = el(`span.ds-avatar${size === 'lg' ? '.lg' : ''}${kind === 'agent' ? '.agent' : ''}`, { 'aria-hidden': 'true' }, kind === 'agent' && !name ? '✦' : initials(name ?? '?'));

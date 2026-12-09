@@ -9,7 +9,8 @@
  * entry in the members list. It uses the design system (ui/design.mjs) only.
  *
  * `mountNameLine(container, { call, onChange, keep, invite })`: `call(name, ...args)` reaches the
- * page owner's methods (`name.state`, `name.choose`). With `keep`, a line not answered yet also
+ * page owner's methods (`name.state`, `name.choose`). With `keep` (where nothing else asks: Home's
+ * setup, a guest's composer; a member's first-connect bar is the runtime's), a line not answered yet also
  * offers "Keep" (it accepts the shown name). A visitor without an account is anonymous and offered
  * no name, except on an invite screen (`invite`), where the name it types rides with its join
  * (kept on this device). With `account` it is the account's own name (Home's Profile row and
@@ -102,7 +103,10 @@ export function mountNameLine(container, { call, onChange = () => {}, keep = fal
     if (edit) parts.push(edit);
     if (!anonymous && !account) parts.push(textButton(state.mode === 'guest' ? 'Post anonymously' : 'Stay anonymous', 'anonymous', () => void choose({ choice: 'anonymous' })));
     if (keep && !state.acknowledged) {
-      parts.push(textButton(anonymous ? 'OK' : 'Keep', 'keep', () => void choose(anonymous ? { choice: 'anonymous' } : state.signedIn ? { choice: 'account', name: state.name } : { choice: 'page', name: state.name })));
+      // The one primary action, as the runtime's first-connect bar shows it
+      const kept = textButton(anonymous ? 'OK' : 'Keep', 'keep', () => void choose(anonymous ? { choice: 'anonymous' } : state.signedIn ? { choice: 'account', name: state.name } : { choice: 'page', name: state.name }));
+      kept.className = 'ds-btn sm';
+      parts.push(kept);
     }
     root.replaceChildren(...parts);
     renderError();

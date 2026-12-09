@@ -364,7 +364,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const own = [...members.children].find(node => node.dataset.key === value.publicKey);
     if (own && value.subject !== 'agent' && ownName.parentNode !== own) own.append(ownName);
     const ownLogName = value.members.find(member => member.self)?.displayName ?? null;
-    if (own && !nameLine) nameLine = mountNameLine(ownName, { call: (name, ...args) => session.extensions.call(name, args), keep: true });
+    // No Keep here: the runtime's first-connect bar asks that once; the row only changes the choice
+    if (own && !nameLine) nameLine = mountNameLine(ownName, { call: (name, ...args) => session.extensions.call(name, args) });
     else if (nameLine && ownLogName !== lastOwnName) void nameLine.refresh();
     lastOwnName = ownLogName;
     pendingSection.hidden = value.pending.length === 0;

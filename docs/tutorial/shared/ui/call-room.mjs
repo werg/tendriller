@@ -376,6 +376,8 @@ export async function mountCallRoom({
     const paintTile = (t, { stream, label, name, key, speaking, muted, showVideo, mirror }) => {
       if (t.video.srcObject !== stream) t.video.srcObject = stream;
       if (t.label.textContent !== label) t.label.textContent = label;
+      // Which device the tile shows (its key): names repeat (one account's devices) or are absent
+      if (key && t.tile.dataset.key !== key) t.tile.dataset.key = key;
       if (t.faceName !== name) { t.faceName = name; t.face.replaceChildren(avatar(key, { name })); }
       t.tile.classList.toggle('speaking', speaking);
       t.tile.classList.toggle('muted', muted);

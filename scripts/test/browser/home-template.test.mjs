@@ -56,6 +56,9 @@ async function buildMockedHomeBundle() {
           subscribe(fn) { extListeners.add(fn); return () => extListeners.delete(fn); },
           async call(name, args) {
             if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
+            // Trusted contacts (session/log-home-guardians.mjs): none yet
+            if (name === 'homeGuardians.status') return { contacts: [], incoming: [], guarding: [], recovery: null, helper: null };
+            if (name === 'name.state') return { mode: 'member', signedIn: true, name: 'Ada Lovelace', suggested: 'Ada Lovelace', confirmed: 'Ada Lovelace', choice: 'account', acknowledged: true, alias: 'aaaa', guestWrites: false, onLog: 'Ada Lovelace' };
             return {};
           },
         },
