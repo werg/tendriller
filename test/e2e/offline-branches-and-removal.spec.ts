@@ -17,6 +17,7 @@ import {
   OWNER_TOKEN,
   SERVICE,
   signInFixture,
+  joinWithInvite,
 } from './local-helpers';
 
 test('offline authoring, multi-tab convergence, and mobile 390px viewport layout work cleanly end to end', async ({ browser }) => {
@@ -147,6 +148,7 @@ test('published branch view (P~supervisor/), restricted hidden branch 404, and m
     // Collaborator opens `main` and converges on the shared note.
     const collabPage = await collabCtx.newPage();
     await collabPage.goto(collabPageUrl);
+    await joinWithInvite(collabPage);
     await expect(collabPage.locator('#notes')).toContainText('Shared operational note', { timeout: 90_000 });
 
     // Collaborator requesting the restricted + hidden `~supervisor/` branch gets 404!

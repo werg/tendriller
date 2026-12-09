@@ -22,6 +22,7 @@ import {
   OWNER_TOKEN,
   SERVICE,
   signInFixture,
+  joinWithInvite,
 } from './local-helpers';
 
 test('knowledge template declared key groups (agents: false): owner personal memories stay hidden from collaborator and agent while shared memories converge', async ({ browser }) => {
@@ -100,6 +101,7 @@ test('knowledge template declared key groups (agents: false): owner personal mem
 
     const collabPage = await collabCtx.newPage();
     await collabPage.goto(collabPageUrl);
+    await joinWithInvite(collabPage);
     await expect(collabPage.locator('#results')).toContainText('Architecture Handbook', { timeout: 90_000 });
 
     // The automatic enrollment sheet must release the app once admission finishes.
