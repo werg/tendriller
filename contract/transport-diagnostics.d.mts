@@ -1,12 +1,3 @@
-/** Fixed, payload-free counters from the current link; null means unavailable. */
-export interface TransportSignalRejections {
-  readonly total: number | null;
-  readonly clockSkew: number | null;
-  readonly expired: number | null;
-  readonly unauthorized: number | null;
-  readonly duplicate: number | null;
-  readonly capacity: number | null;
-}
 /**
  * A bounded, local description of an authenticated peer:
  * - `agent`: a page agent, with its public handle (without "@") when known;
@@ -26,41 +17,30 @@ export type TransportPeerDescription =
   | { readonly role: 'agent'; readonly handle?: string | null; readonly administrator?: boolean | null }
   | { readonly role: 'own-device'; readonly label?: string | null; readonly administrator?: boolean | null }
   | { readonly role: 'member'; readonly email?: string | null; readonly administrator?: boolean | null };
-/** Cached authenticated-link evidence, never raw adapter selection or delivery proof. */
+/** One direct link of this device to another member of the page log. */
 export interface TransportDiagnosticConnection {
   readonly link: number;
   /** Who is on the other end, from the local `describePeer` lookup; `unknown` without one. Never the key. */
   readonly peer: TransportPeer;
-  /** The route the participant selected for this link; `unknown` when the source does not say. */
+  /** `direct` once connected; `relay` when the direct attempt failed (the peer stays on the page's relay); `unknown` while connecting. */
   readonly kind: 'direct' | 'relay' | 'unknown';
-  /** Why a relay link fell back from direct, when known. Always null for direct links. */
+  /** Why a relay link fell back from direct, when known. Always null otherwise. */
   readonly reason: 'direct_failed' | 'direct_timeout' | null;
-  /** Reliable plus live framed payload on this link; null when the reliable lane is unmeasured. */
-  readonly sentBytes: number | null;
-  readonly receivedBytes: number | null;
-  readonly sentReliableBytes: number | null;
-  readonly receivedReliableBytes: number | null;
-  readonly sentLiveBytes: number | null;
-  readonly receivedLiveBytes: number | null;
-  readonly signalRejections: TransportSignalRejections | null;
 }
 export interface TransportDiagnosticReport {
   readonly protocol: 'tendriller.transport-diagnostics.v1';
+  /** `unavailable` when the page's owner serves no direct links. */
   readonly state: 'available' | 'unavailable' | 'closed';
+  /** `connected` while any link is direct, `connecting` while one is being opened, `disconnected` otherwise. */
   readonly phase: 'unknown' | 'connecting' | 'connected' | 'disconnected' | 'unavailable' | 'closed';
-  readonly connectionRevision: number | null;
+  /** Members this device has a direct link to; null before the first read. */
   readonly authenticatedPeers: number | null;
-  readonly sampled: boolean;
   readonly limited: boolean;
-  readonly error: 'timed_out' | 'invalid_diagnostics' | 'read_failed' | 'status_unavailable' | null;
+  readonly error: 'timed_out' | 'invalid_diagnostics' | 'read_failed' | null;
   readonly connections: readonly TransportDiagnosticConnection[];
 }
+/** The page's session: its owner serves the links (`rtc.links`, pushed as `{ topic: 'rtc' }`) and the signed admission state that names them. */
 export interface TransportDiagnosticSource {
-  readonly status?: unknown;
-  diagnostics?(): readonly unknown[] | Promise<readonly unknown[]>;
-  onStatus?(listener: (status: unknown) => void): () => void;
-  /** Owner extensions. When the owner composes page admission, the runtime reads its
-   * `admission.state` locally to name links; peer keys never leave this page. */
   readonly extensions?: {
     call(name: string, args?: readonly unknown[]): Promise<unknown>;
     subscribe(listener: (notice: unknown) => void): () => void;
@@ -82,6 +62,6 @@ export interface TransportDiagnostics {
   close(): void;
 }
 export interface RuntimeTransport extends Pick<TransportDiagnostics, 'status' | 'refresh' | 'onChange'> {
-  /** Register this page's owned participant once. No session or network is opened. */
-  install(participation: TransportDiagnosticSource): void;
+  /** Register this page's session once. No session or network is opened. */
+  install(session: TransportDiagnosticSource): void;
 }

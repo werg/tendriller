@@ -5,9 +5,10 @@ import { anonymousLabel, memberLabel } from '../helpers/member-names.mjs';
 import { PRESENCE_EVERY_MS, PRESENCE_TTL_MS, createPresenceRoster } from './call-presence.mjs';
 
 /**
- * Default MediaTransport: binds directly to Chronolog's tab-owned direct RTCPeerConnections
- * (`attachment.rtc`). Swap this for an SFU transport (e.g. Cloudflare Realtime / LiveKit)
- * on a premium tier without changing room, UI, or agent code.
+ * Default MediaTransport: the page's direct peers (`attachment.rtc`): WebRTC connections to other
+ * members of the page log, held in this tab. `connect(peerKey)` asks for one; the other
+ * participant asks too, and a peer without one stays on the relay. Swap this for an SFU transport
+ * (e.g. Cloudflare Realtime / LiveKit) on a premium tier without changing room, UI, or agent code.
  */
 export function createChronologDirectTransport(attachment) {
   if (!attachment?.rtc) throw Error('DIRECT_MEDIA_TRANSPORT_REQUIRES_ATTACHMENT_RTC');
@@ -16,17 +17,15 @@ export function createChronologDirectTransport(attachment) {
     peers: () => attachment.rtc.peers(),
     getPeer: peerId => attachment.rtc.getPeer(peerId),
     onPeer: listener => attachment.rtc.onPeer(listener),
-    // Ask the session to retry its relayed peers over direct WebRTC (`reconsiderConnections`).
-    reconsider: typeof attachment.wake === 'function' ? () => attachment.wake() : undefined,
+    connect: peerId => attachment.rtc.connect(peerId),
   });
 }
 
-// Promotion from relay to direct is only reconsidered when this asks for it (and on network
-// changes, focus and resume); the session itself waits 30 s between attempts per peer.
-const RELAY_UPGRADE_EVERY_MS = 30_000;
-// A peer the session gave up dialing (its directory hint went stale) is dialed again only when
-// the session re-reads the directory: while joined, ask for that once a minute.
-const REDISCOVER_EVERY_MS = 60_000;
+// A participant this tab sends media to gets a direct link: both sides ask for it (the rendezvous
+// needs the two). An attempt that failed (its peer's network refuses direct WebRTC, or it never
+// asked back) leaves the peer on the relay, shown as "Relay (no video)", and is tried again after
+// this long; a closed link is asked for again at once.
+const DIRECT_RETRY_MS = 15_000;
 // A participant who is not (yet) among the page's members re-reads the members at most this often.
 const MEMBERS_REFRESH_EVERY_MS = 5_000;
 // A received track that has not started this long after it arrived is stuck: after a
@@ -370,7 +369,7 @@ export function createMediaRoom({
       for (const spec of dataStreamSpecs.values()) spec.channels.delete(peer.peerId);
       // A closed tab takes its links with it: lapse its presence within seconds unless it
       // heartbeats again over another link.
-      if (!transport.getPeer(peer.peerId)) roster.linkLost(peer.peerId);
+      if (!transport.getPeer(peer.peerId)) { roster.linkLost(peer.peerId); directAttempts.delete(peer.peerId); }
       emitChange();
     }
   });
@@ -399,11 +398,25 @@ export function createMediaRoom({
 
   // Participants leave the grid on their own clock (missed heartbeats, a closed link), not
   // only when a signal arrives: re-render whenever the set of current participants changes.
-  // While joined, ask the session to reconsider its connections (`transport.reconsider`): for a
-  // relayed participant that could use direct WebRTC (both browsers can open direct
-  // connections; asked from the lower-keyed side only) every 30 s, and once a minute anyway so
-  // peers it stopped dialing are found again.
-  let lastUpgradeAt = 0, lastRediscoverAt = 0;
+  // While joined, ask for a direct link to every participant this tab sends media to whose
+  // browser can open one (`transport.connect`); see DIRECT_RETRY_MS.
+  const directAttempts = new Map(); // peerId -> { at, pending }
+  const wantsDirect = info => info.direct === true && (info.kind === 'agent' ? shouldSendAudioTo(info.authorId) : inCall(info));
+  const connectDirect = () => {
+    if (!joined || typeof transport?.connect !== 'function' || !canOpenDirect()) return;
+    const now = Date.now();
+    const direct = directPeerIds();
+    for (const info of roster.current()) {
+      const peerId = info.authorId;
+      if (direct.has(peerId) || !wantsDirect(info)) continue;
+      const last = directAttempts.get(peerId);
+      if (last && (last.pending || now - last.at < DIRECT_RETRY_MS)) continue;
+      const attempt = { at: now, pending: true };
+      directAttempts.set(peerId, attempt);
+      void Promise.resolve().then(() => transport.connect(peerId)).catch(() => {})
+        .finally(() => { attempt.pending = false; attempt.at = Date.now(); });
+    }
+  };
   // A participant whose presence says its camera is on but whose video has not played here for
   // resendAfterMs (a renegotiated or re-added transceiver whose receiver stays muted, which fires
   // no new track event) is asked to send again, like a track that never started.
@@ -424,15 +437,7 @@ export function createMediaRoom({
     if (lifetime.aborted) return;
     if (roster.membershipKey() !== shownMembership) emitChange();
     checkMissingVideo();
-    if (!joined || typeof transport?.reconsider !== 'function') return;
-    const now = Date.now();
-    const direct = directPeerIds();
-    const relayed = canOpenDirect() && now - lastUpgradeAt >= RELAY_UPGRADE_EVERY_MS && roster.current().some(info => info.kind !== 'agent'
-      && info.direct === true && info.mode === 'av' && !direct.has(info.authorId) && myKey < info.authorId);
-    if (!relayed && now - lastRediscoverAt < REDISCOVER_EVERY_MS) return;
-    if (relayed) lastUpgradeAt = now;
-    lastRediscoverAt = now;
-    try { transport.reconsider(); } catch {}
+    connectDirect();
   };
   const rosterTimer = setInterval(tick, 1_000);
   rosterTimer.unref?.();
@@ -616,9 +621,9 @@ export function createMediaRoom({
       }
 
       joined = true;
-      lastRediscoverAt = Date.now();
       syncAllPeers();
-        await publishPresence();
+      await publishPresence();
+      connectDirect();
       presenceTimer = setInterval(() => { void publishPresence(); }, PRESENCE_EVERY_MS);
 
       // Start continuous on-device per-person transcription on the local AEC mic track.

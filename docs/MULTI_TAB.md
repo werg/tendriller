@@ -25,9 +25,12 @@ never depend on another tab. Detaching a tab closes only its own session; the ot
 
 ## Identity: one device key, one instance per tab
 
-No page opens peer links yet (a page log's direct link is `connectLogPeer`, see [WebRTC
-media](WEBRTC_MEDIA.md)); the per-tab network address below applies to the host's peer primitives
-(discovery, invitations, relay), which page data does not use.
+Direct links (see [WebRTC media](WEBRTC_MEDIA.md)) are hosted per tab: the tab's Worker signs the
+rendezvous and the tab holds the `RTCPeerConnection`, its tracks and its data channels
+(`startTabRtcHost`), so a tab that closes takes only its own links with it. A link is keyed by the
+member's device key, and two tabs of one profile share that key, so another member holds at most one
+link to that device at a time: a call is meant to run in one tab of a profile. The per-tab network address below applies to the host's peer primitives (discovery,
+invitations, relay), which page logs do not use.
 
 Each tab draws a random **instance** id at start (`crypto.randomUUID()`, never persisted). A
 tab's place on the host's peer network is its **address**, `identity` plus `instance`:

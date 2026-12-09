@@ -8,7 +8,7 @@ import { join, relative } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
 import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
 import { pullAgentConnections } from './connections.mjs';
-import { createAgentHealthTracker, participationReporter } from './health.mjs';
+import { createAgentHealthTracker, peerLinkReporter } from './health.mjs';
 import { clearDaemonState, leasesDirectory, sweepLeases, writeDaemonState } from './session-leases.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
@@ -527,9 +527,8 @@ export async function runAgent(workspace, {
       }
       report({ page: id, slug: entry.slug, ...(entry.handle ? { handle: entry.handle } : {}), state: 'running', publicKey: profile.publicKey, applicationId: profile.applicationId,
         definition: { id: owner.session.definition.id, version: owner.session.definition.version } });
-      entry.stopParticipation = owner.participation?.onStatus?.(
-        participationReporter(value => report({ page: id, slug: entry.slug, ...value }), undefined,
-          { readStatus: () => owner.participation.status, signal: pageSignal }));
+      // The page's direct links (a call's audio and data streams), as counts when they change
+      entry.stopPeerLinks = owner.rtc?.onLinks?.(peerLinkReporter(value => report({ page: id, slug: entry.slug, ...value })));
       // `canAuthor` is data authoring (writer + epoch key). Chronolog's combined flag is also true
       // for a publisher that can only author control ops, which made agents report ready (and
       // commands fail with EPOCH_KEY_MISSING) before their page keys arrived.
@@ -566,7 +565,7 @@ export async function runAgent(workspace, {
     }
     if (entry.owner) changes.remove(entry.owner.session);
     if (stopping || pages.get(id) !== entry || pageSignal.aborted) return;
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
+    entry.stopPeerLinks?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch {} entry.owner = undefined; }
     const ms = Math.min(PAGE_MAX_RETRY_MS, PAGE_RETRY_MS * 2 ** Math.min(entry.failures++, 6));
     entry.state = 'retrying';
@@ -578,7 +577,7 @@ export async function runAgent(workspace, {
     if (!entry) return;
     pages.delete(id);
     clearTimeout(entry.retryTimer); entry.lifetime?.abort();
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
+    entry.stopPeerLinks?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) changes.remove(entry.owner.session);
     try { if (entry.owner && !await supervisor.removePage(id)) await entry.owner.close(); } catch {}
     report({ page: id, slug: entry.slug, state: 'closed', reason });

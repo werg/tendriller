@@ -476,7 +476,7 @@ These are optional presentation/live-signal consumers, not a second persistence 
 
 ## Real-time WebRTC calls, media & binary streams
 
-For video/audio calls, screen sharing, or low-latency binary streams (`app:*` DataChannels) over direct WebRTC links between members (Chronolog's `connectLogPeer`; no page opens one yet), check the [template catalog](https://cookbooks.tendriller.dev/) for optional starters or compose `shared/ui/call-room.mjs`, `shared/media/call-room.mjs`, and `shared/media/call-agent.mjs` (see the full [WebRTC media cookbook](WEBRTC_MEDIA.md)):
+For video/audio calls, screen sharing, or low-latency binary streams (`app:*` DataChannels) over direct WebRTC links between members (`attachment.rtc.connect(peerKey)` on both sides, or `owner.rtc` in a native agent; the call room opens them for you), check the [template catalog](https://cookbooks.tendriller.dev/) for optional starters or compose `shared/ui/call-room.mjs`, `shared/media/call-room.mjs`, and `shared/media/call-agent.mjs` (see the full [WebRTC media cookbook](WEBRTC_MEDIA.md)):
 
 ```js
 // Browser: drop-in call UI with hair-check lobby, video grid, screen share,
@@ -488,23 +488,24 @@ const ui = await mountCallRoom({
   transcription: 'model', persistTranscript: false, agentAudio: 'ask',
 });
 
-// Browser or native: custom low-latency binary stream over the same peer link.
-attachment.onPeer(peer => {
-  const dc = peer.openDataChannel('app:telemetry', { ordered: false, maxRetransmits: 0 });
-  peer.onDataChannel(incoming => { /* handle remote app:* DataChannels */ });
-});
+// Browser: a custom low-latency binary stream to another member. Both sides ask for the
+// link; it rejects when no direct connection comes up (both stay on the page's log service).
+await attachment.rtc.connect(otherMemberKey);
+const peer = attachment.rtc.getPeer(otherMemberKey);
+const telemetry = peer.streams.open('app:telemetry', { ordered: false, maxRetransmits: 0 });
+peer.streams.onStream(incoming => { /* app:* streams the other side opens */ });
 
-// Native agent: follow per-person transcripts (default) or opt into raw audio.
-import { createCallAgent } from '@tendriller/kit/media/call-agent';
-const agent = createCallAgent({
-  session, callId: 'main', handle: 'notetaker', mode: 'transcript',
+// Native agent: follow per-person transcripts (default), or audio over its own links.
+import { followCall } from '@tendriller/kit/media/call-agent';
+const agent = followCall(owner.session, {
+  handle: 'notetaker', mode: 'transcript', // mode: 'audio' also needs rtc: owner.rtc
   onUtterance: u => console.log(`[${u.displayName}] ${u.text}`),
 });
 ```
 
 Call speakers (tiles, captions, notes, `utterance.displayName` in agents) are labelled with the page's member names (`session.members()[].displayName`); the call stores only author keys, and a member without a name shows as `Anonymous · <alias>`.
 
-Direct peer links negotiate mid-session RTP tracks and `app:*` DataChannels in-band via W3C Perfect Negotiation; peers on the encrypted WebSocket relay keep CRDT sync, chat, and on-device per-person transcripts running while honestly reporting A/V media unavailable.
+Direct peer links negotiate mid-session RTP tracks and `app:*` DataChannels in-band via W3C Perfect Negotiation; a participant without one keeps page data, chat and on-device per-person transcripts running through the page's log service, and the call shows it as Relay (no video).
 
 ## On-device speech recognition from page code
 

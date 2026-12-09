@@ -15,6 +15,7 @@ export async function openPage(context) {
   // next start finds this page's device store still held (BYTES_STORE_IN_USE).
   try {
     call = followCall(owner.session, {
+      rtc: owner.rtc,
       handle: context.agent?.handle ?? 'scribe',
       bio: mode === 'audio' ? 'Listening to call audio & transcript' : 'Following per-person call transcript',
       mode,

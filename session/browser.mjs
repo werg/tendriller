@@ -8,7 +8,7 @@ import {
   SessionError,
   wipeBrowserProfile,
 } from '@chronolog/peer-session/browser';
-import { startTabRtcHost } from './browser-rtc.mjs';
+import { startTabRtcHost, tabLogPeers } from './browser-rtc.mjs';
 import { mark, measure, now, replayTimeline, timeline } from './timeline.mjs';
 import { openForkHandoffReceiver } from './browser-forks.mjs';
 import { pageSession } from './page-session.mjs';
@@ -22,8 +22,9 @@ const WIPE_ATTEMPTS = 8, WIPE_RETRY_MS = 25;
  * Lock-free multi-tab browser session owner over Chronolog's `connectTabWorkerOwner`:
  * a 1:1 dedicated Worker per tab (multi-tab IndexedDB + BroadcastChannel sync), a direct
  * transferred MessagePort to the Worker's log application session (`serveLogApplication`), and `pagehide: 'retire'`. Every tab's
- * Worker networks for itself as its own connection (docs/MULTI_TAB.md). Tendriller adds the in-tab WebRTC
- * host the Worker relays to (`attachment.rtc`) and replays the Worker's timeline.
+ * Worker networks for itself as its own connection (docs/MULTI_TAB.md). Tendriller adds the page's direct
+ * peers (`attachment.rtc`: WebRTC connections to other members, held in this tab and signed and signalled
+ * by the Worker, `session/log-peers.mjs`) and replays the Worker's timeline.
  *
  * The first open uses the Worker the page runtime prestarted during boot, handed over
  * explicitly with `runtime.takeWorker(workerUrl)` and passed as `worker` to
@@ -185,7 +186,7 @@ async function openOwnerOnce(options) {
     mode: 'dedicated',
     /** The Worker owner this tab attached to: the same id after suspend/resume or a freeze means the same owner. */
     ownerInstanceId: attachment.ownerInstanceId,
-    rtc: attachment.services.rtc,
+    rtc: tabLogPeers(attachment.services.rtc, attachment.session),
     /** Boot/admission timeline of this page and its session Worker (epoch-ms entries). */
     timeline,
     wake: () => attachment.wake(),

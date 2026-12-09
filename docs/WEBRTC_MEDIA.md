@@ -42,26 +42,39 @@ and a connection that does not come up within `timeoutMs` fails with the WebRTC 
 Each of the `LOG_RTC_*` codes has a next action in `session/diagnostic-actions.mjs`. Replication stays with the log service: peers exchange application data
 and media directly and never relay each other's facts ([Peer connections](PEER_CONNECTIONS.md)).
 
-### How the call room reaches them today
+### Where each piece runs
 
-`createMediaRoom` (`shared/media/call-room.mjs`) talks to a `MediaTransport`: `peers()`, `getPeer(peerId)`
-and `onPeer(listener)` over peer handles that carry `peerId`, `media`, `streams` and `signal`. Its default,
-`createChronologDirectTransport(attachment)`, reads `attachment.rtc`, the tab's RTC host. Each tab hosts the
-`RTCPeerConnection`s for its own Worker (`startTabRtcHost`, `session/browser-rtc.mjs`), and the Worker opens
-connections through that host (`createWorkerRtcOpener`, `context.openDirectConnection`) because a Worker
-has neither WebRTC nor the tab's media devices ([Multi-tab](MULTI_TAB.md)). `connectLogPeer` runs where the
-device's signing key and an `RTCPeerConnection`, which a browser splits between the Worker and the tab. The
-pieces for that split exist: `logPeerSignaling(app, peer, signal)` (exported from
-`@chronolog/peer-session/webrtc`) is the signed rendezvous as a `PeerSignaling`, and the Worker's
-`openDirectConnection` takes a `signaling` and a `role` and opens the connection in the tab's host. The
-composition that joins them, including the in-band signalling `connectLogPeer` starts once the connection is
-up, is not written.
+A direct link needs the device's signing key (for the signed rendezvous) and an `RTCPeerConnection`
+(for the media). A browser keeps them apart, and a native agent holds both in one process:
 
-No page code opens those connections yet: nothing in a page's Worker or in a native agent calls
-`connectLogPeer`, `logPeerSignaling` or `connectNativeLogPeer` for a call. On a page today
-`attachment.rtc.peers()` is empty, every participant shows **Relay (no video)**, and presence, live
-captions, shared notes and saved transcripts all work through signals and durable state. Audio and video
-between browsers, `room.dataStream(...)` and the call agent's `mode: 'audio'` need those connections.
+| Piece | Browser page | Native agent (`openNativePage`) |
+| --- | --- | --- |
+| Signed rendezvous (`logPeerSignaling`) and in-band renegotiation | The page's Worker, which holds the session and its key: `connectWorkerLogPeer(app, endpoint, { peer })` (`@chronolog/peer-session/webrtc`) | The owner process: `connectNativeLogPeer` |
+| `RTCPeerConnection`, tracks, `app:*` channels | The tab that opened the Worker (`serveWorkerWebRtcConnections`, started by `startTabRtcHost` in `session/browser-rtc.mjs`), because a Worker has neither WebRTC nor the tab's camera ([Multi-tab](MULTI_TAB.md)) | The same process, with `werift` |
+| Who to connect to, links' state | The Worker: `createLogPeerLinks` (`@tendriller/core/log-peers`), served to the tab as the owner methods `rtc.connect` and `rtc.links` and the `rtc` push topic | `owner.rtc`: `openNativeLogPeers(app)` (`@tendriller/core/log-peers/native`, which loads Werift on the first link) |
+| What page code reads | `attachment.rtc`: `peers()`, `getPeer(peerId)`, `onPeer(listener)` and `connect(peerId)` | `owner.rtc`: the same, plus `links()` and `onLinks(listener)` |
+
+The Worker of the tutorial's page (`shared/helpers/page-worker.mjs`) builds the links from the
+`connectLogPeer` its services pass to `openSession` and serves them with `logPeerExtensions`.
+`createLogPeerLinks` keeps one link per member: a second `connect` while one is coming up waits for it, a
+member removed from the page loses its link, and a failed attempt is listed as a relay with `reason`
+`direct_timeout` or `direct_failed`. A link that drops leaves `peers()` at once; nothing reconnects it by
+itself.
+
+Nothing connects on its own. Each side asks for the link it wants, and the connection comes up once both
+have asked (the rendezvous waits up to 30 s for the other side). That keeps a device's network addresses
+from members it is not in a call with:
+
+- **The call room** (`createMediaRoom`) asks, while joined, for a link to every participant in the call whose
+  presence says it can open one (`direct: true`): the people in the call, and an agent in `audio` mode once
+  this person approved its audio. It asks again after `DIRECT_RETRY_MS` (15 s) while there is no link.
+- **The call agent** (`followCall`, `mode: 'audio'`) asks for a link to every person in the call who can
+  open one, with the same retry. Its link comes up once the person approves its audio and the person's room
+  asks back.
+
+A participant without a link stays on the page's log service: presence, captions, notes and saved
+transcripts work, and the room shows it as **Relay (no video)**. The page's transport inspector and the
+`tendril agent run` health line report the links ([Transport diagnostics](TRANSPORT_DIAGNOSTICS.md)).
 
 ## Quickstart: Video conferencing page with an AI agent
 
@@ -150,6 +163,7 @@ const call = followCall(owner.session, {
 const listener = followCall(owner.session, {
   handle: 'voice-coach',
   mode: 'audio',
+  rtc: owner.rtc,           // the agent's direct links (audio mode needs them)
   onAudioTrack(speaker, audio) {
     // audio.rtp: raw Opus RTP frames from werift
     // audio.pcm({ sampleRate: 16000 }): decoded mono PCM (shared/media/native-audio.mjs)
@@ -159,17 +173,19 @@ const listener = followCall(owner.session, {
 ```
 
 `followCall` returns `participants()`, `transcript()`, `labelFor(key)`, `postNote(...)`, `reply(...)`,
-`openDataStream(peerId, label, options)`, `publishAudio(...)`, `done` and `close()`. Transcript mode needs
-only signals and durable state, so it works today. Audio mode, `openDataStream` and `publishAudio` attach to
-links its session reports through `session.onPeerLink`; a page session reports none, so they wait for the
-direct connections described above.
+`openDataStream(peerId, label, options)`, `publishAudio(...)`, `directPeers()`, `done` and `close()`.
+Transcript mode needs only signals and durable state. Audio mode needs `rtc` (the owner's direct links):
+it receives each approving person's audio through `onAudioTrack`, and `openDataStream` and `publishAudio`
+use the same links. `publishAudio` adds its track to every link, including links that come up later.
 
 ## Cookbook: Custom streams & tracks over a direct link
 
 You do not need `mountCallRoom` to use media or binary streams. A browser tab gets a peer handle from
-`attachment.rtc` (`peers()`, `getPeer(peerId)`, `onPeer(listener)`); a Node device holds the
-`LogPeerConnection` that `connectNativeLogPeer` resolves with. Both give the same `streams` and `media`
-controllers (on the connection they are `link.session.streams` and `link.session.media`).
+`attachment.rtc` (`peers()`, `getPeer(peerId)`, `onPeer(listener)`, `connect(peerId)`); a native page
+gets the same from `owner.rtc`. Both handles give the same `streams` and `media` controllers. Code that
+calls `connectNativeLogPeer` itself holds a `LogPeerConnection`, whose controllers are
+`link.session.streams` and `link.session.media`. A link exists once both members asked for it, so both
+sides call `connect(peerId)`.
 
 ### Custom `app:*` data streams (telemetry, canvas, files)
 
@@ -188,6 +204,9 @@ const off = attachment.rtc.onPeer(({ type, peer }) => {
   stream.send(encodeStroke({ x: 120, y: 48 }));
 });
 ```
+
+Open the link with `await attachment.rtc.connect(otherMemberKey)` on both sides; it rejects when no
+direct connection comes up (the two stay on the log service).
 
 Inside a call, `room.dataStream('app:whiteboard', { ordered: false, maxRetransmits: 0 })` does the same
 for every call member with a direct link: `send(data, peerId?)`, `onMessage(listener)`, `directPeers()` and
@@ -266,7 +285,7 @@ saved transcripts never depend on the media transport.
 
 ## Guardrails & limits
 
-- **Connection cap**: each member you call is one connection. A tab's Worker opens at most **16** at a time (`MAX_CONNECTIONS`), and one connection carries at most **16** `app:*` streams. Full-mesh A/V video works comfortably for small-group calls; larger rooms can disable video, use the SFU transport, or keep text and transcript sync active over the page log.
+- **Connection cap**: each member you call is one connection. A tab hosts at most **16** at a time for its Worker (`MAX_CONNECTIONS`), and one connection carries at most **16** `app:*` streams. Full-mesh A/V video works comfortably for small-group calls; larger rooms can disable video, use the SFU transport, or keep text and transcript sync active over the page log.
 - **Channel namespace**: Custom stream labels must start with `app:` (e.g. `app:audio-meta`, `app:canvas`, `app:file-transfer`). The connection's reliable lane carries only in-band renegotiation and `live` is for disposable frames; neither is a place for application data.
 - **No durable writes for media**: Never write raw video frames, PCM audio, or cursor ticks into page commands. Carry live streams over RTP tracks or `app:*` streams, and commit only reviewed artifacts, notes, or explicitly saved transcript utterances to the page log.
 - **Lifecycle cleanup**: Stop local `MediaStreamTrack`s on `pagehide` or leave, and always verify camera/mic/screen capture in a real browser at desktop and 320px phone widths (see [Sensors](SENSORS.md) and [Delivery](AGENT_DELIVERY.md)).

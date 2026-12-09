@@ -1,12 +1,14 @@
-# Inspect application connections
+# Inspect direct connections
 
-> **Status:** No page opens peer links yet, so on a page log `diagnostics.peers` reports no direct or relayed links and the route and counter rows below do not appear. Page data syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)). The rows describe what a participant that opens peer links reports.
+Page data always syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)).
+Next to it, a device can hold direct WebRTC links to other members of the page, which carry a
+call's audio and video and custom `app:*` streams ([WebRTC media](WEBRTC_MEDIA.md)). This report
+lists those links.
 
-Open **Page options → Application connections** to see who this page is syncing
-with. The panel leads with a plain-language summary (announced politely to
-screen readers), for example *Connected to 1 device.* or *Not connected. Your
-changes are saved on this device and will sync when a device or your agent is
-online.* Each current link then shows:
+Open **Page options → Application connections** to see them. The panel leads with a plain-language
+summary (announced politely to screen readers), for example *Connected directly to 1 device. Your
+changes sync through the page's service.*, *Connecting directly…* or *No direct connections.* Each
+link then shows:
 
 - **who**, resolved locally in this page and never shown as a key:
   - an agent by its public `@handle` (from the page's agent roster, or the
@@ -18,62 +20,47 @@ online.* Each current link then shows:
     **Admin** badge when the signed membership makes it an administrator;
   - another member by its host-verified email, or *Member 1*, *Member 2*, …;
   - *Device 1*, *Device 2*, … when the page has no matching member state;
-- **route**: *Direct connection* or *Via relay*, with the fallback reason when
-  the direct attempt timed out or failed;
-- **data**: received and sent payload in decimal units (B, KB, MB).
+- **route**: *Direct connection*, *Connecting*, or *Via the page's relay* with the reason the direct
+  attempt failed (it timed out, or it failed).
 
-Lane counters, live-signal rejections, sampling and scope notes sit behind a
-collapsed, keyboard-operable **Technical details** disclosure.
+## Where the links come from
 
-Opening the panel or selecting **Refresh** takes a bounded local sample. There is
-no polling, host query, network probe or connection attempt. A
-`connectionRevision` change also takes one coalesced sample, so a relay→direct
-replacement can appear without a peer or application phase change. Byte changes
-alone do not cause reads.
+The page's owner keeps them: a browser page's Worker (`createLogPeerLinks` in
+`@tendriller/core/log-peers`, served by `shared/helpers/page-worker.mjs`) or a native agent's
+process (`owner.rtc`, `openNativeLogPeers`). The owner serves the list as the owner method
+`rtc.links` and pushes each change as `{ topic: 'rtc', links }`. A link row is
+`{ peerId, connectionId, phase, kind, reason }`, with `phase` `connecting`, `connected` or
+`failed`; a link that closes leaves the list. The report reads only that list. An owner that serves
+no `rtc.links` (it refuses the method) makes the report `unavailable`.
 
-The count and rows describe authenticated active session links. A raw
-`onTransport` callback describes an adapter choice before authentication and is
-not used as connectivity evidence. A direct choice that later fails authentication
-must not appear as an authenticated connection.
+## Register the page's session
 
-## Where route and counters come from
-
-A participant that opens peer links (a browser Worker owner or a native agent) records the route
-it selected for each peer before handing the connection to `session.connectPeer`. While it runs,
-it annotates the owned session's own `diagnostics()` (the call every owner attachment reaches
-through `diagnostics.peers`), so each authenticated link row carries `kind` (`direct`/`relay`),
-the relay fallback `reason`, and the session's measured counters. The page facade installed with
-`tendril.transport.install(session)` therefore reports the real route. Closing the participant
-restores the session's unannotated report, in which `kind` is `unknown`. Links the participant did
-not open also stay `unknown`. A page log session opens no peer links, so its report lists none.
-
-## Register the owned participant
-
-After installing the application backend, register that same participant once:
+After installing the application backend, register the same session once:
 
 ```js
 tendril.application.install(createApplicationBackend(session));
 tendril.transport.install(session);
 ```
 
-This creates no signer, session or transport. Registering the same source again
-is harmless; replacing it with a different source in the same page is rejected.
-The first-app tutorial already registers its participants.
+This opens no session, link or network request. Registering the same session
+again is harmless; replacing it with a different one in the same page is
+rejected. The tutorial pages already register theirs.
 
 ```js
 const off = tendril.transport.onChange(report => renderConnectionSummary(report));
 const cached = tendril.transport.status();
-const sampled = await tendril.transport.refresh(); // explicit, local read
+const current = await tendril.transport.refresh(); // explicit, local read
 // Remove this UI observer when its component is removed.
 off();
 ```
 
-Without a source or a diagnostics-capable participant, details remain
-**unavailable**. Missing counters are `null`, never fabricated zeros. Reports use
-anonymous link numbers and omit peer identities, addresses, SDP, credentials,
-application payloads and arbitrary exception messages. The report is capped at
-64 links and uses closed-vocabulary error categories. `sampled: false` means the
-current connection set has not been sampled successfully.
+Without a session whose owner serves its links, the report is **unavailable**.
+Reports use anonymous link numbers and omit peer identities, addresses, SDP,
+credentials, application payloads and exception messages. The report is capped
+at 64 links (`limited: true` past that, or when a row is malformed) and uses
+closed-vocabulary error categories (`timed_out`, `read_failed`,
+`invalid_diagnostics`). `authenticatedPeers` counts the members with a direct
+link, and is `null` before the first read.
 
 `peer` is the only identity a report carries: `{ role, handle, label, email, administrator }`
 with `role` one of `agent`, `own-device`, `member` or `unknown`. It comes from
@@ -96,50 +83,21 @@ attested agents are not); the panel shows the same **Admin** badge, and the fiel
 is `null` for peers absent from that state. Peers absent from that state stay anonymous. No
 host request is made for any of this.
 
-## Counter scope
+## What a link's route means
 
-Counters belong to each **current authenticated physical link** and reset on replacement. They are not lifetime application totals. The session reports `sentReliableBytes` and `receivedReliableBytes`: actual reliable CBOR protocol framing before secure-channel and RTC encapsulation. When the link has a live route it also reports `sentLiveBytes` and `receivedLiveBytes` for actual signed live-protocol frames, before encryption and transport encapsulation. These counters do not measure encryption, socket overhead, SDP or NIC traffic.
-
-`sentBytes` and `receivedBytes` are the link totals the panel shows: reliable plus live framing. A link without a live route reports no live fields, carries no live frames, and totals its reliable framing alone. A missing or malformed reliable counter, or a malformed live counter, leaves the total `null`. There are no request counters: no layer measures them.
-
-`kind: "unknown"` means the source does not know the route, not that a direct link failed. Multiple physical links to one verified signing key remain separate connections; the participant count is distinct authenticated keys. No counter proves an operation was stored, materialized, retained by a peer or finalized. A cached sample does not establish continuous connectivity or provider billing.
-
-## Live-signal rejection counters
-
-Each current authenticated link may expose a `signalRejections` object with
-exactly these payload-free counters:
-
-| Field | Meaning |
-| --- | --- |
-| `total` | All live signals rejected by this link's gate |
-| `clockSkew` | Signed, authorized signals rejected for exceeding clock tolerance |
-| `expired` | Signed, authorized signals whose lifetime has elapsed |
-| `unauthorized` | Signals rejected by the gate's signal authorization checks |
-| `duplicate` | Already-seen signals rejected by the gate |
-| `capacity` | Signals rejected by bounded gate capacity |
-
-The whole field is `null` when the source package does not expose these
-diagnostics. Missing or malformed individual counters remain `null`; neither
-case is reported as zero. These counters belong to the current link and reset
-when it is replaced. They contain no topic, payload, sender identity or
-unbounded error text, and are sampled through the existing explicit refresh.
-
-A valid signed and authorized signal with excessive clock skew or an expired
-lifetime is dropped without closing the authenticated link. Invalid signatures
-and malformed protocol input still fail the link. A drop does not append durable
-history or create an automatic retry. Reliable commands keep their existing
-journal and outcome semantics.
-
-A local signal callback or send/echo is not a remote acknowledgement. Establish
-remote observation through the receiving participant when a workflow requires
-it; do not interpret zero rejection counters, an active link or local echo as
-delivery proof.
+`kind: "direct"` is a connected link: DTLS authenticated the other member's device, whose key the
+signed rendezvous named. `kind: "relay"` is a direct attempt that failed; that member's media does
+not reach this device, and its data still syncs through the page's log service (the call room shows
+it as **Relay (no video)**). `kind: "unknown"` is a link still connecting. An active link is not
+delivery proof: establish remote observation through the receiving participant when a workflow
+requires it.
 
 ## Native and SDK consumers
 
 Keep `tendril agent run` running. These commands attach to a page's owner inside
-it, read once, detach, flush output and exit; they do not open the signing store or
-stop the owner:
+it, read its links once, detach, flush output and exit; they do not open the signing store or
+stop the owner. `tendril agent run` itself reports a change of the agent's links as
+`{ peerLinks: { direct, connecting, relay } }` on its health line:
 
 ```sh
 tendril --page notes status
@@ -162,12 +120,12 @@ const inspector = createTransportDiagnostics(session, { signal, describePeer: pe
 const off = inspector.onChange(renderConnectionSummary);
 await inspector.refresh();
 off();
-inspector.close(); // closes only this observer, never the participant or its links
+inspector.close(); // closes only this observer, never the owner or its links
 ```
 
-Each local read has a fixed five-second default deadline, configurable through
-`timeoutMs` up to 30 seconds. Concurrent refreshes coalesce. A timed-out physical
-read stays charged until it settles, so repeated clicks cannot accumulate owner
-calls. Later refreshes return current cached status while that physical read is
-still unresolved; they do not return the old timed-out snapshot. Closing or cancelling the observer fences late samples. Connection-revision
-bursts queue at most one follow-up read; there is no retry timer or idle loop.
+Each local read has a five-second default deadline, configurable through
+`timeoutMs` up to 30 seconds. Concurrent refreshes coalesce. A timed-out read
+stays charged until it settles, so repeated clicks cannot accumulate owner
+calls. A pushed list replaces the report at once, and a read that settles after a
+newer push is ignored. Closing or cancelling the observer fences late reads.
+There is no retry timer or polling loop.

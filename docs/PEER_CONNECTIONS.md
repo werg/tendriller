@@ -19,12 +19,18 @@ peer links for its data.
 
 The host keeps its peer transport primitives (`contract/peers.mjs`, `contract/introductions.mjs`):
 bounded discovery, invitations, SDP rendezvous and the encrypted WebSocket relay, with the shared
-`PEER_TRANSPORT_POLICY` (RTC attempt budget, STUN configuration, relay fallback), and the browser
-Worker's direct-connection opener (`createWorkerRtcOpener` in `session/browser-rtc.mjs`, which each
-tab hosts for its own Worker, [multi-tab](MULTI_TAB.md)). A page log's direct link is Chronolog's
-`connectLogPeer`: WebRTC between two current members, signalled over the log's own signed live
-signals, for media and custom `app:*` streams ([WebRTC media, custom streams &
-calls](WEBRTC_MEDIA.md)). No page opens one yet.
+`PEER_TRANSPORT_POLICY` (RTC attempt budget, STUN configuration, relay fallback). Page logs do not
+use them.
+
+A page log's direct link is Chronolog's: WebRTC between two current members, signalled over the
+log's own signed live signals, for media and custom `app:*` streams, never for facts. In a browser
+the page's Worker signs the rendezvous (`connectWorkerLogPeer`) and the tab that opened it holds the
+`RTCPeerConnection` (`createWorkerRtcOpener` and `startTabRtcHost` in `session/browser-rtc.mjs`,
+[multi-tab](MULTI_TAB.md)); a native page holds both (`openNativeLogPeers`). The Worker and the
+native page keep one link per member with `createLogPeerLinks` (`@tendriller/core/log-peers`), and
+a link comes up only when both members ask for it. The call room asks for one to each participant it
+sends media to ([WebRTC media, custom streams & calls](WEBRTC_MEDIA.md)). A member without a link
+stays on the page's log service.
 
 The default STUN endpoint discovers usable addresses and does not relay data. Cloudflare documents
 that [its public STUN service is free and unlimited](https://developers.cloudflare.com/realtime/turn/faq/).

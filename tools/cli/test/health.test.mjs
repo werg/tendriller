@@ -3,8 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
-import { classifyAgentReport, createAgentHealthTracker, participationReporter } from '../lib/health.mjs';
+import { classifyAgentReport, createAgentHealthTracker, peerLinkReporter } from '../lib/health.mjs';
 
 test('classifyAgentReport detects critical and warning faults across hub, grants, admission, pages, and peer links', () => {
   assert.equal(classifyAgentReport({ state: 'agent_revoked', next: 'reenroll' }).severity, 'critical');
@@ -12,7 +11,8 @@ test('classifyAgentReport detects critical and warning faults across hub, grants
   assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', state: 'session_ended', code: 'crash' }).severity, 'critical');
   assert.equal(classifyAgentReport({ broadcast_rejected: { reason: 'bad_sig' } }).severity, 'critical');
   assert.equal(classifyAgentReport({ state: 'grants_unavailable', code: 'page_unavailable' }).severity, 'warn');
-  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', connection: 'disconnected', error: 'advertise:invalid_response' }).severity, 'warn');
+  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', error: 'host_unreachable' }).severity, 'warn');
+  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', peerLinks: { direct: 0, connecting: 0, relay: 2 } }), null);
   assert.equal(classifyAgentReport({ hub: 'reconnecting', retryInMs: 16000 }).severity, 'warn');
   assert.equal(classifyAgentReport({ hub: 'reconnecting', retryInMs: 1000 }), null);
   assert.deepEqual(classifyAgentReport({ hub: 'connected' }), { kind: 'healthy', source: 'hub', page: null });
@@ -41,25 +41,25 @@ test('createAgentHealthTracker alerts immediately on critical faults, debounces 
     assert.equal(JSON.parse(readFileSync(healthFile, 'utf8')).state, 'healthy');
 
     // 1. Two transient warnings do not alert.
-    tracker.observe({ page: 'p1', slug: 'notes', connection: 'disconnected', error: 'discovery:invitation_failed' });
+    tracker.observe({ page: 'p1', slug: 'notes', admission: 'error', error: 'host_unreachable' });
     clock += 1000;
     tracker.observe({ state: 'grants_unavailable', code: 'page_unavailable' });
     assert.equal(alerts.length, 0);
 
     // 2. Third warning crosses threshold -> alerts and writes degraded health.json.
     clock += 1000;
-    tracker.observe({ page: 'p1', slug: 'notes', connection: 'disconnected', error: 'discovery:invitation_failed' });
+    tracker.observe({ page: 'p1', slug: 'notes', admission: 'error', error: 'host_unreachable' });
     assert.equal(alerts.length, 1);
     assert.equal(tracker.alerting, true);
     const degraded = JSON.parse(readFileSync(healthFile, 'utf8'));
     assert.equal(degraded.state, 'degraded');
-    assert.match(degraded.activeAlert.summary, /discovery:invitation_failed/);
+    assert.match(degraded.activeAlert.summary, /admission:host_unreachable/);
 
     // 3. Recovery clears alert and writes healthy health.json.
     clock += 5000;
     tracker.observe({ hub: 'connected' });
-    tracker.observe({ page: 'p1', slug: 'notes', connection: 'connected' });
-    tracker.observe({ page: 'p1', slug: 'notes', connection: 'connected' });
+    tracker.observe({ page: 'p1', slug: 'notes', state: 'running' });
+    tracker.observe({ page: 'p1', slug: 'notes', state: 'running' });
     assert.equal(recoveries.length, 0, 'the workspace also needs its own recovery evidence');
     tracker.observe({ hub: 'connected' });
     assert.equal(recoveries.length, 1);
@@ -76,108 +76,38 @@ test('createAgentHealthTracker alerts immediately on critical faults, debounces 
   }
 });
 
-test('agent logs an active relay only once for repeated direct rendezvous closes, without a health fault', () => {
+test('direct peer links are reported as counts when they change, and never as a fault', () => {
   const notices = [];
-  const report = participationReporter(value => notices.push(value), () => 1);
-  const close = { stage: 'connect', code: 'connect:rendezvous_closed', count: 1, revision: 1 };
-  report({ phase: 'connected', routes: ['relay'], faults: [close] });
-  report({ phase: 'connected', routes: ['relay'], faults: [close] });
-  report({ phase: 'connected', routes: ['relay'], faults: [{ ...close, count: 2, revision: 2 }] });
-  assert.deepEqual(notices, [{
-    at: '1970-01-01T00:00:00.001Z', connection: 'connected',
-    routeNotice: { path: 'direct', reason: 'rendezvous_closed', activeRoute: 'relay' },
-  }]);
-  assert.equal(classifyAgentReport(notices[0]), null);
-  report({ phase: 'disconnected', routes: [], faults: [{ ...close, count: 2, revision: 2 }] });
-  assert.equal(classifyAgentReport(notices[1]).code, 'connect:rendezvous_closed');
+  const report = peerLinkReporter(value => notices.push(value));
+  const link = (phase, n) => ({ peerId: String(n), connectionId: `link-${n}`, phase });
+  report([link('connecting', 1)]);
+  report([link('connecting', 1)]);
+  report([link('connected', 1), link('failed', 2)]);
+  report([]);
+  assert.deepEqual(notices, [
+    { peerLinks: { direct: 0, connecting: 1, relay: 0 } },
+    { peerLinks: { direct: 1, connecting: 0, relay: 1 } },
+    { peerLinks: { direct: 0, connecting: 0, relay: 0 } },
+  ]);
+  for (const notice of notices) assert.equal(classifyAgentReport({ ...notice, slug: 'call' }), null);
 });
 
-test('agent reports a real admission-path failure even when another route remains connected', () => {
-  const notices = [];
-  const report = participationReporter(value => notices.push(value), () => 1);
-  const fault = { stage: 'invitations', code: 'discovery:invitation_failed', cause: 'socket_reset',
-    count: 1, revision: 1, retryInMs: 1200, firstAt: '1970-01-01T00:00:00.001Z', lastAt: '1970-01-01T00:00:00.001Z' };
-  const state = { phase: 'connected', routes: ['relay'], faults: [fault] };
-  report(state);
-  report(state);
-  assert.equal(notices.length, 1);
-  assert.deepEqual(notices[0].transportFault, fault);
-  assert.equal(classifyAgentReport(notices[0]).kind, 'fault');
-  report({ ...state, faults: [] });
-  assert.equal(classifyAgentReport(notices[1]).kind, 'healthy');
-});
-
-
-test('a sustained stream of actual rendezvous failures still warns with an active peer', () => {
-  const notices = [];
-  const report = participationReporter(value => notices.push(value), () => 1);
-  for (let count = 1; count <= 3; count++) {
-    report({ phase: 'connected', routes: ['relay'], faults: [
-      { stage: 'connect', code: 'connect:rendezvous_closed', count, revision: count },
-    ] });
-  }
-  assert.equal(notices.length, 2);
-  assert.equal(classifyAgentReport(notices[0]), null);
-  assert.equal(classifyAgentReport(notices[1]).code, 'connect:rendezvous_closed');
-  assert.equal(notices[1].transportFault.count, 3);
-});
-
-test('a quiet page recovers after observing stable participation without another event', async () => {
-  const lifetime = new AbortController(), recovered = [];
+test('hub health and another page\'s recovery do not clear a fault on a page', () => {
+  const recovered = [];
   const tracker = createAgentHealthTracker({ threshold: 1, healthyToRecover: 2,
     onAlert() {}, onRecovered: notice => recovered.push(notice) });
-  const events = [];
-  const healthy = { phase: 'connected', faults: [] };
-  const failed = { phase: 'connected', faults: [
-    { stage: 'invitations', code: 'discovery:invitation_failed', count: 1, revision: 1 },
-  ] };
-  let status = failed;
-  const observe = participationReporter(value => {
-    events.push(value);
-    tracker.observe({ ...value, slug: 'review' });
-  }, undefined, { readStatus: () => status, signal: lifetime.signal, recoveryMs: 10 });
   try {
-    observe(status);
-    status = healthy;
-    observe(status);
-    assert.equal(recovered.length, 0, 'a single healthy transition does not recover the page');
-    status = failed;
-    await sleep(30);
-    assert.equal(recovered.length, 0, 'the delayed check needs a genuinely healthy page');
-    observe(status);
-    status = healthy;
-    observe(status);
-    await sleep(30);
-    assert.equal(recovered.length, 1);
-    assert.equal(recovered[0].page, 'review');
-    assert.equal(events.at(-1).connection, 'connected');
-  } finally { lifetime.abort(); tracker.stop(); }
-});
-
-test('hub health and one page’s delayed recovery do not clear a fault on another page', async () => {
-  const lifetime = new AbortController(), recovered = [];
-  const tracker = createAgentHealthTracker({ threshold: 1, healthyToRecover: 2,
-    onAlert() {}, onRecovered: notice => recovered.push(notice) });
-  const healthy = { phase: 'connected', faults: [] };
-  const failed = { phase: 'connected', faults: [
-    { stage: 'invitations', code: 'discovery:invitation_failed', count: 1, revision: 1 },
-  ] };
-  let status = failed;
-  const observeA = participationReporter(value => tracker.observe({ ...value, slug: 'page-a' }), undefined,
-    { readStatus: () => status, signal: lifetime.signal, recoveryMs: 10 });
-  try {
-    observeA(status);
-    status = healthy;
-    observeA(status);
-    tracker.observe({ slug: 'page-b', connection: 'disconnected', error: 'discovery:invitation_failed' });
+    tracker.observe({ slug: 'page-b', admission: 'error', error: 'host_unreachable' });
+    tracker.observe({ slug: 'page-a', state: 'running' });
+    tracker.observe({ slug: 'page-a', state: 'running' });
     tracker.observe({ hub: 'connected' });
-    await sleep(30);
     assert.equal(tracker.alerting, true, 'page A and the hub cannot recover page B');
     assert.deepEqual(recovered, []);
-    tracker.observe({ slug: 'page-b', connection: 'connected' });
+    tracker.observe({ slug: 'page-b', state: 'running' });
     assert.equal(tracker.alerting, true, 'page B still needs a second healthy observation');
-    tracker.observe({ slug: 'page-b', connection: 'connected' });
+    tracker.observe({ slug: 'page-b', state: 'running' });
     assert.equal(tracker.alerting, false);
     assert.deepEqual(recovered.map(notice => notice.page), ['page-b']);
-  } finally { lifetime.abort(); tracker.stop(); }
+  } finally { tracker.stop(); }
 });
+

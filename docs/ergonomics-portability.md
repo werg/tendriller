@@ -50,7 +50,7 @@ Throughout this plan, **Current Baseline**, **Mandatory Deliverable**, and **Liv
 
 1. **Zero heavy prerequisites for ordinary use:** Docker, `systemd`, external database daemons, C/C++ compilers, Emscripten, GNU shell utilities (`tar`/`bash`/`chmod`), and runtime version managers (`nvm`, `fnm`, `pyenv`) must **never** be required to create, run, or use an application.
 2. **All five execution routes are first-class deliverables:** Remote HTTP/MCP connector, bounded in-process local participant, shared local participant (with cross-platform IPC), full browser participant (including browser-led coordination), and external/serverless hosting adapters are all built, documented, and tested together.
-3. **Both portable WASM SQL and prebuilt Node-API native SQL ship together:** Neither is deferred. Both are built, hardened, benchmarked, verified for bit-for-bit query parity, and published as verifiable release artifacts.
+3. **One portable SQL engine, no host-native code:** SQL runs in Chronolog's `sqlite-cas.wasm` on every host (Node, browsers, Workers). SQL is on Chronolog's replay and verification path, which its tier rule keeps free of host-native code (`.node` addons, `node-gyp`, per-platform binaries), so no prebuilt native SQL binary ships.
 4. **Honest lifecycle and status semantics:** Never conflate `recorded`/`submitted` with `applied`, never silently downgrade SQL to events, never silently mint a fresh device identity on lock/socket failure, and never imply that a closed process or suspended browser tab is an always-on service.
 5. **No unmeasured claims:** Qualitative assertions (e.g., "almost no autonomous agent will succeed") are replaced with automated, dated telemetry across all 14 Acceptance Gates.
 
@@ -156,29 +156,21 @@ All twelve workstreams are mandatory and execute concurrently against shared ver
   4. **Reference-Counted Caller Disconnect:** Disconnecting one caller decrements active caller count without killing an instance still serving other callers.
   5. **Pure-JS Archive & Filesystem Utilities:** Remove all dependencies on GNU `tar`, `unzip`, `chmod`, `chown`, or `bash` in favor of pure Node/JS atomic file and archive operations.
 
-### Workstream W3: Portable SQL Engine — Node WASM Adapter AND Prebuilt Node-API Native Binaries (`chronolog`, `tendriller`)
+### Workstream W3: Portable SQL Engine on Node (`chronolog`, `tendriller`)
 
-* **Current Baseline:** `chronolog` already embeds SQLite for the native record store (`packages/records/src/native.ts`), has a WASM build script (`tools/build-wasm-engine.mjs`) and Node conformance test (`packages/materializer-doltlite/src/wasm-conformance.test.ts`), and builds native SQL for Linux and macOS Intel in `.github/workflows/release.yml`. Native SQL rejects `:memory:` (`packages/materializer-doltlite/src/driver.ts`).
+* **Current Baseline:** Chronolog's SQL is SQLite + FTS5 + `sqlite-vec` compiled to a static `sqlite-cas.wasm` (`packages/sqlite-cas`) over a 4 KiB Merkle-paged CAS VFS, so its pages are content-addressed nodes of the same store every replica verifies, and the same module runs in Node, browsers and Workers. Node durable storage uses the built-in `node:sqlite` (`NativeBytesStore` in `packages/records`). Chronolog's tier rule (its `AGENTS.md`, "Native code is decided per case, by tier") keeps host-native code (`.node` addons, `node-gyp`, per-platform binaries) out of every Tier 1 package, which includes `sqlite-cas` and anything on the replay or verification path: a result must be identical on every host. Prebuilt Node-API SQL binaries would break that rule and are not planned. Host-native code is allowed only as an optional Tier 2 Node adapter off the default import path, with a pure fallback, and never for SQL that replicas replay.
 * **Mandatory Deliverables:**
-  1. **Production Node WASM SQL Engine Adapter (`chronolog`):**
-     - Build a production Node loader for Chronolog's prebuilt WASM SQL engine.
-     - **Synchronous VFS Bridge for Node:** Explicitly bridge the architectural split between the async journal `BytesStore` (`packages/records/src/bytes-store.ts`) and the SQL engine's synchronous filesystem interface (`packages/materializer-doltlite/src/types.ts`). Implement a crash-safe, `fsyncSync`-backed synchronous Node filesystem VFS for WASM SQL with atomic journal/WAL semantics matching native SQLite durability.
-     - **Memory Ceiling Discipline:** Configure WASM initial/maximum linear memory and page cache bounds so peak RSS stays under **512 MB** for SQL workloads (and under **256 MB** for events workloads) on constrained ~1.9 GB RAM hosts like Instinct.
-     - Pass full `wasm-conformance.test.ts` in CI across Linux, macOS, and Windows—verifying bit-for-bit query parity, persistent close-and-reopen durability, and simulated mid-write crash recovery against native execution.
-  2. **Prebuilt Node-API Native SQL Binaries (`chronolog`):**
-     - Extend `.github/workflows/release.yml` to build, hash, and durably publish prebuilt Node-API (N-API) native SQL binaries for:
-       - `linux-x64-gnu` (glibc baseline documented, e.g., Ubuntu 22.04+) & `linux-arm64-gnu`
-       - `linux-x64-musl` (Alpine/container compatibility)
-       - `darwin-arm64` (Apple Silicon) & `darwin-x64` (Intel)
-       - `win32-x64` (Native Windows)
-     - Use Node-API ABI stability so one binary per OS/arch works across Node 22.15+, Node 24+, and future LTS releases without multiplying builds per Node major version.
-  3. **Engine Selection & State-Model Integrity:**
-     - Events-only apps install zero SQL assets.
-     - SQL apps load prebuilt WASM SQL as the universal zero-compile default (or select the matching verified prebuilt Node-API native binary where available and configured).
+  1. **One SQL engine on every host (`chronolog`):**
+     - Load `sqlite-cas.wasm` in Node the same way as in browsers and Workers; no per-platform build, compiler or Emscripten at install time.
+     - **Memory Ceiling Discipline:** Configure WASM linear memory and page cache bounds so peak RSS stays under **512 MB** for SQL workloads (and under **256 MB** for events workloads) on constrained ~1.9 GB RAM hosts like Instinct.
+     - Keep the WASM rules for Tier 1: a pinned, reproducible toolchain; no ambient clock, RNG, filesystem, threads or networking; a pinned module hash; and a conformance test that checks identical results across Node, browsers and workerd, including close-and-reopen durability.
+  2. **Engine Selection & State-Model Integrity:**
+     - Events-only apps load no SQL module.
+     - SQL apps load `sqlite-cas.wasm` lazily on first use.
      - Failure to provision SQL **never** silently downgrades an app to events—returns structured `SQL_ENGINE_UNAVAILABLE` with diagnostics and viable routes.
-  4. **Explicit Disposable Storage Modes (Replacing Universal `:memory:`):**
+  3. **Explicit Disposable Storage Modes (Replacing Universal `:memory:`):**
      - **Disposable Events (`--storage disposable`):** Uses in-memory `BytesStore`.
-     - **Disposable SQL (`--storage disposable`):** Allocates a managed temporary directory under `os.tmpdir()/tendriller-disposable-<uuid>` with clean-exit (`exit`/`SIGINT`/`SIGTERM`) recursive removal and explicit session metadata `ephemeral: true, resumable: false`.
+     - **Disposable SQL (`--storage disposable`):** Uses an in-memory CAS for the SQL pages, with explicit session metadata `ephemeral: true, resumable: false`.
 
 ### Workstream W4: Complete Browser Participant & Browser-Led Coordination (`chronolog`, `tendriller`)
 
@@ -298,7 +290,7 @@ Track 1 (Core API, Lifecycle & Portability):
   W1 (Unified API + Op IDs + Outbox) ──► W2 (Connect-or-Start + Win/Unix/Loopback IPC)
                                                   │
 Track 2 (Portable SQL & Packaging):               ├──► W6 (Shared Verifier + Bootstrapper + Probe)
-  W3 (Node WASM VFS + Node-API Binaries) ─────────┤            │
+  W3 (sqlite-cas.wasm on Node) ───────────────────┤            │
   W7 (v2 Composition + Relay-Only + SQL UI) ──────┤            ├──► W9 (Automated Handoff & Checkpoints)
   W8 (Node 22.15+/24+ + Bun/Deno Qualification) ──┘            │    W10 (Hosting Recipes + Serverless Adapter)
                                                                │
@@ -327,7 +319,7 @@ Every gate below must pass automatically in CI or in a recorded qualification ru
 6. **Post-Exit Availability Honesty:** Stop the creating agent's execution and query/command the app from an independent client; verify actual behavior matches the exact availability contract of the selected route (unavailable for standalone bounded local; available when backed by an external participant or active browser coordinator).
 7. **Browser VM Separation & DevTools-Free Diagnostics:** Open the actual reachable app URL from an isolated browser environment (no loopback access to shell `localhost`), read browser health directly from `<script type="application/json" id="tendriller-diagnostics">` without DevTools or JS injection, and apply a command.
 8. **Browser-Led Coordination & Recovery:** Initialize an app with a browser device as coordinator, execute commands across two tabs (verifying Web Locks leader election), flush/export an encrypted checkpoint on simulated tab freeze/close, and restore continuity in a fresh browser or native participant.
-9. **Portable SQL Parity (WASM + Native):** Install released SQL assets with `--ignore-scripts`, zero C/C++ compilers, and zero Emscripten; run representative DDL/DML commands via the minimal SQL starter UI; close and reopen persistent state; verify bit-for-bit query parity between Node WASM SQL and Node-API native SQL.
+9. **Portable SQL Parity:** Install released SQL assets with `--ignore-scripts`, zero C/C++ compilers, and zero Emscripten; run representative DDL/DML commands via the minimal SQL starter UI; close and reopen persistent state; verify identical query results and state roots from `sqlite-cas.wasm` in Node, a browser and workerd.
 10. **Native Windows End-to-End:** Complete bootstrap, concurrent attach (via Windows named pipes), command execution, SQL persistence/reopen, and checkpoint export/restore on native Windows (`win32-x64`) without WSL or POSIX checks.
 11. **HTTPS-Only & Remote MCP Fallback:** Block WebSockets and WebRTC at the network layer; execute discover, batched command, inspect, and query flows cleanly through the outbound HTTPS polling gateway and port-443 Remote MCP server.
 12. **Node 22.15+ & Node 24+ Matrix:** Pass the full packed `events` and `sql` starter qualification suites on both Node 22.15+ and Node 24+ across Linux, macOS, and Windows (plus recorded Bun/Deno compatibility results).
@@ -343,6 +335,6 @@ Every release candidate and qualified target surface must publish a dated scorec
 | **Cold download size (MB)** | Measured for the universal first-app kit, the browser bundle, and the standalone bootstrapper. | Recorded per artifact; zero compiler/browser bloat in the kit. |
 | **Cold install-to-ready time (s)** | Elapsed time from empty directory to `project_prepared` and `app_initialized`. | Recorded per OS and cloud target. |
 | **Time to first applied shared command (s)** | End-to-end elapsed time to first `applied` command across two participants. | Recorded per route. |
-| **Peak RSS memory (MB)** | Measured separately for `events`, Node WASM SQL, and Node-API native SQL under representative starter workloads. | `< 256 MB` RSS (events); `< 512 MB` RSS (SQL) to fit ~1.9 GB RAM sandboxes. |
+| **Peak RSS memory (MB)** | Measured separately for `events` and SQL (`sqlite-cas.wasm`) under representative starter workloads. | `< 256 MB` RSS (events); `< 512 MB` RSS (SQL) to fit ~1.9 GB RAM sandboxes. |
 | **Human approval / intervention steps** | Count of human prompts required to create, run, and query an app on write-approval platforms (Meta Muse, Claude Duet). | Minimized via batched idempotent operations. |
 | **Checkpoint recovery & reconciliation rate (%)** | Pass rate across simulated crash, lost-response, and sandbox-replacement runs. | `100%` (zero duplicate effects, zero identity loss). |

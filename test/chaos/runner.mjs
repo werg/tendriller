@@ -243,14 +243,14 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         // A tab is stuck when it is not locally ready or has no connected peer.
         if (!last.notConnected[id] || !page || page.isClosed()) continue;
         // The stuck tab's boot timeline (page + Worker) before the reload: which phase never finished,
-        // plus its participation phase and last transport error (`window.tendril.transport`).
+        // plus its direct links' phase and last read error (`window.tendril.transport`).
         stuckTimeline[id] = await page.evaluate(async () => {
           const perf = window.tendril?.perf?.();
           let transport = null;
           try {
             const api = window.tendril?.transport;
             const report = api ? await Promise.race([Promise.resolve(api.refresh?.() ?? api.status?.()), new Promise(done => setTimeout(() => done(api.status?.() ?? null), 5_000))]) : null;
-            transport = report ? { state: report.state ?? null, phase: report.phase ?? null, error: report.error ?? null, connectionRevision: report.connectionRevision ?? null,
+            transport = report ? { state: report.state ?? null, phase: report.phase ?? null, error: report.error ?? null,
               authenticatedPeers: report.authenticatedPeers ?? null, connections: (report.connections ?? []).map(link => ({ kind: link.kind ?? null, reason: link.reason ?? null, role: link.peer?.role ?? null })) } : { available: false };
           } catch (error) { transport = { error: String(error?.message ?? error).slice(0, 200) }; }
           const lastError = perf?.entries?.slice().reverse().find(e => e.detail?.error)?.detail?.error ?? null;

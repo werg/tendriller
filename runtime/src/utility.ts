@@ -409,11 +409,11 @@ export function mountUtility(api: RuntimeApi): () => void {
     const tr = api.transport?.status?.();
     const peers = tr?.authenticatedPeers;
     if (peers && peers > 0) {
-      syncItem.sub.textContent = `Connected to ${peers} ${peers === 1 ? "device" : "devices"}`;
+      syncItem.sub.textContent = `Connected directly to ${peers} ${peers === 1 ? "device" : "devices"}`;
       popSync.textContent = `${peers} ${peers === 1 ? "peer" : "peers"}`;
       popSync.className = "pill ok";
     } else if (tr?.phase === "connecting") {
-      syncItem.sub.textContent = "Connecting… saved locally";
+      syncItem.sub.textContent = "Connecting directly… saved locally";
       popSync.textContent = "Connecting";
       popSync.className = "pill warn";
     } else {

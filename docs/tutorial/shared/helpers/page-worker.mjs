@@ -13,6 +13,7 @@ import { privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { branchExtensions } from '@tendriller/core/publication';
 import { receiveForkSeed } from '@tendriller/core/browser-forks';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
+import { createLogPeerLinks, logPeerExtensions } from '@tendriller/core/log-peers';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
 import { pageApiBase } from './page-api.mjs';
@@ -112,7 +113,7 @@ export function servePageWorker({
           const store = await openStore();
           try { return (await deviceLogIdentity(store)).publicKeyHex; } finally { store.close?.(); }
         },
-        async openSession({ signal: openSignal }) {
+        async openSession({ signal: openSignal, connectLogPeer }) {
           const store = await openStore();
           try {
             quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
@@ -149,14 +150,18 @@ export function servePageWorker({
               const timer = setInterval(follow, FOLLOW_INTERVAL_MS);
               stopFollowing = () => clearInterval(timer);
             }
-            const owned = { ...page, methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access } };
+            // Direct links to other members (a call's media): signed and signalled here, connected by the tab
+            const peers = createLogPeerLinks(opened.app, { open: (peer, options) => connectLogPeer(opened.app, { peer, ...options }) });
+            const rtc = logPeerExtensions(peers);
+            const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access },
+              subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit); return () => { stopPage(); stopRtc(); }; } };
             // A template's own owner methods (Home's recovery), beside the page's
             const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration }) : null;
             return {
               session: opened.app,
               extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,
               onWake() { void opened.app.sync().catch(() => {}); if (forks.follower && opened.app.can('admin')) void forks.follower.follow().catch(() => {}); },
-              async close() { stopRoles(); stopFollowing(); await forks.follower?.close().catch(() => {}); store.close?.(); },
+              async close() { stopRoles(); stopFollowing(); await peers.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
             };
           } catch (error) {
             store.close?.();

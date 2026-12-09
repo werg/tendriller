@@ -7,7 +7,7 @@ export type BrowserPageSession = RemoteLogApplication & {
   command(name: string, input?: unknown, options?: { readonly operationId?: string }): Promise<unknown>;
   describe(): Promise<unknown>;
 };
-import type { RtcPeerConnection, WorkerWebRtcServer } from '@chronolog/peer-session/webrtc';
+import type { RtcPeerConnection, PagePeerHandle } from '@chronolog/peer-session/webrtc';
 
 export interface BrowserOwnerOptions {
   workerUrl: string | URL;
@@ -36,11 +36,27 @@ export interface BrowserOwnerOptions {
   } | null;
 }
 
+/** The page's direct peers as tab code sees them (`attachment.rtc`). */
+export interface TabLogPeers {
+  peers(): readonly PagePeerHandle[];
+  getPeer(peerId: string): PagePeerHandle | undefined;
+  onPeer(listener: (event: { readonly type: 'connected' | 'disconnected'; readonly peer: PagePeerHandle }) => void): () => void;
+  /**
+   * Open a direct link to another member (its device key); resolves once this tab holds it.
+   * Rejects with `LOG_RTC_NOT_A_MEMBER`, `LOG_RTC_SELF` or a timeout, and the peer stays on the relay.
+   */
+  connect(peerId: string): Promise<void>;
+}
+
 export interface BrowserOwnerAttachment {
   readonly session: BrowserPageSession;
   readonly mode: 'dedicated';
-  /** Direct tab-owned WebRTC peer handles (media tracks + custom `app:*` DataChannels, zero Worker hop). */
-  readonly rtc: WorkerWebRtcServer;
+  /**
+   * The page's direct peers: WebRTC connections to other members of the page log, held in this
+   * tab (media tracks and `app:*` data channels, no Worker hop) and signed and signalled by the
+   * Worker. `connect(peerKey)` opens one; the other device must ask for it too.
+   */
+  readonly rtc: TabLogPeers;
   /** Boot/admission timeline of this page and its session Worker (see `@tendriller/core/timeline`). */
   timeline(): import("./timeline.d.mts").TimelineEntry[];
   /** Ask the Worker to resync from the shared store and sync with the page's log service. */

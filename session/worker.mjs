@@ -10,8 +10,9 @@ const NAMESPACE = 'tendriller';
  * (direct transferred MessagePort to the page's log application session, `serveLogApplication`;
  * `tendriller:sync:<profileId>` BroadcastChannel store sync; every tab networks for itself,
  * docs/MULTI_TAB.md) plus Tendriller's Worker services:
- * - `services`: the WebRTC opener relaying to the tab's in-tab RTC host
- *   (`context.openDirectConnection`); tab network changes wake the Worker.
+ * - `services`: direct links to other members of the page log, signed and signalled here and
+ *   connected by the tab's RTC host (`context.connectLogPeer(app, options)`, which
+ *   `session/log-peers.mjs` drives); tab network changes wake the Worker.
  * - wake: resync from the shared store, then the session's own `onWake`.
  * - the Worker's boot/admission timeline is posted to the tab in microtask batches
  *   (`{ type: 'timeline', entries }`).
@@ -66,7 +67,7 @@ export function serveBrowserOwner(options) {
     namespace: NAMESPACE,
     services: ({ scope: workerScope, signal, wake }) => {
       const rtc = createWorkerRtcOpener(workerScope, { signal, onNetworkChange: wake });
-      return { context: { openDirectConnection: rtc.openDirectConnection }, close: () => rtc.close() };
+      return { context: { connectLogPeer: rtc.connectLogPeer }, close: () => rtc.close() };
     },
     ...(typeof options.load === 'function'
       ? { load: async ctx => configure(await span('worker:config', () => options.load(ctx))) }
