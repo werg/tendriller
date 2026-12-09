@@ -129,7 +129,9 @@ rm -rf "$KIT_DIR" "$TOOLS_DIR"
   execFileSync(process.execPath, ['--input-type=module', '-e', "const m = await import(process.argv[1]); if (m.appEvents !== true) process.exit(1);", join(work, 'pages/inbox/domain.mjs')]);
 
   // The upgraded install is the new CLI and verifies its own composition.
-  const verify = spawnSync(process.execPath, [join(work, 'node_modules/@tendriller/tools/bin/tendril.mjs'), 'workspace', 'verify'], { cwd: work, encoding: 'utf8' });
+  // The workspace is the cwd's, never a TENDRIL_WORKSPACE the developer's shell sets
+  const { TENDRIL_WORKSPACE: _ignored, ...env } = process.env;
+  const verify = spawnSync(process.execPath, [join(work, 'node_modules/@tendriller/tools/bin/tendril.mjs'), 'workspace', 'verify'], { cwd: work, encoding: 'utf8', env });
   assert.equal(verify.status, 0, verify.stderr);
   assert.equal(JSON.parse(verify.stdout).compositionId, newComposition.id);
 });
