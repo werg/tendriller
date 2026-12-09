@@ -12,6 +12,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const run = promisify(execFile);
 const flush = () => new Promise(resolve => setImmediate(resolve));
+// Kit commands find their workspace from the kit folder, never the developer's `TENDRIL_WORKSPACE`
+// (a leaked one would act on that real workspace and its service)
+const kitEnv = { ...process.env, TENDRIL_WORKSPACE: '' };
 const PAGE = 'abcdefghijkl', TOKEN = 'ta_' + 'b'.repeat(32), AGENT = 'ag_' + 'c'.repeat(26);
 
 /** A downloaded kit extracted into an empty folder, with the built public packages installed. */
@@ -182,10 +185,10 @@ async function host(t) {
 
 test('page:new requires an empty page folder and open readiness, then copies its template into pages/<slug>/', { timeout: 60_000 }, async t => {
   const directory = await kit(t), fake = await host(t);
-  const tendril = args => run(process.execPath, [join(directory, 'node_modules/@tendriller/tools/bin/tendril.mjs'), ...args], { cwd: directory, env: { ...process.env, TENDRIL_WORKSPACE: '' } });
+  const tendril = args => run(process.execPath, [join(directory, 'node_modules/@tendriller/tools/bin/tendril.mjs'), ...args], { cwd: directory, env: kitEnv });
   const created = JSON.parse((await tendril(['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop'])).stdout);
   assert.equal(created.agent.id, AGENT);
-  const npm = args => run('npm', ['run', '--silent', ...args], { cwd: directory });
+  const npm = args => run('npm', ['run', '--silent', ...args], { cwd: directory, env: kitEnv });
   await mkdir(join(directory, 'pages/kept'), { recursive: true }); await writeFile(join(directory, 'pages/kept/notes.txt'), 'retained');
   await assert.rejects(npm(['page:new', '--', 'kept']), error => /page_folder_not_empty/.test(error.stderr) && /"notes.txt"/.test(error.stderr) && error.stdout === '');
   fake.pause();
@@ -208,6 +211,6 @@ test('page:new requires an empty page folder and open readiness, then copies its
   const resumed = JSON.parse((await npm(['page:new', '--', 'notes'])).stdout);
   assert.equal(resumed.resumed, true);
   assert.equal(fresh.calls.filter(([method, path]) => method === 'POST' && path === '/api/agent/pages').length, 1, 'a retry never creates a second page');
-  await assert.rejects(run(process.execPath, ['setup.mjs', 'unknown', 'notes'], { cwd: directory }),
+  await assert.rejects(run(process.execPath, ['setup.mjs', 'unknown', 'notes'], { cwd: directory, env: kitEnv }),
     error => error.code !== 0 && /Use new, init/.test(error.stderr) && error.stdout === '');
 });
