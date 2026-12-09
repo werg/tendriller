@@ -22,9 +22,9 @@ async function prepareInferenceContent(content, bytes, mediaType, signal) {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     try {
-      // Analysis is permission to send bytes to the chosen worker, not to
-      // create a signed attachment and queue its ciphertext for the mirror.
-      return await abortable(content.put(bytes, { mediaType, durability: 'peer-only', signal }), signal);
+      // Analysis is permission to send bytes to the chosen worker. The put stores them on this
+      // device and the page's log service; Save later promotes that same reference.
+      return await abortable(content.put(bytes, { mediaType, signal }), signal);
     } catch (error) {
       signal.throwIfAborted();
       if (error?.code !== 'CONTENT_CACHE_CONTENTION' && error?.message !== 'CONTENT_CACHE_CONTENTION') throw error;

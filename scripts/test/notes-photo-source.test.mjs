@@ -7,21 +7,18 @@ const candidate = { id: 'candidate', sha256: 'a'.repeat(64), type: 'image/png',
 const reference = { applicationId: 'b'.repeat(64), id: 'c'.repeat(64) };
 const source = { candidateId: candidate.id, sha256: candidate.sha256, reference };
 
-test('saving an analyzed photo retains the exact reviewed reference without re-encrypting', async () => {
+test('saving an analyzed photo reuses the exact reviewed reference without storing it again', async () => {
   const signal = new AbortController().signal;
-  const calls = [];
   const session = {
     applicationId: reference.applicationId,
-    content: { put() { assert.fail('An analyzed photo must not be staged a second time'); } },
-    extensions: { async call(...args) { calls.push(args); } },
+    content: { put() { assert.fail('An analyzed photo must not be stored a second time'); } },
   };
   assert.equal(await preparePhotoSource(session, { candidate, source, signal }), source);
-  assert.deepEqual(calls, [['attachments.retain', [reference], { signal }]]);
   await assert.rejects(preparePhotoSource(session, { candidate, source: { ...source, sha256: 'wrong' }, signal }), /changed/);
-  assert.equal(calls.length, 1);
+  await assert.rejects(preparePhotoSource(session, { candidate, source: { ...source, reference: { ...reference, applicationId: 'd'.repeat(64) } }, signal }), /changed/);
 });
 
-test('saving without prior analysis stages the photo with ordinary durable put', async () => {
+test('saving without prior analysis stores the photo with an ordinary put', async () => {
   const signal = new AbortController().signal;
   const session = {
     applicationId: reference.applicationId,
@@ -30,19 +27,13 @@ test('saving without prior analysis stages the photo with ordinary durable put',
       assert.deepEqual(options, { mediaType: 'image/png', signal });
       return reference;
     } },
-    extensions: { async call() { assert.fail('The ordinary put already handles retention'); } },
   };
   assert.deepEqual(await preparePhotoSource(session, { candidate, signal }), source);
 });
 
-test('peer-only sessions can save; real retention rejections and cancellation are not swallowed', async () => {
-  const owner = new AbortController(), { signal } = owner;
-  const session = { applicationId: reference.applicationId,
-    extensions: { async call() { throw Object.assign(Error('Missing extension'), { code: 'EXTENSION_UNKNOWN' }); } },
-  };
-  assert.equal(await preparePhotoSource(session, { candidate, source, signal }), source);
-  session.extensions.call = async () => { throw Error('Retention rejected'); };
-  await assert.rejects(preparePhotoSource(session, { candidate, source, signal }), /Retention rejected/);
-  session.extensions.call = async () => { owner.abort(); };
-  await assert.rejects(preparePhotoSource(session, { candidate, source, signal }), { name: 'AbortError' });
+test('a cancelled save stores nothing', async () => {
+  const owner = new AbortController();
+  owner.abort();
+  const session = { applicationId: reference.applicationId, content: { put() { assert.fail('Nothing is stored after cancellation'); } } };
+  await assert.rejects(preparePhotoSource(session, { candidate, source, signal: owner.signal }), { name: 'AbortError' });
 });
