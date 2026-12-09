@@ -138,9 +138,9 @@ test('hooks-config generates local and portable configs for Claude, Codex, Antig
   assert.equal(allPortable.codex.file, '.codex/hooks.json');
   assert.equal(allPortable.antigravity.file, '.agents/hooks.json');
   assert.equal(allPortable.claude.config.env, undefined, 'portable config has no machine-specific env paths');
-  assert.match(allPortable.claude.config.hooks.SessionStart[0].hooks[0].command, /^command -v tendril >\/dev\/null 2>&1 && exec tendril session hook session-start \|\| exit 0$/);
-  assert.match(allPortable.codex.config.hooks.Stop[0].hooks[0].command, /^command -v tendril >\/dev\/null 2>&1 && exec tendril session hook --harness codex stop \|\| exit 0$/);
-  assert.match(allPortable.antigravity.config['tendriller-session'].PreInvocation[0].command, /^command -v tendril >\/dev\/null 2>&1 && exec tendril session hook --harness antigravity pre-invocation \|\| exit 0$/);
+  assert.match(allPortable.claude.config.hooks.SessionStart[0].hooks[0].command, /^command -v tendril >\/dev\/null 2>&1 \|\| exit 0; tendril session hook session-start \|\| exit 0$/);
+  assert.match(allPortable.codex.config.hooks.Stop[0].hooks[0].command, /^command -v tendril >\/dev\/null 2>&1 \|\| exit 0; tendril session hook --harness codex stop \|\| exit 0$/);
+  assert.match(allPortable.antigravity.config['tendriller-session'].PreInvocation[0].command, /^command -v tendril >\/dev\/null 2>&1 \|\| exit 0; tendril session hook --harness antigravity pre-invocation \|\| exit 0$/);
 });
 
 test('session install merges into existing repo hook files without clobbering unrelated user hooks', async () => {

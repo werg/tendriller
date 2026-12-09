@@ -708,7 +708,9 @@ function buildHookCommand(workspace, { harness, event, portable = false, eager =
   const harnessFlag = harness && harness !== 'claude-code' ? ` --harness ${harness}` : '';
   const eagerFlag = event === 'session-start' && eager ? ' --eager' : '';
   if (portable) {
-    return `command -v tendril >/dev/null 2>&1 && exec tendril session hook${harnessFlag} ${event}${eagerFlag} || exit 0`;
+    // Fail open: no `tendril` on PATH, or one that fails (a crash, a broken install), never fails the
+    // harness's turn. No `exec`: with it the shell is gone and `|| exit 0` never runs
+    return `command -v tendril >/dev/null 2>&1 || exit 0; tendril session hook${harnessFlag} ${event}${eagerFlag} || exit 0`;
   }
   const defaultMjs = join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs');
   const isSea = process.env.TENDRILLER_SEA === '1' || /[/\\]tendril(?:-[^/\\]+)?(?:\.exe)?$/iu.test(process.execPath);
