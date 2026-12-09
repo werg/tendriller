@@ -1,7 +1,7 @@
-// Historical publication blob retention and Chronolog P2P recovery.
-// When the host prunes older publication versions to save storage, retained
-// SignedPublication manifests remain verifiable and any connected Chronolog peer
-// that still holds a blob can serve its exact SHA-256 verified bytes over P2P.
+// Historical publication blob retention and recovery from the page log's content.
+// When the host prunes older publication versions to save storage, the release
+// records remain verifiable and the page log's content (this device's store, else the
+// log service) still serves a retained blob's exact SHA-256 verified bytes.
 
 const HEX_SHA256 = /^[0-9a-f]{64}$/u;
 
@@ -18,15 +18,15 @@ const matchesHash = async (bytes, expectedHash) => (await sha256Hex(bytes)) === 
 const CAS_REF = /^cas:sha256-([0-9a-f]{64})$/u;
 
 /**
- * Each path's CAS blob ref in a release (`$publications` record `{ files, treeRoot }`): what
- * peers address its bytes by. The tree node comes from the local CAS, else from `mirror` (a
- * `@chronolog/peer-session/mirror` client of the host's CAS mirror). Empty when unknown.
+ * Each path's CAS blob ref in a release (`{ files, treeRoot }`): what the page log's content
+ * addresses its bytes by. The tree node comes from the session's CAS (`session.cas`), else from
+ * `mirror` (a `@chronolog/peer-session/mirror` client of the host's CAS mirror). Empty when unknown.
  */
 export async function releaseBlobRefs(session, release, { mirror } = {}) {
   const root = CAS_REF.exec(release?.treeRoot ?? '')?.[1];
   if (!root) return new Map();
   const { ContentAddressedStore, MemoryBytesStore, decodeTreeNode } = await import('@chronolog/peer-session/kernel');
-  let payload = (await session?.readCasPayload?.(root, 'public').catch(() => null))?.payload ?? null;
+  let payload = (await Promise.resolve(session?.cas?.get?.(root, 'public')).catch(() => null))?.bytes ?? null;
   if (!payload && typeof mirror?.fetchNode === 'function') {
     const node = await mirror.fetchNode(root).catch(() => null);
     if (node) {
@@ -71,9 +71,8 @@ function checkFile(file) {
 }
 
 /**
- * Retain verified publication asset blobs in the local Chronolog session store
- * via the unified lazy public blob pipe (`session.content.put` + `pin`)
- * so connected peers can recover historical versions if the host later prunes them.
+ * Retain verified publication asset blobs as the page log's content (`session.content.put` +
+ * `pin`), so historical versions stay recoverable if the host later prunes them.
  */
 export async function retainPublicationBlobs(session, assets, { pin = true, signal } = {}) {
   if (typeof session?.content?.put !== 'function') {
@@ -124,9 +123,9 @@ async function resolveHostBytes(fetchHost, file, signal) {
 
 /**
  * Fetch one verified publication asset: try the host first (when `fetchHost` is supplied), and
- * on 404/miss fall back to connected Chronolog peers by the file's CAS blob ref (`blob`, from
- * the release's treeRoot: `releaseBlobRefs`). Every byte returned is verified against the
- * file's SHA-256 `hash`.
+ * on 404/miss fall back to the page log's content by the file's CAS blob ref (`blob`, from the
+ * release's treeRoot: `releaseBlobRefs`). Every byte returned is verified against the file's
+ * SHA-256 `hash`.
  */
 export async function recoverPublicationAsset(session, file, options = {}) {
   checkFile(file);
@@ -164,14 +163,14 @@ export async function recoverPublicationAsset(session, file, options = {}) {
 }
 
 /**
- * Recover every file of a release (a `$publications` record `{ files, treeRoot }`), trying the
- * host first and falling back to connected Chronolog peers (addressed through `treeRoot`; pass
- * the host's CAS `mirror` when the tree node is not local) for files the host has pruned.
+ * Recover every file of a release (`{ files, treeRoot }`), trying the host first and falling
+ * back to the page log's content (addressed through `treeRoot`; pass the host's CAS `mirror`
+ * when the tree node is not local) for files the host has pruned.
  */
 export async function recoverPublication(session, release, options = {}) {
   const manifestFiles = release?.files;
   if (!Array.isArray(manifestFiles)) {
-    throw Object.assign(new Error('Expected a $publications release with files'), { code: 'PUBLICATION_INVALID' });
+    throw Object.assign(new Error('Expected a release with files'), { code: 'PUBLICATION_INVALID' });
   }
   const blobs = await releaseBlobRefs(session, release, options);
   const uniqueByHash = new Map();
@@ -246,22 +245,24 @@ function collectContentRefs(value, out, depth = 0) {
  * topics (e.g. inside `tendril agent run`), so mobile or offline uploads remain recoverable
  * from the user's always-on agent after the uploader goes offline.
  *
- * Each change rescans only the topics it names. Pins are bounded: a reference that leaves
- * every topic is unpinned, and when pinned bytes exceed `maxBytes` the oldest pins are
- * released so `pruneCache` can evict them. Each scan fetches at most `maxRefsPerScan`
- * new references and schedules a follow-up scan for the rest.
+ * Each scan reads one captured view of the page log (`session.readView()`); a change rescans
+ * only the topics it names, and coming back online retries references the log service could not
+ * supply. Pins are bounded: a reference that leaves every topic is unpinned, and when pinned bytes
+ * exceed `maxBytes` the oldest pins are released (and `pruneCache` evicts them where the content
+ * store offers it). Each scan fetches at most `maxRefsPerScan` new references and schedules a
+ * follow-up scan for the rest.
  */
 export function attachAgentContentPinner(session, {
   maxBytes = 128 * 1024 * 1024,
   maxRefsPerScan = 32,
   signal,
 } = {}) {
-  if (!session || typeof session.content?.get !== 'function' || typeof session.content?.pin !== 'function') {
+  if (!session || typeof session.content?.get !== 'function' || typeof session.content?.pin !== 'function' || typeof session.readView !== 'function') {
     return Object.freeze({ scanNow: async () => ({ pinned: 0, unpinned: 0 }), close() {} });
   }
   const refsByTopic = new Map(); // topic -> Map<key, ref>
   const pinned = new Map(); // key -> { ref, bytes }, insertion order = pin age
-  const unavailable = new Set(); // keys no peer could supply; retried on a new peer link
+  const unavailable = new Set(); // keys the log service could not supply; retried when back online
   const evicted = new Set(); // keys released over budget; never re-pinned while referenced
   let pinnedBytes = 0;
   let dirty = null; // null = every application topic
@@ -269,7 +270,6 @@ export function attachAgentContentPinner(session, {
   let queued = false;
   let closed = false;
 
-  const applicationTopics = () => Object.keys(session.topic?.('$reducers')?.topics ?? {}).filter(name => !name.startsWith('$'));
   const referenced = key => { for (const refs of refsByTopic.values()) if (refs.has(key)) return true; return false; };
   const unpin = async key => {
     const entry = pinned.get(key);
@@ -281,14 +281,17 @@ export function attachAgentContentPinner(session, {
 
   const scan = async () => {
     let pinnedCount = 0, unpinnedCount = 0, remaining = false;
-    const topics = dirty === null ? applicationTopics() : [...dirty];
-    if (dirty === null) for (const name of [...refsByTopic.keys()]) if (!topics.includes(name)) refsByTopic.delete(name);
-    dirty = new Set();
-    for (const name of topics) {
-      const refs = new Map();
-      collectContentRefs(session.topic?.(name), refs);
-      if (refs.size > 0) refsByTopic.set(name, refs); else refsByTopic.delete(name);
-    }
+    const view = await session.readView();
+    try {
+      const topics = dirty === null ? [...view.topics] : [...dirty].filter(name => view.topics.includes(name));
+      if (dirty === null) for (const name of [...refsByTopic.keys()]) if (!topics.includes(name)) refsByTopic.delete(name);
+      dirty = new Set();
+      for (const name of topics) {
+        const refs = new Map();
+        collectContentRefs(view.topic(name), refs);
+        if (refs.size > 0) refsByTopic.set(name, refs); else refsByTopic.delete(name);
+      }
+    } finally { await view.release(); }
     for (const key of [...pinned.keys()]) {
       if (!referenced(key)) { await unpin(key); unpinnedCount++; }
     }
@@ -345,14 +348,15 @@ export function attachAgentContentPinner(session, {
 
   const offChange = typeof session.onChange === 'function' ? session.onChange(change => {
     const changed = change?.changedTopics;
-    if (!Array.isArray(changed) || changed.includes('$reducers')) dirty = null;
-    else if (dirty !== null) for (const name of changed) if (!name.startsWith('$')) dirty.add(name);
+    if (!Array.isArray(changed)) dirty = null;
+    else if (dirty !== null) for (const name of changed) dirty.add(name);
     void scanNow();
   }) : () => {};
-  const offPeer = typeof session.onPeerLink === 'function' ? session.onPeerLink(ev => {
-    if (ev?.type !== 'connected') return;
-    unavailable.clear();
-    void scanNow();
+  let online = session.status?.online === true;
+  const offPeer = typeof session.onStatus === 'function' ? session.onStatus(status => {
+    const now = status?.online === true;
+    if (now && !online) { unavailable.clear(); void scanNow(); }
+    online = now;
   }) : () => {};
   void scanNow();
 

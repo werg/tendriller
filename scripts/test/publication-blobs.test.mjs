@@ -7,21 +7,21 @@ import {
   recoverPublicationAsset,
   recoverPublication,
 } from '../../session/publication-blobs.mjs';
-import { computeBlobDagHash, computeCasHash, encodeTreeNode } from '@chronolog/peer-session/kernel';
+import { computeBlobDagHash, computeCasHash, encodeCasNode, encodeTreeNode } from '@chronolog/peer-session/kernel';
 
 const sha256Hex = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const dagHash = bytes => computeBlobDagHash(new Uint8Array(bytes));
 
-/** A content store keyed like Chronolog public blobs (`key`: blob-DAG hash by default). */
 /** A release `{ files, treeRoot }` whose tree node a mock session serves from its local CAS. */
 function withRelease(session, files, entries) {
   const tree = encodeTreeNode({ format: 'chronolog-tree/v1', entries: Object.fromEntries(entries.map(([path, bytes]) => [path, `cas:sha256-${dagHash(bytes)}`])) });
   const root = computeCasHash(tree.bytes, tree.links);
-  session.readCasPayload = async hash => hash === root ? { payload: tree.bytes } : null;
+  session.cas = { get: async hash => hash === root ? { bytes: tree.bytes } : null };
   return { files, treeRoot: `cas:sha256-${root}` };
 }
 
+/** A content store keyed like Chronolog public blobs (`key`: blob-DAG hash by default). */
 function createMockBlobSession({ key = dagHash } = {}) {
   const blobs = new Map();
   const pinned = new Set();
@@ -80,7 +80,13 @@ test('retainPublicationBlobs no-ops gracefully on sessions without content.put, 
   assert.equal(session.blobs.has(dagHash(html)), true);
 });
 
-test('recoverPublication falls back to Chronolog P2P blobs when host prunes old versions (404)', async () => {
+/** A page session's captured views over `state` (`{ [topic]: value }`), recording each topic read. */
+function withViews(session, state, reads = []) {
+  session.readView = async () => ({ topics: Object.keys(state), topic(name) { reads.push(name); return state[name] ?? null; }, release() {} });
+  return reads;
+}
+
+test('recoverPublication falls back to the page log content when the host prunes old versions (404)', async () => {
   const v1Html = new TextEncoder().encode('<!doctype html><h1>Pruned historical v1</h1>');
   const sharedCss = new TextEncoder().encode('body { color: #222; }');
   const v1HtmlFile = { path: 'index.html', hash: sha256Hex(v1Html), size: v1Html.byteLength, type: 'text/html' };
@@ -143,11 +149,7 @@ test('recoverPublicationAsset rejects tampered peer bytes and reports missing bl
   const mediaHash = sha256Hex(mediaBytes);
   const agentMock = createMockBlobSession({ key: sha256Hex });
   await agentMock.content.put(mediaBytes);
-  agentMock.topic = name => name === '$reducers'
-    ? { topics: { gallery: {} } }
-    : name === 'gallery'
-      ? { items: [{ ref: { profile: 'authored-content-v1', id: mediaHash, bytes: mediaBytes.byteLength } }] }
-      : null;
+  withViews(agentMock, { gallery: { items: [{ ref: { profile: 'authored-content-v1', id: mediaHash, bytes: mediaBytes.byteLength } }] } });
   const pinner = attachAgentContentPinner(agentMock);
   const res = await pinner.scanNow();
   assert.equal(res.pinned >= 0, true);
@@ -164,14 +166,9 @@ test('content pinner rescans only changed topics, unpins dropped references and 
     items.push({ profile: 'authored-content-v1', id: sha256Hex(bytes), bytes: bytes.byteLength });
   }
   const state = { gallery: { items: [items[0], items[1]] }, notes: { items: [] } };
-  const reads = [];
   let onChange;
   session.onChange = listener => { onChange = listener; return () => {}; };
-  session.topic = name => {
-    if (name === '$reducers') return { topics: { gallery: {}, notes: {} } };
-    reads.push(name);
-    return state[name] ?? null;
-  };
+  const reads = withViews(session, state);
   const pinner = attachAgentContentPinner(session, { maxBytes: 250 });
   await pinner.scanNow();
   assert.deepEqual([...session.pinned].sort(), [items[0].id, items[1].id].sort());
@@ -193,91 +190,33 @@ test('content pinner rescans only changed topics, unpins dropped references and 
   pinner.close();
 });
 
-test('recoverPublication works end-to-end across real Chronolog peers over unified lazy content pipe', async () => {
-  const {
-    createApplicationSession,
-    createLogGenesis,
-    openApplicationDevice,
-  } = await import('@chronolog/peer-session');
-  const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
-
-  function framedPair() {
-    const stop = new AbortController();
-    const queues = [[], []], wakes = [[], []];
-    const side = idx => {
-      const other = idx === 0 ? 1 : 0;
-      return {
-        signal: stop.signal,
-        async send(frame) {
-          stop.signal.throwIfAborted();
-          queues[other].push(frame.slice());
-          wakes[other].splice(0).forEach(fn => fn());
-        },
-        async *frames(sig) {
-          const combined = sig ? AbortSignal.any([stop.signal, sig]) : stop.signal;
-          while (!combined.aborted) {
-            if (queues[idx].length > 0) { yield queues[idx].shift(); continue; }
-            await new Promise(resolve => {
-              const wake = () => { combined.removeEventListener('abort', wake); resolve(); };
-              wakes[idx].push(wake);
-              combined.addEventListener('abort', wake, { once: true });
-            });
-          }
-        },
-        async close() {
-          if (!stop.signal.aborted) stop.abort(new Error('CLOSED'));
-          wakes[0].splice(0).forEach(fn => fn());
-          wakes[1].splice(0).forEach(fn => fn());
-        },
-      };
-    };
-    return [side(0), side(1)];
-  }
-
-  const devA = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const devB = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createLogGenesis({
-    creator: { publicKey: devA.identity.publicKey, wrapKey: devA.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-    members: [{ publicKey: devB.identity.publicKey, wrapKey: devB.wrapKey.publicKey, reader: true, writer: true }],
-    privateLog: true,
+test('a release the host pruned is recovered from the page log content another device retained', { timeout: 30_000 }, async t => {
+  const [{ pageClient, pageLogHost }, { agentPipe }] = await Promise.all([import('./page-log-fixture.mjs'), import('../../docs/tutorial/shared/helpers/agent-pipe.mjs')]);
+  const host = pageLogHost(), pipe = agentPipe();
+  t.after(() => host.close());
+  const open = async account => pageClient(await host.open({ account, imports: pipe.imports, topics: pipe.topics }));
+  const publisher = await open('agent:publisher'), reader = await open('acct:owner');
+  await host.syncAll();
+  const htmlV1 = new TextEncoder().encode('<!doctype html><h1>Pruned historical release v1</h1>');
+  const jsV1 = new TextEncoder().encode('console.log("historical bundle");'.repeat(2500));
+  const files = [
+    { path: 'index.html', hash: sha256Hex(htmlV1), size: htmlV1.byteLength, type: 'text/html' },
+    { path: 'app.js', hash: sha256Hex(jsV1), size: jsV1.byteLength, type: 'text/javascript' },
+  ];
+  // The publishing device retains the release's files as the page log's content (put there and on the log service)
+  assert.deepEqual(await retainPublicationBlobs(publisher, [{ hash: files[0].hash, bytes: htmlV1, type: 'text/html' }, { hash: files[1].hash, bytes: jsV1, type: 'text/javascript' }]),
+    { supported: true, retained: 2, skipped: 0 });
+  // The release's tree names each path's blob; the host's CAS mirror serves the tree node
+  const tree = encodeTreeNode({ format: 'chronolog-tree/v1', entries: { 'index.html': `cas:sha256-${dagHash(htmlV1)}`, 'app.js': `cas:sha256-${dagHash(jsV1)}` } });
+  const root = computeCasHash(tree.bytes, tree.links);
+  const mirror = { fetchNode: async hash => hash === root ? { hash, bytes: encodeCasNode(tree.bytes, tree.links) } : null };
+  const recovered = await recoverPublication(reader, { files, treeRoot: `cas:sha256-${root}` }, {
+    mirror,
+    fetchHost: async () => new Response('pruned', { status: 404 }),
   });
-
-  const sessA = await createApplicationSession({ device: devA, genesis: created.genesisBytes, casNodes: created.casNodes, epochKeys: new Map([[0, created.epoch0Key]]) });
-  const sessB = await createApplicationSession({ device: devB, genesis: created.genesisBytes, casNodes: created.casNodes, epochKeys: new Map([[0, created.epoch0Key]]) });
-  const [c1, c2] = framedPair();
-  const [linkA, linkB] = await Promise.all([sessA.connectPeer({ connection: c1 }), sessB.connectPeer({ connection: c2 })]);
-
-  try {
-    const htmlV1 = new TextEncoder().encode('<!doctype html><h1>Pruned historical release v1</h1>');
-    const jsV1 = new TextEncoder().encode('console.log("historical bundle");'.repeat(2500));
-    await (await sessA.publishRelease({
-      entry: 'index.html',
-      files: [
-        { path: 'index.html', bytes: htmlV1, type: 'text/html' },
-        { path: 'app.js', bytes: jsV1, type: 'text/javascript' },
-      ],
-      authorTimestampMs: 100n,
-    })).materialized();
-
-    await linkA.synchronize();
-    await linkB.synchronize();
-
-    // Peer B reads the historical $publications manifest and recovers pruned v1 assets (host returns 404) via Chronolog P2P!
-    const rev1 = (await sessB.query('$publications', { revision: 1 })).value;
-    // B addresses the files through rev1's treeRoot; the tree node comes from the host's CAS mirror
-    // (here served from A's public CAS), the bytes from A over the P2P blob pipe.
-    const mirror = { fetchNode: async hash => (await sessA.exportCasNodes([hash], false)).find(node => node.hash === hash) ?? null };
-    assert.equal(rev1.files.find(f => f.path === 'index.html').hash, sha256Hex(htmlV1), 'files are named by SHA-256');
-    const recovered = await recoverPublication(sessB, rev1, {
-      mirror,
-      fetchHost: async () => new Response('pruned', { status: 404 }),
-    });
-    assert.equal(recovered.complete, true);
-    assert.equal(recovered.fromHost, 0);
-    assert.equal(recovered.fromPeers, 2);
-    assert.deepEqual(recovered.files.find(f => f.path === 'index.html')?.bytes, htmlV1);
-    assert.deepEqual(recovered.files.find(f => f.path === 'app.js')?.bytes, jsV1);
-  } finally {
-    await Promise.all([linkA.close(), linkB.close(), c1.close(), c2.close(), sessA.close(), sessB.close()]);
-  }
+  assert.equal(recovered.complete, true);
+  assert.equal(recovered.fromHost, 0);
+  assert.equal(recovered.fromPeers, 2);
+  assert.deepEqual(recovered.files.find(f => f.path === 'index.html')?.bytes, htmlV1);
+  assert.deepEqual(recovered.files.find(f => f.path === 'app.js')?.bytes, jsV1);
 });
