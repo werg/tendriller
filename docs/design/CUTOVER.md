@@ -1,15 +1,15 @@
 # Cutover: Tendriller onto the log service
 
-Status of the redesign's single cut (REDESIGN.md section 13). The service tier exists: each page
-Durable Object and `server/node-service.mjs` host Chronolog's `LogService`, and `LogSession` boots,
-syncs, verifies and hands over logs. Nothing a user runs uses it yet. The browser, native owners,
-agents, hosted MCP and the page host still run the previous stack: `createApplicationSession`
-(operations, `$control` topics folded by the materializer kernel), sync-v3 and the mailbox, host
-control replay, snapshots and the history archive.
+The record of the redesign's single cut (REDESIGN.md section 13). The cut has landed: each page
+Durable Object and `server/node-service.mjs` host Chronolog's `LogService`, and the browser, native
+owners, agents, hosted MCP, the page host and the CLI open `LogApplicationSession` over `LogSession`.
+The previous stack (`createApplicationSession`, `$control` topics folded by the materializer kernel,
+sync-v3 and the mailbox, host control replay, snapshots and the history archive) is deleted, and
+nothing serves both. The dated entries under Progress are the record of what moved and when; the
+sections after them were written during the cut and can be behind those entries.
 
-The cut replaces that stack whole. There is no period where both serve users; until the cut the
-new path is built and tested beside the old one, then the old one is deleted in the same change
-that switches.
+The cut replaced that stack whole: the new path was built and tested beside the old one, then the
+old one was deleted in the same change that switched.
 
 ## What carries over unchanged
 
@@ -503,8 +503,7 @@ row-level private groups (`session.groups.seal`),
 copies that follow their parent, fork announcements and merges, private-label modules.
 The agent program on the log does not yet run release retention (`attachReleaseRetainer`,
 `attachPrivateReleaseKeeper`): it comes back with publications on the log. Closing signed
-frontiers (`attachFrontierCloser`) is gone: the log's sequencer settles every write. `tendril page init` refuses the genesis settings the log does not take
-yet (`page_setting_unported`: groups, ownerGrant, authority, seals, consensus, paranoid, …).
+frontiers (`attachFrontierCloser`) is gone: the log's sequencer settles every write.
 
 ## Next, in order
 
