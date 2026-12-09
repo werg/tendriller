@@ -21,9 +21,11 @@ export interface DiagnosticReport {
   readonly identity:{readonly mode:string;readonly applicationId:string|null;readonly publicKey:string|null;readonly endpoint:DiagnosticEndpoint|null};
   readonly scope:Readonly<Record<string,string>>;readonly status:Readonly<Record<string,string|number|boolean>>;
   readonly definition:{readonly id?:string;readonly version?:string;readonly commands:readonly string[];readonly queries:readonly string[]}|null;
-  readonly participation:{readonly phase:'connected'|'disconnected'|'closed';readonly connectedPeers:number|null}|null;
-  readonly transport:import('../contract/transport-diagnostics.mjs').TransportDiagnosticReport;
   readonly capabilities:readonly string[]|null;readonly endpoints?:readonly (DiagnosticEndpoint|null)[];readonly findings:readonly DiagnosticFinding[];
 }
 export declare function diagnosticFinding(error:unknown,options?:{scope?:Record<string,unknown>;state?:Record<string,unknown>;severity?:'info'|'warning'|'error'}):DiagnosticFinding;
-export declare function diagnoseApplicationSession(session:LogApplicationSession|RemoteLogApplication,options?:{mode?:'attach'|'own'|'independent';signal?:AbortSignal}):Promise<DiagnosticReport>;
+/**
+ * A page session's status explained as findings with next actions (`KEYS_UNAVAILABLE`, `LOG_DIVERGED`,
+ * `HOST_LOG_MISSING`, `SYNC_FAILED`, `HISTORY_UNKNOWN`, `OWNER_UNREACHABLE`). Makes no host call.
+ */
+export declare function diagnosePageSession(session:LogApplicationSession|RemoteLogApplication,options?:{mode?:'attach'|'own'|'independent';signal?:AbortSignal}):Promise<DiagnosticReport>;
