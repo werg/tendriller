@@ -294,3 +294,54 @@ test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/re
   await new Promise(r => setTimeout(r, 40));
   assert.equal(watcher.list().length, 0);
 });
+
+test('serveLocalTunnel authorHeader names the authenticated requester to the local server, over HTTP and WebSocket opens', { timeout: 30_000 }, async t => {
+  const seen = [];
+  const httpServer = createServer((req, res) => {
+    seen.push(req.headers['x-tendril-author']);
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end(String(req.headers['x-tendril-author']));
+  });
+  await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => httpServer.close(() => resolve())));
+
+  const hostKey = 'a'.repeat(3904);
+  const writerKey = 'b'.repeat(3904);
+  const bus = createInMemorySignalBus({
+    [hostKey]: { reader: true, writer: true, administrator: true },
+    [writerKey]: { reader: true, writer: true },
+  });
+  const hostSess = bus.makeSession(hostKey);
+  const writerSess = bus.makeSession(writerKey);
+  t.after(() => { hostSess.close(); writerSess.close(); });
+
+  assert.throws(() => serveLocalTunnel(hostSess, { port: 1, authorHeader: 'Authorization' }), { code: 'TUNNEL_AUTHOR_HEADER_INVALID' });
+  const opens = [];
+  class RecordingWebSocket extends MockWebSocket {
+    constructor(url, init) {
+      super(url, init?.protocols);
+      opens.push(init);
+    }
+  }
+  const tunnel = serveLocalTunnel(hostSess, {
+    tunnelId: 'desk',
+    port: httpServer.address().port,
+    authorHeader: 'x-tendril-author',
+    announceIntervalMs: 60_000,
+    WebSocketImpl: RecordingWebSocket,
+  });
+  t.after(() => tunnel.close());
+
+  const client = createTunnelClient(writerSess, { tunnelId: 'desk', peer: hostKey });
+  t.after(() => client.close());
+  const res = await client.fetch({ path: '/', headers: [['x-tendril-author', 'someone-else']] });
+  assert.equal(res.status, 200);
+  assert.equal(new TextDecoder().decode(res.body), writerKey, 'the requester, not the claimed header');
+  assert.deepEqual(seen, [writerKey]);
+
+  let opened = false;
+  const ws = client.openWebSocket('/websockify', ['binary'], { onOpen: () => { opened = true; } });
+  await until(() => opened, 'tunneled WebSocket opened');
+  assert.deepEqual(opens, [{ protocols: ['binary'], headers: { 'x-tendril-author': writerKey } }]);
+  await ws.close();
+});

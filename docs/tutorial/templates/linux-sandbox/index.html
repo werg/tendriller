@@ -24,6 +24,12 @@
     .terminal { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: #070b0f; border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1rem; min-height: 280px; white-space: pre-wrap; color: #d1fae5; }
     .ssh-box { margin-top: .85rem; padding: .7rem .9rem; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font: 12.5px/1.5 ui-monospace, monospace; color: var(--muted); }
     .ssh-box code { color: var(--accent); }
+    .desktop { margin-top: 1rem; }
+    .desktop-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .5rem; }
+    .desktop-head p { margin: 0; color: var(--muted); font-size: 12.5px; }
+    #desktop-host { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+    #desktop-host:empty { display: none; }
+    #desktop-host .tp-root { min-height: 560px; }
     @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -50,6 +56,16 @@
       <div class="ssh-box">
         Connect from your terminal (auto-starts/wakes &amp; attaches to this Tendril's Prolly VFS):<br />
         <code id="ssh-cmd">tendril ssh &lt;slug&gt;</code> &nbsp;|&nbsp; <code id="ssh-ephem">tendril ssh &lt;slug&gt; --ephemeral</code>
+      </div>
+      <div class="desktop">
+        <div class="desktop-head">
+          <div>
+            <h2>Desktop</h2>
+            <p id="desktop-note">Your own X desktop on this machine, as your own account. Nobody else sees it.</p>
+          </div>
+          <button class="primary" id="desktop-open" disabled>Open my desktop</button>
+        </div>
+        <div id="desktop-host"></div>
       </div>
     </section>
   </main>

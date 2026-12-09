@@ -1,4 +1,5 @@
 import { connectPage } from '@tendriller/kit/page';
+import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
 import { definition } from './domain.mjs';
 
 const $ = id => document.getElementById(id);
@@ -10,6 +11,39 @@ function fillList(list, rows, empty) {
     li.append(...cells.map(text => Object.assign(document.createElement('span'), { textContent: text })));
     return li;
   }));
+}
+
+/**
+ * The Desktop panel. The machine's host serves desktops through the E2EE tunnel `desktop` while it
+ * runs with desktops on; the tunnel names each viewer to the host, which shows them their own
+ * account's X session. Opening one starts that session, so it waits for the button.
+ */
+function mountDesktop(session) {
+  if (!session.signals?.subscribe) return;
+  let tunnels = [], preview = null;
+  const button = $('desktop-open'), note = $('desktop-note');
+  const sync = () => {
+    button.disabled = !tunnels.length && !preview;
+    if (!tunnels.length && !preview) note.textContent = 'Desktops are off: the machine host serves them while it runs with TENDRIL_SANDBOX_DESKTOP=1.';
+    else note.textContent = 'Your own X desktop on this machine, as your own account. Nobody else sees it.';
+    preview?.update({ tunnels });
+  };
+  watchTunnels(session, { tunnelId: 'desktop', onChange: next => { tunnels = next; sync(); } });
+  button.addEventListener('click', () => {
+    if (preview) {
+      preview.unmount();
+      preview = null;
+      button.textContent = 'Open my desktop';
+    } else {
+      preview = mountTunnelPreview($('desktop-host'), session, {
+        tunnels,
+        emptyCommand: 'TENDRIL_SANDBOX_AUTO_HOST=1 TENDRIL_SANDBOX_DESKTOP=1 tendril agent run',
+      });
+      button.textContent = 'Close my desktop';
+    }
+    sync();
+  });
+  sync();
 }
 
 async function boot() {
@@ -53,6 +87,7 @@ async function boot() {
     await render();
   });
   $('refresh').addEventListener('click', () => void render());
+  mountDesktop(page.session);
   page.session.onChange?.(() => void render());
   await render();
 }
