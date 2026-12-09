@@ -1,22 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import * as p from '@chronolog/peer-session';
-import { openNativeDevice } from '@chronolog/peer-session/native';
 import { definition, imports, topics, NOTES_PAGE, readNotes } from '../../docs/tutorial/templates/notes/domain.mjs';
-import { genesisForDevices } from '../../collaboration/test/physical-fixture.mjs';
+import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
 // The starter notes query never returns the whole collection (a VM result is at most 16,384 JSON
 // nodes, which the full list passed at ~2,340 notes): a page by keyset cursor, plus a count.
 test('the notes template reads the newest notes page by page, in author-time order, and counts them', { timeout: 120_000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'notes-pages-'));
-  const device = await openNativeDevice({ path: join(directory, 'device.sqlite'), create: true });
-  let session;
-  t.after(async () => { try { await (session ? session.close() : device.close()); } finally { await rm(directory, { recursive: true, force: true }); } });
-  const { genesisBytes, casNodes, key: epoch0Key } = await genesisForDevices([device], { imports, topics });
-  session = await p.createApplicationSession({ device, definition, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, epoch0Key]]) });
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const session = pageClient(await host.open({ imports, topics, definition }), definition);
   const total = NOTES_PAGE + 50;
   const operations = [];
   for (let i = 0; i < total; i++) operations.push(await session.command('putNote', { noteId: `n${String(i).padStart(4, '0')}`, text: `note ${i}` }));
