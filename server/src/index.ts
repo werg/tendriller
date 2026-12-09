@@ -13,32 +13,7 @@ import { Tendril } from "./tendril";
 export { Tendril };
 export { Admission } from "./creation-gate";
 export { AgentHub } from "./agent-hub";
-// Storage revision 21 runs in fresh namespaces of the deployed Workers.
-// S13–S20 stay exported because applied staging/production migrations declare them; Cloudflare rejects a deploy that drops a migrated class without a `deleted_classes` migration.
-export { Tendril as TendrilS13 };
-export { Admission as AdmissionS13 } from "./creation-gate";
-export { AgentHub as AgentHubS13 } from "./agent-hub";
-export { Tendril as TendrilS14 };
-export { Admission as AdmissionS14 } from "./creation-gate";
-export { AgentHub as AgentHubS14 } from "./agent-hub";
-export { Tendril as TendrilS15 };
-export { Admission as AdmissionS15 } from "./creation-gate";
-export { AgentHub as AgentHubS15 } from "./agent-hub";
-export { Tendril as TendrilS16 };
-export { Admission as AdmissionS16 } from "./creation-gate";
-export { AgentHub as AgentHubS16 } from "./agent-hub";
-export { Tendril as TendrilS17 };
-export { Admission as AdmissionS17 } from "./creation-gate";
-export { AgentHub as AgentHubS17 } from "./agent-hub";
-export { Tendril as TendrilS18 };
-export { Admission as AdmissionS18 } from "./creation-gate";
-export { AgentHub as AgentHubS18 } from "./agent-hub";
-export { Tendril as TendrilS19 };
-export { Admission as AdmissionS19 } from "./creation-gate";
-export { AgentHub as AgentHubS19 } from "./agent-hub";
-export { Tendril as TendrilS20 };
-export { Admission as AdmissionS20 } from "./creation-gate";
-export { AgentHub as AgentHubS20 } from "./agent-hub";
+// Staging and production bind the revision-named classes below. The unsuffixed names serve local development, the public test fixture and freshly provisioned Workers (`scripts/provision.mjs`); the deployed Workers' `storage-21-drop-old` migration deleted their earlier namespaces.
 export { Tendril as TendrilS21 };
 export { Admission as AdmissionS21 } from "./creation-gate";
 export { AgentHub as AgentHubS21 } from "./agent-hub";
