@@ -24,18 +24,18 @@ export interface AccountName {
   readonly suggested: string | null;
 }
 
-/** The account's confirmed name and what the name line pre-fills. */
+/** The account's confirmed name and what the name line pre-fills, in one statement (a page open asks). */
 export async function accountName(env: Env, accountId: string): Promise<AccountName> {
   if (!env.ACCOUNTS) return { confirmed: null, suggested: null };
-  const row = await env.ACCOUNTS.prepare("SELECT display_name FROM accounts WHERE id = ?").bind(accountId)
-    .first<{ display_name: string | null }>().catch(() => null);
-  const confirmed = validName(row?.display_name) ? row!.display_name : null;
-  if (confirmed !== null) return { confirmed, suggested: confirmed };
-  const ids = await env.ACCOUNTS.prepare("SELECT provider, login, profile_name FROM identities WHERE account_id = ? ORDER BY created_at")
-    .bind(accountId).all<{ provider: string; login: string; profile_name: string | null }>().catch(() => ({ results: [] }));
-  const profile = ids.results.find(r => validName(r.profile_name))?.profile_name ?? null;
+  const rows = await env.ACCOUNTS.prepare(
+    "SELECT a.display_name, i.provider, i.login, i.profile_name FROM accounts a LEFT JOIN identities i ON i.account_id = a.id WHERE a.id = ? ORDER BY i.created_at",
+  ).bind(accountId).all<{ display_name: string | null; provider: string | null; login: string | null; profile_name: string | null }>()
+    .then(r => r.results, () => []);
+  const displayName = rows[0]?.display_name;
+  if (validName(displayName)) return { confirmed: displayName, suggested: displayName };
+  const profile = rows.find(r => validName(r.profile_name))?.profile_name ?? null;
   // A provider handle (GitHub's login), never an email address
-  const handle = ids.results.find(r => r.provider === "github" && validName(r.login) && !r.login.includes("@"))?.login ?? null;
+  const handle = rows.find(r => r.provider === "github" && validName(r.login) && !r.login.includes("@"))?.login ?? null;
   return { confirmed: null, suggested: profile ?? handle };
 }
 
