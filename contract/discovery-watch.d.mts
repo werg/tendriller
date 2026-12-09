@@ -5,7 +5,7 @@ export declare class PeerDiscoveryWatchError extends Error {
   readonly retryable: false;
   constructor(code: string, message: string);
 }
-/** `rev` is the host revision vector `<nonce>.<control>.<admissions>.<directory>.<mailbox>`. */
+/** `rev` is the host revision vector `<nonce>.<control>.<admissions>.<directory>`. */
 export type PeerDiscoveryNotification = Readonly<{ type: 'ready' | 'changed'; rev?: string }> | PeerAdmittedNotification;
 /**
  * Pushed to a waiting device by the control commit that admitted it: the vector plus that
@@ -18,7 +18,7 @@ export type PeerAdmittedNotification = Readonly<{
   publicOps: readonly string[];
   casNodes: readonly Readonly<{ hash: string; bytes: string }>[];
 }>;
-export type HostRevisionScope = 'control' | 'admissions' | 'directory' | 'mailbox';
+export type HostRevisionScope = 'control' | 'admissions' | 'directory';
 export declare const HOST_REVISION_SCOPES: readonly HostRevisionScope[];
 export interface HostRevisionTracker {
   /** Record the scope revision (`<nonce>.<count>`) a host response was read at. */

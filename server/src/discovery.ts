@@ -77,8 +77,7 @@ function removeDiscoveryConnection(t: Tendril, connection: string): void {
 }
 /**
  * Host revision vector, one counter per invalidation scope:
- *   c: public control ops/checkpoints   a: pending admissions / join requests
- *   d: peer directory                   m: store-and-forward mailbox
+ *   c: public control ops   a: pending admissions / join requests   d: peer directory
  * Counters live in this object's memory with a random nonce, so an evicted or
  * restarted object makes every client treat every scope as stale. A counter is
  * bumped synchronously with the write that changes its scope; responses capture
@@ -86,12 +85,12 @@ function removeDiscoveryConnection(t: Tendril, connection: string): void {
  * a counter at least the notified one already observed that change.
  * Notifications are invalidations that grant nothing.
  */
-export type HostScope = 'c' | 'a' | 'd' | 'm';
-interface Revisions { nonce: string; c: number; a: number; d: number; m: number; lastSent?: string }
+export type HostScope = 'c' | 'a' | 'd';
+interface Revisions { nonce: string; c: number; a: number; d: number; lastSent?: string }
 const revisions = new WeakMap<Tendril, Revisions>();
 function revisionsOf(t: Tendril): Revisions {
   let value = revisions.get(t);
-  if (!value) revisions.set(t, value = { nonce: crypto.randomUUID().replace(/-/g, '').slice(0, 12), c: 0, a: 0, d: 0, m: 0 });
+  if (!value) revisions.set(t, value = { nonce: crypto.randomUUID().replace(/-/g, '').slice(0, 12), c: 0, a: 0, d: 0 });
   return value;
 }
 /** The scope's current revision for a response that is about to read that scope. */
@@ -100,8 +99,8 @@ function hostRevision(t: Tendril, scope: HostScope): string {
   return `${value.nonce}.${value[scope]}`;
 }
 function revisionVector(t: Tendril): string {
-  const { nonce, c, a, d, m } = revisionsOf(t);
-  return `${nonce}.${c}.${a}.${d}.${m}`;
+  const { nonce, c, a, d } = revisionsOf(t);
+  return `${nonce}.${c}.${a}.${d}`;
 }
 function bump(t: Tendril, scope: HostScope): void {
   const value = revisionsOf(t);
@@ -170,7 +169,7 @@ function notify(t: Tendril, scope: HostScope, except?: string) {
   });
 }
 
-/** Admission, key-wrap, control, mailbox and membership changes wake current discovery watchers for that scope. */
+/** Admission, key-wrap, control and membership changes wake current discovery watchers for that scope. */
 export function notifyDiscoveryWatchers(t: Tendril, scope: HostScope): void { notify(t, scope); }
 
 /**
