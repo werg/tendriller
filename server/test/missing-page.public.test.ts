@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { req } from "./helpers";
 
-describe("Retired / missing page transition screen (#147)", () => {
+describe("Missing page screen", () => {
   it("renders an actionable HTML transition screen on /auth/page 404 while preserving JSON 404 for API clients", async () => {
     const missingId = "aaaaaaaaaaaa";
     const key = "b".repeat(26);
@@ -17,7 +17,6 @@ describe("Retired / missing page transition screen (#147)", () => {
     expect(html).toContain(missingId);
     expect(html).toContain("Your local data is untouched");
     expect(html).toContain("/dashboard");
-    expect(html).toContain("/docs/V2_MIGRATION.md");
 
     const jsonRes = await req(`/auth/page?tendril=${missingId}&key=${key}`, {
       anonymous: true,

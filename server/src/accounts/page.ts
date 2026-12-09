@@ -52,7 +52,6 @@ export function renderMissingPageBody(id: string, editable = false): string {
     + `<p${c("auth.pageMissing.localSafe", m.localSafe)}>${renderCopyText(m.localSafe)}</p>`
     + `<div class="actions">`
     + `<a class="button" href="/dashboard">Open my Home</a>`
-    + `<a class="button secondary" href="/docs/V2_MIGRATION.md">Migration &amp; export guide</a>`
     + `<a class="button ghost" href="/changelog.md">Platform changelog</a>`
     + `</div></section>`;
 }
